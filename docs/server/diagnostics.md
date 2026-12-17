@@ -1386,7 +1386,8 @@ answered `200 {"kept": false}` and not stored.
    report's page, `/sealed/<id>`. A new OSV report then retires the
    branch's earlier ones: their expiry moves to now, and the next sweep
    deletes them. A triage report takes the crashes report of its run off
-   the lists (unless its reproduce step failed); that one stays readable
+   the lists (unless its reproduce step failed or left crashes untried);
+   that one stays readable
    to its run, for a re-run, until its own 7 days are up.
 4. A later job of the same run can read it back with
    `GET /ci/sealed/<id>`; no other run or workflow can.

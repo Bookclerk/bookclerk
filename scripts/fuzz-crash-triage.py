@@ -1421,12 +1421,17 @@ def reproduce_one(binary: Path, data: Path, log: Callable[[str], None]) -> Crash
     return None
 
 
+UNEVALUATED = "unevaluated"
+"""File ``reproduce`` writes when some crash files had no target binary."""
+
+
 def cmd_reproduce(args: argparse.Namespace) -> int:
     """Reproduces, minimizes, classifies and deduplicates crashes.
 
     Must run where the fuzz target binaries can execute (the ClusterFuzzLite
     run-fuzzers image, which has the sanitizer runtime and symbolizer).
-    Writes ``findings.json`` and ``inputs/<signature>.bin`` to ``--out`` and
+    Writes ``findings.json``, ``inputs/<signature>.bin`` and, when a crash
+    file's target binary is missing, ``unevaluated`` to ``--out`` and
     the full log to ``--out/reproduce.log``; prints the same line whatever
     it found (counts go to that log).
 
@@ -1515,6 +1520,10 @@ def cmd_reproduce(args: argparse.Namespace) -> int:
     (out / "findings.json").write_text(
         json.dumps([asdict(f) for f in found.values()], indent=2) + "\n", encoding="utf-8"
     )
+    if missing:
+        # Some inputs were never tried: `meta` keeps this report and the
+        # crashes report that holds them, even when nothing else reproduced.
+        (out / UNEVALUATED).write_text(f"{missing}\n", encoding="utf-8")
     # The counts go to the private log only: the job log is public.
     with open(out / "reproduce.log", "a", encoding="utf-8") as log_handle:
         log_handle.write(
@@ -1649,9 +1658,10 @@ def triage_meta(findings: list[dict[str, Any]]) -> dict[str, Any]:
 def cmd_meta(args: argparse.Namespace) -> int:
     """Writes the sealed triage report's meta file.
 
-    A missing ``findings.json`` means ``reproduce`` failed: the report is
-    kept for its logs, and ``retires`` false keeps the run's crashes report,
-    which holds the inputs a retry needs.
+    A missing ``findings.json`` means ``reproduce`` failed, and an
+    ``unevaluated`` file means some crash files had no target binary: the
+    report is then kept for its logs, and ``retires`` false keeps the run's
+    crashes report, which holds the inputs a retry needs.
 
     Args:
         args: ``--triage`` (the ``reproduce`` output directory) and ``--out``.
@@ -1667,6 +1677,8 @@ def cmd_meta(args: argparse.Namespace) -> int:
         if path.exists()
         else {"actionable": True, "retires": False}
     )
+    if (Path(args.triage) / UNEVALUATED).exists():
+        meta = {**meta, "actionable": True, "retires": False}
     Path(args.out).write_text(json.dumps(meta), encoding="utf-8")
     return 0
 

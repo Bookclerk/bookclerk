@@ -4084,7 +4084,8 @@ Instead:
    `triage` job: once the run's triage report is stored it leaves the
    Sealed reports page, but it stays readable to its own run (for a
    re-run) and is deleted only after 7 days. When the reproduce step
-   failed, it stays listed too. See
+   failed, or a crash's target binary was missing so it was never tried,
+   it stays listed too. See
    [Reading sealed reports](#reading-sealed-reports).
 3. **Reproduce and classify.** `triage` reads the crashes back from the
    collector (allowed only within the same run), rebuilds the fuzzers from

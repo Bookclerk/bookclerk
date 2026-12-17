@@ -400,6 +400,31 @@ class RouteAndRenderTest(unittest.TestCase):
             Path(tmp, "findings.json").write_text(json.dumps([{"signature": a}]))
             self.assertEqual(triage.main(["meta", "--triage", tmp, "--out", str(out)]), 0)
             self.assertEqual(json.loads(out.read_text()), {"actionable": True, "signatures": [a]})
+            # Crash files without a target binary were never tried: keep
+            # both reports even when nothing else reproduced.
+            Path(tmp, triage.UNEVALUATED).write_text("1\n")
+            self.assertEqual(triage.main(["meta", "--triage", tmp, "--out", str(out)]), 0)
+            self.assertEqual(
+                json.loads(out.read_text()), {"actionable": True, "retires": False, "signatures": [a]}
+            )
+            Path(tmp, "findings.json").write_text("[]")
+            self.assertEqual(triage.main(["meta", "--triage", tmp, "--out", str(out)]), 0)
+            self.assertEqual(json.loads(out.read_text()), {"actionable": True, "retires": False})
+
+    def test_a_crash_without_a_binary_is_marked_unevaluated(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            crash = Path(tmp, "artifacts", "gone_target", "address", "crash-1")
+            crash.parent.mkdir(parents=True)
+            crash.write_bytes(b"x")
+            out = Path(tmp, "out")
+            build = Path(tmp, "build")
+            build.mkdir()
+            argv = ["reproduce", "--build-out", str(build), "--artifacts", str(crash.parents[2]), "--out", str(out)]
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(triage.main(argv), 0)
+            self.assertEqual(json.loads((out / "findings.json").read_text()), [])
+            self.assertEqual((out / triage.UNEVALUATED).read_text(), "1\n")
+            self.assertIn("without a binary", (out / "reproduce.log").read_text())
 
     def test_advisory_report_link_is_volatile(self) -> None:
         a = triage.render_advisory(_finding(), _boundaries()["granted_http"], None, "c", "https://run/1", "https://d/sealed/1", b"x")

@@ -94,8 +94,9 @@ whether an open alert needs them, and names no advisory.
   of its run, which it has already read back, off the lists. The report
   keeps its 7 days and stays readable to its run, so a re-run of a triage
   job whose filing step failed still reads it back. When the reproduce
-  step failed, the upload says `retires: false` and the crashes report
-  stays listed, since it holds the inputs a retry needs.
+  step failed, or some crash files had no target binary to try, the
+  upload says `retires: false` and both reports stay listed, since the
+  crashes report holds the inputs a retry needs.
 - **Tracked.** Every 6 hours at most, the cron lists the repository's
   advisories with a read-only token (`repository_advisories: read`),
   matches the `<!-- fuzz-crash-signature: … -->` markers to each triage
