@@ -288,11 +288,46 @@ fn review_title(raw: &str) -> Option<String> {
     (!line.is_empty()).then_some(line)
 }
 
-/// A review body as the host accepts it: entities decoded, control
+/// A guided review (Audible's questionnaire, kept as a JSON array of
+/// `{ type, question, id, answer }` by [`normalize_review_body`]) as plain
+/// text: each answered question on its own line followed by its answer,
+/// sections apart by a blank line. Any other body is returned as it is.
+fn readable_review_body(body: &str) -> String {
+    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(body) else {
+        return body.to_owned();
+    };
+    let field = |item: &Value, key: &str| {
+        item.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    let guided = items.iter().any(|item| {
+        item.is_object() && (item.get("answer").is_some() || item.get("question").is_some())
+    });
+    if !guided {
+        return body.to_owned();
+    }
+    items
+        .iter()
+        .filter_map(|item| {
+            let answer = field(item, "answer")?;
+            Some(match field(item, "question") {
+                Some(question) => format!("{question}\n{answer}"),
+                None => answer,
+            })
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// A review body as the host accepts it: entities decoded, a guided
+/// review flattened to plain text, control
 /// characters other than line breaks and tabs dropped, trimmed, within
 /// `MAX_REVIEW_TEXT_BYTES`; `None` when that leaves nothing.
 fn review_text(raw: &str) -> Option<String> {
-    let text: String = normalize_review_body(raw)
+    let text: String = readable_review_body(&normalize_review_body(raw))
         .chars()
         .filter(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'))
         .collect();

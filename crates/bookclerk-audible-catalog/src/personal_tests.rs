@@ -182,3 +182,25 @@ fn finished_events_name_the_manual_mark_and_its_time() {
     );
     assert_eq!(finished_start_date(0), "1970-01-01T00:00:00.000Z");
 }
+
+#[test]
+fn a_guided_review_reads_as_questions_and_answers() {
+    let guided = json!([
+        {"type": "text", "question": "Why?", "id": "q1", "answer": "Because &amp; so"},
+        {"type": "text", "question": "Skipped", "id": "q2", "answer": ""},
+        {"type": "text", "id": "q3", "answer": "Bare answer"}
+    ])
+    .to_string();
+    let body = serde_json::to_vec(&json!({ "review_list": [{ "body": guided }] })).unwrap();
+    let review = parse_user_review(&body).unwrap().unwrap();
+    assert_eq!(
+        review.text.as_deref(),
+        Some("Why?\nBecause & so\n\nBare answer")
+    );
+    // A body that only looks like JSON stays as written.
+    let body = br#"{"review_list":[{"body":"[1, 2] is a list"}]}"#;
+    assert_eq!(
+        parse_user_review(body).unwrap().unwrap().text.as_deref(),
+        Some("[1, 2] is a list")
+    );
+}

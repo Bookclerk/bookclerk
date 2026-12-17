@@ -206,14 +206,17 @@ pub fn check(data: &[u8]) {
                                 s.chars().any(|c| !c.is_whitespace() && !c.is_control())
                             })
                     };
-                    // Entities may decode to nothing printable, so only a
-                    // body of plain letters must survive.
+                    // Entities may decode to nothing printable, and a guided
+                    // review may hold no answer, so only a body of plain
+                    // letters must survive.
                     let plain = |key: &str| {
                         first
                             .and_then(|e| e.get(key))
                             .and_then(Value::as_str)
                             .is_some_and(|s| {
-                                s.chars().any(|c| c.is_ascii_alphanumeric()) && !s.contains('&')
+                                s.chars().any(|c| c.is_ascii_alphanumeric())
+                                    && !s.contains('&')
+                                    && !s.trim_start().starts_with('[')
                             })
                     };
                     assert!(
@@ -259,9 +262,15 @@ pub fn check(data: &[u8]) {
             });
         }
     }
+    let mut checks: Vec<Vec<PersonalStateEntry>> = entries
+        .chunks(bookclerk_plugin_abi::MAX_PERSONAL_STATE_BATCH)
+        .map(<[PersonalStateEntry]>::to_vec)
+        .collect();
+    // The review is checked in a reply of its own, so its stand-in id can't
+    // repeat an ASIN the other lists named.
     if let Ok(Some(r)) = &review {
         let id = "B0REVIEW00".to_owned();
-        entries.push(PersonalStateEntry {
+        checks.push(vec![PersonalStateEntry {
             product_id: id,
             rating_overall: r.overall,
             rating_performance: r.performance,
@@ -271,9 +280,9 @@ pub fn check(data: &[u8]) {
             review_text: r.text.clone(),
             review_changed_at_unix_ms: Some(r.changed_at_ms),
             ..PersonalStateEntry::default()
-        });
+        }]);
     }
-    for part in entries.chunks(bookclerk_plugin_abi::MAX_PERSONAL_STATE_BATCH) {
+    for part in &checks {
         let ids: Vec<String> = part.iter().map(|e| e.product_id.clone()).collect();
         let result = ReadPersonalStateResult {
             entries: part.to_vec(),
