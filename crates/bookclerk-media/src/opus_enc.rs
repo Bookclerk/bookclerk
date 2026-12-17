@@ -497,7 +497,7 @@ mod tests {
             "{frames}"
         );
         let record = bookclerk_tags::read_all(&bytes).expect("tags");
-        assert_eq!(record.codec, Some(bookclerk_tags::AudioCodec::Opus));
+        assert_eq!(record.codec(), Some(bookclerk_tags::AudioCodec::Opus));
         // The granule position ends the stream at the last real sample.
         assert_eq!(record.duration.map(|d| d.ms), Some(250));
     }

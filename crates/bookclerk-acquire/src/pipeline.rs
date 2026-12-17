@@ -3183,15 +3183,15 @@ async fn already_encoded(req: &AcquireRequest, paths: &[&Path], wanted: Encoded)
         else {
             return false;
         };
-        if record.codec != Some(wanted.codec) {
+        if record.codec() != Some(wanted.codec) {
             return false;
         }
-        if wanted.mono && record.format.channels != Some(1) {
+        if wanted.mono && record.format().channels != Some(1) {
             return false;
         }
         if let Some(ceiling) = req.options.max_sample_rate {
             if record
-                .format
+                .format()
                 .sample_rate_hz
                 .is_none_or(|rate| rate > ceiling)
             {
@@ -3457,7 +3457,7 @@ async fn probe_scratch_audio(
             lossless: probe.lossless,
             source_store: None,
         },
-        record.codec,
+        record.codec(),
     ))
 }
 
@@ -6655,7 +6655,7 @@ mod tests {
             )
             .await
             .unwrap()
-            .format
+            .format()
             .channels
             == Some(1);
         assert_eq!(

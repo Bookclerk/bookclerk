@@ -221,6 +221,107 @@ pub fn tagged_m4b_with_sample_entry(kind: &[u8; 4], child: &[u8]) -> Vec<u8> {
     [ftyp, mdat, moov].concat()
 }
 
+/// One audio track of [`multitrack_m4b`].
+#[derive(Debug, Clone)]
+pub struct FixtureTrack {
+    /// `tkhd` track id.
+    pub id: u32,
+    /// Whether `tkhd` marks the track enabled.
+    pub enabled: bool,
+    /// `tkhd` alternate group.
+    pub alt_group: u16,
+    /// The three-letter `mdhd` language.
+    pub language: [u8; 3],
+    /// An `elng` tag, when the track carries one.
+    pub extended_language: Option<&'static str>,
+    /// A `udta/name`, when the track carries one.
+    pub name: Option<&'static str>,
+    /// A `udta/kind` MPEG-DASH role value, when the track carries one.
+    pub dash_role: Option<&'static str>,
+    /// The `tkhd` duration in the movie's 1 kHz timescale.
+    pub duration_ms: u32,
+    /// The average bitrate a `btrt` box states, when there is one.
+    pub btrt_bits: Option<u32>,
+}
+
+/// An M4B holding one AAC-LC audio track per entry of `tracks`, in order,
+/// with no chapters or tags. The movie lasts as long as the longest track.
+///
+/// # Panics
+///
+/// Never: the fixed sizes all fit their fields.
+#[must_use]
+pub fn multitrack_m4b(tracks: &[FixtureTrack]) -> Vec<u8> {
+    let ftyp = mp4_box(b"ftyp", b"M4B \0\0\0\0M4B mp42isom");
+    let mdat = mp4_box(b"mdat", &[0xAAu8; 256]);
+    let longest = tracks.iter().map(|t| t.duration_ms).max().unwrap_or(0);
+    let mut mvhd = vec![0u8; 96];
+    mvhd[8..12].copy_from_slice(&1000u32.to_be_bytes());
+    mvhd[12..16].copy_from_slice(&longest.to_be_bytes());
+    let mut moov = full(b"mvhd", 0, &mvhd);
+    for track in tracks {
+        let mut tkhd = vec![0u8; 80];
+        tkhd[8..12].copy_from_slice(&track.id.to_be_bytes());
+        tkhd[16..20].copy_from_slice(&track.duration_ms.to_be_bytes());
+        tkhd[30..32].copy_from_slice(&track.alt_group.to_be_bytes());
+        let flags = if track.enabled { 0x0F } else { 0x0E };
+        let mut tkhd_box = full(b"tkhd", 0, &tkhd);
+        tkhd_box[11] = flags;
+
+        let mut mdhd = vec![0u8; 20];
+        mdhd[8..12].copy_from_slice(&44_100u32.to_be_bytes());
+        let packed = track
+            .language
+            .iter()
+            .fold(0u16, |acc, letter| (acc << 5) | (u16::from(*letter) - 0x60));
+        mdhd[16..18].copy_from_slice(&packed.to_be_bytes());
+        let mut mdia = full(b"mdhd", 0, &mdhd);
+        if let Some(tag) = track.extended_language {
+            let mut body = tag.as_bytes().to_vec();
+            body.push(0);
+            mdia.extend(full(b"elng", 0, &body));
+        }
+        let mut hdlr = vec![0u8; 4];
+        hdlr.extend_from_slice(b"soun");
+        hdlr.extend_from_slice(&[0u8; 13]);
+        mdia.extend(full(b"hdlr", 0, &hdlr));
+
+        let mut mp4a = vec![0u8; 28];
+        mp4a[7] = 1;
+        mp4a[16..18].copy_from_slice(&2u16.to_be_bytes());
+        mp4a[18..20].copy_from_slice(&16u16.to_be_bytes());
+        mp4a[24..28].copy_from_slice(&(44_100u32 << 16).to_be_bytes());
+        mp4a.extend(full(b"esds", 0, &es_descriptor(&[0x12, 0x10])));
+        if let Some(bits) = track.btrt_bits {
+            let mut btrt = vec![0u8; 8];
+            btrt.extend_from_slice(&bits.to_be_bytes());
+            mp4a.extend(mp4_box(b"btrt", &btrt));
+        }
+        let mut stsd = 1u32.to_be_bytes().to_vec();
+        stsd.extend_from_slice(&mp4_box(b"mp4a", &mp4a));
+        let stbl = mp4_box(b"stbl", &full(b"stsd", 0, &stsd));
+        mdia.extend(mp4_box(b"minf", &stbl));
+
+        let mut udta = Vec::new();
+        if let Some(name) = track.name {
+            udta.extend(mp4_box(b"name", name.as_bytes()));
+        }
+        if let Some(role) = track.dash_role {
+            let mut body = b"urn:mpeg:dash:role:2011\0".to_vec();
+            body.extend_from_slice(role.as_bytes());
+            body.push(0);
+            udta.extend(full(b"kind", 0, &body));
+        }
+        let mut trak = tkhd_box;
+        trak.extend(mp4_box(b"mdia", &mdia));
+        if !udta.is_empty() {
+            trak.extend(mp4_box(b"udta", &udta));
+        }
+        moov.extend(mp4_box(b"trak", &trak));
+    }
+    [ftyp, mdat, mp4_box(b"moov", &moov)].concat()
+}
+
 /// A tagged MP3: an ID3v2.4 tag and a few silent frames.
 ///
 /// # Panics
@@ -435,5 +536,52 @@ pub fn tagged_ogg_opus() -> Vec<u8> {
     file.extend(ogg_page(0, 0, 0x4243_4C4B, &[&tags]));
     // One silent packet (TOC byte only) on the last page.
     file.extend(ogg_page(0x04, 312 + 480_000, 0x4243_4C4B, &[&[0xF8]]));
+    file
+}
+
+/// An Ogg file multiplexing two Opus streams, English then German (each
+/// naming its `LANGUAGE`), with a Skeleton-like stream of another kind
+/// between them that the reader skips. The English stream lasts 10 s and
+/// the German one 12 s, both past a 312-sample pre-skip.
+///
+/// # Panics
+///
+/// Never: the fixed sizes all fit their fields.
+#[must_use]
+pub fn two_language_ogg_opus() -> Vec<u8> {
+    let head = || {
+        let mut head = b"OpusHead".to_vec();
+        head.extend_from_slice(&[1, 2]);
+        head.extend_from_slice(&312u16.to_le_bytes());
+        head.extend_from_slice(&48_000u32.to_le_bytes());
+        head.extend_from_slice(&0i16.to_le_bytes());
+        head.push(0);
+        head
+    };
+    let tags = |items: &[&str]| {
+        let mut tags = b"OpusTags".to_vec();
+        tags.extend(comments(items));
+        tags
+    };
+    let (en, other, de) = (0x0000_0E01_u32, 0x0000_0B02_u32, 0x0000_0D03_u32);
+    let mut file = ogg_page(0x02, 0, en, &[&head()]);
+    file.extend(ogg_page(0x02, 0, other, &[b"fishead\0rest"]));
+    file.extend(ogg_page(0x02, 0, de, &[&head()]));
+    file.extend(ogg_page(
+        0,
+        0,
+        en,
+        &[&tags(&["TITLE=The Book", "LANGUAGE=en"])],
+    ));
+    file.extend(ogg_page(0, 0, other, &[b"\0"]));
+    file.extend(ogg_page(
+        0,
+        0,
+        de,
+        &[&tags(&["TITLE=Das Buch", "LANGUAGE=de"])],
+    ));
+    file.extend(ogg_page(0x04, 312 + 480_000, en, &[&[0xF8]]));
+    file.extend(ogg_page(0x04, 0, other, &[b"\0"]));
+    file.extend(ogg_page(0x04, 312 + 576_000, de, &[&[0xF8]]));
     file
 }

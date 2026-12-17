@@ -1,18 +1,22 @@
-//! Ogg files holding Opus (RFC 7845) or Vorbis: the first logical stream's
-//! identification and comment headers, and the last page's granule
-//! position for the running time.
+//! Ogg files holding Opus (RFC 7845) or Vorbis: each logical stream's
+//! identification and comment headers, and its last granule position for
+//! the running time.
 //!
-//! The header packets come first in the stream, so only the pages that
-//! carry them are read, plus the file's last page. Pages of other logical
-//! streams (a multiplexed file) are skipped. Page checksums are not
-//! verified: a damaged page gives wrong text, never a read outside the
-//! file.
+//! A multiplexed file begins every logical stream on the pages at its
+//! start; each Opus or Vorbis stream becomes one [`crate::AudioStream`],
+//! and the first is the default whose comments (text, chapters, cover)
+//! describe the file. Streams of other kinds (Skeleton, video) are
+//! skipped, as are streams chained after the first group. The header
+//! packets come first in each stream, so only the pages that carry them
+//! are read, plus the file's last page. Page checksums are not verified: a
+//! damaged page gives wrong text, never a read outside the file.
 
 use crate::cache::{Miss, Source, Step};
 use crate::flac;
 use crate::text::RecordBuilder;
 use crate::{
-    AudioCodec, AudioFormat, ByteSpan, Container, Duration, DurationPrecision, TagError, TagRecord,
+    AudioCodec, AudioFormat, AudioStream, ByteSpan, Container, Duration, DurationPrecision,
+    StreamRole, TagError, TagField, TagRecord, MAX_STREAMS,
 };
 
 /// Container name in errors.
@@ -119,7 +123,7 @@ enum Codec {
     },
 }
 
-/// The first logical stream's header packets and where they lie.
+/// One logical stream's header packets and where they lie.
 struct Headers {
     /// The identification and comment packets.
     packets: [Vec<u8>; 2],
@@ -133,67 +137,127 @@ struct Headers {
 
 /// Reads an Ogg file.
 pub(crate) fn read(src: &Source<'_>) -> Step<TagRecord> {
-    let Headers {
-        packets,
-        comment_pages,
-        serial,
-        audio_at,
-    } = header_packets(src)?;
-    let [identification, comment] = packets;
-    let codec = identify(&identification)?;
-    let body = match codec {
-        Codec::Opus { .. } => comment.strip_prefix(b"OpusTags"),
-        Codec::Vorbis { .. } => comment.strip_prefix(b"\x03vorbis"),
-    }
-    .ok_or_else(|| malformed("second packet is not a comment header"))?;
-
     let mut builder = RecordBuilder::new(Container::Ogg);
-    builder.codec = Some(match codec {
-        Codec::Opus { .. } => AudioCodec::Opus,
-        Codec::Vorbis { .. } => AudioCodec::Vorbis,
-    });
-    builder.format = head_format(&identification);
-    for span in comment_pages {
-        builder.region(span);
+    let mut primary = true;
+    for serial in beginning_serials(src)? {
+        let Headers {
+            packets,
+            comment_pages,
+            serial,
+            audio_at,
+        } = header_packets(src, serial)?;
+        let [identification, comment] = packets;
+        let codec = match identify(&identification) {
+            Ok(codec) => codec,
+            // A Skeleton or video stream beside the audio is not audio.
+            Err(Miss::Fail(TagError::Unsupported)) => continue,
+            Err(other) => return Err(other),
+        };
+        let body = match codec {
+            Codec::Opus { .. } => comment.strip_prefix(b"OpusTags"),
+            Codec::Vorbis { .. } => comment.strip_prefix(b"\x03vorbis"),
+        }
+        .ok_or_else(|| malformed("second packet is not a comment header"))?;
+        // The first audio stream's comments describe the file; another
+        // stream's are read only for its language.
+        let mut scratch = RecordBuilder::new(Container::Ogg);
+        let comments = if primary { &mut builder } else { &mut scratch };
+        if primary {
+            for span in comment_pages {
+                comments.region(span);
+            }
+        }
+        let pictures = flac::read_comments(body, comments)?;
+        let language = comments.first_value(&TagField::Language).map(str::to_owned);
+        if primary {
+            let cover = pictures
+                .iter()
+                .find(|(kind, _)| *kind == FRONT_COVER)
+                .or_else(|| pictures.first());
+            if let Some((_, data)) = cover {
+                // Base64 inside a comment: the bytes are nowhere in the
+                // file as is.
+                builder.cover(data, None);
+            }
+        }
+        let start = match codec {
+            Codec::Opus { .. } => opus_initial_granule(src, audio_at, serial)?,
+            Codec::Vorbis { .. } => 0,
+        };
+        let duration = last_granule(src, serial)?
+            .and_then(|granule| duration(codec, granule.checked_sub(start)?));
+        if primary {
+            builder.duration = duration;
+        }
+        builder.stream(AudioStream {
+            track_ref: u64::from(serial),
+            language,
+            name: None,
+            role: StreamRole::Main,
+            is_default: primary,
+            alt_group: None,
+            codec: Some(match codec {
+                Codec::Opus { .. } => AudioCodec::Opus,
+                Codec::Vorbis { .. } => AudioCodec::Vorbis,
+            }),
+            format: head_format(&identification),
+            bitrate_kbps: None,
+            duration,
+        });
+        primary = false;
     }
-    let pictures = flac::read_comments(body, &mut builder)?;
-    let cover = pictures
-        .iter()
-        .find(|(kind, _)| *kind == FRONT_COVER)
-        .or_else(|| pictures.first());
-    if let Some((_, data)) = cover {
-        // Base64 inside a comment: the bytes are nowhere in the file as is.
-        builder.cover(data, None);
+    if primary {
+        // No stream was Opus or Vorbis.
+        return Err(Miss::Fail(TagError::Unsupported));
     }
-    let start = match codec {
-        Codec::Opus { .. } => opus_initial_granule(src, audio_at, serial)?,
-        Codec::Vorbis { .. } => 0,
-    };
-    builder.duration =
-        last_granule(src, serial)?.and_then(|granule| duration(codec, granule.checked_sub(start)?));
     builder.finish(src)
 }
 
-/// The first two packets of the first logical stream and where they lie
-/// ([`Headers`]).
+/// The serials of the logical streams the file begins with: every
+/// beginning-of-stream page before the first page that is not one (RFC
+/// 3533 groups them first), at most [`MAX_STREAMS`] plus one, so a few
+/// non-audio streams beside a full set of audio ones still fit.
 ///
 /// # Errors
 ///
 /// A malformed failure when the file does not start with a beginning-of-
-/// stream page, a page runs past the end, or the packets take more than
-/// [`MAX_HEADER_PAGES`] pages or [`crate::MAX_FETCH_BYTES`] bytes.
-fn header_packets(src: &Source<'_>) -> Step<Headers> {
-    let first = page(src, 0)?;
-    if first.flags & BEGINNING_OF_STREAM == 0 {
+/// stream page.
+fn beginning_serials(src: &Source<'_>) -> Step<Vec<u32>> {
+    let mut serials = Vec::new();
+    let mut at = 0u64;
+    while serials.len() <= MAX_STREAMS && at < src.size {
+        let page = page(src, at)?;
+        if page.flags & BEGINNING_OF_STREAM == 0 {
+            break;
+        }
+        if !serials.contains(&page.serial) {
+            serials.push(page.serial);
+        }
+        at = page.end();
+    }
+    if serials.is_empty() {
         return Err(malformed("first page does not begin a stream"));
     }
-    let serial = first.serial;
+    Ok(serials)
+}
+
+/// The first two packets of logical stream `serial` and where they lie
+/// ([`Headers`]).
+///
+/// # Errors
+///
+/// A malformed failure when a page runs past the end, the stream's first
+/// page continues a packet or a later one begins the stream again, or the
+/// packets take more than [`MAX_HEADER_PAGES`] pages or
+/// [`crate::MAX_FETCH_BYTES`] bytes.
+fn header_packets(src: &Source<'_>, serial: u32) -> Step<Headers> {
     let mut packets: Vec<Vec<u8>> = Vec::with_capacity(2);
     let mut current: Vec<u8> = Vec::new();
     let mut comment_pages = Vec::new();
     let mut at = 0u64;
+    let mut seen = 0usize;
     let limit = usize::try_from(crate::MAX_FETCH_BYTES).unwrap_or(usize::MAX);
-    for index in 0..MAX_HEADER_PAGES {
+    for _ in 0..MAX_HEADER_PAGES {
         let page = page(src, at)?;
         let page_span = ByteSpan {
             offset: at,
@@ -201,14 +265,18 @@ fn header_packets(src: &Source<'_>) -> Step<Headers> {
         };
         at = page.end();
         if page.serial != serial {
+            if at >= src.size {
+                return Err(malformed("stream ends inside its headers"));
+            }
             continue;
         }
-        if index == 0 && page.flags & CONTINUED != 0 {
+        if seen == 0 && page.flags & CONTINUED != 0 {
             return Err(malformed("first packet continues a missing page"));
         }
-        if index > 0 && page.flags & BEGINNING_OF_STREAM != 0 {
+        if seen > 0 && page.flags & BEGINNING_OF_STREAM != 0 {
             return Err(malformed("stream begins twice"));
         }
+        seen += 1;
         // Whether bytes of the comment packet (the second) lie on this page.
         let mut holds_comment = packets.len() == 1;
         let body = src.bytes(page.body_at, page.body_len, NAME)?;
@@ -533,12 +601,46 @@ mod tests {
     use crate::{read_all, PictureFormat, TagField};
 
     #[test]
+    fn every_opus_stream_of_a_multiplexed_file_is_a_stream() {
+        let file = crate::fixtures::two_language_ogg_opus();
+        let record = read_all(&file).expect("record");
+        let size = u64::try_from(file.len()).expect("len");
+        record.validate(size).expect("valid");
+        assert_eq!(drive(&file).expect("driven"), record);
+        // The Skeleton-like stream is skipped; English is first and
+        // default, and its comments describe the file.
+        assert_eq!(record.streams.len(), 2);
+        let [en, de] = [&record.streams[0], &record.streams[1]];
+        assert!(en.is_default && !de.is_default);
+        assert_eq!(en.track_ref, 0x0E01);
+        assert_eq!(de.track_ref, 0x0D03);
+        assert_eq!(en.language.as_deref(), Some("en"));
+        assert_eq!(de.language.as_deref(), Some("de"));
+        assert_eq!(en.codec, Some(AudioCodec::Opus));
+        assert_eq!(en.duration.map(|d| d.ms), Some(10_000));
+        assert_eq!(de.duration.map(|d| d.ms), Some(12_000));
+        assert_eq!(record.duration.map(|d| d.ms), Some(10_000));
+        assert!(record
+            .entries
+            .iter()
+            .any(|entry| entry.field == TagField::Title && entry.value == "The Book"));
+        assert!(!record.entries.iter().any(|entry| entry.value == "Das Buch"));
+    }
+
+    #[test]
+    fn a_file_with_no_opus_or_vorbis_stream_is_unsupported() {
+        let mut file = ogg_page(0x02, 0, 7, &[b"fishead\0rest"]);
+        file.extend(ogg_page(0x04, 0, 7, &[b"\0"]));
+        assert_eq!(read_all(&file), Err(TagError::Unsupported));
+    }
+
+    #[test]
     fn reads_comments_chapters_cover_and_duration() {
         let file = tagged_ogg_opus();
         let record = drive(&file).expect("read");
         assert_eq!(record, read_all(&file).expect("read all"));
         assert_eq!(record.container, Container::Ogg);
-        assert_eq!(record.codec, Some(AudioCodec::Opus));
+        assert_eq!(record.codec(), Some(AudioCodec::Opus));
         assert_eq!(record.entries[0].field, TagField::Title);
         assert_eq!(record.entries[0].value, "The Book");
         assert!(record
@@ -550,7 +652,7 @@ mod tests {
         // 48,000 * 10 samples past a 312-sample pre-skip.
         assert_eq!(record.duration.map(|d| d.ms), Some(10_000));
         assert_eq!(
-            record.format,
+            record.format(),
             crate::AudioFormat {
                 channels: Some(2),
                 sample_rate_hz: Some(48_000),
@@ -576,7 +678,7 @@ mod tests {
         ] {
             let file = std::fs::read(corpus.join(name)).expect(name);
             let record = drive(&file).unwrap_or_else(|err| panic!("{name}: {err}"));
-            assert_eq!(record.codec, Some(codec), "{name}");
+            assert_eq!(record.codec(), Some(codec), "{name}");
             let ms = record.duration.expect("duration").ms;
             assert!((240..=270).contains(&ms), "{name}: {ms} ms");
         }
@@ -596,10 +698,10 @@ mod tests {
         file.extend(ogg_page(0, 0, 7, &[&comment]));
         file.extend(ogg_page(0x04, 44_100, 7, &[&[0u8; 10]]));
         let record = drive(&file).expect("read");
-        assert_eq!(record.codec, Some(AudioCodec::Vorbis));
+        assert_eq!(record.codec(), Some(AudioCodec::Vorbis));
         assert_eq!(record.duration.map(|d| d.ms), Some(2_000));
         assert_eq!(
-            record.format,
+            record.format(),
             crate::AudioFormat {
                 channels: Some(2),
                 sample_rate_hz: Some(22_050),
