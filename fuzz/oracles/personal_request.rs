@@ -32,6 +32,12 @@
 //!   finishing alone puts the work on `read`, unfinishing alone takes it
 //!   off `read` (and only off `read`), `read` alone marks it finished, and
 //!   any other shelf or none alone marks it unfinished.
+//! - `g`: the rest is a work-state edit carrying only its rating fields,
+//!   read by [`parse_work_state_ratings`]. Accepted exactly when it is one
+//!   JSON object, no key repeated, whose keys are among `rating_overall`,
+//!   `rating_performance` and `rating_story`, each `null` (cleared) or a
+//!   number equal to one of the ten half stars 0.5, 1, ..., 5 (set to that
+//!   value); a field left out is kept.
 //! - `s`: the rest is the body of
 //!   `POST /api/portal/sources/{source}/connections/{account_id}/personal-sync`,
 //!   read by [`parse_personal_sync_request`]. Accepted exactly when it is
@@ -42,8 +48,9 @@
 //! first byte is not checked.
 
 use bookclerk_library::{
-    parse_personal_sync_request, parse_review_request, parse_work_state_reading,
-    parse_work_state_review, CheckedReviewEdit, FieldEdit, LibraryError, ReadingShelf,
+    parse_personal_sync_request, parse_review_request, parse_work_state_ratings,
+    parse_work_state_reading, parse_work_state_review, CheckedReviewEdit, FieldEdit, LibraryError,
+    ReadingShelf,
 };
 use serde_json::Value;
 
@@ -80,6 +87,7 @@ pub fn check(data: &[u8]) -> bool {
         b'r' => check_review(rest),
         b'w' => check_work_state(rest),
         b'd' => check_reading(rest),
+        b'g' => check_ratings(rest),
         b's' => check_sync(rest),
         _ => false,
     }
@@ -324,6 +332,54 @@ fn check_reading(data: &[u8]) -> bool {
     assert_eq!(settled.reading_status, shelf, "{shown:?} over {current:?}");
     assert_eq!(settled.started_on, started, "{shown:?}");
     assert_eq!(settled.finished_on, ended, "{shown:?}");
+    true
+}
+
+/// The half stars a rating may be, listed rather than computed.
+const HALF_STARS: [f64; 10] = [0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0];
+
+/// What the oracle expects of a rating edit's fields: the overall,
+/// narration and story edits; `None` when it must be refused.
+fn want_ratings(fields: &[(String, Tree)]) -> Option<[FieldEdit<f64>; 3]> {
+    if !keys_once(fields) {
+        return None;
+    }
+    let mut edits = [FieldEdit::Keep, FieldEdit::Keep, FieldEdit::Keep];
+    for (key, value) in fields {
+        let slot = match key.as_str() {
+            "rating_overall" => 0,
+            "rating_performance" => 1,
+            "rating_story" => 2,
+            _ => return None,
+        };
+        edits[slot] = match value {
+            Tree::Leaf(Value::Null) => FieldEdit::Clear,
+            Tree::Leaf(Value::Number(n)) => {
+                let n = n.as_f64()?;
+                FieldEdit::Set(*HALF_STARS.iter().find(|star| **star == n)?)
+            }
+            _ => return None,
+        };
+    }
+    Some(edits)
+}
+
+/// Checks one work-state edit carrying only its rating fields.
+fn check_ratings(data: &[u8]) -> bool {
+    let got = parse_work_state_ratings(data);
+    let want = parse_tree(data).and_then(|tree| match tree {
+        Tree::Object(fields) => want_ratings(&fields),
+        Tree::Leaf(_) | Tree::Array => None,
+    });
+    let Some([overall, performance, story]) = want else {
+        assert_refused(&got, data);
+        return false;
+    };
+    let shown = String::from_utf8_lossy(data);
+    let checked = got.unwrap_or_else(|err| panic!("{shown:?} refused: {err:?}"));
+    assert_eq!(checked.overall, overall, "{shown:?}");
+    assert_eq!(checked.performance, performance, "{shown:?}");
+    assert_eq!(checked.story, story, "{shown:?}");
     true
 }
 

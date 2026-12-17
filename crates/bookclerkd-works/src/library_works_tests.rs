@@ -936,18 +936,6 @@ fn tags_collapse_whitespace_and_clear_when_empty() {
     );
     assert!(tags_edit(Some(Some("bad\u{7}tag".into()))).is_err());
     assert!(tags_edit(Some(Some("y".repeat(1025)))).is_err());
-    assert_eq!(rating_edit("r", None).expect("keep"), FieldEdit::Keep);
-    assert!(rating_edit("r", Some(Some(f64::NAN))).is_err());
-    assert!(rating_edit("r", Some(Some(-0.5))).is_err());
-    assert!(
-        rating_edit("r", Some(Some(0.0))).is_err(),
-        "half a star is the least"
-    );
-    assert!(rating_edit("r", Some(Some(2.25))).is_err());
-    assert_eq!(
-        rating_edit("r", Some(Some(3.5))).expect("half star"),
-        FieldEdit::Set(3.5)
-    );
 }
 
 #[test]

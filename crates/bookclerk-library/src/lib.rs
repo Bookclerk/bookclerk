@@ -285,9 +285,10 @@ pub use store::{
         StoreTerms, TitlePlan,
     },
     personal_request::{
-        parse_personal_sync_request, parse_review_request, parse_work_state_reading,
-        parse_work_state_review, CheckedReading, CheckedReview, CheckedReviewEdit, ReadingRequest,
-        ReviewEdit, ReviewRequest, SettledReading,
+        parse_personal_sync_request, parse_review_request, parse_work_state_ratings,
+        parse_work_state_reading, parse_work_state_review, CheckedRatings, CheckedReading,
+        CheckedReview, CheckedReviewEdit, RatingsRequest, ReadingRequest, ReviewEdit,
+        ReviewRequest, SettledReading,
     },
     playback::{
         reaches_end, Bookmark, NewPlaybackSession, PlaybackChange, PlaybackEdition, PlaybackEvent,

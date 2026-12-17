@@ -1,16 +1,18 @@
 //! What a patron sends about their store sync, reading and reviews, read
 //! sans IO.
 //!
-//! The `review` object and the reading fields (`is_finished`,
-//! `reading_status`, `started_on`, `finished_on`) of
+//! The `review` object, the rating fields (`rating_overall`,
+//! `rating_performance`, `rating_story`) and the reading fields
+//! (`is_finished`, `reading_status`, `started_on`, `finished_on`) of
 //! `PUT /api/library/works/{id}/state`, and the body of
 //! `POST /api/portal/sources/{source}/connections/{account_id}/personal-sync`,
 //! are a signed-in patron's bytes. The routes read them as
 //! [`ReviewRequest`] (then [`ReviewRequest::validate`]), as
+//! [`RatingsRequest`] (then [`RatingsRequest::validate`]), as
 //! [`ReadingRequest`] (then [`ReadingRequest::validate`] and
 //! [`CheckedReading::settle`]) and with [`parse_personal_sync_request`];
-//! [`parse_review_request`] and [`parse_work_state_reading`] do the same
-//! over raw bytes. The `personal_request` fuzz target and its corpus replay
+//! [`parse_review_request`], [`parse_work_state_ratings`] and
+//! [`parse_work_state_reading`] do the same over raw bytes. The `personal_request` fuzz target and its corpus replay
 //! drive them (`docs/contributing/fuzzing.md`).
 
 use std::marker::PhantomData;
@@ -445,6 +447,121 @@ pub fn parse_work_state_reading(
     Ok(request.validate()?.settle(current))
 }
 
+/// The rating fields of a work-state edit, as sent. A field left out keeps
+/// its stored value; `null` clears it.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct RatingsRequest {
+    /// `rating_overall`: 0.5 to 5 in half stars.
+    pub overall: Option<Option<f64>>,
+    /// `rating_performance`: the narration, 0.5 to 5 in half stars.
+    pub performance: Option<Option<f64>>,
+    /// `rating_story`: 0.5 to 5 in half stars.
+    pub story: Option<Option<f64>>,
+}
+
+/// A [`RatingsRequest`] whose ratings passed their checks.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CheckedRatings {
+    /// The overall rating's edit.
+    pub overall: FieldEdit<f64>,
+    /// The narration rating's edit.
+    pub performance: FieldEdit<f64>,
+    /// The story rating's edit.
+    pub story: FieldEdit<f64>,
+}
+
+/// Checks one rating and maps it to its edit.
+///
+/// # Arguments
+///
+/// * `name` - The field's wire name, for the error message.
+/// * `value` - The field as sent.
+///
+/// # Errors
+///
+/// Returns [`LibraryError::Invalid`] when the rating is not a whole or
+/// half star from 0.5 to 5.
+fn rating_edit(name: &str, value: Option<Option<f64>>) -> Result<FieldEdit<f64>> {
+    match value {
+        None => Ok(FieldEdit::Keep),
+        Some(None) => Ok(FieldEdit::Clear),
+        Some(Some(rating))
+            if rating.is_finite()
+                && (0.5..=5.0).contains(&rating)
+                && (rating * 2.0).fract() == 0.0 =>
+        {
+            Ok(FieldEdit::Set(rating))
+        }
+        Some(Some(_)) => Err(LibraryError::Invalid(format!(
+            "{name} must be from 0.5 to 5 in half stars"
+        ))),
+    }
+}
+
+impl RatingsRequest {
+    /// Checks the three ratings.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Invalid`] when a rating is not a whole or
+    /// half star from 0.5 to 5.
+    pub fn validate(self) -> Result<CheckedRatings> {
+        Ok(CheckedRatings {
+            overall: rating_edit("rating_overall", self.overall)?,
+            performance: rating_edit("rating_performance", self.performance)?,
+            story: rating_edit("rating_story", self.story)?,
+        })
+    }
+}
+
+/// A work-state edit that carries only its rating fields.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkStateRatingFields {
+    /// `rating_overall`; `null` clears it.
+    #[serde(default, deserialize_with = "present")]
+    rating_overall: Option<Option<f64>>,
+    /// `rating_performance`; `null` clears it.
+    #[serde(default, deserialize_with = "present")]
+    rating_performance: Option<Option<f64>>,
+    /// `rating_story`; `null` clears it.
+    #[serde(default, deserialize_with = "present")]
+    rating_story: Option<Option<f64>>,
+}
+
+/// Reads and checks the rating fields of a work-state edit, as the
+/// work-state route does (it reads the same fields into a
+/// [`RatingsRequest`] and runs its `validate`).
+///
+/// # Arguments
+///
+/// * `body` - The edit's bytes.
+///
+/// # Errors
+///
+/// Returns [`LibraryError::Invalid`] for bytes that are not one JSON object
+/// whose keys are among `rating_overall`, `rating_performance` and
+/// `rating_story`, each `null` or a whole or half star from 0.5 to 5 and
+/// written at most once.
+pub fn parse_work_state_ratings(body: &[u8]) -> Result<CheckedRatings> {
+    /// The body, read only from an object.
+    struct Body(RatingsRequest);
+    impl<'de> Deserialize<'de> for Body {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+            let fields: WorkStateRatingFields = d.deserialize_map(ObjectOnly(PhantomData))?;
+            Ok(Self(RatingsRequest {
+                overall: fields.rating_overall,
+                performance: fields.rating_performance,
+                story: fields.rating_story,
+            }))
+        }
+    }
+    serde_json::from_slice::<Body>(body)
+        .map_err(|err| LibraryError::Invalid(format!("work state: {err}")))?
+        .0
+        .validate()
+}
+
 /// Reads the body of the personal-sync route.
 ///
 /// # Returns
@@ -543,6 +660,50 @@ mod tests {
             flag_and_shelf(r#"{"reading_status":"did_not_finish"}"#, None),
             (Some(false), FieldEdit::Set(DidNotFinish))
         );
+    }
+
+    /// Ratings are whole or half stars from 0.5 to 5.
+    #[test]
+    fn ratings_are_half_stars_from_a_half_to_five() {
+        let got =
+            parse_work_state_ratings(br#"{"rating_overall":4.5,"rating_story":null}"#).unwrap();
+        assert_eq!(
+            got,
+            CheckedRatings {
+                overall: FieldEdit::Set(4.5),
+                performance: FieldEdit::Keep,
+                story: FieldEdit::Clear,
+            }
+        );
+        assert_eq!(
+            parse_work_state_ratings(br#"{"rating_performance":5}"#)
+                .unwrap()
+                .performance,
+            FieldEdit::Set(5.0)
+        );
+        for bad in ["0", "0.25", "4.4", "5.5", "-1", "\"4\"", "true"] {
+            let body = format!(r#"{{"rating_overall":{bad}}}"#);
+            assert!(parse_work_state_ratings(body.as_bytes()).is_err(), "{body}");
+        }
+        for odd in [f64::NAN, f64::INFINITY, -0.5, 0.0, 2.25] {
+            let request = RatingsRequest {
+                overall: Some(Some(odd)),
+                ..RatingsRequest::default()
+            };
+            assert!(request.validate().is_err(), "{odd}");
+        }
+        let err = parse_work_state_ratings(br#"{"rating_story":4.25}"#).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "rating_story must be from 0.5 to 5 in half stars"
+        );
+        for bad in [
+            &br#"{"rating_overall":4,"rating_overall":5}"#[..],
+            br#"{"is_finished":true}"#,
+            b"[4]",
+        ] {
+            assert!(parse_work_state_ratings(bad).is_err());
+        }
     }
 
     /// A review is trimmed and its blank headline dropped.

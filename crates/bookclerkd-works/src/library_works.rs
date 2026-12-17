@@ -1672,38 +1672,6 @@ where
     Option::<T>::deserialize(deserializer).map(Some)
 }
 
-/// Checks one rating field and maps it to the store's edit.
-///
-/// # Arguments
-///
-/// * `name` - The field's wire name, for the error message.
-/// * `value` - The field as sent.
-///
-/// # Errors
-///
-/// A 400 answer when the rating is not a whole or half star from 0.5 to
-/// 5.
-fn rating_edit(
-    name: &str,
-    value: Option<Option<f64>>,
-) -> Result<bookclerk_library::FieldEdit<f64>, WorksError> {
-    use bookclerk_library::FieldEdit;
-    match value {
-        None => Ok(FieldEdit::Keep),
-        Some(None) => Ok(FieldEdit::Clear),
-        Some(Some(rating))
-            if rating.is_finite()
-                && (0.5..=5.0).contains(&rating)
-                && (rating * 2.0).fract() == 0.0 =>
-        {
-            Ok(FieldEdit::Set(rating))
-        }
-        Some(Some(_)) => Err(bad_request(format!(
-            "{name} must be from 0.5 to 5 in half stars"
-        ))),
-    }
-}
-
 /// Checks the tags field and maps it to the store's edit: whitespace runs
 /// collapse to one space and an empty value clears the tags.
 ///
@@ -1770,12 +1738,22 @@ pub(crate) async fn put_work_state(
     Json(body): Json<WorkStateEdit>,
 ) -> Result<Json<WorkStateJson>, WorksError> {
     let review = review_edit(body.review)?;
-    let rating_overall = rating_edit("rating_overall", body.rating_overall)?;
-    let rating_performance = rating_edit("rating_performance", body.rating_performance)?;
-    let rating_story = rating_edit("rating_story", body.rating_story)?;
+    // The ratings and the reading fields go through the same checks the
+    // `personal_request` fuzz target drives
+    // (`bookclerk_library::parse_work_state_ratings` and
+    // `bookclerk_library::parse_work_state_reading`).
+    let bookclerk_library::CheckedRatings {
+        overall: rating_overall,
+        performance: rating_performance,
+        story: rating_story,
+    } = bookclerk_library::RatingsRequest {
+        overall: body.rating_overall,
+        performance: body.rating_performance,
+        story: body.rating_story,
+    }
+    .validate()
+    .map_err(|err| bad_request(err.to_string()))?;
     let tags = tags_edit(body.tags)?;
-    // The reading fields go through the same checks the `personal_request`
-    // fuzz target drives (`bookclerk_library::parse_work_state_reading`).
     let reading = bookclerk_library::ReadingRequest {
         is_finished: body.is_finished,
         reading_status: body.reading_status.map(|status| status.map(Into::into)),

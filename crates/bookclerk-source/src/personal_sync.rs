@@ -302,7 +302,29 @@ async fn sync_account(
         scale: support.rating_scale,
     };
     let owners = if by_identifiers {
-        store_ref_owners(&titles, &remote)
+        // A sync of one work sees only that work's baseline: a reference
+        // the store reported for it that another title of the account
+        // already holds stays with that title.
+        let held_elsewhere = match work_id {
+            Some(_) => {
+                let new_refs: std::collections::HashSet<String> = titles
+                    .iter()
+                    .filter_map(|t| {
+                        let reported = remote.get(&t.product_id)?.store_ref.clone()?;
+                        let own = t.baseline.as_ref().and_then(|b| b.store_ref.as_deref());
+                        (!reported.is_empty() && own != Some(reported.as_str())).then_some(reported)
+                    })
+                    .collect();
+                library
+                    .personal_store_ref_holders(plugin_key, account_id, &new_refs)
+                    .await
+                    .map_err(library_error)?
+            }
+            None => HashMap::new(),
+        };
+        let mut owners = store_ref_owners(&titles, &remote);
+        owners.extend(held_elsewhere);
+        owners
     } else {
         HashMap::new()
     };

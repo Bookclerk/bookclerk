@@ -988,6 +988,63 @@ async fn one_store_entry_answers_one_work() {
     assert_eq!(rated, 1);
 }
 
+/// A sync of one work leaves a store reference another work of the account
+/// already holds with that work.
+#[tokio::test]
+async fn a_one_work_sync_keeps_a_reference_another_work_holds() {
+    let (library, user, works) = library(&["B0PS000012", "B0PS000013"]).await;
+    let (source, state) = scripted(PersonalStateSupport {
+        reads: PersonalFields {
+            ratings: true,
+            ..PersonalFields::default()
+        },
+        writes: PersonalFields {
+            ratings: true,
+            ..PersonalFields::default()
+        },
+        matching: PersonalMatch::Identifiers,
+        rating_scale: RatingScale {
+            kind: RatingScaleKind::HalfStars,
+            steps: 0,
+            dimensions: false,
+        },
+    });
+    let entry = |work: &String| PersonalStateEntry {
+        product_id: work.clone(),
+        store_ref: Some("hc-7".into()),
+        rating_steps: Some(6),
+        ratings_changed_at_unix_ms: Some(1_000),
+        ..PersonalStateEntry::default()
+    };
+    state.lock().unwrap().entries = vec![entry(&works[0])];
+    let scope = scope(&library, &source);
+    let summary = sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect("full sync");
+    assert_eq!(summary.pulled, 1, "the first work takes the reference");
+
+    state.lock().unwrap().entries = works.iter().map(entry).collect();
+    let summary = sync_personal_state(&library, &source, &scope, "riley-acct", Some(&works[1]))
+        .await
+        .expect("one-work sync");
+    assert_eq!(summary.pulled, 0, "the reference stays with the first work");
+    let titles = library
+        .personal_sync_patron_titles("audible", "riley-acct", user, None)
+        .await
+        .unwrap();
+    let holders: Vec<&str> = titles
+        .iter()
+        .filter(|t| {
+            t.baseline
+                .as_ref()
+                .and_then(|b| b.store_ref.as_deref())
+                .is_some()
+        })
+        .map(|t| t.product_id.as_str())
+        .collect();
+    assert_eq!(holders, vec![works[0].as_str()]);
+}
+
 /// A "slow down" is waited out and the call tried again, up to a limit.
 #[tokio::test]
 async fn a_rate_limited_call_is_paced_and_retried() {

@@ -620,6 +620,77 @@ impl LibraryStore {
         Ok(works)
     }
 
+    /// Which title of a store account holds each of `refs`: the product id
+    /// whose baseline keeps that store reference.
+    ///
+    /// A sync of one work (after an edit or a play) sees only that work's
+    /// baseline, so before it lets the work take a reference the store
+    /// reported for it, it asks here whether another title of the account
+    /// already holds it. Reads the account's baselines a page at a time,
+    /// and only when `refs` is not empty.
+    ///
+    /// # Arguments
+    ///
+    /// * `plugin_key` - The store plugin.
+    /// * `account_id` - The store account.
+    /// * `refs` - The store references to look for.
+    ///
+    /// # Returns
+    ///
+    /// The holding product id of each reference some baseline keeps.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn personal_store_ref_holders(
+        &self,
+        plugin_key: &str,
+        account_id: &str,
+        refs: &std::collections::HashSet<String>,
+    ) -> Result<HashMap<String, String>> {
+        let mut holders: HashMap<String, String> = HashMap::new();
+        if refs.is_empty() {
+            return Ok(holders);
+        }
+        let mut after = String::new();
+        loop {
+            let rows = bookclerk_db_exec::query_canonical(
+                self.db(),
+                &format!(
+                    "SELECT product_id, state FROM store_personal_baseline \
+                     WHERE plugin_key = ? AND account_id = ? AND product_id > ? \
+                     ORDER BY product_id LIMIT {TITLES_PAGE}"
+                ),
+                [
+                    Value::from(plugin_key),
+                    Value::from(account_id),
+                    Value::from(after.as_str()),
+                ],
+            )
+            .await
+            .map_err(LibraryError::Orm)?;
+            let count = rows.len();
+            for row in rows {
+                let product_id: String =
+                    row.try_get("", "product_id").map_err(LibraryError::Orm)?;
+                let state: String = row.try_get("", "state").map_err(LibraryError::Orm)?;
+                after.clone_from(&product_id);
+                // An unreadable baseline holds nothing, as when a sync reads it.
+                let held = serde_json::from_str::<PersonalBaseline>(&state)
+                    .ok()
+                    .and_then(|b| b.store_ref)
+                    .filter(|r| refs.contains(r));
+                if let Some(store_ref) = held {
+                    holders.entry(store_ref).or_insert(product_id);
+                }
+            }
+            if count < usize::try_from(TITLES_PAGE).unwrap_or(usize::MAX) {
+                break;
+            }
+        }
+        Ok(holders)
+    }
+
     /// One edition for each of `works` that has any: the one `user_id`
     /// last played, or else the work's first by id. A work with no edition
     /// is left out.
