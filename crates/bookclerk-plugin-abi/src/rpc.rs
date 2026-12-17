@@ -7856,6 +7856,7 @@ mod tests {
                 rating_scale: crate::RatingScale {
                     kind: crate::RatingScaleKind::Thumbs,
                     steps: 3,
+                    dimensions: true,
                 },
             },
             ..PluginDescribe::default()

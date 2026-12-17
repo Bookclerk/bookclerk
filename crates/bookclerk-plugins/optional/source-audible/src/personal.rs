@@ -25,8 +25,9 @@ use bookclerk_plugin_abi::MAX_PERSONAL_TIMELINE_MS;
 use bookclerk_plugin_sdk::http::{Method, StatusCode};
 use bookclerk_plugin_sdk::{
     FinishedState, PersonalFields, PersonalStateChange, PersonalStateEntry, PersonalWriteOutcome,
-    PersonalWriteStatus, PluginError, PluginErrorCode, ReadPersonalStateParams,
-    ReadPersonalStateResult, WritePersonalStateParams, WritePersonalStateResult,
+    PersonalWriteStatus, PluginError, PluginErrorCode, RatingScale, RatingScaleKind,
+    ReadPersonalStateParams, ReadPersonalStateResult, WritePersonalStateParams,
+    WritePersonalStateResult,
 };
 use bookclerk_storefront::abi::credentials_from_bytes;
 use futures::{stream, StreamExt as _};
@@ -61,6 +62,17 @@ pub fn writes() -> PersonalFields {
         // Audible keeps no shelves or reading dates.
         reading_status: false,
         reading_dates: false,
+    }
+}
+
+/// The scale Audible rates on: whole stars, with the performance and the
+/// story rated apart from the overall rating.
+#[must_use]
+pub fn rating_scale() -> RatingScale {
+    RatingScale {
+        kind: RatingScaleKind::WholeStars,
+        steps: 0,
+        dimensions: true,
     }
 }
 

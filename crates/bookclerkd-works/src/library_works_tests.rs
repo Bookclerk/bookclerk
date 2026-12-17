@@ -951,55 +951,6 @@ fn tags_collapse_whitespace_and_clear_when_empty() {
 }
 
 #[test]
-fn days_are_real_dates_and_finishing_implies_read() {
-    use bookclerk_library::{FieldEdit, ReadingShelf};
-    assert_eq!(day_edit("d", None).expect("keep"), FieldEdit::Keep);
-    assert_eq!(day_edit("d", Some(None)).expect("null"), FieldEdit::Clear);
-    assert_eq!(
-        day_edit("d", Some(Some("2024-02-29".into()))).expect("leap day"),
-        FieldEdit::Set("2024-02-29".into())
-    );
-    for bad in ["2023-02-29", "2026-1-02", "02/01/2026", ""] {
-        assert!(day_edit("d", Some(Some(bad.into()))).is_err(), "{bad}");
-    }
-    assert_eq!(
-        status_and_finished(Some(true), None, None),
-        (Some(true), FieldEdit::Set(ReadingShelf::Read))
-    );
-    assert_eq!(
-        status_and_finished(None, Some(Some(ReadingStatusJson::Read)), None),
-        (Some(true), FieldEdit::Set(ReadingShelf::Read))
-    );
-    assert_eq!(
-        status_and_finished(Some(false), Some(Some(ReadingStatusJson::Reading)), None),
-        (Some(false), FieldEdit::Set(ReadingShelf::Reading))
-    );
-    assert_eq!(
-        status_and_finished(None, None, None),
-        (None, FieldEdit::Keep)
-    );
-    assert_eq!(
-        status_and_finished(None, Some(None), Some(ReadingShelf::Read)),
-        (Some(false), FieldEdit::Clear),
-        "off every shelf is off read"
-    );
-    // Unfinishing takes the work off "read", and only off "read".
-    assert_eq!(
-        status_and_finished(Some(false), None, Some(ReadingShelf::Read)),
-        (Some(false), FieldEdit::Clear)
-    );
-    assert_eq!(
-        status_and_finished(Some(false), None, Some(ReadingShelf::Reading)),
-        (Some(false), FieldEdit::Keep)
-    );
-    // Any other shelf marks it unfinished.
-    assert_eq!(
-        status_and_finished(None, Some(Some(ReadingStatusJson::DidNotFinish)), None),
-        (Some(false), FieldEdit::Set(ReadingShelf::DidNotFinish))
-    );
-}
-
-#[test]
 fn every_identifier_scheme_has_its_wire_name() {
     for (scheme, wire) in [
         (IdentifierScheme::Isbn, "isbn"),

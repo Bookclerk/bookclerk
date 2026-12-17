@@ -2298,12 +2298,14 @@ _catalog_capabilities_codec = _Codec(1, 3, _write_catalog_capabilities, _read_ca
 def _write_rating_scale(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_u16(0, _ord(A.RATING_SCALE_KINDS, v["kind"], "RatingScaleKind"))
     s.set_u32(1, v["steps"])
+    s.set_bool(16, v["dimensions"])
 
 
 def _read_rating_scale(s: _StructReader, caps: _CapTable) -> Any:
     return {
         "kind": _from_ord(A.RATING_SCALE_KINDS, s.get_u16(0), "RatingScaleKind"),
         "steps": s.get_u32(1),
+        "dimensions": s.get_bool(16),
     }
 
 

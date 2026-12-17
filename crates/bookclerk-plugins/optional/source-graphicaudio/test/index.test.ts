@@ -89,7 +89,7 @@ test("describe names the store, its sign-in and its catalog", async () => {
       readingDates: false,
     },
     personalMatch: "products",
-    ratingScale: { kind: "wholeStars", steps: 0 },
+    ratingScale: { kind: "wholeStars", steps: 0, dimensions: false },
   });
   assert.ok(plugin.databaseMigrations("SCAN_STATE").length > 0);
   assert.deepEqual(plugin.databaseMigrations("OTHER"), []);

@@ -1704,80 +1704,6 @@ fn rating_edit(
     }
 }
 
-/// Checks one reading day and maps it to the store's edit.
-///
-/// # Arguments
-///
-/// * `name` - The field's wire name, for the error message.
-/// * `value` - The field as sent.
-///
-/// # Errors
-///
-/// A 400 answer when the day is not a real `YYYY-MM-DD` date.
-fn day_edit(
-    name: &str,
-    value: Option<Option<String>>,
-) -> Result<bookclerk_library::FieldEdit<String>, WorksError> {
-    use bookclerk_library::FieldEdit;
-    match value {
-        None => Ok(FieldEdit::Keep),
-        Some(None) => Ok(FieldEdit::Clear),
-        Some(Some(day)) if bookclerk_plugin_abi::is_valid_reading_day(&day) => {
-            Ok(FieldEdit::Set(day))
-        }
-        Some(Some(_)) => Err(bad_request(format!("{name} must be a date, YYYY-MM-DD"))),
-    }
-}
-
-/// The reading status and finished flag of an edit, each implying the
-/// other when only one is sent, so the two never disagree: finishing puts
-/// the work on `read` and unfinishing takes it off `read`; `read` marks it
-/// finished and any other shelf, or none, marks it unfinished.
-///
-/// # Arguments
-///
-/// * `is_finished` - The edit's finished flag.
-/// * `status` - The edit's reading status (`Some(None)` clears it).
-/// * `current` - The work's stored reading status before the edit.
-///
-/// # Returns
-///
-/// The finished flag and the status edit to store.
-fn status_and_finished(
-    is_finished: Option<bool>,
-    status: Option<Option<ReadingStatusJson>>,
-    current: Option<bookclerk_library::ReadingShelf>,
-) -> (
-    Option<bool>,
-    bookclerk_library::FieldEdit<bookclerk_library::ReadingShelf>,
-) {
-    use bookclerk_library::{FieldEdit, ReadingShelf};
-    let status_edit = match status {
-        None => FieldEdit::Keep,
-        Some(None) => FieldEdit::Clear,
-        Some(Some(shelf)) => FieldEdit::Set(shelf.into()),
-    };
-    match (is_finished, status) {
-        (Some(true), None) => (Some(true), FieldEdit::Set(ReadingShelf::Read)),
-        (Some(false), None) if current == Some(ReadingShelf::Read) => {
-            (Some(false), FieldEdit::Clear)
-        }
-        (None, Some(Some(ReadingStatusJson::Read))) => (Some(true), status_edit),
-        // Off every shelf is off read too: the work is no longer finished,
-        // so no store derives a read shelf from the flag left behind.
-        (None, Some(None)) => (Some(false), status_edit),
-        (
-            None,
-            Some(Some(
-                ReadingStatusJson::WantToRead
-                | ReadingStatusJson::Reading
-                | ReadingStatusJson::DidNotFinish,
-            )),
-        ) => (Some(false), status_edit),
-        _ => (is_finished, status_edit),
-    }
-}
-
 /// Checks the tags field and maps it to the store's edit: whitespace runs
 /// collapse to one space and an empty value clears the tags.
 ///
@@ -1848,8 +1774,16 @@ pub(crate) async fn put_work_state(
     let rating_performance = rating_edit("rating_performance", body.rating_performance)?;
     let rating_story = rating_edit("rating_story", body.rating_story)?;
     let tags = tags_edit(body.tags)?;
-    let started_on = day_edit("started_on", body.started_on)?;
-    let finished_on = day_edit("finished_on", body.finished_on)?;
+    // The reading fields go through the same checks the `personal_request`
+    // fuzz target drives (`bookclerk_library::parse_work_state_reading`).
+    let reading = bookclerk_library::ReadingRequest {
+        is_finished: body.is_finished,
+        reading_status: body.reading_status.map(|status| status.map(Into::into)),
+        started_on: body.started_on,
+        finished_on: body.finished_on,
+    }
+    .validate()
+    .map_err(|err| bad_request(err.to_string()))?;
     let Some(user_id) = caller_user_id(&state, &headers).await? else {
         return Err((
             StatusCode::FORBIDDEN,
@@ -1870,17 +1804,16 @@ pub(crate) async fn put_work_state(
             )
         })?
         .and_then(|s| s.reading_status);
-    let (is_finished, reading_status) =
-        status_and_finished(body.is_finished, body.reading_status, current);
+    let reading = reading.settle(current);
     let edit = bookclerk_library::UserStateEdit {
-        is_finished,
+        is_finished: reading.is_finished,
         rating_overall,
         rating_performance,
         rating_story,
         tags,
-        reading_status,
-        started_on,
-        finished_on,
+        reading_status: reading.reading_status,
+        started_on: reading.started_on,
+        finished_on: reading.finished_on,
     };
     // The state and the review commit together, so a failed write leaves
     // neither.

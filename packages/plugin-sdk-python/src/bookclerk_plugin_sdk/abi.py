@@ -4160,10 +4160,17 @@ class RatingScale(TypedDict):
         kind: The kind of scale.
         steps: The scale's top step for `points` (2 to 100) and `thumbs` (2 or 3);
             ignored for stars.
+        dimensions: True when the store rates the performance and the story apart from
+            the overall rating (`PersonalStateEntry.ratingPerformance` and
+            `ratingStory`, whole stars; Audible). Only a `wholeStars` scale may declare
+            it. False (the default) means the store keeps one overall rating, and the
+            host keeps Bookclerk's performance and story ratings whatever the store
+            answers.
     """
 
     kind: RatingScaleKind
     steps: int
+    dimensions: bool
 
 
 class PersonalTitleRef(TypedDict):

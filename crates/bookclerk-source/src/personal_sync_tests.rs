@@ -298,11 +298,17 @@ fn scripted(support: PersonalStateSupport) -> (Scripted, Arc<Mutex<StoreState>>)
     )
 }
 
-/// Reads and writes of every field.
+/// Reads and writes of every field, on Audible's whole stars with the
+/// performance and the story rated apart.
 fn full_support() -> PersonalStateSupport {
     PersonalStateSupport {
         reads: ALL,
         writes: ALL,
+        rating_scale: RatingScale {
+            kind: RatingScaleKind::WholeStars,
+            steps: 0,
+            dimensions: true,
+        },
         ..PersonalStateSupport::default()
     }
 }
@@ -834,6 +840,7 @@ async fn a_store_matched_by_identifiers_syncs_the_patrons_works() {
         rating_scale: RatingScale {
             kind: RatingScaleKind::HalfStars,
             steps: 0,
+            dimensions: false,
         },
     });
     library
@@ -941,6 +948,7 @@ async fn one_store_entry_answers_one_work() {
         rating_scale: RatingScale {
             kind: RatingScaleKind::HalfStars,
             steps: 0,
+            dimensions: false,
         },
     });
     state.lock().unwrap().entries = works

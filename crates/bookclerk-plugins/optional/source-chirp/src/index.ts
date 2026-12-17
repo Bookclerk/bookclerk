@@ -209,7 +209,7 @@ export default class ChirpPlugin extends BookclerkEntrypoint<Env> {
           readingDates: false,
         },
         personalMatch: "products",
-        ratingScale: { kind: "wholeStars", steps: 0 },
+        ratingScale: { kind: "wholeStars", steps: 0, dimensions: false },
       },
     });
   }

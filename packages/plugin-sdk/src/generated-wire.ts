@@ -5885,12 +5885,14 @@ export const RatingScaleCodec: StructCodec<T.RatingScale> = {
     void caps;
     s.setUint16(0, ord(A.RATING_SCALE_KINDS, v.kind ?? A.RATING_SCALE_KINDS[0]!, "RatingScaleKind"));
     s.setUint32(1, v.steps ?? 0);
+    s.setBool(16, v.dimensions ?? false);
   },
   read(s, caps) {
     void caps;
     return {
       kind: fromOrd(A.RATING_SCALE_KINDS, s.getUint16(0), "RatingScaleKind"),
       steps: s.getUint32(1),
+      dimensions: s.getBool(16),
     };
   },
 };

@@ -2691,6 +2691,15 @@ export interface RatingScale {
    * ignored for stars.
    */
   steps: number;
+  /**
+   * True when the store rates the performance and the story apart from
+   * the overall rating (`PersonalStateEntry.ratingPerformance` and
+   * `ratingStory`, whole stars; Audible). Only a `wholeStars` scale may
+   * declare it. False (the default) means the store keeps one overall
+   * rating, and the host keeps Bookclerk's performance and story ratings
+   * whatever the store answers.
+   */
+  dimensions: boolean;
 }
 
 /**

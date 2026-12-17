@@ -195,6 +195,9 @@ pub struct Scale {
     /// Its top step: 5 for whole stars, 10 for half stars, 2 to 100 for
     /// points, 2 or 3 for thumbs.
     top: u32,
+    /// Whether the store rates performance and story apart from overall;
+    /// only ever true on a whole-star scale.
+    dimensions: bool,
 }
 
 impl Scale {
@@ -217,14 +220,17 @@ impl Scale {
         Self {
             kind: declared.kind,
             top,
+            dimensions: declared.dimensions && declared.kind == RatingScaleKind::WholeStars,
         }
     }
 
-    /// Whether the store rates performance and story apart from overall
-    /// (whole-star stores only).
+    /// Whether the store rates performance and story apart from overall:
+    /// it declared `dimensions` on a whole-star scale. A store that did not
+    /// keeps one overall rating, and Bookclerk's performance and story
+    /// ratings are left alone.
     #[must_use]
     pub fn has_dimensions(self) -> bool {
-        self.kind == RatingScaleKind::WholeStars
+        self.dimensions
     }
 
     /// A Bookclerk rating, in half stars, as the store's step.
@@ -308,10 +314,10 @@ impl Scale {
         .into_value()
     }
 
-    /// The ratings a store entry reports, in the store's steps: overall from
-    /// `ratingOverall` on a whole-star store and from `ratingSteps` on any
-    /// other, performance and story from a whole-star store only. A step
-    /// past the top is unrated.
+    /// The ratings a store entry reports, in the store's steps: overall,
+    /// performance and story from `ratingOverall`, `ratingPerformance` and
+    /// `ratingStory` on a store that declared `dimensions`, and overall only
+    /// from `ratingSteps` on any other. A step past the top is unrated.
     fn ratings_of(self, entry: &PersonalStateEntry) -> Ratings {
         let step = |v: Option<u32>| v.filter(|s| (1..=self.top).contains(s));
         if self.has_dimensions() {
@@ -548,7 +554,8 @@ pub struct TitlePlan {
     pub pushed: PersonalBaseline,
 }
 
-/// Merges one title on a whole-star store; see [`plan_title_on`].
+/// Merges one title on a whole-star store that rates performance and story
+/// apart (as Audible does); see [`plan_title_on`].
 ///
 /// # Arguments
 ///
@@ -576,7 +583,11 @@ pub fn plan_title(
     let terms = StoreTerms {
         reads,
         writes,
-        scale: RatingScale::default(),
+        scale: RatingScale {
+            kind: RatingScaleKind::WholeStars,
+            steps: 0,
+            dimensions: true,
+        },
     };
     plan_title_on(product_id, local, remote, baseline, &terms, now_ms)
 }
@@ -1708,7 +1719,13 @@ mod tests {
     /// Rating steps convert both ways on every kind of scale.
     #[test]
     fn rating_steps_convert_on_every_scale() {
-        let scale = |kind, steps| Scale::of(&RatingScale { kind, steps });
+        let scale = |kind, steps| {
+            Scale::of(&RatingScale {
+                kind,
+                steps,
+                dimensions: false,
+            })
+        };
         let whole = Scale::of(&RatingScale::default());
         let half = scale(RatingScaleKind::HalfStars, 0);
         let points = scale(RatingScaleKind::Points, 100);
@@ -1810,6 +1827,7 @@ mod tests {
             scale: RatingScale {
                 kind: RatingScaleKind::Thumbs,
                 steps: 3,
+                dimensions: false,
             },
         };
         let mut mine = local();
@@ -1846,6 +1864,49 @@ mod tests {
         assert_eq!(plan.pull.ratings, None);
     }
 
+    /// A whole-star store that keeps one overall rating sends only that, in
+    /// `ratingSteps`, and a pull keeps Bookclerk's performance and story ratings.
+    #[test]
+    fn an_overall_only_whole_star_store_keeps_performance_and_story_here() {
+        let terms = StoreTerms {
+            reads: ALL,
+            writes: ALL,
+            scale: RatingScale::default(),
+        };
+        let mut mine = local();
+        mine.ratings = seen(
+            Some(Ratings {
+                overall: Some(7),
+                performance: Some(6),
+                story: Some(10),
+            }),
+            2_000,
+        );
+        let plan = plan_title_on("B01", &mine, None, None, &terms, 3_000);
+        let push = plan.push.expect("sent");
+        assert_eq!(push.entry.rating_steps, Some(4), "3.5 stars rounds up");
+        assert_eq!(push.entry.rating_overall, None);
+        assert_eq!(push.entry.rating_performance, None);
+        assert_eq!(push.entry.rating_story, None);
+        // The store answers performance and story anyway: they are not
+        // read, and Bookclerk's stay.
+        let mut remote = store("B01");
+        remote.rating_steps = Some(2);
+        remote.rating_overall = Some(5);
+        remote.rating_performance = Some(1);
+        remote.rating_story = Some(1);
+        remote.ratings_changed_at_unix_ms = Some(2_500);
+        let plan = plan_title_on("B01", &mine, Some(&remote), Some(&plan.pushed), &terms, 3_000);
+        assert_eq!(
+            plan.pull.ratings,
+            Some(Some(Ratings {
+                overall: Some(4),
+                performance: Some(6),
+                story: Some(10),
+            }))
+        );
+    }
+
     /// A point rating pulled into half stars is not sent back rounded on
     /// the next sync, while the patron leaves it alone.
     #[test]
@@ -1856,6 +1917,7 @@ mod tests {
             scale: RatingScale {
                 kind: RatingScaleKind::Points,
                 steps: 100,
+                dimensions: false,
             },
         };
         let mut remote = store("B01");

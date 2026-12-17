@@ -2942,6 +2942,14 @@ pub struct RatingScale {
     /// ignored for stars.
     #[serde(default)]
     pub steps: u32,
+    /// True when the store rates the performance and the story apart from
+    /// the overall rating (`PersonalStateEntry.ratingPerformance` and
+    /// `ratingStory`, whole stars; Audible). Only a `wholeStars` scale may
+    /// declare it. False (the default) means the store keeps one overall
+    /// rating, and the host keeps Bookclerk's performance and story ratings
+    /// whatever the store answers.
+    #[serde(default)]
+    pub dimensions: bool,
 }
 
 /// One title the host asks a store about by its identifiers
@@ -7055,6 +7063,7 @@ pub fn write_rating_scale(
 ) -> capnp::Result<()> {
     b.set_kind(v.kind.into());
     b.set_steps(v.steps);
+    b.set_dimensions(v.dimensions);
     Ok(())
 }
 
@@ -7067,6 +7076,7 @@ pub fn read_rating_scale(r: plugin_capnp::rating_scale::Reader<'_>) -> capnp::Re
     Ok(RatingScale {
         kind: r.get_kind()?.into(),
         steps: r.get_steps(),
+        dimensions: r.get_dimensions(),
     })
 }
 

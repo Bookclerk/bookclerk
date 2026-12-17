@@ -101,11 +101,13 @@ Constraints:
 
 9. **Ratings are half stars here and converted per store.** Bookclerk
    keeps a patron's ratings in half stars, 0.5 to 5. A store declares its
-   scale in `CatalogCapabilities.ratingScale`: whole stars (the default,
-   with overall, narration and story ratings), half stars, points out of
-   a top step (2 to 100), or thumbs with two or three states. Stores on
-   any scale but whole stars rate overall only, in
-   `PersonalStateEntry.ratingSteps`. On the way out:
+   scale in `CatalogCapabilities.ratingScale`: whole stars (the default),
+   half stars, points out of a top step (2 to 100), or thumbs with two or
+   three states. A whole-star store that also rates narration and story
+   apart (Audible) declares `dimensions` and uses the overall, narration
+   and story ratings; every other store rates overall only, in
+   `PersonalStateEntry.ratingSteps`, and Bookclerk keeps its own
+   narration and story ratings. On the way out:
 
    | Scale | Bookclerk's rating becomes |
    | --- | --- |

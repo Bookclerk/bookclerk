@@ -284,8 +284,9 @@ pub use store::{
         PulledTimes, Ratings, ReadingDates, Review, Scale, StoreTerms, TitlePlan,
     },
     personal_request::{
-        parse_personal_sync_request, parse_review_request, parse_work_state_review, CheckedReview,
-        CheckedReviewEdit, ReviewEdit, ReviewRequest,
+        parse_personal_sync_request, parse_review_request, parse_work_state_reading,
+        parse_work_state_review, CheckedReading, CheckedReview, CheckedReviewEdit, ReadingRequest,
+        ReviewEdit, ReviewRequest, SettledReading,
     },
     playback::{
         reaches_end, Bookmark, NewPlaybackSession, PlaybackChange, PlaybackEdition, PlaybackEvent,

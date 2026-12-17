@@ -1872,10 +1872,12 @@ Two more catalog fields shape the exchange:
   change for a title the store has never matched.
 - `ratingScale` says what the store rates on: `wholeStars`, `halfStars`,
   `points` (with `steps`, 2 to 100) or `thumbs` (with `steps`, 2 or 3).
-  A whole-star store uses `ratingOverall`, `ratingPerformance` and
-  `ratingStory`; every other scale sends and receives `ratingSteps` (1
+  A whole-star store that also rates the performance and the story apart
+  (Audible) sets `dimensions` and uses `ratingOverall`,
+  `ratingPerformance` and `ratingStory`. Every other store, a whole-star
+  one without `dimensions` included, sends and receives `ratingSteps` (1
   to the scale's top step, 0 unrated) and keeps the other two ratings
-  here. The host converts between its half stars and the store's steps (see
+  here; the host ignores `dimensions` on any scale but whole stars. The host converts between its half stars and the store's steps (see
   decision 9 of the [ADR](../adr/store-personal-state.md)).
 
 1. `readPersonalState` takes `{ accountId, credential, productIds,

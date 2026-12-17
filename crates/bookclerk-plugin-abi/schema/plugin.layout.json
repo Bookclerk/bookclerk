@@ -19166,6 +19166,15 @@
             "kind": "uint32"
           },
           "offset": 1
+        },
+        {
+          "name": "dimensions",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 16
         }
       ]
     },
