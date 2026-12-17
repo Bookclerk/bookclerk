@@ -156,6 +156,31 @@ export function cleanText(text: string, maxBytes: number = MAX_REVIEW_TEXT_BYTES
 }
 
 /**
+ * A cleaned Chirp review split back into the headline and body Bookclerk
+ * posts joined by a blank line (see {@link reviewToPost}), so a review that
+ * went out with a headline reads back the same way.
+ *
+ * @param text - The cleaned review text.
+ * @returns The headline, when the first line stands alone above a blank line
+ *   and fits the headline bound, and the body.
+ */
+export function splitReview(text: string): { title?: string; text: string } {
+  const gap = text.indexOf("\n\n");
+  if (gap <= 0) return { text };
+  const head = trim(text.slice(0, gap));
+  const body = trim(text.slice(gap + 2));
+  if (
+    head === "" ||
+    body === "" ||
+    /[\t\r\n]/.test(head) ||
+    UTF8.encode(head).length > MAX_REVIEW_TITLE_BYTES
+  ) {
+    return { text };
+  }
+  return { title: head, text: body };
+}
+
+/**
  * A message cut to the bound the host keeps for an outcome.
  *
  * @param text - The message.
@@ -244,7 +269,9 @@ export function readUserAudiobook(
       if (at > 0) entry.ratingsChangedAtUnixMs = at;
     }
     if (review !== "") {
-      entry.reviewText = review;
+      const parts = splitReview(review);
+      if (parts.title !== undefined) entry.reviewTitle = parts.title;
+      entry.reviewText = parts.text;
       if (at > 0) entry.reviewChangedAtUnixMs = at;
     }
   }
@@ -408,6 +435,7 @@ function onlyFields(entry: PersonalStateEntry, fields: PersonalFields): Personal
     }
   }
   if (fields.review && entry.reviewText !== undefined) {
+    if (entry.reviewTitle !== undefined) out.reviewTitle = entry.reviewTitle;
     out.reviewText = entry.reviewText;
     if (entry.reviewChangedAtUnixMs !== undefined) {
       out.reviewChangedAtUnixMs = entry.reviewChangedAtUnixMs;

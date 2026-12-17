@@ -418,6 +418,45 @@ test("clearing the rating and review deletes them; an unchanged review sends not
   assert.deepEqual(fake.operations(), ["BookclerkPersonalState"]);
 });
 
+test("a review posted with a headline reads back with the same headline", async () => {
+  const titled = {
+    ...FULL_UA,
+    userReview: { ...FULL_UA.userReview, review: "Wow\n\nGreat narration.\n\nTruly." },
+  };
+  fake = installFake(personalAnswer({ "100": titled }));
+  const read = await P.readPersonalState(GRAPHQL_URL, readParams({ productIds: ["100"] }));
+  assert.equal(read.entries[0]?.reviewTitle, "Wow");
+  assert.equal(read.entries[0]?.reviewText, "Great narration.\n\nTruly.");
+  fake.restore();
+  // The same review from Bookclerk is unchanged, so nothing is posted.
+  fake = writeFake({ "100": titled });
+  const result = await P.writePersonalState(
+    GRAPHQL_URL,
+    writeParams([
+      change({ review: true }, { reviewTitle: "Wow", reviewText: "Great narration.\n\nTruly." }),
+    ]),
+  );
+  assert.deepEqual(result.outcomes, [{ productId: "100", status: "applied" }]);
+  assert.deepEqual(fake.operations(), ["BookclerkPersonalState"]);
+});
+
+/** The host's headline bound, in UTF-8 bytes (the SDK's `MAX_REVIEW_TITLE_BYTES`). */
+const TITLE_BYTES = 256;
+
+test("splitReview takes a headline only from a lone first line that fits", () => {
+  assert.deepEqual(P.splitReview("H\n\nB"), { title: "H", text: "B" });
+  assert.deepEqual(P.splitReview("H \n\n\n B"), { title: "H", text: "B" });
+  assert.deepEqual(P.splitReview("One paragraph."), { text: "One paragraph." });
+  assert.deepEqual(P.splitReview("\n\nB"), { text: "\n\nB" });
+  assert.deepEqual(P.splitReview("H\n\n "), { text: "H\n\n " });
+  assert.deepEqual(P.splitReview("a\tb\n\nB"), { text: "a\tb\n\nB" });
+  assert.deepEqual(P.splitReview("a\nb\n\nB"), { text: "a\nb\n\nB" });
+  const long = "h".repeat(TITLE_BYTES + 1);
+  assert.deepEqual(P.splitReview(`${long}\n\nB`), { text: `${long}\n\nB` });
+  const fits = "h".repeat(TITLE_BYTES);
+  assert.deepEqual(P.splitReview(`${fits}\n\nB`), { title: fits, text: "B" });
+});
+
 test("an unrated title keeps its seen-unrated time through a public read", async () => {
   fake = installFake(personalAnswer({ "100": { ...FULL_UA, userReview: null } }));
   const result = await P.readPersonalState(GRAPHQL_URL, readParams({ productIds: ["100"] }));

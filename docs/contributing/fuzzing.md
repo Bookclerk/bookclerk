@@ -3310,7 +3310,10 @@ parsed JSON tree or spliced page fragments) against an independent oracle, in `n
   its ratings as changed at 1 ms (seen unrated, at the oldest time, so a
   rating cleared on Chirp clears Bookclerk's); its review is non-blank, trimmed, within the
   host's byte bound and free of control characters other than line breaks
-  and tabs. Readers `parsePersonalAnswer` and `parseLibraryPersonalPage` in
+  and tabs. A headline appears only with a review; it is non-blank,
+  trimmed, within the host's headline bound and free of control
+  characters (the review's lone first line above a blank line). Readers
+  `parsePersonalAnswer` and `parseLibraryPersonalPage` in
   `source-chirp/src/personal.ts`; corpus `fuzz/chirp_personal/`.
 - **`libro_personal`**: one answer, as JSON text, read both as a
   `users/metadata/by_isbn` answer (mapped against tracks of 10, 20 and

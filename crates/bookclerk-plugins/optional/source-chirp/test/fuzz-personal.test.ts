@@ -51,6 +51,9 @@ const MAX_TIMELINE = 3_600_000_000;
 /** The host's review text bound in bytes. */
 const MAX_REVIEW_BYTES = 8192;
 
+/** The host's headline bound, in UTF-8 bytes. */
+const MAX_TITLE_BYTES = 256;
+
 /** Strict UTF-8 decoding: invalid bytes throw. */
 const UTF8 = new TextDecoder("utf-8", { fatal: true });
 /** UTF-8 encoding. */
@@ -171,7 +174,18 @@ function checkEntry(
     assert.equal(typeof review["review"], "string", "review from no text");
   }
   time(entry.reviewChangedAtUnixMs);
-  assert.equal(entry.reviewTitle, undefined, "Chirp has no headline");
+  if (entry.reviewTitle !== undefined) {
+    // A headline is the review's lone first line, read back as posted.
+    const title = entry.reviewTitle;
+    assert.notEqual(entry.reviewText, undefined, "headline without a review");
+    assert.notEqual(title, "");
+    assert.equal(title, oracleTrim(title), "headline not trimmed");
+    assert.ok(ENCODER.encode(title).length <= MAX_TITLE_BYTES, "headline too long");
+    for (const ch of title) {
+      const c = ch.codePointAt(0) ?? 0;
+      assert.ok(!(c < 0x20 || (c >= 0x7f && c <= 0x9f)), "control character in headline");
+    }
+  }
 }
 
 /**

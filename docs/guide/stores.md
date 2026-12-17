@@ -120,8 +120,10 @@ with these limits:
 - Chirp has one star rating per book, in whole stars. Your performance
   and story ratings stay in Bookclerk.
 - A Chirp review has no headline. A review you post from Bookclerk puts
-  its headline on the first line of the text. A review whose headline and
-  text together are longer than Bookclerk can read back is not sent.
+  its headline on the first line of the text, with a blank line after it.
+  When Bookclerk reads a Chirp review, a short first line that stands
+  alone above a blank line becomes the headline. A review whose headline
+  and text together are longer than Bookclerk can read back is not sent.
 - Chirp ignores a place of zero. When you go back to the start, Bookclerk
   sets your Chirp place to the first millisecond instead.
 
