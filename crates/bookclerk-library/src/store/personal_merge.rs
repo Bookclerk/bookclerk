@@ -904,6 +904,25 @@ pub fn plan_title_on(
         Merge::Push(_) | Merge::Nothing => {}
     }
 
+    // The other way round: a pulled finished mark, with no shelf merged
+    // this run (a store such as Audible keeps no shelves), moves the shelf
+    // as a finish or unfinish in the editor does: finished goes on read,
+    // and unfinished comes off read.
+    if let Some(finished) = plan.pull.finished {
+        if plan.pull.status.is_none() && !fields.reading_status {
+            let on_read = matches!(local.status.value, Some(ReadingShelf::Read));
+            let moved = match (finished, on_read) {
+                (true, false) => Some(Some(ReadingShelf::Read)),
+                (false, true) => Some(None),
+                (true, true) | (false, false) => None,
+            };
+            if let Some(moved) = moved {
+                plan.pull.status = Some(moved);
+                plan.pull.changed_at.status = plan.pull.changed_at.finished;
+            }
+        }
+    }
+
     // Reading dates: reported when the store gave either day or a change
     // time; a push carries both days, an absent one cleared.
     let remote_dates = remote.filter(|_| reads.reading_dates).and_then(|r| {
@@ -1535,6 +1554,37 @@ mod tests {
         let plan = plan_title("w1", &finished_only, Some(&remote), Some(&base), tracker.clone(), tracker, 2_000);
         assert_eq!(plan.pull.status, Some(None));
         assert_eq!(plan.pull.finished, Some(false));
+    }
+
+    /// A pulled finished mark moves the shelf when the store keeps none:
+    /// finished goes on read, unfinished comes off read.
+    #[test]
+    fn a_pulled_finish_moves_the_shelf() {
+        let marks = PersonalFields {
+            finished: true,
+            ..PersonalFields::default()
+        };
+        let mut reading = local();
+        reading.status = seen(Some(ReadingShelf::Reading), 1_000);
+        let mut remote = store("p1");
+        remote.finished = FinishedState::Finished;
+        remote.finished_changed_at_unix_ms = Some(1_500);
+        let plan = plan_title("p1", &reading, Some(&remote), None, marks.clone(), marks.clone(), 2_000);
+        assert_eq!(plan.pull.finished, Some(true));
+        assert_eq!(plan.pull.status, Some(Some(ReadingShelf::Read)));
+        assert_eq!(plan.pull.changed_at.status, 1_500);
+
+        let mut read = local();
+        read.finished = seen(Some(true), 1_000);
+        read.status = seen(Some(ReadingShelf::Read), 1_000);
+        remote.finished = FinishedState::Unfinished;
+        let base = PersonalBaseline {
+            finished: Some(Agreed { value: Some(true) }),
+            ..PersonalBaseline::default()
+        };
+        let plan = plan_title("p1", &read, Some(&remote), Some(&base), marks.clone(), marks, 2_000);
+        assert_eq!(plan.pull.finished, Some(false));
+        assert_eq!(plan.pull.status, Some(None));
     }
 
     /// A store that keeps no headline does not erase the one sent with the

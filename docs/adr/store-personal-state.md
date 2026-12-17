@@ -130,7 +130,10 @@ Constraints:
     off read; putting it on read marks it finished and any other shelf, or
     none, unfinished. Finishing a recording in the player puts the work
     on read as well. A shelf pulled from a store moves the finished flag the
-    same way, unless the store's own finished mark was merged in that run.
+    same way, unless the store's own finished mark was merged in that run,
+    and a finished mark pulled from a store that keeps no shelves (such as
+    Audible) moves the shelf: finished goes on read, unfinished comes off
+    read.
     A store that writes shelves but keeps no finished mark gets a finished
     work without a shelf as read.
 11. **Stores matched by identifiers.** A reading tracker such as
