@@ -180,11 +180,17 @@ function check(bytes: Uint8Array): void {
     meta,
   );
   if (meta !== undefined && "error" in meta) {
-    assert.ok(!isObject(answer), "an object answer refused");
+    // Refused: not an object, or a `user_metadata` present in another shape.
+    assert.ok(
+      !isObject(answer) ||
+        (!absent(answer["user_metadata"]) && oracleMetadata(answer["user_metadata"]) === undefined),
+      "a readable answer refused",
+    );
   } else {
     assert.ok(isObject(answer), "a non-object answer read");
     const expected = oracleMetadata(answer["user_metadata"]);
     assert.equal(meta === undefined, expected === undefined, "metadata read wrongly");
+    if (meta === undefined) assert.ok(absent(answer["user_metadata"]), "a bad shape read as none");
     if (meta !== undefined && expected !== undefined) {
       const entry = entryFor("9781111111111", meta, LENGTHS, FIELDS);
       assert.equal(entry.finished, expected.finished ? "finished" : "unfinished");

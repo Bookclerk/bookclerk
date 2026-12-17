@@ -358,12 +358,16 @@ export class LibroClient {
         const limited = rateLimited(response);
         if (limited)
             throw limited;
-        const body = await response.text();
-        if (response.status === 401) {
-            throw new PluginError("unauthorized", `${what}: Libro.fm refused the account's token`);
-        }
-        if (response.status === 404 && missingIsNone)
+        // These two answer without their bodies, so a body that breaks off
+        // cannot turn them into another error.
+        if (response.status === 401 || (response.status === 404 && missingIsNone)) {
+            await response.body?.cancel().catch(() => undefined);
+            if (response.status === 401) {
+                throw new PluginError("unauthorized", `${what}: Libro.fm refused the account's token`);
+            }
             return undefined;
+        }
+        const body = await response.text();
         if (!response.ok) {
             throw new PluginError("unavailable", `${what}: HTTP ${response.status}: ${body}`);
         }

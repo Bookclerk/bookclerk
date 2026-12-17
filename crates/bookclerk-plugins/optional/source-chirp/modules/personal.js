@@ -13,7 +13,7 @@
  * The readers below are sans-IO: they take the parsed GraphQL answer and
  * are what the `chirp_personal` fuzz target drives.
  */
-import { MAX_PERSONAL_STATE_BATCH, MAX_REVIEW_TEXT_BYTES, PluginError, } from "@bookclerk/plugin-sdk/workerd";
+import { MAX_PERSONAL_STATE_BATCH, MAX_REVIEW_TEXT_BYTES, MAX_REVIEW_TITLE_BYTES, PluginError, } from "@bookclerk/plugin-sdk/workerd";
 import { ChirpClient, GraphqlError } from "./client.js";
 import { readAuth } from "./library.js";
 import { asObject, pointer, shapeError, trim } from "./parse.js";
@@ -409,18 +409,23 @@ export async function readPersonalState(graphqlUrl, params) {
     };
 }
 /**
+ * Whether an error stops the whole batch: a rate limit or a refused
+ * sign-in, which every later change would hit too.
+ *
+ * @param err - What was thrown.
+ * @returns True for `rate_limited` and `unauthorized`.
+ */
+function stopsBatch(err) {
+    return err instanceof PluginError && (err.code === "rate_limited" || err.code === "unauthorized");
+}
+/**
  * The outcome for an error a change hit.
  *
  * @param productId - The title.
  * @param err - What was thrown.
  * @returns `refused` for an answer that says no; `failed` otherwise.
- * @throws The error itself when it should stop the whole call (rate limits
- *   and a refused sign-in).
  */
 function failure(productId, err) {
-    if (err instanceof PluginError && (err.code === "rate_limited" || err.code === "unauthorized")) {
-        throw err;
-    }
     if (err instanceof GraphqlError) {
         return {
             productId,
@@ -467,17 +472,20 @@ async function mutate(client, name, query, field, variables) {
 }
 /**
  * The review text to post for a Bookclerk review: Chirp keeps no headline,
- * so a headline goes on its own first line.
+ * so a headline goes on its own first line. Nothing is cut: the title and
+ * text each keep their own bound.
  *
  * @param entry - The change.
  * @returns The text, or `""` for no review.
  */
 export function reviewToPost(entry) {
-    const title = cleanText(entry.reviewTitle ?? "");
+    const title = cleanText(entry.reviewTitle ?? "", MAX_REVIEW_TITLE_BYTES);
     const text = cleanText(entry.reviewText ?? "");
     if (text === "")
         return "";
-    return cleanText(title === "" ? text : `${title}\n\n${text}`);
+    // Each part is already within its own bound; the joined text keeps both
+    // whole.
+    return title === "" ? text : `${title}\n\n${text}`;
 }
 /**
  * Applies one change.
@@ -491,11 +499,19 @@ async function applyChange(client, change, current) {
     const { entry, fields } = change;
     const productId = entry.productId;
     const positionMs = pushedPosition(entry);
+    if (fields.position && positionMs !== undefined && Math.floor(positionMs) > MAX_GRAPHQL_INT) {
+        return {
+            productId,
+            status: "refused",
+            code: "invalid_params",
+            message: "the position is past what Chirp can store",
+        };
+    }
     if (fields.position && positionMs !== undefined) {
         const at = entry.positionChangedAtUnixMs ?? 0;
         await mutate(client, "BookclerkUpdatePosition", Q.UPDATE_POSITION, "updateUserAudiobookPosition", {
             audiobookId: productId,
-            currentOverallOffsetMs: Math.min(Math.max(MIN_STORED_OFFSET_MS, Math.floor(positionMs)), MAX_GRAPHQL_INT),
+            currentOverallOffsetMs: Math.max(MIN_STORED_OFFSET_MS, Math.floor(positionMs)),
             // Unix seconds, as the app sends them.
             recordedAt: String(Math.floor((at > 0 ? at : Date.now()) / 1000)),
             reason: POSITION_REASON,
@@ -571,7 +587,25 @@ export async function writePersonalState(graphqlUrl, params) {
             outcomes.push(await applyChange(client, change, state));
         }
         catch (err) {
-            outcomes.push(failure(productId, err));
+            if (!stopsBatch(err)) {
+                outcomes.push(failure(productId, err));
+                continue;
+            }
+            // Nothing saved yet: the error itself tells the host to wait or sign
+            // in again. Otherwise keep what was saved, and fail the rest with the
+            // error's code so the host retries them.
+            if (!outcomes.some((o) => o.status === "applied"))
+                throw err;
+            const message = outcomeMessage(err.message);
+            for (const rest of changes.slice(changes.indexOf(change))) {
+                outcomes.push({
+                    productId: rest.entry.productId,
+                    status: "failed",
+                    code: err.code,
+                    message,
+                });
+            }
+            break;
         }
     }
     return { outcomes };

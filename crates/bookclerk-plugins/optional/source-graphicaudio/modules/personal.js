@@ -160,11 +160,20 @@ export function outcomeMessage(text) {
 async function pooled(items, work) {
     const out = new Array(items.length);
     let next = 0;
+    // After one lane fails, the others claim nothing more: the call is
+    // failing, and a rate limit would only be hit again.
+    let failed = false;
     const lane = async () => {
-        while (next < items.length) {
+        while (!failed && next < items.length) {
             const i = next;
             next += 1;
-            out[i] = await work(items[i]);
+            try {
+                out[i] = await work(items[i]);
+            }
+            catch (err) {
+                failed = true;
+                throw err;
+            }
         }
     };
     await Promise.all(Array.from({ length: Math.min(CONCURRENCY, items.length) }, lane));
@@ -254,18 +263,23 @@ export async function readPersonalState(config, params) {
     return { entries, nextCursor, syncToken: "" };
 }
 /**
+ * Whether an error stops the whole batch: a rate limit or a refused
+ * sign-in, which every later change would hit too.
+ *
+ * @param err - What was thrown.
+ * @returns True for `rate_limited` and `unauthorized`.
+ */
+function stopsBatch(err) {
+    return err instanceof PluginError && (err.code === "rate_limited" || err.code === "unauthorized");
+}
+/**
  * The outcome for an error a write hit.
  *
  * @param productId - The product.
  * @param err - What was thrown.
  * @returns `failed`, with the error's code.
- * @throws The error itself when it should stop the whole call (rate limits
- *   and a refused sign-in).
  */
 function failure(productId, err) {
-    if (err instanceof PluginError && (err.code === "rate_limited" || err.code === "unauthorized")) {
-        throw err;
-    }
     const message = err instanceof Error ? err.message : String(err);
     const code = err instanceof PluginError ? err.code : "unavailable";
     return { productId, status: "failed", code, message: outcomeMessage(message) };
@@ -342,7 +356,25 @@ export async function writePersonalState(config, params) {
             outcomes.push(await applyChange(client, change));
         }
         catch (err) {
-            outcomes.push(failure(productId, err));
+            if (!stopsBatch(err)) {
+                outcomes.push(failure(productId, err));
+                continue;
+            }
+            // Nothing saved yet: the error itself tells the host to wait or sign
+            // in again. Otherwise keep what was saved, and fail the rest with the
+            // error's code so the host retries them.
+            if (!outcomes.some((o) => o.status === "applied"))
+                throw err;
+            const message = outcomeMessage(err.message);
+            for (const rest of changes.slice(changes.indexOf(change))) {
+                outcomes.push({
+                    productId: rest.entry.productId,
+                    status: "failed",
+                    code: err.code,
+                    message,
+                });
+            }
+            break;
         }
     }
     return { outcomes };

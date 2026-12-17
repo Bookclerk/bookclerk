@@ -157,7 +157,7 @@ function checkEntry(
   if (entry.reviewText !== undefined) {
     const text = entry.reviewText;
     assert.notEqual(text, "");
-    assert.equal(text, text.trim(), "review not trimmed");
+    assert.equal(text, oracleTrim(text), "review not trimmed");
     assert.ok(ENCODER.encode(text).length <= MAX_REVIEW_BYTES, "review too long");
     for (const ch of text) {
       const c = ch.codePointAt(0) ?? 0;
@@ -171,6 +171,32 @@ function checkEntry(
 }
 
 /**
+ * Rust's `White_Space` code points, listed here apart from the parser's own
+ * table: JavaScript's `trim()` also strips U+FEFF and keeps U+0085.
+ */
+const ORACLE_WS = new Set([
+  0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x20, 0x85, 0xa0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004,
+  0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000,
+]);
+
+/**
+ * `text` without white space at either edge, by {@link ORACLE_WS}.
+ *
+ * @param text - The input.
+ * @returns The trimmed text.
+ */
+function oracleTrim(text: string): string {
+  const chars = [...text];
+  const ws = (ch: string | undefined): boolean =>
+    ch !== undefined && ORACLE_WS.has(ch.codePointAt(0) ?? -1);
+  let start = 0;
+  let end = chars.length;
+  while (start < end && ws(chars[start])) start += 1;
+  while (end > start && ws(chars[end - 1])) end -= 1;
+  return chars.slice(start, end).join("");
+}
+
+/**
  * Whether a value is a `UserAudiobook` the readers must keep: an object
  * whose id is a non-blank string or a safe integer and whose fields have
  * the types Chirp's schema gives them (each may be null or absent).
@@ -181,7 +207,8 @@ function checkEntry(
 function readable(ua: unknown): ua is Record<string, unknown> {
   if (!isObject(ua)) return false;
   const id = ua["id"];
-  if (!((typeof id === "string" && id.trim() !== "") || Number.isSafeInteger(id))) return false;
+  if (!((typeof id === "string" && oracleTrim(id) !== "") || Number.isSafeInteger(id)))
+    return false;
   const absent = (v: unknown): boolean => v === null || v === undefined;
   const offset = ua["currentOverallOffsetMs"];
   if (!absent(offset)) {
@@ -206,7 +233,7 @@ function rowId(item: unknown): string | undefined {
   const book = isObject(item) ? item["audiobook"] : undefined;
   const raw = isObject(book) ? book["id"] : undefined;
   const id =
-    typeof raw === "string" ? raw.trim() : Number.isSafeInteger(raw) ? String(raw) : undefined;
+    typeof raw === "string" ? oracleTrim(raw) : Number.isSafeInteger(raw) ? String(raw) : undefined;
   if (id === undefined || id === "" || ENCODER.encode(id).length > 256) return undefined;
   return /[\u0000-\u001f\u007f-\u009f]/.test(id) ? undefined : id;
 }

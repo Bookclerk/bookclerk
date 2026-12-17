@@ -134,7 +134,9 @@ instead.
 GraphicAudio keeps only your place, and only for an account connected with
 the app's streams, since that sign-in is what GraphicAudio keeps it for.
 Its app works out finished books on your phone, and it has no ratings or
-reviews, so those stay in Bookclerk.
+reviews, so those stay in Bookclerk. GraphicAudio shows a book you never
+started the same way as one you went back to the start of, so when you
+restart a book in GraphicAudio's app, Bookclerk keeps your earlier place.
 
 ## More stores
 

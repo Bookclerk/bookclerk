@@ -470,6 +470,55 @@ test("a rate limit or a refused token during a write stops the call", async () =
   );
 });
 
+test("a rate limit after a saved change keeps the saved outcome and fails the rest", async () => {
+  let calls = 0;
+  fake = writeFake({ "100": FULL_UA, "200": FULL_UA, "300": FULL_UA }, () => {
+    calls += 1;
+    return calls === 1
+      ? { data: { ok: { errors: [] } } }
+      : new Response("", { status: 429, headers: { "retry-after": "5" } });
+  });
+  const result = await P.writePersonalState(
+    GRAPHQL_URL,
+    writeParams([
+      change({ position: true }, { productId: "100", positionMs: 1_000 }),
+      change({ position: true }, { productId: "200", positionMs: 2_000 }),
+      change({ position: true }, { productId: "300", positionMs: 3_000 }),
+    ]),
+  );
+  assert.deepEqual(
+    result.outcomes.map((o) => [o.productId, o.status, o.code]),
+    [
+      ["100", "applied", undefined],
+      ["200", "failed", "rate_limited"],
+      ["300", "failed", "rate_limited"],
+    ],
+  );
+  assert.equal(calls, 2, "nothing is sent after the rate limit");
+});
+
+test("a position past Chirp's integer range is refused, not cut", async () => {
+  fake = writeFake({ "100": FULL_UA });
+  const result = await P.writePersonalState(
+    GRAPHQL_URL,
+    writeParams([change({ position: true }, { positionMs: 2 ** 31 })]),
+  );
+  assert.equal(result.outcomes[0]?.status, "refused");
+  assert.equal(result.outcomes[0]?.code, "invalid_params");
+  assert.equal(
+    fake.seen.some((s) => s.operation === "BookclerkUpdatePosition"),
+    false,
+  );
+});
+
+test("a review with a headline keeps the whole text", () => {
+  const text = "a".repeat(8192);
+  assert.equal(
+    P.reviewToPost({ productId: "1", finished: "unknown", reviewTitle: "H", reviewText: text }),
+    `H\n\n${text}`,
+  );
+});
+
 test("the storefront hands personal-state calls to the configured endpoint", async () => {
   fake = writeFake({ "100": FULL_UA });
   const sf = new main.Storefront({} as never, { CONFIG: { graphql_url: GRAPHQL_URL } } as never);

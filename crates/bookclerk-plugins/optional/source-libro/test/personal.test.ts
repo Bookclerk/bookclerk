@@ -186,6 +186,9 @@ test("the readers skip metadata in another shape", () => {
   assert.equal(parseMetadataAnswer(undefined), undefined);
   assert.equal(parseMetadataAnswer({ user_metadata: null }), undefined);
   assert.throws(() => parseMetadataAnswer([]), PluginError);
+  // A shape Libro.fm should not send is a failure to retry, not a missing title.
+  assert.throws(() => parseMetadataAnswer({ user_metadata: { finished: "yes" } }), PluginError);
+  assert.throws(() => parseMetadataAnswer({ user_metadata: 7 }), PluginError);
   assert.deepEqual(
     [...parseSyncAnswer({ updated_isbns: [ISBN_A, 9782222222222, "x", -1] })],
     [ISBN_A, ISBN_B],
@@ -453,6 +456,37 @@ test("write outcomes: unknown and untaken titles are refused, failures fail", as
     ],
   );
   assert.ok((failed.outcomes[0]?.message ?? "").includes("503"));
+});
+
+test("a failed manifest lookup fails a position write; one past the end is refused", async () => {
+  const move = (positionMs: number): PersonalStateChange => ({
+    entry: { productId: ISBN_A, finished: "unknown", positionMs },
+    fields: { position: true, finished: false, ratings: false, review: false },
+  });
+  fake = installFake((seen) => {
+    if (seen.path.includes("/by_isbn/")) return { user_metadata: meta() };
+    return new Response("down", { status: 503 });
+  });
+  const down = await writePersonalState(BASE, writeParams([move(5)]));
+  assert.deepEqual(
+    down.outcomes.map((o) => [o.status, o.code]),
+    [["failed", "unavailable"]],
+  );
+  fake.restore();
+  fake = installFake((seen) => {
+    if (seen.path.includes("/by_isbn/")) return { user_metadata: meta() };
+    if (seen.path === DOWNLOAD_MANIFEST_PATH) {
+      return { tracks: [{ length_msec: 1_000 }, { length_msec: 2_000 }] };
+    }
+    return { updated_isbns: [ISBN_A] };
+  });
+  const past = await writePersonalState(BASE, writeParams([move(3_001)]));
+  assert.deepEqual(
+    past.outcomes.map((o) => [o.status, o.code]),
+    [["refused", "invalid_params"]],
+  );
+  const end = await writePersonalState(BASE, writeParams([move(3_000)]));
+  assert.deepEqual(end.outcomes, [{ productId: ISBN_A, status: "applied" }]);
 });
 
 test("a rate limit or refused token during a write stops the call", async () => {

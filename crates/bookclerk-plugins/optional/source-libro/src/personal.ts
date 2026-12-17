@@ -153,14 +153,20 @@ export function readUserMetadata(value: unknown): LibroPersonal | undefined {
  *
  * @param value - The parsed answer, or `undefined` for a 404.
  * @returns The metadata, or `undefined` when the account has no such title
- *   (a 404, a `null` `user_metadata`, or one in another shape).
- * @throws `unavailable` when the answer is not an object.
+ *   (a 404, or a missing or `null` `user_metadata`).
+ * @throws `unavailable` when the answer is not an object or its
+ *   `user_metadata` has another shape, so a write is retried rather than
+ *   refused as a title the account lacks.
  */
 export function parseMetadataAnswer(value: unknown): LibroPersonal | undefined {
   if (value === undefined) return undefined;
   const o = asObject(value);
   if (o === undefined) throw shapeError("user metadata answer is not an object");
-  return readUserMetadata(o["user_metadata"]);
+  const raw = o["user_metadata"];
+  if (raw === undefined || raw === null) return undefined;
+  const meta = readUserMetadata(raw);
+  if (meta === undefined) throw shapeError("user metadata is in another shape");
+  return meta;
 }
 
 /**
@@ -330,11 +336,19 @@ export function outcomeMessage(text: string): string {
 async function pooled<T, R>(items: readonly T[], work: (item: T) => Promise<R>): Promise<R[]> {
   const out: R[] = new Array<R>(items.length);
   let next = 0;
+  // After one lane fails, the others claim nothing more: the call is
+  // failing, and a rate limit would only be hit again.
+  let failed = false;
   const lane = async (): Promise<void> => {
-    while (next < items.length) {
+    while (!failed && next < items.length) {
       const i = next;
       next += 1;
-      out[i] = await work(items[i] as T);
+      try {
+        out[i] = await work(items[i] as T);
+      } catch (err) {
+        failed = true;
+        throw err;
+      }
     }
   };
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, items.length) }, lane));
@@ -346,17 +360,24 @@ async function pooled<T, R>(items: readonly T[], work: (item: T) => Promise<R>):
  *
  * @param client - A signed-in client.
  * @param isbn - The title.
+ * @param strict - Whether a failed lookup throws (a write, which must be
+ *   retried) rather than reading as unknown lengths (a read, which then
+ *   leaves the position out).
  * @returns The lengths, or `undefined` when the manifest has none usable.
- * @throws `rate_limited` and `unauthorized` as the call does; other failures
- *   read as unknown lengths.
+ * @throws `rate_limited` and `unauthorized` as the call does, and every
+ *   other failure when `strict`.
  */
-async function lengthsOf(client: LibroClient, isbn: string): Promise<number[] | undefined> {
+async function lengthsOf(
+  client: LibroClient,
+  isbn: string,
+  strict: boolean,
+): Promise<number[] | undefined> {
   try {
     return trackLengths((await client.downloadManifest(isbn, "zip")).tracks);
   } catch (err) {
     if (
-      err instanceof PluginError &&
-      (err.code === "rate_limited" || err.code === "unauthorized")
+      strict ||
+      (err instanceof PluginError && (err.code === "rate_limited" || err.code === "unauthorized"))
     ) {
       throw err;
     }
@@ -434,7 +455,7 @@ async function entries(
   fields: PersonalFields,
 ): Promise<PersonalStateEntry[]> {
   return pooled(titles, async ([isbn, meta]) => {
-    const lengths = needsTracks(meta, fields) ? await lengthsOf(client, isbn) : undefined;
+    const lengths = needsTracks(meta, fields) ? await lengthsOf(client, isbn, false) : undefined;
     return entryFor(isbn, meta, lengths, fields);
   });
 }
@@ -476,7 +497,9 @@ export async function readPersonalState(
     seen.add(book.isbn);
     titles.push([book.isbn, meta]);
   }
-  const more = page < Math.max(1, listed.totalPages) && listed.audiobooks.length > 0;
+  // `storePage` takes pages up to 0xffff_ffff, so never hand back one past it.
+  const more =
+    page < Math.max(1, listed.totalPages) && listed.audiobooks.length > 0 && page < 0xffff_ffff;
   return {
     entries: await entries(client, titles, params.fields),
     nextCursor: more ? String(page + 1) : "",
@@ -523,6 +546,15 @@ export function syncRow(
         status: "refused",
         code: "unsupported",
         message: "Libro.fm lists no track lengths for this title",
+      };
+    }
+    const runtime = lengths.reduce((sum, length) => sum + length, 0);
+    if (Math.floor(positionMs) > runtime) {
+      return {
+        productId,
+        status: "refused",
+        code: "invalid_params",
+        message: "the position is past the end of the title on Libro.fm",
       };
     }
     ({ trackIndex, trackSeconds } = trackFromPosition(positionMs, lengths));
@@ -600,8 +632,20 @@ export async function writePersonalState(
         };
       }
       const moves = change.fields.position && pushedPosition(change.entry) !== undefined;
-      const lengths = moves ? await lengthsOf(client, productId) : undefined;
-      return syncRow(change, current, lengths, now);
+      if (!moves) return syncRow(change, current, undefined, now);
+      try {
+        return syncRow(change, current, await lengthsOf(client, productId, true), now);
+      } catch (err) {
+        if (
+          err instanceof PluginError &&
+          (err.code === "rate_limited" || err.code === "unauthorized")
+        ) {
+          throw err;
+        }
+        const message = err instanceof Error ? err.message : String(err);
+        const code = err instanceof PluginError ? err.code : "unavailable";
+        return { productId, status: "failed", code, message: outcomeMessage(message) };
+      }
     },
   );
   const rows = planned.filter((p): p is JsonObject => p !== null && !isOutcome(p));

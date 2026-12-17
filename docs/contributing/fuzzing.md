@@ -3313,9 +3313,11 @@ parsed JSON tree or spliced page fragments) against an independent oracle, in `n
 - **`libro_personal`**: one answer, as JSON text, read both as a
   `users/metadata/by_isbn` answer (mapped against tracks of 10, 20 and
   30 seconds) and as a `sync_library` answer. A refusal is `unavailable`,
-  exactly when the answer is not an object (or `updated_isbns` is neither
-  a list nor null). Metadata reads exactly when `finished` and `hidden`
-  are booleans and the track (at the top of `user_metadata`, as v12
+  exactly when the answer is not an object, when `user_metadata` is
+  present but not in the shape below, or when `updated_isbns` is neither
+  a list nor null. An absent or null `user_metadata` means no entry.
+  Metadata reads exactly when `finished` and `hidden` are booleans,
+  null or absent (null or absent reads as false), and the track (at the top of `user_metadata`, as v12
   sends it, or in `audiobook`, as v13 does) is a whole, non-negative
   index and finite, non-negative seconds (each may be null); the entry is finished exactly
   when `finished` is true, and its position is the earlier tracks plus the
@@ -3331,8 +3333,8 @@ parsed JSON tree or spliced page fragments) against an independent oracle, in `n
   bookmark reads exactly when `bookmark` is a whole number of
   milliseconds up to 1,000 hours, sent as a JSON number or as a string of
   up to 16 digits (the live API sends strings); its time is `timestamp`
-  seconds when that is a whole number (either form) up to the year 9999,
-  else none; the entry carries
+  seconds when that is a positive whole number (either form) up to the
+  year 9999, else none; the entry carries
   the position only above 0. Readers `parseBookmark` and `entryFor` in
   `source-graphicaudio/src/personal.ts`; corpus
   `fuzz/graphicaudio_personal/`.
