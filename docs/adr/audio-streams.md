@@ -5,7 +5,8 @@
   audio stream of an MP4 or Ogg file, each stored file's streams are
   recorded in `edition_file_streams`, the quality-upgrade check judges a
   file by one stream, and an acquire keeps a delivery with several streams
-  as its `original` copy. Steps 2 to 5 are planned
+  as its `original` copy where a destination's filter takes that copy.
+  Steps 2 to 5 are planned
 - **Date:** 2026-12-17
 - **Related:** [Library data model](library-data-model.md),
   [Edition chapters](edition-chapters.md),
@@ -54,8 +55,10 @@ store sells today.
    the languages it keeps (`output.languages`), and naming templates gain
    a `<language>` token. (Step 2.) Until then, an acquire whose library
    keeps no `original` copy stores a delivery that has several streams as
-   one anyway, since packaging keeps one stream and the others would be
-   lost; a delivery with one stream is not stored twice.
+   one anyway, on each destination whose filter takes that copy, since
+   packaging keeps one stream and the others would be lost; a delivery
+   with one stream is not stored twice. A destination whose filter
+   refuses `original` keeps only the packaged stream.
 4. **Browsers get one stream at a time.** Only Safari exposes
    `audioTracks`, so the host serves a single-stream MP4 view of a file
    for the stream a listener picked. Bookclerk writes each stream's
@@ -87,7 +90,10 @@ and a stream's language and role travel inside the file.
   no streams until the daily `file_probe` job or the next acquire probes
   it again.
 - An acquire that meets several streams before step 2 writes an extra
-  `original` copy in a folder of its own, and logs that it did.
+  `original` copy in a folder of its own, on each destination whose
+  filter takes it, and logs that it did. A retry that still owes that
+  copy downloads from the store again, since a stored copy may keep
+  fewer streams.
 - The tag reader's record changes shape (`streams` replaces the file's
   single `codec` and `format`), so the worker and the host ship together,
   as they always do.

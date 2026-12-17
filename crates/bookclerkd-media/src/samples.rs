@@ -252,7 +252,16 @@ pub(crate) async fn get_edition_sample(
             .map_err(|err| read_failed(ROUTE, &err))?
             .into_iter()
             .find(|file| file.destination == destination_id && file.storage_key == track_key)
-            .and_then(|file| file.duration_ms());
+            .and_then(|file| {
+                // The worker decodes the first audio track whose codec it
+                // knows, which need not be the default stream: the
+                // chapter check measures that same track.
+                file.streams
+                    .iter()
+                    .find(|stream| stream.codec.is_some())
+                    .and_then(|stream| stream.duration_ms)
+                    .or_else(|| file.duration_ms())
+            });
         let starts: Vec<u64> = chapters
             .filter(|found| on_copy_timeline(found.runtime_ms, own_ms))
             .map(|found| top_level_starts(found.list.chapters()))

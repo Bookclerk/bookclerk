@@ -372,6 +372,15 @@ mod tests {
             Some(lc(128)),
             "else the default"
         );
+        // A default commentary in the language gives way to the reading.
+        let mut commentary = both.clone();
+        commentary.streams[0].role = bookclerk_tags::StreamRole::Commentary;
+        commentary.streams[0].bitrate_kbps = Some(32);
+        commentary.streams[1].language = Some("en".into());
+        assert_eq!(
+            held_stream(&[commentary], Some("en")),
+            Some(stream(AudioCodec::Aac, Some(AacProfile::He), Some(64)))
+        );
         // Without a rate of its own, a stream of a file with several is not
         // judged by the file's average, which counts every stream.
         both.streams[0].bitrate_kbps = None;

@@ -10,7 +10,7 @@
 use std::cell::Cell;
 
 use crate::cache::{Miss, Source, Step};
-use crate::text::{latin1, utf16be, utf8, RecordBuilder};
+use crate::text::{latin1, usable_language, utf16be, utf8, RecordBuilder};
 use crate::{
     AacProfile, AudioCodec, AudioFormat, AudioStream, ByteSpan, ChapterSource, Container, Duration,
     DurationPrecision, StreamRole, TagError, TagField, TagRecord, MAX_CHAPTERS,
@@ -166,6 +166,9 @@ struct Track {
     role: Option<StreamRole>,
     /// Track ids named by `tref/chap`.
     chapter_refs: Vec<u32>,
+    /// Whether optional metadata (`udta`, `elng`) was too large to read
+    /// and was skipped.
+    skipped: bool,
     /// The `stbl` box, read only for text tracks.
     stbl: Option<BoxHeader>,
 }
@@ -222,11 +225,21 @@ fn read_moov(walker: &Walker<'_, '_>, moov: &BoxHeader) -> Step<TagRecord> {
         }
     }
 
-    for track in tracks.iter().filter(|track| &track.handler == b"soun") {
+    for (index, track) in tracks
+        .iter()
+        .filter(|track| &track.handler == b"soun")
+        .enumerate()
+    {
+        // The first audio track's tables are walked to `stsd`; another's
+        // `stsd` is read only where it belongs, first, so many tracks
+        // cannot spend the read budget on padding.
         let description = match track.stbl.as_ref() {
-            Some(stbl) => sample_description(walker, stbl)?,
+            Some(stbl) => sample_description(walker, stbl, index > 0)?,
             None => Description::default(),
         };
+        if track.skipped {
+            builder.mark_truncated();
+        }
         builder.stream(audio_stream(track, description, movie_timescale));
     }
     read_chapter_track(walker, &tracks, moov, &mut builder)?;
@@ -249,8 +262,13 @@ fn read_trak(walker: &Walker<'_, '_>, trak: &BoxHeader) -> Step<Track> {
                 read_tkhd(body, &mut track);
             }
             b"udta" => {
-                let body = walker.body(&child, MAX_SMALL_BOX)?;
-                read_track_udta(body, &mut track);
+                // Optional: too large to read is skipped, not a broken file.
+                if child.body_len() > MAX_SMALL_BOX {
+                    track.skipped = true;
+                } else {
+                    let body = walker.body(&child, MAX_SMALL_BOX)?;
+                    read_track_udta(body, &mut track);
+                }
             }
             b"tref" => {
                 let body = walker.body(&child, MAX_SMALL_BOX)?;
@@ -269,6 +287,7 @@ fn read_trak(walker: &Walker<'_, '_>, trak: &BoxHeader) -> Step<Track> {
                             let body = walker.body(&part, MAX_SMALL_BOX)?;
                             read_mdhd(body, &mut track);
                         }
+                        b"elng" if part.body_len() > MAX_SMALL_BOX => track.skipped = true,
                         b"elng" => {
                             // Version and flags, then a NUL-terminated tag.
                             let body = walker.body(&part, MAX_SMALL_BOX)?;
@@ -321,13 +340,18 @@ fn audio_stream(track: &Track, description: Description, movie_timescale: u32) -
     // The track header's duration is in the movie's timescale and after
     // edits, so it is what a player plays; the media duration is the
     // fallback.
+    // A candidate out of range (zero, or past what the record allows)
+    // gives way to the other.
+    let usable = |ms: &u64| (1..=crate::MAX_DURATION_MS).contains(ms);
     let duration = track
         .movie_duration
         .and_then(|units| ticks_ms(units, movie_timescale))
+        .filter(usable)
         .or_else(|| {
             track
                 .media_duration
                 .and_then(|units| ticks_ms(units, track.timescale))
+                .filter(usable)
         })
         .map(|ms| Duration {
             ms,
@@ -335,9 +359,11 @@ fn audio_stream(track: &Track, description: Description, movie_timescale: u32) -
         });
     AudioStream {
         track_ref: u64::from(track.id),
+        // An unusable extended tag gives way to the packed code.
         language: track
             .extended_language
             .clone()
+            .filter(|tag| usable_language(tag))
             .or_else(|| track.language.clone()),
         name: track.name.clone(),
         role: track.role.unwrap_or(StreamRole::Main),
@@ -461,7 +487,11 @@ fn dash_role(value: &[u8]) -> StreamRole {
 /// No codec when the `stsd` is missing, empty or larger than a sample
 /// description can honestly be, or the entry is of a type the reader does
 /// not know; the format and bitrate are then unknown too.
-fn sample_description(walker: &Walker<'_, '_>, stbl: &BoxHeader) -> Step<Description> {
+fn sample_description(
+    walker: &Walker<'_, '_>,
+    stbl: &BoxHeader,
+    first_only: bool,
+) -> Step<Description> {
     // Walked one header at a time and stopped at `stsd`, which comes first:
     // the tables after it are megabytes apart in a long book, and reading
     // their headers would cost a fetch each.
@@ -470,6 +500,9 @@ fn sample_description(walker: &Walker<'_, '_>, stbl: &BoxHeader) -> Step<Descrip
     while end.saturating_sub(at) >= 8 {
         let child = walker.header(at, end)?;
         if &child.kind != b"stsd" {
+            if first_only {
+                return Ok(Description::default());
+            }
             at = child.offset + child.size;
             continue;
         }
@@ -652,9 +685,12 @@ fn sample_entry_bitrate(entry: &[u8]) -> Option<u32> {
             .and_then(decoder_config)
             .and_then(|config| be32(config, 9))
     };
+    // A rate out of range (zero, or past what the record keeps) gives way
+    // to the other.
+    let usable = |bits: &u32| (1..=crate::MAX_STREAM_BITRATE_KBPS).contains(&bits.div_ceil(1000));
     from_btrt
-        .filter(|&bits| bits > 0)
-        .or_else(|| from_esds().filter(|&bits| bits > 0))
+        .filter(usable)
+        .or_else(|| from_esds().filter(usable))
 }
 
 /// One MPEG-4 descriptor at the start of `bytes`: its tag, its body, and
@@ -1371,6 +1407,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_unusable_extended_language_or_long_name_keeps_what_is_usable() {
+        let long: &'static str = Box::leak(
+            "n".repeat(crate::MAX_STREAM_NAME_BYTES + 1)
+                .into_boxed_str(),
+        );
+        let file = crate::fixtures::multitrack_m4b(&[
+            crate::fixtures::FixtureTrack {
+                extended_language: Some("en US"),
+                ..track(1, *b"eng")
+            },
+            crate::fixtures::FixtureTrack {
+                name: Some(long),
+                ..track(2, *b"deu")
+            },
+        ]);
+        let record = read_all(&file).expect("record");
+        assert_eq!(record.streams[0].language.as_deref(), Some("eng"));
+        assert_eq!(
+            record.streams[1].name.as_deref().map(str::len),
+            Some(crate::MAX_STREAM_NAME_BYTES)
+        );
+        assert!(record.truncated, "a cut name marks the record");
+    }
+
+    #[test]
     fn a_file_whose_tracks_are_all_disabled_defaults_to_the_first() {
         let file = crate::fixtures::multitrack_m4b(&[track(4, *b"eng"), track(5, *b"fra")]);
         let record = read_all(&file).expect("record");
@@ -1393,6 +1454,10 @@ pub(crate) mod tests {
         ));
         assert!(matches!(
             refused(&|r| r.streams[1].track_ref = 1),
+            Err(crate::RecordError::Streams(_))
+        ));
+        assert!(matches!(
+            refused(&|r| r.streams[1].track_ref = u64::from(u32::MAX) + 1),
             Err(crate::RecordError::Streams(_))
         ));
         assert!(matches!(

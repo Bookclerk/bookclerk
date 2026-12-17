@@ -46,11 +46,7 @@ fn sane_stream(stream: AudioStream) -> AudioStream {
         .map(str::to_owned);
     AudioStream {
         format: sane_format(stream.format, stream.codec),
-        language: stream.language.filter(|tag| {
-            is_language_tag(tag)
-                && !tag.eq_ignore_ascii_case("und")
-                && !tag.eq_ignore_ascii_case("zxx")
-        }),
+        language: stream.language.filter(|tag| usable_language(tag)),
         name,
         bitrate_kbps: stream
             .bitrate_kbps
@@ -61,6 +57,12 @@ fn sane_stream(stream: AudioStream) -> AudioStream {
             .filter(|duration| duration.ms <= crate::MAX_DURATION_MS),
         ..stream
     }
+}
+
+/// Whether `tag` is a language tag a stream keeps: well formed, and not
+/// `und` (undetermined) or `zxx` (no linguistic content).
+pub(crate) fn usable_language(tag: &str) -> bool {
+    is_language_tag(tag) && !tag.eq_ignore_ascii_case("und") && !tag.eq_ignore_ascii_case("zxx")
 }
 
 /// `text` cut to at most `max` bytes at a character boundary.
@@ -165,6 +167,12 @@ impl RecordBuilder {
             // A second stream claiming one id is a broken file; the first
             // stands.
             return;
+        }
+        let cut_name = stream.name.as_deref().is_some_and(|name| {
+            name.split('\0').next().unwrap_or_default().len() > MAX_STREAM_NAME_BYTES
+        });
+        if cut_name {
+            self.truncated = true;
         }
         self.streams.push(sane_stream(stream));
     }

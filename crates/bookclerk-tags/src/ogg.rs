@@ -139,20 +139,27 @@ struct Headers {
 pub(crate) fn read(src: &Source<'_>) -> Step<TagRecord> {
     let mut builder = RecordBuilder::new(Container::Ogg);
     let mut primary = true;
-    for serial in beginning_serials(src)? {
-        let Headers {
-            packets,
-            comment_pages,
-            serial,
-            audio_at,
-        } = header_packets(src, serial)?;
-        let [identification, comment] = packets;
-        let codec = match identify(&identification) {
-            Ok(codec) => codec,
+    let (serials, more) = beginning_serials(src)?;
+    if more {
+        // Streams past the discovery bound were not looked at.
+        builder.mark_truncated();
+    }
+    for serial in serials {
+        let (
+            Headers {
+                packets,
+                comment_pages,
+                serial,
+                audio_at,
+            },
+            codec,
+        ) = match header_packets(src, serial) {
+            Ok(found) => found,
             // A Skeleton or video stream beside the audio is not audio.
             Err(Miss::Fail(TagError::Unsupported)) => continue,
             Err(other) => return Err(other),
         };
+        let [identification, comment] = packets;
         let body = match codec {
             Codec::Opus { .. } => comment.strip_prefix(b"OpusTags"),
             Codec::Vorbis { .. } => comment.strip_prefix(b"\x03vorbis"),
@@ -213,24 +220,32 @@ pub(crate) fn read(src: &Source<'_>) -> Step<TagRecord> {
     builder.finish(src)
 }
 
+/// The most logical streams [`beginning_serials`] looks at: room for a
+/// full set of [`MAX_STREAMS`] audio streams and as many others beside
+/// them. The audio limit itself applies once each stream is identified.
+const MAX_DISCOVERED_STREAMS: usize = MAX_STREAMS * 2;
+
 /// The serials of the logical streams the file begins with: every
 /// beginning-of-stream page before the first page that is not one (RFC
-/// 3533 groups them first), at most [`MAX_STREAMS`] plus one, so a few
-/// non-audio streams beside a full set of audio ones still fit.
+/// 3533 groups them first), at most [`MAX_DISCOVERED_STREAMS`], and
+/// whether more began past that bound.
 ///
 /// # Errors
 ///
 /// A malformed failure when the file does not start with a beginning-of-
 /// stream page.
-fn beginning_serials(src: &Source<'_>) -> Step<Vec<u32>> {
+fn beginning_serials(src: &Source<'_>) -> Step<(Vec<u32>, bool)> {
     let mut serials = Vec::new();
     let mut at = 0u64;
-    while serials.len() <= MAX_STREAMS && at < src.size {
+    while at < src.size {
         let page = page(src, at)?;
         if page.flags & BEGINNING_OF_STREAM == 0 {
             break;
         }
         if !serials.contains(&page.serial) {
+            if serials.len() == MAX_DISCOVERED_STREAMS {
+                return Ok((serials, true));
+            }
             serials.push(page.serial);
         }
         at = page.end();
@@ -238,24 +253,29 @@ fn beginning_serials(src: &Source<'_>) -> Step<Vec<u32>> {
     if serials.is_empty() {
         return Err(malformed("first page does not begin a stream"));
     }
-    Ok(serials)
+    Ok((serials, false))
 }
 
 /// The first two packets of logical stream `serial` and where they lie
-/// ([`Headers`]).
+/// ([`Headers`]), with the encoding the first names. The first packet is
+/// identified as soon as it is whole, so a stream that is not audio is
+/// left before its second packet is looked for.
 ///
 /// # Errors
 ///
-/// A malformed failure when a page runs past the end, the stream's first
+/// [`TagError::Unsupported`] for a stream that is neither Opus nor Vorbis
+/// (see [`identify`]); a malformed failure when a page runs past the end,
+/// the stream's first
 /// page continues a packet or a later one begins the stream again, or the
 /// packets take more than [`MAX_HEADER_PAGES`] pages or
 /// [`crate::MAX_FETCH_BYTES`] bytes.
-fn header_packets(src: &Source<'_>, serial: u32) -> Step<Headers> {
+fn header_packets(src: &Source<'_>, serial: u32) -> Step<(Headers, Codec)> {
     let mut packets: Vec<Vec<u8>> = Vec::with_capacity(2);
     let mut current: Vec<u8> = Vec::new();
     let mut comment_pages = Vec::new();
     let mut at = 0u64;
     let mut seen = 0usize;
+    let mut codec = None;
     let limit = usize::try_from(crate::MAX_FETCH_BYTES).unwrap_or(usize::MAX);
     for _ in 0..MAX_HEADER_PAGES {
         let page = page(src, at)?;
@@ -292,20 +312,29 @@ fn header_packets(src: &Source<'_>, serial: u32) -> Step<Headers> {
                 continue;
             }
             packets.push(std::mem::take(&mut current));
-            match packets.len() {
-                1 => holds_comment = true,
-                _ => {
+            match (packets.len(), codec) {
+                (1, _) => {
+                    holds_comment = true;
+                    if let Some(first) = packets.first() {
+                        codec = Some(identify(first)?);
+                    }
+                }
+                (_, None) => return Err(malformed("header packets missing")),
+                (_, Some(codec)) => {
                     comment_pages.push(page_span);
                     let mut iter = packets.into_iter();
                     let (Some(id), Some(comment)) = (iter.next(), iter.next()) else {
                         return Err(malformed("header packets missing"));
                     };
-                    return Ok(Headers {
-                        packets: [id, comment],
-                        comment_pages,
-                        serial,
-                        audio_at: at,
-                    });
+                    return Ok((
+                        Headers {
+                            packets: [id, comment],
+                            comment_pages,
+                            serial,
+                            audio_at: at,
+                        },
+                        codec,
+                    ));
                 }
             }
         }
@@ -625,6 +654,28 @@ mod tests {
             .iter()
             .any(|entry| entry.field == TagField::Title && entry.value == "The Book"));
         assert!(!record.entries.iter().any(|entry| entry.value == "Das Buch"));
+    }
+
+    #[test]
+    fn a_one_packet_stream_of_another_kind_is_skipped() {
+        let opus = tagged_ogg_opus();
+        // An auxiliary stream whose only packet is on a page that both
+        // begins and ends it, after the Opus stream's first page.
+        let mut file = Vec::new();
+        let head_page_len = {
+            let segments = usize::from(opus[26]);
+            27 + segments
+                + opus[27..27 + segments]
+                    .iter()
+                    .map(|&l| usize::from(l))
+                    .sum::<usize>()
+        };
+        file.extend_from_slice(&opus[..head_page_len]);
+        file.extend(ogg_page(0x06, 0, 0x0A0A, &[b"fishead\0only"]));
+        file.extend_from_slice(&opus[head_page_len..]);
+        let record = read_all(&file).expect("record");
+        assert_eq!(record.streams.len(), 1);
+        assert_eq!(record.streams[0].codec, Some(AudioCodec::Opus));
     }
 
     #[test]

@@ -1991,11 +1991,15 @@ async fn plan_existing_destinations(
                 .is_some_and(|dest| dest.options.download_cover)
         })
     };
+    // A safety-net copy still owed comes only from the store's delivery.
+    let owes_conditional = missing.iter().any(|(id, _)| extra.owes_conditional(id));
     match destinations.multi_destination {
-        MultiDestinationMode::SyncMissing if wants_clips => Ok(ExistingPlan::Fetch {
-            only_ids: Some(missing.into_iter().map(|(k, _)| k).collect()),
-            present,
-        }),
+        MultiDestinationMode::SyncMissing if wants_clips || owes_conditional => {
+            Ok(ExistingPlan::Fetch {
+                only_ids: Some(missing.into_iter().map(|(k, _)| k).collect()),
+                present,
+            })
+        }
         // A copy between destinations moves one file: an edition stored as
         // several audio files (parts) goes through the pipeline from the
         // stored copy instead.
@@ -2134,6 +2138,19 @@ impl<'a> ExtraCopies<'a> {
     fn receives_main(&self, id: &DestinationId) -> bool {
         self.main
             .is_some_and(|target| target.destinations.destination(id).is_some())
+    }
+
+    /// True when destination `id` is owed a copy made only for some
+    /// deliveries: its copy is pending and it receives such a copy. Only
+    /// the store's own delivery can say whether that copy is needed, so a
+    /// stored copy of the title, which may keep fewer streams, cannot fill
+    /// it.
+    fn owes_conditional(&self, id: &DestinationId) -> bool {
+        self.pending.contains(id)
+            && self
+                .conditional
+                .iter()
+                .any(|target| target.destinations.destination(id).is_some())
     }
 
     /// True when destination `id` receives any of these copies.
@@ -2802,7 +2819,6 @@ async fn run_source_pipeline(
     // a later copy fails.
     let mut stored_before_store = (!from_copy).then_some(0);
 
-    check_copy_folders(library, copies, req).await?;
     let mut progress = CopiesProgress::default();
     let stored = run_stage_enforcing_quota(library, req, &work_dir, async {
         store_copies_from(
@@ -2980,7 +2996,6 @@ async fn store_copies(
     fetch: PlainFetch,
     library_pdf: Option<&Path>,
 ) -> Result<AcquireResult> {
-    check_copy_folders(library, copies, req).await?;
     let mut progress = CopiesProgress::default();
     store_copies_from(
         library,
@@ -3015,11 +3030,16 @@ async fn store_copies_from(
 ) -> Result<()> {
     let several_streams = copies.iter().any(|target| target.when != CopyWhen::Always)
         && delivered_several_streams(req, fetch).await;
-    let several = copies
+    // Only the copies this delivery makes are checked for a shared
+    // folder: a safety-net copy it does not make cannot collide.
+    let made: Vec<&CopyTarget> = copies
         .iter()
         .filter(|target| target.when.applies(several_streams))
-        .count()
-        > 1;
+        .collect();
+    if progress.next == 0 {
+        check_copy_folders(library, &made, req).await?;
+    }
+    let several = made.len() > 1;
     while let Some(target) = copies.get(progress.next) {
         let at = progress.next;
         if !target.when.applies(several_streams) {
@@ -3268,7 +3288,7 @@ fn merge_copy_outcomes(outcomes: &mut Vec<CopyOutcome>, more: Vec<CopyOutcome>) 
 /// Returns [`AcquireError::Other`] naming the folder and both copies.
 async fn check_copy_folders(
     library: &LibraryStore,
-    copies: &[CopyTarget],
+    copies: &[&CopyTarget],
     req: &AcquireRequest,
 ) -> Result<()> {
     if copies.len() < 2 {
@@ -10209,7 +10229,9 @@ mod tests {
         assert_eq!(puts.load(Ordering::SeqCst), 0, "nothing is stored");
 
         copies.truncate(1);
-        check_copy_folders(&store, &copies, &req).await.unwrap();
+        check_copy_folders(&store, &copies.iter().collect::<Vec<_>>(), &req)
+            .await
+            .unwrap();
     }
 
     /// The store's chapters split across its audio parts: each part gets
@@ -10393,6 +10415,9 @@ mod tests {
             retried.missing_on(&store, &req, dest).await,
             "a pending destination lacks its original copy"
         );
+        // Only the store's delivery can fill it, never a stored copy.
+        assert!(!settled.owes_conditional(&dest.id));
+        assert!(retried.owes_conditional(&dest.id));
     }
 
     /// The confined tag reader tells a delivered file with several audio

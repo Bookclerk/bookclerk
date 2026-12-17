@@ -740,6 +740,15 @@ impl TagRecord {
         if refs.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err(RecordError::Streams("two streams share an id"));
         }
+        // Ids are MP4 track ids and Ogg serials, both 32 bits; the one
+        // stream of an MP3 or FLAC is 0.
+        let ids_fit = self.streams.iter().all(|s| match self.container {
+            Container::Mp3 | Container::Flac => s.track_ref == 0,
+            Container::Mp4 | Container::Ogg => u32::try_from(s.track_ref).is_ok(),
+        });
+        if !ids_fit {
+            return Err(RecordError::Streams("a stream id is out of range"));
+        }
         let count_fits = match self.container {
             Container::Mp3 | Container::Flac => self.streams.len() == 1,
             Container::Ogg => !self.streams.is_empty(),

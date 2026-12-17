@@ -416,7 +416,7 @@ impl AudioStream {
             format: stream.format,
             bitrate_kbps: stream.bitrate_kbps,
             // An empty track states a zero running time; read it as none,
-            // as the file's probe does, so the file's own may stand in.
+            // as the file's probe does.
             duration_ms: stream
                 .duration
                 .map(|duration| duration.ms)
@@ -434,8 +434,8 @@ impl AudioStream {
     /// * `playable_ms` - The file's playable running time (after edit
     ///   lists and encoder priming). The only stream of a file takes it
     ///   when known, since it is what a player of the file sees; in a file
-    ///   with several, which may differ in length, each keeps its own and
-    ///   takes the file's only when it states none.
+    ///   with several, which may differ in length, each keeps its own, and
+    ///   one that states none stays unknown rather than borrow another's.
     #[must_use]
     pub fn all_from_tags(
         streams: &[bookclerk_tags::AudioStream],
@@ -446,7 +446,7 @@ impl AudioStream {
             .iter()
             .filter_map(Self::from_tags)
             .map(|mut stream| {
-                if playable_ms.is_some() && (only || stream.duration_ms.is_none()) {
+                if only && playable_ms.is_some() {
                     stream.duration_ms = playable_ms;
                 }
                 stream
@@ -550,8 +550,9 @@ impl ProbedAudioFile {
         self.default_stream().and_then(|stream| stream.duration_ms)
     }
 
-    /// The stream reading in `language` (a normalized primary code), the
-    /// default one when it reads in that language or when no stream does;
+    /// The stream reading in `language` (a normalized primary code): the
+    /// default one when it is a reading in that language, else the first
+    /// such reading, else the default (also when no stream reads in it);
     /// `None` only for a file with no streams.
     #[must_use]
     pub fn stream_in(&self, language: Option<&str>) -> Option<&AudioStream> {
@@ -559,7 +560,7 @@ impl ProbedAudioFile {
         let Some(language) = language else {
             return Some(default);
         };
-        if default.language.as_deref() == Some(language) {
+        if default.role.is_reading() && default.language.as_deref() == Some(language) {
             return Some(default);
         }
         Some(
@@ -571,13 +572,15 @@ impl ProbedAudioFile {
     }
 }
 
+/// Stream rows grouped by the file and probe that wrote them:
+/// `(destination, storage key, probed_at)` to the rows in stream order.
+type StreamsByProbe =
+    std::collections::HashMap<(String, String, String), Vec<edition_file_streams::Model>>;
+
 /// The row of an audio file read back into a [`ProbedAudioFile`], with the
 /// stream rows its current probe wrote. Stored values this build cannot
 /// read (an unknown codec name, a negative count) read as unknown.
-fn probed_audio_file(
-    row: edition_files::Model,
-    streams: &mut Vec<edition_file_streams::Model>,
-) -> ProbedAudioFile {
+fn probed_audio_file(row: edition_files::Model, streams: &mut StreamsByProbe) -> ProbedAudioFile {
     let probe = row.probed_at.as_ref().and_then(|_| {
         Some(FileProbe {
             content_type: row.content_type.clone()?,
@@ -586,18 +589,17 @@ fn probed_audio_file(
             source_store: row.source_store.clone(),
         })
     });
-    let mine: Vec<edition_file_streams::Model> = match row.probed_at.as_deref() {
-        Some(stamp) => {
-            let (mine, rest) = std::mem::take(streams).into_iter().partition(|stream| {
-                stream.destination == row.destination
-                    && stream.storage_key == row.storage_key
-                    && stream.probed_at == stamp
-            });
-            *streams = rest;
-            mine
-        }
-        None => Vec::new(),
-    };
+    let mine = row
+        .probed_at
+        .as_ref()
+        .and_then(|stamp| {
+            streams.remove(&(
+                row.destination.clone(),
+                row.storage_key.clone(),
+                stamp.clone(),
+            ))
+        })
+        .unwrap_or_default();
     ProbedAudioFile {
         copy: row.copy_format.as_deref().and_then(|format| {
             Some(bookclerk_config::OutputCopy {
@@ -1505,7 +1507,7 @@ impl LibraryStore {
         if rows.is_empty() {
             return Ok(Vec::new());
         }
-        let mut streams = read_keyset(
+        let rows_of_streams = read_keyset(
             self,
             edition_file_streams::Entity::find().filter(
                 edition_file_streams::Column::StorageKey.in_subquery(
@@ -1524,6 +1526,19 @@ impl LibraryStore {
             ],
         )
         .await?;
+        // Grouped once, in stream order (the keyset order), so each file
+        // takes its own rows without scanning the rest.
+        let mut streams = StreamsByProbe::new();
+        for stream in rows_of_streams {
+            streams
+                .entry((
+                    stream.destination.clone(),
+                    stream.storage_key.clone(),
+                    stream.probed_at.clone(),
+                ))
+                .or_default()
+                .push(stream);
+        }
         Ok(rows
             .into_iter()
             .map(|row| probed_audio_file(row, &mut streams))
@@ -1874,7 +1889,8 @@ mod tests {
         let one = AudioStream::all_from_tags(&[stream(0, true, Some(59_000))], Some(60_000));
         assert_eq!(one[0].duration_ms, Some(60_000));
         assert_eq!(one[0].language.as_deref(), Some("en"));
-        // Several keep their own, and only one that states none takes it.
+        // Several keep their own; one that states none, or zero, stays
+        // unknown.
         let several = AudioStream::all_from_tags(
             &[
                 stream(1, true, Some(60_000)),
@@ -1885,7 +1901,7 @@ mod tests {
             Some(72_500),
         );
         let ms: Vec<_> = several.iter().map(|s| s.duration_ms).collect();
-        assert_eq!(ms, [Some(60_000), Some(72_500), Some(72_500), Some(72_500)]);
+        assert_eq!(ms, [Some(60_000), Some(72_500), None, None]);
         // An empty track's zero is no running time, so the probe stays whole.
         assert!(AudioStream::are_well_formed(&several));
         let empty = AudioStream::all_from_tags(&[stream(0, true, Some(0))], None);

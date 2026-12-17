@@ -315,7 +315,7 @@ them (see the [audio streams ADR](../adr/audio-streams.md)):
 | AAC profile | For AAC, the profile the decoder configuration names: `lc`, `he`, `he_v2` or `xhe`. HE-AAC that is signalled only inside the audio frames reads as `lc` |
 | Channels and sample rate | As the stream's headers state them; for HE-AAC, the rate after band replication |
 | Bitrate | The stream's own average bitrate in kbps, when the MP4 track states one (`btrt` or the decoder configuration's average). Empty otherwise |
-| Duration | The running time a player sees, in milliseconds: for a file's only stream, an MP4's movie duration (which edit lists shape), an Opus stream's samples past its pre-skip, an MP3's frame count; for each of several MP4 tracks, its own track duration after edits. Empty when the file states none, never 0 |
+| Duration | The running time a player sees, in milliseconds: for a file's only stream, an MP4's movie duration (which edit lists shape), an Opus stream's samples past its pre-skip, an MP3's frame count; for each of several streams, its own (an MP4 track's duration after edits, an Ogg stream's last granule). Empty when the stream states none, never 0 |
 
 Nothing is decoded to find these values. A node stores them for every
 audio file it probes: an acquire on that node, a library upload, or the
@@ -326,7 +326,8 @@ same key has none until it is probed again.
 
 When a delivered file has more than one audio stream and the library
 keeps no `original` copy, the acquire stores the delivered file as an
-`original` copy anyway, in a folder of its own, and logs that it did: the
+`original` copy anyway, in a folder of its own, on each destination
+whose filter takes that copy, and logs that it did: the
 library's other copies are packaged from one stream, and this keeps the
 others until copies keep every stream (see [Keeping several
 copies](output.md#keeping-several-copies)).
