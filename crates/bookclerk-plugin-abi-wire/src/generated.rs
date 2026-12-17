@@ -246,7 +246,8 @@ impl From<plugin_capnp::PersonalMatch> for PersonalMatch {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RatingScaleKind {
-    /// Whole stars, 1 to 5 (`PersonalStateEntry.ratingOverall`).
+    /// Whole stars: `PersonalStateEntry.ratingSteps` 1 to 5, or the three
+    /// whole-star ratings when `RatingScale.dimensions` is set.
     #[default]
     WholeStars,
     /// Half stars: `PersonalStateEntry.ratingSteps` 1 to 10 is 0.5 to 5 stars.
@@ -6700,15 +6701,19 @@ pub struct PersonalStateEntry {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_changed_at_unix_ms: Option<u64>,
-    /// Overall rating, 1 to 5 whole stars; 0 means unrated.
+    /// Overall rating, 1 to 5 whole stars, for a store whose scale declares
+    /// `RatingScale.dimensions` (any other store uses `ratingSteps`); 0 means
+    /// unrated.
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rating_overall: Option<u32>,
-    /// Performance (narration) rating, 1 to 5; 0 means unrated.
+    /// Performance (narration) rating, 1 to 5, only with
+    /// `RatingScale.dimensions`; 0 means unrated.
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rating_performance: Option<u32>,
-    /// Story rating, 1 to 5; 0 means unrated.
+    /// Story rating, 1 to 5, only with `RatingScale.dimensions`; 0 means
+    /// unrated.
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rating_story: Option<u32>,
@@ -6729,9 +6734,10 @@ pub struct PersonalStateEntry {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_changed_at_unix_ms: Option<u64>,
-    /// Overall rating in the store's declared `RatingScale` steps, for a store
-    /// whose scale is not whole stars (those use `ratingOverall`); 0 means
-    /// unrated. Shares `ratingsChangedAtUnixMs`.
+    /// Overall rating in the store's declared `RatingScale` steps, for every
+    /// store whose scale does not declare `dimensions`, whole stars included
+    /// (a store that declares it uses `ratingOverall`, `ratingPerformance` and
+    /// `ratingStory`); 0 means unrated. Shares `ratingsChangedAtUnixMs`.
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rating_steps: Option<u32>,

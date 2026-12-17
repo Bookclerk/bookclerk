@@ -2554,7 +2554,8 @@ enum PersonalMatch {
 
 # What kind of scale a store rates titles on.
 enum RatingScaleKind {
-  # Whole stars, 1 to 5 (`PersonalStateEntry.ratingOverall`).
+  # Whole stars: `PersonalStateEntry.ratingSteps` 1 to 5, or the three
+  # whole-star ratings when `RatingScale.dimensions` is set.
   wholeStars @0;
   # Half stars: `PersonalStateEntry.ratingSteps` 1 to 10 is 0.5 to 5 stars.
   halfStars @1;
@@ -6142,11 +6143,15 @@ struct PersonalStateEntry {
   finished @4 :FinishedState;
   # When the finished flag last changed.
   finishedChangedAtUnixMs @5 :UInt64 $optional;
-  # Overall rating, 1 to 5 whole stars; 0 means unrated.
+  # Overall rating, 1 to 5 whole stars, for a store whose scale declares
+  # `RatingScale.dimensions` (any other store uses `ratingSteps`); 0 means
+  # unrated.
   ratingOverall @6 :UInt32 $optional;
-  # Performance (narration) rating, 1 to 5; 0 means unrated.
+  # Performance (narration) rating, 1 to 5, only with
+  # `RatingScale.dimensions`; 0 means unrated.
   ratingPerformance @7 :UInt32 $optional;
-  # Story rating, 1 to 5; 0 means unrated.
+  # Story rating, 1 to 5, only with `RatingScale.dimensions`; 0 means
+  # unrated.
   ratingStory @8 :UInt32 $optional;
   # When any rating last changed. Three ratings of 0 with this 0 read as
   # not reported (the host keeps its own); send it with a cleared rating.
@@ -6157,9 +6162,10 @@ struct PersonalStateEntry {
   reviewText @11 :Text $optional;
   # When the review last changed.
   reviewChangedAtUnixMs @12 :UInt64 $optional;
-  # Overall rating in the store's declared `RatingScale` steps, for a store
-  # whose scale is not whole stars (those use `ratingOverall`); 0 means
-  # unrated. Shares `ratingsChangedAtUnixMs`.
+  # Overall rating in the store's declared `RatingScale` steps, for every
+  # store whose scale does not declare `dimensions`, whole stars included
+  # (a store that declares it uses `ratingOverall`, `ratingPerformance` and
+  # `ratingStory`); 0 means unrated. Shares `ratingsChangedAtUnixMs`.
   ratingSteps @13 :UInt32 $optional;
   # Reading status.
   readingStatus @14 :ReadingStatus;

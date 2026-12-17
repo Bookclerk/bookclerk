@@ -9548,12 +9548,14 @@ class PersonalStateEntry(TypedDict):
         finished: Finished flag.
         finishedChangedAtUnixMs: When the finished flag last changed. Omitted when
             absent (wire zero value).
-        ratingOverall: Overall rating, 1 to 5 whole stars; 0 means unrated. Omitted when
-            absent (wire zero value).
-        ratingPerformance: Performance (narration) rating, 1 to 5; 0 means unrated.
-            Omitted when absent (wire zero value).
-        ratingStory: Story rating, 1 to 5; 0 means unrated. Omitted when absent (wire
-            zero value).
+        ratingOverall: Overall rating, 1 to 5 whole stars, for a store whose scale
+            declares `RatingScale.dimensions` (any other store uses `ratingSteps`); 0
+            means unrated. Omitted when absent (wire zero value).
+        ratingPerformance: Performance (narration) rating, 1 to 5, only with
+            `RatingScale.dimensions`; 0 means unrated. Omitted when absent (wire zero
+            value).
+        ratingStory: Story rating, 1 to 5, only with `RatingScale.dimensions`; 0 means
+            unrated. Omitted when absent (wire zero value).
         ratingsChangedAtUnixMs: When any rating last changed. Three ratings of 0 with
             this 0 read as not reported (the host keeps its own); send it with a cleared
             rating. Omitted when absent (wire zero value).
@@ -9563,10 +9565,11 @@ class PersonalStateEntry(TypedDict):
             Omitted when absent (wire zero value).
         reviewChangedAtUnixMs: When the review last changed. Omitted when absent (wire
             zero value).
-        ratingSteps: Overall rating in the store's declared `RatingScale` steps, for a
-            store whose scale is not whole stars (those use `ratingOverall`); 0 means
-            unrated. Shares `ratingsChangedAtUnixMs`. Omitted when absent (wire zero
-            value).
+        ratingSteps: Overall rating in the store's declared `RatingScale` steps, for
+            every store whose scale does not declare `dimensions`, whole stars included
+            (a store that declares it uses `ratingOverall`, `ratingPerformance` and
+            `ratingStory`); 0 means unrated. Shares `ratingsChangedAtUnixMs`. Omitted
+            when absent (wire zero value).
         readingStatus: Reading status.
         readingStatusChangedAtUnixMs: When the reading status last changed. Omitted when
             absent (wire zero value).
