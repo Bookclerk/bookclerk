@@ -145,8 +145,24 @@ export default class ChirpPlugin extends BookclerkEntrypoint {
                 relatedListing: true,
                 // Its top deals and free titles, each a Discover shelf.
                 feeds: true,
-                personalReads: { position: false, finished: false, ratings: false, review: false },
-                personalWrites: { position: false, finished: false, ratings: false, review: false },
+                personalReads: {
+                    position: false,
+                    finished: false,
+                    ratings: false,
+                    review: false,
+                    readingStatus: false,
+                    readingDates: false,
+                },
+                personalWrites: {
+                    position: false,
+                    finished: false,
+                    ratings: false,
+                    review: false,
+                    readingStatus: false,
+                    readingDates: false,
+                },
+                personalMatch: "products",
+                ratingScale: { kind: "wholeStars", steps: 0 },
             },
         });
     }

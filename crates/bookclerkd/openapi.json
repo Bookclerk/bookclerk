@@ -39439,7 +39439,7 @@
         "tags": [
           "Library"
         ],
-        "summary": "Changes the caller's own state for a work: finished, ratings and tags.",
+        "summary": "Changes the caller's own state for a work: finished, ratings, tags,\nreading status and dates, and review.",
         "description": "The state belongs to the signed-in library user, so members who share\na storefront account each keep their own. Fields left out keep their\nvalue.",
         "operationId": "put_work_state",
         "parameters": [
@@ -39475,14 +39475,14 @@
             }
           },
           "400": {
-            "description": "A rating is outside 0 to 5, or the tags are too long or too many. As `text/plain`, when the body is not syntactically valid JSON.",
+            "description": "A rating is not a half star from 0.5 to 5, a day is not a date, or the tags are too long or too many. As `text/plain`, when the body is not syntactically valid JSON.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorMessage"
                 },
                 "example": {
-                  "error": "rating_overall must be from 0 to 5"
+                  "error": "rating_overall must be from 0.5 to 5 in half stars"
                 }
               },
               "text/plain": {
@@ -69399,7 +69399,9 @@
           "isbn",
           "asin",
           "openlibrary_edition",
-          "openlibrary_work"
+          "openlibrary_work",
+          "hardcover_book",
+          "hardcover_edition"
         ]
       },
       "ImpersonateRequest": {
@@ -81730,6 +81732,16 @@
           }
         }
       },
+      "ReadingStatusJson": {
+        "type": "string",
+        "description": "Where a patron is with a work, the shelves a reading tracker keeps.",
+        "enum": [
+          "want_to_read",
+          "reading",
+          "read",
+          "did_not_finish"
+        ]
+      },
       "ReceivedJson": {
         "type": "object",
         "description": "Where a file's bytes stand after a `PATCH`.",
@@ -88626,7 +88638,7 @@
               "null"
             ],
             "format": "double",
-            "description": "Overall rating, 0 to 5; `null` clears it.",
+            "description": "Overall rating, 0.5 to 5 in half stars; `null` clears it.",
             "example": 4.5
           },
           "rating_performance": {
@@ -88635,7 +88647,7 @@
               "null"
             ],
             "format": "double",
-            "description": "Narration rating, 0 to 5; `null` clears it.",
+            "description": "Narration rating, 0.5 to 5 in half stars; `null` clears it.",
             "example": 4.0
           },
           "rating_story": {
@@ -88644,7 +88656,7 @@
               "null"
             ],
             "format": "double",
-            "description": "Story rating, 0 to 5; `null` clears it.",
+            "description": "Story rating, 0.5 to 5 in half stars; `null` clears it.",
             "example": 5.0
           },
           "tags": {
@@ -88654,6 +88666,33 @@
             ],
             "description": "Tags separated by whitespace (at most 32, each at most 64 bytes,\n1024 bytes in all); `null` or an empty string clears them.",
             "example": "classics reread"
+          },
+          "reading_status": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReadingStatusJson",
+                "description": "The shelf to put the work on; `null` takes it off every shelf.\nMarking the work finished without a status puts it on `read`, and\n`read` without `is_finished` marks it finished."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "started_on": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The day the caller started, `YYYY-MM-DD`; `null` clears it.",
+            "example": "2026-01-02"
+          },
+          "finished_on": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The day the caller finished, `YYYY-MM-DD`; `null` clears it.",
+            "example": "2026-02-03"
           },
           "review": {
             "oneOf": [
@@ -88715,6 +88754,33 @@
             ],
             "description": "The caller's tags, as one serialized string.",
             "example": "classics"
+          },
+          "reading_status": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReadingStatusJson",
+                "description": "The shelf the caller has the work on, when any."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "started_on": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The day the caller started the work, `YYYY-MM-DD`.",
+            "example": "2026-01-02"
+          },
+          "finished_on": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The day the caller finished the work, `YYYY-MM-DD`.",
+            "example": "2026-02-03"
           },
           "review": {
             "oneOf": [

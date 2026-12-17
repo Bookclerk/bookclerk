@@ -319,6 +319,20 @@ later.
 > Hardcover's API terms forbid using its data to train large language
 > models that are published or used commercially.
 
+### Hardcover shelves
+
+A patron who connects their own Hardcover account on **Accounts** keeps
+their reading in step with it through [store sync](stores.md#store-sync):
+the shelf (want to read, currently reading, read, did not finish), the
+rating in half stars, the review, and the days they started and finished
+a book. Hardcover holds no books for the account, so Bookclerk finds each
+of the patron's own books on Hardcover by its Hardcover, ISBN and ASIN
+identifiers and remembers the Hardcover book it matched. A book Hardcover
+cannot match is left alone, and a book on the patron's Hardcover shelves
+that is not in the library does not come in. Connecting the account turns
+on its scan, which is what starts each sync; a scan of a Hardcover
+account lists no books.
+
 ## Wikipedia plot summaries
 
 The optional `wikipedia` metadata provider gives Discover each book's

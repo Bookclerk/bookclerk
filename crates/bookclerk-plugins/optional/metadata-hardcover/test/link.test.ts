@@ -290,7 +290,14 @@ test("redirect mode: the browser brings the code back to the host's route", asyn
   const registration = JSON.parse(seen[0]?.body ?? "") as Record<string, unknown>;
   assert.equal(registration["mode"], "redirect");
   assert.equal(registration["returnUrl"], `https://books.example.com${path}/callback`);
-  assert.deepEqual(registration["scopes"], ["read:catalog", "read:me", "offline_access"]);
+  assert.deepEqual(registration["scopes"], [
+    "read:catalog",
+    "read:me",
+    "read:library",
+    "write:library",
+    "write:reviews",
+    "offline_access",
+  ]);
 
   const finished = complete(options, started.sessionId);
   const page = request(

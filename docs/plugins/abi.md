@@ -1388,7 +1388,7 @@ methods on [`ContentSource`](../../packages/plugin-sdk/src/plugin.ts) and
 | `listContributor` | `{ storeContributorId, name?, role, region, page, limit }` → `EntityListing`: one page of a person's books, by the id your hits carry as `Credit.storeContributorId`. The host calls it only on a store that declares `catalog.contributorListing` |
 | `listFeeds` | `()` → `FeedList`: the ranked lists the store publishes with its current settings, such as a bestseller list or its deals (see [Feeds](#feeds)). The host calls it only on a store that declares `catalog.feeds` |
 | `readFeed` | `{ feedId, region, cursor, limit }` → `FeedPage`: one page of a feed in rank order. The host calls it only on a store that declares `catalog.feeds` |
-| `readPersonalState` | `{ accountId, credential, productIds, syncToken, cursor, fields }` → `{ entries, nextCursor, syncToken, refreshedCredentials? }`: the account holder's own listening position, finished flag, ratings and review per title (see [Personal state](#personal-state)). The host calls it only on a store that declares `catalog.personalReads` |
+| `readPersonalState` | `{ accountId, credential, productIds, syncToken, cursor, fields }` → `{ entries, nextCursor, syncToken, refreshedCredentials? }`: the account holder's own listening position, finished flag, ratings, review, reading status and reading dates per title (see [Personal state](#personal-state)). The host calls it only on a store that declares `catalog.personalReads` |
 | `writePersonalState` | `{ accountId, credential, changes }` → `{ outcomes, refreshedCredentials? }`: save the account holder's changes on the store, one outcome per change. The host calls it only for fields the store declares in `catalog.personalWrites` |
 | `refreshCredentials` | `{ accountId, credentials, sourceConfig, refreshWithinMs }` → `{ refreshedCredentials?, validUntilUnixMs? }`: renew the sign-in now when its access token expires within `refreshWithinMs` (`0` only an expired one; the largest value always), and say when the token now held expires. The install that keeps a single-keeper account calls it ahead of expiry (see [Refreshed credentials](#refreshed-credentials)). It must not license or download. The default in every SDK fails with `unsupported`; fail with `unauthorized` when the store refuses the sign-in |
 
@@ -1846,13 +1846,37 @@ recommendations reach it through the audio editions their lookups find
 #### Personal state
 
 A storefront can keep a patron's own state in step with their store
-account: listening position, finished mark, star ratings (overall,
-performance, story) and review. Declare what the store reads in
-`catalog.personalReads` and what it saves in `catalog.personalWrites`,
-each a `PersonalFields` of four flags (`position`, `finished`, `ratings`,
-`review`). A store that declares no field is never asked. The host only
-syncs an account linked to exactly one patron, and the patron can turn
-it off per account (see the [ADR](../adr/store-personal-state.md)).
+account: listening position, finished mark, ratings (overall,
+performance, story), review, reading status (want to read, reading,
+read, did not finish) and the days they started and finished the title.
+Declare what the store reads in `catalog.personalReads` and what it
+saves in `catalog.personalWrites`, each a `PersonalFields` of six flags
+(`position`, `finished`, `ratings`, `review`, `readingStatus`,
+`readingDates`). A store that declares no field is never asked. The host
+only syncs an account linked to exactly one patron, and the patron can
+turn it off per account (see the [ADR](../adr/store-personal-state.md)).
+
+Two more catalog fields shape the exchange:
+
+- `personalMatch` says how titles are named. `products` (the default)
+  uses the product ids the account's scan listed. `identifiers` is for a
+  store that holds no products for the account, such as a reading
+  tracker: the host sends the patron's own titles in the library, each a
+  `PersonalTitleRef` of `{ productId, identifiers, storeRef }`. The
+  `productId` is the host's key for the title (answer with it), the
+  identifiers are up to `maxPersonalTitleIdentifiers` (16) of its ISBNs,
+  ASINs and catalog ids, best first, and `storeRef` is the store's own
+  reference from an earlier entry, empty until the store first matched
+  the title. Answer each title the store finds with its `storeRef` (at
+  most `maxPersonalStoreRefBytes`, 256): the host keeps it and sends no
+  change for a title the store has never matched.
+- `ratingScale` says what the store rates on: `wholeStars`, `halfStars`,
+  `points` (with `steps`, 2 to 100) or `thumbs` (with `steps`, 2 or 3).
+  A whole-star store uses `ratingOverall`, `ratingPerformance` and
+  `ratingStory`; every other scale sends and receives `ratingSteps` (1
+  to the scale's top step, 0 unrated) and keeps the other two ratings
+  here. The host converts between its half stars and the store's steps (see
+  decision 9 of the [ADR](../adr/store-personal-state.md)).
 
 1. `readPersonalState` takes `{ accountId, credential, productIds,
    syncToken, cursor, fields }`. The host sends up to
@@ -1862,8 +1886,11 @@ it off per account (see the [ADR](../adr/store-personal-state.md)).
    one `PersonalStateEntry` per title with state, leaving out titles with
    none. Each entry carries `positionMs` and `runtimeMs`, `finished`
    (`unknown`, `unfinished` or `finished`), `ratingOverall`,
-   `ratingPerformance` and `ratingStory` (1 to 5, 0 unrated),
-   `reviewTitle` and `reviewText` (plain text), and for each group the
+   `ratingPerformance` and `ratingStory` (1 to 5, 0 unrated) or
+   `ratingSteps`, `reviewTitle` and `reviewText` (plain text),
+   `readingStatus` (`unknown`, `none`, `wantToRead`, `reading`, `read`
+   or `didNotFinish`), `startedOn` and `finishedOn` (`YYYY-MM-DD`), and
+   for each group the
    unix millisecond time it last changed when the store says (0 when it
    does not). Report a position only with the runtime of the recording
    it belongs to: the host ignores a position without one, and one whose
@@ -1891,7 +1918,9 @@ The host refuses the whole reply when it has more than 50 entries or
 outcomes, names a product id it did not ask for (any id is allowed on a
 delta read) or repeats one, has a product id that is empty, over 256
 bytes or holds a control character, a position or runtime over 1,000
-hours, a rating over 5, a review title over 256 bytes or holding a
+hours, a rating over 5, `ratingSteps` over 100, a start or finish day
+that is not a real `YYYY-MM-DD` date, a `storeRef` over 256 bytes or
+holding a control character, a review title over 256 bytes or holding a
 control character, a review text over 8 KiB or holding a control
 character other than a line break or tab, an outcome code or message
 over 1,024 bytes, a `nextCursor` or `syncToken` over 512 bytes, a

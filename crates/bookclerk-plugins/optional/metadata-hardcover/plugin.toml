@@ -40,6 +40,11 @@ path = "link.js"
 type = "js"
 
 [[modules]]
+name = "personal.js"
+path = "personal.js"
+type = "js"
+
+[[modules]]
 name = "signin.js"
 path = "signin.js"
 type = "js"

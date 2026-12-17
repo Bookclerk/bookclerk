@@ -12,8 +12,33 @@ PKCE (see the [sign-in relay ADR](../../../../docs/adr/sign-in-relay.md)),
 then picks it in the plugin's **Lookup account** setting. The host hands
 that account's sign-in to each metadata call, refreshes it ahead of
 expiry, and stores Hardcover's rotated refresh token. Linking asks for
-`read:catalog`, `read:me` and `offline_access` only. Without a lookup
-account the plugin stays up and every call fails as unauthorized.
+`read:catalog`, `read:me`, `read:library`, `write:library`,
+`write:reviews` and `offline_access`. Without a lookup account the plugin
+stays up and every call fails as unauthorized.
+
+A patron who links their own account gets their shelves synced through
+the storefront's `readPersonalState` and `writePersonalState` (see
+[Store sync](../../../../docs/server/stores.md#store-sync)). The plugin
+declares `personalMatch = identifiers` and a half-star `ratingScale`, so
+the host sends the patron's titles with their identifiers instead of
+product ids:
+
+- A read finds each title's Hardcover book, by the book id kept from an
+  earlier sync or else by its Hardcover edition id, ISBN-13 or ASIN (one
+  request), then reads the account's `user_books` rows for those books
+  (one request). Each row becomes an entry with the book id as
+  `storeRef`: the status (1 want to read, 2 reading, 3 read, 5 did not
+  finish), the rating in half stars, the review, and the start and finish
+  days of the latest read.
+- A write reads the account's rows for the changed books, then adds,
+  changes or removes the `user_books` rows in one request and sets the
+  latest read's dates in one more, and answers one outcome per change.
+  The host sends no change for a title it has no book id for.
+- Linking turns the account's scan on, because each scan is what starts
+  a sync; the scan lists no books.
+
+Hardcover's status ids are not in its published schema; the ones above
+are what its app uses.
 
 Hardcover allows 5,000 query units a day per account. The manifest's
 `[metadata]` table spends at most 40% of them on lookups (2 units for a
@@ -34,8 +59,8 @@ limited until the next UTC midnight.
 - `editions` places up to 50 ISBNs and ASINs with one request: each placed
   identifier's group lists its book's editions in the wanted carriers and
   the ISBNs of the book's editions whose carrier Hardcover does not record.
-  Groups name no work identifier, because Bookclerk has no identifier
-  scheme for Hardcover's book ids yet.
+  Groups name no work identifier yet, though the `hardcoverBook` scheme
+  now exists for it.
 - `chapters` is not served.
 - `health` answers without a request.
 

@@ -20,7 +20,7 @@ use bookclerk_plugin_abi::{
     PersonalWriteStatus, MAX_PERSONAL_STATE_BATCH,
 };
 
-use crate::{ContentSource, PersonalStateQuery, Result, SourceError};
+use crate::{ContentSource, PersonalStateQuery, PersonalStateSupport, Result, SourceError};
 
 /// Most pages one read of one batch of titles follows, so a store whose
 /// cursors never end cannot hold the sync.
@@ -286,14 +286,7 @@ async fn sync_account(
         ..PersonalSyncSummary::default()
     };
     let remote = read_remote(
-        source,
-        scope,
-        account_id,
-        &titles,
-        sync_token,
-        support.reads.clone(),
-        by_identifiers,
-        run,
+        source, scope, account_id, &titles, sync_token, &support, run,
     )
     .await?;
     run.pulled = true;
@@ -500,16 +493,20 @@ fn keep_unwritten(plan: &mut TitlePlan, old: Option<&PersonalBaseline>, written:
 }
 
 /// The store's entries for `titles`, by product id, read in batches.
+///
+/// `support` gives the fields to read and how the store names titles: by
+/// product id, or by the titles' identifiers and store references.
 async fn read_remote(
     source: &dyn ContentSource,
     scope: &SourceScope,
     account_id: &str,
     titles: &[PersonalTitle],
     sync_token: String,
-    fields: bookclerk_plugin_abi::PersonalFields,
-    by_identifiers: bool,
+    support: &PersonalStateSupport,
     run: &mut PersonalSyncRun,
 ) -> Result<HashMap<String, PersonalStateEntry>> {
+    let fields = support.reads.clone();
+    let by_identifiers = support.matching == PersonalMatch::Identifiers;
     let mut remote: HashMap<String, PersonalStateEntry> = HashMap::new();
     if !any_personal_field(&fields) {
         return Ok(remote);

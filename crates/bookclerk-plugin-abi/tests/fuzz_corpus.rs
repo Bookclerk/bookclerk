@@ -4629,7 +4629,9 @@ fn fuzz_corpus_personal_state_reply_holds_invariants() {
 
 /// Seeds for `personal_state_reply`: a full read, a delta page with a sync
 /// token, an unasked id, a repeated id, a rating over five stars, a review
-/// with a stray control character, a cursor that repeats the one asked, a
+/// with a stray control character, a reading tracker's entries (rating
+/// steps, status, dates and store reference), a finish day that is no
+/// date, rating steps over the top, a cursor that repeats the one asked, a
 /// write with each status, an outcome for a change never sent, and refreshed
 /// credentials. Each seed is the frame the oracle reads (selector, asked
 /// count, cursor for reads) then the reply. Refresh with
@@ -4642,7 +4644,7 @@ fn personal_state_reply_seeds_are_current() {
         encode_read_personal_state_bytes, encode_write_personal_state_bytes,
         validate_read_personal_state, validate_write_personal_state, FinishedState,
         PersonalStateEntry, PersonalWriteOutcome, PersonalWriteStatus, ReadPersonalStateResult,
-        WritePersonalStateResult,
+        ReadingStatus, WritePersonalStateResult,
     };
 
     let entry = |id: &str| PersonalStateEntry {
@@ -4673,6 +4675,22 @@ fn personal_state_reply_seeds_are_current() {
         finished: FinishedState::Finished,
         ..PersonalStateEntry::default()
     };
+    let tracked = |id: &str| PersonalStateEntry {
+        product_id: id.into(),
+        rating_steps: Some(7),
+        ratings_changed_at_unix_ms: Some(1_765_000_000_000),
+        reading_status: ReadingStatus::Read,
+        reading_status_changed_at_unix_ms: Some(1_765_000_000_000),
+        started_on: Some("2026-02-01".into()),
+        finished_on: Some("2026-02-28".into()),
+        reading_dates_changed_at_unix_ms: Some(1_765_000_000_000),
+        store_ref: Some("428191".into()),
+        ..PersonalStateEntry::default()
+    };
+    let mut bad_day = tracked("p0");
+    bad_day.finished_on = Some("2026-02-30".into());
+    let mut over_steps = tracked("p0");
+    over_steps.rating_steps = Some(101);
     let reads: Vec<(&str, u8, &str, ReadPersonalStateResult, bool)> = vec![
         (
             "read_ok.bin",
@@ -4721,6 +4739,27 @@ fn personal_state_reply_seeds_are_current() {
             2,
             "",
             read(vec![stray], "", ""),
+            false,
+        ),
+        (
+            "read_tracker.bin",
+            2,
+            "",
+            read(vec![tracked("p0"), tracked("p1")], "", ""),
+            true,
+        ),
+        (
+            "read_bad_day.bin",
+            1,
+            "",
+            read(vec![bad_day], "", ""),
+            false,
+        ),
+        (
+            "read_steps_over_top.bin",
+            1,
+            "",
+            read(vec![over_steps], "", ""),
             false,
         ),
         (

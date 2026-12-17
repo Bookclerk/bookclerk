@@ -3345,6 +3345,17 @@ tree and on its text, in `npm test` (the `workerd_guests` check).
   is version 1, repeats its fields and survives a round trip; and an
   account id is Hardcover's positive user id in decimal. `test/link.test.ts`
   also checks that a sealed pickup opens only with the right key.
+- **Hardcover shelves** (`booksFromMatch`, `entriesFor` and
+  `mutationAnswers` in
+  `crates/bookclerk-plugins/optional/metadata-hardcover/src/personal.ts`).
+  Corpora `fuzz/match_response/`, `fuzz/shelf_response/` and
+  `fuzz/mutation_response/`. Oracle: a match answer names only titles
+  that were asked, a title whose book is already known keeps it, and every
+  other book is one the answer listed; shelf entries are keyed by their
+  book, carry Hardcover ids, half-star ratings, real `YYYY-MM-DD` days and
+  capped texts; and a mutation answer answers only the steps sent, with
+  Hardcover ids and short, printable errors. The host checks the entries
+  again with the `personal_state_reply` target.
 
 ### Wikipedia guest
 
