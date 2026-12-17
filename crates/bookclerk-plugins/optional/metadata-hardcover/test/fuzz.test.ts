@@ -501,6 +501,25 @@ function refused(body: unknown): boolean {
   return !isObject(body) || !isObject(body["data"]);
 }
 
+/**
+ * Whether the oracle expects a shelf read to fail: not a GraphQL answer,
+ * any error beside the data, or no `me.user_books` list (`me` may be a
+ * one-row list).
+ *
+ * @param body - Parsed body.
+ * @returns True when the read must throw.
+ */
+function refusedShelf(body: unknown): boolean {
+  if (refused(body) || !isObject(body)) return true;
+  const errors = body["errors"];
+  if (Array.isArray(errors) && errors.length > 0) return true;
+  const data = body["data"];
+  if (!isObject(data)) return true;
+  const raw = data["me"];
+  const me = Array.isArray(raw) ? raw[0] : raw;
+  return !isObject(me) || !Array.isArray(me["user_books"]);
+}
+
 /** The lookup plan the corpus is mapped under. */
 const LOOKUP = planLookup({
   credential: NO_ACCOUNT,
@@ -864,7 +883,7 @@ function checkMatch(body: unknown): void {
  */
 function checkShelf(body: unknown): void {
   const shelf = attempt(shelfFromBody, body);
-  assert.equal(shelf === undefined, refused(body));
+  assert.equal(shelf === undefined, refusedShelf(body));
   if (shelf === undefined) return;
   assert.ok(shelf.size <= MAX_PERSONAL_TITLES * 4);
   for (const [book, row] of shelf) {

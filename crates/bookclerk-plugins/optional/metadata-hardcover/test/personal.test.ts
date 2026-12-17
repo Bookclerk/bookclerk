@@ -174,7 +174,16 @@ test("the shelf maps statuses, half stars, reviews and the latest read", () => {
   assert.equal(shelf.get("8")?.status, "unknown");
   assert.equal(shelf.get("8")?.halves, undefined);
   assert.equal(shelf.size, 2);
-  assert.equal(shelfFromBody({ data: { me: { user_books: "x" } } }).size, 0);
+  // A failed or partial read is an error, never an empty shelf.
+  for (const body of [
+    { data: { me: { user_books: "x" } } },
+    { data: { me: null }, errors: [{ message: "resolver failed" }] },
+    { data: { me: [] } },
+    { data: { me: { user_books: [] } }, errors: [{ message: "partial" }] },
+  ]) {
+    assert.throws(() => shelfFromBody(body), ProviderFailure);
+  }
+  assert.equal(shelfFromBody({ data: { me: [{ user_books: [] }] } }).size, 0);
 });
 
 test("days and instants refuse what is not a date", () => {

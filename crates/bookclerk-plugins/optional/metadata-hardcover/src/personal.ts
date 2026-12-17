@@ -343,14 +343,27 @@ export function instant(value: unknown): number | undefined {
 /**
  * Reads the patron's rows from a shelf answer.
  *
+ * A shelf read is authoritative: a title missing from it reads as off
+ * every shelf. So an answer that carries any GraphQL error, or no
+ * `me.user_books` list, fails the read rather than unshelve every title.
+ *
  * @param body - Parsed JSON body.
  * @returns The rows by book id; the first row wins for a book listed twice.
- * @throws {ProviderFailure} As {@link graphqlData}.
+ * @throws {ProviderFailure} As {@link graphqlData}; `unavailable` for a
+ *   partial answer (data with errors) or one without the shelf list.
  */
 export function shelfFromBody(body: unknown): Map<string, ShelfRow> {
   const data = graphqlData(body);
+  const errors = object(body)?.["errors"];
+  if (Array.isArray(errors) && errors.length > 0) {
+    throw new ProviderFailure("unavailable", "Hardcover answered the shelf read with an error");
+  }
   const me = Array.isArray(data["me"]) ? object(data["me"][0]) : object(data["me"]);
-  const list = Array.isArray(me?.["user_books"]) ? (me["user_books"] as unknown[]) : [];
+  const books = me?.["user_books"];
+  if (!Array.isArray(books)) {
+    throw new ProviderFailure("unavailable", "Hardcover sent no shelf for the account");
+  }
+  const list = books as unknown[];
   const out = new Map<string, ShelfRow>();
   for (const value of list.slice(0, MAX_PERSONAL_TITLES * 4)) {
     const row = object(value);
