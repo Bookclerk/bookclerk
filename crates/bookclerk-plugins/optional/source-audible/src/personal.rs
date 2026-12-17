@@ -509,12 +509,37 @@ struct ReviewPlan {
     /// Why part of the change cannot be saved: Audible's API can neither
     /// clear an overall rating nor remove a review. The rest is still sent.
     refused: Option<String>,
+    /// The performance and story ratings the change leaves unrated. Such a
+    /// rating is either one the patron cleared or one never given; only
+    /// Audible's own review tells them apart, so it is read before the save.
+    unrated: UnratedDimensions,
+}
+
+/// Which of a change's performance and story ratings are unrated.
+#[derive(Debug, Default, Clone, Copy)]
+struct UnratedDimensions {
+    /// The performance rating is unrated.
+    performance: bool,
+    /// The story rating is unrated.
+    story: bool,
+}
+
+impl UnratedDimensions {
+    /// Whether `held` (Audible's review) has a rating the change clears,
+    /// which Audible cannot remove.
+    fn clears(self, held: Option<&bookclerk_audible_catalog::personal::ReviewRead>) -> bool {
+        held.is_some_and(|held| {
+            (self.performance && held.performance.is_some()) || (self.story && held.story.is_some())
+        })
+    }
 }
 
 /// The rating and review part of one change. An unrated overall rating or
 /// an empty review asks Audible to remove what it holds, which its API
-/// cannot do, so that part is refused while the rest is sent. A performance
-/// or story rating left unrated is not sent and Audible keeps its own.
+/// cannot do, so that part is refused while the rest is sent. An unrated
+/// performance or story rating is not sent; when Audible holds one, the
+/// patron cleared it and that part is refused too (see
+/// [`UnratedDimensions`]).
 fn review_write(asin: &str, change: &PersonalStateChange) -> ReviewPlan {
     let fields = &change.fields;
     if !fields.ratings && !fields.review {
@@ -546,9 +571,14 @@ fn review_write(asin: &str, change: &PersonalStateChange) -> ReviewPlan {
         && write.story.is_none()
         && write.title.is_none()
         && write.text.is_none();
+    let unrated = UnratedDimensions {
+        performance: fields.ratings && write.performance.is_none(),
+        story: fields.ratings && write.story.is_none(),
+    };
     ReviewPlan {
         write: (!nothing).then_some(write),
         refused: (!refused.is_empty()).then(|| refused.join("; ")),
+        unrated,
     }
 }
 
@@ -559,7 +589,7 @@ const WRITE_BUDGET: Duration = Duration::from_secs(45);
 /// A send stopped because the access token expired and another install
 /// keeps the sign-in: the whole call fails so the host asks that keeper.
 #[derive(Debug)]
-struct KeptElsewhere(AudibleError);
+struct KeptElsewhere(PluginError);
 
 /// The outcome of a send that failed before Audible answered, or the
 /// [`KeptElsewhere`] stop.
@@ -570,7 +600,7 @@ fn send_failure(
 ) -> Result<PersonalWriteOutcome, KeptElsewhere> {
     let err = AudibleError::from(err);
     if err.is_refresh_kept_elsewhere() {
-        return Err(KeptElsewhere(err));
+        return Err(KeptElsewhere(internal(err)));
     }
     Ok(outcome(
         asin,
@@ -756,7 +786,7 @@ async fn write_changes(
     };
     let mut marks = Vec::new();
     // Each title's review writes, titles in first-seen order.
-    let mut reviews: Vec<(String, Vec<(String, ReviewWrite)>)> = Vec::new();
+    let mut reviews: Vec<(String, Vec<(String, ReviewWrite, UnratedDimensions)>)> = Vec::new();
     for change in changes {
         let id = change.entry.product_id.as_str();
         let asin = id.trim().to_ascii_uppercase();
@@ -794,8 +824,8 @@ async fn write_changes(
         }
         if let Some(write) = plan.write {
             match reviews.iter_mut().find(|(held, _)| *held == asin) {
-                Some((_, writes)) => writes.push((id.to_owned(), write)),
-                None => reviews.push((asin.clone(), vec![(id.to_owned(), write)])),
+                Some((_, writes)) => writes.push((id.to_owned(), write, plan.unrated)),
+                None => reviews.push((asin.clone(), vec![(id.to_owned(), write, plan.unrated)])),
             }
             wrote = true;
         }
@@ -819,7 +849,7 @@ async fn write_changes(
                     });
                 }
             }
-            Ok(Err(kept)) => return Err(internal(kept.0)),
+            Ok(Err(kept)) => return Err(kept.0),
             Err(_) => {
                 for (id, _) in &marks {
                     record(timed_out(id));
@@ -833,10 +863,52 @@ async fn write_changes(
             .map(|(_, writes)| async move {
                 let mut results = Vec::new();
                 let mut halted = false;
-                for (id, write) in writes {
+                for (id, write, unrated) in writes {
                     if halted || tokio::time::Instant::now() >= deadline {
                         results.push((id.clone(), Ok(not_sent(id))));
                         continue;
+                    }
+                    if unrated.performance || unrated.story {
+                        let held = tokio::time::timeout_at(
+                            deadline,
+                            read_review(client, marketplace, &write.asin),
+                        )
+                        .await;
+                        match held {
+                            Ok(Ok(held)) if unrated.clears(held.as_ref()) => results.push((
+                                id.clone(),
+                                Ok(outcome(
+                                    id,
+                                    PersonalWriteStatus::Refused,
+                                    Some(PluginErrorCode::Unsupported),
+                                    Some("Audible has no way to clear a rating".into()),
+                                )),
+                            )),
+                            Ok(Ok(_)) => {}
+                            Ok(Err(err)) if err.is_refresh_kept_elsewhere() => {
+                                results.push((id.clone(), Err(KeptElsewhere(err))));
+                                halted = true;
+                                continue;
+                            }
+                            Ok(Err(err)) => {
+                                // Without Audible's review a clear cannot be
+                                // told apart; the change waits for a retry.
+                                results.push((
+                                    id.clone(),
+                                    Ok(outcome(
+                                        id,
+                                        PersonalWriteStatus::Failed,
+                                        Some(err.code),
+                                        Some(err.message),
+                                    )),
+                                ));
+                                continue;
+                            }
+                            Err(_) => {
+                                results.push((id.clone(), Ok(not_sent(id))));
+                                continue;
+                            }
+                        }
                     }
                     match tokio::time::timeout_at(deadline, put_review(client, marketplace, write))
                         .await
@@ -871,8 +943,7 @@ async fn write_changes(
             }
         }
     }
-    if let Some(KeptElsewhere(kept)) = stopped {
-        let err = internal(kept);
+    if let Some(KeptElsewhere(err)) = stopped {
         if !saved_any {
             return Err(err);
         }

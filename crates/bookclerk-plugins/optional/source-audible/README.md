@@ -73,8 +73,10 @@ reply parsers live in `bookclerk-audible-catalog::personal`, which the
   does not declare it.
 - Audible cannot clear a rating or remove a review through this API: an
   unrated overall rating or an empty review is refused as `unsupported`
-  while the rest of the change is still sent, and an unrated performance
-  or story rating is left out so Audible keeps its own.
+  while the rest of the change is still sent. An unrated performance or
+  story rating is left out; the guest first reads Audible's review, and
+  when Audible holds that rating (so the patron cleared it) the change is
+  refused as `unsupported` too.
 - A 401, 429 or server error fails the change for a retry, and an expired
   token another install keeps fails the whole call so the host asks that
   keeper. One write call spends at most 45 seconds on Audible (under the

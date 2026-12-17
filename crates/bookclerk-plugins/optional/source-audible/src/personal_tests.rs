@@ -760,3 +760,62 @@ fn changes_past_the_budget_say_whether_they_were_sent() {
     assert_eq!(unsent.status, PersonalWriteStatus::Failed);
     assert_eq!(unsent.code.as_deref(), Some("unavailable"));
 }
+
+/// An unrated performance rating Audible holds is a clear it cannot save:
+/// the overall rating still goes out and the change is refused; when
+/// Audible's review cannot be read the change waits for a retry.
+#[tokio::test]
+async fn a_cleared_sub_rating_audible_holds_is_refused() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/1.0/library/reviews/B0BOOK0001"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "review_list": [{"ratings": {"overall_rating": 3, "performance_rating": 4}}]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/1.0/library/reviews/B0BOOK0002"))
+        .respond_with(ResponseTemplate::new(503))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/1.0/catalog/review"))
+        .and(body_json(json!({"review": {
+            "asin": "B0BOOK0001",
+            "rating_dimensions": [{"dimension": "overall", "rating": 5}],
+        }})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"review_id": "R1"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = client_for_server(&server);
+    let ratings = PersonalFields {
+        ratings: true,
+        ..PersonalFields::default()
+    };
+    let entry = PersonalStateEntry {
+        rating_overall: Some(5),
+        rating_performance: Some(0),
+        ..PersonalStateEntry::default()
+    };
+    let changes = vec![
+        change("B0BOOK0001", ratings.clone(), entry.clone()),
+        change("B0BOOK0002", ratings, entry),
+    ];
+    let mut outcomes = write_changes(&client, "us", &changes).await.unwrap();
+    outcomes.sort_by(|a, b| a.product_id.cmp(&b.product_id));
+    let statuses: Vec<(PersonalWriteStatus, Option<&str>)> = outcomes
+        .iter()
+        .map(|o| (o.status, o.code.as_deref()))
+        .collect();
+    assert_eq!(
+        statuses,
+        vec![
+            (PersonalWriteStatus::Refused, Some("unsupported")),
+            (PersonalWriteStatus::Failed, Some("unavailable")),
+        ]
+    );
+}
