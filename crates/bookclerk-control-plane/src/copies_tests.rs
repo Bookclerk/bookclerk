@@ -80,6 +80,7 @@ async fn library_with_a_copy(store: &LibraryStore) -> i64 {
                 lossless: false,
                 source_store: Some("audible".into()),
             },
+            &[],
         )
         .await
         .unwrap());

@@ -470,7 +470,7 @@ async fn an_uploaded_files_chapters_and_running_time_are_recorded() {
     let stored = library.edition_audio_files(&edition).await.unwrap();
     assert_eq!(stored.len(), 1, "{stored:?}");
     let file = &stored[0];
-    assert_eq!(file.stream.duration_ms, tags.duration.map(|d| d.ms));
+    assert_eq!(file.duration_ms(), tags.duration.map(|d| d.ms));
     assert_eq!(
         file.probe.as_ref().map(|p| p.content_type.as_str()),
         Some("audio/mp4")
@@ -532,7 +532,7 @@ async fn an_uploaded_files_chapters_and_running_time_are_recorded() {
         .write()
         .await
         .register(std::sync::Arc::new(UploadChapterProvider {
-            duration_ms: file.stream.duration_ms.unwrap(),
+            duration_ms: file.duration_ms().unwrap(),
         }));
     let size = u64::try_from(bytes.len()).unwrap();
     let ctx = crate::job_handler::JobExecCtx {

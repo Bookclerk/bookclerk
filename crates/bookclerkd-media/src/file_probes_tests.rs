@@ -94,7 +94,9 @@ async fn the_walk_probes_files_stored_without_a_probe() {
     let probe = audio.probe.as_ref().expect("probed");
     assert_eq!(probe.content_type, "audio/mp4");
     assert_eq!(probe.source_store.as_deref(), Some("audible"));
-    assert!(audio.stream.duration_ms.is_some());
+    assert!(audio.duration_ms().is_some());
+    assert_eq!(audio.streams.len(), 1);
+    assert!(audio.streams[0].is_default);
     let part = stored
         .iter()
         .find(|f| f.storage_key == "Old Copy/part 2.mp3")
@@ -123,11 +125,11 @@ async fn the_walk_probes_files_stored_without_a_probe() {
         source_store: None,
     };
     assert!(!library
-        .set_backfilled_file_probe(&replaced, &probe, &AudioStream::default())
+        .set_backfilled_file_probe(&replaced, &probe, &[])
         .await
         .expect("write"));
     assert!(library
-        .set_backfilled_file_probe(&left[0], &probe, &AudioStream::default())
+        .set_backfilled_file_probe(&left[0], &probe, &[])
         .await
         .expect("write"));
 }

@@ -2171,12 +2171,9 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // `copy_format` and `copy_quality` name the library copy
     // (`output.copies`) an acquire wrote an audio file for (`m4b` /
     // `original`, `mp3` / `64k-mono`); both are null for files that belong
-    // to no one copy (sidecars, the PDF) and for uploads. `codec`,
-    // `aac_profile`, `channels`, `sample_rate_hz` and `duration_ms` are what
-    // the same probe found about the audio stream; `duration_ms` is the
-    // running time a player sees (null when unknown, never 0), and a quality
-    // upgrade compares `codec`, `aac_profile` and `bitrate_kbps` with what a
-    // store offers now.
+    // to no one copy (sidecars, the PDF) and for uploads. What the same
+    // probe found about each audio stream of the file is in
+    // `edition_file_streams`.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS edition_files (
         destination TEXT NOT NULL,
@@ -2192,11 +2189,6 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         sha256 TEXT,
         copy_format TEXT CHECK (copy_format IN ('m4b', 'mp3', 'mp3_chapters', 'original')),
         copy_quality TEXT,
-        codec TEXT,
-        aac_profile TEXT CHECK (aac_profile IN ('lc', 'he', 'he_v2', 'xhe')),
-        channels INTEGER CHECK (channels > 0),
-        sample_rate_hz INTEGER CHECK (sample_rate_hz > 0),
-        duration_ms INTEGER CHECK (duration_ms > 0),
         writer TEXT NOT NULL,
         written_at TEXT NOT NULL,
         write_complete INTEGER NOT NULL DEFAULT 1 CHECK (write_complete IN (0, 1)),
@@ -2208,6 +2200,45 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     ),
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_edition_files_writer ON edition_files(writer)",
+    ),
+    // Each audio stream a probe found in one stored file
+    // (docs/adr/audio-streams.md): a file can carry several (languages,
+    // a commentary, a second quality), and every one is kept. `stream_index`
+    // counts the file's audio streams from 0 in container order;
+    // `track_ref` is the container's own id for it (the MP4 track id, the
+    // Ogg serial). `probed_at` is the `edition_files.probed_at` of the probe
+    // that wrote the row: a reader takes a file's streams only when the two
+    // match, so a re-claim that clears the file's probe also retires its
+    // streams, and the probe's batch replaces them in the same transaction.
+    // `language` is the normalized primary language code (`en`), null when
+    // the file does not say; `role` is what the stream is to a listener;
+    // exactly one stream of a probe is the default (`is_default`), the one
+    // a player without a track picker plays. `bitrate_kbps` is the stream's
+    // own average when the container states it; `duration_ms` is the
+    // running time a player sees (null when unknown, never 0), and a
+    // quality upgrade compares `codec`, `aac_profile` and the bitrate with
+    // what a store offers now.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS edition_file_streams (
+        destination TEXT NOT NULL,
+        storage_key TEXT NOT NULL,
+        stream_index INTEGER NOT NULL CHECK (stream_index >= 0 AND stream_index < 32),
+        probed_at TEXT NOT NULL,
+        track_ref INTEGER NOT NULL CHECK (track_ref >= 0),
+        language TEXT,
+        name TEXT,
+        role TEXT NOT NULL CHECK (role IN ('main', 'dub', 'commentary', 'description', 'other')),
+        is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+        alt_group INTEGER CHECK (alt_group > 0),
+        codec TEXT,
+        aac_profile TEXT CHECK (aac_profile IN ('lc', 'he', 'he_v2', 'xhe')),
+        channels INTEGER CHECK (channels > 0),
+        sample_rate_hz INTEGER CHECK (sample_rate_hz > 0),
+        bitrate_kbps INTEGER CHECK (bitrate_kbps > 0),
+        duration_ms INTEGER CHECK (duration_ms > 0),
+        PRIMARY KEY (destination, storage_key, stream_index),
+        FOREIGN KEY(destination, storage_key) REFERENCES edition_files(destination, storage_key) ON DELETE CASCADE
+    )",
     ),
     // Each edition's acquire state (docs/adr/library-data-model.md): files
     // belong to editions, so one acquire serves every title of the edition.

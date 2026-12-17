@@ -538,12 +538,20 @@ async fn a_copy_far_from_the_lists_timeline_plays_its_own_chapters_under_every_p
         assert_eq!(played.map(|p| p.list), Some(marks.clone()), "{name}");
 
         // Probed within two seconds of the hour: still the resolved list.
-        let stream = |ms| AudioStream {
-            duration_ms: Some(ms),
-            ..AudioStream::default()
+        let stream = |ms| {
+            [AudioStream {
+                duration_ms: Some(ms),
+                ..AudioStream::default()
+            }]
+        };
+        let probe = crate::FileProbe {
+            content_type: "audio/mp4".into(),
+            bitrate_kbps: Some(64),
+            lossless: false,
+            source_store: None,
         };
         store
-            .set_edition_file_stream("local", &key, &owner, &stream(3_601_500))
+            .set_edition_file_probe("local", &key, &owner, &probe, &stream(3_601_500))
             .await
             .unwrap();
         let played = store
@@ -554,7 +562,7 @@ async fn a_copy_far_from_the_lists_timeline_plays_its_own_chapters_under_every_p
 
         // Fifty minutes long: the copy plays the chapters in its own file.
         store
-            .set_edition_file_stream("local", &key, &owner, &stream(3_000_000))
+            .set_edition_file_probe("local", &key, &owner, &probe, &stream(3_000_000))
             .await
             .unwrap();
         let played = store
@@ -574,7 +582,7 @@ async fn a_copy_far_from_the_lists_timeline_plays_its_own_chapters_under_every_p
             .await
             .unwrap());
         store
-            .set_edition_file_stream("local", &other[0], &owner, &stream(3_000_000))
+            .set_edition_file_probe("local", &other[0], &owner, &probe, &stream(3_000_000))
             .await
             .unwrap();
         let played = store

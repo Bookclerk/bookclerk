@@ -296,23 +296,47 @@ file's row in the database (`edition_files`):
 | Lossless | Whether the audio track's encoding is lossless (FLAC, or ALAC in an MP4 file) |
 | Source store | The store the copy was downloaded from, such as `audible` or `libro` |
 | Copy | Which of the library's copies the file belongs to, by format and quality (`mp3` and `64k-mono`); see [Keeping several copies](output.md#keeping-several-copies) |
+
+A file can hold more than one audio stream: an MP4 can carry a track per
+language, a commentary or a second quality, and an Ogg file can multiplex
+several Opus or Vorbis streams. MP3 and FLAC hold one. Each stream gets a
+row of its own (`edition_file_streams`), in the order the container lists
+them (see the [audio streams ADR](../adr/audio-streams.md)):
+
+| Value | Meaning |
+| --- | --- |
+| Track | The container's own id for the stream: the MP4 track id, the Ogg serial number, 0 for MP3 and FLAC |
+| Language | The language the stream reads in, as a primary code such as `en` or `es` (from `mdhd` or `elng` in MP4, the `LANGUAGE` comment in Ogg). Empty when the file says none or "undetermined" |
+| Name | The stream's own title, when the MP4 track names one (`udta/name`) |
+| Role | `main` (a reading of the book), `dub`, `commentary`, `description` (audio description) or `other`, from the MP4 track's MPEG-DASH role (`udta/kind`); `main` when the file names none |
+| Default | The one stream a player without a track picker plays: the enabled MP4 track, else the first stream |
+| Alternate group | MP4 tracks in one group are alternatives of each other |
 | Codec | The audio encoding: `aac`, `alac`, `flac`, `mp3`, `opus`, `vorbis`, `eac3` or `ac4` |
 | AAC profile | For AAC, the profile the decoder configuration names: `lc`, `he`, `he_v2` or `xhe`. HE-AAC that is signalled only inside the audio frames reads as `lc` |
 | Channels and sample rate | As the stream's headers state them; for HE-AAC, the rate after band replication |
-| Duration | The running time a player sees, in milliseconds: an MP4's movie duration (which edit lists shape), an Opus stream's samples past its pre-skip, an MP3's frame count. Empty when the file states none, never 0 |
+| Bitrate | The stream's own average bitrate in kbps, when the MP4 track states one (`btrt` or the decoder configuration's average). Empty otherwise |
+| Duration | The running time a player sees, in milliseconds: for the default stream, an MP4's movie duration (which edit lists shape), an Opus stream's samples past its pre-skip, an MP3's frame count; for another MP4 track, its own track duration. Empty when the file states none, never 0 |
 
-Nothing is decoded to find these values. The codec, profile, channels,
-sample rate and duration are stored only for files a node probed itself
-(an acquire on that node, or the daily `file_probe` job described next);
-an upload's row carries the sender's media type, bitrate,
-lossless flag and store, and the rest stays empty.
+Nothing is decoded to find these values. A node stores them for every
+audio file it probes: an acquire on that node, a library upload, or the
+daily `file_probe` job described next. The file's probe and its streams are written in one
+batch; each stream row carries the probe's time, and a file is read back
+only with the streams of its latest probe, so a file written again at the
+same key has none until it is probed again.
+
+When a delivered file has more than one audio stream and the library
+keeps no `original` copy, the acquire stores the delivered file as an
+`original` copy anyway, in a folder of its own, and logs that it did: the
+library's other copies are packaged from one stream, and this keeps the
+others until copies keep every stream (see [Keeping several
+copies](output.md#keeping-several-copies)).
 
 A file stored before probes were recorded, or one whose probe failed (no
 media worker, or a file the tag reader could not parse), has no probe.
 Each node looks for such files on its own destinations once a day and,
 when it finds one, queues a `file_probe` job pinned to itself. The job
 reads each file's tags through the destination's ranged reads (the file
-is not downloaded whole), stores the probe and the stream values in one
+is not downloaded whole), stores the probe and the streams in one
 write, and takes the source store from the edition's holdings when they
 are all through one store. It leaves a row written in the last hour for
 a later job, since an acquire records a key before it writes the file and

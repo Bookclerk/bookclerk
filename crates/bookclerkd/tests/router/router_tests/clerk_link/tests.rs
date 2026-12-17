@@ -1659,6 +1659,7 @@ async fn a_card_takes_the_librarys_copy_of_its_persons_book() {
                 lossless: false,
                 source_store: Some("audible".into()),
             },
+            &[],
         )
         .await
         .unwrap());

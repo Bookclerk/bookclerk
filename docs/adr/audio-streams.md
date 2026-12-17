@@ -1,0 +1,93 @@
+# ADR: Every audio stream of a file is kept
+
+- **Status:** Accepted (decisions made with the maintainer on 2026-12-17).
+  Building in five steps; step 1 is built: the tag reader reads every
+  audio stream of an MP4 or Ogg file, each stored file's streams are
+  recorded in `edition_file_streams`, the quality-upgrade check judges a
+  file by one stream, and an acquire keeps a delivery with several streams
+  as its `original` copy. Steps 2 to 5 are planned
+- **Date:** 2026-12-17
+- **Related:** [Library data model](library-data-model.md),
+  [Edition chapters](edition-chapters.md),
+  [Metadata claims and file sync](metadata-claims-and-file-sync.md),
+  [Playback](playback.md)
+
+## Context
+
+An audiobook file can carry more than one audio stream. MP4 holds any
+number of audio tracks, with a language per track (`mdhd`, `elng`), an
+alternate group that marks tracks as alternatives of each other, an
+enabled flag for the default, and a role (`udta/kind`, such as a dub or a
+commentary). Ogg multiplexes several Opus or Vorbis streams, each with its
+own `LANGUAGE` comment. Matroska does the same with a language and a
+default flag per track. MP3 and FLAC hold one.
+
+Until this record every layer took the first audio stream and dropped the
+rest: the tag reader described one codec per file, the MP4 remux kept one
+track, and the decoders, the chapter reader and the player opened the
+first. A file with a second language, a commentary or a second quality
+lost it at the first acquire, and the library could not say it had ever
+been there. The design follows what the formats can carry, not what any
+store sells today.
+
+## Decision
+
+1. **One row per stream.** Each audio stream a probe finds in a stored
+   file is a row of `edition_file_streams`, keyed by the file and the
+   stream's position (`stream_index`, 0 to 31), with the container's own
+   id (`track_ref`: the MP4 track id, the Ogg serial), the normalized
+   language, its name, its role (`main`, `dub`, `commentary`,
+   `description`, `other`), whether it is the default, its alternate
+   group, codec, AAC profile, channels, sample rate, its own bitrate and
+   its running time. The stream columns leave `edition_files`, which keeps
+   what describes the file (media type, average bitrate, lossless, store).
+   The probe and its streams are written in one batch, and each stream row
+   carries the probe's `probed_at`: a reader pairs a file only with the
+   streams of its current probe, so a new claim of the key, which clears
+   the probe, retires the old file's streams with it.
+2. **Each stream reads its own expression.** A stream links to the
+   expression (the language and reading) it carries; the edition keeps
+   the default stream's expression as its primary. (Step 4.)
+3. **Copies keep every stream.** The `original` and M4B copies keep all
+   audio streams; MP3, Opus and FLAC copies, which hold one, write one
+   file per language from that language's best stream. A library chooses
+   the languages it keeps (`output.languages`), and naming templates gain
+   a `<language>` token. (Step 2.) Until then, an acquire whose library
+   keeps no `original` copy stores a delivery that has several streams as
+   one anyway, since packaging keeps one stream and the others would be
+   lost; a delivery with one stream is not stored twice.
+4. **Browsers get one stream at a time.** Only Safari exposes
+   `audioTracks`, so the host serves a single-stream MP4 view of a file
+   for the stream a listener picked. Bookclerk writes each stream's
+   samples contiguously so the view is a cheap range map. (Steps 2
+   and 4.)
+5. **A file's own chapters and cover are evidence.** Chapters and a cover
+   embedded in a delivered file are claims, per language; a file whose
+   chapters or cover disagree with the matched edition flags the edition
+   for review and never fails the acquire. (Step 3, with the cover's
+   64-bit perceptual hash.)
+6. **An embedded cover ranks below the store's and the provider's.**
+   (Step 3.)
+7. **Matroska is read now, ASF later.** (Step 5.)
+
+The quality-upgrade check judges a file by the stream in the title's
+language (the default stream when none is named), at the stream's own
+bitrate. A file with several streams is never judged by its average
+bitrate, which counts all of them.
+
+No plugin ABI change is needed: storefronts already deliver whole files,
+and a stream's language and role travel inside the file.
+
+## Consequences
+
+- A file's quality, language and running time are per stream; callers
+  read the default stream (`ProbedAudioFile::default_stream`) or the one
+  in a language (`ProbedAudioFile::stream_in`).
+- A probe of a file stored before streams were recorded reads as having
+  no streams until the daily `file_probe` job or the next acquire probes
+  it again.
+- An acquire that meets several streams before step 2 writes an extra
+  `original` copy in a folder of its own, and logs that it did.
+- The tag reader's record changes shape (`streams` replaces the file's
+  single `codec` and `format`), so the worker and the host ship together,
+  as they always do.

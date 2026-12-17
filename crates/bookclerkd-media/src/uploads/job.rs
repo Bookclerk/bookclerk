@@ -739,25 +739,12 @@ impl Run<'_> {
                 lossless: probed.lossless,
                 source_store: None,
             };
-            let stream = AudioStream {
-                codec: probed.codec,
-                format: probed.format,
-                duration_ms: probed.duration_ms,
-            };
+            let streams = AudioStream::all_from_tags(&probed.streams, probed.duration_ms);
             let id = destination.id.as_str();
-            let described = match self
+            let described = self
                 .library
-                .set_written_file_probe(id, &file.key, &owner, writer, &probe)
-                .await
-            {
-                Ok(true) => self
-                    .library
-                    .set_edition_file_stream(id, &file.key, &owner, &stream)
-                    .await
-                    .map(|_| ()),
-                Ok(false) => Ok(()),
-                Err(err) => Err(err),
-            };
+                .set_written_file_probe(id, &file.key, &owner, writer, &probe, &streams)
+                .await;
             if let Err(err) = described {
                 warn!(batch = %self.batch.id, destination = %destination.id, key = %file.key, error = %err, "could not store an uploaded file's probe");
             }

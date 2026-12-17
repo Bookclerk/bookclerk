@@ -125,10 +125,11 @@ pub struct AudioStream {
 }
 
 /// What an audio stream is for, as the container states it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StreamRole {
     /// A reading of the book; the role of every stream nothing else names.
+    #[default]
     Main,
     /// A dubbed or translated reading (MPEG-DASH role `dub`).
     Dub,

@@ -99,12 +99,17 @@ pub fn is_upgrade(held: &StreamQuality, offer: &StreamQuality) -> bool {
 /// original-quality copy's files (what the store delivered, before any
 /// re-encode), all in one codec, at the lowest bitrate among them.
 ///
+/// Each file is judged by its stream in `language` (a normalized primary
+/// code; the default stream when `None` or when no stream reads in it),
+/// at the stream's own bitrate when the container states one. A file with
+/// several streams is never judged by the file's average, which sums them.
+///
 /// # Returns
 ///
 /// `None` when no original-quality file was probed with a codec, or when
 /// its files disagree on codec or AAC profile.
 #[must_use]
-pub fn held_stream(files: &[ProbedAudioFile]) -> Option<StreamQuality> {
+pub fn held_stream(files: &[ProbedAudioFile], language: Option<&str>) -> Option<StreamQuality> {
     let mut held: Option<StreamQuality> = None;
     let originals = files.iter().filter(|file| {
         matches!(
@@ -116,11 +121,16 @@ pub fn held_stream(files: &[ProbedAudioFile]) -> Option<StreamQuality> {
             .is_some_and(|copy| copy.quality == CopyQuality::ORIGINAL)
     });
     for file in originals {
-        let codec = file.stream.codec?;
-        let bitrate = file.probe.as_ref().and_then(|probe| probe.bitrate_kbps);
+        let stream = file.stream_in(language)?;
+        let codec = stream.codec?;
+        let bitrate = stream.bitrate_kbps.or_else(|| {
+            (file.streams.len() == 1)
+                .then(|| file.probe.as_ref().and_then(|probe| probe.bitrate_kbps))
+                .flatten()
+        });
         let this = StreamQuality {
             codec,
-            aac_profile: file.stream.format.aac_profile,
+            aac_profile: stream.format.aac_profile,
             bitrate_kbps: bitrate,
         };
         held = match held {
@@ -216,14 +226,15 @@ mod tests {
                 lossless: false,
                 source_store: None,
             }),
-            stream: crate::AudioStream {
+            streams: vec![crate::AudioStream {
+                is_default: true,
                 codec,
                 format: bookclerk_tags::AudioFormat {
                     aac_profile: profile,
                     ..bookclerk_tags::AudioFormat::default()
                 },
-                duration_ms: None,
-            },
+                ..crate::AudioStream::default()
+            }],
         }
     }
 
@@ -251,7 +262,7 @@ mod tests {
             file(FileRole::Audio, low, Some(AudioCodec::Mp3), None, Some(64)),
             file(FileRole::Cover, CopyQuality::ORIGINAL, None, None, None),
         ];
-        assert_eq!(held_stream(&files), Some(lc(125)));
+        assert_eq!(held_stream(&files, None), Some(lc(125)));
 
         let mixed = vec![
             file(
@@ -269,7 +280,7 @@ mod tests {
                 Some(128),
             ),
         ];
-        assert_eq!(held_stream(&mixed), None, "parts disagree on codec");
+        assert_eq!(held_stream(&mixed, None), None, "parts disagree on codec");
         let unprobed = vec![file(
             FileRole::Audio,
             CopyQuality::ORIGINAL,
@@ -277,7 +288,7 @@ mod tests {
             None,
             Some(64),
         )];
-        assert_eq!(held_stream(&unprobed), None);
+        assert_eq!(held_stream(&unprobed, None), None);
         let one_unknown = vec![
             file(
                 FileRole::Part,
@@ -289,10 +300,57 @@ mod tests {
             file(FileRole::Part, CopyQuality::ORIGINAL, aac, lc_profile, None),
         ];
         assert_eq!(
-            held_stream(&one_unknown),
+            held_stream(&one_unknown, None),
             Some(stream(AudioCodec::Aac, lc_profile, None))
         );
-        assert_eq!(held_stream(&[]), None);
+        assert_eq!(held_stream(&[], None), None);
+    }
+
+    #[test]
+    fn a_file_with_several_streams_is_judged_by_the_stream_in_the_language() {
+        let mut both = file(
+            FileRole::Audio,
+            CopyQuality::ORIGINAL,
+            Some(AudioCodec::Aac),
+            Some(AacProfile::Lc),
+            Some(192),
+        );
+        both.streams[0].language = Some("en".into());
+        both.streams[0].bitrate_kbps = Some(128);
+        both.streams.push(crate::AudioStream {
+            track_ref: 2,
+            language: Some("es".into()),
+            is_default: false,
+            codec: Some(AudioCodec::Aac),
+            format: bookclerk_tags::AudioFormat {
+                aac_profile: Some(AacProfile::He),
+                ..bookclerk_tags::AudioFormat::default()
+            },
+            bitrate_kbps: Some(64),
+            ..crate::AudioStream::default()
+        });
+        let files = vec![both.clone()];
+        assert_eq!(
+            held_stream(&files, None),
+            Some(lc(128)),
+            "the stream's own rate"
+        );
+        assert_eq!(
+            held_stream(&files, Some("es")),
+            Some(stream(AudioCodec::Aac, Some(AacProfile::He), Some(64)))
+        );
+        assert_eq!(
+            held_stream(&files, Some("fr")),
+            Some(lc(128)),
+            "else the default"
+        );
+        // Without a rate of its own, a stream of a file with several is not
+        // judged by the file's average, which counts every stream.
+        both.streams[0].bitrate_kbps = None;
+        assert_eq!(
+            held_stream(&[both], None),
+            Some(stream(AudioCodec::Aac, Some(AacProfile::Lc), None))
+        );
     }
 
     #[test]

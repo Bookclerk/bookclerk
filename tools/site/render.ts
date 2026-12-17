@@ -238,6 +238,7 @@ export const NAV: NavSpec[] = [
       "adr/library-catalog-network",
       "adr/metadata-claims-and-file-sync",
       "adr/edition-chapters",
+      "adr/audio-streams",
       "adr/patron-scopes",
       "adr/storage-destinations",
       "adr/uploads-and-ingest",

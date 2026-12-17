@@ -219,33 +219,27 @@ impl RecordingBackend {
                 .or_else(|| self.source_store.clone()),
         };
         let destination = self.destination.as_str();
+        let streams = AudioStream::all_from_tags(&probed.streams, probed.duration_ms);
         match self
             .library
-            .set_written_file_probe(destination, key, &self.owner, &self.run.writer, &probe)
+            .set_written_file_probe(
+                destination,
+                key,
+                &self.owner,
+                &self.run.writer,
+                &probe,
+                &streams,
+            )
             .await
         {
-            Ok(true) => {}
-            // Another edition or a later write took the key over: nothing
-            // to describe.
-            Ok(false) => return Ok(()),
+            // Stored, or another edition or a later write took the key
+            // over: nothing to describe.
+            Ok(_) => Ok(()),
             Err(err) => {
                 tracing::warn!(key, error = %err, "could not store a file's probe result");
-                return self.clear_probe(key).await;
+                self.clear_probe(key).await
             }
         }
-        let stream = AudioStream {
-            codec: probed.codec,
-            format: probed.format,
-            duration_ms: probed.duration_ms,
-        };
-        if let Err(err) = self
-            .library
-            .set_edition_file_stream(destination, key, &self.owner, &stream)
-            .await
-        {
-            tracing::warn!(key, error = %err, "could not store a file's audio stream");
-        }
-        Ok(())
     }
 
     /// Marks the row of an audio `key` written without a local file to

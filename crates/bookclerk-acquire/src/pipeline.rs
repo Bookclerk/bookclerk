@@ -307,8 +307,8 @@ pub async fn acquire_book_indexed(
     // Every write of this acquire is recorded under one run, so a failed
     // write releases only this run's record and no copy writes at a key
     // another copy wrote, in this run or an earlier one.
-    let plan = destinations.copy_plan();
-    let guarded = plan.iter().map(|(copy, _)| copy.clone()).collect();
+    let plan = with_stream_safety_net(destinations, destinations.copy_plan());
+    let guarded = plan.iter().map(|(copy, _, _)| copy.clone()).collect();
     let run = match req.record_as.clone() {
         Some(writer) => AcquireRun::guarding_as(writer, guarded),
         None => AcquireRun::guarding(guarded),
@@ -323,7 +323,8 @@ pub async fn acquire_book_indexed(
     );
     let copies: Vec<CopyTarget> = plan
         .into_iter()
-        .map(|(copy, targets)| CopyTarget {
+        .map(|(copy, targets, when)| CopyTarget {
+            when,
             destinations: recording_copy_destinations(
                 library,
                 &targets,
@@ -548,6 +549,95 @@ struct CopyTarget {
     copy: bookclerk_config::OutputCopy,
     /// The destinations that receive it, with options that package it.
     destinations: AcquireDestinations,
+    /// When the copy is made.
+    when: CopyWhen,
+}
+
+/// When an acquire makes one of its copies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CopyWhen {
+    /// Always: a copy the library asks for (`output.copies`).
+    Always,
+    /// Only when a delivered audio file carries more than one audio
+    /// stream: the `original` copy an acquire keeps as it was delivered
+    /// when the library asks for none, because packaging keeps one stream
+    /// and the others (other languages, a commentary) would be lost
+    /// (`docs/adr/audio-streams.md`).
+    SeveralStreams,
+}
+
+impl CopyWhen {
+    /// True when a copy with this condition is made, given whether a
+    /// delivered file has several audio streams.
+    fn applies(self, several_streams: bool) -> bool {
+        match self {
+            Self::Always => true,
+            Self::SeveralStreams => several_streams,
+        }
+    }
+}
+
+/// The `original` copy, as delivered.
+fn original_copy() -> bookclerk_config::OutputCopy {
+    bookclerk_config::OutputCopy {
+        format: bookclerk_config::CopyFormat::Original,
+        quality: bookclerk_config::CopyQuality::ORIGINAL,
+    }
+}
+
+/// `plan` with the `original` copy added, to be made only when a delivered
+/// file has several audio streams ([`CopyWhen::SeveralStreams`]), unless
+/// the plan already keeps an `original` copy or no destination takes one.
+fn with_stream_safety_net(
+    destinations: &AcquireDestinations,
+    plan: Vec<(bookclerk_config::OutputCopy, AcquireDestinations)>,
+) -> Vec<(bookclerk_config::OutputCopy, AcquireDestinations, CopyWhen)> {
+    let keeps_original = plan
+        .iter()
+        .any(|(copy, _)| copy.format == bookclerk_config::CopyFormat::Original);
+    let mut all: Vec<_> = plan
+        .into_iter()
+        .map(|(copy, targets)| (copy, targets, CopyWhen::Always))
+        .collect();
+    if !all.is_empty() && !keeps_original {
+        let original = original_copy();
+        if let Some(targets) = destinations.added_copy_plan(&original) {
+            all.push((original, targets, CopyWhen::SeveralStreams));
+        }
+    }
+    all
+}
+
+/// True when any audio file of `fetch` carries more than one audio stream,
+/// as the confined tag reader finds them. A file the reader cannot read
+/// counts as one stream.
+async fn delivered_several_streams(req: &AcquireRequest, fetch: &PlainFetch) -> bool {
+    let media = req.library_copies.media();
+    let paths = fetch
+        .parts
+        .iter()
+        .map(|part| part.path.as_path())
+        .chain(fetch.m4b_path.as_deref());
+    for path in paths {
+        let Ok(meta) = tokio::fs::metadata(path).await else {
+            continue;
+        };
+        let Ok(record) = media
+            .read_tags(meta.len(), &bookclerk_media::FileRange::new(path))
+            .await
+        else {
+            continue;
+        };
+        if record.streams.len() > 1 {
+            tracing::warn!(
+                id = %status_key(req),
+                streams = record.streams.len(),
+                "a delivered file has several audio streams; keeping it as the original copy"
+            );
+            return true;
+        }
+    }
+    false
 }
 
 /// The destinations a fill writes (`req.write_destinations`) that keep
@@ -2814,9 +2904,19 @@ async fn store_copies_from(
     library_pdf: Option<&Path>,
     progress: &mut CopiesProgress,
 ) -> Result<()> {
-    let several = copies.len() > 1;
+    let several_streams = copies.iter().any(|target| target.when != CopyWhen::Always)
+        && delivered_several_streams(req, fetch).await;
+    let several = copies
+        .iter()
+        .filter(|target| target.when.applies(several_streams))
+        .count()
+        > 1;
     while let Some(target) = copies.get(progress.next) {
         let at = progress.next;
+        if !target.when.applies(several_streams) {
+            progress.next += 1;
+            continue;
+        }
         // A copy none of whose destinations is written (a fill of only the
         // destinations that lack the title) is not made.
         if req.write_destinations.as_deref().is_some_and(|only| {
@@ -9853,6 +9953,7 @@ mod tests {
         }
         let ids: Vec<DestinationId> = destinations.items.iter().map(|d| d.id.clone()).collect();
         let copies = vec![CopyTarget {
+            when: CopyWhen::Always,
             copy: output_copy("original:original"),
             destinations,
         }];
@@ -9958,7 +10059,11 @@ mod tests {
         let label = plan[1].1.items[0].options.folder_template.clone().unwrap();
         let mut copies: Vec<CopyTarget> = plan
             .into_iter()
-            .map(|(copy, destinations)| CopyTarget { copy, destinations })
+            .map(|(copy, destinations)| CopyTarget {
+                copy,
+                destinations,
+                when: CopyWhen::Always,
+            })
             .collect();
         copies[0].destinations.items[0].options.folder_template = Some(label);
         let job = job_id(&store).await;
@@ -10045,6 +10150,7 @@ mod tests {
             .copy_plan()
             .into_iter()
             .map(|(copy, targets)| CopyTarget {
+                when: CopyWhen::Always,
                 destinations: recording_copy_destinations(
                     &store,
                     &targets,
@@ -10097,6 +10203,134 @@ mod tests {
         assert_eq!(book.pdf_storage_key.as_deref(), Some(pdf.as_str()));
     }
 
+    /// A plan without an `original` copy gets one, made only when a
+    /// delivered file carries several audio streams; a plan that keeps an
+    /// `original` copy already gets none.
+    #[test]
+    fn the_original_copy_is_planned_only_as_a_safety_net() {
+        let tmp = tempfile::tempdir().unwrap();
+        let puts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut destinations = title_named_destinations(&tmp.path().join("local"), puts);
+        destinations.items[0].options.format = bookclerk_config::OutputFormat::EnrichedM4b;
+        let plan = with_stream_safety_net(&destinations, destinations.copy_plan());
+        assert_eq!(plan.len(), 2);
+        assert_eq!(plan[0].2, CopyWhen::Always);
+        assert_eq!(plan[1].0, original_copy());
+        assert_eq!(plan[1].2, CopyWhen::SeveralStreams);
+        assert!(CopyWhen::Always.applies(false));
+        assert!(!CopyWhen::SeveralStreams.applies(false));
+        assert!(CopyWhen::SeveralStreams.applies(true));
+
+        destinations.items[0].options.copies = vec![output_copy("original:original")];
+        let plan = with_stream_safety_net(&destinations, destinations.copy_plan());
+        assert!(plan.iter().all(|(_, _, when)| *when == CopyWhen::Always));
+        assert!(with_stream_safety_net(&destinations, Vec::new()).is_empty());
+    }
+
+    /// The confined tag reader tells a delivered file with several audio
+    /// streams from one with a single stream.
+    #[tokio::test]
+    async fn a_delivery_with_several_audio_streams_is_noticed() {
+        use bookclerk_tags::fixtures::{multitrack_m4b, FixtureTrack};
+        media_in_process();
+        let tmp = tempfile::tempdir().unwrap();
+        let track = |id, language| FixtureTrack {
+            id,
+            enabled: id == 1,
+            alt_group: 1,
+            language,
+            extended_language: None,
+            name: None,
+            dash_role: None,
+            duration_ms: 60_000,
+            btrt_bits: None,
+        };
+        let several = tmp.path().join("two.m4b");
+        std::fs::write(
+            &several,
+            multitrack_m4b(&[track(1, *b"eng"), track(2, *b"spa")]),
+        )
+        .unwrap();
+        let one = tmp.path().join("one.m4b");
+        real_m4b(&one);
+        let req = edition_req(tmp.path(), "job".into(), "B00STREAM", "user-1");
+        let fetch = |path: &Path| PlainFetch {
+            parts: Vec::new(),
+            m4b_path: Some(path.to_path_buf()),
+            cover_path: None,
+            chapters: Vec::new(),
+            chapter_kind: bookclerk_source::ChapterKind::Unknown,
+            pdf_url: None,
+            store_records: Default::default(),
+        };
+        assert!(delivered_several_streams(&req, &fetch(&several)).await);
+        assert!(!delivered_several_streams(&req, &fetch(&one)).await);
+        assert!(!delivered_several_streams(&req, &fetch(&tmp.path().join("gone.m4b"))).await);
+    }
+
+    /// The safety-net `original` copy is not made from a delivery with one
+    /// audio stream, and the copy the library asks for is still made in the
+    /// work directory itself, as an acquire of one copy is.
+    #[tokio::test]
+    async fn a_single_stream_delivery_makes_no_safety_net_copy() {
+        media_in_process();
+        let store = test_store().await;
+        let uuid = edition_book(&store, "B00ONESTR", "user-1", "Solo", None).await;
+        let owner = store.file_owner_of_holding(&uuid).await.unwrap().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        tokio::fs::create_dir_all(&cache).await.unwrap();
+        let puts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut destinations = title_named_destinations(&tmp.path().join("local"), puts);
+        destinations.items[0].options.format = bookclerk_config::OutputFormat::EnrichedM4b;
+        let copies: Vec<CopyTarget> =
+            with_stream_safety_net(&destinations, destinations.copy_plan())
+                .into_iter()
+                .map(|(copy, targets, when)| CopyTarget {
+                    when,
+                    destinations: recording_copy_destinations(
+                        &store,
+                        &targets,
+                        Some(&owner),
+                        "audible",
+                        &crate::library_copies::StoredFrom::default(),
+                        &copy,
+                        &crate::record::AcquireRun::new(),
+                    ),
+                    copy,
+                })
+                .collect();
+        assert_eq!(copies.len(), 2);
+        let job = job_id(&store).await;
+        let mut req = edition_req(&cache, job, "B00ONESTR", "user-1");
+        req.options = destinations.primary_destination().options.clone();
+        pin_call_number(&mut req, Some(&owner));
+        let work_dir = cache.join("acquire").join(&uuid);
+        tokio::fs::create_dir_all(&work_dir).await.unwrap();
+        let m4b = work_dir.join("store.m4b");
+        real_m4b(&m4b);
+        let fetch = PlainFetch {
+            parts: Vec::new(),
+            m4b_path: Some(m4b),
+            cover_path: None,
+            chapters: Vec::new(),
+            chapter_kind: bookclerk_source::ChapterKind::Unknown,
+            pdf_url: None,
+            store_records: Default::default(),
+        };
+        store_copies(&store, &copies, &req, &work_dir, fetch, None)
+            .await
+            .unwrap();
+        assert!(
+            !tmp.path()
+                .join("local")
+                .join(original_copy().label())
+                .exists(),
+            "no safety-net copy of a single-stream delivery"
+        );
+        assert!(!work_dir.join("copy-0").exists(), "one copy, made in place");
+    }
+
     /// With companion PDFs on, a destination that takes only an extra copy
     /// gets the PDF beside that copy, in its folder; one that takes the main
     /// copy too keeps the one PDF beside the main copy, and the title's
@@ -10127,6 +10361,7 @@ mod tests {
             .copy_plan()
             .into_iter()
             .map(|(copy, targets)| CopyTarget {
+                when: CopyWhen::Always,
                 destinations: recording_copy_destinations(
                     &store,
                     &targets,
@@ -10236,6 +10471,7 @@ mod tests {
             .copy_plan()
             .into_iter()
             .map(|(copy, targets)| CopyTarget {
+                when: CopyWhen::Always,
                 destinations: recording_copy_destinations(
                     &store,
                     &targets,
@@ -10346,6 +10582,7 @@ mod tests {
             .copy_plan()
             .into_iter()
             .map(|(copy, targets)| CopyTarget {
+                when: CopyWhen::Always,
                 destinations: recording_copy_destinations(
                     &store,
                     &targets,
@@ -10434,6 +10671,7 @@ mod tests {
             .copy_plan()
             .into_iter()
             .map(|(copy, targets)| CopyTarget {
+                when: CopyWhen::Always,
                 destinations: recording_copy_destinations(
                     &store,
                     &targets,
@@ -10559,6 +10797,7 @@ mod tests {
             .copy_plan()
             .into_iter()
             .map(|(copy, targets)| CopyTarget {
+                when: CopyWhen::Always,
                 destinations: recording_copy_destinations(
                     &store,
                     &targets,
@@ -10898,6 +11137,7 @@ mod tests {
         let copies: Vec<CopyTarget> = plan
             .into_iter()
             .map(|(copy, targets)| CopyTarget {
+                when: CopyWhen::Always,
                 destinations: recording_copy_destinations(
                     &store,
                     &targets,
@@ -11045,6 +11285,7 @@ mod tests {
         let copies: Vec<CopyTarget> = plan
             .into_iter()
             .map(|(copy, targets)| CopyTarget {
+                when: CopyWhen::Always,
                 destinations: recording_copy_destinations(
                     &store,
                     &targets,

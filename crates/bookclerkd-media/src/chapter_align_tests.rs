@@ -13,10 +13,10 @@ fn file(destination: &str, key: &str, role: FileRole, ms: Option<u64>) -> Probed
         role,
         copy: None,
         probe: None,
-        stream: AudioStream {
+        streams: vec![AudioStream {
             duration_ms: ms,
             ..AudioStream::default()
-        },
+        }],
     }
 }
 

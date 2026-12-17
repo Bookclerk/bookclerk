@@ -13,7 +13,7 @@ use tokio::io::AsyncWriteExt;
 use super::{
     cleanup_work_dir, placed_destinations, prepare_work_dir, record_copies, remaining_for_new_file,
     resolve_title, status_key, store_copies, stored_copies, AcquireRequest, AcquireResult,
-    CopyOutcome, CopyResult, CopyTarget,
+    CopyOutcome, CopyResult, CopyTarget, CopyWhen,
 };
 use crate::destinations::AcquireDestinations;
 use crate::error::{AcquireError, Result};
@@ -206,6 +206,7 @@ pub async fn convert_copy(
         let targets = [CopyTarget {
             copy: copy.clone(),
             destinations: recorded,
+            when: CopyWhen::Always,
         }];
         store_copies(library, &targets, &req, &work_dir, fetch, None).await
     }

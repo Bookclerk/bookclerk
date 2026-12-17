@@ -214,7 +214,7 @@ pub(crate) async fn find_upgrades(
                 continue;
             }
             let files = library.edition_audio_files(&title.edition_id).await?;
-            if let Some(stream) = held_stream(&files) {
+            if let Some(stream) = held_stream(&files, None) {
                 held.push((title, stream));
             }
         }

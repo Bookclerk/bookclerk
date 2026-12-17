@@ -2349,6 +2349,7 @@ mod results_and_uploads {
                     lossless: false,
                     source_store: Some("audible".into()),
                 },
+                &[],
             )
             .await
             .unwrap());
@@ -2627,7 +2628,7 @@ mod results_and_uploads {
         }
         world
             .owner
-            .set_edition_file_probe("local", m4b, &owner, &probe("audio/mp4", 64))
+            .set_edition_file_probe("local", m4b, &owner, &probe("audio/mp4", 64), &[])
             .await
             .unwrap();
         // Nothing of the store's audio is recorded: the packaged copy.
@@ -2665,6 +2666,7 @@ mod results_and_uploads {
                 delivered,
                 &owner,
                 &probe("audio/mpeg", 128),
+                &[],
             )
             .await
             .unwrap();
@@ -2693,6 +2695,7 @@ mod results_and_uploads {
                 delivered,
                 &owner,
                 &probe("audio/mp4", 66),
+                &[],
             )
             .await
             .unwrap();
@@ -5231,6 +5234,7 @@ mod results_and_uploads {
                     lossless: false,
                     source_store: Some("test".into()),
                 },
+                &[],
             )
             .await
             .unwrap());
@@ -5356,6 +5360,7 @@ mod results_and_uploads {
                             lossless: false,
                             source_store: source_store.map(str::to_string),
                         },
+                        &[],
                     )
                     .await
                     .unwrap());

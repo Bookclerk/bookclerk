@@ -756,6 +756,16 @@ quality, beside the probe of each audio file (see
 as the title's storage key, and the only one offered to a branch that
 asks for the library's copy.
 
+A file can carry more than one audio stream, such as a second language
+or a commentary track (see [What a stored file's row
+says](media.md#what-a-stored-files-row-says)). The copies keep one
+stream for now, so when a store or a library delivers such a file and
+`output.copies` holds no `original` copy, the acquire also stores the
+file as delivered, as an `original` copy in its own folder
+(`original original/Title [1a2b3c4d]/`), on each destination whose
+filter takes that copy, and logs that it did. A file with one stream is
+not stored twice.
+
 A destination counts as holding a book only when it holds every copy it
 takes. When a copy failed after the main output was stored, the next
 acquire of the book downloads it again for that destination, rather than
@@ -826,7 +836,9 @@ Once a day for each store account, the daemon:
    without downloading anything;
 3. compares that with the original copy the library holds (the
    `original` quality copy's codec, AAC profile and bitrate, from its
-   [probe](media.md#what-a-stored-files-row-says));
+   [probe](media.md#what-a-stored-files-row-says)). A file with several
+   audio streams is judged by its default stream, at that stream's own
+   bitrate, never by the file's average, which counts every stream;
 4. queues a forced download of each book that would get a better file,
    at most `library.upgrade_daily_limit` per account (1 to 100,
    default 5).

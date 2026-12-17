@@ -1720,6 +1720,7 @@ async fn a_page_states_the_copy_the_library_holds() {
                 lossless: true,
                 source_store: Some("libro".into()),
             },
+            &[],
         )
         .await
         .unwrap());
