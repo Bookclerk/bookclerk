@@ -637,7 +637,20 @@ async fn only_a_live_editions_file_holds_a_name() {
         .name_held_by_another_owner("A/Live", &held)
         .await
         .unwrap());
-    for stale in ["A/Gone"] {
+    // A sidecar and a part file hold the name too; a longer name, a file
+    // in a folder below, and a `%` or `_` in the asked name do not match
+    // other characters.
+    record("A/Cue.cue", held.clone()).await;
+    record("A/Parts — Part 1.m4b", held.clone()).await;
+    record("A/Deep.d/x.m4b", held.clone()).await;
+    record("A/50_50.m4b", held.clone()).await;
+    for name in ["A/Cue", "A/Parts", "A/50_50"] {
+        assert!(
+            store.name_held_by_another_owner(name, &mine).await.unwrap(),
+            "{name}"
+        );
+    }
+    for stale in ["A/Gone", "A/Liv", "A/Deep", "A/50%50", "A/50%", "A/5_"] {
         assert!(
             !store
                 .name_held_by_another_owner(stale, &mine)

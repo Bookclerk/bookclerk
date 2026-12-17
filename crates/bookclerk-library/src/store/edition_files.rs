@@ -1537,48 +1537,8 @@ impl LibraryStore {
     ///
     /// Returns an error when the read fails.
     pub async fn name_held_by_another_owner(&self, stem: &str, owner: &FileOwner) -> Result<bool> {
-        use sea_orm::sea_query::LikeExpr;
         use sea_orm::PaginatorTrait as _;
-        let base = like_escaped(stem);
-        let with_extension = Condition::all()
-            .add(
-                edition_files::Column::StorageKey
-                    .like(LikeExpr::new(format!("{base}.%")).escape('\\')),
-            )
-            .add(
-                edition_files::Column::StorageKey
-                    .not_like(LikeExpr::new(format!("{base}.%/%")).escape('\\')),
-            );
-        let part = Condition::all()
-            .add(
-                edition_files::Column::StorageKey
-                    .like(LikeExpr::new(format!("{base} — %")).escape('\\')),
-            )
-            .add(
-                edition_files::Column::StorageKey
-                    .not_like(LikeExpr::new(format!("{base} — %/%")).escape('\\')),
-            );
-        let named = Condition::any()
-            .add(edition_files::Column::StorageKey.eq(stem))
-            .add(with_extension)
-            .add(part);
-        let mine = Condition::all()
-            .add(edition_files::Column::OwnerKind.eq(owner.kind()))
-            .add(edition_files::Column::OwnerId.eq(owner.id()));
-        let live_edition = Condition::all()
-            .add(edition_files::Column::OwnerKind.eq("edition"))
-            .add(
-                edition_files::Column::OwnerId.in_subquery(
-                    Query::select()
-                        .column(editions::Column::Id)
-                        .from(editions::Entity)
-                        .to_owned(),
-                ),
-            );
-        let others = edition_files::Entity::find()
-            .filter(named)
-            .filter(mine.not())
-            .filter(live_edition)
+        let others = name_held_query(stem, owner)
             .count(self.db())
             .await
             .map_err(LibraryError::Orm)?;
@@ -1586,17 +1546,69 @@ impl LibraryStore {
     }
 }
 
-/// `text` with the `LIKE` wildcards (`%`, `_`) and the escape character
-/// itself escaped with `\`, for a pattern matched with that escape.
-pub(crate) fn like_escaped(text: &str) -> String {
-    let mut escaped = String::with_capacity(text.len() + 2);
-    for c in text.chars() {
-        if matches!(c, '%' | '_' | '\\') {
-            escaped.push('\\');
-        }
-        escaped.push(c);
-    }
-    escaped
+/// The files [`LibraryStore::name_held_by_another_owner`] counts: another
+/// live edition's files at the name `stem`.
+///
+/// # Arguments
+///
+/// * `stem` - The planned key without its extension.
+/// * `owner` - The edition the acquire is for, whose own files do not count.
+///
+/// # Returns
+///
+/// The select over `edition_files`.
+fn name_held_query(stem: &str, owner: &FileOwner) -> sea_orm::Select<edition_files::Entity> {
+    let named = Condition::any()
+        .add(edition_files::Column::StorageKey.eq(stem))
+        .add(one_file_after(&format!("{stem}.")))
+        .add(one_file_after(&format!("{stem} — ")));
+    let mine = Condition::all()
+        .add(edition_files::Column::OwnerKind.eq(owner.kind()))
+        .add(edition_files::Column::OwnerId.eq(owner.id()));
+    let live_edition = Condition::all()
+        .add(edition_files::Column::OwnerKind.eq("edition"))
+        .add(
+            edition_files::Column::OwnerId.in_subquery(
+                Query::select()
+                    .column(editions::Column::Id)
+                    .from(editions::Entity)
+                    .to_owned(),
+            ),
+        );
+    edition_files::Entity::find()
+        .filter(named)
+        .filter(mine.not())
+        .filter(live_edition)
+}
+
+/// A key that starts with `prefix` and has no `/` after it: a file in the
+/// same folder whose name continues `prefix`.
+///
+/// Written with `substr` and `replace` rather than `LIKE`, because the
+/// canonical SQL-v1 contract refuses `ESCAPE`, and a `LIKE` pattern without
+/// it would read a `%` or `_` in the key as a wildcard. `substr` counts
+/// characters on every engine, so the prefix is measured in characters.
+///
+/// # Arguments
+///
+/// * `prefix` - The start of the key, matched exactly.
+///
+/// # Returns
+///
+/// The condition on `edition_files.storage_key`.
+fn one_file_after(prefix: &str) -> Condition {
+    let chars = i64::try_from(prefix.chars().count()).unwrap_or(i64::MAX);
+    let rest = chars.saturating_add(1);
+    Condition::all()
+        .add(Expr::cust_with_values(
+            "substr(edition_files.storage_key, 1, ?) = ?",
+            [sea_orm::Value::from(chars), sea_orm::Value::from(prefix)],
+        ))
+        .add(Expr::cust_with_values(
+            "replace(substr(edition_files.storage_key, ?), '/', '') = \
+             substr(edition_files.storage_key, ?)",
+            [rest, rest],
+        ))
 }
 
 /// `update` with the columns of `probe` set and `probed_at` stamped now.
@@ -1709,5 +1721,45 @@ mod tests {
             Some(FileOwner::Edition("e1".into()))
         );
         assert_eq!(FileOwner::from_row("x", "e1".into()), None);
+    }
+
+    /// The name check is sent as the count the paginator wraps it in, and
+    /// the database plugin checks it against the SQL-v1 grammar and types
+    /// before it runs; a form the contract refuses (such as `LIKE … ESCAPE`)
+    /// fails every acquire. The in-memory test stores do not check, so this
+    /// stamps the statement the way the proxy does.
+    #[test]
+    fn the_name_check_passes_the_canonical_grammar_and_type_checker() {
+        let owner = FileOwner::Edition("e1".into());
+        for stem in ["A/T/T", "A/100%_done\\x/T"] {
+            let inner = bookclerk_db_exec::build_canonical(&name_held_query(stem, &owner));
+            let sql = crate::unquote_sea_identifiers(&format!(
+                "SELECT COUNT(*) AS num_items FROM ({}) AS sub_query",
+                inner.sql
+            ));
+            bookclerk_plugin_abi::validate_sql_v1_grammar(&sql, false)
+                .unwrap_or_else(|err| panic!("{sql}: {err}"));
+            let parameters = inner
+                .values
+                .iter()
+                .flat_map(|values| values.0.iter())
+                .map(|value| bookclerk_db_exec::db_value_from_sea(value).unwrap())
+                .collect();
+            let req = bookclerk_plugin_abi::ExecuteRequest {
+                operation_id: "name-held".into(),
+                request_hash: String::new(),
+                deadline_unix_ms: 0,
+                statements: vec![bookclerk_plugin_abi::TypedDbStatement {
+                    sql: sql.clone(),
+                    parameters,
+                    kind: bookclerk_plugin_abi::DbPlanStatementKind::Select,
+                    max_rows: 0,
+                    result_selection: bookclerk_plugin_abi::DbResultSelection::Rows,
+                    parameter_sets: Vec::new(),
+                }],
+            };
+            bookclerk_db_exec::stamp_adapter_execute(req, &crate::migrations::host_sql_type_env())
+                .unwrap_or_else(|err| panic!("{sql}: {err}"));
+        }
     }
 }
