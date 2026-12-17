@@ -415,7 +415,12 @@ impl AudioStream {
             codec: stream.codec,
             format: stream.format,
             bitrate_kbps: stream.bitrate_kbps,
-            duration_ms: stream.duration.map(|duration| duration.ms),
+            // An empty track states a zero running time; read it as none,
+            // as the file's probe does, so the file's own may stand in.
+            duration_ms: stream
+                .duration
+                .map(|duration| duration.ms)
+                .filter(|&ms| ms > 0),
         })
     }
 
@@ -1875,11 +1880,16 @@ mod tests {
                 stream(1, true, Some(60_000)),
                 stream(2, false, Some(72_500)),
                 stream(3, false, None),
+                stream(4, false, Some(0)),
             ],
             Some(72_500),
         );
         let ms: Vec<_> = several.iter().map(|s| s.duration_ms).collect();
-        assert_eq!(ms, [Some(60_000), Some(72_500), Some(72_500)]);
+        assert_eq!(ms, [Some(60_000), Some(72_500), Some(72_500), Some(72_500)]);
+        // An empty track's zero is no running time, so the probe stays whole.
+        assert!(AudioStream::are_well_formed(&several));
+        let empty = AudioStream::all_from_tags(&[stream(0, true, Some(0))], None);
+        assert_eq!(empty[0].duration_ms, None);
     }
 
     #[test]
