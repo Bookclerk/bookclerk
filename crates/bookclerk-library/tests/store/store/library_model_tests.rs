@@ -610,10 +610,35 @@ async fn an_editions_audio_files_read_back_with_their_streams() {
         .is_empty());
 }
 
+/// Checks the held-name rules on the default test store.
 #[tokio::test]
 async fn only_a_live_editions_file_holds_a_name() {
+    only_a_live_editions_file_holds_a_name_in(self::store().await).await;
+}
+
+/// Checks the held-name rules on an in-memory SQLite store under each database
+/// test profile, so the rewritten query passes every profile's limits.
+#[tokio::test]
+async fn only_a_live_editions_file_holds_a_name_under_every_profile() {
+    use crate::test_support::Profile;
+    for profile in Profile::ALL {
+        let store = crate::test_support::sqlite::memory(profile)
+            .await
+            .into_store();
+        seed_accounts(&store).await;
+        only_a_live_editions_file_holds_a_name_in(store).await;
+    }
+}
+
+/// The name-holding scenarios on one store: a live edition's file, its
+/// sidecars and part files hold a name; a removed edition's, a longer
+/// name, a deeper folder and wildcard characters do not.
+///
+/// # Arguments
+///
+/// * `store` - A library store with the test accounts and no files.
+async fn only_a_live_editions_file_holds_a_name_in(store: LibraryStore) {
     use crate::{FileOwner, FileRole};
-    let store = self::store().await;
     let dune = resolve::Listing::from_draft(&dune("audible", "B001")).unwrap();
     let linked = store.record_listing(&dune, &account("a1")).await.unwrap();
     let held = FileOwner::Edition(linked.listing.edition_id.clone());
@@ -637,7 +662,20 @@ async fn only_a_live_editions_file_holds_a_name() {
         .name_held_by_another_owner("A/Live", &held)
         .await
         .unwrap());
-    for stale in ["A/Gone"] {
+    // A sidecar and a part file hold the name too; a longer name, a file
+    // in a folder below, and a `%` or `_` in the asked name do not match
+    // other characters.
+    record("A/Cue.cue", held.clone()).await;
+    record("A/Parts — Part 1.m4b", held.clone()).await;
+    record("A/Deep.d/x.m4b", held.clone()).await;
+    record("A/50_50.m4b", held.clone()).await;
+    for name in ["A/Cue", "A/Parts", "A/50_50"] {
+        assert!(
+            store.name_held_by_another_owner(name, &mine).await.unwrap(),
+            "{name}"
+        );
+    }
+    for stale in ["A/Gone", "A/Liv", "A/Deep", "A/50%50", "A/50%", "A/5_"] {
         assert!(
             !store
                 .name_held_by_another_owner(stale, &mine)
