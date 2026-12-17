@@ -23,13 +23,16 @@
 //! - each finished mark names a qualifying ASIN once with a boolean the
 //!   reply gave that ASIN, and the continuation is the reply's own
 //!   non-empty visible-ASCII `continuation_token` of at most
-//!   `MAX_FINISHED_CONTINUATION_BYTES`, else none;
+//!   `MAX_FINISHED_CONTINUATION_BYTES`, else none, and the page is marked
+//!   unusable exactly when the reply named some other non-null, non-empty
+//!   token;
 //! - a review's ratings equal the first entry's whole-number ratings from 1
 //!   to `MAX_STAR_RATING`, and there is a review exactly when a rating or a
 //!   non-blank title or body is there;
-//! - whatever the guest builds from these answers passes the host's own
-//!   reply check (`validate_read_personal_state`): ids, bounds, star range,
-//!   review text length and control characters.
+//! - entries built from these answers the way the guest builds them pass
+//!   the host's own reply check (`validate_read_personal_state`): ids,
+//!   bounds, star range, review text length and control characters. The
+//!   guest's own assembly is covered by its unit tests.
 
 use bookclerk_audible_catalog::personal::{
     parse_finished_page, parse_last_positions, parse_user_review, review_saved, PersonalReplyError,
@@ -173,6 +176,14 @@ pub fn check(data: &[u8]) {
                         && t.bytes().all(|b| (0x21..=0x7e).contains(&b))
                 });
             assert_eq!(page.continuation.as_deref(), token, "continuation");
+            let named = reply
+                .get("continuation_token")
+                .is_some_and(|t| !t.is_null() && t.as_str() != Some(""));
+            assert_eq!(
+                page.unusable_continuation,
+                named && token.is_none(),
+                "an unusable token is told apart from the last page"
+            );
         }
         (got, _, _) => panic!("finished answered {got:?} for this reply"),
     }

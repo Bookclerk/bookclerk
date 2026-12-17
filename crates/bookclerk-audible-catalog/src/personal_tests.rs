@@ -84,7 +84,24 @@ fn finished_marks_keep_the_latest_per_title_and_a_sane_token() {
         ]
     );
     let spaced = br#"{"continuation_token":"a b","mark_as_finished_status_list":[]}"#;
-    assert_eq!(parse_finished_page(spaced).unwrap().continuation, None);
+    let spaced = parse_finished_page(spaced).unwrap();
+    assert_eq!(spaced.continuation, None);
+    assert!(spaced.unusable_continuation, "a bad token is not the end");
+    for last in [
+        &br#"{"mark_as_finished_status_list":[]}"#[..],
+        br#"{"continuation_token":null,"mark_as_finished_status_list":[]}"#,
+        br#"{"continuation_token":"","mark_as_finished_status_list":[]}"#,
+    ] {
+        let page = parse_finished_page(last).unwrap();
+        assert_eq!(page.continuation, None);
+        assert!(
+            !page.unusable_continuation,
+            "{}",
+            String::from_utf8_lossy(last)
+        );
+    }
+    let numeric = br#"{"continuation_token":7,"mark_as_finished_status_list":[]}"#;
+    assert!(parse_finished_page(numeric).unwrap().unusable_continuation);
 }
 
 #[test]
@@ -202,5 +219,11 @@ fn a_guided_review_reads_as_questions_and_answers() {
     assert_eq!(
         parse_user_review(body).unwrap().unwrap().text.as_deref(),
         Some("[1, 2] is a list")
+    );
+    // So does an array that is not shaped like Audible's guided review.
+    let body = br#"{"review_list":[{"body":"[{\"answer\":\"literal example\"}]"}]}"#;
+    assert_eq!(
+        parse_user_review(body).unwrap().unwrap().text.as_deref(),
+        Some(r#"[{"answer":"literal example"}]"#)
     );
 }

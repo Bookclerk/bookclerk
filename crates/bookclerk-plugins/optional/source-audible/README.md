@@ -71,9 +71,17 @@ reply parsers live in `bookclerk-audible-catalog::personal`, which the
 - A position write goes through Audible's whispersync sidecar, whose
   per-book identity needs a live check with one book first, so the plugin
   does not declare it.
-- Audible cannot clear a rating or remove a review through this API: a
-  cleared rating is left out of the save, and a cleared review is refused
-  as `unsupported`.
+- Audible cannot clear a rating or remove a review through this API: an
+  unrated overall rating or an empty review is refused as `unsupported`
+  while the rest of the change is still sent, and an unrated performance
+  or story rating is left out so Audible keeps its own.
+- A 401, 429 or server error fails the change for a retry, and an expired
+  token another install keeps fails the whole call so the host asks that
+  keeper. One write call spends at most 45 seconds on Audible (under the
+  host's 60) and sends a few titles' reviews at once.
+- The finished-mark listing is reused for two minutes per marketplace and
+  account, forgotten before any finished write, and not kept when it ends
+  on a page token that repeats or cannot be sent.
 - A read answers by ASIN only; with no product ids it answers nothing,
   because Audible has no listing of titles whose state changed.
 

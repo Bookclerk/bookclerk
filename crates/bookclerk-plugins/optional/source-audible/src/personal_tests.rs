@@ -27,6 +27,7 @@ fn client_for_server(server: &MockServer) -> Client {
         .unwrap()
 }
 
+/// Read parameters for `account` asking `fields` of `ids`.
 fn read_params(account: &str, ids: &[&str], fields: PersonalFields) -> ReadPersonalStateParams {
     ReadPersonalStateParams {
         account_id: account.into(),
@@ -36,6 +37,7 @@ fn read_params(account: &str, ids: &[&str], fields: PersonalFields) -> ReadPerso
     }
 }
 
+/// Checks that a read merges positions finished marks and reviews per title.
 #[tokio::test]
 async fn a_read_merges_positions_finished_marks_and_reviews_per_title() {
     let server = MockServer::start().await;
@@ -124,6 +126,7 @@ async fn a_read_merges_positions_finished_marks_and_reviews_per_title() {
     );
 }
 
+/// Checks that one sync lists the finished marks once across batches.
 #[tokio::test]
 async fn one_sync_lists_the_finished_marks_once_across_batches() {
     let server = MockServer::start().await;
@@ -165,6 +168,7 @@ async fn one_sync_lists_the_finished_marks_once_across_batches() {
     // Each page answered once: the second batch reused the listing.
 }
 
+/// Checks that a failed read fails the call.
 #[tokio::test]
 async fn a_failed_read_fails_the_call() {
     let server = MockServer::start().await;
@@ -185,6 +189,7 @@ async fn a_failed_read_fails_the_call() {
     assert_eq!(err.code, PluginErrorCode::RateLimited);
 }
 
+/// Checks that a read refuses another accounts credential and any cursor.
 #[tokio::test]
 async fn a_read_refuses_another_accounts_credential_and_any_cursor() {
     let mut params = read_params("acct-a", &["B0BOOK0001"], reads());
@@ -200,6 +205,7 @@ async fn a_read_refuses_another_accounts_credential_and_any_cursor() {
     assert_eq!(err.code, PluginErrorCode::InvalidCursor);
 }
 
+/// A change to `asin` naming `fields`, carrying `entry`.
 fn change(asin: &str, fields: PersonalFields, entry: PersonalStateEntry) -> PersonalStateChange {
     PersonalStateChange {
         fields,
@@ -210,6 +216,7 @@ fn change(asin: &str, fields: PersonalFields, entry: PersonalStateEntry) -> Pers
     }
 }
 
+/// Checks that writes send finished marks together and reviews one by one.
 #[tokio::test]
 async fn writes_send_finished_marks_together_and_reviews_one_by_one() {
     let server = MockServer::start().await;
@@ -293,7 +300,7 @@ async fn writes_send_finished_marks_together_and_reviews_one_by_one() {
             PersonalStateEntry::default(),
         ),
     ];
-    let mut outcomes = write_changes(&client, "us", &changes).await;
+    let mut outcomes = write_changes(&client, "us", &changes).await.unwrap();
     outcomes.sort_by(|a, b| a.product_id.cmp(&b.product_id));
     let statuses: Vec<(&str, PersonalWriteStatus, Option<&str>)> = outcomes
         .iter()
@@ -322,6 +329,7 @@ async fn writes_send_finished_marks_together_and_reviews_one_by_one() {
     );
 }
 
+/// Checks that a throttled or failing audible fails the change for a retry.
 #[tokio::test]
 async fn a_throttled_or_failing_audible_fails_the_change_for_a_retry() {
     let server = MockServer::start().await;
@@ -349,7 +357,7 @@ async fn a_throttled_or_failing_audible_fails_the_change_for_a_retry() {
             ..PersonalStateEntry::default()
         },
     )];
-    let outcomes = write_changes(&client, "us", &changes).await;
+    let outcomes = write_changes(&client, "us", &changes).await.unwrap();
     assert_eq!(outcomes.len(), 1);
     assert_eq!(outcomes[0].status, PersonalWriteStatus::Failed);
     // The worse of the two failures is kept: both are failures, the first
@@ -357,6 +365,7 @@ async fn a_throttled_or_failing_audible_fails_the_change_for_a_retry() {
     assert_eq!(outcomes[0].code.as_deref(), Some("unavailable"));
 }
 
+/// Checks that the position waits for the live check.
 #[test]
 fn the_position_waits_for_the_live_check() {
     assert!(reads().position);
@@ -364,6 +373,7 @@ fn the_position_waits_for_the_live_check() {
     assert!(writes().finished && writes().ratings && writes().review);
 }
 
+/// Checks that a finished write forgets the listing.
 #[tokio::test]
 async fn a_finished_write_forgets_the_listing() {
     let server = MockServer::start().await;
@@ -382,6 +392,7 @@ async fn a_finished_write_forgets_the_listing() {
     read_finished(&client, "us", "acct-forget").await.unwrap();
 }
 
+/// Checks that calls without a matching credential or asin do nothing.
 #[tokio::test]
 async fn calls_without_a_matching_credential_or_asin_do_nothing() {
     let creds = AccountCredential {
@@ -416,13 +427,14 @@ async fn calls_without_a_matching_credential_or_asin_do_nothing() {
     assert_eq!(err.code, PluginErrorCode::Unauthorized);
 }
 
+/// Checks that changes audible cannot save finish without a request.
 #[tokio::test]
 async fn changes_audible_cannot_save_finish_without_a_request() {
     // No mocks: any request would fail the change.
     let server = MockServer::start().await;
     let client = client_for_server(&server);
     let changes = vec![
-        // Cleared ratings only: Audible keeps its own.
+        // A cleared rating only: Audible cannot clear it, so it is refused.
         change(
             "B0BOOK0001",
             PersonalFields {
@@ -444,13 +456,22 @@ async fn changes_audible_cannot_save_finish_without_a_request() {
             PersonalStateEntry::default(),
         ),
     ];
-    let outcomes = write_changes(&client, "us", &changes).await;
-    assert!(outcomes
+    let mut outcomes = write_changes(&client, "us", &changes).await.unwrap();
+    outcomes.sort_by(|a, b| a.product_id.cmp(&b.product_id));
+    let statuses: Vec<(PersonalWriteStatus, Option<&str>)> = outcomes
         .iter()
-        .all(|o| o.status == PersonalWriteStatus::Applied));
-    assert_eq!(outcomes.len(), 2);
+        .map(|o| (o.status, o.code.as_deref()))
+        .collect();
+    assert_eq!(
+        statuses,
+        vec![
+            (PersonalWriteStatus::Refused, Some("unsupported")),
+            (PersonalWriteStatus::Applied, None),
+        ]
+    );
 }
 
+/// Checks that refusals and replies without a review id have their own outcomes.
 #[tokio::test]
 async fn refusals_and_replies_without_a_review_id_have_their_own_outcomes() {
     let server = MockServer::start().await;
@@ -489,13 +510,14 @@ async fn refusals_and_replies_without_a_review_id_have_their_own_outcomes() {
             },
         ),
     ];
-    let mut outcomes = write_changes(&client, "us", &changes).await;
+    let mut outcomes = write_changes(&client, "us", &changes).await.unwrap();
     outcomes.sort_by(|a, b| a.product_id.cmp(&b.product_id));
     assert_eq!(outcomes[0].status, PersonalWriteStatus::Refused);
     assert_eq!(outcomes[1].status, PersonalWriteStatus::Failed);
     assert_eq!(outcomes[1].code.as_deref(), Some("internal"));
 }
 
+/// Checks that the worse outcome of one title is kept.
 #[test]
 fn the_worse_outcome_of_one_title_is_kept() {
     let mut held = outcome("B0BOOK0001", PersonalWriteStatus::Applied, None, None);
@@ -530,6 +552,7 @@ fn the_worse_outcome_of_one_title_is_kept() {
     }
 }
 
+/// Checks that a read of unread fields asks nothing and a bad reply fails.
 #[tokio::test]
 async fn a_read_of_unread_fields_asks_nothing_and_a_bad_reply_fails() {
     let server = MockServer::start().await;
@@ -557,4 +580,183 @@ async fn a_read_of_unread_fields_asks_nothing_and_a_bad_reply_fails() {
         .await
         .unwrap_err();
     assert_eq!(err.code, PluginErrorCode::Internal);
+}
+
+/// A client whose API calls go to `server` with an expired token it may not
+/// renew, as when another install keeps the sign-in.
+fn kept_elsewhere_client(server: &MockServer) -> Client {
+    let auth = Authenticator::from_value(json!({
+        "country_code": "us",
+        "identity": {"customer_id": "amzn1.account.TEST"},
+        "bearer": {
+            "access_token": "Atna|synthetic",
+            "refresh_token": "Atnr|synthetic",
+            "expires": 1.0
+        }
+    }))
+    .unwrap();
+    let url = url::Url::parse(&server.uri()).unwrap();
+    Client::builder(auth)
+        .api_base_override(url.clone())
+        .auth_base_override(url)
+        .forbid_token_refresh(true)
+        .build()
+        .unwrap()
+}
+
+/// A rating still goes out when the same change clears the review, and the
+/// clear is refused; a 401 keeps the change for a retry.
+#[tokio::test]
+async fn a_rating_goes_out_beside_a_refused_clear_and_a_401_is_retried() {
+    let server = MockServer::start().await;
+    Mock::given(method("PUT"))
+        .and(path("/1.0/catalog/review"))
+        .and(body_json(json!({"review": {
+            "asin": "B0BOOK0001",
+            "rating_dimensions": [{"dimension": "overall", "rating": 4}],
+        }})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"review_id": "R1"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/1.0/stats/events"))
+        .respond_with(ResponseTemplate::new(401))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = client_for_server(&server);
+    let changes = vec![
+        change(
+            "B0BOOK0001",
+            PersonalFields {
+                ratings: true,
+                review: true,
+                ..PersonalFields::default()
+            },
+            PersonalStateEntry {
+                rating_overall: Some(4),
+                ..PersonalStateEntry::default()
+            },
+        ),
+        change(
+            "B0BOOK0002",
+            PersonalFields {
+                finished: true,
+                ..PersonalFields::default()
+            },
+            PersonalStateEntry {
+                finished: FinishedState::Unfinished,
+                ..PersonalStateEntry::default()
+            },
+        ),
+    ];
+    let mut outcomes = write_changes(&client, "us", &changes).await.unwrap();
+    outcomes.sort_by(|a, b| a.product_id.cmp(&b.product_id));
+    let statuses: Vec<(PersonalWriteStatus, Option<&str>)> = outcomes
+        .iter()
+        .map(|o| (o.status, o.code.as_deref()))
+        .collect();
+    assert_eq!(
+        statuses,
+        vec![
+            (PersonalWriteStatus::Refused, Some("unsupported")),
+            (PersonalWriteStatus::Failed, Some("unauthorized")),
+        ]
+    );
+}
+
+/// An expired token another install keeps fails the whole call, so the host
+/// asks that keeper, when nothing was saved yet.
+#[tokio::test]
+async fn an_expired_token_kept_elsewhere_fails_the_whole_write() {
+    let server = MockServer::start().await;
+    let client = kept_elsewhere_client(&server);
+    for fields in [
+        PersonalFields {
+            finished: true,
+            ..PersonalFields::default()
+        },
+        PersonalFields {
+            ratings: true,
+            ..PersonalFields::default()
+        },
+    ] {
+        let changes = vec![change(
+            "B0BOOK0001",
+            fields,
+            PersonalStateEntry {
+                finished: FinishedState::Finished,
+                rating_overall: Some(3),
+                ..PersonalStateEntry::default()
+            },
+        )];
+        let err = write_changes(&client, "us", &changes).await.unwrap_err();
+        assert_eq!(err.code, PluginErrorCode::Unauthorized, "{err:?}");
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+/// A listing that names a page it already gave, or a token that cannot be
+/// sent, fails and is not kept; a listing is kept per marketplace.
+#[tokio::test]
+async fn a_finished_listing_that_cannot_end_fails_and_is_not_kept() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/1.0/stats/status/finished"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "continuation_token": "again",
+            "mark_as_finished_status_list": []
+        })))
+        .expect(4)
+        .mount(&server)
+        .await;
+    let client = client_for_server(&server);
+    for _ in 0..2 {
+        let err = read_finished(&client, "us", "acct-loop").await.unwrap_err();
+        assert!(err.message.contains("already read"), "{err:?}");
+    }
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/1.0/stats/status/finished"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "continuation_token": "has space",
+            "mark_as_finished_status_list": []
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = client_for_server(&server);
+    let err = read_finished(&client, "us", "acct-bad-token")
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("cannot be read"), "{err:?}");
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/1.0/stats/status/finished"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "mark_as_finished_status_list": []
+        })))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let client = client_for_server(&server);
+    for marketplace in ["us", "us", "uk", "uk"] {
+        read_finished(&client, marketplace, "acct-markets")
+            .await
+            .unwrap();
+    }
+}
+
+/// A change cut off by the call's budget says whether it may have been
+/// saved.
+#[test]
+fn changes_past_the_budget_say_whether_they_were_sent() {
+    let pending = timed_out("B0BOOK0001");
+    assert_eq!(pending.status, PersonalWriteStatus::Unknown);
+    let unsent = not_sent("B0BOOK0002");
+    assert_eq!(unsent.status, PersonalWriteStatus::Failed);
+    assert_eq!(unsent.code.as_deref(), Some("unavailable"));
 }

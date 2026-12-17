@@ -69,8 +69,13 @@ pub struct FinishedRead {
 pub struct FinishedPage {
     /// The marks on this page, each ASIN at most once (its latest mark).
     pub marks: Vec<FinishedRead>,
-    /// The token for the next page; `None` on the last page.
+    /// The token for the next page; `None` on the last page or when the
+    /// reply's token cannot be used.
     pub continuation: Option<String>,
+    /// True when the reply named a next page with a token that cannot be
+    /// used (not a string, too long or not visible ASCII): the listing
+    /// does not end here, it cannot be followed.
+    pub unusable_continuation: bool,
 }
 
 /// The account holder's own rating and review of one title.
@@ -203,7 +208,8 @@ pub fn parse_last_positions(body: &[u8]) -> Result<Vec<PositionRead>, PersonalRe
 /// (else `update_date`). An ASIN listed twice keeps its latest mark (the
 /// later one on a tie). The continuation is the non-empty
 /// `continuation_token`, at most [`MAX_FINISHED_CONTINUATION_BYTES`] of
-/// visible ASCII.
+/// visible ASCII; any other token that is not null or empty marks the page
+/// [`FinishedPage::unusable_continuation`].
 ///
 /// # Arguments
 ///
@@ -238,17 +244,18 @@ pub fn parse_finished_page(body: &[u8]) -> Result<FinishedPage, PersonalReplyErr
             None => marks.push(mark),
         }
     }
-    let continuation = reply
+    let named = reply
         .get("continuation_token")
+        .filter(|t| !t.is_null() && t.as_str() != Some(""));
+    let continuation = named
         .and_then(Value::as_str)
         .filter(|t| {
-            !t.is_empty()
-                && t.len() <= MAX_FINISHED_CONTINUATION_BYTES
-                && t.bytes().all(|b| b.is_ascii_graphic())
+            t.len() <= MAX_FINISHED_CONTINUATION_BYTES && t.bytes().all(|b| b.is_ascii_graphic())
         })
         .map(str::to_owned);
     Ok(FinishedPage {
         marks,
+        unusable_continuation: named.is_some() && continuation.is_none(),
         continuation,
     })
 }
@@ -303,10 +310,7 @@ fn readable_review_body(body: &str) -> String {
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
     };
-    let guided = items.iter().any(|item| {
-        item.is_object() && (item.get("answer").is_some() || item.get("question").is_some())
-    });
-    if !guided {
+    if !crate::public_meta::looks_like_guided_review_array(&items) {
         return body.to_owned();
     }
     items
