@@ -765,6 +765,18 @@ async fn patron_titles_cover_state_and_holdings_under_every_profile() {
             .link_account(identity, "hardcover", "hc-acct", "hardcover")
             .await
             .unwrap();
+        // A linked account is found before any sync has named its patron.
+        assert_eq!(
+            store
+                .personal_sync_accounts_for(user, &rated)
+                .await
+                .unwrap(),
+            vec![
+                ("audible".to_owned(), "riley-acct".to_owned()),
+                ("hardcover".to_owned(), "hc-acct".to_owned())
+            ],
+            "{name}: before the first sync"
+        );
         store
             .personal_sync_target("hardcover", "hc-acct")
             .await
@@ -774,7 +786,10 @@ async fn patron_titles_cover_state_and_holdings_under_every_profile() {
                 .personal_sync_accounts_for(user, &rated)
                 .await
                 .unwrap(),
-            vec![("hardcover".to_owned(), "hc-acct".to_owned())],
+            vec![
+                ("audible".to_owned(), "riley-acct".to_owned()),
+                ("hardcover".to_owned(), "hc-acct".to_owned())
+            ],
             "{name}"
         );
     }

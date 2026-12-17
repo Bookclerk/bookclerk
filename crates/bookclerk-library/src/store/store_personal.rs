@@ -1255,9 +1255,14 @@ impl LibraryStore {
         Ok(())
     }
 
-    /// The store accounts linked to `user_id` that hold `work_id`, as
-    /// `(plugin_key, account_id)`: the accounts a patron's change to the
-    /// work may sync to.
+    /// The store accounts a patron's change to `work_id` may sync to, as
+    /// `(plugin_key, account_id)`: those linked to `user_id` that hold the
+    /// work, those whose sync already runs for `user_id`, and every other
+    /// account linked to `user_id` whose sync is not switched off. The last
+    /// lets a store that holds no titles (a reading tracker matched by
+    /// identifiers) get its first change before any full sync has named
+    /// its patron; a store matched by product ids finds no titles there and
+    /// does nothing.
     ///
     /// # Errors
     ///
@@ -1279,8 +1284,19 @@ impl LibraryStore {
              WHERE h.holder_kind = 'account' AND x.work_id = ? AND p.user_id = ? \
              UNION SELECT s.plugin_key AS plugin_key, s.account_id AS account_id \
              FROM store_personal_sync s WHERE s.user_id = ? AND s.enabled = 1 \
+             UNION SELECT a.plugin_key AS plugin_key, a.account_id AS account_id \
+             FROM account_links a \
+             JOIN portal_identities p ON p.id = a.identity_id \
+             LEFT JOIN store_personal_sync s \
+             ON s.plugin_key = a.plugin_key AND s.account_id = a.account_id \
+             WHERE p.user_id = ? AND (s.enabled IS NULL OR s.enabled = 1) \
              ORDER BY plugin_key, account_id LIMIT 50",
-            [Value::from(work_id), Value::from(user_id), Value::from(user_id)],
+            [
+                Value::from(work_id),
+                Value::from(user_id),
+                Value::from(user_id),
+                Value::from(user_id),
+            ],
         )
         .await
         .map_err(LibraryError::Orm)?;
