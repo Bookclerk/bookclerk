@@ -214,7 +214,13 @@ pub(crate) async fn find_upgrades(
                 continue;
             }
             let files = library.edition_audio_files(&title.edition_id).await?;
-            if let Some(stream) = held_stream(&files, None) {
+            // A file with several streams is judged by the one in the
+            // listing's language, the default stream when it names none.
+            let language = title
+                .language
+                .as_deref()
+                .and_then(bookclerk_resolve::language::normalize_language);
+            if let Some(stream) = held_stream(&files, language.as_deref()) {
                 held.push((title, stream));
             }
         }
