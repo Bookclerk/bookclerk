@@ -11,9 +11,10 @@
  * - a refusal is an `unavailable` plugin error, given exactly when the
  *   answer is not an object; reading twice gives the same result;
  * - a bookmark reads exactly when `bookmark` is a whole number from 0 to
- *   1,000 hours in milliseconds, and keeps it;
+ *   1,000 hours in milliseconds, sent as a JSON number or as a string of
+ *   1 to 16 digits (as the live API sends it), and keeps it;
  * - its time is `timestamp` seconds in milliseconds when that is a whole
- *   number from 1 to the year 9999, and 0 otherwise;
+ *   number (either form) from 1 to the year 9999, and 0 otherwise;
  * - the entry carries the position only when it is above 0, and its time
  *   only with it.
  *
@@ -108,6 +109,25 @@ function read(answer: unknown): ReturnType<typeof parseBookmark> | { error: stri
 }
 
 /**
+ * The oracle's whole number: a JSON number that is an exact integer, or a
+ * string of 1 to 16 ASCII digits, read through `BigInt`.
+ *
+ * @param value - The field.
+ * @returns The number, or `undefined`.
+ */
+function oracleWhole(value: unknown): number | undefined {
+  if (typeof value === "number") {
+    return Number.isInteger(value) && Math.abs(value) <= Number.MAX_SAFE_INTEGER
+      ? value
+      : undefined;
+  }
+  if (typeof value !== "string" || value.length < 1 || value.length > 16) return undefined;
+  for (const c of value) if (c < "0" || c > "9") return undefined;
+  const big = BigInt(value);
+  return big <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(big) : undefined;
+}
+
+/**
  * Checks every invariant on one input.
  *
  * @param bytes - The input; anything but JSON text is skipped (the client
@@ -128,20 +148,13 @@ function check(bytes: Uint8Array): void {
     return;
   }
   assert.ok(isObject(answer), "a non-object answer read");
-  const position = answer["bookmark"];
-  const usable =
-    typeof position === "number" &&
-    Number.isInteger(position) &&
-    position >= 0 &&
-    position <= MAX_TIMELINE;
+  const position = oracleWhole(answer["bookmark"]);
+  const usable = position !== undefined && position >= 0 && position <= MAX_TIMELINE;
   assert.equal(mark !== undefined, usable, "bookmark read wrongly");
   if (mark === undefined) return;
   assert.equal(mark.positionMs, position);
-  const stamp = answer["timestamp"];
-  const at =
-    typeof stamp === "number" && Number.isInteger(stamp) && stamp >= 1 && stamp <= MAX_SECONDS
-      ? stamp * 1000
-      : 0;
+  const stamp = oracleWhole(answer["timestamp"]);
+  const at = stamp !== undefined && stamp >= 1 && stamp <= MAX_SECONDS ? stamp * 1000 : 0;
   assert.equal(mark.atMs, at, "time differs");
   const entry = entryFor("1", mark, undefined, FIELDS);
   assert.equal(entry.positionMs, mark.positionMs > 0 ? mark.positionMs : undefined);
@@ -166,6 +179,10 @@ const VALUES: unknown[] = [
   1e300,
   "",
   "9000",
+  "0300000",
+  "-5",
+  "1e3",
+  "99999999999999999",
   [],
   {},
 ];
@@ -228,10 +245,18 @@ test("named graphicaudio_personal seeds keep their meaning", () => {
     JSON.parse(
       readFileSync(new URL(`../fuzz/graphicaudio_personal/${name}`, import.meta.url), "utf8"),
     );
+  // As the live API answered after a write: digits in strings.
   assert.deepEqual(parseBookmark(answer("bookmark_live_shape")), {
+    positionMs: 300_000,
+    atMs: 1_797_477_249_000,
+  });
+  assert.deepEqual(parseBookmark(answer("bookmark_numbers")), {
     positionMs: 90_000,
     atMs: 1_765_000_000_000,
   });
-  assert.equal(parseBookmark(answer("bookmark_strings")), undefined);
+  assert.deepEqual(parseBookmark(answer("bookmark_strings")), {
+    positionMs: 9_000,
+    atMs: 1_765_000_000_000,
+  });
   assert.throws(() => parseBookmark(answer("array_answer")), PluginError);
 });

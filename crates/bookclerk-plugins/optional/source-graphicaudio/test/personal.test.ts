@@ -142,6 +142,14 @@ test("the readers take a bookmark in milliseconds and its time in seconds", () =
   });
   assert.deepEqual(parseBookmark({ bookmark: 5, timestamp: "x" }), { positionMs: 5, atMs: 0 });
   assert.deepEqual(parseBookmark({ bookmark: 5, timestamp: 1e15 }), { positionMs: 5, atMs: 0 });
+  assert.deepEqual(parseBookmark({ bookmark: "300000", timestamp: "1797477249" }), {
+    positionMs: 300_000,
+    atMs: 1_797_477_249_000,
+  });
+  assert.equal(parseBookmark({ bookmark: null, timestamp: null }), undefined);
+  assert.equal(parseBookmark({ bookmark: "-5" }), undefined);
+  assert.equal(parseBookmark({ bookmark: "1.5" }), undefined);
+  assert.equal(parseBookmark({ bookmark: "99999999999999999" }), undefined);
   assert.equal(parseBookmark({ bookmark: -1 }), undefined);
   assert.equal(parseBookmark({ bookmark: 1.5 }), undefined);
   assert.equal(parseBookmark({ bookmark: 4e12 }), undefined);

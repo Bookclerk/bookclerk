@@ -3304,8 +3304,10 @@ parsed JSON tree or spliced page fragments) against an independent oracle, in `n
 - **`graphicaudio_personal`**: one `api/bookmark` answer, as JSON text. A
   refusal is `unavailable`, exactly when the answer is not an object. A
   bookmark reads exactly when `bookmark` is a whole number of
-  milliseconds up to 1,000 hours; its time is `timestamp` seconds when
-  that is a whole number up to the year 9999, else none; the entry carries
+  milliseconds up to 1,000 hours, sent as a JSON number or as a string of
+  up to 16 digits (the live API sends strings); its time is `timestamp`
+  seconds when that is a whole number (either form) up to the year 9999,
+  else none; the entry carries
   the position only above 0. Readers `parseBookmark` and `entryFor` in
   `source-graphicaudio/src/personal.ts`; corpus
   `fuzz/graphicaudio_personal/`.

@@ -83,7 +83,29 @@ export interface Bookmark {
 }
 
 /**
+ * A whole number GraphicAudio sent as a JSON number or as a string of
+ * digits.
+ *
+ * @param value - The field.
+ * @returns The number, or `undefined` when it is neither, has a fraction or
+ *   sign, or is past what a double holds exactly.
+ */
+function wholeNumber(value: unknown): number | undefined {
+  const n =
+    typeof value === "number"
+      ? value
+      : typeof value === "string" && /^[0-9]{1,16}$/.test(value)
+        ? Number(value)
+        : undefined;
+  return n !== undefined && Number.isSafeInteger(n) ? n : undefined;
+}
+
+/**
  * Reads a bookmark answer.
+ *
+ * GraphicAudio sends `bookmark` (milliseconds) and `timestamp` (Unix
+ * seconds) as strings of digits once a bookmark is stored, and as `null`
+ * before; a JSON number is taken too.
  *
  * @param value - The parsed answer, or `undefined` for a 404.
  * @returns The bookmark, or `undefined` when there is none (a 404, no
@@ -94,23 +116,10 @@ export function parseBookmark(value: unknown): Bookmark | undefined {
   if (value === undefined) return undefined;
   const o = asObject(value);
   if (o === undefined) throw storeError("bookmark answer is not an object");
-  const position = o["bookmark"];
-  if (
-    typeof position !== "number" ||
-    !Number.isSafeInteger(position) ||
-    position < 0 ||
-    position > MAX_TIMELINE_MS
-  ) {
-    return undefined;
-  }
-  const stamp = o["timestamp"];
-  const atMs =
-    typeof stamp === "number" &&
-    Number.isSafeInteger(stamp) &&
-    stamp > 0 &&
-    stamp <= MAX_UNIX_SECONDS
-      ? stamp * 1000
-      : 0;
+  const position = wholeNumber(o["bookmark"]);
+  if (position === undefined || position < 0 || position > MAX_TIMELINE_MS) return undefined;
+  const stamp = wholeNumber(o["timestamp"]);
+  const atMs = stamp !== undefined && stamp > 0 && stamp <= MAX_UNIX_SECONDS ? stamp * 1000 : 0;
   return { positionMs: position, atMs };
 }
 
