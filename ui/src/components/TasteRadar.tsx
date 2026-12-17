@@ -34,14 +34,27 @@ const LABEL_LINE_HEIGHT = 12;
 /** Distance from the centre to a score of 1. */
 const RADIUS = 78;
 
+/**
+ * The position at the centre: where a fit starts. A book further from an
+ * axis than that sits at the centre, as far from it as a book of another
+ * kind; the spokes the book picks are ones it reaches, so its shape keeps
+ * a shape.
+ */
+const LOWEST = 0;
+
 /** Distance from the centre to an axis label. */
 const LABEL_RADIUS = 96;
 
 /** Distance from the centre a wedge answers a pointer to: the chart's edge. */
 const REACH = HEIGHT / 2 - 2;
 
-/** The rings drawn behind the shape, as scores. */
+/** The rings drawn behind the shape, as positions. */
 const RINGS = [0.25, 0.5, 0.75, 1];
+
+/** How far from the centre a position is drawn: `LOWEST` at the centre, 1 at `RADIUS`. */
+function reach(position: number): number {
+  return (RADIUS * (Math.min(Math.max(position, LOWEST), 1) - LOWEST)) / (1 - LOWEST);
+}
 
 /** A point `distance` from the centre toward `turn` (0 is up, 1 a full turn). */
 function point(turn: number, distance: number): [number, number] {
@@ -85,7 +98,10 @@ const FAR_FROM_ALL =
  * @returns `true` when every score is under the "some overlap" mark.
  */
 function isFarFromAll(axes: TasteRadarAxis[]): boolean {
-  return axes.length > 0 && axes.every((axis) => axis.score < 0.25);
+  // A genre spoke has the book on it in full by definition: it says what
+  // the book is, not how alike it is to the viewer's books.
+  const measured = axes.filter((axis) => axis.picked !== "genre");
+  return measured.length > 0 && measured.every((axis) => axis.score < 0.25);
 }
 
 /**
@@ -115,13 +131,41 @@ function nearestHeading(axis: TasteRadarAxis): string {
  * Says in words how much an axis weighs in the viewer's taste: a property
  * of the taste, never of the book.
  *
- * @param strength - The axis's strength, 0 to 1.
+ * @param share - How much of the taste the axis carries, 0 to 1.
  * @returns A sentence such as "One of the strongest parts of your taste".
  */
-function weighs(strength: number): string {
-  if (strength >= 0.75) return "One of the strongest parts of your taste";
-  if (strength >= 0.4) return "A steady part of your taste";
+function weighs(share: number): string {
+  if (share >= 0.75) return "One of the strongest parts of your taste";
+  if (share >= 0.4) return "A steady part of your taste";
   return "A smaller part of your taste";
+}
+
+/** What is said of a spoke shown because the book is near it, not for its weight in the taste. */
+const PICKED_FOR_BOOK = "Shown because this book is near it";
+
+/** What is said of a spoke that is one of the book's genres and none of the taste's parts. */
+const PICKED_GENRE = "A genre of this book";
+
+/**
+ * How much of the viewer's taste carries a genre spoke's genre: none, or
+ * how many of its books do, said as whose they are (`provenance`). The
+ * server counts the taste's books other than the one shown.
+ */
+function genreInTaste(axis: TasteRadarAxis): string {
+  const { books } = axis;
+  const short = "not enough to make a part of your taste";
+  if (axis.provenance === "library") {
+    return books === 1
+      ? `One book on the library's shelves in your taste is in it, ${short}`
+      : `${books} books on the library's shelves in your taste are in it, ${short}`;
+  }
+  if (axis.provenance === "mixed") {
+    return `${books} books and wishes in your taste, yours and the library's, are in it, ${short}`;
+  }
+  if (books === 0) return "None of your other books or wishes are in it";
+  return books === 1
+    ? `One of your other books or wishes is in it, ${short}`
+    : `${books} of your other books and wishes are in it, ${short}`;
 }
 
 /** One line a screen reader hears for an axis. */
@@ -131,7 +175,9 @@ function spoken(axis: TasteRadarAxis): string {
       ? ` ${nearestHeading(axis)}: ${axis.examples.map((e) => e.title).join(", ")}.`
       : "";
   const closest = axis.interests > 1 ? ` Closest to ${axis.interest_name}.` : "";
-  return `${axis.name}: ${closeness(axis.score).toLowerCase()} ${yourBooks(axis)}. ${weighs(axis.strength)}.${closest}${like}`;
+  if (axis.picked === "genre") return `${axis.name}: ${PICKED_GENRE}. ${genreInTaste(axis)}.`;
+  const picked = axis.picked === "book" ? ` ${PICKED_FOR_BOOK}.` : "";
+  return `${axis.name}: ${closeness(axis.score).toLowerCase()} ${yourBooks(axis)}. ${weighs(axis.share)}.${picked}${closest}${like}`;
 }
 
 /** Props of {@link TasteRadarChart}. */
@@ -143,8 +189,9 @@ export interface TasteRadarChartProps {
 /**
  * The radar itself: one wedge for each axis of a person's taste (their
  * books and wishes, grouped by meaning), the filled shape reaching further
- * out where the book lands closer to that group. A fit of 0 sits at the
- * centre. A dashed outline shows how much each axis weighs in the
+ * out where the book lands closer to that group, from the centre where a
+ * fit starts. A spoke that is a genre of the book no part of the taste
+ * carries has the book on it in full, so a mismatch shows. A dashed outline shows how much each axis weighs in the
  * person's taste; it belongs to the taste, not the book, so the book need
  * not fill it to be a good match and the gap between the two is no score.
  * Pointing at a wedge, focusing it or tapping it shows that axis's tile:
@@ -162,9 +209,9 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
   const shownIndex = hovered ?? pinned ?? strongest;
   const shown = axes[Math.min(shownIndex, axes.length - 1)]!;
   const step = 1 / axes.length;
-  // A fit of 0 is the centre: nothing is drawn where nothing was found.
-  const shape = axes.map((axis, i) => point(i * step, RADIUS * clamp(axis.score)));
-  const weights = axes.map((axis, i) => point(i * step, RADIUS * clamp(axis.strength)));
+  // Positions, not scores, so the shape stays a shape.
+  const shape = axes.map((axis, i) => point(i * step, reach(axis.position)));
+  const weights = axes.map((axis, i) => point(i * step, reach(axis.share)));
   return (
     <div className="flex flex-col items-center gap-3 sm:flex-row sm:items-start">
       <svg
@@ -176,7 +223,7 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
         {RINGS.map((ring) => (
           <polygon
             key={ring}
-            points={polygon(axes.map((_, i) => point(i * step, RADIUS * ring)))}
+            points={polygon(axes.map((_, i) => point(i * step, reach(ring))))}
             className="fill-none stroke-ink/15"
             strokeWidth={1}
           />
@@ -213,12 +260,6 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
         {axes.map((axis, i) => {
           const active = i === shownIndex;
           const [dotX, dotY] = shape[i]!;
-          const [labelX, labelY] = point(i * step, LABEL_RADIUS);
-          const anchor =
-            Math.abs(labelX - WIDTH / 2) < 1 ? "middle" : labelX > WIDTH / 2 ? "start" : "end";
-          const lines = labelLines(axis.name);
-          // Two lines sit around the label's point, not under it.
-          const firstLineY = labelY - ((lines.length - 1) * LABEL_LINE_HEIGHT) / 2;
           // The wedge reaches half a step to each side of its axis and out to
           // the chart's edge, so the whole slice answers a pointer.
           const [left, tip, right] = [i - 1, i, i + 1].map((at) => point(at * step, RADIUS));
@@ -268,7 +309,7 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
                 className={cn("lit", active ? "fill-teal/10" : "fill-transparent")}
                 strokeWidth={1.5}
               />
-              {axis.score > 0 ? (
+              {axis.position > LOWEST ? (
                 <circle
                   cx={dotX}
                   cy={dotY}
@@ -277,7 +318,26 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
                   strokeWidth={1.5}
                 />
               ) : null}
+            </g>
+          );
+        })}
+        {/*
+         * The labels sit outside the wedges' buttons: a long name is cut
+         * short on the chart, and a button's name must hold the text it
+         * shows. Each button already says its axis's whole name.
+         */}
+        <g aria-hidden="true" className="pointer-events-none">
+          {axes.map((axis, i) => {
+            const active = i === shownIndex;
+            const [labelX, labelY] = point(i * step, LABEL_RADIUS);
+            const anchor =
+              Math.abs(labelX - WIDTH / 2) < 1 ? "middle" : labelX > WIDTH / 2 ? "start" : "end";
+            const lines = labelLines(axis.name);
+            // Two lines sit around the label's point, not under it.
+            const firstLineY = labelY - ((lines.length - 1) * LABEL_LINE_HEIGHT) / 2;
+            return (
               <text
+                key={axis.id}
                 x={labelX}
                 y={firstLineY}
                 textAnchor={anchor}
@@ -294,9 +354,9 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
                   </tspan>
                 ))}
               </text>
-            </g>
-          );
-        })}
+            );
+          })}
+        </g>
       </svg>
       <div className="w-full min-w-0 space-y-2 sm:mt-6 sm:flex-1">
         <div
@@ -367,6 +427,15 @@ function RowsLegend() {
 
 /** What is said of one axis: its name, how close the book is, and the nearest of the person's own. */
 function AxisSummary({ axis }: { axis: TasteRadarAxis }) {
+  if (axis.picked === "genre") {
+    return (
+      <>
+        <p className="text-sm font-semibold text-ink">{axis.name}</p>
+        <p className="text-sm text-teal-text">{PICKED_GENRE}</p>
+        <p className="text-xs text-ink/70">{genreInTaste(axis)}</p>
+      </>
+    );
+  }
   return (
     <>
       <p className="text-sm font-semibold text-ink">{axis.name}</p>
@@ -374,7 +443,8 @@ function AxisSummary({ axis }: { axis: TasteRadarAxis }) {
         {closeness(axis.score)}
         <span className="text-ink/70"> {yourBooks(axis)}</span>
       </p>
-      <p className="text-xs text-ink/70">{weighs(axis.strength)}</p>
+      <p className="text-xs text-ink/70">{weighs(axis.share)}</p>
+      {axis.picked === "book" ? <p className="text-xs text-ink/70">{PICKED_FOR_BOOK}</p> : null}
       {axis.interests > 1 ? (
         <p className="text-xs text-ink/70">Closest to {axis.interest_name}</p>
       ) : null}
@@ -426,7 +496,7 @@ export function TasteAxisRows({ axes }: TasteAxisRowsProps) {
               />
               <div
                 className="absolute -top-0.5 h-2.5 w-0.5 -translate-x-1/2 rounded-full bg-ink/50"
-                style={{ left: `${Math.round(clamp(axis.strength) * 100)}%` }}
+                style={{ left: `${Math.round(clamp(axis.share) * 100)}%` }}
               />
             </div>
           </li>
@@ -442,11 +512,13 @@ export interface TasteRadarProps {
   /** The library work shown, when the dialog shows one. */
   workId?: string | null;
   /**
-   * The work a store title the viewer wished for is, from their wish: the
-   * radar measures the title as that work, without itself, and falls back
-   * to the title's own text while the work has no vector.
+   * The library work a store title is known to be: from the viewer's
+   * wish, a holding, or the catalog. The radar measures the title as that
+   * work, without itself when it is one of the taste's own (anyone's wish
+   * the taste counts), and falls back to the title's own text while the
+   * work has no vector or the viewer may not see it.
    */
-  wishWorkId?: string | null;
+  knownWorkId?: string | null;
   /** Display title; a store title is read from this and the fields below. */
   title: string;
   /** Authors, as one comma-separated line. */
@@ -470,18 +542,18 @@ export interface TasteRadarProps {
  */
 export function TasteRadar({
   workId,
-  wishWorkId,
+  knownWorkId,
   title,
   authors,
   series,
   genres,
   description,
 }: TasteRadarProps) {
-  // What to ask about: the work alone when there is one; a wished store
-  // title as its wish's work, with its text for while that has no vector.
+  // What to ask about: the work alone when there is one; a store title as
+  // the work it is known to be, with its text for while that has no vector.
   const query: TasteRadarQuery = workId
     ? { work_id: workId }
-    : { work_id: wishWorkId ?? null, title, authors, series, genres, description };
+    : { work_id: knownWorkId ?? null, title, authors, series, genres, description };
   const key = JSON.stringify(query);
   // The book, whatever is known of it so far.
   const book = workId ?? title;

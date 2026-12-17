@@ -4544,6 +4544,13 @@ export interface TasteRadarAxis {
    * that the viewer would dislike the book.
    */
   score: number;
+  /**
+   * Where the book sits on the axis's scale before `score` clamps it: 0
+   * where a fit starts, 1 as close as the axis's own works, below 0 the
+   * further it is from the axis than books that do not fit it. The radar
+   * draws the book's shape with it; nothing is ranked by it.
+   */
+  position: number;
   /** What the viewer asked of the axis, as the factor a ranking applies (0.5, 1 or 1.5). */
   importance_factor: number;
   /**
@@ -4559,6 +4566,14 @@ export interface TasteRadarAxis {
    */
   strength: number;
   /**
+   * How much of the viewer's taste the spoke carries, 0 to 1: the square
+   * root of its weight over the heaviest broad group's (the heaviest
+   * interest's when the taste has none), so the heaviest interest may be
+   * below 1. It grows with the spoke's books, where `strength` is how
+   * much each weighs on average; the radar draws the taste's shape from it.
+   */
+  share: number;
+  /**
    * How far the axis can be trusted as a lasting interest, 0 to below 1:
    * two equally weighted works give 0.5 and eight give 0.8.
    */
@@ -4569,6 +4584,16 @@ export interface TasteRadarAxis {
   provenance: TasteAxisProvenance;
   /** The works of `interest` nearest the book that the viewer may see, nearest first. */
   examples: TasteRadarExample[];
+  /**
+   * Why the spoke is on this radar: `taste` for the parts that weigh most
+   * in the viewer's taste, on every book's radar; `book` for an interest
+   * shown for this book that those do not show (the one it ranks by, one
+   * carrying its genres even where it misses, or one it sits above 0 on);
+   * `genre` for a genre of the book's no spoke drawn stands for, with no
+   * examples, the book on it in full and `share` how much of the taste
+   * carries it.
+   */
+  picked: "taste" | "book" | "genre";
 }
 
 /** What {@link fetchTasteRadar} reports. */
@@ -4583,7 +4608,9 @@ export interface TasteRadar {
   /**
    * The revision of the viewer's taste profile the book was measured
    * against; a book scores the same wherever it is shown while this
-   * stays. Absent unless `state` is `ready`.
+   * stays, for the same query (a work known by its title alone may be
+   * measured by the listing text sent with it). Absent unless `state` is
+   * `ready`.
    */
   profile_revision: string | null;
   /** One to six axes; empty unless `state` is `ready`. */
@@ -4596,7 +4623,9 @@ export interface TasteRadar {
 export interface TasteRadarQuery {
   /**
    * The library work; when set, the other fields are read only while it has
-   * no vector yet (a wished store title sends its wish's work and its text).
+   * no vector yet, while the library knows it by its title alone, or when the
+   * viewer may not see it (a store title sends the work it is known to be and
+   * its text), and `genres` while neither the work nor a wish for it has any.
    */
   work_id?: string | null;
   /** Display title of a store title. */
@@ -4668,6 +4697,11 @@ export interface MyTasteAxis {
   /** How much the axis weighs when shelves are ranked, 0 to 1. */
   strength: number;
   /**
+   * How much of the viewer's taste the axis carries, 0 to 1: 1 for the
+   * heaviest axis, the square root of their weight over its for the others.
+   */
+  share: number;
+  /**
    * How far the axis can be trusted as a lasting interest, 0 to below 1:
    * two equally weighted works give 0.5 and eight give 0.8.
    */
@@ -4690,6 +4724,8 @@ export interface MyTasteGroup {
   name: string;
   /** The ids of its interests in {@link MyTaste.axes}, heaviest first. */
   axes: string[];
+  /** How much of the viewer's taste the group carries, 0 to 1, as the radar says it. */
+  share: number;
 }
 
 /** What the My Taste routes answer. */

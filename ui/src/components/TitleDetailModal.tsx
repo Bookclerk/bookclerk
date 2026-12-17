@@ -279,6 +279,22 @@ const GENRE_FACET_NAMES: Record<GenreFacet, string> = {
 };
 
 /**
+ * Labels with each one kept once, case aside, in the order first written.
+ *
+ * @param labels - Labels as a store's line names them.
+ * @returns The first spelling of each label.
+ */
+function uniqueLabels(labels: string[]): string[] {
+  const seen = new Set<string>();
+  return labels.filter((label) => {
+    const key = label.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+/**
  * The genres row: the library work's vocabulary concepts with each source's
  * own labels behind "What the stores say", or the raw labels when the title
  * has no concepts (a store title not in the library). The stores' labels
@@ -316,7 +332,11 @@ function GenreTagsRow({
             onSearch={onSearch}
           />
         ))
-      : rawLabels.map((genre) => <GenreChip key={genre} label={genre} onSearch={onSearch} />);
+      : // A store's ladders repeat their upper rungs ("Science Fiction &
+        // Fantasy > Science Fiction" on each): each label is one chip.
+        uniqueLabels(rawLabels).map((genre) => (
+          <GenreChip key={genre.toLowerCase()} label={genre} onSearch={onSearch} />
+        ));
   if (chips.length === 0 && said.length === 0) return null;
   return (
     <MetaRow
@@ -1332,7 +1352,7 @@ export function TitleDetailModal({
               </dl>
               <TasteRadar
                 workId={detail.work_id}
-                wishWorkId={detail.wish_work_id}
+                knownWorkId={detail.wish_work_id ?? detail.held_work_id ?? detail.catalog_work_id}
                 title={detail.title}
                 authors={detail.authors}
                 series={detail.series}
