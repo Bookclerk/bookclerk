@@ -3306,7 +3306,9 @@ parsed JSON tree or spliced page fragments) against an independent oracle, in `n
   finished exactly when `finishedAt` is a string; its position is the
   whole, in-range `currentOverallOffsetMs`, never 0 without a recorded
   time; its runtime is a positive `durationMs`; its rating is the whole
-  `rating` from 1 to 5; its review is non-blank, trimmed, within the
+  `rating` from 1 to 5, and a title with no `rating` at all reports
+  its ratings as changed at 1 ms (seen unrated, at the oldest time, so a
+  rating cleared on Chirp clears Bookclerk's); its review is non-blank, trimmed, within the
   host's byte bound and free of control characters other than line breaks
   and tabs. Readers `parsePersonalAnswer` and `parseLibraryPersonalPage` in
   `source-chirp/src/personal.ts`; corpus `fuzz/chirp_personal/`.

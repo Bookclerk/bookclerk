@@ -44,6 +44,11 @@ export function pushedPosition(entry) {
 /** Longest position or runtime the host accepts, in milliseconds (1,000 hours). */
 export const MAX_TIMELINE_MS = 1000 * 60 * 60 * 1000;
 /** Largest position Chirp's `Int` argument holds. */
+/**
+ * The change time, in unix milliseconds, reported with a title Chirp shows
+ * unrated: the oldest nonzero time, since 0 would read as not reported.
+ */
+const SEEN_UNRATED_AT_MS = 1;
 const MAX_GRAPHQL_INT = 0x7fff_ffff;
 /** Longest outcome message the host accepts, in bytes. */
 const MAX_OUTCOME_MESSAGE_BYTES = 1024;
@@ -170,6 +175,8 @@ export function readUserAudiobook(productId, runtime, raw) {
         return undefined;
     }
     let rating = 0;
+    // Chirp shows no rating at all (as opposed to one out of range).
+    let unrated = true;
     let review = "";
     const rawReview = ua["userReview"];
     if (rawReview !== null && rawReview !== undefined) {
@@ -178,6 +185,7 @@ export function readUserAudiobook(productId, runtime, raw) {
             return undefined;
         const stars = r["rating"];
         if (stars !== null && stars !== undefined) {
+            unrated = false;
             if (typeof stars !== "number" || !Number.isSafeInteger(stars))
                 return undefined;
             // Chirp rates 1 to 5; anything else is not a rating the host can hold.
@@ -201,6 +209,14 @@ export function readUserAudiobook(productId, runtime, raw) {
             if (at > 0)
                 entry.reviewChangedAtUnixMs = at;
         }
+    }
+    if (unrated) {
+        // Chirp keeps no rating apart from a review, so a cleared rating leaves
+        // no time behind. Report the title as seen unrated at the oldest time
+        // there is: an unrated entry with no time would read as not reported,
+        // and Bookclerk would keep a rating the patron took away on Chirp. As
+        // the oldest time, it never outranks a rating changed in Bookclerk.
+        entry.ratingsChangedAtUnixMs = SEEN_UNRATED_AT_MS;
     }
     return { entry, userAudiobookId: id, rating, review };
 }

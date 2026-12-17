@@ -208,6 +208,17 @@ test("the readers skip what Chirp sent in another shape", () => {
     P.readUserAudiobook("1", 10, { id: 7, userReview: { rating: 9, review: null } })?.entry,
     { productId: "1", finished: "unfinished", runtimeMs: 10 },
   );
+  // No rating at all is reported as seen unrated at the oldest time, so a
+  // rating cleared on Chirp clears Bookclerk's; a rated title carries its own.
+  for (const ua of [
+    { id: "u" },
+    { id: "u", userReview: null },
+    { id: "u", userReview: { review: "x" } },
+  ]) {
+    const entry = P.readUserAudiobook("1", 10, ua)?.entry;
+    assert.equal(entry?.ratingOverall, undefined);
+    assert.equal(entry?.ratingsChangedAtUnixMs, 1);
+  }
   // A position of 0 with no time is no report; with a time it is a restart.
   assert.equal(
     P.readUserAudiobook("1", 10, { id: "u", currentOverallOffsetMs: 0 })?.entry.positionMs,

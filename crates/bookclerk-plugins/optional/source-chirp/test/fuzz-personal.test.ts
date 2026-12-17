@@ -152,6 +152,10 @@ function checkEntry(
   } else {
     const r = review["rating"];
     assert.ok(!(Number.isInteger(r) && (r as number) >= 1 && (r as number) <= 5), "rating dropped");
+    // No rating at all is reported as seen unrated; one out of range is
+    // not reported.
+    const none = r === null || r === undefined;
+    assert.equal(entry.ratingsChangedAtUnixMs === 1, none, "unrated reported wrongly");
   }
   time(entry.ratingsChangedAtUnixMs);
   if (entry.reviewText !== undefined) {
