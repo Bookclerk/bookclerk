@@ -140,7 +140,9 @@ reading dates in step with their store account. The design is in the
   points, and to a thumb up from 4 stars and down from 2 (in between is
   neutral on a three-way thumb and no rating on a two-way one). What the
   store got is what both sides agree on, so the rounded value coming back
-  never replaces the patron's own rating.
+  never replaces the patron's own rating. The other way round, a rating
+  read from the store that half stars can't hold exactly (74 points is
+  3.5 stars) is not sent back rounded until the patron changes it.
 - A store that holds no books for the account, such as
   [Hardcover](integrations.md#hardcover-shelves), syncs the patron's own
   books in the library, found on the store by their identifiers.

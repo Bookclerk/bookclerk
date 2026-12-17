@@ -750,10 +750,21 @@ pub fn plan_title_on(
             changed_at_ms: at(r.ratings_changed_at_unix_ms),
         })
     });
-    let local_ratings = Observed {
+    let mut local_ratings = Observed {
         value: scale.ratings_to_store(local.ratings.value.as_ref()),
         changed_at_ms: local.ratings.changed_at_ms,
     };
+    // A rating pulled in the store's steps and stored in half stars may not
+    // convert back to the same steps (74 points is 3.5 stars, which is 70).
+    // While Bookclerk still holds what the agreed value converts to, the
+    // patron has not changed it: compare as the agreed value, so a sync
+    // alone never rewrites the store's rating.
+    if let Some(Agreed { value: agreed }) = base.ratings.as_ref() {
+        let held = agreed.as_ref().and_then(|a| scale.ratings_to_local(a));
+        if agreed.is_some() && scale.ratings_to_store(held.as_ref()) == local_ratings.value {
+            local_ratings.value.clone_from(agreed);
+        }
+    }
     match merge_field(
         &local_ratings,
         remote_ratings.as_ref(),
@@ -1833,6 +1844,43 @@ mod tests {
         remote.rating_steps = Some(9);
         let plan = plan_title_on("B01", &local(), Some(&remote), None, &terms, 3_000);
         assert_eq!(plan.pull.ratings, None);
+    }
+
+    /// A point rating pulled into half stars is not sent back rounded on
+    /// the next sync, while the patron leaves it alone.
+    #[test]
+    fn a_pulled_point_rating_is_not_rewritten_by_the_next_sync() {
+        let terms = StoreTerms {
+            reads: ALL,
+            writes: ALL,
+            scale: RatingScale {
+                kind: RatingScaleKind::Points,
+                steps: 100,
+            },
+        };
+        let mut remote = store("B01");
+        remote.rating_steps = Some(74);
+        remote.ratings_changed_at_unix_ms = Some(1_000);
+        let plan = plan_title_on("B01", &local(), Some(&remote), None, &terms, 2_000);
+        let pulled = plan.pull.ratings.clone().flatten().expect("pulled");
+        assert_eq!(pulled.overall, Some(7), "74 points is three and a half stars");
+        assert!(plan.push.is_none());
+        // The next sync: Bookclerk holds 3.5 stars, the store still 74.
+        let mut mine = local();
+        mine.ratings = seen(Some(pulled), 2_000);
+        let again = plan_title_on("B01", &mine, Some(&remote), Some(&plan.baseline), &terms, 3_000);
+        assert!(again.push.is_none(), "no rounded 70 goes back");
+        assert!(again.pull.ratings.is_none());
+        // A real change is still sent.
+        mine.ratings = seen(
+            Some(Ratings {
+                overall: Some(8),
+                ..Ratings::default()
+            }),
+            4_000,
+        );
+        let changed = plan_title_on("B01", &mine, Some(&remote), Some(&again.baseline), &terms, 5_000);
+        assert_eq!(changed.push.expect("sent").entry.rating_steps, Some(80));
     }
 
     /// Reading status and dates merge like the other fields.
