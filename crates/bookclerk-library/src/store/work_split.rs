@@ -423,9 +423,10 @@ pub fn split_statements(p: &SplitWrite<'_>) -> Vec<TypedDbStatement> {
         copy(
             "INSERT OR IGNORE INTO user_title_state \
              (user_id, work_id, is_finished, rating_overall, rating_performance, rating_story, \
-              tags, updated_at) \
+              tags, finished_changed_at, ratings_changed_at, updated_at) \
              SELECT user_id, ?, is_finished, rating_overall, rating_performance, rating_story, \
-              tags, ? FROM user_title_state WHERE work_id = ?",
+              tags, finished_changed_at, ratings_changed_at, ? FROM user_title_state \
+             WHERE work_id = ?",
         ),
         batch::exec(
             &format!(

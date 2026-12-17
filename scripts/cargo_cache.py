@@ -870,7 +870,7 @@ def main(argv: list[str] | None = None) -> int:
             if units.dependency_messages == 0:
                 # Nothing built (the job's builds were all gated off, or it
                 # failed first): there is nothing to carry forward.
-                print("::notice::cargo_cache: no build in this job reported a dependency; not saving")
+                print("cargo_cache: no build in this job reported a dependency; not saving")
                 _write_output({"save": "false"})
                 return 0
             kept = kept_units(units)

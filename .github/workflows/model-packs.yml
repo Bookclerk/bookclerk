@@ -428,3 +428,6 @@ jobs:
           subject-name: ${{ steps.digest.outputs.name }}
           subject-digest: ${{ steps.digest.outputs.digest }}
           push-to-registry: true
+          # As in images-publish.yml: no storage record, which its API
+          # refuses for these packages with a warning.
+          create-storage-record: false

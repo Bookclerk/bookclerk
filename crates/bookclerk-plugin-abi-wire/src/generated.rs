@@ -2470,6 +2470,126 @@ impl From<plugin_capnp::MetricsTemporality> for MetricsTemporality {
     }
 }
 
+/// Whether the account holder marked a title finished on the store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FinishedState {
+    /// The store did not say, or the field was not asked for.
+    #[default]
+    Unknown,
+    /// Not finished (never finished, or marked unfinished again).
+    Unfinished,
+    /// Finished.
+    Finished,
+}
+
+impl FinishedState {
+    /// Wire name of this enumerant (matches the TypeScript / Python SDK literal).
+    #[must_use]
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Unfinished => "unfinished",
+            Self::Finished => "finished",
+        }
+    }
+
+    /// Parse a wire name; `None` for unknown strings.
+    #[must_use]
+    pub fn from_wire_name(name: &str) -> Option<Self> {
+        match name {
+            "unknown" => Some(Self::Unknown),
+            "unfinished" => Some(Self::Unfinished),
+            "finished" => Some(Self::Finished),
+            _ => None,
+        }
+    }
+}
+
+impl From<FinishedState> for plugin_capnp::FinishedState {
+    fn from(value: FinishedState) -> Self {
+        match value {
+            FinishedState::Unknown => Self::Unknown,
+            FinishedState::Unfinished => Self::Unfinished,
+            FinishedState::Finished => Self::Finished,
+        }
+    }
+}
+
+impl From<plugin_capnp::FinishedState> for FinishedState {
+    fn from(value: plugin_capnp::FinishedState) -> Self {
+        match value {
+            plugin_capnp::FinishedState::Unknown => Self::Unknown,
+            plugin_capnp::FinishedState::Unfinished => Self::Unfinished,
+            plugin_capnp::FinishedState::Finished => Self::Finished,
+        }
+    }
+}
+
+/// What happened to one change of `ContentSource.writePersonalState`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PersonalWriteStatus {
+    /// The store did not answer for this change; the host retries it later.
+    #[default]
+    Unknown,
+    /// The store saved every field of the change.
+    Applied,
+    /// The store refused the change (see `PersonalWriteOutcome.code`); the
+    /// host does not resend it until the value changes again.
+    Refused,
+    /// The store failed for a reason that may pass (throttled, unavailable);
+    /// the host retries it later.
+    Failed,
+}
+
+impl PersonalWriteStatus {
+    /// Wire name of this enumerant (matches the TypeScript / Python SDK literal).
+    #[must_use]
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Applied => "applied",
+            Self::Refused => "refused",
+            Self::Failed => "failed",
+        }
+    }
+
+    /// Parse a wire name; `None` for unknown strings.
+    #[must_use]
+    pub fn from_wire_name(name: &str) -> Option<Self> {
+        match name {
+            "unknown" => Some(Self::Unknown),
+            "applied" => Some(Self::Applied),
+            "refused" => Some(Self::Refused),
+            "failed" => Some(Self::Failed),
+            _ => None,
+        }
+    }
+}
+
+impl From<PersonalWriteStatus> for plugin_capnp::PersonalWriteStatus {
+    fn from(value: PersonalWriteStatus) -> Self {
+        match value {
+            PersonalWriteStatus::Unknown => Self::Unknown,
+            PersonalWriteStatus::Applied => Self::Applied,
+            PersonalWriteStatus::Refused => Self::Refused,
+            PersonalWriteStatus::Failed => Self::Failed,
+        }
+    }
+}
+
+impl From<plugin_capnp::PersonalWriteStatus> for PersonalWriteStatus {
+    fn from(value: plugin_capnp::PersonalWriteStatus) -> Self {
+        match value {
+            plugin_capnp::PersonalWriteStatus::Unknown => Self::Unknown,
+            plugin_capnp::PersonalWriteStatus::Applied => Self::Applied,
+            plugin_capnp::PersonalWriteStatus::Refused => Self::Refused,
+            plugin_capnp::PersonalWriteStatus::Failed => Self::Failed,
+        }
+    }
+}
+
 /// One declared event consumer: a `\[\[events.consumers\]\]` row the default
 /// entrypoint's `event(batch)` handler accepts.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -2588,6 +2708,15 @@ pub struct CatalogCapabilities {
     /// as Discover shelves. The host asks only stores that declare it.
     #[serde(default)]
     pub feeds: bool,
+    /// The parts of a patron's own state on this store (listening position,
+    /// finished flag, ratings, review) that `readPersonalState` answers. All
+    /// false (the default) means the host never asks.
+    #[serde(default)]
+    pub personal_reads: PersonalFields,
+    /// The parts of a patron's own state `writePersonalState` saves on the
+    /// store. All false (the default) means the host never sends changes.
+    #[serde(default)]
+    pub personal_writes: PersonalFields,
 }
 
 /// Portal brand crossing the RPC boundary. Distinct from `plugin.toml`
@@ -6230,6 +6359,211 @@ pub struct ObservabilityRows {
     pub truncated: bool,
 }
 
+/// Which parts of an account holder's own state a call or capability covers.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonalFields {
+    /// Listening position and runtime.
+    #[serde(default)]
+    pub position: bool,
+    /// Finished flag.
+    #[serde(default)]
+    pub finished: bool,
+    /// Overall, performance and story star ratings.
+    #[serde(default)]
+    pub ratings: bool,
+    /// Review title and text.
+    #[serde(default)]
+    pub review: bool,
+}
+
+/// Params of `ContentSource.readPersonalState`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadPersonalStateParams {
+    /// Account whose holder's state is read; always one of the plugin's
+    /// connected accounts.
+    #[serde(default)]
+    pub account_id: String,
+    /// Host-loaded credential blob for `accountId`.
+    #[serde(default)]
+    pub credential: AccountCredential,
+    /// Store product ids, as the account's scan listed them; at most
+    /// `maxPersonalStateBatch`. Empty asks for every title whose state changed
+    /// since `syncToken` (all titles with any state when `syncToken` is empty).
+    #[serde(default)]
+    pub product_ids: Vec<String>,
+    /// Opaque token from the previous reply's `syncToken`; empty for a full
+    /// read. Ignored when `productIds` is not empty.
+    #[serde(default)]
+    pub sync_token: String,
+    /// Opaque position from the previous reply's `nextCursor`; empty on the
+    /// first page. At most `maxScanCursorBytes`.
+    #[serde(default)]
+    pub cursor: String,
+    /// The fields the host wants; the guest may leave the rest unknown.
+    #[serde(default)]
+    pub fields: PersonalFields,
+}
+
+/// One title's own state for the account holder on the store. Every change
+/// time is unix milliseconds (UTC) when the store said when the value last
+/// changed, and 0 when it did not (the host then treats a changed value as
+/// changed when it read it).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonalStateEntry {
+    /// Store product id, as the account's scan listed it.
+    #[serde(default)]
+    pub product_id: String,
+    /// Listening position in milliseconds from the start; 0 with
+    /// `positionChangedAtUnixMs` 0 means unknown.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position_ms: Option<u64>,
+    /// When the position last changed.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position_changed_at_unix_ms: Option<u64>,
+    /// The recording's runtime in milliseconds when known, so the host can
+    /// check the position belongs to the same timeline.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_ms: Option<u64>,
+    /// Finished flag.
+    #[serde(default)]
+    pub finished: FinishedState,
+    /// When the finished flag last changed.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_changed_at_unix_ms: Option<u64>,
+    /// Overall rating, 1 to 5 whole stars; 0 means unrated.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rating_overall: Option<u32>,
+    /// Performance (narration) rating, 1 to 5; 0 means unrated.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rating_performance: Option<u32>,
+    /// Story rating, 1 to 5; 0 means unrated.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rating_story: Option<u32>,
+    /// When any rating last changed. Three ratings of 0 with this 0 read as
+    /// not reported (the host keeps its own); send it with a cleared rating.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ratings_changed_at_unix_ms: Option<u64>,
+    /// Review headline; at most `maxReviewTitleBytes`. Plain text.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_title: Option<String>,
+    /// Review body; at most `maxReviewTextBytes`. Plain text, never HTML.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_text: Option<String>,
+    /// When the review last changed.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_changed_at_unix_ms: Option<u64>,
+}
+
+/// Success payload of `ContentSource.readPersonalState`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadPersonalStateResult {
+    /// One entry per title with state; at most `maxPersonalStateBatch`. A title
+    /// asked for by id with no state on the store may be left out.
+    #[serde(default)]
+    pub entries: Vec<PersonalStateEntry>,
+    /// Opaque cursor for the next page; empty on the last page. At most
+    /// `maxScanCursorBytes`.
+    #[serde(default)]
+    pub next_cursor: String,
+    /// Opaque token for the next delta read, returned on the last page of a
+    /// delta or full read; empty when the store has none. At most
+    /// `maxScanCursorBytes`.
+    #[serde(default)]
+    pub sync_token: String,
+    /// New credentials when the guest refreshed the sign-in during the call;
+    /// empty otherwise. At most `maxRefreshedCredentialBytes`.
+    /// `None` when absent (wire zero value).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::json_bytes::opt_b64"
+    )]
+    pub refreshed_credentials: Option<Vec<u8>>,
+}
+
+/// One title's change in `ContentSource.writePersonalState`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonalStateChange {
+    /// The fields to save; the others in `entry` are ignored. Only fields the
+    /// store declares in `CatalogCapabilities.personalWrites`.
+    #[serde(default)]
+    pub fields: PersonalFields,
+    /// The values to save; `entry.productId` names the title. A rating of 0
+    /// clears that rating; an empty review clears the review; a position of 0
+    /// with a change time is a restart (the patron started the book over).
+    #[serde(default)]
+    pub entry: PersonalStateEntry,
+}
+
+/// Params of `ContentSource.writePersonalState`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WritePersonalStateParams {
+    /// Account whose holder's state is saved.
+    #[serde(default)]
+    pub account_id: String,
+    /// Host-loaded credential blob for `accountId`.
+    #[serde(default)]
+    pub credential: AccountCredential,
+    /// The changes; at most `maxPersonalStateBatch`, one per product id.
+    #[serde(default)]
+    pub changes: Vec<PersonalStateChange>,
+}
+
+/// The outcome of one change of `ContentSource.writePersonalState`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonalWriteOutcome {
+    /// Store product id of the change.
+    #[serde(default)]
+    pub product_id: String,
+    /// What happened.
+    #[serde(default)]
+    pub status: PersonalWriteStatus,
+    /// `PluginErrorCode` wire string when refused or failed; empty when applied.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// Human-readable reason; never a credential or the review text.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// Success payload of `ContentSource.writePersonalState`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WritePersonalStateResult {
+    /// One outcome per change, in any order; a change left out is `unknown`.
+    #[serde(default)]
+    pub outcomes: Vec<PersonalWriteOutcome>,
+    /// New credentials when the guest refreshed the sign-in during the call;
+    /// empty otherwise. At most `maxRefreshedCredentialBytes`.
+    /// `None` when absent (wire zero value).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::json_bytes::opt_b64"
+    )]
+    pub refreshed_credentials: Option<Vec<u8>>,
+}
+
 /// Encode a [`EventConsumerSpec`] onto a Cap'n Proto builder.
 ///
 /// # Errors
@@ -6390,6 +6724,8 @@ pub fn write_catalog_capabilities(
     b.set_contributor_listing(v.contributor_listing);
     b.set_related_listing(v.related_listing);
     b.set_feeds(v.feeds);
+    write_personal_fields(b.reborrow().init_personal_reads(), &v.personal_reads)?;
+    write_personal_fields(b.reborrow().init_personal_writes(), &v.personal_writes)?;
     Ok(())
 }
 
@@ -6411,6 +6747,8 @@ pub fn read_catalog_capabilities(
         contributor_listing: r.get_contributor_listing(),
         related_listing: r.get_related_listing(),
         feeds: r.get_feeds(),
+        personal_reads: read_personal_fields(r.get_personal_reads()?)?,
+        personal_writes: read_personal_fields(r.get_personal_writes()?)?,
     })
 }
 
@@ -6748,7 +7086,8 @@ pub fn write_cli_schema_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_cli_schema_reply(
     r: plugin_capnp::cli_schema_reply::Reader<'_>,
 ) -> capnp::Result<Result<CliSchema, crate::PluginError>> {
@@ -6780,7 +7119,8 @@ pub fn write_cli_invoke_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_cli_invoke_reply(
     r: plugin_capnp::cli_invoke_reply::Reader<'_>,
 ) -> capnp::Result<Result<CliInvokeResult, crate::PluginError>> {
@@ -6881,7 +7221,8 @@ pub fn write_diagnose_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_diagnose_reply(
     r: plugin_capnp::diagnose_reply::Reader<'_>,
 ) -> capnp::Result<Result<DiagnoseResult, crate::PluginError>> {
@@ -7129,7 +7470,8 @@ pub fn write_sign_in_response_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_sign_in_response_reply(
     r: plugin_capnp::sign_in_response_reply::Reader<'_>,
 ) -> capnp::Result<Result<SignInResponse, crate::PluginError>> {
@@ -7243,7 +7585,8 @@ pub fn write_login_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_login_reply(
     r: plugin_capnp::login_reply::Reader<'_>,
 ) -> capnp::Result<Result<LoginResult, crate::PluginError>> {
@@ -7275,7 +7618,8 @@ pub fn write_login_start_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_login_start_reply(
     r: plugin_capnp::login_start_reply::Reader<'_>,
 ) -> capnp::Result<Result<LoginStartResult, crate::PluginError>> {
@@ -7764,7 +8108,8 @@ pub fn write_scan_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_scan_reply(
     r: plugin_capnp::scan_reply::Reader<'_>,
 ) -> capnp::Result<Result<ScanPage, crate::PluginError>> {
@@ -7994,7 +8339,8 @@ pub fn write_source_accounts_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_source_accounts_reply(
     r: plugin_capnp::source_accounts_reply::Reader<'_>,
 ) -> capnp::Result<Result<SourceAccounts, crate::PluginError>> {
@@ -8445,7 +8791,8 @@ pub fn write_catalog_hits_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_catalog_hits_reply(
     r: plugin_capnp::catalog_hits_reply::Reader<'_>,
 ) -> capnp::Result<Result<CatalogHits, crate::PluginError>> {
@@ -8505,7 +8852,8 @@ pub fn write_catalog_detail_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_catalog_detail_reply(
     r: plugin_capnp::catalog_detail_reply::Reader<'_>,
 ) -> capnp::Result<Result<CatalogDetail, crate::PluginError>> {
@@ -8698,7 +9046,8 @@ pub fn write_entity_listing_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_entity_listing_reply(
     r: plugin_capnp::entity_listing_reply::Reader<'_>,
 ) -> capnp::Result<Result<EntityListing, crate::PluginError>> {
@@ -8860,7 +9209,8 @@ pub fn write_feed_list_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_feed_list_reply(
     r: plugin_capnp::feed_list_reply::Reader<'_>,
 ) -> capnp::Result<Result<FeedList, crate::PluginError>> {
@@ -8999,7 +9349,8 @@ pub fn write_feed_page_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_feed_page_reply(
     r: plugin_capnp::feed_page_reply::Reader<'_>,
 ) -> capnp::Result<Result<FeedPage, crate::PluginError>> {
@@ -9160,7 +9511,8 @@ pub fn write_purchase_hint_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_purchase_hint_reply(
     r: plugin_capnp::purchase_hint_reply::Reader<'_>,
 ) -> capnp::Result<Result<PurchaseHintResult, crate::PluginError>> {
@@ -9262,7 +9614,8 @@ pub fn write_purchase_hints_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_purchase_hints_reply(
     r: plugin_capnp::purchase_hints_reply::Reader<'_>,
 ) -> capnp::Result<Result<PurchaseHintsResult, crate::PluginError>> {
@@ -9444,7 +9797,8 @@ pub fn write_quality_offers_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_quality_offers_reply(
     r: plugin_capnp::quality_offers_reply::Reader<'_>,
 ) -> capnp::Result<Result<QualityOffersResult, crate::PluginError>> {
@@ -9566,7 +9920,8 @@ pub fn write_external_user_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_external_user_reply(
     r: plugin_capnp::external_user_reply::Reader<'_>,
 ) -> capnp::Result<Result<ExternalUser, crate::PluginError>> {
@@ -9633,7 +9988,8 @@ pub fn write_event_poll_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_event_poll_reply(
     r: plugin_capnp::event_poll_reply::Reader<'_>,
 ) -> capnp::Result<Result<EventPollResult, crate::PluginError>> {
@@ -9766,7 +10122,8 @@ pub fn write_sync_listening_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_sync_listening_reply(
     r: plugin_capnp::sync_listening_reply::Reader<'_>,
 ) -> capnp::Result<Result<SyncListeningResult, crate::PluginError>> {
@@ -9860,7 +10217,8 @@ pub fn write_publish_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_publish_reply(
     r: plugin_capnp::publish_reply::Reader<'_>,
 ) -> capnp::Result<Result<PublishOk, crate::PluginError>> {
@@ -10023,7 +10381,8 @@ pub fn write_queue_result(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_queue_result(r: plugin_capnp::queue_result::Reader<'_>) -> capnp::Result<QueueResult> {
     Ok(match r.which()? {
         plugin_capnp::queue_result::Ack(()) => QueueResult::Ack,
@@ -10088,7 +10447,8 @@ pub fn write_queue_batch_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_queue_batch_reply(
     r: plugin_capnp::queue_batch_reply::Reader<'_>,
 ) -> capnp::Result<Result<QueueBatchOk, crate::PluginError>> {
@@ -10183,7 +10543,8 @@ pub fn write_queue_send_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_queue_send_reply(
     r: plugin_capnp::queue_send_reply::Reader<'_>,
 ) -> capnp::Result<Result<QueueSendOk, crate::PluginError>> {
@@ -10275,7 +10636,8 @@ pub fn write_kv_get_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_kv_get_reply(
     r: plugin_capnp::kv_get_reply::Reader<'_>,
 ) -> capnp::Result<Result<KvGetOk, crate::PluginError>> {
@@ -10355,7 +10717,8 @@ pub fn write_kv_put_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_kv_put_reply(
     r: plugin_capnp::kv_put_reply::Reader<'_>,
 ) -> capnp::Result<Result<KvPutOk, crate::PluginError>> {
@@ -10387,7 +10750,8 @@ pub fn write_kv_delete_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_kv_delete_reply(
     r: plugin_capnp::kv_delete_reply::Reader<'_>,
 ) -> capnp::Result<Result<KvDeleteOk, crate::PluginError>> {
@@ -10514,7 +10878,8 @@ pub fn write_kv_list_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_kv_list_reply(
     r: plugin_capnp::kv_list_reply::Reader<'_>,
 ) -> capnp::Result<Result<KvListOk, crate::PluginError>> {
@@ -10871,7 +11236,8 @@ pub fn write_metadata_records_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_metadata_records_reply(
     r: plugin_capnp::metadata_records_reply::Reader<'_>,
 ) -> capnp::Result<Result<MetadataRecords, crate::PluginError>> {
@@ -10988,7 +11354,8 @@ pub fn write_metadata_chapters_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_metadata_chapters_reply(
     r: plugin_capnp::metadata_chapters_reply::Reader<'_>,
 ) -> capnp::Result<Result<MetadataChapters, crate::PluginError>> {
@@ -11170,7 +11537,8 @@ pub fn write_metadata_editions_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_metadata_editions_reply(
     r: plugin_capnp::metadata_editions_reply::Reader<'_>,
 ) -> capnp::Result<Result<MetadataEditions, crate::PluginError>> {
@@ -11319,7 +11687,8 @@ pub fn write_metadata_passages_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_metadata_passages_reply(
     r: plugin_capnp::metadata_passages_reply::Reader<'_>,
 ) -> capnp::Result<Result<MetadataPassages, crate::PluginError>> {
@@ -11530,7 +11899,8 @@ pub fn write_download_results_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_download_results_reply(
     r: plugin_capnp::download_results_reply::Reader<'_>,
 ) -> capnp::Result<Result<DownloadResults, crate::PluginError>> {
@@ -11762,7 +12132,8 @@ pub fn write_metadata_file_parse_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_metadata_file_parse_reply(
     r: plugin_capnp::metadata_file_parse_reply::Reader<'_>,
 ) -> capnp::Result<Result<MetadataFileParsed, crate::PluginError>> {
@@ -11902,7 +12273,8 @@ pub fn write_metadata_file_render_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_metadata_file_render_reply(
     r: plugin_capnp::metadata_file_render_reply::Reader<'_>,
 ) -> capnp::Result<Result<MetadataFileRendered, crate::PluginError>> {
@@ -12125,7 +12497,8 @@ pub fn write_notify_send_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_notify_send_reply(
     r: plugin_capnp::notify_send_reply::Reader<'_>,
 ) -> capnp::Result<Result<NotifySent, crate::PluginError>> {
@@ -12213,7 +12586,8 @@ pub fn write_notify_validate_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_notify_validate_reply(
     r: plugin_capnp::notify_validate_reply::Reader<'_>,
 ) -> capnp::Result<Result<NotifyValidated, crate::PluginError>> {
@@ -12388,7 +12762,8 @@ pub fn write_notify_deliverability_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_notify_deliverability_reply(
     r: plugin_capnp::notify_deliverability_reply::Reader<'_>,
 ) -> capnp::Result<Result<NotifyDeliverabilityReport, crate::PluginError>> {
@@ -12505,7 +12880,8 @@ pub fn write_notify_raise_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_notify_raise_reply(
     r: plugin_capnp::notify_raise_reply::Reader<'_>,
 ) -> capnp::Result<Result<NotifyRaised, crate::PluginError>> {
@@ -12591,7 +12967,8 @@ pub fn write_data_point_value(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_data_point_value(
     r: plugin_capnp::data_point_value::Reader<'_>,
 ) -> capnp::Result<DataPointValue> {
@@ -12650,7 +13027,8 @@ pub fn write_write_data_points_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_write_data_points_reply(
     r: plugin_capnp::write_data_points_reply::Reader<'_>,
 ) -> capnp::Result<Result<DataPointsWritten, crate::PluginError>> {
@@ -12760,7 +13138,8 @@ pub fn write_ai_models_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_ai_models_reply(
     r: plugin_capnp::ai_models_reply::Reader<'_>,
 ) -> capnp::Result<Result<AiModelList, crate::PluginError>> {
@@ -12996,7 +13375,8 @@ pub fn write_ai_run_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_ai_run_reply(
     r: plugin_capnp::ai_run_reply::Reader<'_>,
 ) -> capnp::Result<Result<AiRunOk, crate::PluginError>> {
@@ -13030,7 +13410,8 @@ pub fn write_socket_frame(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_socket_frame(r: plugin_capnp::socket_frame::Reader<'_>) -> capnp::Result<SocketFrame> {
     Ok(match r.which()? {
         plugin_capnp::socket_frame::Text(value) => SocketFrame::Text(value?.to_string()?),
@@ -13222,7 +13603,8 @@ pub fn write_socket_connect_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_socket_connect_reply(
     r: plugin_capnp::socket_connect_reply::Reader<'_>,
 ) -> capnp::Result<Result<SocketInfo, crate::PluginError>> {
@@ -13287,7 +13669,8 @@ pub fn write_socket_list_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_socket_list_reply(
     r: plugin_capnp::socket_list_reply::Reader<'_>,
 ) -> capnp::Result<Result<SocketList, crate::PluginError>> {
@@ -13319,7 +13702,8 @@ pub fn write_socket_message_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_socket_message_reply(
     r: plugin_capnp::socket_message_reply::Reader<'_>,
 ) -> capnp::Result<Result<SocketMessageOk, crate::PluginError>> {
@@ -13555,7 +13939,8 @@ pub fn write_origin_connected(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_origin_connected(
     r: plugin_capnp::origin_connected::Reader<'_>,
 ) -> capnp::Result<OriginConnected> {
@@ -13591,7 +13976,8 @@ pub fn write_origin_connect_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_origin_connect_reply(
     r: plugin_capnp::origin_connect_reply::Reader<'_>,
 ) -> capnp::Result<Result<OriginConnected, crate::PluginError>> {
@@ -13649,7 +14035,8 @@ pub fn write_ingress_start_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_ingress_start_reply(
     r: plugin_capnp::ingress_start_reply::Reader<'_>,
 ) -> capnp::Result<Result<IngressStarted, crate::PluginError>> {
@@ -13707,7 +14094,8 @@ pub fn write_webhook_url_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_webhook_url_reply(
     r: plugin_capnp::webhook_url_reply::Reader<'_>,
 ) -> capnp::Result<Result<WebhookUrl, crate::PluginError>> {
@@ -13877,7 +14265,8 @@ pub fn write_webhook_pull_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_webhook_pull_reply(
     r: plugin_capnp::webhook_pull_reply::Reader<'_>,
 ) -> capnp::Result<Result<WebhookPullPage, crate::PluginError>> {
@@ -13939,7 +14328,8 @@ pub fn write_ingress_health_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_ingress_health_reply(
     r: plugin_capnp::ingress_health_reply::Reader<'_>,
 ) -> capnp::Result<Result<IngressHealth, crate::PluginError>> {
@@ -14171,7 +14561,8 @@ pub fn write_provision_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_provision_reply(
     r: plugin_capnp::provision_reply::Reader<'_>,
 ) -> capnp::Result<Result<Provisioned, crate::PluginError>> {
@@ -14267,7 +14658,8 @@ pub fn write_refresh_credentials_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_refresh_credentials_reply(
     r: plugin_capnp::refresh_credentials_reply::Reader<'_>,
 ) -> capnp::Result<Result<RefreshCredentialsResult, crate::PluginError>> {
@@ -14498,7 +14890,8 @@ pub fn write_observability_outcome(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_observability_outcome(
     r: plugin_capnp::observability_outcome::Reader<'_>,
 ) -> capnp::Result<ObservabilityOutcome> {
@@ -14538,7 +14931,8 @@ pub fn write_observability_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_observability_reply(
     r: plugin_capnp::observability_reply::Reader<'_>,
 ) -> capnp::Result<Result<ObservabilityOutcome, crate::PluginError>> {
@@ -14730,7 +15124,8 @@ pub fn write_observability_hot_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_observability_hot_reply(
     r: plugin_capnp::observability_hot_reply::Reader<'_>,
 ) -> capnp::Result<ObservabilityHotReply> {
@@ -14802,7 +15197,8 @@ pub fn write_observability_query_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_observability_query_reply(
     r: plugin_capnp::observability_query_reply::Reader<'_>,
 ) -> capnp::Result<Result<ObservabilityRows, crate::PluginError>> {
@@ -14812,9 +15208,411 @@ pub fn read_observability_query_reply(
     }
 }
 
+/// Encode a [`PersonalFields`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_personal_fields(
+    mut b: plugin_capnp::personal_fields::Builder<'_>,
+    v: &PersonalFields,
+) -> capnp::Result<()> {
+    b.set_position(v.position);
+    b.set_finished(v.finished);
+    b.set_ratings(v.ratings);
+    b.set_review(v.review);
+    Ok(())
+}
+
+/// Decode a [`PersonalFields`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_personal_fields(
+    r: plugin_capnp::personal_fields::Reader<'_>,
+) -> capnp::Result<PersonalFields> {
+    Ok(PersonalFields {
+        position: r.get_position(),
+        finished: r.get_finished(),
+        ratings: r.get_ratings(),
+        review: r.get_review(),
+    })
+}
+
+/// Encode a [`ReadPersonalStateParams`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_read_personal_state_params(
+    mut b: plugin_capnp::read_personal_state_params::Builder<'_>,
+    v: &ReadPersonalStateParams,
+) -> capnp::Result<()> {
+    b.set_account_id(&v.account_id);
+    write_account_credential(b.reborrow().init_credential(), &v.credential)?;
+    {
+        let mut items = b
+            .reborrow()
+            .init_product_ids(list_len(v.product_ids.len())?);
+        for (i, item) in v.product_ids.iter().enumerate() {
+            items.set(list_len(i)?, item);
+        }
+    }
+    b.set_sync_token(&v.sync_token);
+    b.set_cursor(&v.cursor);
+    write_personal_fields(b.reborrow().init_fields(), &v.fields)?;
+    Ok(())
+}
+
+/// Decode a [`ReadPersonalStateParams`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_read_personal_state_params(
+    r: plugin_capnp::read_personal_state_params::Reader<'_>,
+) -> capnp::Result<ReadPersonalStateParams> {
+    Ok(ReadPersonalStateParams {
+        account_id: r.get_account_id()?.to_string()?,
+        credential: read_account_credential(r.get_credential()?)?,
+        product_ids: read_text_list(r.get_product_ids()?)?,
+        sync_token: r.get_sync_token()?.to_string()?,
+        cursor: r.get_cursor()?.to_string()?,
+        fields: read_personal_fields(r.get_fields()?)?,
+    })
+}
+
+/// Encode a [`PersonalStateEntry`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_personal_state_entry(
+    mut b: plugin_capnp::personal_state_entry::Builder<'_>,
+    v: &PersonalStateEntry,
+) -> capnp::Result<()> {
+    b.set_product_id(&v.product_id);
+    if let Some(value) = v.position_ms {
+        b.set_position_ms(value);
+    }
+    if let Some(value) = v.position_changed_at_unix_ms {
+        b.set_position_changed_at_unix_ms(value);
+    }
+    if let Some(value) = v.runtime_ms {
+        b.set_runtime_ms(value);
+    }
+    b.set_finished(v.finished.into());
+    if let Some(value) = v.finished_changed_at_unix_ms {
+        b.set_finished_changed_at_unix_ms(value);
+    }
+    if let Some(value) = v.rating_overall {
+        b.set_rating_overall(value);
+    }
+    if let Some(value) = v.rating_performance {
+        b.set_rating_performance(value);
+    }
+    if let Some(value) = v.rating_story {
+        b.set_rating_story(value);
+    }
+    if let Some(value) = v.ratings_changed_at_unix_ms {
+        b.set_ratings_changed_at_unix_ms(value);
+    }
+    if let Some(value) = &v.review_title {
+        b.set_review_title(value);
+    }
+    if let Some(value) = &v.review_text {
+        b.set_review_text(value);
+    }
+    if let Some(value) = v.review_changed_at_unix_ms {
+        b.set_review_changed_at_unix_ms(value);
+    }
+    Ok(())
+}
+
+/// Decode a [`PersonalStateEntry`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_personal_state_entry(
+    r: plugin_capnp::personal_state_entry::Reader<'_>,
+) -> capnp::Result<PersonalStateEntry> {
+    Ok(PersonalStateEntry {
+        product_id: r.get_product_id()?.to_string()?,
+        position_ms: opt_num(r.get_position_ms()),
+        position_changed_at_unix_ms: opt_num(r.get_position_changed_at_unix_ms()),
+        runtime_ms: opt_num(r.get_runtime_ms()),
+        finished: r.get_finished()?.into(),
+        finished_changed_at_unix_ms: opt_num(r.get_finished_changed_at_unix_ms()),
+        rating_overall: opt_num(r.get_rating_overall()),
+        rating_performance: opt_num(r.get_rating_performance()),
+        rating_story: opt_num(r.get_rating_story()),
+        ratings_changed_at_unix_ms: opt_num(r.get_ratings_changed_at_unix_ms()),
+        review_title: opt_text(r.get_review_title()?)?,
+        review_text: opt_text(r.get_review_text()?)?,
+        review_changed_at_unix_ms: opt_num(r.get_review_changed_at_unix_ms()),
+    })
+}
+
+/// Encode a [`ReadPersonalStateResult`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_read_personal_state_result(
+    mut b: plugin_capnp::read_personal_state_result::Builder<'_>,
+    v: &ReadPersonalStateResult,
+) -> capnp::Result<()> {
+    {
+        let mut items = b.reborrow().init_entries(list_len(v.entries.len())?);
+        for (i, item) in v.entries.iter().enumerate() {
+            write_personal_state_entry(items.reborrow().get(list_len(i)?), item)?;
+        }
+    }
+    b.set_next_cursor(&v.next_cursor);
+    b.set_sync_token(&v.sync_token);
+    if let Some(value) = &v.refreshed_credentials {
+        b.set_refreshed_credentials(value);
+    }
+    Ok(())
+}
+
+/// Decode a [`ReadPersonalStateResult`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_read_personal_state_result(
+    r: plugin_capnp::read_personal_state_result::Reader<'_>,
+) -> capnp::Result<ReadPersonalStateResult> {
+    Ok(ReadPersonalStateResult {
+        entries: r
+            .get_entries()?
+            .iter()
+            .map(|item| read_personal_state_entry(item))
+            .collect::<capnp::Result<Vec<_>>>()?,
+        next_cursor: r.get_next_cursor()?.to_string()?,
+        sync_token: r.get_sync_token()?.to_string()?,
+        refreshed_credentials: opt_data(r.get_refreshed_credentials()?),
+    })
+}
+
+/// Encode a `ReadPersonalStateReply` union from a typed result.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a nested field cannot be encoded.
+pub fn write_read_personal_state_reply(
+    b: plugin_capnp::read_personal_state_reply::Builder<'_>,
+    v: &Result<ReadPersonalStateResult, crate::PluginError>,
+) -> capnp::Result<()> {
+    match v {
+        Ok(ok) => write_read_personal_state_result(b.init_ok(), ok),
+        Err(err) => {
+            crate::rpc::write_error(b.init_err(), err);
+            Ok(())
+        }
+    }
+}
+
+/// Decode a `ReadPersonalStateReply` union into a typed result.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
+pub fn read_read_personal_state_reply(
+    r: plugin_capnp::read_personal_state_reply::Reader<'_>,
+) -> capnp::Result<Result<ReadPersonalStateResult, crate::PluginError>> {
+    match r.which()? {
+        plugin_capnp::read_personal_state_reply::Ok(ok) => {
+            Ok(Ok(read_read_personal_state_result(ok?)?))
+        }
+        plugin_capnp::read_personal_state_reply::Err(err) => Ok(Err(crate::rpc::read_error(err?))),
+    }
+}
+
+/// Encode a [`PersonalStateChange`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_personal_state_change(
+    mut b: plugin_capnp::personal_state_change::Builder<'_>,
+    v: &PersonalStateChange,
+) -> capnp::Result<()> {
+    write_personal_fields(b.reborrow().init_fields(), &v.fields)?;
+    write_personal_state_entry(b.reborrow().init_entry(), &v.entry)?;
+    Ok(())
+}
+
+/// Decode a [`PersonalStateChange`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_personal_state_change(
+    r: plugin_capnp::personal_state_change::Reader<'_>,
+) -> capnp::Result<PersonalStateChange> {
+    Ok(PersonalStateChange {
+        fields: read_personal_fields(r.get_fields()?)?,
+        entry: read_personal_state_entry(r.get_entry()?)?,
+    })
+}
+
+/// Encode a [`WritePersonalStateParams`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_write_personal_state_params(
+    mut b: plugin_capnp::write_personal_state_params::Builder<'_>,
+    v: &WritePersonalStateParams,
+) -> capnp::Result<()> {
+    b.set_account_id(&v.account_id);
+    write_account_credential(b.reborrow().init_credential(), &v.credential)?;
+    {
+        let mut items = b.reborrow().init_changes(list_len(v.changes.len())?);
+        for (i, item) in v.changes.iter().enumerate() {
+            write_personal_state_change(items.reborrow().get(list_len(i)?), item)?;
+        }
+    }
+    Ok(())
+}
+
+/// Decode a [`WritePersonalStateParams`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_write_personal_state_params(
+    r: plugin_capnp::write_personal_state_params::Reader<'_>,
+) -> capnp::Result<WritePersonalStateParams> {
+    Ok(WritePersonalStateParams {
+        account_id: r.get_account_id()?.to_string()?,
+        credential: read_account_credential(r.get_credential()?)?,
+        changes: r
+            .get_changes()?
+            .iter()
+            .map(|item| read_personal_state_change(item))
+            .collect::<capnp::Result<Vec<_>>>()?,
+    })
+}
+
+/// Encode a [`PersonalWriteOutcome`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_personal_write_outcome(
+    mut b: plugin_capnp::personal_write_outcome::Builder<'_>,
+    v: &PersonalWriteOutcome,
+) -> capnp::Result<()> {
+    b.set_product_id(&v.product_id);
+    b.set_status(v.status.into());
+    if let Some(value) = &v.code {
+        b.set_code(value);
+    }
+    if let Some(value) = &v.message {
+        b.set_message(value);
+    }
+    Ok(())
+}
+
+/// Decode a [`PersonalWriteOutcome`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_personal_write_outcome(
+    r: plugin_capnp::personal_write_outcome::Reader<'_>,
+) -> capnp::Result<PersonalWriteOutcome> {
+    Ok(PersonalWriteOutcome {
+        product_id: r.get_product_id()?.to_string()?,
+        status: r.get_status()?.into(),
+        code: opt_text(r.get_code()?)?,
+        message: opt_text(r.get_message()?)?,
+    })
+}
+
+/// Encode a [`WritePersonalStateResult`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_write_personal_state_result(
+    mut b: plugin_capnp::write_personal_state_result::Builder<'_>,
+    v: &WritePersonalStateResult,
+) -> capnp::Result<()> {
+    {
+        let mut items = b.reborrow().init_outcomes(list_len(v.outcomes.len())?);
+        for (i, item) in v.outcomes.iter().enumerate() {
+            write_personal_write_outcome(items.reborrow().get(list_len(i)?), item)?;
+        }
+    }
+    if let Some(value) = &v.refreshed_credentials {
+        b.set_refreshed_credentials(value);
+    }
+    Ok(())
+}
+
+/// Decode a [`WritePersonalStateResult`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_write_personal_state_result(
+    r: plugin_capnp::write_personal_state_result::Reader<'_>,
+) -> capnp::Result<WritePersonalStateResult> {
+    Ok(WritePersonalStateResult {
+        outcomes: r
+            .get_outcomes()?
+            .iter()
+            .map(|item| read_personal_write_outcome(item))
+            .collect::<capnp::Result<Vec<_>>>()?,
+        refreshed_credentials: opt_data(r.get_refreshed_credentials()?),
+    })
+}
+
+/// Encode a `WritePersonalStateReply` union from a typed result.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a nested field cannot be encoded.
+pub fn write_write_personal_state_reply(
+    b: plugin_capnp::write_personal_state_reply::Builder<'_>,
+    v: &Result<WritePersonalStateResult, crate::PluginError>,
+) -> capnp::Result<()> {
+    match v {
+        Ok(ok) => write_write_personal_state_result(b.init_ok(), ok),
+        Err(err) => {
+            crate::rpc::write_error(b.init_err(), err);
+            Ok(())
+        }
+    }
+}
+
+/// Decode a `WritePersonalStateReply` union into a typed result.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
+pub fn read_write_personal_state_reply(
+    r: plugin_capnp::write_personal_state_reply::Reader<'_>,
+) -> capnp::Result<Result<WritePersonalStateResult, crate::PluginError>> {
+    match r.which()? {
+        plugin_capnp::write_personal_state_reply::Ok(ok) => {
+            Ok(Ok(read_write_personal_state_result(ok?)?))
+        }
+        plugin_capnp::write_personal_state_reply::Err(err) => Ok(Err(crate::rpc::read_error(err?))),
+    }
+}
+
 /// Number of root structs [`read_any_message`] can decode; selectors are
 /// `0..READ_ANY_COUNT` in schema order.
-pub const READ_ANY_COUNT: u8 = 230;
+pub const READ_ANY_COUNT: u8 = 240;
 
 /// Decodes `bytes` as an unpacked single-segment Cap'n Proto message whose
 /// root is the struct `selector` names, through that struct's `read_*`
@@ -15886,6 +16684,56 @@ pub fn read_any_message(selector: u8, bytes: &[u8]) -> capnp::Result<()> {
         229 => {
             let _ = read_observability_query_reply(
                 reader.get_root::<plugin_capnp::observability_query_reply::Reader<'_>>()?,
+            )?;
+        }
+        230 => {
+            let _ = read_personal_fields(
+                reader.get_root::<plugin_capnp::personal_fields::Reader<'_>>()?,
+            )?;
+        }
+        231 => {
+            let _ = read_read_personal_state_params(
+                reader.get_root::<plugin_capnp::read_personal_state_params::Reader<'_>>()?,
+            )?;
+        }
+        232 => {
+            let _ = read_personal_state_entry(
+                reader.get_root::<plugin_capnp::personal_state_entry::Reader<'_>>()?,
+            )?;
+        }
+        233 => {
+            let _ = read_read_personal_state_result(
+                reader.get_root::<plugin_capnp::read_personal_state_result::Reader<'_>>()?,
+            )?;
+        }
+        234 => {
+            let _ = read_read_personal_state_reply(
+                reader.get_root::<plugin_capnp::read_personal_state_reply::Reader<'_>>()?,
+            )?;
+        }
+        235 => {
+            let _ = read_personal_state_change(
+                reader.get_root::<plugin_capnp::personal_state_change::Reader<'_>>()?,
+            )?;
+        }
+        236 => {
+            let _ = read_write_personal_state_params(
+                reader.get_root::<plugin_capnp::write_personal_state_params::Reader<'_>>()?,
+            )?;
+        }
+        237 => {
+            let _ = read_personal_write_outcome(
+                reader.get_root::<plugin_capnp::personal_write_outcome::Reader<'_>>()?,
+            )?;
+        }
+        238 => {
+            let _ = read_write_personal_state_result(
+                reader.get_root::<plugin_capnp::write_personal_state_result::Reader<'_>>()?,
+            )?;
+        }
+        239 => {
+            let _ = read_write_personal_state_reply(
+                reader.get_root::<plugin_capnp::write_personal_state_reply::Reader<'_>>()?,
             )?;
         }
         _ => {
@@ -25794,6 +26642,444 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
                     // needs to reproduce the difference.
                     return Err(RoundTripFailure::Codec(
                         "round trip changed the decoded ObservabilityQueryReply value".to_string(),
+                    ));
+                }
+            }
+        }
+        230 => {
+            let first = read_personal_fields(
+                reader.get_root::<plugin_capnp::personal_fields::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_personal_fields(
+                message.init_root::<plugin_capnp::personal_fields::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_personal_fields(again.get_root::<plugin_capnp::personal_fields::Reader<'_>>()?)
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_personal_fields(
+                    message.init_root::<plugin_capnp::personal_fields::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded PersonalFields value".to_string(),
+                    ));
+                }
+            }
+        }
+        231 => {
+            let first = read_read_personal_state_params(
+                reader.get_root::<plugin_capnp::read_personal_state_params::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_read_personal_state_params(
+                message.init_root::<plugin_capnp::read_personal_state_params::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_read_personal_state_params(
+                    again.get_root::<plugin_capnp::read_personal_state_params::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_read_personal_state_params(
+                    message.init_root::<plugin_capnp::read_personal_state_params::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded ReadPersonalStateParams value".to_string(),
+                    ));
+                }
+            }
+        }
+        232 => {
+            let first = read_personal_state_entry(
+                reader.get_root::<plugin_capnp::personal_state_entry::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_personal_state_entry(
+                message.init_root::<plugin_capnp::personal_state_entry::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_personal_state_entry(
+                    again.get_root::<plugin_capnp::personal_state_entry::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_personal_state_entry(
+                    message.init_root::<plugin_capnp::personal_state_entry::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded PersonalStateEntry value".to_string(),
+                    ));
+                }
+            }
+        }
+        233 => {
+            let first = read_read_personal_state_result(
+                reader.get_root::<plugin_capnp::read_personal_state_result::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_read_personal_state_result(
+                message.init_root::<plugin_capnp::read_personal_state_result::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_read_personal_state_result(
+                    again.get_root::<plugin_capnp::read_personal_state_result::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_read_personal_state_result(
+                    message.init_root::<plugin_capnp::read_personal_state_result::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded ReadPersonalStateResult value".to_string(),
+                    ));
+                }
+            }
+        }
+        234 => {
+            let first = read_read_personal_state_reply(
+                reader.get_root::<plugin_capnp::read_personal_state_reply::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_read_personal_state_reply(
+                message.init_root::<plugin_capnp::read_personal_state_reply::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_read_personal_state_reply(
+                    again.get_root::<plugin_capnp::read_personal_state_reply::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_read_personal_state_reply(
+                    message.init_root::<plugin_capnp::read_personal_state_reply::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded ReadPersonalStateReply value".to_string(),
+                    ));
+                }
+            }
+        }
+        235 => {
+            let first = read_personal_state_change(
+                reader.get_root::<plugin_capnp::personal_state_change::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_personal_state_change(
+                message.init_root::<plugin_capnp::personal_state_change::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_personal_state_change(
+                    again.get_root::<plugin_capnp::personal_state_change::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_personal_state_change(
+                    message.init_root::<plugin_capnp::personal_state_change::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded PersonalStateChange value".to_string(),
+                    ));
+                }
+            }
+        }
+        236 => {
+            let first = read_write_personal_state_params(
+                reader.get_root::<plugin_capnp::write_personal_state_params::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_write_personal_state_params(
+                message.init_root::<plugin_capnp::write_personal_state_params::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_write_personal_state_params(
+                    again.get_root::<plugin_capnp::write_personal_state_params::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_write_personal_state_params(
+                    message.init_root::<plugin_capnp::write_personal_state_params::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded WritePersonalStateParams value".to_string(),
+                    ));
+                }
+            }
+        }
+        237 => {
+            let first = read_personal_write_outcome(
+                reader.get_root::<plugin_capnp::personal_write_outcome::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_personal_write_outcome(
+                message.init_root::<plugin_capnp::personal_write_outcome::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_personal_write_outcome(
+                    again.get_root::<plugin_capnp::personal_write_outcome::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_personal_write_outcome(
+                    message.init_root::<plugin_capnp::personal_write_outcome::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded PersonalWriteOutcome value".to_string(),
+                    ));
+                }
+            }
+        }
+        238 => {
+            let first = read_write_personal_state_result(
+                reader.get_root::<plugin_capnp::write_personal_state_result::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_write_personal_state_result(
+                message.init_root::<plugin_capnp::write_personal_state_result::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_write_personal_state_result(
+                    again.get_root::<plugin_capnp::write_personal_state_result::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_write_personal_state_result(
+                    message.init_root::<plugin_capnp::write_personal_state_result::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded WritePersonalStateResult value".to_string(),
+                    ));
+                }
+            }
+        }
+        239 => {
+            let first = read_write_personal_state_reply(
+                reader.get_root::<plugin_capnp::write_personal_state_reply::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_write_personal_state_reply(
+                message.init_root::<plugin_capnp::write_personal_state_reply::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_write_personal_state_reply(
+                    again.get_root::<plugin_capnp::write_personal_state_reply::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_write_personal_state_reply(
+                    message.init_root::<plugin_capnp::write_personal_state_reply::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded WritePersonalStateReply value".to_string(),
                     ));
                 }
             }

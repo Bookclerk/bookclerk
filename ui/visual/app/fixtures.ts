@@ -1500,6 +1500,14 @@ function signedIn(viewer: "owner" | "operator"): Routes {
               downloads_last_day: 3,
               next_automatic_at: "2026-01-15T13:00:00Z",
             },
+            personal_sync: {
+              enabled: true,
+              reads: ["position", "finished", "ratings", "review"],
+              writes: ["position", "finished", "ratings", "review"],
+              pulled_at: "2026-01-15T12:00:00Z",
+              pushed_at: "2026-01-15T12:01:00Z",
+              last_error: null,
+            },
           },
           {
             account_id: "robin@libro",

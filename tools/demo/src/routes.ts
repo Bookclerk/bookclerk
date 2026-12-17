@@ -429,6 +429,9 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   // A connection's download pace only changes how fast automatic acquires
   // run, and the demo refuses acquire work anyway.
   ["POST", "/api/portal/sources/{source}/connections/{account_id}/pace", "allow"],
+  // The store-sync switch only changes what syncs with the visitor's own
+  // demo store accounts, which hold no real store data.
+  ["POST", "/api/portal/sources/{source}/connections/{account_id}/personal-sync", "allow"],
   ["POST", "/api/portal/login/integration", "deny"],
   ["POST", "/api/portal/logout", "deny"],
   ["POST", "/api/portal/redeem", "deny"],

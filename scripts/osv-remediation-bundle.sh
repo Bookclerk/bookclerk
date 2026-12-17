@@ -27,21 +27,26 @@ set -euo pipefail
 # PBKDF2 rounds for the AES-256-CBC key; both ends must agree.
 ITERATIONS=200000
 
-# Prints the path of an OpenSSL 3 binary. macOS ships LibreSSL as `openssl`,
-# so Homebrew's OpenSSL 3 is preferred where it exists.
+# Prints the path of an OpenSSL 3 or later binary (`enc -pbkdf2` with these
+# defaults). macOS ships LibreSSL as `openssl`, so Homebrew's OpenSSL 3 is
+# preferred where it exists. Windows runners put Git's OpenSSL first on
+# PATH, which is already 4.x, so the major version is compared rather than
+# matched. The version is read into a variable, not piped to grep: an early
+# `grep -q` exit under `pipefail` would turn a match into a failure.
 pick_openssl() {
-  local candidate
+  local candidate version
   for candidate in \
     /opt/homebrew/opt/openssl@3/bin/openssl \
     /usr/local/opt/openssl@3/bin/openssl \
     openssl; do
-    if command -v "$candidate" >/dev/null 2>&1 &&
-      "$candidate" version 2>/dev/null | grep -q '^OpenSSL 3'; then
+    command -v "$candidate" >/dev/null 2>&1 || continue
+    version="$("$candidate" version 2>/dev/null)" || continue
+    if [[ "$version" =~ ^OpenSSL\ ([0-9]+)\. ]] && ((BASH_REMATCH[1] >= 3)); then
       echo "$candidate"
       return 0
     fi
   done
-  echo "osv-remediation-bundle: no OpenSSL 3 binary found" >&2
+  echo "osv-remediation-bundle: no OpenSSL 3 or later binary found" >&2
   return 1
 }
 

@@ -174,8 +174,7 @@ fn not_found(kind: EntityKind, id: &str) -> OverrideError {
         (status = 500, description = "The pin could not be written.", body = ErrorMessage, example = json!({"error": "the library could not be changed"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn put_listing_pin(
+pub(crate) async fn put_listing_pin(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -217,8 +216,7 @@ pub async fn put_listing_pin(
         (status = 500, description = "The pin could not be removed.", body = ErrorMessage, example = json!({"error": "the library could not be changed"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn delete_listing_pin(
+pub(crate) async fn delete_listing_pin(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -254,8 +252,7 @@ pub async fn delete_listing_pin(
         (status = 500, description = "The conflicts could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn list_conflicts(
+pub(crate) async fn list_conflicts(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(query): Query<ConflictQuery>,
@@ -326,8 +323,7 @@ pub struct SplitJson {
         (status = 500, description = "The split could not be written.", body = ErrorMessage, example = json!({"error": "the library could not be changed"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn post_work_split(
+pub(crate) async fn post_work_split(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,

@@ -61,7 +61,7 @@ async fn exec(conn: &impl ConnectionTrait, sql: &str) {
 fn stamp(req: ExecuteRequest) -> AdapterExecuteRequest {
     bookclerk_db_exec::stamp_adapter_execute(
         req,
-        &bookclerk_library::migrations::host_sql_type_env(),
+        &bookclerk_library_schema::migrations::host_sql_type_env(),
     )
     .expect("stamp host proofs")
 }
@@ -139,7 +139,7 @@ async fn postgres_library_work_overlaps_in_lanes() {
     let db = sea_orm::Database::connect(opt)
         .await
         .expect("connect to the test database");
-    bookclerk_library::apply_host_schema(&db)
+    bookclerk_library_schema::apply_host_schema(&db)
         .await
         .expect("host schema");
     set_connection(db).await;
@@ -276,7 +276,7 @@ async fn postgres_binding_batches_share_the_binding_lanes() {
     let binding = sea_orm::Database::connect(opt)
         .await
         .expect("connect to the binding database");
-    bookclerk_library::apply_host_schema(&binding)
+    bookclerk_library_schema::apply_host_schema(&binding)
         .await
         .expect("host schema");
     let lanes = ConnectionLanes::for_connection(&binding);
@@ -349,7 +349,7 @@ async fn fresh_binding(prefix: &str, connections: u32) -> sea_orm::DatabaseConne
     let db = sea_orm::Database::connect(opt)
         .await
         .expect("connect to the test database");
-    bookclerk_library::apply_host_schema(&db)
+    bookclerk_library_schema::apply_host_schema(&db)
         .await
         .expect("host schema");
     db
@@ -426,7 +426,7 @@ async fn postgres_empty_result_describe_sees_the_transaction_schema_and_runs_onc
     let db = fresh_binding("describe_txn", 1).await;
     let txn = db.begin().await.expect("begin");
     exec(&txn, "CREATE TABLE txn_local (label TEXT, n BIGINT)").await;
-    let mut env = bookclerk_library::migrations::host_sql_type_env();
+    let mut env = bookclerk_library_schema::migrations::host_sql_type_env();
     env.insert_table(
         "txn_local",
         [

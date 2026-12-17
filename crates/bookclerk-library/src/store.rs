@@ -7342,15 +7342,8 @@ pub fn now_str() -> String {
     Utc::now().to_rfc3339()
 }
 
-/// The caller's W3C `traceparent` as the text a `trace_parent` column keeps
-/// (empty outside any trace), so a queued job, event or delivery continues
-/// the trace of the code that wrote it.
 #[doc(hidden)]
-pub fn current_trace_parent() -> String {
-    bookclerk_config::trace_context::TraceParent::to_stored(
-        bookclerk_config::trace_context::current_traceparent().as_ref(),
-    )
-}
+pub use bookclerk_library_schema::store_shared::current_trace_parent;
 
 /// True when `incoming` is the same OIDC owner as `stored`.
 ///
@@ -7998,6 +7991,8 @@ test_visible_mod! {
     mod overrides;
     mod pacing;
     mod person_records;
+    mod personal_merge;
+    mod personal_request;
     mod playback;
     mod playback_request;
     mod player_cards;
@@ -8015,6 +8010,7 @@ test_visible_mod! {
     mod storage_scan;
     mod store_entities;
     mod store_feeds;
+    mod store_personal;
     mod taste_choices;
     mod taste_request;
     mod taste_rows;
@@ -8032,7 +8028,7 @@ test_visible_mod! {
     mod work_passages;
 }
 #[doc(hidden)]
-pub mod acquire_state_sql;
+pub use bookclerk_library_schema::acquire_state_sql;
 #[doc(hidden)]
 pub mod catalog_listings;
 #[doc(hidden)]

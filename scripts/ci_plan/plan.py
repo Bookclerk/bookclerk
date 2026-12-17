@@ -107,7 +107,7 @@ ABI_SYNC_PATHS = frozenset(
 # receipt-wrap vector for the isolate adapter batch helpers.
 SHARED_SDK_VECTOR_PREFIXES = (
     "fuzz/corpus/db_stream/",
-    "crates/bookclerk-library/fixtures/guest_receipt/",
+    "crates/bookclerk-library-schema/fixtures/guest_receipt/",
 )
 DOCS_PREFIX = "docs/"
 # The bookclerk.app website (Worker, generator and its tests), the brand

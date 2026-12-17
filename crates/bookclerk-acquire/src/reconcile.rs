@@ -1013,7 +1013,7 @@ mod reconcile_integration {
             .await
             .unwrap();
 
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         library
@@ -1060,7 +1060,7 @@ mod reconcile_integration {
             .await
             .unwrap();
 
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         library
@@ -1115,7 +1115,7 @@ mod reconcile_integration {
             .await
             .unwrap();
 
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         library
@@ -1156,7 +1156,7 @@ mod reconcile_integration {
 
     #[tokio::test]
     async fn storage_errors_do_not_clear_acquired_status() {
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         library
@@ -1202,7 +1202,7 @@ mod reconcile_integration {
 
     /// A library where two accounts hold the same Audible product.
     async fn two_holders() -> LibraryStore {
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         for account in ["acct", "other"] {
@@ -1463,7 +1463,7 @@ mod reconcile_integration {
             )
             .await
             .unwrap();
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         library
@@ -1665,7 +1665,7 @@ mod reconcile_integration {
     #[tokio::test]
     async fn a_named_acquire_keeps_adopted_moved_and_planned_keys_on_their_destinations() {
         use std::sync::atomic::Ordering;
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         library
@@ -1793,7 +1793,7 @@ mod reconcile_integration {
         let dir = tempdir().unwrap();
         let inner = LocalFsBackend::new(dir.path().join("books")).unwrap();
         let lists = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         library

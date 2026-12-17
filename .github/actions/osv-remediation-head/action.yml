@@ -60,10 +60,12 @@ runs:
         git fetch --quiet "$dir/head.bundle" refs/heads/osv-remediation
         # Fail closed: a remediation commit sits on github.sha and changes
         # lockfiles only (in any directory). The offending paths are not
-        # printed.
+        # printed. The list is read first: piped straight into `grep -q`,
+        # an early grep exit could fail `git diff` under pipefail and read
+        # as "nothing offending".
+        changed="$(git diff --name-only HEAD FETCH_HEAD)"
         if [[ "$(git rev-parse FETCH_HEAD^)" != "$(git rev-parse HEAD)" ]] ||
-          git diff --name-only HEAD FETCH_HEAD |
-            grep -qvE '(^|/)(Cargo\.lock|package-lock\.json)$'; then
+          grep -qvE '(^|/)(Cargo\.lock|package-lock\.json|uv\.lock)$' <<<"$changed"; then
           echo "::error::the sealed commit is not a lockfile-only change on top of github.sha"
           exit 1
         fi

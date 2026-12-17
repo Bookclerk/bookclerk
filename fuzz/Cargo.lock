@@ -54,12 +54,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cc7bb162ec39d46ab1ca8c77bf72e890535becd1751bb45f64c597edb4c8c6b3"
 
 [[package]]
+name = "alloc-no-stdlib"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2fb6cfd47bf496ff64095c20eaba0c201404ee38714d4142fcfa1dc334fcc7a"
+
+[[package]]
 name = "alloc-stdlib"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e76a019e91224d279006ff972f1e984179a6e9feb050adba6ce8274aef23195"
 dependencies = [
- "alloc-no-stdlib",
+ "alloc-no-stdlib 2.0.4",
+]
+
+[[package]]
+name = "alloc-stdlib"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b5c1865780388bfa186411ab5f247819487fc4864c6e9c3106611fa347586e1"
+dependencies = [
+ "alloc-no-stdlib 3.0.0",
 ]
 
 [[package]]
@@ -886,6 +901,7 @@ dependencies = [
  "bookclerk-genres",
  "bookclerk-intake",
  "bookclerk-library",
+ "bookclerk-library-schema",
  "bookclerk-media",
  "bookclerk-model-pack",
  "bookclerk-mp4",
@@ -903,7 +919,7 @@ dependencies = [
  "bookclerk-tags",
  "bookclerk-window-policy",
  "bookclerk-workerd",
- "brotli-decompressor",
+ "brotli-decompressor 5.0.3",
  "bytes",
  "capnp",
  "chrono",
@@ -974,24 +990,54 @@ name = "bookclerk-library"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "argon2",
  "async-trait",
  "base64 0.23.1",
  "bookclerk-config",
  "bookclerk-db-exec",
  "bookclerk-genres",
  "bookclerk-keystore",
+ "bookclerk-library-schema",
  "bookclerk-node-proto",
  "bookclerk-plugin-abi",
  "bookclerk-resolve",
+ "bookclerk-secrets",
  "bookclerk-storefront",
  "bookclerk-tags",
- "chacha20poly1305",
  "chrono",
  "email_address",
  "flate2",
  "hex",
  "hmac",
+ "rand 0.10.2",
+ "sea-orm",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tar",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "utoipa",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "bookclerk-library-schema"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.23.1",
+ "bookclerk-config",
+ "bookclerk-db-exec",
+ "bookclerk-plugin-abi",
+ "bookclerk-resolve",
+ "bookclerk-secrets",
+ "bookclerk-storefront",
+ "chrono",
+ "flate2",
+ "hex",
  "rand 0.10.2",
  "sea-orm",
  "serde",
@@ -1019,6 +1065,7 @@ dependencies = [
  "bookclerk-sandbox",
  "bookclerk-tags",
  "fdk-aac",
+ "fdk-aac-sys",
  "id3",
  "lofty",
  "mp3lame-encoder",
@@ -1095,7 +1142,7 @@ dependencies = [
  "rand 0.10.2",
  "serde",
  "serde_json",
- "sqlparser",
+ "sqlparser 0.64.0",
  "tokio",
  "tracing",
  "utoipa",
@@ -1183,7 +1230,7 @@ dependencies = [
  "toml",
  "tracing",
  "url",
- "walkdir",
+ "walkdir 3.1.1",
  "windows-sys 0.101.0",
  "zip",
 ]
@@ -1247,7 +1294,7 @@ dependencies = [
  "base64 0.23.1",
  "bookclerk-plugin-abi",
  "bookclerk-plugin-manifest",
- "brotli-decompressor",
+ "brotli-decompressor 6.4.2",
  "bytes",
  "chrono",
  "cookie",
@@ -1300,6 +1347,28 @@ dependencies = [
  "thiserror",
  "tracing",
  "windows 0.101.0",
+]
+
+[[package]]
+name = "bookclerk-secrets"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "argon2",
+ "base64 0.23.1",
+ "bookclerk-config",
+ "bookclerk-keystore",
+ "chacha20poly1305",
+ "chrono",
+ "hex",
+ "hmac",
+ "rand 0.10.2",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "thiserror",
+ "tracing",
+ "zeroize",
 ]
 
 [[package]]
@@ -1429,8 +1498,18 @@ version = "5.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a32acac15fe1967bc3986b2a6347dffc965602354ea6f450ad07e8bfd253583"
 dependencies = [
- "alloc-no-stdlib",
- "alloc-stdlib",
+ "alloc-no-stdlib 2.0.4",
+ "alloc-stdlib 0.2.4",
+]
+
+[[package]]
+name = "brotli-decompressor"
+version = "6.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "968e28b51837a735d00f25c8d10cca6ab376cec4813a65bb8eab1bbce97502c2"
+dependencies = [
+ "alloc-no-stdlib 3.0.0",
+ "alloc-stdlib 0.3.0",
 ]
 
 [[package]]
@@ -2009,7 +2088,7 @@ dependencies = [
  "log",
  "object_store",
  "parking_lot 0.13.0",
- "sqlparser",
+ "sqlparser 0.63.0",
  "tempfile",
  "tokio",
  "url",
@@ -2084,7 +2163,7 @@ dependencies = [
  "log",
  "num-traits",
  "object_store",
- "sqlparser",
+ "sqlparser 0.63.0",
  "tokio",
  "uuid",
  "web-time",
@@ -2254,7 +2333,7 @@ dependencies = [
  "itertools 0.15.0",
  "serde",
  "serde_json",
- "sqlparser",
+ "sqlparser 0.63.0",
 ]
 
 [[package]]
@@ -2593,7 +2672,7 @@ dependencies = [
  "indexmap",
  "log",
  "regex",
- "sqlparser",
+ "sqlparser 0.63.0",
 ]
 
 [[package]]
@@ -3697,7 +3776,7 @@ dependencies = [
  "log",
  "simd_cesu8",
  "thiserror",
- "walkdir",
+ "walkdir 2.5.0",
  "windows-link 0.2.1",
 ]
 
@@ -4228,7 +4307,7 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
- "walkdir",
+ "walkdir 2.5.0",
  "wasm-bindgen-futures",
  "web-time",
  "windows-sys 0.61.2",
@@ -5661,7 +5740,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3679862809bd1f92e563cf6fd820e28f39135303668001c10331d5027183e8b4"
 dependencies = [
  "log",
- "sqlparser_derive",
+ "sqlparser_derive 0.6.0",
+]
+
+[[package]]
+name = "sqlparser"
+version = "0.64.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92e0d273b4f8ddd14a35ed36862acbc9cc96cec578e36ee1881a9d42e0e0f2c8"
+dependencies = [
+ "log",
+ "sqlparser_derive 0.7.0",
 ]
 
 [[package]]
@@ -5669,6 +5758,17 @@ name = "sqlparser_derive"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2905ae8e8148d8f7f5748ea95d1e949fa4fc1d7f5161547b758ad118b2e4b0aa"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "sqlparser_derive"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5fa4939c717eaef717f244768d35a5f93c62e1d440865097d2edef7d86ddb7e0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -6779,6 +6879,18 @@ checksum = "29790946404f91d9c5d06f9874efddea1dc06c5efe94541a7d6863108e3a5e4b"
 dependencies = [
  "same-file",
  "winapi-util",
+]
+
+[[package]]
+name = "walkdir"
+version = "3.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d99cfc326f8bdfc7d9b8db9c2f02873a493eb56853f75a568893b4a9eaa843c2"
+dependencies = [
+ "cc",
+ "libc",
+ "same-file",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

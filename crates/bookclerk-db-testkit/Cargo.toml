@@ -12,7 +12,7 @@ publish = false
 [dependencies]
 async-trait.workspace = true
 bookclerk-db-exec.workspace = true
-bookclerk-library = { workspace = true, features = ["test-support"] }
+bookclerk-library-schema = { workspace = true, features = ["test-support"] }
 bookclerk-plugin-abi = { workspace = true, features = ["host"] }
 bookclerk-plugin-database-sqlite = { workspace = true, features = ["host-helpers"] }
 bookclerk-workerd.workspace = true

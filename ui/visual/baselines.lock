@@ -4,9 +4,9 @@
 # writes it. Entries stay sorted and apart, so pull requests that change
 # different screenshots merge without conflicts.
 
-desktop/app--accounts--dark.png b937f5ea9b33fca07511687d2a551cc5696155db
+desktop/app--accounts--dark.png a12e1ba53e5b66f86debfb097546a7a79d5cc749
 
-desktop/app--accounts--light.png b937f5ea9b33fca07511687d2a551cc5696155db
+desktop/app--accounts--light.png a12e1ba53e5b66f86debfb097546a7a79d5cc749
 
 desktop/app--add-branch--dark.png 41bfddffbe6cbf7dbd23e52a10df0bcdc293510c
 
@@ -684,9 +684,9 @@ desktop/website--security--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 desktop/website--security--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
-phone/app--accounts--dark.png a8224836f7fcd67a25f87becfa170e0c707efbb6
+phone/app--accounts--dark.png a12e1ba53e5b66f86debfb097546a7a79d5cc749
 
-phone/app--accounts--light.png a8224836f7fcd67a25f87becfa170e0c707efbb6
+phone/app--accounts--light.png a12e1ba53e5b66f86debfb097546a7a79d5cc749
 
 phone/app--add-branch--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
 
@@ -706,17 +706,17 @@ phone/app--author-page--light.png f50db2d06c63708a0b632d4861d4a5774276a784
 
 phone/app--book-details--dark.png 4979b12439c033db62c5079877121c66f9f1306a
 
-phone/app--book-details--full--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/app--book-details--full--dark.png a12e1ba53e5b66f86debfb097546a7a79d5cc749
 
-phone/app--book-details--full--light.png 848049e0f6fa4ec963639f501ae41f9472039bc9
+phone/app--book-details--full--light.png a12e1ba53e5b66f86debfb097546a7a79d5cc749
 
 phone/app--book-details--light.png 4979b12439c033db62c5079877121c66f9f1306a
 
 phone/app--book-details-store-genres--dark.png e076fcf051bc9962e2705df591ea1d0f8fa97f4f
 
-phone/app--book-details-store-genres--full--dark.png e076fcf051bc9962e2705df591ea1d0f8fa97f4f
+phone/app--book-details-store-genres--full--dark.png a12e1ba53e5b66f86debfb097546a7a79d5cc749
 
-phone/app--book-details-store-genres--full--light.png 848049e0f6fa4ec963639f501ae41f9472039bc9
+phone/app--book-details-store-genres--full--light.png a12e1ba53e5b66f86debfb097546a7a79d5cc749
 
 phone/app--book-details-store-genres--light.png e076fcf051bc9962e2705df591ea1d0f8fa97f4f
 

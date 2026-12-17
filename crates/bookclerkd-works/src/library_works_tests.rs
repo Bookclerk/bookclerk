@@ -662,6 +662,7 @@ async fn the_detail_carries_the_callers_state_and_every_holder() {
     let json = serde_json::to_value(detail_json(
         detail,
         Some(state),
+        None,
         true,
         &app.covers,
         &StoreIds::from([

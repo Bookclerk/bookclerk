@@ -2,8 +2,9 @@
 //!
 //! Default `[database]` backend for Bookclerk: opens `library.db` under
 //! `$BOOKCLERK_FILES_DIR` and exposes a SeaORM proxy. The host applies schema
-//! after connect. Prefer [`open_store`] from tests; guests speak the DB ABI
-//! through `bookclerk-plugin-sdk`.
+//! after connect. Tests open a library store through
+//! `bookclerk-db-testkit-store`; guests speak the DB ABI through
+//! `bookclerk-plugin-sdk`.
 
 // Pre-existing sites, grandfathered until fixed: https://github.com/Bookclerk/bookclerk/issues/284
 #![allow(
@@ -19,6 +20,6 @@ pub mod plugin;
 pub mod sqlite;
 mod vfs;
 
-pub use sqlite::{checkpoint_open_databases, drop_unit_files, open, open_memory_unmigrated};
 #[cfg(feature = "host-helpers")]
-pub use sqlite::{open_memory, open_store, open_store_memory};
+pub use sqlite::open_memory;
+pub use sqlite::{checkpoint_open_databases, drop_unit_files, open, open_memory_unmigrated};

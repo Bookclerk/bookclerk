@@ -93,6 +93,7 @@ pub fn portal_spa_routes() -> OpenApiRouter<PortalState> {
         .routes(routes!(connections))
         .routes(routes!(revoke_connection))
         .routes(routes!(set_connection_pace))
+        .routes(routes!(set_connection_personal_sync))
         // Browser sign-ins the library serves for storefronts.
         .routes(routes!(
             super::sign_in::sign_in_page,
@@ -917,6 +918,18 @@ async fn connections(
         // plugin is not deployed here — only new connect/login needs it.
         let content = find_source(&state, &link.plugin_key).await;
         let source_enabled = content.is_some();
+        let personal_sync = match content.as_ref() {
+            Some(content) => {
+                personal_sync_view(
+                    &library,
+                    content.as_ref(),
+                    &link.plugin_key,
+                    &link.account_id,
+                )
+                .await?
+            }
+            None => None,
+        };
         let pace = pace_view(
             &library,
             &link.plugin_key,
@@ -940,9 +953,175 @@ async fn connections(
                 logo: (state.image_src)(b.logo_href()).unwrap_or_default(),
             }),
             pace,
+            personal_sync,
         });
     }
     Ok(Json(ConnectionsResponse { connections }))
+}
+
+/// The patron's own state that syncs with one store account, for the
+/// Accounts page (`docs/adr/store-personal-state.md`).
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+struct PersonalSyncView {
+    /// Whether position, finished, ratings and reviews sync with the
+    /// account.
+    #[schema(example = true)]
+    enabled: bool,
+    /// The fields Bookclerk reads from the store: `position`, `finished`,
+    /// `ratings`, `review`.
+    #[schema(example = json!(["position", "finished", "ratings", "review"]))]
+    reads: Vec<&'static str>,
+    /// The fields Bookclerk writes to the store. A review is written only
+    /// when the patron ticks "Also post on the store" for it.
+    #[schema(example = json!(["position", "finished", "ratings", "review"]))]
+    writes: Vec<&'static str>,
+    /// When the last pull finished (RFC 3339).
+    #[schema(example = "2026-12-16T04:00:00Z")]
+    pulled_at: Option<String>,
+    /// When the last push finished (RFC 3339).
+    #[schema(example = "2026-12-16T04:01:00Z")]
+    pushed_at: Option<String>,
+    /// Why the last sync failed, when it did.
+    #[schema(example = json!(null))]
+    last_error: Option<String>,
+}
+
+/// The names of the fields `fields` declares.
+fn personal_field_names(fields: &bookclerk_plugin_abi::PersonalFields) -> Vec<&'static str> {
+    [
+        (fields.position, "position"),
+        (fields.finished, "finished"),
+        (fields.ratings, "ratings"),
+        (fields.review, "review"),
+    ]
+    .into_iter()
+    .filter_map(|(on, name)| on.then_some(name))
+    .collect()
+}
+
+/// The personal-state sync of one account, or `None` when its store syncs
+/// none.
+///
+/// # Errors
+///
+/// Returns the library error.
+async fn personal_sync_view(
+    library: &bookclerk_library::LibraryStore,
+    content: &dyn ContentSource,
+    plugin_key: &str,
+    account_id: &str,
+) -> Result<Option<PersonalSyncView>, PortalError> {
+    let support = content.personal_state_support();
+    if !support.any() {
+        return Ok(None);
+    }
+    let status = library.personal_sync_status(plugin_key, account_id).await?;
+    Ok(Some(PersonalSyncView {
+        enabled: status.enabled,
+        reads: personal_field_names(&support.reads),
+        writes: personal_field_names(&support.writes),
+        pulled_at: status.pulled_at.map(seconds_rfc3339),
+        pushed_at: status.pushed_at.map(seconds_rfc3339),
+        last_error: status.last_error,
+    }))
+}
+
+/// `at` as RFC 3339 text to the second, in UTC.
+fn seconds_rfc3339(at: chrono::DateTime<chrono::Utc>) -> String {
+    at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+/// Largest body `set_connection_personal_sync` reads, in bytes.
+const MAX_PERSONAL_SYNC_BODY_BYTES: usize = 256;
+
+/// Body of the personal-sync route.
+// Describes the body for the API document; the route reads it with
+// `bookclerk_library::parse_personal_sync_request`.
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct PersonalSyncRequestBody {
+    /// Whether the account's position, finished, ratings and reviews sync.
+    #[schema(example = false)]
+    enabled: bool,
+}
+
+/// Turns the sync of the caller's own listening position, finished flags,
+/// ratings and reviews with one of their store accounts on or off.
+///
+/// On by default for a store that declares personal-state fields; a review
+/// is still posted only when the patron ticks "Also post on the store".
+#[utoipa::path(
+    operation_id = "portal_set_connection_personal_sync",
+    post,
+    path = "/sources/{source}/connections/{account_id}/personal-sync",
+    params(("source" = String, Path, description = "Source plugin id or PluginKey."), ("account_id" = String, Path, description = "Store account id.")),
+    request_body(content = PersonalSyncRequestBody, content_type = "application/json"),
+    security(("portalSession" = [])),
+    responses(
+        (status = 200, description = "The switch was stored; the account's sync as it now stands.", body = PersonalSyncView),
+        (status = 400, description = "The body is not `{\"enabled\": true|false}`, the account is not linked to this identity, or its store syncs no personal state.", body = PortalErrorBody, examples(
+            ("invalid" = (summary = "Not a boolean.", value = json!({"error": "invalid input: personal-sync body: invalid type: string \"yes\", expected a boolean at line 1 column 16"}))),
+            ("not_linked" = (summary = "No link between this identity and the account.", value = json!({"error": "account not linked to this identity"}))),
+            ("unsupported" = (summary = "The store syncs nothing.", value = json!({"error": "this store syncs no personal state"}))),
+        )),
+        (status = 401, description = "The caller is not signed in, or the portal session expired.", body = PortalErrorBody, examples(
+            ("not_signed_in" = (summary = "No portal session cookie.", value = json!({"error": "not signed in"}))),
+            ("session_expired" = (summary = "The cookie names a session that is gone.", value = json!({"error": "session expired"}))),
+        )),
+        (status = 413, description = "The body is longer than 256 bytes.", body = PortalErrorBody, example = json!({"error": "the body is at most 256 bytes"})),
+        (status = 415, description = "The request did not declare an `application/json` body.", body = PortalErrorBody, examples(
+            ("not_json" = (summary = "No JSON Content-Type.", value = json!({"error": "the body must be sent as application/json"}))),
+        )),
+    ),
+)]
+async fn set_connection_personal_sync(
+    State(state): State<PortalState>,
+    headers: HeaderMap,
+    Path((source, account_id)): Path<(String, String)>,
+    body: axum::body::Body,
+) -> Result<Json<PersonalSyncView>, PortalError> {
+    let identity = require_identity(&state, &headers).await?;
+    let declared_json = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"));
+    if !declared_json {
+        return Err(PortalError::not_json());
+    }
+    let body = axum::body::to_bytes(body, MAX_PERSONAL_SYNC_BODY_BYTES)
+        .await
+        .map_err(|_| PortalError::too_large(MAX_PERSONAL_SYNC_BODY_BYTES))?;
+    let enabled = bookclerk_library::parse_personal_sync_request(&body)
+        .map_err(|err| PortalError::bad(format!("invalid input: {err}")))?;
+    let library = state.library_snapshot().await;
+    let links = library.list_account_links(identity.id).await?;
+    let Some(link) = links.iter().find(|l| {
+        l.account_id == account_id
+            && (l.plugin_key == source || l.source.eq_ignore_ascii_case(&source))
+    }) else {
+        return Err(PortalError::bad("account not linked to this identity"));
+    };
+    // A store with nothing to sync has no switch: refuse before writing.
+    let Some(content) = find_source(&state, &link.plugin_key)
+        .await
+        .filter(|content| content.personal_state_support().any())
+    else {
+        return Err(PortalError::bad("this store syncs no personal state"));
+    };
+    library
+        .set_personal_sync_enabled(&link.plugin_key, &link.account_id, enabled)
+        .await?;
+    personal_sync_view(
+        &library,
+        content.as_ref(),
+        &link.plugin_key,
+        &link.account_id,
+    )
+    .await?
+    .map(Json)
+    .ok_or_else(|| PortalError::bad("this store syncs no personal state"))
 }
 
 /// How fast Bookclerk downloads from one store account when it starts the
@@ -1197,6 +1376,10 @@ struct ConnectionInfo {
     /// How fast Bookclerk downloads from this account when it starts the
     /// downloads itself.
     pace: PaceView,
+    /// The patron's own state that syncs with this account; absent when
+    /// its store syncs none or its plugin is not deployed here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    personal_sync: Option<PersonalSyncView>,
 }
 
 /// Marks a store account revoked, signs it out, deletes its stored credentials, then unlinks it.

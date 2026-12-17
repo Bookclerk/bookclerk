@@ -50,8 +50,9 @@ use crate::entities::{
     plugin_placements, plugin_schemas, plugin_versions, plugin_webhooks, portal_identities,
     portal_sessions, recovery_codes, recovery_notices, recovery_policy, remote_plugin_consents,
     resolution_conflicts, resolution_overrides, saved_filters, security_audit_events, series,
-    series_entries, series_identifiers, store_listings, title_request_sources, title_requests,
-    user_invites, user_preferences, user_title_state, user_work_tags, users, webauthn_challenges,
+    series_entries, series_identifiers, store_listings, store_personal_baseline,
+    store_personal_sync, title_request_sources, title_requests, user_invites, user_preferences,
+    user_reviews, user_title_state, user_work_tags, users, webauthn_challenges,
     webauthn_credentials, window_book_parts, window_books, work_identifiers, work_tags,
     work_text_parts, works,
 };
@@ -333,6 +334,9 @@ macro_rules! copied_entities {
         $each!(title_requests);
         $each!(title_request_sources);
         $each!(user_title_state);
+        $each!(user_reviews);
+        $each!(store_personal_sync);
+        $each!(store_personal_baseline);
         $each!(patron_follows);
         $each!(person_links);
         $each!(person_records);

@@ -27,9 +27,11 @@ lists genres, audiences (such as *Teen*), forms and themes, with each
 genre's narrower ones under it, and choosing one includes the narrower
 ones. A book's page shows its genres; **What the stores say** under them
 lists each store's own words. Open a book to mark it
-  finished, rate it (overall, story and narration) and give it your own
+  finished, rate it (overall, story and narration), write a review and give it your own
   tags under **Your copy**; these are yours alone, even when you share a
-  store account. Press **Play** on a book to listen to it; books you are
+  store account. Tick **Also post on** the store to send the review to
+  your store account too (see
+  [Keep your place in step with the store](stores.md#keep-your-place-in-step-with-the-store)). Press **Play** on a book to listen to it; books you are
   part way through are on the **Continue listening** shelf at the top. See
   [Listen in the web app](listening.md). Switch from **Titles** to
   **Series**, **Authors** or **Narrators** to browse the library by them;

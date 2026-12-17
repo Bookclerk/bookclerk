@@ -333,7 +333,7 @@ mod tests {
     #[tokio::test]
     async fn a_batch_places_misses_and_fails() {
         {
-            let store = bookclerk_plugin_database_sqlite::open_store_memory()
+            let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
                 .await
                 .unwrap();
             let now = Utc::now();

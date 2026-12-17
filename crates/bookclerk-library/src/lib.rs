@@ -35,52 +35,52 @@ macro_rules! test_visible_mod {
     )*};
 }
 
-mod atomic_ops;
+use bookclerk_library_schema::atomic_ops;
 mod atomic_txn;
 mod backend_migrate;
 #[cfg(not(feature = "test-support"))]
-mod backup;
+use bookclerk_library_schema::backup;
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
-pub mod backup;
-mod binding_schema;
-pub mod column_read;
-pub mod commit_signal;
+pub use bookclerk_library_schema::backup;
+use bookclerk_library_schema::binding_schema;
+pub use bookclerk_library_schema::column_read;
+pub use bookclerk_library_schema::commit_signal;
 #[doc(hidden)]
 pub mod config_documents;
 pub use bookclerk_secrets::database_credential;
 mod db_atomic;
 pub mod email;
-pub mod entities;
+pub use bookclerk_library_schema::entities;
 #[doc(hidden)]
-pub mod error;
+pub use bookclerk_library_schema::error;
 #[doc(hidden)]
-pub mod host_schema;
+pub use bookclerk_library_schema::host_schema;
 mod in_process_atomic;
-pub mod library_link;
-pub use bookclerk_secrets::master_key;
-pub use bookclerk_secrets::master_key_recovery;
-pub mod migrations;
+pub use bookclerk_library_schema::library_link;
+pub use bookclerk_library_schema::migrations;
 /// Public library DTOs and status enums (`AcquireStatus`, prefs) re-exported from this crate.
 #[doc(hidden)]
-pub mod models;
+pub use bookclerk_library_schema::models;
+pub use bookclerk_secrets::master_key;
+pub use bookclerk_secrets::master_key_recovery;
 mod named_atomic;
 pub mod notifications;
 pub mod operator_token;
 pub mod pacing;
+pub use bookclerk_library_schema::proxy_txn;
 pub use bookclerk_secrets::password;
-pub mod proxy_txn;
 pub mod quality;
-pub use bookclerk_secrets::recovery_code;
 #[doc(hidden)]
-pub mod schema_state;
-mod schema_walk;
+pub use bookclerk_library_schema::schema_state;
+use bookclerk_library_schema::schema_walk;
+pub use bookclerk_secrets::recovery_code;
 pub mod scope;
 #[path = "secrets_table.rs"]
 pub mod secrets;
 mod session_client;
 /// Host-owned generic SQL atomic plans for database adapters.
-pub mod sql_plan;
+pub use bookclerk_library_schema::sql_plan;
 #[doc(hidden)]
 pub mod store;
 #[doc(hidden)]
@@ -278,6 +278,14 @@ pub use store::{
     listening::{ListeningIdentifiers, ListeningMatch, ListeningProgressWrite},
     overrides::{ConflictCursor, PinOutcome, ResolutionConflict, MAX_CONFLICT_PAGE},
     pacing::{AccountPaceState, DownloadId, DownloadStarter},
+    personal_merge::{
+        plan_title, Agreed, LocalPersonal, Observed, PersonalBaseline, PersonalPull, PulledTimes,
+        Ratings, Review, TitlePlan,
+    },
+    personal_request::{
+        parse_personal_sync_request, parse_review_request, parse_work_state_review, CheckedReview,
+        CheckedReviewEdit, ReviewEdit, ReviewRequest,
+    },
     playback::{
         reaches_end, Bookmark, NewPlaybackSession, PlaybackChange, PlaybackEdition, PlaybackEvent,
         PlaybackMs, PlaybackProgress, PlaybackProgressEdit, PlaybackSession, PlaybackSync,
@@ -311,6 +319,10 @@ pub use store::{
     set_dispatch_chunk_for_test,
     store_entities::{
         FillTarget, RelationKind, StoreEntityKey, StoreEntityKindKey, StoreEntityProfile,
+    },
+    store_personal::{
+        LocalStamps, PersonalSyncRun, PersonalSyncStatus, PersonalSyncTarget, PersonalTitle,
+        PulledFields, UserReview, MAX_USER_REVIEW_BYTES, MAX_USER_REVIEW_TITLE_BYTES,
     },
     usage::{next_usage_day, usage_day},
     user_title_state::{FieldEdit, UserStateEdit},

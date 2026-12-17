@@ -2,9 +2,10 @@
 //!
 //! What belongs here: the node API that branches, clerks and hosts reach
 //! (enrollment, the node socket, offers, copies, uploads, the node API's
-//! TLS listener) and the relay ingress. The route table that serves these
-//! handlers is built in `bookclerkd`, and the tests that drive it stay
-//! there (its `router` test target). The node-to-node frames and request bodies it
+//! TLS listener) and the relay ingress. It registers its own routes
+//! (`routes::route_groups`; the node API's own router is `node_api::node_routes`);
+//! the daemon composes them into its router, and the tests that drive that
+//! router stay there (its `router` test target). The node-to-node frames and request bodies it
 //! takes are decoded by sans-IO functions in `bookclerk-node-proto` and
 //! `bookclerk-library`, which the fuzz targets in `fuzz/` drive.
 //!
@@ -26,6 +27,7 @@
 
 pub mod ingress;
 pub mod node_api;
+pub mod routes;
 
 // The daemon modules these files name through `crate::`, now in
 // `bookclerkd-core`.

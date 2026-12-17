@@ -208,7 +208,7 @@ jobs:
           echo "queued=$queued" >> "$GITHUB_OUTPUT"
           if [[ "$queued" == "true" ]]; then
             message="Coverage floors pull request #$pr is in the merge queue, so its branch cannot be updated. A later merge raises the floors further if its coverage allows."
-            echo "::notice title=Coverage floors::$message"
+            echo "$message"
             echo "$message" >> "$GITHUB_STEP_SUMMARY"
           fi
 

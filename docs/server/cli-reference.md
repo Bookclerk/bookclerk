@@ -59,6 +59,7 @@ Commands:
 
 - [`bookclerk library accounts`](#bookclerk-library-accounts): List configured bookstore accounts
 - [`bookclerk library set-scan`](#bookclerk-library-set-scan): Enable or disable an account for library scans (GUI: Include in library scan)
+- [`bookclerk library set-personal-sync`](#bookclerk-library-set-personal-sync): Turn on or off the sync of the linked patron's listening position, finished flags, ratings and reviews with an account (GUI: Accounts, "Sync my listening and ratings"). On by default for stores that support it
 - [`bookclerk library set-pace`](#bookclerk-library-set-pace): Show or set how fast Bookclerk downloads from an account when it starts the downloads itself (auto-acquire, upgrades, requests from other libraries). With no option, prints the account's pace
 - [`bookclerk library status`](#bookclerk-library-status): Show token validity / refresh health across sources
 - [`bookclerk library revoke-account`](#bookclerk-library-revoke-account): Remove store credentials but keep acquired books and account rows
@@ -104,6 +105,23 @@ Options:
 
 - `--source <SOURCE>`: Content source, when the same account id exists on several plugins
 - `--scan <SCAN>`: Include this account when scanning (default: true) (one of `true`, `false`)
+
+### `bookclerk library set-personal-sync`
+
+Turn on or off the sync of the linked patron's listening position, finished flags, ratings and reviews with an account (GUI: Accounts, "Sync my listening and ratings"). On by default for stores that support it
+
+```text
+bookclerk library set-personal-sync [OPTIONS] <ACCOUNT>
+```
+
+Arguments:
+
+- `<ACCOUNT>`: Account id, auth-file stem, or nickname
+
+Options:
+
+- `--source <SOURCE>`: Content source, when the same account id exists on several plugins
+- `--sync <SYNC>`: Sync the patron's own state with this account (default: true) (one of `true`, `false`)
 
 ### `bookclerk library set-pace`
 

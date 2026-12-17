@@ -117,6 +117,9 @@ a later change supersedes one, its **Status** says so.
 - [Series and contributor identity](entity-identity.md): a series or a
   person joins another record only through a store id or a work they
   share, never by name alone, and a store id merges what names made.
+- [Store state syncs both ways](store-personal-state.md): a patron's
+  position, finished mark, ratings and review sync with their store
+  account through a three-way merge; reviews post only when asked.
 - [Storefront feeds](storefront-feeds.md): storefronts publish ranked
   lists as feeds, a catalog-only storefront has no sign-in, and each feed
   with audiobook entries is a Discover shelf in list order (print and

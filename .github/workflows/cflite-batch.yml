@@ -212,12 +212,16 @@ jobs:
       - name: Mint filing token
         id: app
         if: steps.find.outputs.found == 'true' && github.ref == 'refs/heads/main'
+        # The pinned action does not declare a repository-advisories input
+        # (it would warn "Unexpected input"), but it reads every
+        # INPUT_PERMISSION-* variable, so the permission goes in as one.
+        env:
+          INPUT_PERMISSION-REPOSITORY-ADVISORIES: write
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.AUTOMATION_APP_CLIENT_ID }}
           private-key: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
           permission-contents: read
-          permission-repository-advisories: write
 
       # Every crash, a failed test oracle included, becomes a private draft
       # advisory (a maintainer confirms the severity and affected range, then
@@ -272,6 +276,9 @@ jobs:
     name: coverage report
     needs: prune
     runs-on: ubuntu-latest
+    # A finished run takes about 1.5 hours; a stalled one used to hold a
+    # runner for the full six.
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

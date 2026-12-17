@@ -379,7 +379,7 @@ side = "host"
 artifacts = ["bookclerk"]
 
 [targets.local_wake_request]
-crate = "bookclerk-library"
+crate = "bookclerk-library-schema"
 boundary = "The body of the daemon's local wake route POST /api/local/wake: which topics' workers a local CLI wakes"
 input_from = "any process on the daemon's machine (direct loopback)"
 side = "host"
@@ -1032,8 +1032,22 @@ side = "host"
 artifacts = ["bookclerk"]
 
 [targets.guest_read_relay]
-crate = "bookclerk-library"
+crate = "bookclerk-library-schema"
 boundary = "A plugin binding read relayed frame by frame, each adapter frame checked against the receipt-wrapped request"
 input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.personal_state_reply]
+crate = "bookclerk-plugin-abi"
+boundary = "A storefront's readPersonalState / writePersonalState reply: an account holder's position, finished flag, ratings, review and per-change outcomes"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.personal_request]
+crate = "bookclerk-library"
+boundary = "What a patron sends about their store sync and reviews: the review of PUT /api/library/works/{id}/state (left out, null or an object) and the body of POST /api/portal/sources/{source}/connections/{account_id}/personal-sync"
+input_from = "signed-in patron"
 side = "host"
 artifacts = ["bookclerk"]

@@ -210,7 +210,7 @@ mod tests {
     /// or an unknown book; a library with no books marks nothing.
     #[tokio::test]
     async fn search_hits_say_whether_the_library_holds_them() {
-        let store = bookclerk_plugin_database_sqlite::open_store_memory()
+        let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         let page = || {

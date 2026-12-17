@@ -32,6 +32,39 @@ class DbPluginIsolationTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
 
+    def test_store_free_packages_take_no_store_side_dependency(self) -> None:
+        mod = _load_isolation_module()
+        packages = [
+            {
+                "name": "bookclerk-db-guest",
+                "dependencies": [
+                    {"name": "bookclerk-library-schema", "kind": "dev"},
+                    {"name": "bookclerk-library", "kind": "dev"},
+                ],
+            },
+            {
+                "name": "bookclerk-db-testkit-store",
+                "dependencies": [{"name": "bookclerk-library", "kind": None}],
+            },
+        ]
+        hits = mod.store_side_hits(packages)
+        self.assertEqual(len(hits), 1, hits)
+        self.assertIn("bookclerk-db-guest: dev dependency on bookclerk-library", hits[0])
+
+    def test_shipped_roots_never_reach_a_test_database_crate(self) -> None:
+        mod = _load_isolation_module()
+        tree = (
+            "bookclerkd v0.1.0 (/w/crates/bookclerkd)\n"
+            "bookclerk-config v0.1.0 (/w/crates/bookclerk-config)\n"
+            "bookclerk-plugin-database-sqlite v0.1.0 (/w/crates/sqlite)\n"
+            "bookclerk-db-testkit-store-extra v0.1.0 (/w/x)\n"
+        )
+        self.assertEqual(
+            mod.shipped_tree_hits("bookclerkd", tree),
+            ["bookclerkd: normal/build graph reaches bookclerk-plugin-database-sqlite"],
+        )
+        self.assertEqual(mod.shipped_tree_hits("bookclerk-jail", "bookclerk-jail v0.1.0\n"), [])
+
     def test_library_production_forbids_physical_engine_and_host_sql(self) -> None:
         text = SCRIPT.read_text(encoding="utf-8")
         self.assertIn("LIBRARY_PHYSICAL_ENGINE", text)

@@ -913,6 +913,7 @@ class WorkflowTest(unittest.TestCase):
         mint = next(s for s in steps if s.get("id") == "read")
         self.assertTrue(mint["with"]["skip-token-revoke"])
         self.assertNotIn("write", json.dumps(mint["with"]))
+        self.assertEqual(mint["env"], {"INPUT_PERMISSION-REPOSITORY-ADVISORIES": "read"})
         run = next(s for s in steps if s.get("name") == "Read alerts, releases and advisories on record")["run"]
         self.assertIn("trap revoke EXIT", run)
 
@@ -927,8 +928,9 @@ class WorkflowTest(unittest.TestCase):
         self.assertNotIn("if", mint)
         self.assertEqual(
             {k: v for k, v in mint["with"].items() if k.startswith("permission-")},
-            {"permission-repository-advisories": "write"},
+            {},
         )
+        self.assertEqual(mint["env"], {"INPUT_PERMISSION-REPOSITORY-ADVISORIES": "write"})
         for step in steps:
             run = step.get("run", "")
             self.assertNotRegex(run, r"\b(cargo|npm|npx|vite)\b", step.get("name"))

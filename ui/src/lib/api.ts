@@ -370,6 +370,18 @@ export interface WorkState {
   rating_story: number | null;
   /** Space-separated tags. */
   tags: string | null;
+  /** Their review, when they wrote one. */
+  review?: WorkReview | null;
+}
+
+/** A patron's own review of a work. */
+export interface WorkReview {
+  /** Headline, at most 256 bytes. */
+  title?: string | null;
+  /** Plain text, 1 to 8192 bytes. */
+  text: string;
+  /** Whether their linked store account that holds the work also gets it. */
+  post_to_store: boolean;
 }
 
 /** One work from `GET /api/library/works/{id}`. */
@@ -415,6 +427,8 @@ export interface WorkStateEdit {
   rating_story?: number | null;
   /** Whitespace-separated tags (at most 32, each at most 64 bytes). */
   tags?: string | null;
+  /** Their review; `null` removes it. */
+  review?: WorkReview | null;
 }
 
 /**
@@ -530,6 +544,30 @@ export interface PortalConnection {
   brand?: PortalBrand;
   /** How fast Bookclerk downloads from this account when it starts the downloads itself. */
   pace: PortalPace;
+  /** The patron's own state that syncs with this account; absent when its store syncs none. */
+  personal_sync?: PortalPersonalSync;
+}
+
+/** A personal-state field a store syncs. */
+export type PersonalSyncField = "position" | "finished" | "ratings" | "review";
+
+/**
+ * Whether a patron's listening position, finished flags, ratings and reviews
+ * sync with one store account.
+ */
+export interface PortalPersonalSync {
+  /** Whether the sync runs. */
+  enabled: boolean;
+  /** Fields read from the store. */
+  reads: PersonalSyncField[];
+  /** Fields written to the store (a review only when ticked to post). */
+  writes: PersonalSyncField[];
+  /** When the last pull finished (RFC 3339). */
+  pulled_at: string | null;
+  /** When the last push finished (RFC 3339). */
+  pushed_at: string | null;
+  /** Why the last sync failed, when it did. */
+  last_error: string | null;
 }
 
 /**
@@ -4147,6 +4185,32 @@ export async function portalSetConnectionPace(
     },
   );
   return parseJson<PortalPace>(res);
+}
+
+/**
+ * Turns the sync of the caller's own position, finished flags, ratings and
+ * reviews with one of their store accounts on or off.
+ *
+ * @param source - Source id or PluginKey from {@link portalConnections}.
+ * @param accountId - Store account id from {@link portalConnections}.
+ * @param enabled - Whether the sync runs.
+ * @returns The account's sync as it now stands.
+ */
+export async function portalSetPersonalSync(
+  source: string,
+  accountId: string,
+  enabled: boolean,
+): Promise<PortalPersonalSync> {
+  const res = await fetch(
+    `/api/portal/sources/${encodeURIComponent(source)}/connections/${encodeURIComponent(accountId)}/personal-sync`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled }),
+    },
+  );
+  return parseJson<PortalPersonalSync>(res);
 }
 
 /**

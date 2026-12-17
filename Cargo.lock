@@ -1378,6 +1378,7 @@ dependencies = [
  "async-trait",
  "bookclerk-config",
  "bookclerk-control-plane",
+ "bookclerk-db-testkit-store",
  "bookclerk-enrich",
  "bookclerk-library",
  "bookclerk-media",
@@ -1440,6 +1441,7 @@ dependencies = [
  "bookclerk-acquire",
  "bookclerk-config",
  "bookclerk-control-plane",
+ "bookclerk-db-testkit-store",
  "bookclerk-discover",
  "bookclerk-enrich",
  "bookclerk-integrations",
@@ -1590,7 +1592,7 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "bookclerk-db-exec",
- "bookclerk-library",
+ "bookclerk-library-schema",
  "bookclerk-plugin-abi",
  "bookclerk-plugin-database-sqlite",
  "bookclerk-plugin-sdk",
@@ -1610,7 +1612,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "bookclerk-db-exec",
- "bookclerk-library",
+ "bookclerk-library-schema",
  "bookclerk-plugin-abi",
  "bookclerk-plugin-database-sqlite",
  "bookclerk-plugin-sdk",
@@ -1621,6 +1623,21 @@ dependencies = [
  "serde_json",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "bookclerk-db-testkit-store"
+version = "0.1.0"
+dependencies = [
+ "bookclerk-db-exec",
+ "bookclerk-db-testkit",
+ "bookclerk-library",
+ "bookclerk-plugin-abi",
+ "bookclerk-plugin-database-sqlite",
+ "rusqlite",
+ "sea-orm",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -1700,13 +1717,12 @@ dependencies = [
  "async-trait",
  "bookclerk-config",
  "bookclerk-control-plane",
- "bookclerk-db-testkit",
+ "bookclerk-db-testkit-store",
  "bookclerk-enrich",
  "bookclerk-genres",
  "bookclerk-library",
  "bookclerk-node-proto",
  "bookclerk-plugin-abi",
- "bookclerk-plugin-database-sqlite",
  "bookclerk-plugin-sdk",
  "bookclerk-resolve",
  "bookclerk-source",
@@ -1734,8 +1750,8 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "bookclerk-audible-catalog",
+ "bookclerk-db-testkit-store",
  "bookclerk-library",
- "bookclerk-plugin-database-sqlite",
  "bookclerk-plugin-sdk",
  "bookclerk-resolve",
  "chrono",
@@ -1843,16 +1859,20 @@ dependencies = [
  "base64 0.23.1",
  "bookclerk-config",
  "bookclerk-db-exec",
+ "bookclerk-db-testkit-store",
  "bookclerk-genres",
  "bookclerk-keystore",
  "bookclerk-library",
+ "bookclerk-library-schema",
  "bookclerk-node-proto",
  "bookclerk-plugin-abi",
  "bookclerk-plugin-database-sqlite",
+ "bookclerk-plugin-sdk",
  "bookclerk-resolve",
  "bookclerk-secrets",
  "bookclerk-storefront",
  "bookclerk-tags",
+ "capnp",
  "chrono",
  "email_address",
  "flate2",
@@ -1871,6 +1891,38 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "utoipa",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "bookclerk-library-schema"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.23.1",
+ "bookclerk-config",
+ "bookclerk-db-exec",
+ "bookclerk-plugin-abi",
+ "bookclerk-plugin-database-sqlite",
+ "bookclerk-resolve",
+ "bookclerk-secrets",
+ "bookclerk-storefront",
+ "chrono",
+ "flate2",
+ "hex",
+ "rand 0.10.4",
+ "rusqlite",
+ "sea-orm",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tar",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
  "utoipa",
  "uuid",
  "zeroize",
@@ -1927,9 +1979,9 @@ dependencies = [
  "anyhow",
  "bookclerk-config",
  "bookclerk-control-plane",
+ "bookclerk-db-testkit-store",
  "bookclerk-library",
  "bookclerk-naming",
- "bookclerk-plugin-database-sqlite",
  "bookclerk-plugin-host",
  "chrono",
  "flate2",
@@ -2197,12 +2249,11 @@ dependencies = [
 name = "bookclerk-plugin-database-sqlite"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "async-trait",
  "bookclerk-db-exec",
  "bookclerk-db-guest",
  "bookclerk-db-testkit",
- "bookclerk-library",
+ "bookclerk-library-schema",
  "bookclerk-plugin-abi",
  "bookclerk-plugin-sdk",
  "chrono",
@@ -2299,6 +2350,7 @@ dependencies = [
  "bookclerk-config",
  "bookclerk-control-plane",
  "bookclerk-db-exec",
+ "bookclerk-db-testkit-store",
  "bookclerk-integrations",
  "bookclerk-library",
  "bookclerk-media",
@@ -2503,8 +2555,8 @@ name = "bookclerk-search"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bookclerk-db-testkit-store",
  "bookclerk-library",
- "bookclerk-plugin-database-sqlite",
  "serde",
  "tantivy",
  "tempfile",
@@ -2919,6 +2971,7 @@ dependencies = [
  "tracing",
  "url",
  "utoipa",
+ "utoipa-axum",
  "zeroize",
 ]
 
@@ -3059,6 +3112,7 @@ dependencies = [
  "tower",
  "tracing",
  "utoipa",
+ "utoipa-axum",
  "uuid",
 ]
 

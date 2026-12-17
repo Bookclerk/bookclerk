@@ -442,8 +442,7 @@ pub struct PlaybackManifestJson {
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn get_edition_playback(
+pub(crate) async fn get_edition_playback(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -557,8 +556,7 @@ pub struct SessionJson {
         (status = 503, description = "This node's storage could not be asked; retry (`unavailable`).", body = ErrorMessage, example = json!({"error": "unavailable"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn post_session(
+pub(crate) async fn post_session(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     BoundedJson(body): BoundedJson<OpenSessionBody, MAX_PLAYBACK_BODY_BYTES>,
@@ -589,6 +587,10 @@ pub async fn post_session(
         tracing::warn!(error = %err, route = ROUTE, "no node identity to play from");
         unavailable()
     })?;
+    if let Some(work_id) = edition.work_id.as_deref() {
+        // Start where the store says the patron stopped.
+        crate::personal_sync::sync_before_play(&state, user_id, work_id).await;
+    }
     let session = library
         .open_playback_session(NewPlaybackSession {
             user_id,
@@ -721,6 +723,14 @@ async fn report(
     if close || became_finished {
         crate::live::poke(bookclerk_control_plane::LiveTopic::Playback);
     }
+    if let Some(work_id) = work_id.as_deref() {
+        let reason = if close || became_finished {
+            crate::personal_sync::SyncReason::Close
+        } else {
+            crate::personal_sync::SyncReason::Listening
+        };
+        crate::personal_sync::queue_personal_sync(state, user_id, work_id, reason);
+    }
     Ok(Json(SyncJson {
         progress: progress_json(progress, work_id),
         finished_now: became_finished,
@@ -745,8 +755,7 @@ async fn report(
         (status = 500, description = "The library could not be read or written.", body = ErrorMessage, example = json!({"error": "the listening state could not be written"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn post_session_sync(
+pub(crate) async fn post_session_sync(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -772,8 +781,7 @@ pub async fn post_session_sync(
         (status = 500, description = "The library could not be read or written.", body = ErrorMessage, example = json!({"error": "the listening state could not be written"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn post_session_close(
+pub(crate) async fn post_session_close(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -820,8 +828,7 @@ pub async fn post_session_close(
         (status = 503, description = "Storage is unavailable; retry (`unavailable`).", body = ErrorMessage, example = json!({"error": "unavailable"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn get_session_track(
+pub(crate) async fn get_session_track(
     State(state): State<Arc<AppState>>,
     AxumPath((id, index)): AxumPath<(String, String)>,
     request: Request,
@@ -926,8 +933,7 @@ pub struct ProgressPage {
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn list_progress(
+pub(crate) async fn list_progress(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(query): Query<ProgressQuery>,
@@ -1007,8 +1013,7 @@ fn checked<T>(checked: Result<T, LibraryError>, route: &str) -> Result<T, Playba
         (status = 500, description = "The library could not be read or written.", body = ErrorMessage, example = json!({"error": "the listening state could not be written"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn put_progress(
+pub(crate) async fn put_progress(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(edition_id): AxumPath<String>,
@@ -1053,6 +1058,14 @@ pub async fn put_progress(
             .await;
     }
     crate::live::poke(bookclerk_control_plane::LiveTopic::Playback);
+    if let Some(work_id) = edition.work_id.as_deref() {
+        crate::personal_sync::queue_personal_sync(
+            &state,
+            user_id,
+            work_id,
+            crate::personal_sync::SyncReason::Close,
+        );
+    }
     Ok(Json(SyncJson {
         progress: progress_json(progress, edition.work_id),
         finished_now: became_finished,
@@ -1071,8 +1084,7 @@ pub async fn put_progress(
         (status = 500, description = "The library could not be written.", body = ErrorMessage, example = json!({"error": "the listening state could not be written"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn delete_progress(
+pub(crate) async fn delete_progress(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(edition_id): AxumPath<String>,
@@ -1111,8 +1123,7 @@ pub struct BookmarksJson {
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn list_edition_bookmarks(
+pub(crate) async fn list_edition_bookmarks(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -1147,8 +1158,7 @@ pub async fn list_edition_bookmarks(
         (status = 500, description = "The library could not be read or written.", body = ErrorMessage, example = json!({"error": "the listening state could not be written"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn post_edition_bookmark(
+pub(crate) async fn post_edition_bookmark(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -1197,8 +1207,7 @@ fn no_bookmark() -> PlaybackError {
         (status = 500, description = "The library could not be written.", body = ErrorMessage, example = json!({"error": "the listening state could not be written"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn put_bookmark(
+pub(crate) async fn put_bookmark(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -1236,8 +1245,7 @@ pub async fn put_bookmark(
         (status = 500, description = "The library could not be written.", body = ErrorMessage, example = json!({"error": "the listening state could not be written"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn delete_bookmark(
+pub(crate) async fn delete_bookmark(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,

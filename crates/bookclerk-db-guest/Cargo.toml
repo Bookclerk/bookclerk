@@ -26,7 +26,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-bookclerk-library.workspace = true
+bookclerk-library-schema.workspace = true
 bookclerk-plugin-database-sqlite = { workspace = true, features = ["host-helpers"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 

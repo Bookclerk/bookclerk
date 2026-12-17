@@ -39,6 +39,7 @@ on:
       - "crates/bookclerk-storefront/**"
       - "crates/bookclerk-audible-catalog/**"
       - "crates/bookclerk-library/**"
+      - "crates/bookclerk-library-schema/**"
       - "crates/bookclerk-control-plane/**"
       - "crates/bookclerk-plugins/platform/database-sqlite/**"
       - "crates/bookclerk-window-policy/**"

@@ -77,13 +77,17 @@ jobs:
 
       - name: Mint alert-read token
         id: read
+        # The pinned action does not declare a repository-advisories input
+        # (it would warn "Unexpected input"), but it reads every
+        # INPUT_PERMISSION-* variable, so the permission goes in as one.
+        env:
+          INPUT_PERMISSION-REPOSITORY-ADVISORIES: read
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.AUTOMATION_APP_CLIENT_ID }}
           private-key: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
           permission-security-events: read
           permission-vulnerability-alerts: read
-          permission-repository-advisories: read
           # The next step revokes it as soon as the alerts are read.
           skip-token-revoke: true
 
@@ -258,11 +262,15 @@ jobs:
 
       - name: Mint advisory token
         id: app
+        # The pinned action does not declare a repository-advisories input
+        # (it would warn "Unexpected input"), but it reads every
+        # INPUT_PERMISSION-* variable, so the permission goes in as one.
+        env:
+          INPUT_PERMISSION-REPOSITORY-ADVISORIES: write
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.AUTOMATION_APP_CLIENT_ID }}
           private-key: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
-          permission-repository-advisories: write
 
       - name: Decide verdicts and file drafts
         id: decide

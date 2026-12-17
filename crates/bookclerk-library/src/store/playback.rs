@@ -419,12 +419,16 @@ pub(crate) struct ProgressStatements {
 /// finishes the edition when the row was finished or the position (the
 /// edit's, else the row's) reaches the end of the runtime (the edit's,
 /// else the row's).
+///
+/// A position the edit carries is dated `position_at` when given (the
+/// store's change time for a position the store sync pulled), else `now`.
 pub(crate) fn progress_statements(
     user_id: i64,
     edition_id: &str,
     work_id: Option<&str>,
     edit: &PlaybackProgressEdit,
     now: &str,
+    position_at: Option<&str>,
 ) -> ProgressStatements {
     let (reaches, reaches_binds) = reaches_end_sql(
         &SqlOperand::bound_or(edit.position, "position_ms"),
@@ -442,6 +446,7 @@ pub(crate) fn progress_statements(
     update_binds.extend(finished_binds());
     update_binds.extend([
         batch::text(now),
+        batch::text_opt(edit.position.map(|_| position_at.unwrap_or(now))),
         batch::text(now),
         batch::int(user_id),
         batch::text(edition_id),
@@ -467,7 +472,8 @@ pub(crate) fn progress_statements(
                  duration_ms = COALESCE(?, duration_ms), \
                  is_finished = {finished_sql}, \
                  finished_at = CASE WHEN is_finished = 0 AND {finished_sql} = 1 \
-                 THEN ? ELSE finished_at END, updated_at = ? \
+                 THEN ? ELSE finished_at END, \
+                 position_changed_at = COALESCE(?, position_changed_at), updated_at = ? \
                  WHERE user_id = ? AND edition_id = ?"
             ),
             update_binds,
@@ -548,11 +554,17 @@ fn work_finished(
             batch::text(now),
         ]
     };
-    let mut update = vec![batch::text(now), batch::int(user_id), batch::text(work_id)];
+    let mut update = vec![
+        batch::text(now),
+        batch::text(now),
+        batch::int(user_id),
+        batch::text(work_id),
+    ];
     update.extend(mark());
     let mut insert = vec![
         batch::int(user_id),
         batch::text(work_id),
+        batch::text(now),
         batch::text(now),
         batch::text(work_id),
     ];
@@ -560,16 +572,16 @@ fn work_finished(
     [
         batch::exec(
             &format!(
-                "UPDATE user_title_state SET is_finished = 1, updated_at = ? \
-                 WHERE user_id = ? AND work_id = ? AND {FINISHED_HERE}"
+                "UPDATE user_title_state SET is_finished = 1, finished_changed_at = ?, \
+                 updated_at = ? WHERE user_id = ? AND work_id = ? AND {FINISHED_HERE}"
             ),
             update,
         ),
         batch::exec(
             &format!(
                 "INSERT OR IGNORE INTO user_title_state \
-                 (user_id, work_id, is_finished, updated_at) \
-                 SELECT ?, ?, 1, ? WHERE EXISTS (SELECT 1 FROM works WHERE id = ?) \
+                 (user_id, work_id, is_finished, finished_changed_at, updated_at) \
+                 SELECT ?, ?, 1, ?, ? WHERE EXISTS (SELECT 1 FROM works WHERE id = ?) \
                  AND {FINISHED_HERE}"
             ),
             insert,
@@ -816,7 +828,7 @@ impl LibraryStore {
             mut statements,
             probe,
             browse,
-        } = progress_statements(user_id, edition_id, work_id, edit, &now);
+        } = progress_statements(user_id, edition_id, work_id, edit, &now, None);
         statements.extend(person_change(
             user_id,
             PersonKind::Progress,
@@ -914,9 +926,12 @@ impl LibraryStore {
             batch::exec(
                 "UPDATE playback_progress SET \
                  position_ms = CASE WHEN is_finished = 1 THEN 0 ELSE position_ms END, \
+                 position_changed_at = CASE WHEN is_finished = 1 AND position_ms <> 0 \
+                 THEN ? ELSE position_changed_at END, \
                  is_finished = 0, updated_at = ? \
                  WHERE user_id = ? AND edition_id = ?",
                 vec![
+                    batch::text(&now),
                     batch::text(&now),
                     batch::int(new.user_id),
                     batch::text(new.edition_id),
@@ -1023,6 +1038,8 @@ impl LibraryStore {
         progress_binds.extend(reaches_binds.iter().cloned());
         progress_binds.extend([
             batch::text(&now),
+            batch::int(sync.position.stored()),
+            batch::text(&now),
             batch::text(&now),
             batch::int(session.user_id),
             batch::text(&session.edition_id),
@@ -1078,6 +1095,8 @@ impl LibraryStore {
                      duration_ms = COALESCE(?, duration_ms), \
                      is_finished = CASE WHEN {finishes} THEN 1 ELSE is_finished END, \
                      finished_at = CASE WHEN {finishes} THEN ? ELSE finished_at END, \
+                     position_changed_at = CASE WHEN position_ms = ? \
+                     THEN position_changed_at ELSE ? END, \
                      updated_at = ? \
                      WHERE user_id = ? AND edition_id = ? AND {open_session}"
                 ),

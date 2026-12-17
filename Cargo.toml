@@ -11,6 +11,7 @@ members = [
     "crates/bookclerk-db-exec",
     "crates/bookclerk-db-guest",
     "crates/bookclerk-db-testkit",
+    "crates/bookclerk-db-testkit-store",
     "crates/bookclerk-demo-seed",
     "crates/bookclerk-desktop",
     "crates/bookclerk-dev",
@@ -23,6 +24,7 @@ members = [
     "crates/bookclerk-keystore",
     "crates/bookclerk-libav",
     "crates/bookclerk-library",
+    "crates/bookclerk-library-schema",
     "crates/bookclerk-media",
     "crates/bookclerk-media-worker",
     "crates/bookclerk-migrate",
@@ -135,6 +137,7 @@ bookclerk-intake = { path = "crates/bookclerk-intake" }
 bookclerk-db-exec = { path = "crates/bookclerk-db-exec" }
 bookclerk-db-guest = { path = "crates/bookclerk-db-guest" }
 bookclerk-db-testkit = { path = "crates/bookclerk-db-testkit" }
+bookclerk-db-testkit-store = { path = "crates/bookclerk-db-testkit-store" }
 bookclerk-keystore = { path = "crates/bookclerk-keystore" }
 # First-party plugins other members link: the SQLite adapter's host helpers
 # and the Libro.fm guest the demo seed tests drive. A plugin no member links
@@ -153,6 +156,7 @@ bookclerk-libav = { path = "crates/bookclerk-libav" }
 bookclerk-media = { path = "crates/bookclerk-media" }
 bookclerk-storage = { path = "crates/bookclerk-storage" }
 bookclerk-library = { path = "crates/bookclerk-library" }
+bookclerk-library-schema = { path = "crates/bookclerk-library-schema" }
 bookclerk-control-plane = { path = "crates/bookclerk-control-plane" }
 bookclerk-source = { path = "crates/bookclerk-source" }
 bookclerk-storefront = { path = "crates/bookclerk-storefront" }

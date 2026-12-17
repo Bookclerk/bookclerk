@@ -65,6 +65,28 @@ for host in bookclerkd bookclerk-cli bookclerk-desktop; do
   fi
 done
 
+# The in-process sqlite engine reaches a host process only in tests: the
+# test kits (`bookclerk-db-testkit`, `bookclerk-db-testkit-store`) and the
+# sqlite plugin's `host-helpers` open it in process. Shipped binaries and
+# helpers spawn the adapter guest instead, so none of them may carry a
+# database plugin crate or a test kit in its normal or build graph.
+TEST_DB_LIBS='^(bookclerk_db_testkit|bookclerk_db_testkit_store|bookclerk_plugin_database_[a-z_]+)$'
+for host in bookclerkd bookclerk-cli bookclerk-desktop bookclerk-media-worker bookclerk-jail bookclerk-workerd; do
+  # The desktop binary ships with its `window` feature; without it the
+  # binary is a stub that links no host, so check the graph that ships.
+  features=()
+  [[ "$host" == bookclerk-desktop ]] && features=(--features window)
+  tree="$(cargo tree -p "$host" "${features[@]}" -e normal,build --prefix none --format '{lib}')"
+  hits="$(grep -E "$TEST_DB_LIBS" <<<"$tree" | sort -u || true)"
+  if [[ -n "$hits" ]]; then
+    echo "FAIL: $host links an in-process database engine or test kit:" >&2
+    sed 's/^/  /' <<<"$hits" >&2
+    status=1
+  else
+    ok "$host links no database plugin crate and no database test kit"
+  fi
+done
+
 if grep -RIn --include='*.rs' 'DirectNativeDiagnostic\|direct_native_diagnostic' \
   crates/bookclerk-cli/src crates/bookclerkd/src crates/bookclerkd-*/src >/dev/null 2>&1; then
   fail "product binaries mention DirectNativeDiagnostic"
@@ -430,7 +452,7 @@ else
   ok "DatabasePluginKind::parse is bare kind tokens only"
 fi
 
-if grep -n 'adapter_plugin_key' crates/bookclerk-library/src/migrations/unreleased_ops.rs >/dev/null; then
+if grep -n 'adapter_plugin_key' crates/bookclerk-library-schema/src/migrations/unreleased_ops.rs >/dev/null; then
   ok "plugin_databases persists adapter PluginKey"
 else
   fail "plugin_databases is missing adapter_plugin_key"

@@ -55,6 +55,14 @@ const maxCheckpointBytes :UInt32 = 65536;
 const maxScanPageBooks :UInt32 = 500;
 # Maximum bytes of a scan cursor or sync token.
 const maxScanCursorBytes :UInt32 = 4096;
+# Maximum store product ids in one `ContentSource.readPersonalState` call,
+# changes in one `writePersonalState` call, and entries or outcomes in one
+# reply to either.
+const maxPersonalStateBatch :UInt32 = 50;
+# Maximum bytes of a patron's review title (`PersonalStateEntry.reviewTitle`).
+const maxReviewTitleBytes :UInt32 = 256;
+# Maximum bytes of a patron's review text (`PersonalStateEntry.reviewText`).
+const maxReviewTextBytes :UInt32 = 8192;
 # Maximum bytes of refreshed credentials a storefront hands back
 # (`ScanPage.refreshedCredentials`, `PlainFetch.refreshedCredentials`,
 # `QualityOffersResult.refreshedCredentials`,
@@ -2099,6 +2107,21 @@ interface ContentSource {
   readFeed @21 (
       params :ReadFeedParams  # Feed id, region, cursor and page size.
   ) -> (result :FeedPageReply);
+  # One account holder's own state on the store for some titles: listening
+  # position, finished flag, ratings and review. Asked only of a store that
+  # declares `CatalogCapabilities.personalReads`; the SDK default answers
+  # `unsupported`. It must not download, license or change anything.
+  readPersonalState @22 (
+      params :ReadPersonalStateParams  # Account, credential, titles or delta token.
+  ) -> (result :ReadPersonalStateReply);
+  # Save one account holder's own state on the store: the host sends only
+  # fields it merged as newer than the store's (`docs/adr/store-personal-state.md`).
+  # Asked only of a store that declares `CatalogCapabilities.personalWrites`,
+  # and only for the fields declared there; the SDK default answers
+  # `unsupported`.
+  writePersonalState @23 (
+      params :WritePersonalStateParams  # Account, credential, changes.
+  ) -> (result :WritePersonalStateReply);
 }
 
 # `remoteLibrary` entrypoint: long-running remote-library lifecycle (start /
@@ -2496,6 +2519,13 @@ struct CatalogCapabilities {
   # lists of books (bestsellers, deals, editors' picks) that the host shows
   # as Discover shelves. The host asks only stores that declare it.
   feeds @8 :Bool;
+  # The parts of a patron's own state on this store (listening position,
+  # finished flag, ratings, review) that `readPersonalState` answers. All
+  # false (the default) means the host never asks.
+  personalReads @9 :PersonalFields;
+  # The parts of a patron's own state `writePersonalState` saves on the
+  # store. All false (the default) means the host never sends changes.
+  personalWrites @10 :PersonalFields;
 }
 
 # Portal Accounts connect mode for storefronts.
@@ -5951,6 +5981,178 @@ struct ObservabilityQueryReply {
     # Why the query was refused or failed (`invalid_params` for SQL the
     # store does not run, `unsupported` for a destination that is not a
     # store).
+    err @1 :PluginError;
+  }
+}
+
+# Which parts of an account holder's own state a call or capability covers.
+struct PersonalFields {
+  # Listening position and runtime.
+  position @0 :Bool;
+  # Finished flag.
+  finished @1 :Bool;
+  # Overall, performance and story star ratings.
+  ratings @2 :Bool;
+  # Review title and text.
+  review @3 :Bool;
+}
+
+# Whether the account holder marked a title finished on the store.
+enum FinishedState {
+  # The store did not say, or the field was not asked for.
+  unknown @0;
+  # Not finished (never finished, or marked unfinished again).
+  unfinished @1;
+  # Finished.
+  finished @2;
+}
+
+# Params of `ContentSource.readPersonalState`.
+struct ReadPersonalStateParams {
+  # Account whose holder's state is read; always one of the plugin's
+  # connected accounts.
+  accountId @0 :Text;
+  # Host-loaded credential blob for `accountId`.
+  credential @1 :AccountCredential;
+  # Store product ids, as the account's scan listed them; at most
+  # `maxPersonalStateBatch`. Empty asks for every title whose state changed
+  # since `syncToken` (all titles with any state when `syncToken` is empty).
+  productIds @2 :List(Text);
+  # Opaque token from the previous reply's `syncToken`; empty for a full
+  # read. Ignored when `productIds` is not empty.
+  syncToken @3 :Text;
+  # Opaque position from the previous reply's `nextCursor`; empty on the
+  # first page. At most `maxScanCursorBytes`.
+  cursor @4 :Text;
+  # The fields the host wants; the guest may leave the rest unknown.
+  fields @5 :PersonalFields;
+}
+
+# One title's own state for the account holder on the store. Every change
+# time is unix milliseconds (UTC) when the store said when the value last
+# changed, and 0 when it did not (the host then treats a changed value as
+# changed when it read it).
+struct PersonalStateEntry {
+  # Store product id, as the account's scan listed it.
+  productId @0 :Text;
+  # Listening position in milliseconds from the start; 0 with
+  # `positionChangedAtUnixMs` 0 means unknown.
+  positionMs @1 :UInt64 $optional;
+  # When the position last changed.
+  positionChangedAtUnixMs @2 :UInt64 $optional;
+  # The recording's runtime in milliseconds when known, so the host can
+  # check the position belongs to the same timeline.
+  runtimeMs @3 :UInt64 $optional;
+  # Finished flag.
+  finished @4 :FinishedState;
+  # When the finished flag last changed.
+  finishedChangedAtUnixMs @5 :UInt64 $optional;
+  # Overall rating, 1 to 5 whole stars; 0 means unrated.
+  ratingOverall @6 :UInt32 $optional;
+  # Performance (narration) rating, 1 to 5; 0 means unrated.
+  ratingPerformance @7 :UInt32 $optional;
+  # Story rating, 1 to 5; 0 means unrated.
+  ratingStory @8 :UInt32 $optional;
+  # When any rating last changed. Three ratings of 0 with this 0 read as
+  # not reported (the host keeps its own); send it with a cleared rating.
+  ratingsChangedAtUnixMs @9 :UInt64 $optional;
+  # Review headline; at most `maxReviewTitleBytes`. Plain text.
+  reviewTitle @10 :Text $optional;
+  # Review body; at most `maxReviewTextBytes`. Plain text, never HTML.
+  reviewText @11 :Text $optional;
+  # When the review last changed.
+  reviewChangedAtUnixMs @12 :UInt64 $optional;
+}
+
+# Success payload of `ContentSource.readPersonalState`.
+struct ReadPersonalStateResult {
+  # One entry per title with state; at most `maxPersonalStateBatch`. A title
+  # asked for by id with no state on the store may be left out.
+  entries @0 :List(PersonalStateEntry);
+  # Opaque cursor for the next page; empty on the last page. At most
+  # `maxScanCursorBytes`.
+  nextCursor @1 :Text;
+  # Opaque token for the next delta read, returned on the last page of a
+  # delta or full read; empty when the store has none. At most
+  # `maxScanCursorBytes`.
+  syncToken @2 :Text;
+  # New credentials when the guest refreshed the sign-in during the call;
+  # empty otherwise. At most `maxRefreshedCredentialBytes`.
+  refreshedCredentials @3 :Data $optional;
+}
+
+# Result union of `ContentSource.readPersonalState`.
+struct ReadPersonalStateReply {
+  union {
+    # Success: entries and paging.
+    ok @0 :ReadPersonalStateResult;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# One title's change in `ContentSource.writePersonalState`.
+struct PersonalStateChange {
+  # The fields to save; the others in `entry` are ignored. Only fields the
+  # store declares in `CatalogCapabilities.personalWrites`.
+  fields @0 :PersonalFields;
+  # The values to save; `entry.productId` names the title. A rating of 0
+  # clears that rating; an empty review clears the review; a position of 0
+  # with a change time is a restart (the patron started the book over).
+  entry @1 :PersonalStateEntry;
+}
+
+# Params of `ContentSource.writePersonalState`.
+struct WritePersonalStateParams {
+  # Account whose holder's state is saved.
+  accountId @0 :Text;
+  # Host-loaded credential blob for `accountId`.
+  credential @1 :AccountCredential;
+  # The changes; at most `maxPersonalStateBatch`, one per product id.
+  changes @2 :List(PersonalStateChange);
+}
+
+# What happened to one change of `ContentSource.writePersonalState`.
+enum PersonalWriteStatus {
+  # The store did not answer for this change; the host retries it later.
+  unknown @0;
+  # The store saved every field of the change.
+  applied @1;
+  # The store refused the change (see `PersonalWriteOutcome.code`); the
+  # host does not resend it until the value changes again.
+  refused @2;
+  # The store failed for a reason that may pass (throttled, unavailable);
+  # the host retries it later.
+  failed @3;
+}
+
+# The outcome of one change of `ContentSource.writePersonalState`.
+struct PersonalWriteOutcome {
+  # Store product id of the change.
+  productId @0 :Text;
+  # What happened.
+  status @1 :PersonalWriteStatus;
+  # `PluginErrorCode` wire string when refused or failed; empty when applied.
+  code @2 :Text $optional;
+  # Human-readable reason; never a credential or the review text.
+  message @3 :Text $optional;
+}
+
+# Success payload of `ContentSource.writePersonalState`.
+struct WritePersonalStateResult {
+  # One outcome per change, in any order; a change left out is `unknown`.
+  outcomes @0 :List(PersonalWriteOutcome);
+  # New credentials when the guest refreshed the sign-in during the call;
+  # empty otherwise. At most `maxRefreshedCredentialBytes`.
+  refreshedCredentials @1 :Data $optional;
+}
+
+# Result union of `ContentSource.writePersonalState`.
+struct WritePersonalStateReply {
+  union {
+    # Success: per-change outcomes.
+    ok @0 :WritePersonalStateResult;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
     err @1 :PluginError;
   }
 }

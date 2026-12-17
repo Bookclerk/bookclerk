@@ -14,12 +14,7 @@ use crate::entities::recovery_codes;
 use crate::error::{LibraryError, Result};
 use crate::recovery_code::RecoveryCode;
 use crate::store_support::batch;
-
-/// SQL true while user `?` has a second factor: an authenticator app or at
-/// least one passkey. Recovery codes exist only alongside one.
-pub(crate) const HAS_SECOND_FACTOR: &str = "EXISTS (SELECT 1 FROM users WHERE users.id = ? \
-     AND (users.totp_enabled <> 0 OR EXISTS (SELECT 1 FROM webauthn_credentials \
-     WHERE webauthn_credentials.user_id = users.id)))";
+pub(crate) use bookclerk_library_schema::store_shared::HAS_SECOND_FACTOR;
 
 /// How a new set of codes meets the user's current one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

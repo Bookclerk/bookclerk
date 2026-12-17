@@ -500,6 +500,53 @@ pub trait ContentSource: Send + Sync {
         Ok(None)
     }
 
+    /// Which parts of an account holder's own state the store reads and
+    /// writes.
+    ///
+    /// Default: none, so the personal-state sync never asks the store.
+    fn personal_state_support(&self) -> crate::PersonalStateSupport {
+        crate::PersonalStateSupport::default()
+    }
+
+    /// `account_id`'s holder's own state on the store
+    /// (`readPersonalState`), validated against the request.
+    ///
+    /// Default: `Ok(None)` (the store reads no personal state).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SourceError::RateLimited`] when the store asked to slow
+    /// down, and another error when the credentials cannot be read, the
+    /// call fails, or its reply breaks the personal-state limits.
+    async fn read_personal_state(
+        &self,
+        scope: &SourceScope,
+        account_id: &str,
+        query: &crate::PersonalStateQuery,
+    ) -> Result<Option<bookclerk_plugin_abi::ReadPersonalStateResult>> {
+        let _ = (scope, account_id, query);
+        Ok(None)
+    }
+
+    /// Saves `changes` as `account_id`'s holder's own state on the store
+    /// (`writePersonalState`), one outcome per change, validated.
+    ///
+    /// Default: no outcomes (the store writes no personal state).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::read_personal_state`]; an error applies to the whole
+    /// batch.
+    async fn write_personal_state(
+        &self,
+        scope: &SourceScope,
+        account_id: &str,
+        changes: &[bookclerk_plugin_abi::PersonalStateChange],
+    ) -> Result<Vec<bookclerk_plugin_abi::PersonalWriteOutcome>> {
+        let _ = (scope, account_id, changes);
+        Ok(Vec::new())
+    }
+
     /// Current deals / promos for discovery shelves.
     ///
     /// Default: empty.
