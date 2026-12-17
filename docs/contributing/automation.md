@@ -214,7 +214,7 @@ GitHub App as [Dependabot auto-merge](#dependabot-auto-merge), not
 | `graphicaudio-api-probe.yml` | An `api-drift` issue; the `api-drift/graphicaudio` branch and pull request |
 | `chirp-api-probe.yml` | An `api-drift` issue; the `api-drift/chirp` branch and pull request |
 | `osv-remediate.yml` | Reads OSV code-scanning alerts; the `deps/osv-remediation` branch, pull request and auto-merge |
-| `cflite-batch.yml` | `fuzz-crash` issues for oracle failures; draft security advisories for crashes ([triage](fuzzing.md#fuzz-crash-triage)) |
+| `cflite-batch.yml` | Draft security advisories for crashes, oracle failures included ([triage](fuzzing.md#fuzz-crash-triage)) |
 | `osv-advisories.yml` | Reads OSV code-scanning and Dependabot alerts; draft security advisories ([verdicts](#osv-advisories)) |
 | `docs-publish.yml` | Commits and release tags on the `bookclerk-docs` repository ([docs publishing](#docs-publishing)) |
 | `merge-queue-requeue.yml` | Auto-merge on a pull request the queue removed only because a job never got a runner ([re-enqueue](ci.md#merge-queue-re-enqueue)) |
@@ -662,19 +662,34 @@ The verdict report records every decision:
 - the evidence behind each verdict.
 
 It never leaves the job in the clear. The `file` job sends it to the
-diagnostics collector as an `osv-advisories-report` sealed report, kept 30
-days ([ADR](../adr/sealed-ci-reports.md)). Only people with the maintain or
-admin role on the repository can read it:
+diagnostics collector as an `osv-advisories-report` sealed report
+([ADR](../adr/sealed-ci-reports.md)). Each report is a full snapshot, so
+the collector keeps only the newest one of a branch, and only while it
+needs a maintainer ([lifetimes ADR](../adr/sealed-report-lifetimes.md)):
+
+- an advisory affects a shipped artifact or still waits on call analysis;
+- a draft is open for an advisory that no longer affects anything, or
+  that no open alert on a shipped lockfile names any more (the report
+  lists those drafts so they can be closed);
+- an alert names an id OSV doesn't know, or the call analysis failed.
+
+A scan with none of those stores nothing and retires the branch's last
+report. Otherwise the new report replaces it, and is deleted after 30 days
+if no scan replaces it first. Only people with the maintain or admin role
+on the repository can read it:
 
 1. Sign in to the diagnostics dashboard and open `/sealed` (**Sealed CI
    reports**).
-2. Download the **OSV advisory verdicts** report of the run you want, and
-   unpack it with `tar -xzf <file>` in a new folder.
+2. Download the **OSV advisory verdicts** report, and unpack it with
+   `tar -xzf <file>` in a new folder.
 3. Read `report.md`.
 
 Each download is written to the dashboard's access log.
 
-Logs print counts only. A new shipped artifact, or a new lockfile, goes
+Logs print fixed lines, never counts of open alerts, affected advisories
+or filed drafts, and the upload step prints the same line whether or not the report
+was kept. Whether the web bundle and call-analysis steps ran stays
+visible, as it decides what the job builds. A new shipped artifact, or a new lockfile, goes
 into `shipped-artifacts.toml` in the pull request that adds it. Cutting the
 fix release automatically is a documented future goal, not built yet (see
 the ADR).

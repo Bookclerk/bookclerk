@@ -121,6 +121,7 @@ boundary extends it.
 | `diagnostics_lookup_reply` | The diagnostics collector's answers to a report lookup and deletion, which the daemon and CLI show the operator with issue and pull request links | `bookclerk-config::parse_lookup_reply`, `parse_delete_reply` |
 | `accept_language` | A browser's `Accept-Language`, which preselects the store on the Audible sign-in page the library serves to whoever opens it | `bookclerk-audible-catalog::marketplace_for_languages` |
 | `audible_catalog` | Audible public catalog answers (search results, titles looked up by ASIN and a title's similar titles), which the `audible` guest turns into Discover candidates with their genres and author ASINs, and host enrichment reads for ASINs | `bookclerk-audible-catalog::parse_catalog_products` |
+| `audible_personal` | Audible's signed replies about the account holder's own state (last positions, finished marks, their own review and the answer to a review save), which the `audible` guest's `readPersonalState` and `writePersonalState` turn into the patron's position, finished marks, star ratings and review; the oracle also builds reply entries from the parsed answers the way the guest does and runs them through the host's reply check (the guest's own assembly, such as runtime conversion and field selection, is covered by its unit tests) | `bookclerk-audible-catalog::personal` (`parse_last_positions`, `parse_finished_page`, `parse_user_review`, `review_saved`) |
 | `audible_series` | Audible's catalog reply for a series product, whose child books and series positions the `audible` guest's `listSeries` hands the catalog fill | `bookclerk-audible-catalog::parse_series_listing` |
 | `download_resume` | A store CDN's `Content-Range` and status when a guest resumes an interrupted download, which decide whether the body is appended to the bytes already on disk | `bookclerk-plugin-sdk::resume` (`parse_content_range`, `next_step`) |
 | `html_parse` | A store's HTML page as a storefront guest reads it: the tree the reader builds (implied ends, void and raw text elements, references, the depth cap) and the elements a selector picks | `bookclerk-plugin-sdk::html` |
@@ -2302,23 +2303,25 @@ for a copy restored from the workflow's cache as for a download.
 ### Sealed CI reports (Python)
 
 - **Collector and token answers** (`parse_token_answer`,
-  `parse_upload_answer`, `refusal_text` and `unpack` in
-  `scripts/sealed_report.py`). The fuzzing and OSV advisory workflows send
+  `parse_upload_answer`, `parse_unkept_answer`, `refusal_text` and
+  `unpack` in `scripts/sealed_report.py`). The fuzzing and OSV advisory workflows send
   their private output to the diagnostics collector
   ([ADR](../adr/sealed-ci-reports.md)). The client reads GitHub's identity
   token answer, the collector's answer to an upload, a refusal from the
   collector or Cloudflare's edge (summarized into the public job log), and
   the archive it reads back.
   - Test and corpus: `scripts/tests/test_sealed_report.py`,
-    `scripts/tests/sealed_report_corpus/` (`token/`, `upload/`, `origin/`,
-    `refusal/`),
+    `scripts/tests/sealed_report_corpus/` (`token/`, `upload/`, `unkept/`,
+    `origin/`, `refusal/`),
     replayed and mutated as bytes, plus an upload and read-back against a
     local stand-in.
   - Oracle: a token only when `value` splits into three non-empty
     base64url segments within 8 KiB; an upload answer only when its `id` is
     a lowercase version-4 UUID checked group by group, its `kind` is the
     one sent, `expires_at` is a positive integer (not a boolean) and `url`
-    is exactly `<origin>/sealed/<id>`. An edge body of `error code: NNNN`
+    is exactly `<origin>/sealed/<id>`. An answer to an upload the
+    collector did not keep only when it is an object with exactly `kept`
+    (the boolean `false`) and `kind` (the one sent). An edge body of `error code: NNNN`
     with three to five ASCII digits is logged as
     `edge refusal, error code NNNN`; a collector refusal is logged as its
     `error` and `reason` when each is 1 to 80 characters of lowercase
@@ -2394,6 +2397,28 @@ The tests and corpora live in `tools/diagnostics-collector/`.
   - The report body, up to 32 MiB, is encrypted and stored as it came. It
     is also unpacked once to index it for agents, by the sealed archive
     reader and index under [Diagnostics MCP server](#diagnostics-mcp-server).
+- **Sealed report lifetimes** (`parseSealedMeta`, `decodeAdvisoryPage`,
+  `nextPageUrl`, `trackRecords` and `parseRecords` in `sealed-meta.ts`).
+  An upload's `X-Sealed-Meta` header decides whether the collector keeps
+  the report and which crash signatures it tracks. GitHub's repository
+  advisory listing and its `Link` header decide when a triage report is
+  deleted ([ADR](../adr/sealed-report-lifetimes.md)).
+  - Test and corpora: `sealed-meta.fuzz.test.ts`, `corpus/sealed_meta/`,
+    `corpus/advisory_page/` and `corpus/link_header/`; `sealed.test.ts`
+    checks the routes and the cron.
+  - Oracles: written with character walks and string searches instead of
+    the module's patterns. A header is accepted only as at most 8 KiB of a
+    JSON object with a boolean `actionable`, an optional boolean `retires`
+    and at most 64 distinct 64-digit lowercase hex `signatures`, and no
+    other key; an absent header reads as actionable, retiring, with no
+    signatures. An advisory is read only with
+    a well-formed GHSA ID, a known state and a string description of at
+    most 64 KiB; its signatures are the markers found by search, each
+    once, and its end is `closed_at` or `published_at` by state. A next
+    page is followed only from a `rel="next"` entry whose URL stays under
+    the listing's own path. A report's expiry is its kind's cap unless
+    every signature is on an advisory and all of those have ended; then it
+    is the smaller of the cap and the latest end plus the grace.
 - **Usage check-in body** (`parseCheckin` in `checkin.ts`). It is the body
   anyone can send to `POST /checkin`, and decides what a check-in row
   stores and which install ID is hashed into the install key.
@@ -3961,10 +3986,10 @@ instead of fuzzing with the stock lookup. Bump the image as described in
 [Run-fuzzers image](#run-fuzzers-image), then re-test.
 
 > [!IMPORTANT]
-> A crash found by the scheduled run is handled as a security report,
-> unless it is a failed oracle, which is filed as an issue. Either way, fix
-> it first, then land its reproducer as `fuzz/corpus/<target>/regression_*`
-> in the fixing pull request.
+> A crash found by the scheduled run, a failed oracle included, is handled
+> as a security report: it is filed as a private draft advisory. Fix it
+> first, then land its reproducer as `fuzz/corpus/<target>/regression_*` in
+> the fixing pull request.
 
 The build config lives in `.clusterfuzzlite/` (`Dockerfile`, `build.sh`,
 `project.yaml`). `build.sh` packages every target `cargo fuzz list`
@@ -4067,7 +4092,12 @@ Instead:
      passes. Any other error fails it.
 2. **Seal the crashes.** When `batch` kept crashes, it sends them with its
    log to the diagnostics collector as a `fuzz-crashes` sealed report
-   (`scripts/sealed_report.py`), kept 7 days. See
+   (`scripts/sealed_report.py`). That report only hands the crashes to the
+   `triage` job: once the run's triage report is stored it leaves the
+   Sealed reports page, but it stays readable to its own run (for a
+   re-run) and is deleted only after 7 days. When the reproduce step
+   failed, or a crash's target binary was missing so it was never tried,
+   it stays listed too. See
    [Reading sealed reports](#reading-sealed-reports).
 3. **Reproduce and classify.** `triage` reads the crashes back from the
    collector (allowed only within the same run), rebuilds the fuzzers from
@@ -4079,29 +4109,41 @@ Instead:
    - classified as a sanitizer error, panic, stack overflow, out of memory,
      timeout, leak, fatal signal, or unknown;
    - marked as a failed oracle when the panic is raised from code under
-     `fuzz/`, which decides how it is filed;
+     `fuzz/`, which changes how its advisory is worded;
    - deduplicated by target, kind and the top three frames of the code
      under test. A crash with no usable frames, such as a wall-clock
      timeout, is keyed by its input instead, so unrelated ones stay apart.
 
-   The output goes to the collector as a `fuzz-triage` sealed report, kept
-   90 days.
+   The output goes to the collector as a `fuzz-triage` sealed report, with
+   the signatures of the crashes that reproduced
+   (`fuzz-crash-triage.py meta`). When nothing reproduced, the collector
+   doesn't keep it. Otherwise it keeps it while any draft advisory for
+   those signatures is open, then 14 more days, and 90 days at most
+   ([ADR](../adr/sealed-report-lifetimes.md)).
 4. **File.** `fuzz-crash-triage.py file`, with the
    [automation App](automation.md#automation-app) token, files each
    signature not already on record. A signature is on record when a hidden
    `<!-- fuzz-crash-signature: … -->` marker is in any repository
-   advisory, or in a `fuzz-crash` issue that is open or was closed as not
-   planned or duplicate. See [What gets filed](#what-gets-filed).
+   advisory. See [What gets filed](#what-gets-filed). If GitHub refuses to
+   refresh an existing draft, the step still files the rest, then fails
+   with a fixed line; re-run the job to retry (the crashes report of the
+   run stays readable to it for 7 days).
+
+Every step prints the same fixed line to the public job log whatever it
+found. Counts of unique crashes or filed drafts would tell anyone that an
+unfixed crash exists. The batch log still shows how many crash files were
+kept, and whether the seal and triage steps ran.
 
 ### What gets filed
 
-- **A draft security advisory** for every crash that isn't an oracle
-  failure, before the first release too. Drafts are private, and filing
-  them proves the path. A maintainer reviews and publishes.
-- **An issue** for a failed oracle (a panic raised from
-  `fuzz/fuzz_targets/` or `fuzz/oracles/`). That is a bug rather than a
-  vulnerability. The issue names the target, its boundary and the sealed
-  triage report's dashboard page.
+- **A draft security advisory** for every crash, before the first release
+  too. Drafts are private, and filing them proves the path. A maintainer
+  reviews and publishes.
+- **A failed oracle** (a panic raised from `fuzz/fuzz_targets/` or
+  `fuzz/oracles/`) gets a draft advisory too, titled
+  `Fuzz oracle failure in …`. The oracle guards an untrusted-input
+  boundary, so a public issue would point at an unfixed weakness. Close
+  the draft if the oracle was wrong.
 - **Nothing new** for a crash already on record as an advisory.
 
 The draft advisory carries the stack, the reproducer (base64, up to
@@ -4123,9 +4165,6 @@ The draft advisory carries the stack, the reproducer (base64, up to
 > A maintainer starts that fork, because it needs the Administration
 > permission the App doesn't have.
 
-An issue closed as completed doesn't suppress a later identical crash,
-because that is a regression. One closed as not planned or duplicate does.
-
 While an advisory on record is still a draft, a run that sees the crash
 again rewrites only the automated part of its description: a new
 reproducer, boundary or default severity mapping. That is the same way the
@@ -4141,15 +4180,16 @@ identity token, and the collector keeps them encrypted
 admin role on the repository can read them:
 
 1. Sign in to the diagnostics dashboard and open `/sealed` (**Sealed CI
-   reports**). An issue or draft advisory links straight to its report.
-2. Pick the report by its kind and workflow run. **Fuzz crash triage**
+   reports**). A draft advisory links straight to its report.
+2. Find the report under its kind and workflow run. **Fuzz crash triage**
    holds `findings.json`, the minimized inputs under `inputs/` and the
-   logs; **Fuzz crashes** holds the raw inputs under `artifacts/` and the
-   batch log.
+   logs, and lists the advisories it backs; **Fuzz crashes** holds the raw
+   inputs under `artifacts/` and the batch log, until the triage report
+   replaces it.
 3. Download it and unpack it with `tar -xzf <file>` in a new folder.
 
 Each download is written to the dashboard's access log under your name.
-Reports are deleted when their time runs out.
+The page says when each report is deleted, with the year.
 
 ### Boundaries file
 

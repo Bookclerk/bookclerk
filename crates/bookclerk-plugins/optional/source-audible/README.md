@@ -53,6 +53,41 @@ does not), and its records carry the product's public `sample_url` as
 a title's details can play
 [Audible's sample](../../../../docs/adr/book-samples.md).
 
+## Personal state
+
+The plugin declares `personalReads` for the position, finished mark,
+ratings and review, and `personalWrites` for the finished mark, ratings
+and review ([store state ADR](../../../../docs/adr/store-personal-state.md)).
+The endpoints come from the Audible Android app; the request bodies and
+reply parsers live in `bookclerk-audible-catalog::personal`, which the
+`audible_personal` fuzz target covers.
+
+| Field | Read | Write |
+| --- | --- | --- |
+| Position | `GET annotations/lastpositions?asins=…`, with the runtime from `GET catalog/products` | Not declared yet |
+| Finished | `GET stats/status/finished` (listed once per account and reused across batches for 2 minutes, or until a finished write) | `PUT stats/events` (`ManualMarkAsFinished` / `ManualMarkAsUnfinished`) |
+| Ratings, review | `GET library/reviews/{asin}`, four at a time | `PUT catalog/review` |
+
+- A position write goes through Audible's whispersync sidecar, whose
+  per-book identity needs a live check with one book first, so the plugin
+  does not declare it.
+- Audible cannot clear a rating or remove a review through this API: an
+  unrated overall rating or an empty review is refused as `unsupported`
+  while the rest of the change is still sent. An unrated performance or
+  story rating is left out; the guest first reads Audible's review, and
+  when Audible holds that rating the change is refused as `unsupported`
+  too (it may be a clear Audible cannot save, so it is not reported as
+  applied).
+- A 401, 429 or server error fails the change for a retry, and an expired
+  token another install keeps fails the whole call so the host asks that
+  keeper. One write call spends at most 45 seconds on Audible (under the
+  host's 60) and sends a few titles' reviews at once.
+- The finished-mark listing is reused for two minutes per marketplace and
+  account, forgotten before any finished write, and not kept when it ends
+  on a page token that repeats or cannot be sent.
+- A read answers by ASIN only; with no product ids it answers nothing,
+  because Audible has no listing of titles whose state changed.
+
 ## Acquire download path
 
 `fetchTitle` (`guest_fetch_title`):

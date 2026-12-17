@@ -33,6 +33,7 @@ import {
 } from "../dashboard/pages.ts";
 import { agentsPage, consentPage } from "../dashboard/mcp-pages.ts";
 import type { Member } from "../dashboard/session.ts";
+import { SEALED_KINDS } from "../sealed-reports.ts";
 import { VISUAL_PAGES } from "./pages.ts";
 
 /** The collector package (tools/diagnostics-collector). */
@@ -416,9 +417,18 @@ function renderers(): Record<string, () => SafeHtml> {
       sealedReportsPage({
         member: MEMBER,
         repository: `${CFG.owner}/${CFG.repo}`,
+        now: NOW,
+        truncated: false,
+        kinds: Object.entries(SEALED_KINDS).map(([kind, k]) => ({
+          kind,
+          label: k.label,
+          lifetime: k.lifetime,
+          advisories: k.tracksAdvisories,
+        })),
         reports: [
           {
             id: "5e4d3c2b-1a09-4f8e-9d7c-6b5a4f3e2d1c",
+            kind: "fuzz-triage",
             label: "Fuzz crash triage (stacks, minimized inputs, logs)",
             workflow: ".github/workflows/cflite-batch.yml",
             ref: "refs/heads/main",
@@ -427,20 +437,11 @@ function renderers(): Record<string, () => SafeHtml> {
             size: 48_213,
             created_at: NOW - 2 * 3_600_000,
             expires_at: NOW + 90 * DAY_MS,
-          },
-          {
-            id: "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
-            label: "Fuzz crashes (inputs and batch log)",
-            workflow: ".github/workflows/cflite-batch.yml",
-            ref: "refs/heads/main",
-            run_id: 9876543210,
-            run_attempt: 1,
-            size: 1_204_551,
-            created_at: NOW - 3 * 3_600_000,
-            expires_at: NOW + 7 * DAY_MS,
+            records: [{ ghsa: "GHSA-2xq4-7m9c-h3vr", state: "draft" }],
           },
           {
             id: "1f2e3d4c-5b6a-4978-8a6b-5c4d3e2f1a0b",
+            kind: "osv-advisories-report",
             label: "OSV advisory verdicts",
             workflow: ".github/workflows/osv-advisories.yml",
             ref: "refs/heads/main",
@@ -449,6 +450,7 @@ function renderers(): Record<string, () => SafeHtml> {
             size: 9_342,
             created_at: NOW - DAY_MS,
             expires_at: NOW + 29 * DAY_MS,
+            records: [],
           },
         ],
       }),

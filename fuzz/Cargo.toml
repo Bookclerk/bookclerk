@@ -868,6 +868,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "audible_personal"
+path = "fuzz_targets/audible_personal.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "audible_series"
 path = "fuzz_targets/audible_series.rs"
 test = false

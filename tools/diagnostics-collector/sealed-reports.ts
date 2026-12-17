@@ -12,7 +12,12 @@
  *     back (the fuzz triage job reads the batch job's crashes this way).
  *
  * Maintainers list and download reports from the dashboard
- * (dashboard/sealed.ts). The cron sweep deletes expired ones.
+ * (dashboard/sealed.ts). Only reports a maintainer has to act on are kept
+ * (docs/adr/sealed-report-lifetimes.md): an upload says whether it is one in
+ * its `X-Sealed-Meta` header (sealed-meta.ts), a latest-only kind keeps one
+ * report per branch, a fuzz triage report retires its run's crashes and is
+ * kept until the advisories it backs are closed (`trackSealedRecords`), and
+ * the cron sweep deletes expired ones.
  */
 
 import { bearerToken, verifyCiToken, type CiIdentity } from "./ci-identity.ts";
@@ -20,15 +25,33 @@ import { CACHE_CONTROL } from "./cache-control.ts";
 import type { Env } from "./env.ts";
 import { all, first, run } from "./dashboard/db.ts";
 import { buildIndex } from "./sealed-index.ts";
+import { parseSealedMeta, trackRecords, type AdvisoryRecord } from "./sealed-meta.ts";
 
 /** One kind of sealed report: which workflow may send it and how long it is kept. */
 export type SealedKind = {
   /** The workflow file allowed to upload it. */
   workflow: string;
-  /** Days it is kept. */
+  /** Most days it is kept. */
   days: number;
   /** What it holds, for the dashboard. */
   label: string;
+  /** When it is deleted, in a sentence, for the dashboard. */
+  lifetime: string;
+  /** Reports of this kind accepted in any 24 hours, kept or not. */
+  dailyUploads: number;
+  /**
+   * `each` keeps every report; `latest` keeps only the newest report of a
+   * branch, because each one is a full snapshot that replaces the last.
+   */
+  keep: "each" | "latest";
+  /**
+   * A kind this one replaces within the same workflow run: an upload of
+   * this kind retires that run's reports of the other (the triage report
+   * holds everything a maintainer needs from the crashes it read back).
+   */
+  consumes: string | null;
+  /** True when the report is kept only while the advisories it backs are open. */
+  tracksAdvisories: boolean;
 };
 
 /** Every kind of sealed report, by the name in its upload path. */
@@ -37,24 +60,51 @@ export const SEALED_KINDS: Readonly<Record<string, SealedKind>> = {
     workflow: ".github/workflows/cflite-batch.yml",
     days: 7,
     label: "Fuzz crashes (inputs and batch log)",
+    lifetime:
+      "Handed from the batch job to the triage job; listed until the triage report of the same run is stored, and deleted after 7 days.",
+    dailyUploads: 10,
+    keep: "each",
+    consumes: null,
+    tracksAdvisories: false,
   },
   "fuzz-triage": {
     workflow: ".github/workflows/cflite-batch.yml",
     days: 90,
     label: "Fuzz crash triage (stacks, minimized inputs, logs)",
+    lifetime:
+      "Kept while any draft advisory it backs is open; deleted 14 days after the last one is closed or published, or after 90 days.",
+    dailyUploads: 10,
+    keep: "each",
+    consumes: "fuzz-crashes",
+    tracksAdvisories: true,
   },
   "osv-advisories-report": {
     workflow: ".github/workflows/osv-advisories.yml",
     days: 30,
     label: "OSV advisory verdicts",
+    lifetime:
+      "Only the newest report of a branch is kept, and only while an advisory needs a maintainer; replaced by the next scan, or deleted after 30 days.",
+    dailyUploads: 100,
+    keep: "latest",
+    consumes: null,
+    tracksAdvisories: false,
   },
 };
 
+/** How long a triage report outlives the last advisory it backs, ms. */
+export const RECORD_GRACE_MS = 14 * 86_400_000;
+
+/** How often the cron re-reads the advisories a triage report backs, ms. */
+export const RECORD_CHECK_MS = 6 * 3_600_000;
+
+/** Triage reports whose advisories one cron run re-reads. */
+const RECORD_BATCH = 50;
+
+/** Most rows the dashboard and the MCP list show. */
+export const LIST_LIMIT = 500;
+
 /** Largest report accepted, in bytes. */
 export const MAX_SEALED_BYTES = 32 * 1024 * 1024;
-
-/** Reports accepted in any 24 hours, across kinds. */
-export const SEALED_DAILY_UPLOADS = 50;
 
 /** Expired reports the cron sweep removes per run. */
 const SWEEP_BATCH = 25;
@@ -149,6 +199,18 @@ export type SealedRow = {
   unpacked: number | null;
   /** Members listed. */
   members: number | null;
+  /** JSON array of the crash signatures it holds, or null (sealed-meta.ts). */
+  signatures: string | null;
+  /** JSON array of `{ghsa, state}` the cron last read, or null. */
+  records: string | null;
+  /** When the cron last read them, Unix ms, or null. */
+  records_checked_at: number | null;
+  /**
+   * When a later report of its run consumed it, Unix ms, or null. A
+   * consumed report is not listed but stays readable to its run until it
+   * expires.
+   */
+  consumed_at: number | null;
 };
 
 /**
@@ -366,11 +428,14 @@ export async function sealedCiFetch(
  * @param who - The uploading job.
  * @param kindName - Kind from the path.
  * @param now - Unix ms.
- * @returns 201 with the report's ID and dashboard URL; 403 when the job's
- *   workflow may not send this kind; 404 for an unknown kind; 413 for a body
- *   over `MAX_SEALED_BYTES` or an archive past the index limits
- *   (`MAX_INDEXED_BYTES` unpacked, `MAX_TAR_MEMBERS` members); 429 past
- *   `SEALED_DAILY_UPLOADS`.
+ * @returns 201 with the report's ID and dashboard URL when it is kept; 200
+ *   with `kept: false` when its `X-Sealed-Meta` header says nothing in it
+ *   needs a maintainer; 400 for an unreadable header or an empty body; 403
+ *   when the job's workflow may not send this kind; 404 for an unknown kind;
+ *   413 for a body over `MAX_SEALED_BYTES` or an archive past the index
+ *   limits (`MAX_INDEXED_BYTES` unpacked, `MAX_TAR_MEMBERS` members); 429
+ *   past the kind's `dailyUploads`. Either way a kept or unkept report
+ *   retires the reports it replaces (`retire`).
  */
 async function accept(
   request: Request,
@@ -384,15 +449,25 @@ async function accept(
   if (!kind) return json({ error: "unknown kind" }, 404);
   if (who.workflow !== kind.workflow)
     return json({ error: "workflow may not send this kind" }, 403);
+  const meta = parseSealedMeta(request.headers.get("X-Sealed-Meta"));
+  if (meta === null) return json({ error: "unreadable meta" }, 400);
+  // Counted per kind, unkept uploads included, so one busy workflow cannot
+  // use up another's allowance.
   const recent = await first<{ n: number }>(
     cfg.db,
-    "SELECT COUNT(*) AS n FROM sealed_reports WHERE created_at > ?",
+    "SELECT COUNT(*) AS n FROM sealed_uploads WHERE kind = ? AND at > ?",
+    kindName,
     now - 86_400_000,
   );
-  if ((recent?.n ?? 0) >= SEALED_DAILY_UPLOADS) return json({ error: "daily limit reached" }, 429);
+  if ((recent?.n ?? 0) >= kind.dailyUploads) return json({ error: "daily limit reached" }, 429);
   const plain = await readBytes(request, MAX_SEALED_BYTES);
   if (plain === null) return json({ error: "too large" }, 413);
   if (plain.length === 0) return json({ error: "empty" }, 400);
+  await run(cfg.db, "INSERT INTO sealed_uploads (kind, at) VALUES (?, ?)", kindName, now);
+  if (!meta.actionable) {
+    await retire(cfg.db, kind, kindName, who, null, meta.retires, now);
+    return json({ kept: false, kind: kindName }, 200);
+  }
   const id = crypto.randomUUID();
   // The index first: an archive past the limits the MCP reader keeps is
   // refused outright, so every stored report can be read the same way.
@@ -411,8 +486,8 @@ async function accept(
     await run(
       cfg.db,
       `INSERT INTO sealed_reports (id, kind, workflow, ref, sha, run_id, run_attempt, object_key, file_id, size, created_at, expires_at,
-         index_state, index_key, index_file_id, index_offset, index_length, unpacked, members)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         index_state, index_key, index_file_id, index_offset, index_length, unpacked, members, signatures)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       kindName,
       who.workflow,
@@ -432,14 +507,70 @@ async function accept(
       built === "unreadable" ? null : built.indexLength,
       built === "unreadable" ? null : built.index.unpacked,
       built === "unreadable" ? null : built.index.entries.length,
+      meta.signatures.length > 0 ? JSON.stringify(meta.signatures) : null,
     );
   } catch (err) {
     // Nothing would ever find or expire an unindexed object.
     for (const key of stored) await store.remove(key).catch(() => undefined);
     throw err;
   }
+  await retire(cfg.db, kind, kindName, who, id, meta.retires, now);
   const origin = new URL(request.url).origin;
   return json({ id, kind: kindName, expires_at: expiresAt, url: `${origin}/sealed/${id}` }, 201);
+}
+
+/**
+ * Retires the reports an upload replaces. They leave the lists at once.
+ *
+ * - A latest-only kind: every earlier report of the kind from the same
+ *   branch, since the upload is a newer full snapshot (or, when it was not
+ *   kept, says nothing in the snapshot needs a maintainer any more). Their
+ *   expiry moves to now, so the next cron sweep deletes them.
+ * - A kind that consumes another: that kind's reports from the same
+ *   workflow run, which the job has read back, unless the upload says the
+ *   job did not finish with them (`retires` false). They are marked
+ *   consumed and keep their expiry, so a re-run of the job (after a later
+ *   step failed) can still read them back.
+ *
+ * @param db - Index.
+ * @param kind - The upload's kind.
+ * @param kindName - Its name.
+ * @param who - The uploading job.
+ * @param keptId - The stored report's ID, or null when it was not kept.
+ * @param retiresConsumed - The upload's `retires`.
+ * @param now - Unix ms.
+ */
+async function retire(
+  db: D1Database,
+  kind: SealedKind,
+  kindName: string,
+  who: CiIdentity,
+  keptId: string | null,
+  retiresConsumed: boolean,
+  now: number,
+): Promise<void> {
+  if (kind.keep === "latest") {
+    await run(
+      db,
+      "UPDATE sealed_reports SET expires_at = ? WHERE kind = ? AND ref = ? AND id != ? AND expires_at > ?",
+      now,
+      kindName,
+      who.ref,
+      keptId ?? "",
+      now,
+    );
+  }
+  if (kind.consumes !== null && retiresConsumed) {
+    await run(
+      db,
+      "UPDATE sealed_reports SET consumed_at = ? WHERE kind = ? AND workflow = ? AND run_id = ? AND expires_at > ? AND consumed_at IS NULL",
+      now,
+      kind.consumes,
+      who.workflow,
+      who.runId,
+      now,
+    );
+  }
 }
 
 /**
@@ -514,14 +645,95 @@ export async function openSealed(
  *
  * @param db - Index.
  * @param now - Unix ms.
- * @returns Up to 200 rows.
+ * @returns Up to `LIST_LIMIT` rows; callers say so when the list is full.
  */
 export function listSealed(db: D1Database, now: number): Promise<SealedRow[]> {
   return all<SealedRow>(
     db,
-    "SELECT * FROM sealed_reports WHERE expires_at > ? ORDER BY created_at DESC, id LIMIT 200",
+    "SELECT * FROM sealed_reports WHERE expires_at > ? AND consumed_at IS NULL ORDER BY created_at DESC, id LIMIT ?",
     now,
+    LIST_LIMIT,
   );
+}
+
+/**
+ * Re-reads the advisories that unexpired fuzz triage reports back, records
+ * them for the dashboard, and brings a report's expiry forward once all of
+ * them are closed or published (`trackRecords`). Each report is checked at
+ * most every `RECORD_CHECK_MS`.
+ *
+ * @param db - Index.
+ * @param listAdvisories - Reads every repository advisory; `complete` is
+ *   false when the listing was cut short, in which case no expiry moves.
+ * @param now - Unix ms.
+ * @returns How many reports were checked.
+ */
+export async function trackSealedRecords(
+  db: D1Database,
+  listAdvisories: () => Promise<{ advisories: AdvisoryRecord[]; complete: boolean }>,
+  now: number,
+): Promise<number> {
+  const rows = await all<
+    Pick<SealedRow, "id" | "kind" | "signatures" | "created_at" | "expires_at">
+  >(
+    db,
+    `SELECT id, kind, signatures, created_at, expires_at FROM sealed_reports
+       WHERE signatures IS NOT NULL AND expires_at > ?
+         AND (records_checked_at IS NULL OR records_checked_at <= ?)
+       ORDER BY records_checked_at, id LIMIT ?`,
+    now,
+    now - RECORD_CHECK_MS,
+    RECORD_BATCH,
+  );
+  const tracked = rows.flatMap((r) => {
+    const kind = SEALED_KINDS[r.kind];
+    return kind?.tracksAdvisories === true ? [{ row: r, days: kind.days }] : [];
+  });
+  if (tracked.length === 0) return 0;
+  const { advisories, complete } = await listAdvisories();
+  // One batch, one D1 request: the cron's other tasks share the
+  // invocation's query limit, so the refresh costs two calls whatever the
+  // number of reports.
+  const updates = tracked.map(({ row, days }) => {
+    const meta = parseSealedMeta(
+      JSON.stringify({ actionable: true, signatures: parseJson(row.signatures) }),
+    );
+    const decided = trackRecords(
+      meta?.signatures ?? [],
+      advisories,
+      // From the kind's cap, not the current expiry: a reopened advisory
+      // gets back the time an earlier closure took away.
+      Number(row.created_at) + days * 86_400_000,
+      RECORD_GRACE_MS,
+    );
+    return db
+      .prepare(
+        "UPDATE sealed_reports SET records = ?, records_checked_at = ?, expires_at = ? WHERE id = ?",
+      )
+      .bind(
+        JSON.stringify(decided.records),
+        now,
+        complete ? decided.expiresAt : Number(row.expires_at),
+        row.id,
+      );
+  });
+  await db.batch(updates);
+  return tracked.length;
+}
+
+/**
+ * Parses a stored JSON column.
+ *
+ * @param text - Column value.
+ * @returns The value, or null when it does not parse.
+ */
+function parseJson(text: string | null): unknown {
+  if (text === null) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -552,5 +764,7 @@ export async function sweepSealed(
     await run(db, "DELETE FROM sealed_reports WHERE id = ?", row.id);
     deleted++;
   }
+  // Upload counts only matter for a day (SealedKind.dailyUploads).
+  await run(db, "DELETE FROM sealed_uploads WHERE at <= ?", now - 86_400_000);
   return deleted;
 }

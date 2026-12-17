@@ -2161,7 +2161,7 @@ pub fn normalize_review_body(body: &str) -> String {
 }
 
 /// True when at least half the array items look like Audible guided Q&A objects.
-fn looks_like_guided_review_array(items: &[Value]) -> bool {
+pub(crate) fn looks_like_guided_review_array(items: &[Value]) -> bool {
     if items.is_empty() {
         return false;
     }

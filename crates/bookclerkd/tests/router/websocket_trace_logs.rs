@@ -3,13 +3,13 @@
 //! The WebSocket library traces each frame it reads and writes with the
 //! payload spelled in hex, and a sink could be set to keep TRACE. A clerk
 //! socket's `copy.granted` frame carries a bearer token as text, so those
-//! records must reach no sink. This is its own test binary because the
-//! `log` logger and the subscriber are process-wide: it installs the
+//! records must reach no sink. The `log` logger and the subscriber are
+//! process-wide, and other tests in this binary install a plain `log`
+//! bridge, so the test runs its body in a process of its own: it starts
+//! this test binary again for itself alone, and that child installs the
 //! production setup, moves a real frame through the library and reads the
-//! ring back.
-
-// Test code: unwrap/expect are fine here.
-#![allow(clippy::expect_used, clippy::unwrap_used)]
+//! ring back. (cargo-nextest already gives every test its own process;
+//! `cargo test` does not.)
 
 use bookclerk_config::{init_tracing_with, register_secret, TracingOptions};
 use futures::{SinkExt as _, StreamExt as _};
@@ -31,8 +31,40 @@ fn hex(text: &str) -> String {
 /// leaves no trace in the diagnostics ring, in plain text or in hex, while
 /// another library's INFO record is still carried (its TRACE is outside the
 /// ring's filter).
-#[tokio::test]
-async fn a_frame_payload_reaches_no_log_sink() {
+#[test]
+fn a_frame_payload_reaches_no_log_sink() {
+    if std::env::var_os(ALONE).is_some() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(the_production_setup_drops_frame_payloads());
+        return;
+    }
+    let name = concat!(module_path!(), "::a_frame_payload_reaches_no_log_sink");
+    // Drop the crate name: libtest names tests from the crate root.
+    let name = name.split_once("::").map_or(name, |(_, rest)| rest);
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([name, "--exact", "--test-threads=1"])
+        .env(ALONE, "1")
+        .output()
+        .unwrap();
+    let report = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&child.stdout),
+        String::from_utf8_lossy(&child.stderr)
+    );
+    assert!(child.status.success(), "{report}");
+    // An exact name that matched nothing would pass without running.
+    assert!(report.contains("1 passed"), "{report}");
+}
+
+/// Set in the child process that runs the test body alone.
+const ALONE: &str = "BOOKCLERKD_TEST_LOG_SETUP_ALONE";
+
+/// The test body, run in a process where no other test has installed a
+/// `log` logger or a global subscriber.
+async fn the_production_setup_drops_frame_payloads() {
     let logging = init_tracing_with(TracingOptions {
         enable_journald: false,
         ..TracingOptions::default()
