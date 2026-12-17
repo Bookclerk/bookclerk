@@ -3,7 +3,11 @@
 
 from __future__ import annotations
 
+import argparse
+import contextlib
 import importlib.util
+import io
+import os
 import json
 import re
 import subprocess
@@ -15,6 +19,7 @@ from email.message import Message
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+from unittest import mock
 
 import tomllib
 import yaml
@@ -711,11 +716,17 @@ class FilingTest(unittest.TestCase):
         self.state["drafts"] = [draft]
         decisions, _ = adv.decide_all(self.state, self.repo.config, EVIDENCE, BUNDLE, self.repo.root)
         host = next(d for d in decisions if d.entry.artifact.key == "bookclerk")
-        host.verdict = adv.NOT_CALLED
-        gh = FakeGitHub()
-        adv.file_decisions(decisions, gh, self.state, BUNDLE, self.repo.root, "abc", "https://run")
-        self.assertEqual(host.outcome, "open draft, now not affected")
-        self.assertEqual(gh.updated, [])
+        # A dependency that left the shipped closure counts too, so the
+        # verdict report (and its sealed copy) is still kept.
+        for verdict in (adv.NOT_CALLED, adv.NOT_SHIPPED):
+            host.verdict = verdict
+            host.outcome = ""
+            gh = FakeGitHub()
+            adv.file_decisions(decisions, gh, self.state, BUNDLE, self.repo.root, "abc", "https://run")
+            self.assertEqual(host.outcome, "open draft, now not affected", verdict)
+            self.assertEqual(gh.updated, [])
+            self.assertTrue(adv.report_actionable([host], 0, BUNDLE), verdict)
+        self.assertEqual(adv.stale_drafts(self.state["drafts"], decisions), [])
 
     def test_network_errors_mark_one_draft_failed(self) -> None:
         class Stalling(FakeGitHub):
@@ -786,6 +797,23 @@ class FilingTest(unittest.TestCase):
         report = adv.render_report(decisions, unshipped, BUNDLE, "v0.2.0", 0)
         self.assertIn("| GHSA-smol |", report)
         self.assertIn("`fuzz/Cargo.lock` | - | not shipped (lockfile)", report)
+        # Affected advisories make the report one a maintainer must act on.
+        self.assertTrue(adv.report_actionable(decisions, 0, BUNDLE))
+        quiet = [d for d in decisions if d.verdict not in adv.AFFECTED and d.verdict != adv.AWAITING_CALLS]
+        self.assertFalse(adv.report_actionable(quiet, 0, BUNDLE))
+        self.assertTrue(adv.report_actionable(quiet, 1, BUNDLE))
+        self.assertTrue(adv.report_actionable(quiet, 0, _analysis(error="build failed")))
+        if quiet:
+            stale = adv.Decision(quiet[0].group, quiet[0].entry, adv.NOT_CALLED, [], outcome="open draft, now not affected")
+            self.assertTrue(adv.report_actionable([stale], 0, BUNDLE))
+        self.assertFalse(adv.report_actionable([], 0, BUNDLE))
+        # A draft whose last open alert went away is still reported.
+        orphan = {"ghsa_id": "GHSA-gone", "description": "<!-- osv-advisory: RUSTSEC-9 other/bookclerk -->"}
+        self.assertEqual(adv.stale_drafts([orphan], decisions), ["GHSA-gone"])
+        self.assertTrue(adv.report_actionable([], 0, BUNDLE, ["GHSA-gone"]))
+        stale_report = adv.render_report(decisions, unshipped, BUNDLE, "v0.2.0", 0, ["GHSA-gone"])
+        self.assertIn("- GHSA-gone", stale_report)
+        self.assertNotIn("Open drafts with no open shipped alert", report)
 
     def test_on_record_and_cap(self) -> None:
         self.state["on_record"] = [["RUSTSEC-2", "other/bookclerk"]]
@@ -906,6 +934,31 @@ class WorkflowTest(unittest.TestCase):
         for step in steps:
             run = step.get("run", "")
             self.assertNotRegex(run, r"\b(cargo|npm|npx|vite)\b", step.get("name"))
+
+
+
+class FetchLogTests(unittest.TestCase):
+    """`fetch` prints a fixed line: the log is public."""
+
+    def test_fetch_prints_no_counts(self) -> None:
+        gh = mock.MagicMock()
+        alert = {"number": 1, "state": "open", "rule": {"id": "GHSA-aaaa-bbbb-cccc"}}
+        gh.code_scanning_alerts.return_value = [alert, alert]
+        gh.dependabot_alerts.return_value = []
+        gh.latest_release_tag.return_value = None
+        gh.advisory_markers.return_value = set()
+        gh.drafts.return_value = []
+        with tempfile.TemporaryDirectory() as tmp:
+            out = io.StringIO()
+            with (
+                mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/r", "GH_TOKEN": "t"}),
+                mock.patch.object(adv, "GitHub", return_value=gh),
+                mock.patch.object(adv, "fetch_record", return_value=None),
+                contextlib.redirect_stdout(out),
+            ):
+                code = adv.cmd_fetch(argparse.Namespace(ref="refs/heads/main", out=str(Path(tmp, "state.json"))))
+            self.assertEqual(code, 0)
+            self.assertEqual(out.getvalue(), "alerts, releases and advisories on record read\n")
 
 
 if __name__ == "__main__":

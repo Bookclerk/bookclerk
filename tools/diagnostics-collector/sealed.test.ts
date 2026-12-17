@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { afterEach, beforeEach, describe, it } from "vitest";
 import { ACTIONS_JWKS_URL, bearerToken, forgetKeys, verifyCiToken } from "./ci-identity.ts";
+import { Budget, metered } from "./dashboard/budget.ts";
 import { all, first, run } from "./dashboard/db.ts";
 import { clearTokenCache } from "./dashboard/github.ts";
 import { isSealedPath, sealedFetch, sealedFileName } from "./dashboard/sealed.ts";
@@ -14,14 +15,18 @@ import { SESSION_COOKIE, createSession } from "./dashboard/session.ts";
 import type { DashboardEnv, Env } from "./env.ts";
 import {
   MAX_SEALED_BYTES,
-  SEALED_DAILY_UPLOADS,
+  RECORD_CHECK_MS,
+  RECORD_GRACE_MS,
+  SEALED_KINDS,
   openBytes,
   parseSealKey,
   sealBytes,
   sealedCiFetch,
   sweepSealed,
+  trackSealedRecords,
   type SealedStore,
 } from "./sealed-reports.ts";
+import type { AdvisoryRecord } from "./sealed-meta.ts";
 import { createD1 } from "./test-support/d1.ts";
 import { gzip, tar } from "./test-support/tar.ts";
 import worker, { b2SealedStore } from "./worker.ts";
@@ -107,6 +112,8 @@ type Net = {
   b2: Map<string, Uint8Array>;
   /** B2 objects deleted, by key. */
   b2Deleted: string[];
+  /** Repository advisories GitHub lists, as raw API objects. */
+  advisories: Record<string, unknown>[];
 };
 
 /** The scripted network for the current test. */
@@ -138,6 +145,8 @@ async function scripted(input: RequestInfo | URL, init: RequestInit = {}): Promi
     if (net.role === null) return new Response("{}", { status: 404 });
     return Response.json({ role_name: net.role, user: { id: 7, login: "octo" } });
   }
+  if (url === "https://api.github.com/repos/Bookclerk/bookclerk/security-advisories?per_page=100")
+    return Response.json(net.advisories);
   if (url.endsWith("/b2api/v2/b2_authorize_account"))
     return Response.json({
       apiUrl: "https://b2.test",
@@ -194,6 +203,7 @@ beforeEach(async () => {
     role: "maintain",
     b2: new Map(),
     b2Deleted: [],
+    advisories: [],
   };
   globalThis.fetch = scripted;
   forgetKeys();
@@ -308,6 +318,44 @@ async function uploaded(
   );
   assert.equal(res.status, 201);
   return res.json();
+}
+
+/**
+ * Uploads a report of any kind.
+ *
+ * @param env - Bindings.
+ * @param store - Object store.
+ * @param kind - Kind.
+ * @param meta - `X-Sealed-Meta` header, or null for none.
+ * @param claims - Claims to replace.
+ * @returns The answer.
+ */
+async function send(
+  env: Env,
+  store: SealedStore,
+  kind: string,
+  meta: string | null,
+  claims: Record<string, unknown> = {},
+): Promise<Response> {
+  const workflow = SEALED_KINDS[kind]?.workflow.replace(".github/workflows/", "") ?? "x.yml";
+  const req = upload(kind, "report", `Bearer ${await token(claimsFor(workflow, claims))}`);
+  if (meta !== null) req.headers.set("X-Sealed-Meta", meta);
+  return ci(env, req, store);
+}
+
+/**
+ * IDs of the listed reports (unexpired, not consumed), oldest first.
+ *
+ * @param env - Bindings.
+ * @param now - Unix ms.
+ * @returns The IDs and kinds.
+ */
+async function live(env: DashboardEnv, now = NOW): Promise<{ id: string; kind: string }[]> {
+  return all<{ id: string; kind: string }>(
+    env.DASHBOARD_DB,
+    "SELECT id, kind FROM sealed_reports WHERE expires_at > ? AND consumed_at IS NULL ORDER BY created_at, id",
+    now,
+  );
 }
 
 /**
@@ -575,24 +623,41 @@ describe("CI routes", () => {
     assert.ok(store.removed.indexOf(`sealed/fuzz-crashes/${ok.id}.bin`) > idxAt);
   });
 
-  it("caps uploads per day", async () => {
+  it("caps uploads per day for each kind", async () => {
     const env = makeEnv();
     const store = memoryStore();
-    for (let i = 0; i < SEALED_DAILY_UPLOADS; i++) {
+    const cap = SEALED_KINDS["fuzz-crashes"]?.dailyUploads ?? 0;
+    for (let i = 0; i < cap; i++) {
       await run(
         env.DASHBOARD_DB,
-        "INSERT INTO sealed_reports (id, kind, workflow, ref, sha, run_id, run_attempt, object_key, file_id, size, created_at, expires_at) VALUES (?, 'fuzz-crashes', 'w', 'r', 's', 1, 1, 'k', 'f', 1, ?, ?)",
-        crypto.randomUUID(),
+        "INSERT INTO sealed_uploads (kind, at) VALUES ('fuzz-crashes', ?)",
         NOW - 1000,
-        NOW + 1000,
       );
     }
-    const res = await ci(
-      env,
-      upload("fuzz-crashes", "x", `Bearer ${await token(claimsFor("cflite-batch.yml"))}`),
-      store,
+    assert.equal((await send(env, store, "fuzz-crashes", null)).status, 429);
+    // Another kind keeps its own allowance.
+    assert.equal(
+      (await send(env, store, "osv-advisories-report", '{"actionable":true}')).status,
+      201,
     );
-    assert.equal(res.status, 429);
+    // Unkept uploads count too, and the sweep forgets counts after a day.
+    const osvCap = SEALED_KINDS["osv-advisories-report"]?.dailyUploads ?? 0;
+    for (let i = 1; i < osvCap; i++) {
+      assert.equal(
+        (await send(env, store, "osv-advisories-report", '{"actionable":false}')).status,
+        200,
+      );
+    }
+    assert.equal(
+      (await send(env, store, "osv-advisories-report", '{"actionable":false}')).status,
+      429,
+    );
+    await sweepSealed(env.DASHBOARD_DB, store, NOW + 86_400_000);
+    const left = await first<{ n: number }>(
+      env.DASHBOARD_DB,
+      "SELECT COUNT(*) AS n FROM sealed_uploads",
+    );
+    assert.equal(left?.n, 0);
   });
 
   it("removes the object when the index row cannot be written", async () => {
@@ -617,6 +682,163 @@ describe("CI routes", () => {
   });
 });
 
+describe("lifetimes", () => {
+  it("refuses an unreadable meta header and stores signatures", async () => {
+    const env = makeEnv();
+    const store = memoryStore();
+    const bad = await send(env, store, "fuzz-triage", '{"actionable":"yes"}');
+    assert.equal(bad.status, 400);
+    assert.deepEqual(await bad.json(), { error: "unreadable meta" });
+    const sig = "a".repeat(64);
+    const ok = await send(env, store, "fuzz-triage", `{"actionable":true,"signatures":["${sig}"]}`);
+    assert.equal(ok.status, 201);
+    const row = await first<{ signatures: string }>(
+      env.DASHBOARD_DB,
+      "SELECT signatures FROM sealed_reports",
+    );
+    assert.equal(row?.signatures, JSON.stringify([sig]));
+  });
+
+  it("keeps only the newest actionable OSV report of a branch", async () => {
+    const env = makeEnv();
+    const store = memoryStore();
+    const first1 = await send(env, store, "osv-advisories-report", '{"actionable":true}');
+    const other = await send(env, store, "osv-advisories-report", '{"actionable":true}', {
+      ref: "refs/heads/try",
+      workflow_ref: "Bookclerk/bookclerk/.github/workflows/osv-advisories.yml@refs/heads/try",
+    });
+    const second = await send(env, store, "osv-advisories-report", '{"actionable":true}', {
+      run_id: "4300",
+    });
+    const ids = (await live(env)).map((r) => r.id);
+    const [a, b, c] = await Promise.all([
+      first1.json<{ id: string }>(),
+      other.json<{ id: string }>(),
+      second.json<{ id: string }>(),
+    ]);
+    assert.ok(!ids.includes(a.id));
+    assert.ok(ids.includes(b.id));
+    assert.ok(ids.includes(c.id));
+
+    // A scan with nothing to act on stores nothing and retires main's report.
+    const quiet = await send(env, store, "osv-advisories-report", '{"actionable":false}');
+    assert.equal(quiet.status, 200);
+    assert.deepEqual(await quiet.json(), { kept: false, kind: "osv-advisories-report" });
+    assert.deepEqual(
+      (await live(env)).map((r) => r.id),
+      [b.id],
+    );
+    // The sweep then deletes the retired reports' objects.
+    assert.equal(await sweepSealed(env.DASHBOARD_DB, store, NOW), 2);
+  });
+
+  it("retires a run's crashes once its triage report is in", async () => {
+    const env = makeEnv();
+    const store = memoryStore();
+    const crashes = await uploaded(env, store);
+    const otherRun = await uploaded(env, store, "other", { run_id: "5000" });
+    // A triage whose reproduce step failed keeps the crashes for a retry.
+    const failed = await send(env, store, "fuzz-triage", '{"actionable":true,"retires":false}');
+    assert.equal(failed.status, 201);
+    assert.ok((await live(env)).some((r) => r.id === crashes.id));
+    // The triage job reads the crashes back first.
+    const triage = await send(env, store, "fuzz-triage", '{"actionable":false}');
+    assert.equal(triage.status, 200);
+    const ids = (await live(env)).map((r) => r.id);
+    assert.ok(!ids.includes(crashes.id));
+    assert.ok(ids.includes(otherRun.id));
+    // A re-run of the triage job (a later step failed) still reads it back.
+    const again = await ci(
+      env,
+      new Request(`${ORIGIN}/ci/sealed/${crashes.id}`, {
+        headers: {
+          Authorization: `Bearer ${await token(claimsFor("cflite-batch.yml", { run_attempt: "2" }))}`,
+        },
+      }),
+      store,
+    );
+    assert.equal(again.status, 200);
+    assert.equal(await again.text(), "tar bytes");
+    // It is deleted at its own expiry.
+    assert.equal(await sweepSealed(env.DASHBOARD_DB, store, NOW), 0);
+  });
+
+  it("keeps a triage report until the advisories it backs are closed", async () => {
+    const env = makeEnv();
+    const store = memoryStore();
+    const sigA = "a".repeat(64);
+    const sigB = "b".repeat(64);
+    const res = await send(
+      env,
+      store,
+      "fuzz-triage",
+      JSON.stringify({ actionable: true, signatures: [sigA, sigB] }),
+    );
+    const { id, expires_at } = await res.json<{ id: string; expires_at: number }>();
+    const adv = (ghsa: string, sigs: string[], endedAt: number | null): AdvisoryRecord => ({
+      ghsa,
+      state: endedAt === null ? "draft" : "closed",
+      endedAt,
+      signatures: sigs,
+    });
+    const row = () =>
+      first<{ expires_at: number; records: string; records_checked_at: number }>(
+        env.DASHBOARD_DB,
+        "SELECT expires_at, records, records_checked_at FROM sealed_reports WHERE id = ?",
+        id,
+      );
+    let listed: AdvisoryRecord[] = [
+      adv("GHSA-2222-3333-4444", [sigA], NOW),
+      adv("GHSA-5555-6666-7777", [sigB], null),
+    ];
+    let complete = true;
+    const list = async () => ({ advisories: listed, complete });
+
+    assert.equal(await trackSealedRecords(env.DASHBOARD_DB, list, NOW), 1);
+    assert.equal((await row())?.expires_at, expires_at);
+    assert.deepEqual(JSON.parse((await row())?.records ?? ""), [
+      { ghsa: "GHSA-2222-3333-4444", state: "closed" },
+      { ghsa: "GHSA-5555-6666-7777", state: "draft" },
+    ]);
+    // Checked again only after RECORD_CHECK_MS.
+    listed = [
+      adv("GHSA-2222-3333-4444", [sigA], NOW),
+      adv("GHSA-5555-6666-7777", [sigB], NOW + 1000),
+    ];
+    assert.equal(await trackSealedRecords(env.DASHBOARD_DB, list, NOW + 1000), 0);
+    // A listing cut short records states but moves no expiry.
+    complete = false;
+    const later = NOW + RECORD_CHECK_MS;
+    assert.equal(await trackSealedRecords(env.DASHBOARD_DB, list, later), 1);
+    assert.equal((await row())?.expires_at, expires_at);
+    complete = true;
+    assert.equal(await trackSealedRecords(env.DASHBOARD_DB, list, later + RECORD_CHECK_MS), 1);
+    assert.equal((await row())?.expires_at, NOW + 1000 + RECORD_GRACE_MS);
+    // A reopened advisory gives the report back its full term.
+    listed = [adv("GHSA-2222-3333-4444", [sigA], NOW), adv("GHSA-5555-6666-7777", [sigB], null)];
+    assert.equal(await trackSealedRecords(env.DASHBOARD_DB, list, later + 2 * RECORD_CHECK_MS), 1);
+    assert.equal((await row())?.expires_at, expires_at);
+  });
+
+  it("refreshes every due report in two D1 calls", async () => {
+    const env = makeEnv();
+    const store = memoryStore();
+    for (const c of ["c", "d", "e"]) {
+      const res = await send(
+        env,
+        store,
+        "fuzz-triage",
+        JSON.stringify({ actionable: true, signatures: [c.repeat(64)] }),
+      );
+      assert.equal(res.status, 201);
+    }
+    const budget = new Budget(2);
+    const list = async () => ({ advisories: [], complete: true });
+    assert.equal(await trackSealedRecords(metered(env.DASHBOARD_DB, budget), list, NOW), 3);
+    assert.equal(budget.used, 2);
+  });
+});
+
 describe("maintainers' pages", () => {
   it("lists and downloads reports for a maintainer, logging each download", async () => {
     const env = makeEnv();
@@ -627,6 +849,8 @@ describe("maintainers' pages", () => {
     assert.equal(list?.status, 200);
     const body = (await list?.text()) ?? "";
     assert.match(body, /Fuzz crashes \(inputs and batch log\)/);
+    assert.ok(body.includes("2026-12-10 (in 7 days)"));
+    assert.match(body, /OSV advisory verdicts/);
     assert.ok(body.includes(`href="/sealed/${a.id}"`));
     assert.match(
       body,
@@ -791,5 +1015,56 @@ describe("Worker wiring", () => {
     await Promise.allSettled(c.tasks);
     assert.equal((await all(env.DASHBOARD_DB, "SELECT * FROM sealed_reports")).length, 0);
     assert.equal(net.b2Deleted.length, 1);
+  });
+  it("reads the advisories triage reports back on the cron and shows them", async () => {
+    const env = b2Env();
+    const store = memoryStore();
+    const sig = "c".repeat(64);
+    const res = await send(
+      env,
+      store,
+      "fuzz-triage",
+      JSON.stringify({ actionable: true, signatures: [sig] }),
+    );
+    const { id } = await res.json<{ id: string }>();
+    // The cron reads the clock: a closed advisory a month back ends the report now.
+    net.advisories = [
+      {
+        ghsa_id: "GHSA-9f3h-c5w8-q2rx",
+        state: "closed",
+        description: `<!-- fuzz-crash-signature: ${sig} -->`,
+        closed_at: new Date(Date.now() - 30 * 86_400_000).toISOString(),
+      },
+    ];
+    await run(
+      env.DASHBOARD_DB,
+      "UPDATE sealed_reports SET expires_at = ?",
+      Date.now() + 86_400_000,
+    );
+    const c = ctx();
+    await worker.scheduled({} as ScheduledController, env, c);
+    await Promise.allSettled(c.tasks);
+    assert.ok(net.calls.some((u) => u.includes("/security-advisories?per_page=100")));
+    const row = await first<{ expires_at: number; records: string }>(
+      env.DASHBOARD_DB,
+      "SELECT expires_at, records FROM sealed_reports WHERE id = ?",
+      id,
+    );
+    assert.ok((row?.expires_at ?? Infinity) < Date.now());
+    assert.deepEqual(JSON.parse(row?.records ?? ""), [
+      { ghsa: "GHSA-9f3h-c5w8-q2rx", state: "closed" },
+    ]);
+
+    // While it is listed, the page links each advisory.
+    await run(env.DASHBOARD_DB, "UPDATE sealed_reports SET expires_at = ?", NOW + 86_400_000);
+    const cookie = await signedIn(env);
+    const list = await page(env, "/sealed", store, { headers: { Cookie: cookie } });
+    const body = (await list?.text()) ?? "";
+    assert.ok(
+      body.includes(
+        'href="https://github.com/Bookclerk/bookclerk/security/advisories/GHSA-9f3h-c5w8-q2rx"',
+      ),
+    );
+    assert.match(body, /None kept right now\./);
   });
 });

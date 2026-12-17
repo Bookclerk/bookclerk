@@ -171,7 +171,7 @@ jobs:
           crashes="$RUNNER_TEMP/fuzz-crashes"
           triage="$RUNNER_TEMP/fuzz-triage"
           mkdir -p "$triage"
-          # Output goes to files in $triage; the script prints counts only.
+          # Output goes to files in $triage; the script prints one fixed line.
           # stderr (a traceback could name a crash path) stays private too.
           docker run --rm \
             -v "$GITHUB_WORKSPACE/build-out:/out" \
@@ -184,16 +184,28 @@ jobs:
             2> "$triage/reproduce.stderr"
           cp "$crashes/batch.log" "$triage/batch.log"
 
-      # Also after a failed reproduce step, so its logs are kept. Kept 90
-      # days, for the life of an advisory investigation; issues and
-      # advisories link to it for the stack, logs and reproducer.
+      # Also after a failed reproduce step, so its logs are kept. The
+      # collector keeps it while a draft advisory it backs is open (90 days
+      # at most), drops it when nothing reproduced, and takes this run's
+      # crashes report off the list; that one stays readable to the run for
+      # a re-run and is deleted after 7 days
+      # (docs/adr/sealed-report-lifetimes.md). Advisories link
+      # to it for the stack, logs and reproducer.
       - name: Seal triage output
         id: seal
         if: ${{ !cancelled() && steps.find.outputs.found == 'true' && steps.reproduce.outcome != 'skipped' }}
         env:
           DOMAIN: ${{ vars.DOMAIN }}
           DIAGNOSTICS_COLLECTOR_BASE_URL: ${{ vars.DIAGNOSTICS_COLLECTOR_BASE_URL }}
-        run: python3 scripts/sealed_report.py upload --kind fuzz-triage --dir "$RUNNER_TEMP/fuzz-triage"
+        run: |
+          set -euo pipefail
+          meta="$RUNNER_TEMP/fuzz-triage-meta.json"
+          python3 scripts/fuzz-crash-triage.py meta --triage "$RUNNER_TEMP/fuzz-triage" --out "$meta"
+          # The URL is empty when the report was not kept, so it stays in a
+          # private file: a step output shown in a later step's env would
+          # tell the public log whether a crash reproduced.
+          python3 scripts/sealed_report.py upload --kind fuzz-triage --dir "$RUNNER_TEMP/fuzz-triage" \
+            --meta "$meta" --private-out "$RUNNER_TEMP/fuzz-triage-report.txt"
 
       # Filing only from main: a manual run on another branch still
       # reproduces and seals, which is how a change here is tried out.
@@ -210,19 +222,23 @@ jobs:
           client-id: ${{ secrets.AUTOMATION_APP_CLIENT_ID }}
           private-key: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
           permission-contents: read
-          permission-issues: write
 
-      # A crash becomes a private draft advisory (a maintainer confirms the
-      # severity and affected range, then publishes); a failed oracle becomes
-      # an issue. Already-recorded signatures are skipped.
+      # Every crash, a failed test oracle included, becomes a private draft
+      # advisory (a maintainer confirms the severity and affected range, then
+      # publishes); nothing about it goes in a public issue. Already-recorded
+      # signatures are skipped.
       - name: File new crashes
         if: steps.find.outputs.found == 'true' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-          REPORT_URL: ${{ steps.seal.outputs.url }}
         run: |
+          set -euo pipefail
+          report_url=""
+          if [ -f "$RUNNER_TEMP/fuzz-triage-report.txt" ]; then
+            report_url="$(sed -n 's/^url=//p' "$RUNNER_TEMP/fuzz-triage-report.txt")"
+          fi
           python3 scripts/fuzz-crash-triage.py file \
-            --triage "$RUNNER_TEMP/fuzz-triage" --report-url "$REPORT_URL"
+            --triage "$RUNNER_TEMP/fuzz-triage" --report-url "$report_url"
 
   prune:
     name: prune corpus

@@ -12,11 +12,20 @@ dashboard (docs/adr/sealed-ci-reports.md).
 
 Usage::
 
-    sealed_report.py upload --kind fuzz-crashes --dir <dir>
+    sealed_report.py upload --kind fuzz-crashes --dir <dir> [--meta <file>] [--private-out <file>]
     sealed_report.py download --id <report id> --out <dir>
 
-``upload`` writes ``id=`` and ``url=`` (the maintainers' download page) to
-``$GITHUB_OUTPUT``. ``download`` works only for a report the same workflow
+``--meta`` names a JSON file the job wrote about the report: whether a
+maintainer has to act on it (``actionable``) and, for fuzz triage, the crash
+signatures it holds. It travels in the ``X-Sealed-Meta`` header, and the
+collector keeps only actionable reports (docs/adr/sealed-report-lifetimes.md).
+The job log is public, so ``upload`` prints the same line whether or not the
+report was kept, and never its ID. It writes ``id=`` and ``url=`` (the
+maintainers' download page) to ``$GITHUB_OUTPUT``, both empty when the
+report was not kept. Whether they are empty says whether the report was
+kept, so a job that would pass them on to a later step (where a step
+``env:`` shows them in the public log) writes them with ``--private-out``
+to a file under ``$RUNNER_TEMP`` instead. ``download`` works only for a report the same workflow
 run uploaded. The collector's address comes from ``DOMAIN``
 (``https://diagnostics.<DOMAIN>``) or else ``DIAGNOSTICS_COLLECTOR_BASE_URL``.
 
@@ -59,6 +68,12 @@ MAX_TOKEN_CHARS = 8192
 
 #: Longest answer read from the identity token endpoint or an upload, bytes.
 MAX_ANSWER_BYTES = 64 * 1024
+
+#: Most crash signatures one report may name (the collector's ``MAX_SIGNATURES``).
+MAX_SIGNATURES = 64
+
+#: A fuzz crash signature.
+SIGNATURE = re.compile(r"[0-9a-f]{64}")
 
 #: Report kinds the collector knows (``SEALED_KINDS``).
 KINDS = ("fuzz-crashes", "fuzz-triage", "osv-advisories-report")
@@ -190,6 +205,60 @@ def parse_upload_answer(raw: bytes, origin: str, kind: str) -> tuple[str, str] |
         return None
     url = f"{origin}/sealed/{ident}"
     return (ident, url) if doc.get("url") == url else None
+
+
+def parse_unkept_answer(raw: bytes, kind: str) -> bool:
+    """Read the collector's answer to an upload it did not keep.
+
+    Args:
+        raw: Body of the 200 answer.
+        kind: The kind it was sent as.
+
+    Returns:
+        True when the body is exactly ``{"kept": false, "kind": <kind>}``.
+    """
+    doc = _json_object(raw)
+    return doc is not None and set(doc) == {"kept", "kind"} and doc["kept"] is False and doc["kind"] == kind
+
+
+def read_meta(path: Path) -> str:
+    """Read and check the meta file a job wrote for its report.
+
+    Args:
+        path: JSON file with a boolean ``actionable``, an optional boolean
+            ``retires`` (false keeps the reports the job consumed) and an
+            optional list of crash ``signatures``.
+
+    Returns:
+        The compact JSON to send as ``X-Sealed-Meta``.
+
+    Raises:
+        ReportError: When the file is unreadable or not in that shape.
+    """
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as err:
+        raise ReportError(f"meta file unreadable: {err}") from err
+    if not isinstance(doc, dict) or not set(doc) <= {"actionable", "retires", "signatures"}:
+        raise ReportError("meta file must hold only actionable, retires and signatures")
+    if type(doc.get("actionable")) is not bool:
+        raise ReportError("meta file needs a boolean actionable")
+    if type(doc.get("retires", True)) is not bool:
+        raise ReportError("meta file retires must be a boolean")
+    sigs = doc.get("signatures", [])
+    if (
+        not isinstance(sigs, list)
+        or len(sigs) > MAX_SIGNATURES
+        or len(set(map(str, sigs))) != len(sigs)
+        or not all(isinstance(x, str) and SIGNATURE.fullmatch(x) for x in sigs)
+    ):
+        raise ReportError(f"meta signatures must be at most {MAX_SIGNATURES} distinct signatures")
+    out: dict[str, object] = {"actionable": doc["actionable"]}
+    if doc.get("retires", True) is False:
+        out["retires"] = False
+    if sigs:
+        out["signatures"] = sigs
+    return json.dumps(out, separators=(",", ":"))
 
 
 def refusal_text(raw: bytes) -> str:
@@ -336,16 +405,19 @@ def identity_token(audience: str) -> str:
     return token
 
 
-def upload(origin: str, kind: str, directory: Path) -> tuple[str, str]:
+def upload(origin: str, kind: str, directory: Path, meta: str | None = None) -> tuple[str, str]:
     """Pack and upload one report.
 
     Args:
         origin: Collector origin.
         kind: Report kind, one of ``KINDS``.
         directory: Report directory.
+        meta: ``X-Sealed-Meta`` value from ``read_meta``, or None to send
+            none (the collector then keeps the report).
 
     Returns:
-        The report ID and its dashboard URL.
+        The report ID and its dashboard URL, or two empty strings when the
+        collector did not keep it (nothing in it needs a maintainer).
 
     Raises:
         ReportError: When packing, authentication or the upload fails.
@@ -353,16 +425,18 @@ def upload(origin: str, kind: str, directory: Path) -> tuple[str, str]:
     if kind not in KINDS:
         raise ReportError(f"unknown kind {kind!r}")
     data = pack(directory)
-    req = urllib.request.Request(
-        f"{origin}/ci/sealed/{kind}",
-        data=data,
-        method="POST",
-        headers={
-            "Authorization": f"Bearer {identity_token(origin)}",
-            "Content-Type": "application/gzip",
-        },
-    )
+    headers = {
+        "Authorization": f"Bearer {identity_token(origin)}",
+        "Content-Type": "application/gzip",
+    }
+    if meta is not None:
+        headers["X-Sealed-Meta"] = meta
+    req = urllib.request.Request(f"{origin}/ci/sealed/{kind}", data=data, method="POST", headers=headers)
     status, body = _request(req, MAX_ANSWER_BYTES)
+    if status == 200:
+        if not parse_unkept_answer(body, kind):
+            raise ReportError("upload answer unreadable")
+        return "", ""
     if status != 201:
         raise ReportError(f"upload refused: HTTP {status}: {refusal_text(body)}")
     parsed = parse_upload_answer(body, origin, kind)
@@ -411,6 +485,12 @@ def main(argv: list[str] | None = None) -> int:
     up = sub.add_parser("upload", help="pack and upload a report directory")
     up.add_argument("--kind", required=True, choices=KINDS)
     up.add_argument("--dir", required=True, type=Path)
+    up.add_argument("--meta", type=Path, help="JSON file: actionable, retires, and crash signatures")
+    up.add_argument(
+        "--private-out",
+        type=Path,
+        help="write id= and url= to this file instead of $GITHUB_OUTPUT (they say whether it was kept)",
+    )
     down = sub.add_parser("download", help="read back a report from this run")
     down.add_argument("--id", required=True)
     down.add_argument("--out", required=True, type=Path)
@@ -420,9 +500,11 @@ def main(argv: list[str] | None = None) -> int:
             os.environ.get("DOMAIN", ""), os.environ.get("DIAGNOSTICS_COLLECTOR_BASE_URL", "")
         )
         if args.command == "upload":
-            ident, url = upload(origin, args.kind, args.dir)
-            print(f"sealed {args.kind} report {ident}")
-            output = os.environ.get("GITHUB_OUTPUT")
+            meta = read_meta(args.meta) if args.meta else None
+            ident, url = upload(origin, args.kind, args.dir, meta)
+            # The same line whether or not it was kept: the log is public.
+            print(f"{args.kind} report sent")
+            output = args.private_out or os.environ.get("GITHUB_OUTPUT")
             if output:
                 with open(output, "a", encoding="utf-8") as fh:
                     fh.write(f"id={ident}\nurl={url}\n")

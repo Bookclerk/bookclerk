@@ -25,8 +25,10 @@
 # - `file` builds nothing. It mints an advisory-write token and files the
 #   drafts, which are private to maintainers. The verdict report goes to the
 #   diagnostics collector as a sealed `osv-advisories-report` report, which
-#   only repository maintainers can download (docs/adr/sealed-ci-reports.md).
-# Logs print counts only. See docs/contributing/automation.md#osv-advisories.
+#   only repository maintainers can download (docs/adr/sealed-ci-reports.md);
+#   it keeps the newest one, and only while something needs a maintainer.
+# Logs print fixed lines, never counts of open alerts, affected advisories
+# or drafts. See docs/contributing/automation.md#osv-advisories.
 
 name: OSV advisories
 
@@ -284,12 +286,15 @@ jobs:
             --plan "$dir/plan.json" \
             --calls "$analysis/calls.json" \
             --bundle "$analysis/bundle.json" \
-            --report "$RUNNER_TEMP/osv-advisories-report/report.md"
+            --report "$RUNNER_TEMP/osv-advisories-report/report.md" \
+            --meta "$RUNNER_TEMP/osv-advisories-meta.json"
 
       # The report is written even when a draft was refused, so a maintainer
-      # can see which drafts exist.
-      # Kept 30 days; the step prints the report's ID, and maintainers open it
-      # from the dashboard's Sealed reports page.
+      # can see which drafts exist. It is always sent, and the step prints the
+      # same line either way: the collector keeps only the newest report of
+      # the branch, and only while an advisory needs a maintainer
+      # (docs/adr/sealed-report-lifetimes.md). Maintainers open it from the
+      # dashboard's Sealed reports page.
       - name: Seal the verdict report
         id: seal
         if: ${{ !cancelled() && steps.decide.outcome != 'skipped' }}
@@ -299,4 +304,5 @@ jobs:
         run: |
           set -euo pipefail
           test -f "$RUNNER_TEMP/osv-advisories-report/report.md"
-          python3 scripts/sealed_report.py upload --kind osv-advisories-report --dir "$RUNNER_TEMP/osv-advisories-report"
+          python3 scripts/sealed_report.py upload --kind osv-advisories-report \
+            --dir "$RUNNER_TEMP/osv-advisories-report" --meta "$RUNNER_TEMP/osv-advisories-meta.json"
