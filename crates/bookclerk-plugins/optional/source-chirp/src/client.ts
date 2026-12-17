@@ -494,8 +494,8 @@ export class ChirpClient {
    * @param withAuth - Whether to send the account's token.
    * @returns The parsed answer.
    * @throws {RateLimited} on a 429; `unauthorized` without a token when one is
-   * needed; `unavailable` for another failed status, a body that is not
-   * JSON, or GraphQL errors with no data.
+   * needed or when Chirp refuses the token; `unavailable` for another failed
+   * status, a body that is not JSON, or GraphQL errors with no data.
    */
   async graphql(
     operationName: string,
@@ -549,6 +549,10 @@ export class ChirpClient {
       // Some operations answer data:null with errors (a wrong password).
       const data = asObject(answer["data"]);
       if (data === undefined || Object.values(data).every((v) => v === null)) {
+        // A signed-in operation without a valid token answers only a code.
+        if (withAuth && errors.some((e) => asObject(e)?.["code"] === "unauthorized")) {
+          throw new PluginError("unauthorized", "Chirp refused the account's token");
+        }
         throw new GraphqlError(messages);
       }
     }
