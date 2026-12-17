@@ -612,8 +612,30 @@ async fn an_editions_audio_files_read_back_with_their_streams() {
 
 #[tokio::test]
 async fn only_a_live_editions_file_holds_a_name() {
+    only_a_live_editions_file_holds_a_name_in(self::store().await).await;
+}
+
+#[tokio::test]
+async fn only_a_live_editions_file_holds_a_name_under_every_profile() {
+    use crate::test_support::Profile;
+    for profile in Profile::ALL {
+        let store = crate::test_support::sqlite::memory(profile)
+            .await
+            .into_store();
+        seed_accounts(&store).await;
+        only_a_live_editions_file_holds_a_name_in(store).await;
+    }
+}
+
+/// The name-holding scenarios on one store: a live edition's file, its
+/// sidecars and part files hold a name; a removed edition's, a longer
+/// name, a deeper folder and wildcard characters do not.
+///
+/// # Arguments
+///
+/// * `store` - A library store with the test accounts and no files.
+async fn only_a_live_editions_file_holds_a_name_in(store: LibraryStore) {
     use crate::{FileOwner, FileRole};
-    let store = self::store().await;
     let dune = resolve::Listing::from_draft(&dune("audible", "B001")).unwrap();
     let linked = store.record_listing(&dune, &account("a1")).await.unwrap();
     let held = FileOwner::Edition(linked.listing.edition_id.clone());
