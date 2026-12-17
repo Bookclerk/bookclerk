@@ -53,6 +53,11 @@ async function guarded(call) {
     }
 }
 /**
+ * Hardcover's logo for Accounts and Settings; the host downloads it and
+ * serves its own copy, so the browser never loads it from Google.
+ */
+export const LOGO_URL = "https://www.google.com/s2/favicons?domain=hardcover.app&sz=128";
+/**
  * The parts of a patron's own state Hardcover keeps and the plugin syncs:
  * shelf, half-star rating, review and reading dates. Hardcover has no
  * listening position, narration or story ratings, or finished flag apart
@@ -322,12 +327,22 @@ export default class HardcoverPlugin extends BookclerkEntrypoint {
      * patron's shelves by the identifiers of their titles, rating in half
      * stars.
      *
-     * @returns Display name, sign-in mode and personal-state support.
+     * @returns Display name, brand, sign-in mode and personal-state support.
      */
     async describe() {
         return {
             displayName: "Hardcover",
             portalAuthMode: "oauth",
+            // Hardcover's own colors (its night background and indigo book) and
+            // logo, fetched and re-served by the host like every brand icon.
+            brand: {
+                id: "hardcover",
+                name: "Hardcover",
+                bg: "#111828",
+                fg: "#EEF2FE",
+                accent: "#6366F1",
+                iconUrl: LOGO_URL,
+            },
             catalog: {
                 detailByIsbn: false,
                 priceByIsbn: false,

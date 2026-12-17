@@ -129,6 +129,14 @@ test("describe names the plugin", async () => {
     {
       displayName: "Hardcover",
       portalAuthMode: "oauth",
+      brand: {
+        id: "hardcover",
+        name: "Hardcover",
+        bg: "#111828",
+        fg: "#EEF2FE",
+        accent: "#6366F1",
+        iconUrl: "https://www.google.com/s2/favicons?domain=hardcover.app&sz=128",
+      },
       catalog: {
         detailByIsbn: false,
         priceByIsbn: false,
