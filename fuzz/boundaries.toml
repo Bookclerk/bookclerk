@@ -911,6 +911,13 @@ input_from = "web page"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.audible_decrypt]
+crate = "bookclerk-plugin-source-audible"
+boundary = "The Audible plugin's progressive decrypt of a download: each audio track's tenc, auxiliary IV tables and sample tables"
+input_from = "store"
+side = "guest"
+artifacts = ["bookclerk"]
+
 [targets.audible_catalog]
 crate = "bookclerk-audible-catalog"
 boundary = "Audible public catalog answers: search results and a title's similar titles"

@@ -51,22 +51,39 @@ pub fn decrypt_adrm_native(
     let key = parse_aes128_hex(audible_key_hex)?;
     let iv = parse_aes128_hex(audible_iv_hex)?;
 
-    // Validate the input looks like an Adrm / aaxc file when possible.
+    // Validate the input looks like an Adrm / aaxc file when possible, and
+    // pick each kept track's cipher: the remux keeps every audio track.
+    let mut per_track = None;
     match parse_mp4(&input) {
-        Ok(mp4) => match mp4.audio.sample_entry_kind {
-            SampleEntryKind::Aavd | SampleEntryKind::Mp4a => {}
-            SampleEntryKind::Enca => {
-                return Err(DrmError::Native(
-                    "file looks like CENC (enca); use decrypt_cenc_native / decrypt_cenc".into(),
-                ));
+        Ok(mp4) => {
+            let primary = mp4.audio.sample_entry_kind;
+            match primary {
+                SampleEntryKind::Aavd | SampleEntryKind::Mp4a => {}
+                SampleEntryKind::Enca => {
+                    return Err(DrmError::Native(
+                        "file looks like CENC (enca); use decrypt_cenc_native / decrypt_cenc"
+                            .into(),
+                    ));
+                }
+                SampleEntryKind::Other(kind) => {
+                    tracing::warn!(
+                        sample_entry = %kind,
+                        "unexpected audio sample entry; attempting Adrm decrypt anyway"
+                    );
+                }
             }
-            SampleEntryKind::Other(kind) => {
-                tracing::warn!(
-                    sample_entry = %kind,
-                    "unexpected audio sample entry; attempting Adrm decrypt anyway"
-                );
+            let mut ciphers = vec![SampleCipher::Adrm { key, iv }];
+            for (position, track) in mp4.more_audio.iter().enumerate() {
+                ciphers.push(adrm_track_cipher(
+                    primary,
+                    track.sample_entry_kind,
+                    position + 1,
+                    key,
+                    iv,
+                )?);
             }
-        },
+            per_track = Some(ciphers);
+        }
         Err(err) => {
             tracing::warn!(error = %err, "MP4 pre-parse failed; attempting Adrm decrypt anyway");
         }
@@ -79,12 +96,55 @@ pub fn decrypt_adrm_native(
         "native Adrm aaxc decrypt"
     );
 
-    decrypt_to_m4b(&input, &output, SampleCipher::Adrm { key, iv }, trim)?;
+    match per_track {
+        Some(ciphers) => {
+            let mut decryptor = Decryptor::per_track(ciphers);
+            remux_progressive(&input, &output, &RemuxOptions { trim }, &mut decryptor)?;
+        }
+        None => decrypt_to_m4b(&input, &output, SampleCipher::Adrm { key, iv }, trim)?,
+    }
 
     if !output.exists() {
         return Err(DrmError::OutputMissing(output));
     }
     Ok(DecryptOutcome { output })
+}
+
+/// The cipher of a later audio track of an Adrm file: a track in the first
+/// track's sample entry is under the same key, and a clear `mp4a` beside an
+/// `aavd` first track is copied as it is.
+///
+/// # Arguments
+///
+/// * `primary` - The first audio track's sample entry.
+/// * `kind` - This track's sample entry.
+/// * `position` - This track's position among the audio tracks.
+/// * `key` - The title's AES-128 key.
+/// * `iv` - The title's CBC initialization vector.
+///
+/// # Errors
+///
+/// A track under another protection (CENC `enca`, or an unknown entry),
+/// which the Adrm key cannot open and which must not be copied out as clear.
+fn adrm_track_cipher(
+    primary: SampleEntryKind,
+    kind: SampleEntryKind,
+    position: usize,
+    key: [u8; 16],
+    iv: [u8; 16],
+) -> Result<SampleCipher> {
+    if kind == primary {
+        return Ok(SampleCipher::Adrm { key, iv });
+    }
+    match kind {
+        SampleEntryKind::Mp4a => Ok(SampleCipher::Clear),
+        SampleEntryKind::Aavd | SampleEntryKind::Enca | SampleEntryKind::Other(_) => {
+            Err(DrmError::Native(format!(
+                "audio track {position} is {kind:?} beside a {primary:?} first track; \
+                 refusing to copy it without its own key"
+            )))
+        }
+    }
 }
 
 /// Native CENC decrypt for Audible Widevine media (and compatible CENC files).
@@ -409,6 +469,217 @@ mod tests {
             None,
         )
         .expect_err("enca must be refused");
+        assert!(matches!(err, DrmError::Native(_)), "{err}");
+    }
+
+    /// A clear `mp4a` track beside an encrypted `aavd` one is copied as it
+    /// is, not run through the Adrm cipher.
+    #[test]
+    fn a_clear_track_beside_an_aaxc_track_is_copied_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("book.aaxc");
+        let output = dir.path().join("book.m4b");
+        let secret = TestKey::random();
+        let plain = plain_samples(4);
+        let path = dir.path().join("clear.m4a");
+        let clear: Vec<Vec<u8>> = (0..4u8).map(|i| vec![i; 48]).collect();
+        // The fixture gives every track the first track's entry, so build the
+        // aavd file and patch the second entry back to mp4a.
+        encrypted_fixture(secret, &plain)
+            .with_more_audio(clear.clone())
+            .write(&path)
+            .unwrap();
+        let mut bytes = std::fs::read(&path).unwrap();
+        let second = bytes
+            .windows(4)
+            .enumerate()
+            .filter(|(_, w)| w == b"aavd")
+            .nth(1)
+            .map(|(at, _)| at)
+            .unwrap();
+        bytes[second..second + 4].copy_from_slice(b"mp4a");
+        std::fs::write(&input, bytes).unwrap();
+
+        decrypt_adrm_native(&input, &output, &secret.key_hex(), &secret.iv_hex(), None)
+            .expect("decrypt");
+
+        assert_eq!(payloads(&output), plain);
+        let mp4 = parse_mp4(&output).unwrap();
+        let mut file = File::open(&output).unwrap();
+        let read: Vec<Vec<u8>> = mp4.more_audio[0]
+            .samples
+            .iter()
+            .map(|sample| {
+                let mut buf = vec![0u8; sample.size as usize];
+                file.seek(SeekFrom::Start(sample.offset)).unwrap();
+                file.read_exact(&mut buf).unwrap();
+                buf
+            })
+            .collect();
+        assert_eq!(read, clear);
+    }
+
+    #[test]
+    fn a_later_track_under_other_protection_is_refused() {
+        let key = [1u8; 16];
+        let iv = [2u8; 16];
+        assert!(matches!(
+            adrm_track_cipher(SampleEntryKind::Aavd, SampleEntryKind::Enca, 1, key, iv),
+            Err(DrmError::Native(_))
+        ));
+        assert!(matches!(
+            adrm_track_cipher(SampleEntryKind::Mp4a, SampleEntryKind::Aavd, 1, key, iv),
+            Err(DrmError::Native(_))
+        ));
+        assert!(matches!(
+            adrm_track_cipher(SampleEntryKind::Aavd, SampleEntryKind::Aavd, 1, key, iv),
+            Ok(SampleCipher::Adrm { .. })
+        ));
+    }
+
+    /// A progressive CENC file: one `enca` track per entry of `tracks`, each
+    /// sample CTR-encrypted under `key` from the constant IV `iv`, each
+    /// track's `tenc` naming the key id in `kids` at its position.
+    fn cenc_file(
+        tracks: &[Vec<Vec<u8>>],
+        kids: &[[u8; 16]],
+        key: [u8; 16],
+        iv: [u8; 16],
+    ) -> Vec<u8> {
+        use super::super::crypto::decrypt_cenc_sample_in_place;
+        let encrypt = |samples: &[Vec<u8>]| -> Vec<Vec<u8>> {
+            samples
+                .iter()
+                .map(|s| {
+                    let mut s = s.clone();
+                    decrypt_cenc_sample_in_place(&key, &iv, &mut s);
+                    s
+                })
+                .collect()
+        };
+        let mut fixture = ProgressiveFixture {
+            timescale: 1000,
+            sample_duration: 100,
+            ..ProgressiveFixture::default()
+        }
+        .with_sample_entry(b"enca")
+        .with_samples(encrypt(&tracks[0]));
+        for track in &tracks[1..] {
+            fixture = fixture.with_more_audio(encrypt(track));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("plain.mp4");
+        fixture.write(&path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+
+        let boxed = |kind: &[u8; 4], body: &[u8]| -> Vec<u8> {
+            let mut out = u32::try_from(8 + body.len())
+                .unwrap()
+                .to_be_bytes()
+                .to_vec();
+            out.extend_from_slice(kind);
+            out.extend_from_slice(body);
+            out
+        };
+        let sinf = |kid: &[u8; 16]| -> Vec<u8> {
+            let frma = boxed(b"frma", b"mp4a");
+            let schm = boxed(
+                b"schm",
+                &[&[0u8; 4][..], b"cenc", &0x0001_0000u32.to_be_bytes()].concat(),
+            );
+            // version 0: reserved, reserved, is_protected, per-sample IV size 0,
+            // key id, then the constant IV.
+            let tenc = boxed(
+                b"tenc",
+                &[&[0u8; 4][..], &[0, 0, 1, 0], kid, &[16], &iv].concat(),
+            );
+            let schi = boxed(b"schi", &tenc);
+            boxed(b"sinf", &[frma, schm, schi].concat())
+        };
+
+        let ftyp_len =
+            usize::try_from(u32::from_be_bytes(bytes[0..4].try_into().unwrap())).unwrap();
+        let moov_len = usize::try_from(u32::from_be_bytes(
+            bytes[ftyp_len..ftyp_len + 4].try_into().unwrap(),
+        ))
+        .unwrap();
+        let mut moov = bytes[ftyp_len..ftyp_len + moov_len].to_vec();
+        let entries: Vec<usize> = moov
+            .windows(4)
+            .enumerate()
+            .filter(|(_, w)| w == b"enca")
+            .map(|(at, _)| at - 4)
+            .collect();
+        assert_eq!(entries.len(), tracks.len());
+        // Last entry first, so earlier offsets stay right.
+        for (index, &start) in entries.iter().enumerate().rev() {
+            let size = usize::try_from(u32::from_be_bytes(
+                moov[start..start + 4].try_into().unwrap(),
+            ))
+            .unwrap();
+            let mut entry = moov[start..start + size].to_vec();
+            entry.extend_from_slice(&sinf(&kids[index]));
+            let grown = u32::try_from(entry.len()).unwrap();
+            entry[0..4].copy_from_slice(&grown.to_be_bytes());
+            moov = bookclerk_mp4::edit::splice_replace(&moov, start, start + size, &entry).unwrap();
+        }
+        let delta = i64::try_from(moov.len() - moov_len).unwrap();
+        bookclerk_mp4::shift_chunk_offsets(&mut moov, 0, delta).unwrap();
+        [&bytes[..ftyp_len], &moov[..], &bytes[ftyp_len + moov_len..]].concat()
+    }
+
+    /// Every protected track of a progressive CENC file is decrypted under
+    /// its own `tenc`, and a track naming another key id fails the file.
+    #[test]
+    fn every_cenc_track_is_decrypted_and_a_foreign_key_id_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("book.mp4");
+        let output = dir.path().join("book.m4b");
+        let secret = TestKey::random();
+        let kid = [0x42u8; 16];
+        let first = plain_samples(5);
+        let second: Vec<Vec<u8>> = (0..5u8).map(|i| vec![i; 33]).collect();
+        std::fs::write(
+            &input,
+            cenc_file(
+                &[first.clone(), second.clone()],
+                &[kid, kid],
+                secret.key,
+                secret.iv,
+            ),
+        )
+        .unwrap();
+
+        decrypt_cenc_native(&input, &output, &hex::encode(kid), &secret.key_hex(), None)
+            .expect("decrypt");
+        assert_eq!(payloads(&output), first);
+        let mp4 = parse_mp4(&output).unwrap();
+        assert_eq!(mp4.more_audio[0].sample_entry_kind, SampleEntryKind::Mp4a);
+        let mut file = File::open(&output).unwrap();
+        let read: Vec<Vec<u8>> = mp4.more_audio[0]
+            .samples
+            .iter()
+            .map(|sample| {
+                let mut buf = vec![0u8; sample.size as usize];
+                file.seek(SeekFrom::Start(sample.offset)).unwrap();
+                file.read_exact(&mut buf).unwrap();
+                buf
+            })
+            .collect();
+        assert_eq!(read, second);
+
+        std::fs::write(
+            &input,
+            cenc_file(
+                &[first, second],
+                &[kid, [0x43u8; 16]],
+                secret.key,
+                secret.iv,
+            ),
+        )
+        .unwrap();
+        let err = decrypt_cenc_native(&input, &output, &hex::encode(kid), &secret.key_hex(), None)
+            .expect_err("the second track is under another key id");
         assert!(matches!(err, DrmError::Native(_)), "{err}");
     }
 

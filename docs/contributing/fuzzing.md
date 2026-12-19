@@ -23,6 +23,7 @@ boundary extends it.
 | `sql_parse` | SQL-v1 lexer, packer, grammar and TEXT admission | `bookclerk-plugin-abi-sql` |
 | `sql_lower` | Adapter lowering of canonical SQL | `bookclerk-db-exec` |
 | `mp4_parse` | ISO-BMFF parse and remux of store downloads | `bookclerk-mp4` |
+| `audible_decrypt` | The Audible plugin's progressive decrypt of a download: each audio track's `tenc`, auxiliary IV tables and sample tables | `bookclerk-plugin-source-audible::decrypt_cenc_native`, `decrypt_adrm_native` |
 | `granted_http` | The granted reverse channel | `bookclerk-workerd::granted_http` |
 | `bridge_error` | The isolate's error body when a fetched file fails to open on the bridge (`GET /fetch/stream`), or the error it recorded for a file that failed after sending bytes (`GET /fetch/stream/failure`), which keeps its code and details on the host | `bookclerk-workerd::bridge_http` |
 | `workerd_control` | Lines on workerd's stdout, shared with plugin isolates, that report the bridge RPC port on Windows (`--control-fd`) | `bookclerk-workerd::control` |
@@ -185,6 +186,11 @@ Some boundaries need more than a cell:
 Most targets check more than "no panic". `sql_parse` checks only that.
 The others check:
 
+- **`audible_decrypt`**: with a fixed key, a file with a protected
+  (`enca`) track never opens under two key ids and never passes as Adrm; a
+  pass that succeeds keeps every input audio track with samples, in order,
+  with the same sample sizes and none still marked protected; and a CENC
+  pass over an all-clear file copies the payloads unchanged.
 - **`mp4_parse`**: an untrimmed remux that succeeds keeps every input
   audio track that has samples, in order, with the same sample sizes and
   payload bytes, and writes each track's samples in one run of `mdat`
