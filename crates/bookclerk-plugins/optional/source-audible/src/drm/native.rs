@@ -32,6 +32,15 @@ fn decrypt_to_m4b(
 }
 
 /// Native Adrm aaxc decrypt (+ optional brand trim) to a DRM-free M4B.
+///
+/// Every audio track is kept: one with the first track's sample entry is
+/// decrypted under the given key, a clear `mp4a` track beside it is copied.
+///
+/// # Errors
+///
+/// A path that is refused, a key or IV that is not 16 bytes of hex, an input
+/// that does not parse, a later track under protection the key does not
+/// cover, or an I/O failure while writing `output`.
 pub fn decrypt_adrm_native(
     input: &Path,
     output: &Path,
@@ -152,6 +161,13 @@ fn adrm_track_cipher(
 /// Audible’s acquire path downloads a DASH **fragmented** CENC MP4 (`moof`/`senc`).
 /// Progressive `enca` (constant_IV / `saiz`+`saio`) is supported as a general CENC
 /// fallback when the input is not fragmented DASH.
+///
+/// # Errors
+///
+/// A path that is refused, a key id or key that is not 16 bytes of hex, an
+/// input that does not parse, a track whose `tenc` is missing or names
+/// another key id, an `aavd` track, or an I/O failure while writing
+/// `output`.
 pub fn decrypt_cenc_native(
     input: &Path,
     output: &Path,
