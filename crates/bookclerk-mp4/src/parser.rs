@@ -271,38 +271,31 @@ fn parse_audio_tracks(
 ///
 /// A box that does not parse.
 fn editable_trak(file: &mut File, trak: &BoxHeader) -> Result<bool> {
-    if trak.header_len != 8 {
-        return Ok(false);
-    }
-    let mut editable = true;
-    let mut containers = Vec::new();
-    walk_children(
-        file,
-        trak.content_start(),
-        trak.end(),
-        |_, child| -> Result<()> {
-            editable &= child.header_len == 8;
-            if child.kind == MDIA {
-                containers.push(child.clone());
-            }
-            Ok(())
-        },
-    )?;
+    let mut boxes = vec![trak.clone()];
+    let mut containers = vec![trak.clone()];
     while let Some(container) = containers.pop() {
         walk_children(
             file,
             container.content_start(),
             container.end(),
             |_, child| -> Result<()> {
-                editable &= child.header_len == 8;
-                if child.kind == MINF || child.kind == STBL {
+                if child.kind == MDIA || child.kind == MINF || child.kind == STBL {
                     containers.push(child.clone());
                 }
+                boxes.push(child.clone());
                 Ok(())
             },
         )?;
     }
-    Ok(editable)
+    // The raw size field: 0 (to the end) and 1 (64-bit) are the forms the
+    // editor does not walk.
+    for header in &boxes {
+        file.seek(SeekFrom::Start(header.start))?;
+        if header.header_len != 8 || read_u32(file)? < 8 {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Parses one `trak` when its handler is audio; `Ok(None)` for non-audio or incomplete tracks.

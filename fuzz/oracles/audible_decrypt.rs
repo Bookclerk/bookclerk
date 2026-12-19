@@ -86,7 +86,7 @@ fn check_output(source: &Mp4File, output: &Path) {
 /// the plugin decrypts by its fragment path: a top-level `moof`, or a
 /// `dash` brand beside a top-level `sidx`. Bytes inside `mdat` or `free`
 /// never count.
-fn looks_fragmented(bytes: &[u8]) -> bool {
+pub fn looks_fragmented(bytes: &[u8]) -> bool {
     let (mut dash_brand, mut sidx, mut moof) = (false, false, false);
     let mut pos = 0usize;
     while let Some(header) = bytes.get(pos..pos.saturating_add(8)) {
@@ -109,7 +109,9 @@ fn looks_fragmented(bytes: &[u8]) -> bool {
         }
         match kind {
             b"ftyp" => {
-                let body = bytes.get(pos + 8..pos.saturating_add(size).min(bytes.len()));
+                // The body follows the 16-byte header of a 64-bit size.
+                let header_len = if size32 == 1 { 16 } else { 8 };
+                let body = bytes.get(pos + header_len..pos.saturating_add(size).min(bytes.len()));
                 dash_brand = body.is_some_and(|body| {
                     body.chunks(4)
                         .enumerate()

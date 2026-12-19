@@ -32,3 +32,32 @@ fn fuzz_corpus_audible_decrypt_holds_its_invariants() {
     }
     assert!(replayed > 0, "no corpus files under {}", dir.display());
 }
+
+/// The oracle reads `ftyp` brands after the header, whichever size form it
+/// uses: the minor version of a 64-bit `ftyp` is not a brand.
+#[test]
+fn a_64_bit_ftyp_minor_version_is_not_read_as_a_brand() {
+    let boxed = |kind: &[u8; 4], body: &[u8]| {
+        let mut out = u32::try_from(8 + body.len())
+            .unwrap()
+            .to_be_bytes()
+            .to_vec();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(body);
+        out
+    };
+    // ftyp: major "M4B ", minor version "dash", one brand "isom".
+    let mut ftyp = 1u32.to_be_bytes().to_vec();
+    ftyp.extend_from_slice(b"ftyp");
+    ftyp.extend_from_slice(&28u64.to_be_bytes());
+    ftyp.extend_from_slice(b"M4B dashisom");
+    let sidx = boxed(b"sidx", &[0; 4]);
+    assert!(!oracle::looks_fragmented(
+        &[ftyp.clone(), sidx.clone()].concat()
+    ));
+    // A real `dash` brand beside a `sidx` still counts.
+    ftyp.truncate(16);
+    ftyp[8..16].copy_from_slice(&32u64.to_be_bytes());
+    ftyp.extend_from_slice(b"M4B \0\0\0\0isomdash");
+    assert!(oracle::looks_fragmented(&[ftyp, sidx].concat()));
+}

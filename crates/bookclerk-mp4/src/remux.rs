@@ -613,7 +613,7 @@ fn rebuild_track(
 fn trak_holding(moov: &[u8], at: usize) -> Result<usize> {
     let mut pos = 8usize;
     while pos + 8 <= moov.len() {
-        let end = box_end(moov, pos)?;
+        let end = sibling_end(moov, pos)?;
         if &moov[pos + 4..pos + 8] == b"trak" && (pos..end).contains(&at) {
             return Ok(pos);
         }
@@ -624,11 +624,48 @@ fn trak_holding(moov: &[u8], at: usize) -> Result<usize> {
     ))
 }
 
-/// The end of the box starting at `start`, checked against the buffer.
+/// The end of the box starting at `start`, in any header form (32-bit,
+/// 64-bit or to-end size), for stepping over a box rather than editing
+/// inside it: the editor walks and resizes only boxes with the 32-bit form,
+/// which [`box_end`] demands.
 ///
 /// # Errors
 ///
 /// A header that is cut short or a size outside the buffer.
+fn sibling_end(buf: &[u8], start: usize) -> Result<usize> {
+    let field = |at: usize, len: usize| {
+        buf.get(at..at.saturating_add(len))
+            .ok_or_else(|| Mp4Error::container("box header truncated"))
+    };
+    let size32 = field(start, 4)?;
+    let (size, header) = match u32::from_be_bytes([size32[0], size32[1], size32[2], size32[3]]) {
+        0 => (buf.len().saturating_sub(start), 8),
+        1 => {
+            let large = field(start + 8, 8)?;
+            let mut wide = [0u8; 8];
+            wide.copy_from_slice(large);
+            let size = usize::try_from(u64::from_be_bytes(wide))
+                .map_err(|_| Mp4Error::container("box size overflow"))?;
+            (size, 16)
+        }
+        n => (
+            usize::try_from(n).map_err(|_| Mp4Error::container("box size overflow"))?,
+            8,
+        ),
+    };
+    start
+        .checked_add(size)
+        .filter(|end| size >= header && *end <= buf.len())
+        .ok_or_else(|| Mp4Error::container("box size out of range"))
+}
+
+/// The end of the box starting at `start`, checked against the buffer.
+/// Only the 32-bit size form, the one the editor can resize, is accepted.
+///
+/// # Errors
+///
+/// A header that is cut short, in another form, or a size outside the
+/// buffer.
 fn box_end(buf: &[u8], start: usize) -> Result<usize> {
     let header: [u8; 4] = buf
         .get(start..start + 4)
@@ -693,7 +730,9 @@ fn keep_audio_tracks(moov: &[u8], type_rels: &[usize]) -> Result<(Vec<u8>, Vec<u
     };
     let mut pos = 8usize;
     while pos + 8 <= body.len() {
-        let end = box_end(&body, pos)?;
+        // Any header form is stepped over or removed whole; a kept track
+        // must have the plain form, since it is edited inside.
+        let end = sibling_end(&body, pos)?;
         if &body[pos + 4..pos + 8] != b"trak" {
             pos = end;
             continue;
@@ -708,6 +747,9 @@ fn keep_audio_tracks(moov: &[u8], type_rels: &[usize]) -> Result<(Vec<u8>, Vec<u
             shift(&mut type_rels, pos, end);
             body = splice_replace(&body, pos, end, &[])?;
             continue;
+        }
+        if box_end(&body, pos)? != end {
+            return Err(Mp4Error::container("a kept track has a 64-bit header"));
         }
         for index in holds {
             held[index] = true;
@@ -752,7 +794,7 @@ fn one_enabled_track_in_one_group(moov: &mut [u8], group: bool) -> Result<()> {
     let mut headers = Vec::new();
     let mut pos = 8usize;
     while pos + 8 <= moov.len() {
-        let end = box_end(moov, pos)?;
+        let end = sibling_end(moov, pos)?;
         if &moov[pos + 4..pos + 8] == b"trak" {
             if let Some((start, tkhd_end)) = find_direct_child(moov, pos, end, b"tkhd")?
                 .filter(|(start, tkhd_end)| start + 12 <= *tkhd_end)
@@ -1073,5 +1115,48 @@ mod tests {
         assert_eq!(runs, vec![[1, 1, 1], [3, 1, 2], [5, 1, 1]]);
         assert_eq!(encode_stsc_one_per_chunk(None).len(), 28);
         assert_eq!(encode_stsc_one_per_chunk(Some(&[1, 1, 1])).len(), 28);
+    }
+
+    #[test]
+    fn a_dropped_track_with_a_64_bit_header_is_removed_whole() {
+        let kept = boxed(b"trak", b"KEEP");
+        // `trak` in the 64-bit form: size 1, then the real size after the type.
+        let mut dropped = 1u32.to_be_bytes().to_vec();
+        dropped.extend_from_slice(b"trak");
+        dropped.extend_from_slice(&20u64.to_be_bytes());
+        dropped.extend_from_slice(b"GONE");
+        let moov = boxed(b"moov", &[kept.clone(), dropped].concat());
+        let at = moov.windows(4).position(|w| w == b"KEEP").unwrap();
+        let (body, type_rels) = keep_audio_tracks(&moov, &[at]).unwrap();
+        assert_eq!(body, boxed(b"moov", &kept));
+        assert_eq!(&body[type_rels[0]..type_rels[0] + 4], b"KEEP");
+    }
+
+    #[test]
+    fn a_kept_track_with_a_64_bit_header_is_refused() {
+        let mut kept = 1u32.to_be_bytes().to_vec();
+        kept.extend_from_slice(b"trak");
+        kept.extend_from_slice(&20u64.to_be_bytes());
+        kept.extend_from_slice(b"KEEP");
+        let moov = boxed(b"moov", &kept);
+        let at = moov.windows(4).position(|w| w == b"KEEP").unwrap();
+        assert!(keep_audio_tracks(&moov, &[at]).is_err());
+    }
+
+    #[test]
+    fn sibling_end_reads_every_header_form() {
+        let plain = boxed(b"free", &[0; 4]);
+        assert_eq!(sibling_end(&plain, 0).unwrap(), 12);
+        let mut large = 1u32.to_be_bytes().to_vec();
+        large.extend_from_slice(b"free");
+        large.extend_from_slice(&16u64.to_be_bytes());
+        assert_eq!(sibling_end(&large, 0).unwrap(), 16);
+        let mut to_end = 0u32.to_be_bytes().to_vec();
+        to_end.extend_from_slice(b"free");
+        to_end.extend_from_slice(&[0; 5]);
+        assert_eq!(sibling_end(&to_end, 0).unwrap(), 13);
+        assert!(box_end(&large, 0).is_err());
+        large[15] = 40;
+        assert!(sibling_end(&large, 0).is_err());
     }
 }

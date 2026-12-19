@@ -212,6 +212,31 @@ fn a_later_track_with_a_64_bit_box_header_is_left_out() {
     assert_eq!(payloads(&output), fixture.samples);
 }
 
+/// The same for a later track holding a box whose size runs to the end.
+#[test]
+fn a_later_track_with_a_to_end_box_header_is_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.m4b");
+    let output = dir.path().join("out.m4b");
+    let fixture = ProgressiveFixture::with_generated_samples(6)
+        .with_more_audio((0..6).map(|i| vec![0xC0 | i as u8; 20]).collect());
+    fixture.write(&input).unwrap();
+    let mut bytes = std::fs::read(&input).unwrap();
+    let at = bytes
+        .windows(4)
+        .enumerate()
+        .filter(|(_, w)| w == b"smhd")
+        .map(|(at, _)| at - 4)
+        .nth(1)
+        .expect("the second track has an smhd");
+    bytes[at..at + 4].copy_from_slice(&0u32.to_be_bytes());
+    std::fs::write(&input, &bytes).unwrap();
+    assert!(parse_mp4(&input).unwrap().more_audio.is_empty());
+
+    remux_progressive(&input, &output, &RemuxOptions::default(), &mut CopySamples).unwrap();
+    assert_eq!(payloads(&output), fixture.samples);
+}
+
 #[test]
 fn every_audio_track_is_kept_each_in_one_run() {
     let dir = tempfile::tempdir().unwrap();
