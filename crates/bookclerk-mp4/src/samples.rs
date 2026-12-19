@@ -98,17 +98,19 @@ pub fn build_samples(
     // number does, so one cursor serves every chunk and a table of one run
     // per chunk stays linear rather than quadratic.
     let mut chunk_runs = Vec::with_capacity(chunk_offsets.len());
-    let mut run = 0usize;
+    // `leading` counts the runs before the first one that starts after the
+    // chunk; the chunk takes the last of them (the first run when none).
+    let mut leading = 0usize;
     for chunk_idx in 0..chunk_offsets.len() {
         let chunk_number = u32::try_from(chunk_idx + 1)
             .map_err(|_| Mp4Error::container("chunk count exceeds 32 bits"))?;
         while stsc
-            .get(run + 1)
-            .is_some_and(|next| next.first_chunk <= chunk_number)
+            .get(leading)
+            .is_some_and(|run| run.first_chunk <= chunk_number)
         {
-            run += 1;
+            leading += 1;
         }
-        let entry = &stsc[run];
+        let entry = &stsc[leading.saturating_sub(1)];
         chunk_runs.push((entry.samples_per_chunk, entry.sample_description_index));
     }
 
@@ -261,6 +263,34 @@ mod tests {
             .map(|s| (s.chunk_index, s.description_index))
             .collect();
         assert_eq!(per_chunk, [(0, 1), (0, 1), (1, 1), (1, 1), (2, 2)]);
+    }
+
+    #[test]
+    fn runs_out_of_order_map_as_a_restarting_scan_would() {
+        // A scan from the first run stops at the first run that starts after
+        // the chunk, so chunks 1 and 2 take the first run (3 samples each)
+        // even though the second names chunk 1.
+        let stsc = [
+            ChunkMapEntry {
+                first_chunk: 3,
+                samples_per_chunk: 3,
+                sample_description_index: 1,
+            },
+            ChunkMapEntry {
+                first_chunk: 1,
+                samples_per_chunk: 1,
+                sample_description_index: 2,
+            },
+        ];
+        let samples = build_samples(&[(7, 1)], &stsc, &[1; 7], &[0, 10, 20]).unwrap();
+        let per_chunk: Vec<_> = samples
+            .iter()
+            .map(|s| (s.chunk_index, s.description_index))
+            .collect();
+        assert_eq!(
+            per_chunk,
+            [(0, 1), (0, 1), (0, 1), (1, 1), (1, 1), (1, 1), (2, 2)]
+        );
     }
 
     #[test]
