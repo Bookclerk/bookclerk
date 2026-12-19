@@ -66,3 +66,14 @@ object_store (feature off) through the observability store plugin. Same
 exception, reasoning and expiry as the root osv-scanner.toml entry; the fuzz
 harness is CI only and never shipped.
 """
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2023-0071"
+ignoreUntil = 2026-12-23
+reason = """
+rsa 0.9.10 Marvin Attack (CVE-2023-49092 / GHSA-c38w-74pg-36hr), reached
+through the Audible plugin that the audible_decrypt target links (its request
+signing). Same exception, reasoning and expiry as the root osv-scanner.toml
+entry; the fuzz harness is CI only, never shipped, and does no RSA private-key
+operation.
+"""
