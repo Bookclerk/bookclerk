@@ -212,7 +212,9 @@ fn a_later_track_with_a_64_bit_box_header_is_left_out() {
     assert_eq!(payloads(&output), fixture.samples);
 }
 
-/// The same for a later track holding a box whose size runs to the end.
+/// The same for a later track holding a box whose size runs to the end:
+/// with `moov` last in the file, the second track's `mdia` (its last box)
+/// says size 0, which the parser reads but the `moov` editor does not.
 #[test]
 fn a_later_track_with_a_to_end_box_header_is_left_out() {
     let dir = tempfile::tempdir().unwrap();
@@ -221,18 +223,45 @@ fn a_later_track_with_a_to_end_box_header_is_left_out() {
     let fixture = ProgressiveFixture::with_generated_samples(6)
         .with_more_audio((0..6).map(|i| vec![0xC0 | i as u8; 20]).collect());
     fixture.write(&input).unwrap();
-    let mut bytes = std::fs::read(&input).unwrap();
-    let at = bytes
+    let bytes = std::fs::read(&input).unwrap();
+    let size_at = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+    // ftyp, moov, mdat → ftyp, mdat, moov: every chunk moves back by moov.
+    let ftyp_len = size_at(0);
+    let moov_len = size_at(ftyp_len);
+    assert_eq!(&bytes[ftyp_len + 4..ftyp_len + 8], b"moov");
+    let mut moov = bytes[ftyp_len..ftyp_len + moov_len].to_vec();
+    let stcos: Vec<usize> = moov
         .windows(4)
         .enumerate()
-        .filter(|(_, w)| w == b"smhd")
+        .filter(|(_, w)| w == b"stco")
         .map(|(at, _)| at - 4)
-        .nth(1)
-        .expect("the second track has an smhd");
-    bytes[at..at + 4].copy_from_slice(&0u32.to_be_bytes());
-    std::fs::write(&input, &bytes).unwrap();
-    assert!(parse_mp4(&input).unwrap().more_audio.is_empty());
+        .collect();
+    for at in stcos {
+        let count = u32::from_be_bytes(moov[at + 12..at + 16].try_into().unwrap()) as usize;
+        for entry in 0..count {
+            let field = at + 16 + entry * 4;
+            let offset = u32::from_be_bytes(moov[field..field + 4].try_into().unwrap());
+            let moved = offset - u32::try_from(moov_len).unwrap();
+            moov[field..field + 4].copy_from_slice(&moved.to_be_bytes());
+        }
+    }
+    let mdia = moov.windows(4).rposition(|w| w == b"mdia").unwrap() - 4;
+    assert_eq!(
+        mdia + u32::from_be_bytes(moov[mdia..mdia + 4].try_into().unwrap()) as usize,
+        moov.len(),
+        "the second track's mdia ends moov"
+    );
+    moov[mdia..mdia + 4].copy_from_slice(&0u32.to_be_bytes());
+    let rearranged = [
+        &bytes[..ftyp_len],
+        &bytes[ftyp_len + moov_len..],
+        moov.as_slice(),
+    ]
+    .concat();
+    std::fs::write(&input, &rearranged).unwrap();
 
+    let parsed = parse_mp4(&input).unwrap();
+    assert!(parsed.more_audio.is_empty(), "the to-end track is left out");
     remux_progressive(&input, &output, &RemuxOptions::default(), &mut CopySamples).unwrap();
     assert_eq!(payloads(&output), fixture.samples);
 }
