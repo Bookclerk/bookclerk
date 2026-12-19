@@ -4,9 +4,12 @@
   host's merge, storage, triggers, web API, CLI and app. The Audible
   storefront reads and writes all four fields, and reports the brand
   audio it trims so positions shift between a trimmed copy and the
-  store. Amended 2026-12-16 with rating scales, reading status and
-  dates, and stores matched by identifiers (decisions 9 to 11); the
-  Hardcover plugin is the first store matched by identifiers.
+  store. Chirp reads and writes all four fields, Libro.fm the position
+  and finished marks, and GraphicAudio the position for an account signed
+  in with the app's streams. Amended 2026-12-16 with rating scales,
+  reading status and dates, and stores matched by identifiers (decisions
+  9 to 11); the Hardcover plugin is the first store matched by
+  identifiers.
 - **Date:** 2026-12-16
 - **Related:** [State that follows the person](person-state.md),
   [Library catalog network](library-catalog-network.md),
@@ -168,8 +171,8 @@ Constraints:
     reported unshelved, the host sends Bookclerk's values with it, since
     the store dropped them with the shelf; one that has no shelf to put a
     rating on refuses it. A store that keeps no review headline answers
-    the text alone, and the same text as the agreed review keeps the
-    headline it was sent with. Such
+    the text alone, or the headline and text joined by a blank line, and
+    either form of the agreed review keeps the headline it was sent with. Such
     an account syncs after its scans, which list nothing, and for one
     work after the patron edits it (`personal_sync_accounts_for` includes
     every account syncing for the patron).

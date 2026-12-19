@@ -33,6 +33,19 @@ export const LIBRARY_PATH = "/api/v12/library";
  */
 export const DOWNLOAD_MANIFEST_PATH = "/api/v12/download-manifest";
 
+/**
+ * One title's personal metadata (`user_metadata`: finished, hidden, the
+ * listening position as a track and seconds into it).
+ */
+export const USER_METADATA_PATH = "/api/v12/users/metadata/by_isbn/{isbn}";
+
+/**
+ * The app's write-back of personal metadata: a list of titles, each with
+ * its hidden flag, finished mark (`"true"`, `"false"` or `null` for no
+ * change) and position. Libro.fm answers with the ISBNs it took.
+ */
+export const SYNC_LIBRARY_PATH = "/api/v12/library/sync_library";
+
 /** Packaged single-file M4B, when Libro.fm offers one. */
 export const PACKAGED_M4B_PATH = "/api/v12/audiobooks/{isbn}/packaged_m4b";
 
@@ -264,13 +277,17 @@ export class LibroClient {
    * @param path - Path and query on the origin.
    * @param what - What is asked for, for errors.
    * @returns The parsed body.
-   * @throws `rate_limited` for a 429; `unavailable` for another failure or a
-   *   body naming an error.
+   * @throws `rate_limited` for a 429; `unauthorized` for a 401; `unavailable`
+   *   for another failure or a body naming an error.
    */
   async #getJson(path: string, what: string): Promise<unknown> {
     const response = await fetch(`${this.baseUrl}${path}`, { headers: this.headers(true) });
     const limited = rateLimited(response);
     if (limited) throw limited;
+    if (response.status === 401) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new PluginError("unauthorized", `${what}: HTTP 401`);
+    }
     const body = await response.text();
     if (!response.ok) {
       throw new PluginError("unavailable", `${what}: HTTP ${response.status}: ${body}`);
@@ -372,6 +389,66 @@ export class LibroClient {
     return readManifest(
       await this.#getJson(`${DOWNLOAD_MANIFEST_PATH}?${query}`, "download-manifest"),
     );
+  }
+
+  /**
+   * One title's personal metadata.
+   *
+   * @param isbn - The title.
+   * @returns The parsed body, or `undefined` when Libro.fm answers 404 (a
+   *   title the account does not have).
+   * @throws `rate_limited` for a 429; `unauthorized` for a 401; `unavailable`
+   *   for another failure or a body that is not JSON.
+   */
+  async userMetadata(isbn: string): Promise<unknown> {
+    const path = USER_METADATA_PATH.replace("{isbn}", encodeURIComponent(isbn));
+    const response = await fetch(`${this.baseUrl}${path}`, { headers: this.headers(true) });
+    return this.#answer(response, "user metadata", true);
+  }
+
+  /**
+   * Sends personal metadata for several titles at once.
+   *
+   * @param audiobooks - The rows, as the app sends them.
+   * @returns The parsed answer.
+   * @throws `rate_limited` for a 429; `unauthorized` for a 401; `unavailable`
+   *   for another failure or a body that is not JSON.
+   */
+  async syncLibrary(audiobooks: readonly JsonObject[]): Promise<unknown> {
+    const response = await fetch(`${this.baseUrl}${SYNC_LIBRARY_PATH}`, {
+      method: "POST",
+      headers: this.headers(true),
+      body: JSON.stringify({ audiobooks, ebooks: [] }),
+    });
+    return this.#answer(response, "sync_library", false);
+  }
+
+  /**
+   * Reads an answer to a personal-state call.
+   *
+   * @param response - The answer.
+   * @param what - The call, for errors.
+   * @param missingIsNone - Whether a 404 means "no such title".
+   * @returns The parsed body, or `undefined` for a 404 when that means none.
+   * @throws As {@link LibroClient.userMetadata}.
+   */
+  async #answer(response: Response, what: string, missingIsNone: boolean): Promise<unknown> {
+    const limited = rateLimited(response);
+    if (limited) throw limited;
+    // These two answer without their bodies, so a body that breaks off
+    // cannot turn them into another error.
+    if (response.status === 401 || (response.status === 404 && missingIsNone)) {
+      await response.body?.cancel().catch(() => undefined);
+      if (response.status === 401) {
+        throw new PluginError("unauthorized", `${what}: Libro.fm refused the account's token`);
+      }
+      return undefined;
+    }
+    const body = await response.text();
+    if (!response.ok) {
+      throw new PluginError("unavailable", `${what}: HTTP ${response.status}: ${body}`);
+    }
+    return parseJson(body, what);
   }
 
   /**

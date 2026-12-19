@@ -5,12 +5,14 @@
  * email and password, whole-library scans (hash deltas in the `SCAN_STATE`
  * database), streamed title downloads over the access path the settings
  * pick, and the public Magento catalog (search, product records, Discover
- * candidates and purchase lookups). This module only reads the instance's
+ * candidates and purchase lookups), and, for a device sign-in, the
+ * patron's listening position both ways. This module only reads the instance's
  * settings and hands each call to its module.
  */
 import { BookclerkEntrypoint, FEATURE_SCALAR_LIMITS, FEATURE_STREAMS, StorefrontEntrypoint, decodeExtensibleConfig, scanDeltaMigrationsFor, } from "@bookclerk/plugin-sdk/workerd";
 import { Catalog, ID } from "./catalog.js";
 import { fetchTitle, login, scan, storeBaseUrl } from "./library.js";
+import { PERSONAL_FIELDS, readPersonalState, writePersonalState } from "./personal.js";
 /** `storefront` entrypoint: one line per storefront method. */
 export class Storefront extends StorefrontEntrypoint {
     /**
@@ -82,6 +84,14 @@ export class Storefront extends StorefrontEntrypoint {
     listSeries(params) {
         return this.#catalog.listSeries(params);
     }
+    /** @inheritDoc */
+    readPersonalState(params) {
+        return readPersonalState(this.env.CONFIG, params);
+    }
+    /** @inheritDoc */
+    writePersonalState(params) {
+        return writePersonalState(this.env.CONFIG, params);
+    }
     /**
      * GraphicAudio lists no deals.
      *
@@ -127,22 +137,8 @@ export default class GraphicAudioPlugin extends BookclerkEntrypoint {
                 contributorListing: false,
                 relatedListing: true,
                 feeds: false,
-                personalReads: {
-                    position: false,
-                    finished: false,
-                    ratings: false,
-                    review: false,
-                    readingStatus: false,
-                    readingDates: false,
-                },
-                personalWrites: {
-                    position: false,
-                    finished: false,
-                    ratings: false,
-                    review: false,
-                    readingStatus: false,
-                    readingDates: false,
-                },
+                personalReads: PERSONAL_FIELDS,
+                personalWrites: PERSONAL_FIELDS,
                 personalMatch: "products",
                 ratingScale: { kind: "wholeStars", steps: 0, dimensions: false },
             },

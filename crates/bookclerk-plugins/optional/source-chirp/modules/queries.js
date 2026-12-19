@@ -283,3 +283,66 @@ query BookclerkFreeDeals {
 `;
 /** Fields of a product's current pricing, selected per aliased title. */
 export const PRICING_FIELDS = "id discountPrice discountedPriceCents listingPrice isFreeListing hotDeal purchaseUrl salableInCurrentCountry savingsPercent showListingPrice";
+/** The `UserAudiobook` fields a personal-state read takes. */
+export const PERSONAL_FIELDS = "id currentOverallOffsetMs currentOverallOffsetMsRecordedAt finishedAt userReview { rating review createdAt }";
+/** `PERSONAL_LIBRARY_PAGE` operation document: a full personal-state read. */
+export const PERSONAL_LIBRARY_PAGE = `
+query BookclerkPersonalLibrary($page: Int!, $pageSize: Int!) {
+  currentUserAudiobooks(
+    page: $page
+    pageSize: $pageSize
+    sort: TITLE_A_Z
+    clientCapabilities: [CHIRP_AUDIO]
+  ) {
+    ${PERSONAL_FIELDS}
+    audiobook { id durationMs }
+  }
+}
+`;
+/** `UPDATE_POSITION` operation document, as the app sends it. */
+export const UPDATE_POSITION = `
+mutation BookclerkUpdatePosition(
+  $audiobookId: ID!
+  $currentOverallOffsetMs: Int!
+  $recordedAt: String!
+  $reason: String!
+  $allowUnmarkingBookAsFinished: Boolean
+) {
+  updateUserAudiobookPosition(
+    audiobookId: $audiobookId
+    currentOverallOffsetMs: $currentOverallOffsetMs
+    recordedAt: $recordedAt
+    reason: $reason
+    allowUnmarkingBookAsFinished: $allowUnmarkingBookAsFinished
+  ) {
+    userAudiobook { id }
+  }
+}
+`;
+/** `MARK_FINISHED` operation document. */
+export const MARK_FINISHED = `
+mutation BookclerkMarkFinished($id: ID!) {
+  markAudiobookFinished(id: $id) { userAudiobook { id finishedAt } }
+}
+`;
+/** `MARK_UNFINISHED` operation document. */
+export const MARK_UNFINISHED = `
+mutation BookclerkMarkUnfinished($id: ID!) {
+  markAudiobookUnfinished(id: $id) { userAudiobook { id finishedAt } }
+}
+`;
+/** `POST_REVIEW` operation document: saves the rating and review together. */
+export const POST_REVIEW = `
+mutation BookclerkPostReview($audiobookId: ID!, $rating: Int, $review: String) {
+  postUserReview(audiobookId: $audiobookId, rating: $rating, review: $review) {
+    errors
+    userReview { id rating review }
+  }
+}
+`;
+/** `DELETE_REVIEW` operation document: removes the rating and review. */
+export const DELETE_REVIEW = `
+mutation BookclerkDeleteReview($audiobookId: ID!) {
+  deleteUserReview(audiobookId: $audiobookId) { errors }
+}
+`;

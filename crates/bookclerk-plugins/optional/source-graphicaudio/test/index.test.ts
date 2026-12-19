@@ -73,7 +73,7 @@ test("describe names the store, its sign-in and its catalog", async () => {
     relatedListing: true,
     feeds: false,
     personalReads: {
-      position: false,
+      position: true,
       finished: false,
       ratings: false,
       review: false,
@@ -81,7 +81,7 @@ test("describe names the store, its sign-in and its catalog", async () => {
       readingDates: false,
     },
     personalWrites: {
-      position: false,
+      position: true,
       finished: false,
       ratings: false,
       review: false,

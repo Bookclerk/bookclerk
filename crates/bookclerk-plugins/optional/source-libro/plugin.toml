@@ -38,6 +38,11 @@ path = "client.js"
 type = "js"
 
 [[modules]]
+name = "personal.js"
+path = "personal.js"
+type = "js"
+
+[[modules]]
 name = "parse.js"
 path = "parse.js"
 type = "js"
