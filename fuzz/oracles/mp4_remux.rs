@@ -16,17 +16,12 @@ use std::path::Path;
 
 use bookclerk_mp4::{parse_mp4, remux_progressive, AudioTrack, CopySamples, RemuxOptions};
 
-/// Every sample payload of `track` in `file`, or `None` when one lies
-/// outside it.
-fn payloads(file: &mut File, track: &AudioTrack) -> Option<Vec<Vec<u8>>> {
-    let mut out = Vec::with_capacity(track.samples.len());
-    for sample in &track.samples {
-        let mut buf = vec![0u8; usize::try_from(sample.size).ok()?];
-        file.seek(SeekFrom::Start(sample.offset)).ok()?;
-        file.read_exact(&mut buf).ok()?;
-        out.push(buf);
-    }
-    Some(out)
+/// Reads one sample's payload from `file` into `buf`, or `None` when it
+/// lies outside the file.
+fn read_sample(file: &mut File, offset: u64, size: u32, buf: &mut Vec<u8>) -> Option<()> {
+    buf.resize(usize::try_from(size).ok()?, 0);
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    file.read_exact(buf).ok()
 }
 
 /// Remuxes `input` to `output` untrimmed and, when that succeeds, checks the
@@ -59,6 +54,7 @@ pub fn check(input: &Path, output: &Path) {
     let mut from = File::open(input).expect("open input");
     let mut to = File::open(output).expect("open output");
     let mut next = got[0].samples.first().map(|s| s.offset);
+    let (mut source_buf, mut copy_buf) = (Vec::new(), Vec::new());
     for (want, have) in expected.iter().zip(&got) {
         let sizes = |t: &AudioTrack| t.samples.iter().map(|s| s.size).collect::<Vec<_>>();
         assert_eq!(sizes(have), sizes(want), "sample sizes are kept");
@@ -70,13 +66,21 @@ pub fn check(input: &Path, output: &Path) {
             );
             next = sample.offset.checked_add(u64::from(sample.size));
         }
-        let Some(source_bytes) = payloads(&mut from, want) else {
-            panic!("a remux that read the input found every sample in it");
-        };
-        assert_eq!(
-            payloads(&mut to, have).expect("output samples lie inside the output"),
-            source_bytes,
-            "payloads are copied unchanged"
-        );
+        // One sample pair at a time, so memory follows the largest sample
+        // rather than the expanded track.
+        for (index, (source, copy)) in want.samples.iter().zip(&have.samples).enumerate() {
+            assert!(
+                read_sample(&mut from, source.offset, source.size, &mut source_buf).is_some(),
+                "a remux that read the input found every sample in it"
+            );
+            assert!(
+                read_sample(&mut to, copy.offset, copy.size, &mut copy_buf).is_some(),
+                "output samples lie inside the output"
+            );
+            assert_eq!(
+                copy_buf, source_buf,
+                "sample {index}'s payload is copied unchanged"
+            );
+        }
     }
 }

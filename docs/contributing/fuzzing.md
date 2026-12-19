@@ -190,11 +190,14 @@ The others check:
   (`enca`) track never opens under two key ids and never passes as Adrm; a
   pass that succeeds keeps every input audio track with samples, in order,
   with the same sample sizes and none still marked protected; and a CENC
-  pass over an all-clear file copies the payloads unchanged.
+  pass over an all-clear file copies the payloads unchanged. A file is
+  treated as fragmented, and these progressive checks skipped, only by its
+  top-level boxes, never by bytes inside `mdat`.
 - **`mp4_parse`**: an untrimmed remux that succeeds keeps every input
   audio track that has samples, in order, with the same sample sizes and
   payload bytes, and writes each track's samples in one run of `mdat`
-  after the track before it.
+  after the track before it. Payloads are compared one sample at a time,
+  so the check's memory follows the largest sample.
 - **`sql_lower`**: quoted strings and comments survive lowering verbatim,
   except for documented rewrites.
 - **`granted_http`**: chunked decoding is split-invariant and agrees with

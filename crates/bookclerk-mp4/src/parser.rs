@@ -128,7 +128,7 @@ pub fn parse_mp4(path: &Path) -> Result<Mp4File> {
 
     let (major_brand, compatible_brands) = parse_ftyp(&mut file, &ftyp)?;
     let (mvhd_timescale, mvhd_duration) = parse_mvhd(&mut file, &moov)?;
-    let (audio, more_audio) = parse_audio_tracks(&mut file, &moov)?;
+    let (audio, more_audio) = parse_audio_tracks(&mut file, &moov, file_size)?;
 
     let file_len = file.seek(SeekFrom::End(0))?;
     let ftyp_end = ftyp
@@ -206,6 +206,15 @@ fn parse_mvhd(file: &mut File, moov: &BoxHeader) -> Result<(u32, u64)> {
 /// Walks `moov` for its audio `trak`s: the first must parse, and later ones
 /// that do not are skipped.
 ///
+/// Every track's sample table shares one budget of
+/// [`MAX_MP4_TABLE_ENTRIES`] samples, the most a single track may hold, so
+/// 32 tracks cannot hold 32 times the memory one may. The first track
+/// spends from it first; a later track that would overrun what is left is
+/// skipped. So is a later track whose samples lie outside the file, or whose
+/// boxes use a header form the `moov` editor does not rewrite (a 64-bit or
+/// to-end size), since a remux could not write it: the first track is held
+/// to neither, as before.
+///
 /// # Returns
 ///
 /// The first audio track, and up to [`MAX_AUDIO_TRACKS`] − 1 more in `moov`
@@ -214,9 +223,14 @@ fn parse_mvhd(file: &mut File, moov: &BoxHeader) -> Result<(u32, u64)> {
 /// # Errors
 ///
 /// No audio track, or a first audio track that does not parse.
-fn parse_audio_tracks(file: &mut File, moov: &BoxHeader) -> Result<(AudioTrack, Vec<AudioTrack>)> {
-    let mut first = None;
+fn parse_audio_tracks(
+    file: &mut File,
+    moov: &BoxHeader,
+    file_size: u64,
+) -> Result<(AudioTrack, Vec<AudioTrack>)> {
+    let mut first: Option<AudioTrack> = None;
     let mut more = Vec::new();
+    let mut budget = MAX_MP4_TABLE_ENTRIES;
     walk_children(
         file,
         moov.content_start(),
@@ -226,9 +240,21 @@ fn parse_audio_tracks(file: &mut File, moov: &BoxHeader) -> Result<(AudioTrack, 
                 return Ok(());
             }
             if first.is_none() {
-                first = try_parse_audio_trak(file, header)?;
-            } else if let Ok(Some(track)) = try_parse_audio_trak(file, header) {
-                more.push(track);
+                first = try_parse_audio_trak(file, header, budget)?;
+                if let Some(track) = &first {
+                    budget = budget.saturating_sub(track.samples.len());
+                }
+            } else if let Ok(Some(track)) = try_parse_audio_trak(file, header, budget) {
+                if track.samples.iter().all(|sample| {
+                    sample
+                        .offset
+                        .checked_add(u64::from(sample.size))
+                        .is_some_and(|end| end <= file_size)
+                }) && matches!(editable_trak(file, header), Ok(true))
+                {
+                    budget = budget.saturating_sub(track.samples.len());
+                    more.push(track);
+                }
             }
             Ok(())
         },
@@ -237,8 +263,65 @@ fn parse_audio_tracks(file: &mut File, moov: &BoxHeader) -> Result<(AudioTrack, 
     Ok((first, more))
 }
 
+/// Whether every box of `trak` that a remux edits (the track and its
+/// `mdia`, `minf` and `stbl` containers, with their children) uses the
+/// plain 32-bit header the `moov` editor walks.
+///
+/// # Errors
+///
+/// A box that does not parse.
+fn editable_trak(file: &mut File, trak: &BoxHeader) -> Result<bool> {
+    if trak.header_len != 8 {
+        return Ok(false);
+    }
+    let mut editable = true;
+    let mut containers = Vec::new();
+    walk_children(
+        file,
+        trak.content_start(),
+        trak.end(),
+        |_, child| -> Result<()> {
+            editable &= child.header_len == 8;
+            if child.kind == MDIA {
+                containers.push(child.clone());
+            }
+            Ok(())
+        },
+    )?;
+    while let Some(container) = containers.pop() {
+        walk_children(
+            file,
+            container.content_start(),
+            container.end(),
+            |_, child| -> Result<()> {
+                editable &= child.header_len == 8;
+                if child.kind == MINF || child.kind == STBL {
+                    containers.push(child.clone());
+                }
+                Ok(())
+            },
+        )?;
+    }
+    Ok(editable)
+}
+
 /// Parses one `trak` when its handler is audio; `Ok(None)` for non-audio or incomplete tracks.
-fn try_parse_audio_trak(file: &mut File, trak: &BoxHeader) -> Result<Option<AudioTrack>> {
+///
+/// # Arguments
+///
+/// * `file` - The MP4 being read.
+/// * `trak` - The track's box.
+/// * `max_samples` - The most samples the track may hold; a larger table is
+///   refused before it is expanded.
+///
+/// # Errors
+///
+/// A track that does not parse, or one over `max_samples`.
+fn try_parse_audio_trak(
+    file: &mut File,
+    trak: &BoxHeader,
+    max_samples: usize,
+) -> Result<Option<AudioTrack>> {
     let mdia = match find_child(file, trak.content_start(), trak.end(), MDIA)? {
         Some(b) => b,
         None => return Ok(None),
@@ -277,7 +360,7 @@ fn try_parse_audio_trak(file: &mut File, trak: &BoxHeader) -> Result<Option<Audi
     let (sample_entry_kind, sample_entry_type_offset) = parse_stsd(file, &stbl)?;
     let stts = parse_stts(file, &stbl)?;
     let stsc = parse_stsc(file, &stbl)?;
-    let sample_sizes = parse_stsz(file, &stbl)?;
+    let sample_sizes = parse_stsz(file, &stbl, max_samples)?;
     let chunk_offsets = parse_chunk_offsets(file, &stbl)?;
 
     let samples = build_samples(&stts, &stsc, &sample_sizes, &chunk_offsets)?;
@@ -354,8 +437,9 @@ fn parse_stsc(file: &mut File, stbl: &BoxHeader) -> Result<Vec<ChunkMapEntry>> {
     Ok(out)
 }
 
-/// Reads per-sample sizes from `stsz`; rejects compact `stz2` and missing tables.
-fn parse_stsz(file: &mut File, stbl: &BoxHeader) -> Result<Vec<u32>> {
+/// Reads per-sample sizes from `stsz`; rejects compact `stz2`, missing
+/// tables and a table of more than `max_samples` samples.
+fn parse_stsz(file: &mut File, stbl: &BoxHeader, max_samples: usize) -> Result<Vec<u32>> {
     if let Some(stsz) = find_child(file, stbl.content_start(), stbl.end(), STSZ)? {
         file.seek(SeekFrom::Start(stsz.content_start()))?;
         let (_version, _) = read_full_box_version_flags(file)?;
@@ -363,6 +447,11 @@ fn parse_stsz(file: &mut File, stbl: &BoxHeader) -> Result<Vec<u32>> {
         let sample_count = read_u32(file)?;
         // version/flags (4) + sample_size (4) + sample_count (4).
         let available = stsz.content_len().saturating_sub(12);
+        if usize::try_from(sample_count).map_or(true, |count| count > max_samples) {
+            return Err(Mp4Error::container(format!(
+                "stsz sample_count {sample_count} exceeds the {max_samples} samples left to read"
+            )));
+        }
         if sample_size != 0 {
             // Constant size: no per-sample table bytes; still bound the Vec length.
             let n = ensure_table_entries(sample_count, 1, MAX_MP4_TABLE_ENTRIES as u64, "stsz")?;

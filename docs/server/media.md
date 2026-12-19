@@ -669,13 +669,18 @@ passes in:
 - The Audible plugin passes a decryptor that holds the content key and
   CENC metadata. The remuxer never sees either.
 
-The remuxer keeps every audio track of the input: a second language or a
-second quality comes out beside the first. Each track's samples are
+The remuxer keeps every audio track of a progressive input: a second
+language or a second quality comes out beside the first. It reads at most
+32 audio tracks, and leaves out a later track that does not parse, whose
+samples lie outside the file, whose sample tables would take the file's
+samples past the single-track limit, or whose boxes use the 64-bit header
+form. A fragmented (DASH) Audible download still comes out with its one
+track. Each track's samples are
 written in one run of `mdat`, the tracks one after another, so a reader
 that wants one stream reads one range of bytes. A trim cuts every track at
 the same moment, and a later track it leaves empty is dropped. The kept
 tracks share an alternate group, with only the first enabled one left
-enabled, so a player plays one language at a time and lets the listener
+enabled (a lone track left is always enabled), so a player plays one language at a time and lets the listener
 switch. Each call to the `SampleTransform` names the track it is for, so
 a decryptor holds one cipher per track: the Audible plugin decrypts each
 CENC track under its own `tenc`, and refuses a file with a track under

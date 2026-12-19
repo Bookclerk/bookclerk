@@ -260,7 +260,14 @@ impl ProgressiveFixture {
     ) -> Vec<u8> {
         let media_duration = u64::from(self.sample_duration) * self.samples.len() as u64;
         let movie_timescale = 1000u32;
-        let movie_duration = self.duration_ms();
+        // The movie lasts as long as its longest audio track; the chapter
+        // track still spans the first one.
+        let longest = tracks.iter().map(|track| track.len()).max().unwrap_or(0);
+        let movie_duration = if self.timescale == 0 {
+            0
+        } else {
+            u64::from(self.sample_duration) * longest as u64 * 1000 / u64::from(self.timescale)
+        };
         let chapter_id = tracks.len() as u32 + 1;
 
         let mvhd = boxed(
@@ -300,7 +307,7 @@ impl ProgressiveFixture {
         if self.chapter_track {
             body.extend_from_slice(&self.chapter_trak(
                 chapter_id,
-                movie_duration,
+                self.duration_ms(),
                 media_duration,
                 chapter_offset,
             ));

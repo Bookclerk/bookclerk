@@ -155,6 +155,63 @@ fn a_chapter_track_after_the_audio_is_left_out_and_the_audio_kept_whole() {
 /// A file with a second language keeps it: both audio tracks come out, each
 /// one's samples in one run of `mdat` after the track before it, while the
 /// chapter track and the reference to it go.
+/// A later track whose samples run past the end of the file is left out
+/// when the file is read, so a remux keeps the first track and never starts
+/// an output it would have to abandon halfway.
+#[test]
+fn a_later_track_reaching_past_the_file_is_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.m4b");
+    let output = dir.path().join("out.m4b");
+    let fixture = ProgressiveFixture::with_generated_samples(6)
+        .with_more_audio((0..6).map(|i| vec![0xC0 | i as u8; 20]).collect());
+    fixture.write(&input).unwrap();
+    assert_eq!(parse_mp4(&input).unwrap().more_audio.len(), 1);
+    // The second track's samples come last in `mdat`; cut its final byte.
+    let len = std::fs::metadata(&input).unwrap().len();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&input)
+        .unwrap()
+        .set_len(len - 1)
+        .unwrap();
+    assert!(parse_mp4(&input).unwrap().more_audio.is_empty());
+
+    remux_progressive(&input, &output, &RemuxOptions::default(), &mut CopySamples).unwrap();
+    assert_eq!(payloads(&output), fixture.samples);
+    assert!(parse_mp4(&output).unwrap().more_audio.is_empty());
+}
+
+/// A later track holding a box in the 64-bit header form, which the `moov`
+/// editor does not walk, is left out rather than failing the remux.
+#[test]
+fn a_later_track_with_a_64_bit_box_header_is_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.m4b");
+    let output = dir.path().join("out.m4b");
+    let fixture = ProgressiveFixture::with_generated_samples(6)
+        .with_more_audio((0..6).map(|i| vec![0xC0 | i as u8; 20]).collect());
+    fixture.write(&input).unwrap();
+    // Rewrite the second track's 16-byte `smhd` as a 64-bit-size box of the
+    // same length, so nothing else moves.
+    let mut bytes = std::fs::read(&input).unwrap();
+    let at = bytes
+        .windows(4)
+        .enumerate()
+        .filter(|(_, w)| w == b"smhd")
+        .map(|(at, _)| at - 4)
+        .nth(1)
+        .expect("the second track has an smhd");
+    assert_eq!(&bytes[at..at + 4], &16u32.to_be_bytes());
+    bytes[at..at + 4].copy_from_slice(&1u32.to_be_bytes());
+    bytes[at + 8..at + 16].copy_from_slice(&16u64.to_be_bytes());
+    std::fs::write(&input, &bytes).unwrap();
+    assert!(parse_mp4(&input).unwrap().more_audio.is_empty());
+
+    remux_progressive(&input, &output, &RemuxOptions::default(), &mut CopySamples).unwrap();
+    assert_eq!(payloads(&output), fixture.samples);
+}
+
 #[test]
 fn every_audio_track_is_kept_each_in_one_run() {
     let dir = tempfile::tempdir().unwrap();

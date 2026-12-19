@@ -82,6 +82,52 @@ fn check_output(source: &Mp4File, output: &Path) {
     }
 }
 
+/// Whether the top-level boxes of `bytes` make it a fragmented (DASH) file
+/// the plugin decrypts by its fragment path: a top-level `moof`, or a
+/// `dash` brand beside a top-level `sidx`. Bytes inside `mdat` or `free`
+/// never count.
+fn looks_fragmented(bytes: &[u8]) -> bool {
+    let (mut dash_brand, mut sidx, mut moof) = (false, false, false);
+    let mut pos = 0usize;
+    while let Some(header) = bytes.get(pos..pos.saturating_add(8)) {
+        let size32 = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+        let kind = &header[4..8];
+        let size = match size32 {
+            0 => bytes.len() - pos,
+            1 => match bytes.get(pos + 8..pos + 16) {
+                Some(large) => {
+                    let mut wide = [0u8; 8];
+                    wide.copy_from_slice(large);
+                    usize::try_from(u64::from_be_bytes(wide)).unwrap_or(usize::MAX)
+                }
+                None => break,
+            },
+            n => usize::try_from(n).unwrap_or(usize::MAX),
+        };
+        if size < 8 {
+            break;
+        }
+        match kind {
+            b"ftyp" => {
+                let body = bytes.get(pos + 8..pos.saturating_add(size).min(bytes.len()));
+                dash_brand = body.is_some_and(|body| {
+                    body.chunks(4)
+                        .enumerate()
+                        .any(|(index, brand)| index != 1 && brand == b"dash")
+                });
+            }
+            b"sidx" => sidx = true,
+            b"moof" => moof = true,
+            _ => {}
+        }
+        if size32 == 0 {
+            break;
+        }
+        pos = pos.saturating_add(size);
+    }
+    moof || (dash_brand && sidx)
+}
+
 /// Runs the invariants on the input at `input`, writing to `output`.
 ///
 /// # Panics
@@ -89,7 +135,7 @@ fn check_output(source: &Mp4File, output: &Path) {
 /// When an invariant breaks.
 pub fn check(input: &Path, output: &Path, bytes: &[u8]) {
     // A fragmented (DASH) input takes another path, with one track out.
-    let fragmented = bytes.windows(4).any(|w| w == b"moof");
+    let fragmented = looks_fragmented(bytes);
     let source = parse_mp4(input).ok().filter(|_| !fragmented);
     let protected = source.as_ref().is_some_and(|mp4| {
         tracks(mp4)

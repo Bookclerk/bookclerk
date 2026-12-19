@@ -115,6 +115,9 @@ struct TrackPlan<'a> {
     sample_sizes: &'a [u32],
     /// Duration of each of those samples, in the track's timescale.
     durations: &'a [u32],
+    /// The `stsd` entry (1-based) each of those samples uses; `None` when
+    /// every sample uses the first.
+    descriptions: Option<&'a [u32]>,
 }
 
 /// The samples of one kept track of a [`remux_progressive`] input.
@@ -131,6 +134,8 @@ struct KeptTrack {
     sample_sizes: Vec<u32>,
     /// Duration of each kept sample, in the track's timescale.
     durations: Vec<u32>,
+    /// The `stsd` entry (1-based) each kept sample uses.
+    descriptions: Vec<u32>,
 }
 
 /// Copy (and optionally trim) a progressive MP4 into a faststart M4B, passing
@@ -196,12 +201,14 @@ pub fn remux_progressive(
             offsets: Vec::with_capacity(kept.len()),
             sample_sizes: Vec::with_capacity(kept.len()),
             durations: Vec::with_capacity(kept.len()),
+            descriptions: Vec::with_capacity(kept.len()),
         };
         for &index in &kept {
             let sample = &samples[index];
             plan.offsets.push(sample.offset);
             plan.sample_sizes.push(sample.size);
             plan.durations.push(sample.duration);
+            plan.descriptions.push(sample.description_index);
         }
         kept_tracks.push(plan);
     }
@@ -213,6 +220,7 @@ pub fn remux_progressive(
             timescale: track.timescale,
             sample_sizes: &track.sample_sizes,
             durations: &track.durations,
+            descriptions: Some(&track.descriptions),
         })
         .collect();
 
@@ -272,6 +280,7 @@ where
             timescale: input.audio_timescale,
             sample_sizes: input.sample_sizes,
             durations: input.durations,
+            descriptions: None,
         }],
         |_, i, buf| fill_sample(i, buf),
     )
@@ -312,6 +321,12 @@ where
         return Err(Mp4Error::container("no samples to write"));
     }
     for track in tracks {
+        if track
+            .descriptions
+            .is_some_and(|descriptions| descriptions.len() != track.sample_sizes.len())
+        {
+            return Err(Mp4Error::container("payload/description count mismatch"));
+        }
         if track.sample_sizes.len() != track.durations.len() {
             return Err(Mp4Error::container(format!(
                 "payload/duration count mismatch: {} vs {}",
@@ -357,6 +372,7 @@ where
                 timescale: track.timescale,
                 sample_sizes: track.sample_sizes,
                 durations: track.durations,
+                descriptions: track.descriptions,
                 chunk_offsets: offsets,
             })
             .collect();
@@ -427,6 +443,9 @@ struct TrackTables<'a> {
     sample_sizes: &'a [u32],
     /// Duration of each sample, in the track's timescale.
     durations: &'a [u32],
+    /// The `stsd` entry (1-based) each sample uses; `None` when every
+    /// sample uses the first.
+    descriptions: Option<&'a [u32]>,
     /// Output file offset of each sample (one sample per chunk).
     chunk_offsets: &'a [u64],
 }
@@ -488,9 +507,9 @@ fn rebuild_moov(
         body = rebuild_track(&body, type_rel, track, media_duration, track_movie_duration)?;
     }
 
-    if tracks.len() > 1 {
-        one_enabled_track_in_one_group(&mut body)?;
-    }
+    // One track left (a trim may have dropped the enabled one) is enabled
+    // and keeps its group; several share one group with one enabled.
+    one_enabled_track_in_one_group(&mut body, tracks.len() > 1)?;
 
     let (mvhd_start, mvhd_end) = find_direct_child(&body, 0, body.len(), b"mvhd")?
         .ok_or_else(|| Mp4Error::container("moov missing mvhd"))?;
@@ -530,7 +549,7 @@ fn rebuild_track(
     let mut body = clear_protection_markup(moov, type_rel)?;
 
     let stts = encode_stts(track.durations);
-    let stsc = encode_stsc_one_per_chunk();
+    let stsc = encode_stsc_one_per_chunk(track.descriptions);
     let stsz = encode_stsz(track.sample_sizes);
     let stco = match track
         .chunk_offsets
@@ -709,25 +728,26 @@ fn keep_audio_tracks(moov: &[u8], type_rels: &[usize]) -> Result<(Vec<u8>, Vec<u
     Ok((body, type_rels))
 }
 
-/// Puts every track of `moov` in one alternate group with one track
-/// enabled, so a player plays one stream at a time rather than every
-/// language at once.
+/// Leaves `moov` with one audio track enabled and, when `group` is set,
+/// every track in one alternate group, so a player plays one stream at a
+/// time rather than every language at once.
 ///
 /// The group is the first one a track already names (1 when none does).
 /// The first enabled track keeps its flag (the first track, when none is
 /// enabled); every other track is disabled, which a player still lets a
-/// listener switch to. A `tkhd` too short to hold the fields is left alone.
+/// listener switch to. A `tkhd` too short for its flags is left alone, and
+/// one too short for `alternate_group` still has its flag set or cleared.
 ///
 /// # Errors
 ///
 /// A `moov` that does not parse.
-fn one_enabled_track_in_one_group(moov: &mut [u8]) -> Result<()> {
-    /// The `tkhd` fields this needs: where they are, and what they hold.
+fn one_enabled_track_in_one_group(moov: &mut [u8], group: bool) -> Result<()> {
+    /// The `tkhd` fields this needs: where they are.
     struct Header {
         /// Offset of the flags byte holding `track_enabled` (bit 0).
         flags_at: usize,
-        /// Offset of the 16-bit `alternate_group`.
-        group_at: usize,
+        /// Offset of the 16-bit `alternate_group`, when the box holds it.
+        group_at: Option<usize>,
     }
     let mut headers = Vec::new();
     let mut pos = 8usize;
@@ -744,27 +764,26 @@ fn one_enabled_track_in_one_group(moov: &mut [u8]) -> Result<()> {
                 } else {
                     start + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 8 + 2
                 };
-                if group_at + 2 <= tkhd_end {
-                    headers.push(Header {
-                        flags_at: start + 11,
-                        group_at,
-                    });
-                }
+                headers.push(Header {
+                    flags_at: start + 11,
+                    group_at: Some(group_at).filter(|at| at + 2 <= tkhd_end),
+                });
             }
         }
         pos = end;
     }
-    let group_of = |moov: &[u8], header: &Header| {
-        u16::from_be_bytes([moov[header.group_at], moov[header.group_at + 1]])
-    };
-    // Every kept track joins the group the first grouped track is in, or 1.
-    let shared = headers
-        .iter()
-        .map(|header| group_of(moov, header))
-        .find(|&group| group != 0)
-        .unwrap_or(1);
-    for header in &headers {
-        moov[header.group_at..header.group_at + 2].copy_from_slice(&shared.to_be_bytes());
+    if group {
+        let group_of = |at: usize| u16::from_be_bytes([moov[at], moov[at + 1]]);
+        // Every kept track joins the group the first grouped track is in, or 1.
+        let shared = headers
+            .iter()
+            .filter_map(|header| header.group_at)
+            .map(group_of)
+            .find(|&group| group != 0)
+            .unwrap_or(1);
+        for at in headers.iter().filter_map(|header| header.group_at) {
+            moov[at..at + 2].copy_from_slice(&shared.to_be_bytes());
+        }
     }
     let keep = headers
         .iter()
@@ -850,18 +869,36 @@ fn encode_stts(durations: &[u32]) -> Vec<u8> {
     buf
 }
 
-/// Encodes an `stsc` with one sample per chunk (first_chunk=1, desc=1).
-fn encode_stsc_one_per_chunk() -> Vec<u8> {
-    // first_chunk=1, samples_per_chunk=1, desc=1 — one entry covers all chunks.
-    let size = 8 + 4 + 4 + 12;
+/// Encodes an `stsc` with one sample per chunk, each chunk naming its
+/// sample's description (every one the first when `descriptions` is `None`).
+fn encode_stsc_one_per_chunk(descriptions: Option<&[u32]>) -> Vec<u8> {
+    // One sample per chunk; a new run starts wherever the sample description
+    // changes, so a track whose samples use one description has one run.
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    match descriptions {
+        None => runs.push((1, 1)),
+        Some(descriptions) => {
+            for (chunk, &description) in (1u32..).zip(descriptions) {
+                if runs.last().map(|&(_, last)| last) != Some(description) {
+                    runs.push((chunk, description));
+                }
+            }
+            if runs.is_empty() {
+                runs.push((1, 1));
+            }
+        }
+    }
+    let size = 8 + 4 + 4 + 12 * runs.len();
     let mut buf = Vec::with_capacity(size);
     buf.extend_from_slice(&(size as u32).to_be_bytes());
     buf.extend_from_slice(b"stsc");
     buf.extend_from_slice(&0u32.to_be_bytes());
-    buf.extend_from_slice(&1u32.to_be_bytes());
-    buf.extend_from_slice(&1u32.to_be_bytes()); // first_chunk
-    buf.extend_from_slice(&1u32.to_be_bytes()); // samples_per_chunk
-    buf.extend_from_slice(&1u32.to_be_bytes()); // sample_description_index
+    buf.extend_from_slice(&(runs.len() as u32).to_be_bytes());
+    for (first_chunk, description) in runs {
+        buf.extend_from_slice(&first_chunk.to_be_bytes());
+        buf.extend_from_slice(&1u32.to_be_bytes()); // samples_per_chunk
+        buf.extend_from_slice(&description.to_be_bytes());
+    }
     buf
 }
 
@@ -988,7 +1025,7 @@ mod tests {
         ]
         .concat();
         let mut moov = boxed(b"moov", &traks);
-        one_enabled_track_in_one_group(&mut moov).unwrap();
+        one_enabled_track_in_one_group(&mut moov, true).unwrap();
         assert_eq!(headers(&moov), vec![(1, 2), (0, 2)]);
     }
 
@@ -1000,7 +1037,41 @@ mod tests {
         ]
         .concat();
         let mut moov = boxed(b"moov", &traks);
-        one_enabled_track_in_one_group(&mut moov).unwrap();
+        one_enabled_track_in_one_group(&mut moov, true).unwrap();
         assert_eq!(headers(&moov), vec![(1, 1)]);
+    }
+
+    #[test]
+    fn a_short_tkhd_holding_the_enabled_bit_is_still_disabled() {
+        // The second header ends after its flags, before `alternate_group`.
+        let traks = [
+            boxed(b"trak", &tkhd(1, 0, 84)),
+            boxed(b"trak", &tkhd(1, 0, 4)),
+        ]
+        .concat();
+        let mut moov = boxed(b"moov", &traks);
+        one_enabled_track_in_one_group(&mut moov, true).unwrap();
+        let second = moov.windows(4).rposition(|w| w == b"tkhd").unwrap();
+        assert_eq!(moov[second + 7] & 1, 0);
+        assert_eq!(headers(&moov), vec![(1, 1)]);
+    }
+
+    #[test]
+    fn a_sole_disabled_track_is_enabled_and_keeps_its_group() {
+        let mut moov = boxed(b"moov", &boxed(b"trak", &tkhd(0, 0, 84)));
+        one_enabled_track_in_one_group(&mut moov, false).unwrap();
+        assert_eq!(headers(&moov), vec![(1, 0)]);
+    }
+
+    #[test]
+    fn a_run_starts_wherever_the_description_changes() {
+        let stsc = encode_stsc_one_per_chunk(Some(&[1, 1, 2, 2, 1]));
+        let runs: Vec<[u32; 3]> = stsc[16..]
+            .chunks(12)
+            .map(|run| [0, 4, 8].map(|at| u32::from_be_bytes(run[at..at + 4].try_into().unwrap())))
+            .collect();
+        assert_eq!(runs, vec![[1, 1, 1], [3, 1, 2], [5, 1, 1]]);
+        assert_eq!(encode_stsc_one_per_chunk(None).len(), 28);
+        assert_eq!(encode_stsc_one_per_chunk(Some(&[1, 1, 1])).len(), 28);
     }
 }
