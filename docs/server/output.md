@@ -838,7 +838,8 @@ copies, the chapter file first by storage key), and that reference is
 the first language written: the delivery's default stream's, when every
 part carries it. A file in another language is that language's version,
 not a further part, so playback, chapter checks and copy offers use only
-the reference's language. A stream with no language (`und`) can't be told apart
+the reference's language, and the edition's chapters are recorded from
+the first language's recording alone. A stream with no language (`und`) can't be told apart
 this way and is listed as another part of the copy.
 
 A destination counts as holding a book only when it holds every copy it

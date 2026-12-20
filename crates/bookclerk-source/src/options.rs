@@ -72,6 +72,13 @@ pub struct DownloadOptions {
     /// the copy mixes languages. Never set by configuration.
     #[serde(default)]
     pub audio_language: Option<String>,
+    /// True for a copy written in a language after the delivery's first
+    /// (the reference recording): its own files carry its chapters, but
+    /// the edition-wide chapter claims (layout and running time) stay the
+    /// first language's, which playback uses. Set by the acquire, never
+    /// by configuration.
+    #[serde(default)]
+    pub alternate_language: bool,
     /// When true, an M4B keeps Opus, FLAC, ALAC, E-AC-3 or AC-4 audio as it
     /// is instead of encoding it to AAC (`output.keep_codec_in_m4b`).
     pub keep_codec_in_m4b: bool,
@@ -153,6 +160,7 @@ impl From<&OutputConfig> for DownloadOptions {
             languages: cfg.languages.clone(),
             stream_language: None,
             audio_language: None,
+            alternate_language: false,
             chapter_json: cfg.effective_chapter_json(),
             save_metadata_json: cfg.save_metadata_json,
             cover_size: cfg.cover_size.clone(),

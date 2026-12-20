@@ -674,8 +674,10 @@ pub fn other_language_files(
 /// and loses the difference before it: with codes of different lengths,
 /// the name with the shorter code may keep a few more bytes (the
 /// difference for each code it holds, plus up to three where the cut fell
-/// back to a character boundary) just before a swapped code. That one
-/// stretch may be skipped (`Title… (en).mp3` beside `Title (haw).mp3`).
+/// back to a character boundary) just before a swapped code, or at the
+/// name's end when every code comes before it. That one stretch may be
+/// skipped (`Title… (en).mp3` beside `Title (haw).mp3`,
+/// `en-Title….mp3` beside `haw-Title.mp3`).
 fn swapped_siblings(key: &str, from: &str, sibling: &str, to: &str) -> bool {
     let key = key.to_ascii_lowercase();
     let from = from.to_ascii_lowercase();
@@ -724,15 +726,32 @@ fn swapped_siblings(key: &str, from: &str, sibling: &str, to: &str) -> bool {
         }
         if !skipped {
             for skip in 1..=slack {
-                if key_is_longer && skip <= rest.len() {
-                    pending.push((at + skip, other_at, swapped, true, false));
-                } else if !key_is_longer && skip <= other_rest.len() {
-                    pending.push((at, other_at + skip, swapped, true, false));
+                let (next, other_next) = if key_is_longer {
+                    (at + skip, other_at)
+                } else {
+                    (at, other_at + skip)
+                };
+                let (Some(after), Some(other_after)) = (key.get(next..), sibling.get(other_next..))
+                else {
+                    continue;
+                };
+                // A name cut at its end, after every code it holds: what
+                // follows is the same extension (or nothing).
+                if swapped && after == other_after && is_extension(after) {
+                    return true;
                 }
+                pending.push((next, other_next, swapped, true, false));
             }
         }
     }
     false
+}
+
+/// True when `rest` is a file name's extension (`.mp3`) or empty: no
+/// folder and no further name part follows.
+fn is_extension(rest: &[u8]) -> bool {
+    rest.is_empty()
+        || (rest.first() == Some(&b'.') && !rest[1..].iter().any(|b| *b == b'.' || *b == b'/'))
 }
 
 /// Stream rows grouped by the file and probe that wrote them:
@@ -2140,6 +2159,9 @@ mod tests {
             // Two codes, each shortening the title.
             file("sftp", &format!("en-{} (en).mp3", "A".repeat(52)), FileRole::Audio, "mp3:64k", &["en"]),
             file("sftp", &format!("haw-{} (haw).mp3", "A".repeat(50)), FileRole::Part, "mp3:64k", &["haw"]),
+            // One leading code, the name cut at its end.
+            file("s3", &format!("Books/en-{}.mp3", "A".repeat(248)), FileRole::Audio, "mp3:96k", &["en"]),
+            file("s3", &format!("Books/haw-{}.mp3", "A".repeat(247)), FileRole::Part, "mp3:96k", &["haw"]),
             // Codes of different lengths shorten the title differently.
             file("gcs", &format!("{} (en).mp3", "a".repeat(246)), FileRole::Audio, "mp3:64k", &["en"]),
             file("gcs", &format!("{} (haw).mp3", "a".repeat(245)), FileRole::Part, "mp3:64k", &["haw"]),
@@ -2163,6 +2185,7 @@ mod tests {
                 ("gcs".to_owned(), format!("{} (haw).mp3", "a".repeat(245))),
                 ("gcs".to_owned(), format!("{} (haw).mp3", "A".repeat(53))),
                 ("sftp".to_owned(), format!("haw-{} (haw).mp3", "A".repeat(50))),
+                ("s3".to_owned(), format!("Books/haw-{}.mp3", "A".repeat(247))),
             ])
         );
         assert!(

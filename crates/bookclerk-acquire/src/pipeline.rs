@@ -3430,9 +3430,11 @@ async fn store_copy_per_language(
         one.options
             .audio_language
             .clone_from(&language.audio_language);
-        // The companion PDF is one file for every language.
+        // The companion PDF is one file for every language, and the
+        // edition's chapter claims are the first language's.
         if at > 0 {
             one.options.download_pdf = false;
+            one.options.alternate_language = true;
         }
         let dir = copy_dir.join(format!("language-{at}"));
         tokio::fs::create_dir_all(&dir).await?;
@@ -4074,7 +4076,12 @@ async fn store_plain_fetch(
     let multi = plain.parts.len() > 1;
     let audible_overlay_possible = plain_source_has_audible_asin(library, req).await;
     let title = resolve_title(library, req).await;
-    let edition_id = title.as_ref().map(|t| t.edition_id.clone());
+    // A later language's recording may run to other timings: the
+    // edition's chapter claims stay the first language's.
+    let edition_id = title
+        .as_ref()
+        .filter(|_| !req.options.alternate_language)
+        .map(|t| t.edition_id.clone());
     let mut evidence = ChapterEvidence {
         plugin_key: title.map(|t| t.plugin_key).unwrap_or_default(),
         listing: (!plain.chapters.is_empty()).then(|| (plain.chapters.clone(), plain.chapter_kind)),
@@ -11251,6 +11258,43 @@ mod tests {
         .collect();
         others.sort();
         (names, others)
+    }
+
+    /// A copy in a later language leaves the edition's chapter claims to
+    /// the first language's recording, which playback uses.
+    #[tokio::test]
+    async fn a_later_languages_copy_records_no_edition_chapters() {
+        media_in_process();
+        for alternate in [true, false] {
+            let store = test_store().await;
+            let uuid = edition_book(&store, "B00ALTLANG", "user-1", "Alt", None).await;
+            let tmp = tempfile::tempdir().unwrap();
+            let puts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let destinations = title_named_destinations(&tmp.path().join("local"), puts);
+            let mut req = edition_req(tmp.path(), "job".into(), "B00ALTLANG", "user-1");
+            req.options = destinations.primary_destination().options.clone();
+            req.options.alternate_language = alternate;
+            let work_dir = tmp.path().join("work");
+            tokio::fs::create_dir_all(&work_dir).await.unwrap();
+            let m4b = work_dir.join("store.m4b");
+            real_m4b(&m4b);
+            let fetch = PlainFetch {
+                parts: Vec::new(),
+                m4b_path: Some(m4b),
+                cover_path: None,
+                chapters: vec![("One".into(), 0), ("Two".into(), 500)],
+                chapter_kind: bookclerk_source::ChapterKind::Unknown,
+                pdf_url: None,
+                store_records: Default::default(),
+                timeline_cut: Default::default(),
+            };
+            store_plain_fetch(&store, &destinations, &req, &work_dir, fetch, None)
+                .await
+                .unwrap();
+            let edition = store.edition_of_holding(&uuid).await.unwrap().unwrap();
+            let claims = store.chapter_claims(&edition).await.unwrap();
+            assert_eq!(claims.is_empty(), alternate, "{claims:?}");
+        }
     }
 
     /// An MP3 holds one stream, so a delivery in two languages gets an MP3
