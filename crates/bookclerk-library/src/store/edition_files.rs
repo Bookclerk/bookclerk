@@ -581,11 +581,13 @@ impl ProbedAudioFile {
 /// reference file is left out of the copy's playing order and the files
 /// it offers. The reference is the copy's primary audio
 /// ([`FileRole::Audio`]), or for a copy split by chapter (none), the
-/// chapter file first by key. A file is judged only when its key names
-/// its language as a word of its own (the ` (<language>)` suffix or the
-/// `<language>` token), as the reference's key must too: a chapter-split
+/// chapter file first by key. A file counts only when the copy holds its
+/// sibling in the reference's language: the same key with the language,
+/// written as a word of its own (the ` (<language>)` suffix or the
+/// `<language>` token), swapped for the reference's. So a chapter-split
 /// copy kept as delivered, whose parts are tagged in different languages
-/// but named alike, stays one copy of parts.
+/// but named apart (or share a folder naming both), stays one copy of
+/// parts.
 ///
 /// # Returns
 ///
@@ -616,10 +618,6 @@ pub fn other_language_files(
     let audio = |file: &&ProbedAudioFile| {
         matches!(file.role, FileRole::Audio | FileRole::Part | FileRole::Chapter)
     };
-    // A copy written once per language names each file's language in its
-    // key; parts of a copy kept as delivered (a chapter-split copy whose
-    // parts were tagged in different languages) don't, and stay parts.
-    let names = |file: &ProbedAudioFile, language: &str| bookclerk_config::key_names_language(&file.storage_key, language);
     let mut groups: std::collections::BTreeMap<_, Vec<&ProbedAudioFile>> =
         std::collections::BTreeMap::new();
     for file in files.iter().filter(audio).filter(per_language) {
@@ -640,19 +638,61 @@ pub fn other_language_files(
                 .min_by(|a, b| a.storage_key.cmp(&b.storage_key))
                 .copied(),
         };
-        let Some(reference) = reference else {
+        let Some(language) = reference.and_then(sole) else {
             continue;
         };
-        let Some(language) = sole(reference).filter(|language| names(reference, language)) else {
-            continue;
-        };
+        let keys_in_language: std::collections::HashSet<String> = group
+            .iter()
+            .filter(|file| sole(file).as_deref() == Some(language.as_str()))
+            .map(|file| file.storage_key.to_ascii_lowercase())
+            .collect();
         for file in group {
-            if sole(file).is_some_and(|other| other != language && names(file, &other)) {
+            let Some(other) = sole(file).filter(|other| *other != language) else {
+                continue;
+            };
+            if swap_language(&file.storage_key, &other, &language)
+                .is_some_and(|sibling| keys_in_language.contains(&sibling))
+            {
                 others.insert((file.destination.clone(), file.storage_key.clone()));
             }
         }
     }
     others
+}
+
+/// `key` lowercased with each word-bounded `from` (a language code, as
+/// [`bookclerk_config::key_names_language`] finds it) replaced by `to`:
+/// the key the same file has in language `to` when the copy was written
+/// once per language. `None` when `key` names `from` nowhere.
+fn swap_language(key: &str, from: &str, to: &str) -> Option<String> {
+    let key = key.to_ascii_lowercase();
+    let from = from.to_ascii_lowercase();
+    let to = to.to_ascii_lowercase();
+    if from.is_empty() {
+        return None;
+    }
+    let bytes = key.as_bytes();
+    let boundary = |at: Option<&u8>| at.is_none_or(|byte| !byte.is_ascii_alphanumeric());
+    let mut swapped = String::with_capacity(key.len());
+    let mut copied = 0;
+    for (at, found) in key.match_indices(&from) {
+        if at < copied {
+            continue;
+        }
+        let end = at + found.len();
+        if boundary(at.checked_sub(1).and_then(|before| bytes.get(before)))
+            && boundary(bytes.get(end))
+        {
+            swapped.push_str(&key[copied..at]);
+            swapped.push_str(&to);
+            copied = end;
+        }
+    }
+    if copied == 0 {
+        return None;
+    }
+    swapped.push_str(&key[copied..]);
+    Some(swapped)
 }
 
 /// Stream rows grouped by the file and probe that wrote them:
@@ -2044,6 +2084,9 @@ mod tests {
             file("s3", "t/en/T.opus", FileRole::Audio, "opus:64k", &["en"]),
             file("s3", "t/es/T.opus", FileRole::Part, "opus:64k", &["es"]),
             file("s3", "t/Desert.opus", FileRole::Part, "opus:64k", &["es"]),
+            // Sequential parts in a folder that names both languages.
+            file("s3", "en-es/Ch 01.mp3", FileRole::Chapter, "mp3_chapters:96k", &["en"]),
+            file("s3", "en-es/Ch 02.mp3", FileRole::Chapter, "mp3_chapters:96k", &["es"]),
         ];
         let others = other_language_files(&files);
         assert_eq!(
