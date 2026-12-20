@@ -673,9 +673,10 @@ The remuxer keeps every audio track of a progressive input: a second
 language or a second quality comes out beside the first. It reads at most
 32 audio tracks, and leaves out a later track that does not parse, whose
 samples lie outside the file, whose sample tables would take the file's
-samples past the single-track limit, or whose boxes use the 64-bit header
-form. A fragmented (DASH) Audible download still comes out with its one
-track. Each track's samples are
+samples past the single-track limit, or whose boxes use the 64-bit or
+to-end header form. A fragmented (DASH) Audible download still comes out
+with its one track, and the Audible plugin refuses a track whose samples
+use more than its first sample description. Each track's samples are
 written in one run of `mdat`, the tracks one after another, so a reader
 that wants one stream reads one range of bytes. A trim cuts every track at
 the same moment, and a later track it leaves empty is dropped. The kept

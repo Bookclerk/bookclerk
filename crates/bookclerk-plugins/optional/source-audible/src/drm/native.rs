@@ -81,8 +81,10 @@ pub fn decrypt_adrm_native(
                     );
                 }
             }
+            one_description(&mp4.audio, 0)?;
             let mut ciphers = vec![SampleCipher::Adrm { key, iv }];
             for (position, track) in mp4.more_audio.iter().enumerate() {
+                one_description(track, position + 1)?;
                 ciphers.push(adrm_track_cipher(
                     primary,
                     track.sample_entry_kind,
@@ -156,6 +158,29 @@ fn adrm_track_cipher(
     }
 }
 
+/// Refuses a track whose samples use any sample description but the first.
+///
+/// A track's cipher is chosen from its first `stsd` entry, so a sample
+/// naming another entry (which may be protected differently) would be
+/// decrypted, or copied, under the wrong one.
+///
+/// # Errors
+///
+/// A sample of `track` that names another description.
+fn one_description(track: &AudioTrack, position: usize) -> Result<()> {
+    if track
+        .samples
+        .iter()
+        .any(|sample| sample.description_index != 1)
+    {
+        return Err(DrmError::Native(format!(
+            "audio track {position} uses more than its first sample description; \
+             refusing rather than pick its cipher from one of them"
+        )));
+    }
+    Ok(())
+}
+
 /// Native CENC decrypt for Audible Widevine media (and compatible CENC files).
 ///
 /// Audible’s acquire path downloads a DASH **fragmented** CENC MP4 (`moof`/`senc`).
@@ -215,6 +240,7 @@ pub fn decrypt_cenc_native(
         .chain(&mp4.more_audio)
         .enumerate()
     {
+        one_description(track, position)?;
         let cipher = match track.sample_entry_kind {
             SampleEntryKind::Enca => track_cipher(&mut file, track, key, want_kid, kid_hex)?,
             SampleEntryKind::Aavd => {
@@ -739,5 +765,36 @@ mod tests {
         decrypt_cenc_native(&input, &output, &secret.iv_hex(), &secret.key_hex(), None)
             .expect_err("no tenc, no decrypt");
         assert!(!output.exists(), "nothing is written");
+    }
+
+    #[test]
+    fn a_track_using_a_second_sample_description_is_refused() {
+        let sample = |description_index| bookclerk_mp4::SampleInfo {
+            offset: 0,
+            size: 1,
+            start_cts: 0,
+            duration: 1,
+            chunk_index: 0,
+            description_index,
+        };
+        let mut track = AudioTrack {
+            trak: bookclerk_mp4::boxutil::BoxHeader {
+                start: 0,
+                size: 8,
+                header_len: 8,
+                kind: bookclerk_mp4::boxutil::FourCC(*b"trak"),
+            },
+            timescale: 1,
+            duration: 2,
+            sample_entry_kind: SampleEntryKind::Mp4a,
+            sample_entry_type_offset: 0,
+            samples: vec![sample(1), sample(1)],
+        };
+        assert!(one_description(&track, 1).is_ok());
+        track.samples[1] = sample(2);
+        assert!(matches!(
+            one_description(&track, 1),
+            Err(DrmError::Native(_))
+        ));
     }
 }
