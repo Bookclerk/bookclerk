@@ -584,7 +584,7 @@ impl ProbedAudioFile {
 /// chapter file first by key. A file counts only when the copy holds its
 /// sibling in the reference's language: the same key with the language
 /// (the ` (<language>)` suffix or the `<language>` token) swapped for the
-/// reference's ([`swapped_siblings`]). So a chapter-split
+/// reference's (`swapped_siblings`). So a chapter-split
 /// copy kept as delivered, whose parts are tagged in different languages
 /// but named apart (or share a folder naming both), stays one copy of
 /// parts.
