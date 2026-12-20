@@ -817,10 +817,10 @@ written, `<language>` is empty and names stay as they were. A name too
 long for the destination is shortened before its language, never through
 it, so the languages' files stay apart. A name that ends up without its
 language (a `<language>` tag inside a condition that is false for the
-book, or title words that only spell a code) gains it at the end. So
-that a name always has room beside its language,
-`output.max_filename_length` is either `0` (no limit) or at least 64; a
-smaller value is refused, and one already stored reads as 64.
+book, or a code cut short by shortening) gains it at the end. So that a
+name always has room beside its language, `output.max_filename_length`
+is either `0` (no limit) or at least 64; a smaller value is refused, and
+one already stored reads as 64.
 
 Each file also carries its language in its tags (`TLAN` in an MP3, a
 `LANGUAGE` comment in an Opus file), even with metadata fix-up off and

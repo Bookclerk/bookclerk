@@ -582,9 +582,9 @@ impl ProbedAudioFile {
 /// it offers. The reference is the copy's primary audio
 /// ([`FileRole::Audio`]), or for a copy split by chapter (none), the
 /// chapter file first by key. A file counts only when the copy holds its
-/// sibling in the reference's language: the same key with the language,
-/// written as a word of its own (the ` (<language>)` suffix or the
-/// `<language>` token), swapped for the reference's. So a chapter-split
+/// sibling in the reference's language: the same key with the language
+/// (the ` (<language>)` suffix or the `<language>` token) swapped for the
+/// reference's ([`language_siblings`]). So a chapter-split
 /// copy kept as delivered, whose parts are tagged in different languages
 /// but named apart (or share a folder naming both), stays one copy of
 /// parts.
@@ -662,11 +662,12 @@ pub fn other_language_files(
 }
 
 /// The keys `key` (lowercased) may have in language `to` when its copy
-/// was written once per language: each word-bounded `from` (a language
-/// code, as [`bookclerk_config::key_names_language`] finds it) swapped for
-/// `to` alone, then every one at once. A title word that happens to spell
-/// the code (`Todo es posible (es)`) is left alone in one of them. Empty
-/// when `key` names `from` nowhere.
+/// was written once per language: each occurrence of `from` swapped for
+/// `to` alone, then every one at once. A language tag may sit against
+/// other letters (`<title>-<language>audio`), so any occurrence counts;
+/// one in a title word (`Todo es posible (es)`) is left alone in one of
+/// them, and a swap that names no stored file is no sibling. Empty when
+/// `key` holds `from` nowhere.
 fn language_siblings(key: &str, from: &str, to: &str) -> Vec<String> {
     let key = key.to_ascii_lowercase();
     let from = from.to_ascii_lowercase();
@@ -674,16 +675,14 @@ fn language_siblings(key: &str, from: &str, to: &str) -> Vec<String> {
     if from.is_empty() {
         return Vec::new();
     }
-    let bytes = key.as_bytes();
-    let boundary = |at: Option<&u8>| at.is_none_or(|byte| !byte.is_ascii_alphanumeric());
-    let words: Vec<usize> = key
-        .match_indices(&from)
-        .map(|(at, _)| at)
-        .filter(|&at| {
-            boundary(at.checked_sub(1).and_then(|before| bytes.get(before)))
-                && boundary(bytes.get(at + from.len()))
-        })
-        .collect();
+    let found: Vec<usize> = key.match_indices(&from).map(|(at, _)| at).collect();
+    // Occurrences that do not overlap, for swapping all at once.
+    let mut apart: Vec<usize> = Vec::with_capacity(found.len());
+    for &at in &found {
+        if apart.last().is_none_or(|&last| at >= last + from.len()) {
+            apart.push(at);
+        }
+    }
     let swap = |chosen: &[usize]| {
         let mut swapped = String::with_capacity(key.len());
         let mut copied = 0;
@@ -695,9 +694,9 @@ fn language_siblings(key: &str, from: &str, to: &str) -> Vec<String> {
         swapped.push_str(&key[copied..]);
         swapped
     };
-    let mut siblings: Vec<String> = words.iter().map(|&at| swap(&[at])).collect();
-    if words.len() > 1 {
-        siblings.push(swap(&words));
+    let mut siblings: Vec<String> = found.iter().map(|&at| swap(&[at])).collect();
+    if apart.len() > 1 {
+        siblings.push(swap(&apart));
     }
     siblings
 }
@@ -2094,6 +2093,9 @@ mod tests {
             // Sequential parts in a folder that names both languages.
             file("s3", "en-es/Ch 01.mp3", FileRole::Chapter, "mp3_chapters:96k", &["en"]),
             file("s3", "en-es/Ch 02.mp3", FileRole::Chapter, "mp3_chapters:96k", &["es"]),
+            // A tag against other letters.
+            file("r2", "Book-enaudio.mp3", FileRole::Audio, "mp3:64k", &["en"]),
+            file("r2", "Book-esaudio.mp3", FileRole::Part, "mp3:64k", &["es"]),
             // A title word that spells the other language's code.
             file("b2", "Todo es posible (en).mp3", FileRole::Audio, "mp3:64k", &["en"]),
             file("b2", "Todo es posible (es).mp3", FileRole::Part, "mp3:64k", &["es"]),
@@ -2106,6 +2108,7 @@ mod tests {
                 ("local".to_owned(), "c/T (es) 01.mp3".to_owned()),
                 ("s3".to_owned(), "t/es/T.opus".to_owned()),
                 ("b2".to_owned(), "Todo es posible (es).mp3".to_owned()),
+                ("r2".to_owned(), "Book-esaudio.mp3".to_owned()),
             ])
         );
         assert!(

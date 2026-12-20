@@ -285,8 +285,8 @@ pub fn storage_key_with_contexts(
         )
     };
     let key = render(folder_ctx, file_ctx);
-    let unlabelled = render(&without_language(folder_ctx), &without_language(file_ctx));
-    let limited = limit_keeping_language(&key, &unlabelled, path_limits, file_ctx);
+    let altered = render(&altered_language(folder_ctx), &altered_language(file_ctx));
+    let limited = limit_keeping_language(&key, &altered, path_limits, file_ctx);
     if limited != key {
         tracing::debug!(
             original = %key,
@@ -299,13 +299,33 @@ pub fn storage_key_with_contexts(
     limited
 }
 
-/// `ctx` naming no language: what a name renders as when its language
-/// adds nothing to it.
-fn without_language(ctx: &NamingContext) -> NamingContext {
+/// `ctx` with its language's last character changed
+/// ([`altered_code`]): a name rendered from it differs from the real one
+/// exactly where the whole language code made it in.
+fn altered_language(ctx: &NamingContext) -> NamingContext {
     NamingContext {
-        language: None,
+        language: ctx.language.as_deref().map(altered_code),
         ..ctx.clone()
     }
+}
+
+/// `language` with its last character replaced by another letter (`x`,
+/// or `y` for a code ending in `x`). Shortening cuts a name from its end,
+/// so a name keeps the whole code exactly when it still differs from the
+/// one rendered with this code.
+fn altered_code(language: &str) -> String {
+    let mut chars: Vec<char> = language.chars().collect();
+    match chars.last_mut() {
+        Some(last) => {
+            *last = if last.eq_ignore_ascii_case(&'x') {
+                'y'
+            } else {
+                'x'
+            }
+        }
+        None => chars.push('x'),
+    }
+    chars.into_iter().collect()
 }
 
 /// The storage key [`storage_key_with_contexts`] renders, before path
@@ -403,8 +423,8 @@ pub fn chapter_storage_key_with_folder(
         )
     };
     let key = render(folder_ctx, file_ctx);
-    let unlabelled = render(&without_language(folder_ctx), &without_language(file_ctx));
-    let limited = limit_keeping_language(&key, &unlabelled, path_limits, file_ctx);
+    let altered = render(&altered_language(folder_ctx), &altered_language(file_ctx));
+    let limited = limit_keeping_language(&key, &altered, path_limits, file_ctx);
     if limited != key {
         tracing::debug!(
             original = %key,
@@ -471,17 +491,16 @@ fn language_suffix(ctx: &NamingContext) -> String {
 
 /// `key` within `limits`, still naming the copy's language when it has
 /// one ([`NamingContext::language`]), so two languages' files never share
-/// a key. `unlabelled` is the same name rendered with no language: where
-/// the two differ, the language is in the name (and a file name ending
-/// with it keeps it whole through shortening). Where they don't (a
-/// `<language>` tag inside a condition that rendered empty, beside title
-/// words that merely spell a code), or shortening makes them alike
-/// (the language mid-name, or only in a folder), the file name gains
-/// ` (<language>)` at its end. With no room even for that, the file is
-/// named by its language alone.
+/// a key. `altered` is the same name rendered with the code's last
+/// character changed ([`altered_code`]): where the two still differ after
+/// shortening, the whole code is in the name (a file name ending with
+/// ` (<language>)` keeps it whole). Where they don't (a `<language>` tag
+/// inside a condition that rendered empty, or a code cut by shortening),
+/// the file name gains ` (<language>)` at its end. With no room even for
+/// that, the file is named by its language alone.
 fn limit_keeping_language(
     key: &str,
-    unlabelled: &str,
+    altered: &str,
     limits: PathLimits,
     ctx: &NamingContext,
 ) -> String {
@@ -489,16 +508,18 @@ fn limit_keeping_language(
     let Some(language) = ctx.language.as_deref().filter(|_| !suffix.is_empty()) else {
         return enforce_storage_key_limits_keeping(key, limits, &suffix);
     };
-    let limit = |key: &str| enforce_storage_key_limits_keeping(key, limits, &suffix);
-    if key != unlabelled {
-        let limited = limit(key);
-        if limited != limit(unlabelled) {
-            return limited;
-        }
+    let altered_suffix = format!(" ({})", altered_code(language));
+    let distinct = |key: &str, altered: &str| {
+        let limited = enforce_storage_key_limits_keeping(key, limits, &suffix);
+        let other = enforce_storage_key_limits_keeping(altered, limits, &altered_suffix);
+        (limited != other).then_some(limited)
+    };
+    if let Some(limited) = distinct(key, altered) {
+        return limited;
     }
     let suffixed = with_file_stem(key, |stem| format!("{stem}{suffix}"));
-    let limited = limit(&suffixed);
-    if limited != limit(unlabelled) && bookclerk_config::key_names_language(&limited, language) {
+    let altered = with_file_stem(altered, |stem| format!("{stem}{altered_suffix}"));
+    if let Some(limited) = distinct(&suffixed, &altered) {
         return limited;
     }
     // Too little room for ` (<language>)`: the language alone is the name.
@@ -906,6 +927,30 @@ mod tests {
                 PathLimits::default(),
             )
         };
+        // A code that shortening would cut moves whole to the end.
+        let cut = |language: &str| {
+            let ctx = NamingContext {
+                asin: "B00X".into(),
+                title: "A".repeat(249),
+                language: Some(language.to_owned()),
+                ..Default::default()
+            };
+            storage_key_with_contexts(
+                &ctx,
+                &ctx,
+                Some("Books"),
+                Some("<title>-<language>-audio"),
+                "mp3",
+                &[],
+                PathLimits::default(),
+            )
+        };
+        let (en, es) = (cut("en"), cut("es"));
+        assert_ne!(en, es);
+        assert!(
+            en.ends_with(" (en).mp3") && es.ends_with(" (es).mp3"),
+            "{en} {es}"
+        );
         assert_eq!(titled("it"), "It Is What It Is/It Is What It Is (it).mp3");
         assert_eq!(titled("is"), "It Is What It Is/It Is What It Is (is).mp3");
     }
