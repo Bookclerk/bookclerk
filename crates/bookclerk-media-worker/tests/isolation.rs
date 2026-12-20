@@ -225,6 +225,7 @@ fn fixup_job(input: &Path, output: &Path) -> MediaJob {
             description: None,
             language: None,
             tool: None,
+            keep_album: false,
         }),
     }
 }

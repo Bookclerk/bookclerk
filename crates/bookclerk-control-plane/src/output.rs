@@ -147,9 +147,12 @@ pub struct OutputSettingsV1 {
     /// that every part of an MP4 delivery carries; when none of them is,
     /// once in the first language every part carries (the default
     /// stream's, when it runs through every part); when no language runs
-    /// through every part, once from each part's default stream. The
-    /// streams of an Ogg delivery are not yet copied apart. None repeats
-    /// another. Empty keeps every language.
+    /// through every part, once from each part's default stream. A code
+    /// matches by its primary language (`es-MX` keeps any Spanish
+    /// stream), and a part whose lone stream names no language counts as
+    /// carrying every language and is copied as it is. The streams of an
+    /// Ogg delivery are not yet copied apart. None repeats another. Empty
+    /// keeps every language.
     #[serde(default)]
     #[schema(value_type = Vec<String>, max_items = 16, example = json!(["en", "es"]))]
     pub languages: Vec<bookclerk_config::OutputLanguage>,
@@ -265,7 +268,8 @@ pub struct OutputSettingsV1 {
     #[serde(deserialize_with = "deserialize_replacement_rules")]
     #[schema(example = json!([{"find": ":", "replace": " -"}]))]
     pub replacement_characters: Vec<ReplacementRule>,
-    /// Max length per path segment (`0` disables truncation).
+    /// Max length per path segment (`0` disables truncation); otherwise
+    /// 64 to 1024.
     #[schema(example = 255)]
     pub max_filename_length: u32,
 }
@@ -675,8 +679,11 @@ impl OutputSettingsV1 {
         if self.minimum_file_duration_minutes > MAX_MINIMUM_FILE_DURATION_MINUTES {
             return Err(invalid("minimum_file_duration_minutes must be 0..=1440"));
         }
-        if self.max_filename_length > MAX_FILENAME_LENGTH {
-            return Err(invalid("max_filename_length must be 0..=1024"));
+        if self.max_filename_length > MAX_FILENAME_LENGTH
+            || (self.max_filename_length != 0
+                && self.max_filename_length < bookclerk_config::MIN_MAX_FILENAME_LENGTH)
+        {
+            return Err(invalid("max_filename_length must be 0 or 64..=1024"));
         }
         check_word("lame.target", &self.lame.target)?;
         check_word("lame.mode", &self.lame.mode)?;

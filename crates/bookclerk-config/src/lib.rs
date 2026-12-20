@@ -141,6 +141,7 @@ pub use path_limits::{
     enforce_storage_key_limits, enforce_storage_key_limits_keeping, path_len,
     truncate_filename_stem, truncate_filename_stem_keeping, truncate_path_component,
     PathLengthMeasure, PathLimits, DEFAULT_MAX_FILENAME_LENGTH, MAX_HOST_KEY_BYTES,
+    MIN_MAX_FILENAME_LENGTH,
 };
 pub use paths::{
     resolve_config_path, resolve_files_dir, Paths, BOOKCLERK_CONFIG_ENV, BOOKCLERK_FILES_DIR_ENV,

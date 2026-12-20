@@ -796,7 +796,10 @@ filled from a stored copy as any other.
 codes, comma-separated (`en`, `es-MX` and `spa` all work; at most 16).
 Empty, the default, keeps every language. When the list names none of
 the languages every part carries, the first language that runs through
-every part is kept (the default stream's, when it does). Streams in an
+every part is kept (the default stream's, when it does). A code matches
+by its primary language: `es-MX` keeps any Spanish stream, whatever its
+region. A part whose only stream names no language counts as carrying
+every language, and goes into each language's copy as it is. Streams in an
 Ogg delivery are not yet copied apart: such a delivery is packaged as
 it comes.
 
@@ -813,8 +816,10 @@ written, `<language>` is empty and names stay as they were. A name too
 long for the destination is shortened before its language, never through
 it, so the languages' files stay apart. A name that ends up without its
 language (a `<language>` tag inside a condition that is false for the
-book) gains it at the end, and when `max_filename_length` leaves no room
-for the language in parentheses, the file is named by its language alone (`es.mp3`).
+book) gains it at the end. So that a name always has room beside its
+language, `output.max_filename_length` is either `0` (no limit) or at
+least 64; a smaller value is refused, and one already stored reads
+as 64.
 
 Each file also carries its language in its tags (`TLAN` in an MP3, a
 `LANGUAGE` comment in an Opus file), even with metadata fix-up off and

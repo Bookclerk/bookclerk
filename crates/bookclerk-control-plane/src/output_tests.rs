@@ -320,6 +320,17 @@ fn a_legacy_seed_keeps_valid_values_and_defaults_out_of_range_ones() {
 }
 
 #[test]
+fn a_filename_limit_too_short_for_a_language_suffix_is_refused() {
+    for (limit, ok) in [(0, true), (8, false), (63, false), (64, true), (1024, true)] {
+        let seed = OutputConfig {
+            max_filename_length: limit,
+            ..OutputConfig::default()
+        };
+        assert_eq!(OutputSettingsV1::from_config(&seed).is_ok(), ok, "{limit}");
+    }
+}
+
+#[test]
 fn a_legacy_seed_keeps_naming_templates_that_are_valid_together() {
     // The id is in both file templates, not the folder: valid as a set.
     let together = OutputConfig {

@@ -5701,6 +5701,7 @@ async fn build_fixup_request(
             .clone()
             .or_else(|| catalog.language.clone()),
         tool: Some(bookclerk_tool_tag()),
+        keep_album: false,
     }
 }
 
@@ -5746,6 +5747,7 @@ fn title_and_language_only(request: FixupRequest) -> FixupRequest {
         asin: _,
         isbn: _,
         description: _,
+        keep_album: _,
     } = request;
     FixupRequest {
         input,
@@ -5767,6 +5769,7 @@ fn title_and_language_only(request: FixupRequest) -> FixupRequest {
         description: None,
         language,
         tool,
+        keep_album: true,
     }
 }
 

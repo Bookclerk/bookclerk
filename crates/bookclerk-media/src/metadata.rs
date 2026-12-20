@@ -71,6 +71,11 @@ pub struct FixupRequest {
     pub language: Option<String>,
     /// Tool attribution (`bookclerk 0.1.0`). Defaults to [`bookclerk_tool_tag`] when `None`.
     pub tool: Option<String>,
+    /// True to leave the file's album tag as it is rather than set it from
+    /// `title`: a write of only the title and language (metadata fix-up
+    /// off) changes nothing else.
+    #[serde(default)]
+    pub keep_album: bool,
 }
 
 /// `bookclerk <version>` string embedded in encoder / freeform TOOL tags.
@@ -198,7 +203,9 @@ fn fixup_m4b(req: &FixupRequest) -> Result<()> {
 
     let tool = tool_string(req);
     tag.set_title(&req.title);
-    tag.set_album(album_title(req));
+    if !req.keep_album {
+        tag.set_album(album_title(req));
+    }
     tag.set_media_type(MediaType::AudioBook);
     tag.set_encoder(&tool);
 
@@ -362,7 +369,9 @@ fn fixup_mp3(req: &FixupRequest) -> Result<()> {
     let mut tag = Id3Tag::read_from_path(&req.output).unwrap_or_else(|_| Id3Tag::new());
     let tool = tool_string(req);
     tag.set_title(&req.title);
-    tag.set_album(album_title(req));
+    if !req.keep_album {
+        tag.set_album(album_title(req));
+    }
     tag.set_text("TSSE", tool.as_str());
     if let Some(author) = req.author.as_deref().filter(|s| !s.is_empty()) {
         tag.set_artist(author);
@@ -761,6 +770,7 @@ mod tests {
             description: None,
             language: None,
             tool: None,
+            keep_album: false,
         }
     }
 
@@ -918,6 +928,27 @@ mod tests {
     }
 
     #[test]
+    fn a_title_and_language_write_keeps_the_album() {
+        let file = fixture_mp3(false);
+        let mut before = Id3Tag::read_from_path(file.path()).unwrap_or_default();
+        before.set_album("The Part's Own Album");
+        before
+            .write_to_path(file.path(), id3::Version::Id3v24)
+            .expect("seed tag");
+        let mut req = mp3_request(file.path(), &[], false);
+        req.language = Some("es".into());
+        req.keep_album = true;
+        fixup_audiobook_sync(&req).expect("fixup");
+        let tag = Id3Tag::read_from_path(file.path()).expect("id3");
+        assert_eq!(tag.album(), Some("The Part's Own Album"));
+        assert_eq!(tag.title(), Some("The Book"));
+        req.keep_album = false;
+        fixup_audiobook_sync(&req).expect("fixup");
+        let tag = Id3Tag::read_from_path(file.path()).expect("id3");
+        assert_eq!(tag.album(), Some("The Book"));
+    }
+
+    #[test]
     fn mp3_fixup_writes_the_description_as_a_comment() {
         let file = fixture_mp3(false);
         let mut req = mp3_request(file.path(), &[], false);
@@ -1039,6 +1070,7 @@ mod tests {
             description: None,
             language: None,
             tool: None,
+            keep_album: false,
         };
         assert_eq!(album_title(&req), "Title: A Subtitle");
     }

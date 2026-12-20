@@ -13,6 +13,13 @@ use serde::{Deserialize, Serialize};
 /// Classic Libation `LongPath.MaxFilenameLength` — per path component.
 pub const DEFAULT_MAX_FILENAME_LENGTH: usize = 255;
 
+/// The shortest `output.max_filename_length` other than `0` (no limit):
+/// room for a name, a ` (<language>)` suffix of the longest language tag
+/// and an extension, so the files of a copy written once per language,
+/// and its chapters, keep names of their own. A smaller setting is
+/// refused by the settings API and read as this.
+pub const MIN_MAX_FILENAME_LENGTH: u32 = 64;
+
 /// Largest host key, in UTF-8 bytes, including the destination's prefix:
 /// the S3 object-key limit, which file systems also accept.
 pub const MAX_HOST_KEY_BYTES: usize = 1024;
@@ -57,10 +64,15 @@ impl PathLimits {
     /// (its trailing `/` included when the prefix is non-empty).
     ///
     /// Bytes are counted for every destination: a name that fits in bytes
-    /// fits in characters and UTF-16 units too.
+    /// fits in characters and UTF-16 units too. A limit below
+    /// [`MIN_MAX_FILENAME_LENGTH`] (other than `0`) reads as that floor.
     #[must_use]
     pub fn for_host_keys(max_filename_length: u32, prefix: &str) -> Self {
         let prefix_len = crate::output::normalize_storage_prefix(prefix).len();
+        let max_filename_length = match max_filename_length {
+            0 => 0,
+            limit => limit.max(MIN_MAX_FILENAME_LENGTH),
+        };
         Self {
             max_filename_length: usize::try_from(max_filename_length)
                 .unwrap_or(DEFAULT_MAX_FILENAME_LENGTH),
@@ -403,6 +415,13 @@ mod tests {
         let out = enforce_storage_key_limits(&key, limits);
         assert!(out.len() <= 100, "{} > 100 ({out})", out.len());
         assert!(out.ends_with(".m4b"));
+    }
+
+    #[test]
+    fn a_tiny_filename_limit_reads_as_the_floor() {
+        assert_eq!(PathLimits::for_host_keys(8, "").max_filename_length, 64);
+        assert_eq!(PathLimits::for_host_keys(0, "").max_filename_length, 0);
+        assert_eq!(PathLimits::for_host_keys(77, "").max_filename_length, 77);
     }
 
     #[test]
