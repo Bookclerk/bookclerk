@@ -45,7 +45,9 @@ pub(crate) struct EvidenceCheckJson {
     /// When the files were checked (RFC 3339).
     #[schema(example = "2026-12-20T12:00:00Z")]
     checked_at: String,
-    /// When an Administrator marked the mismatch reviewed (RFC 3339).
+    /// When an Administrator marked the mismatch reviewed (RFC 3339);
+    /// absent while nobody has.
+    #[schema(example = "2026-12-20T13:30:00Z")]
     reviewed_at: Option<String>,
     /// Whether this check flags the edition for review: a mismatch nobody
     /// has marked reviewed.

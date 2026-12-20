@@ -69725,7 +69725,8 @@
           },
           "reviewed_at": {
             "type": "string",
-            "description": "When an Administrator marked the mismatch reviewed (RFC 3339).",
+            "description": "When an Administrator marked the mismatch reviewed (RFC 3339);\nabsent while nobody has.",
+            "example": "2026-12-20T13:30:00Z",
             "nullable": true
           },
           "needs_review": {
