@@ -2107,8 +2107,9 @@ fn owes_safety_net(
 
 /// True when `files` (an edition's recorded audio files) hold streams in
 /// more than one language, hold a per-language file (MP3, Opus) named for
-/// its language (as only a delivery of several languages names it) or
-/// never probed, or when nothing is recorded to tell: a copy
+/// its language (as only a delivery of several languages names it),
+/// never probed or holding a stream of no recorded language, or when
+/// nothing is recorded to tell: a copy
 /// made once per language may then be missing a language, and only the
 /// store's delivery can make it whole. Streams labelled `und` name no
 /// language.
@@ -2124,9 +2125,15 @@ fn languages_vary(files: &[bookclerk_library::ProbedAudioFile]) -> bool {
             .as_ref()
             .is_some_and(|copy| crate::languages::holds_one_stream(copy.format))
             && match file.streams.as_slice() {
-                [stream] => stream.language.as_deref().is_some_and(|language| {
-                    bookclerk_config::key_names_language(&file.storage_key, language)
-                }),
+                // A stream with no recorded language (its tag write failed,
+                // or it says `und`) can't tell either.
+                [stream] => stream
+                    .language
+                    .as_deref()
+                    .filter(|language| !language.eq_ignore_ascii_case("und"))
+                    .is_none_or(|language| {
+                        bookclerk_config::key_names_language(&file.storage_key, language)
+                    }),
                 // An unprobed per-language file can't say which language
                 // it holds, nor whether others were owed beside it.
                 [] => true,
@@ -10971,6 +10978,12 @@ mod tests {
         assert!(languages_vary(&[file(&["en"]), english.clone()]));
         english.storage_key = "T.mp3".into();
         assert!(!languages_vary(&[file(&["en"]), english.clone()]));
+        // An MP3 whose language tag was never written tells nothing.
+        let mut untagged = english.clone();
+        untagged.streams[0].language = None;
+        assert!(languages_vary(&[file(&["en"]), untagged.clone()]));
+        untagged.streams[0].language = Some("und".into());
+        assert!(languages_vary(&[file(&["en"]), untagged]));
         // An MP3 whose probe failed tells nothing.
         english.streams.clear();
         assert!(languages_vary(&[file(&["en"]), english]));
