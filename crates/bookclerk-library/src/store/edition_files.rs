@@ -574,7 +574,7 @@ impl ProbedAudioFile {
 
 /// The audio files among `files` that are another language's recording
 /// of their copy, not parts of it. Only MP3 and Opus copies are looked at,
-/// and a stream labelled `und` names no language. An MP3 or Opus copy of a delivery with
+/// and a stream with no language reads as `und`. An MP3 or Opus copy of a delivery with
 /// a stream per language is stored once per language beside the first,
 /// each file saying its language, so on one destination and in one copy
 /// an audio file of a single stream in another language than the copy's
@@ -592,17 +592,22 @@ impl ProbedAudioFile {
 /// # Returns
 ///
 /// The `(destination, storage key)` of each such file; empty when no copy
-/// holds files in two languages, or the reference's language is unknown.
+/// holds files in two languages, or the reference holds several streams.
 #[must_use]
 pub fn other_language_files(
     files: &[ProbedAudioFile],
 ) -> std::collections::HashSet<(String, String)> {
-    // `und` names no language: such a file can't be told apart.
+    // A stream with no language, or labelled `und`, reads as `und`: the
+    // per-language copy names such a recording `(und)`, so it is told
+    // apart only from a sibling whose name swaps that word.
     let sole = |file: &ProbedAudioFile| match file.streams.as_slice() {
-        [stream] => stream
-            .language
-            .clone()
-            .filter(|language| !language.eq_ignore_ascii_case("und")),
+        [stream] => Some(
+            stream
+                .language
+                .clone()
+                .filter(|language| !language.eq_ignore_ascii_case("und"))
+                .unwrap_or_else(|| "und".to_owned()),
+        ),
         _ => None,
     };
     // Only the copies written once per language: an `original` copy or an
@@ -2156,6 +2161,10 @@ mod tests {
             file("local", "o/T.mp3", FileRole::Audio, "original:original", &["en"]),
             file("local", "o/T 2.mp3", FileRole::Part, "original:original", &["es"]),
             file("local", "T und.mp3", FileRole::Part, "mp3:64k", &["und"]),
+            // An unlabelled default stream's file and the French one
+            // named from it are two recordings.
+            file("ovh", "U (und).mp3", FileRole::Audio, "mp3:64k", &["und"]),
+            file("ovh", "U (fr).mp3", FileRole::Part, "mp3:64k", &["fr"]),
             // A chapter-split copy kept as delivered: parts tagged in two
             // languages but not named by them stay parts.
             file("s3", "d/Ch 01.mp3", FileRole::Chapter, "mp3_chapters:64k", &["en"]),
@@ -2212,6 +2221,7 @@ mod tests {
             others,
             std::collections::HashSet::from([
                 ("local".to_owned(), "T (es).mp3".to_owned()),
+                ("ovh".to_owned(), "U (fr).mp3".to_owned()),
                 ("local".to_owned(), "c/T (es) 01.mp3".to_owned()),
                 ("s3".to_owned(), "t/es/T.opus".to_owned()),
                 ("b2".to_owned(), "Todo es posible (es).mp3".to_owned()),

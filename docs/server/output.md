@@ -790,8 +790,8 @@ acquire of the book writes every language again from the store's
 delivery: no stored copy, this node's or another library's, is known to
 keep every stream (an M4B packaged from several parts keeps each part's
 first stream). A book whose recorded files hold only one language, shown
-by a per-language file or an `original` copy whose every stream names
-its language (an M4B alone can't show it), and no file whose name holds its language anywhere (`T (en)`,
+by a per-language file or an `original` copy whose every part holds
+one stream or names the language of each (an M4B alone can't show it), and no file whose name holds its language anywhere (`T (en)`,
 `T-enaudio`), left unread or left without a
 language tag, is filled from a stored copy as any other.
 
@@ -843,8 +843,10 @@ the first language written: the delivery's default stream's, when every
 part carries it. A file in another language is that language's version,
 not a further part, so playback, chapter checks and copy offers use only
 the reference's language, and the edition's chapters are recorded from
-the first language's recording alone. A stream with no language (`und`) can't be told apart
-this way and is listed as another part of the copy.
+the first language's recording alone. A stream with no language reads as `und`: its file, named
+`(und)`, and another language's file named from it are two recordings,
+but an unlabelled file not named so is listed as another part of the
+copy.
 
 A destination counts as holding a book only when it holds every copy it
 takes. When a copy failed after the main output was stored, the next
