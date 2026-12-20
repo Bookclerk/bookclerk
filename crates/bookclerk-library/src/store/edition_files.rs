@@ -674,8 +674,9 @@ pub fn other_language_files(
 /// and loses the difference before it: with codes of different lengths,
 /// the name with the shorter code may keep a few more bytes (the
 /// difference for each code it holds, plus up to three where the cut fell
-/// back to a character boundary) just before a swapped code, or at the
-/// name's end when every code comes before it. That one stretch may be
+/// back to a character boundary) just before a swapped code, or after
+/// every code, before an end both names share (the extension, a kept
+/// ` [<id>]`). That one stretch may be
 /// skipped (`Title… (en).mp3` beside `Title (haw).mp3`,
 /// `en-Title….mp3` beside `haw-Title.mp3`).
 fn swapped_siblings(key: &str, from: &str, sibling: &str, to: &str) -> bool {
@@ -735,9 +736,10 @@ fn swapped_siblings(key: &str, from: &str, sibling: &str, to: &str) -> bool {
                 else {
                     continue;
                 };
-                // A name cut at its end, after every code it holds: what
-                // follows is the same extension (or nothing).
-                if swapped && after == other_after && is_extension(after) {
+                // A name cut after every code it holds: what follows is
+                // the same in both, whatever shortening kept whole there
+                // (an extension, a ` [<id>]` tag).
+                if swapped && after == other_after {
                     return true;
                 }
                 pending.push((next, other_next, swapped, true, false));
@@ -745,13 +747,6 @@ fn swapped_siblings(key: &str, from: &str, sibling: &str, to: &str) -> bool {
         }
     }
     false
-}
-
-/// True when `rest` is a file name's extension (`.mp3`) or empty: no
-/// folder and no further name part follows.
-fn is_extension(rest: &[u8]) -> bool {
-    rest.is_empty()
-        || (rest.first() == Some(&b'.') && !rest[1..].iter().any(|b| *b == b'.' || *b == b'/'))
 }
 
 /// Stream rows grouped by the file and probe that wrote them:
@@ -2162,6 +2157,9 @@ mod tests {
             // One leading code, the name cut at its end.
             file("s3", &format!("Books/en-{}.mp3", "A".repeat(248)), FileRole::Audio, "mp3:96k", &["en"]),
             file("s3", &format!("Books/haw-{}.mp3", "A".repeat(247)), FileRole::Part, "mp3:96k", &["haw"]),
+            // One leading code, the name cut before a kept id.
+            file("r2", &format!("en-{} [B0X].mp3", "A".repeat(242)), FileRole::Audio, "mp3:96k", &["en"]),
+            file("r2", &format!("haw-{} [B0X].mp3", "A".repeat(241)), FileRole::Part, "mp3:96k", &["haw"]),
             // Codes of different lengths shorten the title differently.
             file("gcs", &format!("{} (en).mp3", "a".repeat(246)), FileRole::Audio, "mp3:64k", &["en"]),
             file("gcs", &format!("{} (haw).mp3", "a".repeat(245)), FileRole::Part, "mp3:64k", &["haw"]),
@@ -2186,6 +2184,7 @@ mod tests {
                 ("gcs".to_owned(), format!("{} (haw).mp3", "A".repeat(53))),
                 ("sftp".to_owned(), format!("haw-{} (haw).mp3", "A".repeat(50))),
                 ("s3".to_owned(), format!("Books/haw-{}.mp3", "A".repeat(247))),
+                ("r2".to_owned(), format!("haw-{} [B0X].mp3", "A".repeat(241))),
             ])
         );
         assert!(
