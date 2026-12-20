@@ -2106,12 +2106,31 @@ fn owes_safety_net(
 }
 
 /// True when `files` (an edition's recorded audio files) hold streams in
-/// more than one language, or when nothing is recorded to tell: a copy
+/// more than one language, hold a per-language file (MP3, Opus) named for
+/// its language (as only a delivery of several languages names it), or
+/// when nothing is recorded to tell: a copy
 /// made once per language may then be missing a language, and only the
 /// store's delivery can make it whole. Streams labelled `und` name no
 /// language.
 fn languages_vary(files: &[bookclerk_library::ProbedAudioFile]) -> bool {
     if files.is_empty() {
+        return true;
+    }
+    // A file of a copy written once per language whose name carries its
+    // language came from a delivery of several, even when the others'
+    // files (and a copy keeping every stream) were never stored.
+    let named_for_its_language = files.iter().any(|file| {
+        file.copy
+            .as_ref()
+            .is_some_and(|copy| crate::languages::holds_one_stream(copy.format))
+            && match file.streams.as_slice() {
+                [stream] => stream.language.as_deref().is_some_and(|language| {
+                    bookclerk_config::key_names_language(&file.storage_key, language)
+                }),
+                _ => false,
+            }
+    });
+    if named_for_its_language {
         return true;
     }
     let languages: std::collections::BTreeSet<String> = files
@@ -10942,6 +10961,13 @@ mod tests {
         assert!(!languages_vary(&[file(&["en"]), file(&["EN", "und"])]));
         assert!(languages_vary(&[file(&["en"]), file(&["es"])]));
         assert!(languages_vary(&[file(&["en", "es"])]));
+        // Only the English MP3 of an English/Spanish delivery was stored.
+        let mut english = file(&["en"]);
+        english.storage_key = "T (en).mp3".into();
+        english.copy = bookclerk_config::OutputCopy::parse("mp3:64k").ok();
+        assert!(languages_vary(&[file(&["en"]), english.clone()]));
+        english.storage_key = "T.mp3".into();
+        assert!(!languages_vary(&[file(&["en"]), english]));
     }
 
     /// The confined tag reader tells a delivered file with several audio

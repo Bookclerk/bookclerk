@@ -274,6 +274,50 @@ pub fn storage_key_with_contexts(
     replacement_rules: &[ReplacementRule],
     path_limits: PathLimits,
 ) -> String {
+    let render = |folder_ctx: &NamingContext, file_ctx: &NamingContext| {
+        render_storage_key(
+            folder_ctx,
+            file_ctx,
+            folder_template,
+            file_template,
+            ext,
+            replacement_rules,
+        )
+    };
+    let key = render(folder_ctx, file_ctx);
+    let unlabelled = render(&without_language(folder_ctx), &without_language(file_ctx));
+    let limited = limit_keeping_language(&key, &unlabelled, path_limits, file_ctx);
+    if limited != key {
+        tracing::debug!(
+            original = %key,
+            truncated = %limited,
+            max_filename_length = path_limits.max_filename_length,
+            max_storage_key_bytes = path_limits.max_storage_key_bytes,
+            "storage key truncated to filesystem path limits"
+        );
+    }
+    limited
+}
+
+/// `ctx` naming no language: what a name renders as when its language
+/// adds nothing to it.
+fn without_language(ctx: &NamingContext) -> NamingContext {
+    NamingContext {
+        language: None,
+        ..ctx.clone()
+    }
+}
+
+/// The storage key [`storage_key_with_contexts`] renders, before path
+/// limits apply.
+fn render_storage_key(
+    folder_ctx: &NamingContext,
+    file_ctx: &NamingContext,
+    folder_template: Option<&str>,
+    file_template: Option<&str>,
+    ext: &str,
+    replacement_rules: &[ReplacementRule],
+) -> String {
     let folder_book = to_book_context(folder_ctx);
     let folder_chapter = to_chapter_context(folder_ctx);
     let file_book = to_book_context(file_ctx);
@@ -305,18 +349,7 @@ pub fn storage_key_with_contexts(
     let ext = ext.trim_start_matches('.');
     let mut parts = folder_parts;
     parts.push(format!("{file}.{ext}"));
-    let key = parts.join("/");
-    let limited = limit_keeping_language(&key, path_limits, file_ctx);
-    if limited != key {
-        tracing::debug!(
-            original = %key,
-            truncated = %limited,
-            max_filename_length = path_limits.max_filename_length,
-            max_storage_key_bytes = path_limits.max_storage_key_bytes,
-            "storage key truncated to filesystem path limits"
-        );
-    }
-    limited
+    parts.join("/")
 }
 
 /// Storage key for a split chapter file.
@@ -357,6 +390,44 @@ pub fn chapter_storage_key_with_folder(
     ext: &str,
     path_limits: PathLimits,
 ) -> String {
+    let render = |folder_ctx: &NamingContext, file_ctx: &NamingContext| {
+        render_chapter_key(
+            folder_ctx,
+            file_ctx,
+            folder_template,
+            chapter_file_template,
+            replacement_rules,
+            chapter_number,
+            chapter_title,
+            ext,
+        )
+    };
+    let key = render(folder_ctx, file_ctx);
+    let unlabelled = render(&without_language(folder_ctx), &without_language(file_ctx));
+    let limited = limit_keeping_language(&key, &unlabelled, path_limits, file_ctx);
+    if limited != key {
+        tracing::debug!(
+            original = %key,
+            truncated = %limited,
+            "chapter storage key truncated to filesystem path limits"
+        );
+    }
+    limited
+}
+
+/// The chapter key [`chapter_storage_key_with_folder`] renders, before
+/// path limits apply.
+#[allow(clippy::too_many_arguments)]
+fn render_chapter_key(
+    folder_ctx: &NamingContext,
+    file_ctx: &NamingContext,
+    folder_template: Option<&str>,
+    chapter_file_template: Option<&str>,
+    replacement_rules: &[ReplacementRule],
+    chapter_number: usize,
+    chapter_title: &str,
+    ext: &str,
+) -> String {
     let mut ch_ctx = file_ctx.clone();
     ch_ctx.chapter_number = Some(chapter_number as u32);
     ch_ctx.chapter_title = Some(chapter_title.to_string());
@@ -381,20 +452,11 @@ pub fn chapter_storage_key_with_folder(
     );
 
     let ext = ext.trim_start_matches('.');
-    let key = if folder_parts.is_empty() {
+    if folder_parts.is_empty() {
         format!("{file}.{ext}")
     } else {
         format!("{}/{file}.{ext}", folder_parts.join("/"))
-    };
-    let limited = limit_keeping_language(&key, path_limits, file_ctx);
-    if limited != key {
-        tracing::debug!(
-            original = %key,
-            truncated = %limited,
-            "chapter storage key truncated to filesystem path limits"
-        );
     }
-    limited
 }
 
 /// The ` (<language>)` suffix a copy written once per language ends its file
@@ -409,28 +471,34 @@ fn language_suffix(ctx: &NamingContext) -> String {
 
 /// `key` within `limits`, still naming the copy's language when it has
 /// one ([`NamingContext::language`]), so two languages' files never share
-/// a key. A key that names the language as a word of its own
-/// ([`bookclerk_config::key_names_language`]) keeps it: a file name ending
-/// with it keeps it whole through shortening. A key that does not (a
-/// `<language>` tag inside a conditional that rendered empty) or that
-/// loses it to shortening (mid-name, or only in a folder) gains the
-/// language at the end of its file name. With no room even for that,
-/// the file is named by its language alone.
-fn limit_keeping_language(key: &str, limits: PathLimits, ctx: &NamingContext) -> String {
+/// a key. `unlabelled` is the same name rendered with no language: where
+/// the two differ, the language is in the name (and a file name ending
+/// with it keeps it whole through shortening). Where they don't (a
+/// `<language>` tag inside a condition that rendered empty, beside title
+/// words that merely spell a code), or shortening makes them alike
+/// (the language mid-name, or only in a folder), the file name gains
+/// ` (<language>)` at its end. With no room even for that, the file is
+/// named by its language alone.
+fn limit_keeping_language(
+    key: &str,
+    unlabelled: &str,
+    limits: PathLimits,
+    ctx: &NamingContext,
+) -> String {
     let suffix = language_suffix(ctx);
     let Some(language) = ctx.language.as_deref().filter(|_| !suffix.is_empty()) else {
         return enforce_storage_key_limits_keeping(key, limits, &suffix);
     };
-    let names = |key: &str| bookclerk_config::key_names_language(key, language);
-    if names(key) {
-        let limited = enforce_storage_key_limits_keeping(key, limits, &suffix);
-        if names(&limited) {
+    let limit = |key: &str| enforce_storage_key_limits_keeping(key, limits, &suffix);
+    if key != unlabelled {
+        let limited = limit(key);
+        if limited != limit(unlabelled) {
             return limited;
         }
     }
     let suffixed = with_file_stem(key, |stem| format!("{stem}{suffix}"));
-    let limited = enforce_storage_key_limits_keeping(&suffixed, limits, &suffix);
-    if names(&limited) {
+    let limited = limit(&suffixed);
+    if limited != limit(unlabelled) && bookclerk_config::key_names_language(&limited, language) {
         return limited;
     }
     // Too little room for ` (<language>)`: the language alone is the name.
@@ -819,6 +887,27 @@ mod tests {
         // Eight bytes leave no room for ` (en)`: the language is the name.
         assert_eq!(key("en", "<title> (<language>)", 8), "d/en.mp3");
         assert_eq!(key("es", "<title> (<language>)", 8), "d/es.mp3");
+        // Title words that spell both codes do not stand in for a language
+        // the template left out.
+        let titled = |language: &str| {
+            let ctx = NamingContext {
+                asin: "B00X".into(),
+                title: "It Is What It Is".into(),
+                language: Some(language.to_owned()),
+                ..Default::default()
+            };
+            storage_key_with_contexts(
+                &ctx,
+                &ctx,
+                Some("<title><has series-> (<language>)<-has>"),
+                Some("<title>"),
+                "mp3",
+                &[],
+                PathLimits::default(),
+            )
+        };
+        assert_eq!(titled("it"), "It Is What It Is/It Is What It Is (it).mp3");
+        assert_eq!(titled("is"), "It Is What It Is/It Is What It Is (is).mp3");
     }
 
     #[test]
