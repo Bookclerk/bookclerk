@@ -584,7 +584,7 @@ impl ProbedAudioFile {
 /// chapter file first by key. A file counts only when the copy holds its
 /// sibling in the reference's language: the same key with the language
 /// (the ` (<language>)` suffix or the `<language>` token) swapped for the
-/// reference's ([`language_siblings`]). So a chapter-split
+/// reference's ([`swapped_siblings`]). So a chapter-split
 /// copy kept as delivered, whose parts are tagged in different languages
 /// but named apart (or share a folder naming both), stays one copy of
 /// parts.
@@ -650,14 +650,10 @@ pub fn other_language_files(
             let Some(other) = sole(file).filter(|other| *other != language) else {
                 continue;
             };
-            let swapped = language_siblings(&file.storage_key, &other, &language)
-                .iter()
-                .any(|sibling| keys_in_language.contains(sibling));
-            if swapped
-                || keys_in_language
-                    .iter()
-                    .any(|key| shortened_siblings(&file.storage_key, &other, key, &language))
-            {
+            if keys_in_language.iter().any(|key| {
+                swapped_siblings(&file.storage_key, &other, key, &language)
+                    || shortened_siblings(&file.storage_key, &other, key, &language)
+            }) {
                 others.insert((file.destination.clone(), file.storage_key.clone()));
             }
         }
@@ -665,44 +661,48 @@ pub fn other_language_files(
     others
 }
 
-/// The keys `key` (lowercased) may have in language `to` when its copy
-/// was written once per language: each occurrence of `from` swapped for
-/// `to` alone, then every one at once. A language tag may sit against
-/// other letters (`<title>-<language>audio`), so any occurrence counts;
-/// one in a title word (`Todo es posible (es)`) is left alone in one of
-/// them, and a swap that names no stored file is no sibling. Empty when
-/// `key` holds `from` nowhere.
-fn language_siblings(key: &str, from: &str, to: &str) -> Vec<String> {
+/// True when `sibling` (a stored key in language `to`, lowercased) is
+/// `key` (in language `from`) with one or more occurrences of `from`
+/// swapped for `to` and every other character kept: the name its copy
+/// would have in the other language. A language tag may sit against
+/// other letters (`<title>-<language>audio`) or appear more than once in
+/// a template (`<language>-<title>-<language>`), while a title word that
+/// spells a code (`Todo es posible`) stays as it is, so any set of
+/// occurrences may be the swapped ones.
+fn swapped_siblings(key: &str, from: &str, sibling: &str, to: &str) -> bool {
     let key = key.to_ascii_lowercase();
     let from = from.to_ascii_lowercase();
     let to = to.to_ascii_lowercase();
-    if from.is_empty() {
-        return Vec::new();
+    if from.is_empty() || to.is_empty() || from == to {
+        return false;
     }
-    let found: Vec<usize> = key.match_indices(&from).map(|(at, _)| at).collect();
-    // Occurrences that do not overlap, for swapping all at once.
-    let mut apart: Vec<usize> = Vec::with_capacity(found.len());
-    for &at in &found {
-        if apart.last().is_none_or(|&last| at >= last + from.len()) {
-            apart.push(at);
+    let (key, from, sibling, to) = (key.as_bytes(), from.as_bytes(), sibling.as_bytes(), to.as_bytes());
+    // Walk both names together: each step keeps one byte alike or swaps
+    // one code for the other. `(at, other_at, swapped)` states seen.
+    let mut seen = std::collections::HashSet::new();
+    let mut pending = vec![(0_usize, 0_usize, false)];
+    while let Some(state) = pending.pop() {
+        if !seen.insert(state) {
+            continue;
+        }
+        let (at, other_at, swapped) = state;
+        let (rest, other_rest) = (&key[at..], &sibling[other_at..]);
+        if rest.is_empty() && other_rest.is_empty() {
+            if swapped {
+                return true;
+            }
+            continue;
+        }
+        if rest.starts_with(from) && other_rest.starts_with(to) {
+            pending.push((at + from.len(), other_at + to.len(), true));
+        }
+        if let (Some(byte), Some(other)) = (rest.first(), other_rest.first()) {
+            if byte == other {
+                pending.push((at + 1, other_at + 1, swapped));
+            }
         }
     }
-    let swap = |chosen: &[usize]| {
-        let mut swapped = String::with_capacity(key.len());
-        let mut copied = 0;
-        for &at in chosen {
-            swapped.push_str(&key[copied..at]);
-            swapped.push_str(&to);
-            copied = at + from.len();
-        }
-        swapped.push_str(&key[copied..]);
-        swapped
-    };
-    let mut siblings: Vec<String> = found.iter().map(|&at| swap(&[at])).collect();
-    if apart.len() > 1 {
-        siblings.push(swap(&apart));
-    }
-    siblings
+    false
 }
 
 /// True when `key` (in language `from`) and `sibling` (a stored key in
@@ -2153,6 +2153,9 @@ mod tests {
             // A title word that spells the other language's code.
             file("b2", "Todo es posible (en).mp3", FileRole::Audio, "mp3:64k", &["en"]),
             file("b2", "Todo es posible (es).mp3", FileRole::Part, "mp3:64k", &["es"]),
+            // A template naming the language twice, around such a title.
+            file("b2", "en-Todo es posible-en.mp3", FileRole::Audio, "mp3:96k", &["en"]),
+            file("b2", "es-Todo es posible-es.mp3", FileRole::Part, "mp3:96k", &["es"]),
         ];
         let others = other_language_files(&files);
         assert_eq!(
@@ -2162,6 +2165,7 @@ mod tests {
                 ("local".to_owned(), "c/T (es) 01.mp3".to_owned()),
                 ("s3".to_owned(), "t/es/T.opus".to_owned()),
                 ("b2".to_owned(), "Todo es posible (es).mp3".to_owned()),
+                ("b2".to_owned(), "es-Todo es posible-es.mp3".to_owned()),
                 ("r2".to_owned(), "Book-esaudio.mp3".to_owned()),
                 ("gcs".to_owned(), format!("{} (haw).mp3", "a".repeat(245))),
                 ("gcs".to_owned(), "aü (haw).mp3".to_owned()),

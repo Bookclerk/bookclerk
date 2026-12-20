@@ -827,7 +827,8 @@ Each file also carries its language in its tags (`TLAN` in an MP3, a
 when only one language is kept. The library reads it back in MP3 and
 Opus copies (never in an `original` copy, whose parts may differ in
 language), and only from files stored beside a file of the same name
-in the reference's language (the suffix or the `<language>` tag swapped):
+in the reference's language (the suffix or each `<language>` tag swapped,
+every other character kept):
 a chapter-split copy kept as delivered, whose parts are tagged in
 different languages but named apart, stays one copy of parts. The copy's primary file is its reference (for chapter-split
 copies, the chapter file first by storage key), and that reference is
