@@ -674,9 +674,10 @@ pub fn other_language_files(
 /// and loses the difference before it: with codes of different lengths,
 /// the name with the shorter code may keep a few more bytes (the
 /// difference for each code it holds, plus up to three where the cut fell
-/// back to a character boundary) just before a swapped code, or after
-/// every code, before an end both names share (the extension, a kept
-/// ` [<id>]`). That one stretch may be
+/// back to a character boundary), anywhere in each folder and file
+/// name, each shortened on its own: before a swapped code, or before an
+/// end both share (the extension, a kept ` [<id>]`). At least one code
+/// must still be swapped. That one stretch may be
 /// skipped (`Title… (en).mp3` beside `Title (haw).mp3`,
 /// `en-Title….mp3` beside `haw-Title.mp3`).
 fn swapped_siblings(key: &str, from: &str, sibling: &str, to: &str) -> bool {
@@ -701,48 +702,44 @@ fn swapped_siblings(key: &str, from: &str, sibling: &str, to: &str) -> bool {
     };
     let key_is_longer = from.len() < to.len();
     /// Where the walk stands: bytes of `key` and `sibling` matched, a code
-    /// swapped, the shortened stretch skipped, a code swapped after it.
-    type State = (usize, usize, bool, bool, bool);
+    /// swapped, and this folder or file name's shortened stretch skipped.
+    type State = (usize, usize, bool, bool);
     let mut seen = std::collections::HashSet::new();
-    let mut pending: Vec<State> = vec![(0, 0, false, false, false)];
+    let mut pending: Vec<State> = vec![(0, 0, false, false)];
     while let Some(state) = pending.pop() {
         if !seen.insert(state) {
             continue;
         }
-        let (at, other_at, swapped, skipped, swapped_after) = state;
+        let (at, other_at, swapped, skipped) = state;
         let (rest, other_rest) = (&key[at..], &sibling[other_at..]);
         if rest.is_empty() && other_rest.is_empty() {
-            if swapped && (!skipped || swapped_after) {
+            if swapped {
                 return true;
             }
             continue;
         }
         if rest.starts_with(from) && other_rest.starts_with(to) {
-            pending.push((at + from.len(), other_at + to.len(), true, skipped, skipped));
+            pending.push((at + from.len(), other_at + to.len(), true, skipped));
         }
         if let (Some(byte), Some(other)) = (rest.first(), other_rest.first()) {
             if byte == other {
-                pending.push((at + 1, other_at + 1, swapped, skipped, swapped_after));
+                // Each folder and file name is shortened on its own.
+                let skipped = skipped && *byte != b'/';
+                pending.push((at + 1, other_at + 1, swapped, skipped));
             }
         }
         if !skipped {
-            for skip in 1..=slack {
-                let (next, other_next) = if key_is_longer {
+            let longer = if key_is_longer { rest } else { other_rest };
+            for skip in 1..=slack.min(longer.len()) {
+                if longer[..skip].contains(&b'/') {
+                    break;
+                }
+                let next = if key_is_longer {
                     (at + skip, other_at)
                 } else {
                     (at, other_at + skip)
                 };
-                let (Some(after), Some(other_after)) = (key.get(next..), sibling.get(other_next..))
-                else {
-                    continue;
-                };
-                // A name cut after every code it holds: what follows is
-                // the same in both, whatever shortening kept whole there
-                // (an extension, a ` [<id>]` tag).
-                if swapped && after == other_after {
-                    return true;
-                }
-                pending.push((next, other_next, swapped, true, false));
+                pending.push((next.0, next.1, swapped, true));
             }
         }
     }
@@ -2160,6 +2157,9 @@ mod tests {
             // One leading code, the name cut before a kept id.
             file("r2", &format!("en-{} [B0X].mp3", "A".repeat(242)), FileRole::Audio, "mp3:96k", &["en"]),
             file("r2", &format!("haw-{} [B0X].mp3", "A".repeat(241)), FileRole::Part, "mp3:96k", &["haw"]),
+            // A folder and a file name, each shortened on its own.
+            file("b2", &format!("en-{}/{} (en).mp3", "A".repeat(252), "A".repeat(246)), FileRole::Audio, "mp3:128k", &["en"]),
+            file("b2", &format!("haw-{}/{} (haw).mp3", "A".repeat(251), "A".repeat(245)), FileRole::Part, "mp3:128k", &["haw"]),
             // Codes of different lengths shorten the title differently.
             file("gcs", &format!("{} (en).mp3", "a".repeat(246)), FileRole::Audio, "mp3:64k", &["en"]),
             file("gcs", &format!("{} (haw).mp3", "a".repeat(245)), FileRole::Part, "mp3:64k", &["haw"]),
@@ -2185,6 +2185,7 @@ mod tests {
                 ("sftp".to_owned(), format!("haw-{} (haw).mp3", "A".repeat(50))),
                 ("s3".to_owned(), format!("Books/haw-{}.mp3", "A".repeat(247))),
                 ("r2".to_owned(), format!("haw-{} [B0X].mp3", "A".repeat(241))),
+                ("b2".to_owned(), format!("haw-{}/{} (haw).mp3", "A".repeat(251), "A".repeat(245))),
             ])
         );
         assert!(
