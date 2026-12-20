@@ -650,10 +650,10 @@ pub fn other_language_files(
             let Some(other) = sole(file).filter(|other| *other != language) else {
                 continue;
             };
-            if keys_in_language.iter().any(|key| {
-                swapped_siblings(&file.storage_key, &other, key, &language)
-                    || shortened_siblings(&file.storage_key, &other, key, &language)
-            }) {
+            if keys_in_language
+                .iter()
+                .any(|key| swapped_siblings(&file.storage_key, &other, key, &language))
+            {
                 others.insert((file.destination.clone(), file.storage_key.clone()));
             }
         }
@@ -669,6 +669,13 @@ pub fn other_language_files(
 /// a template (`<language>-<title>-<language>`), while a title word that
 /// spells a code (`Todo es posible`) stays as it is, so any set of
 /// occurrences may be the swapped ones.
+///
+/// A name shortened to the destination's limit keeps its language whole
+/// and loses the difference before it: with codes of different lengths,
+/// the name with the shorter code may keep a few more bytes (the
+/// difference for each code it holds, plus up to three where the cut fell
+/// back to a character boundary) just before a swapped code. That one
+/// stretch may be skipped (`Title… (en).mp3` beside `Title (haw).mp3`).
 fn swapped_siblings(key: &str, from: &str, sibling: &str, to: &str) -> bool {
     let key = key.to_ascii_lowercase();
     let from = from.to_ascii_lowercase();
@@ -676,77 +683,56 @@ fn swapped_siblings(key: &str, from: &str, sibling: &str, to: &str) -> bool {
     if from.is_empty() || to.is_empty() || from == to {
         return false;
     }
-    let (key, from, sibling, to) = (key.as_bytes(), from.as_bytes(), sibling.as_bytes(), to.as_bytes());
-    // Walk both names together: each step keeps one byte alike or swaps
-    // one code for the other. `(at, other_at, swapped)` states seen.
+    let (key, from, sibling, to) = (
+        key.as_bytes(),
+        from.as_bytes(),
+        sibling.as_bytes(),
+        to.as_bytes(),
+    );
+    // The most bytes shortening may have kept in the name with the
+    // shorter code, and in which of the two that is.
+    let codes = key.windows(from.len()).filter(|window| *window == from).count();
+    let slack = match from.len().abs_diff(to.len()) {
+        0 => 0,
+        each => each * codes + 3,
+    };
+    let key_is_longer = from.len() < to.len();
+    /// Where the walk stands: bytes of `key` and `sibling` matched, a code
+    /// swapped, the shortened stretch skipped, a code swapped after it.
+    type State = (usize, usize, bool, bool, bool);
     let mut seen = std::collections::HashSet::new();
-    let mut pending = vec![(0_usize, 0_usize, false)];
+    let mut pending: Vec<State> = vec![(0, 0, false, false, false)];
     while let Some(state) = pending.pop() {
         if !seen.insert(state) {
             continue;
         }
-        let (at, other_at, swapped) = state;
+        let (at, other_at, swapped, skipped, swapped_after) = state;
         let (rest, other_rest) = (&key[at..], &sibling[other_at..]);
         if rest.is_empty() && other_rest.is_empty() {
-            if swapped {
+            if swapped && (!skipped || swapped_after) {
                 return true;
             }
             continue;
         }
         if rest.starts_with(from) && other_rest.starts_with(to) {
-            pending.push((at + from.len(), other_at + to.len(), true));
+            pending.push((at + from.len(), other_at + to.len(), true, skipped, skipped));
         }
         if let (Some(byte), Some(other)) = (rest.first(), other_rest.first()) {
             if byte == other {
-                pending.push((at + 1, other_at + 1, swapped));
+                pending.push((at + 1, other_at + 1, swapped, skipped, swapped_after));
+            }
+        }
+        if !skipped {
+            for skip in 1..=slack {
+                if key_is_longer && skip <= rest.len() {
+                    pending.push((at + skip, other_at, swapped, true, false));
+                } else if !key_is_longer && skip <= other_rest.len() {
+                    pending.push((at, other_at + skip, swapped, true, false));
+                }
             }
         }
     }
     false
-}
-
-/// True when `key` (in language `from`) and `sibling` (a stored key in
-/// language `to`, lowercased) are one name shortened to the same limit
-/// around codes of different lengths: after an occurrence of each code
-/// they end alike, and before it one is the other cut by at most the
-/// codes' difference in length (`Title… (en).mp3` beside
-/// `Title… (haw).mp3`, one character shorter).
-fn shortened_siblings(key: &str, from: &str, sibling: &str, to: &str) -> bool {
-    let key = key.to_ascii_lowercase();
-    let from = from.to_ascii_lowercase();
-    let to = to.to_ascii_lowercase();
-    if from.is_empty() || to.is_empty() || from.len() == to.len() {
-        return false;
-    }
-    let slack = from.len().abs_diff(to.len());
-    key.match_indices(&from).any(|(at, _)| {
-        let (head, tail) = (&key[..at], &key[at + from.len()..]);
-        sibling.match_indices(&to).any(|(other_at, _)| {
-            let (other_head, other_tail) =
-                (&sibling[..other_at], &sibling[other_at + to.len()..]);
-            // What sits just before each code (` (`) is kept by both; the
-            // shortening happened before it.
-            let common: usize = head
-                .chars()
-                .rev()
-                .zip(other_head.chars().rev())
-                .take_while(|(a, b)| a == b)
-                .map(|(a, _)| a.len_utf8())
-                .sum();
-            let (head, other_head) = (
-                &head[..head.len() - common],
-                &other_head[..other_head.len() - common],
-            );
-            let (short, long) = if head.len() <= other_head.len() {
-                (head, other_head)
-            } else {
-                (other_head, head)
-            };
-            tail == other_tail
-                && long.len() - short.len() <= slack
-                && long.starts_with(short.trim_end())
-        })
-    })
 }
 
 /// Stream rows grouped by the file and probe that wrote them:
@@ -2145,8 +2131,15 @@ mod tests {
             file("r2", "Book-enaudio.mp3", FileRole::Audio, "mp3:64k", &["en"]),
             file("r2", "Book-esaudio.mp3", FileRole::Part, "mp3:64k", &["es"]),
             // A non-ASCII title next to the code.
-            file("gcs", "ü (en).mp3", FileRole::Audio, "mp3:96k", &["en"]),
-            file("gcs", "aü (haw).mp3", FileRole::Part, "mp3:96k", &["haw"]),
+            // A cut that fell back to a character boundary.
+            file("gcs", &format!("{}é (en).mp3", "A".repeat(53)), FileRole::Audio, "mp3:96k", &["en"]),
+            file("gcs", &format!("{} (haw).mp3", "A".repeat(53)), FileRole::Part, "mp3:96k", &["haw"]),
+            // A longer title beside the longer code is no shortening.
+            file("sftp", "ü (en).mp3", FileRole::Audio, "mp3:96k", &["en"]),
+            file("sftp", "aü (haw).mp3", FileRole::Part, "mp3:96k", &["haw"]),
+            // Two codes, each shortening the title.
+            file("sftp", &format!("en-{} (en).mp3", "A".repeat(52)), FileRole::Audio, "mp3:64k", &["en"]),
+            file("sftp", &format!("haw-{} (haw).mp3", "A".repeat(50)), FileRole::Part, "mp3:64k", &["haw"]),
             // Codes of different lengths shorten the title differently.
             file("gcs", &format!("{} (en).mp3", "a".repeat(246)), FileRole::Audio, "mp3:64k", &["en"]),
             file("gcs", &format!("{} (haw).mp3", "a".repeat(245)), FileRole::Part, "mp3:64k", &["haw"]),
@@ -2168,7 +2161,8 @@ mod tests {
                 ("b2".to_owned(), "es-Todo es posible-es.mp3".to_owned()),
                 ("r2".to_owned(), "Book-esaudio.mp3".to_owned()),
                 ("gcs".to_owned(), format!("{} (haw).mp3", "a".repeat(245))),
-                ("gcs".to_owned(), "aü (haw).mp3".to_owned()),
+                ("gcs".to_owned(), format!("{} (haw).mp3", "A".repeat(53))),
+                ("sftp".to_owned(), format!("haw-{} (haw).mp3", "A".repeat(50))),
             ])
         );
         assert!(

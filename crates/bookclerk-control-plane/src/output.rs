@@ -1151,8 +1151,16 @@ pub(super) fn parse_output(
             stored.schema_version,
         ));
     }
-    let body: OutputSettingsV1 = serde_json::from_str(&stored.document_json)
+    let mut body: OutputSettingsV1 = serde_json::from_str(&stored.document_json)
         .map_err(|err| LibraryError::Invalid(format!("invalid configuration: {err}")))?;
+    // A filename limit stored before the floor existed (1..=63) reads as
+    // the floor, as naming reads it, rather than failing startup; writes
+    // still refuse it.
+    if body.max_filename_length != 0 {
+        body.max_filename_length = body
+            .max_filename_length
+            .max(bookclerk_config::MIN_MAX_FILENAME_LENGTH);
+    }
     body.validate()?;
     Ok(document(stored, body))
 }

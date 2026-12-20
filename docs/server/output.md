@@ -789,9 +789,10 @@ another's fails, the copy stays pending on that destination and the next
 acquire of the book writes every language again from the store's
 delivery: no stored copy, this node's or another library's, is known to
 keep every stream (an M4B packaged from several parts keeps each part's
-first stream). A book whose recorded files hold only one language, and
-no file named for its language, left unread or left without a language
-tag, is filled from a stored copy as any other.
+first stream). A book whose recorded files hold only one language, shown
+by a per-language file or an `original` copy (an M4B alone can't show
+it), and no file named for its language, left unread or left without a
+language tag, is filled from a stored copy as any other.
 
 `output.languages` narrows which languages are kept. It takes language
 codes, comma-separated (`en`, `es-MX` and `spa` all work; at most 16).
@@ -829,7 +830,8 @@ when only one language is kept. The library reads it back in MP3 and
 Opus copies (never in an `original` copy, whose parts may differ in
 language), and only from files stored beside a file of the same name
 in the reference's language (the suffix or each `<language>` tag swapped,
-every other character kept):
+every other character kept, but for what shortening a long name to the
+destination's limit took from the name with the longer code):
 a chapter-split copy kept as delivered, whose parts are tagged in
 different languages but named apart, stays one copy of parts. The copy's primary file is its reference (for chapter-split
 copies, the chapter file first by storage key), and that reference is

@@ -2109,7 +2109,8 @@ fn owes_safety_net(
 /// more than one language, hold a per-language file (MP3, Opus) named for
 /// its language (as only a delivery of several languages names it),
 /// never probed or holding a stream of no recorded language, or when
-/// nothing is recorded to tell: a copy
+/// nothing is recorded to tell (no such file nor an `original` copy, as
+/// a packaged M4B may keep only each part's first stream): a copy
 /// made once per language may then be missing a language, and only the
 /// store's delivery can make it whole. Streams labelled `und` name no
 /// language.
@@ -2150,7 +2151,16 @@ fn languages_vary(files: &[bookclerk_library::ProbedAudioFile]) -> bool {
         .filter(|language| !language.eq_ignore_ascii_case("und"))
         .map(str::to_ascii_lowercase)
         .collect();
-    languages.len() > 1
+    // One language is shown only by a file known to hold what the delivery
+    // held in it: a per-language file (checked above) or an `original`
+    // copy. A packaged M4B alone may keep only each part's first stream.
+    let witnessed = files.iter().any(|file| {
+        file.copy.as_ref().is_some_and(|copy| {
+            crate::languages::holds_one_stream(copy.format)
+                || copy.format == bookclerk_config::CopyFormat::Original
+        }) && !file.streams.is_empty()
+    });
+    languages.len() > 1 || !witnessed
 }
 
 /// [`languages_vary`] for the edition of `stored`, read only when some
@@ -10968,7 +10978,12 @@ mod tests {
                 .collect(),
         };
         assert!(languages_vary(&[]), "nothing recorded to tell");
-        assert!(!languages_vary(&[file(&["en"]), file(&["EN", "und"])]));
+        // A packaged M4B alone may have kept one stream of several.
+        assert!(languages_vary(&[file(&["en"])]));
+        let mut original = file(&["EN", "und"]);
+        original.copy = bookclerk_config::OutputCopy::parse("original:original").ok();
+        assert!(original.copy.is_some());
+        assert!(!languages_vary(&[file(&["en"]), original]));
         assert!(languages_vary(&[file(&["en"]), file(&["es"])]));
         assert!(languages_vary(&[file(&["en", "es"])]));
         // Only the English MP3 of an English/Spanish delivery was stored.
