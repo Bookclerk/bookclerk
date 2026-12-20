@@ -3223,6 +3223,14 @@ async fn store_copies_from(
         check_copy_folders(library, &made, req).await?;
     }
     let several = made.len() > 1;
+    // What the delivered files say, read once for every copy and before a
+    // language's copy extracts one stream (which drops the chapter track).
+    let delivered = match resolve_title(library, req).await {
+        Some(title) if !req.options.alternate_language => {
+            Some(read_delivery(library, req, &title, fetch).await)
+        }
+        _ => None,
+    };
     // The delivery as each language's single-stream copies see it, read
     // once, when the first such copy is made.
     let mut languages: Option<Option<Vec<crate::languages::LanguageFetch>>> = None;
@@ -3295,6 +3303,7 @@ async fn store_copies_from(
                     &copy_dir,
                     by_language,
                     library_pdf,
+                    delivered.as_ref(),
                 )
                 .await
             }
@@ -3308,6 +3317,7 @@ async fn store_copies_from(
                     &copy_dir,
                     fetch.clone(),
                     library_pdf,
+                    delivered.as_ref(),
                 ))
                 .await
             }
@@ -3450,6 +3460,7 @@ async fn store_copy_per_language(
     copy_dir: &Path,
     by_language: &[crate::languages::LanguageFetch],
     library_pdf: Option<&Path>,
+    delivered: Option<&crate::file_evidence::Delivered>,
 ) -> Result<AcquireResult> {
     let mut result: Option<AcquireResult> = None;
     for (at, language) in by_language.iter().enumerate() {
@@ -3475,6 +3486,7 @@ async fn store_copy_per_language(
             &dir,
             language.fetch.clone(),
             library_pdf,
+            delivered,
         ))
         .await?;
         remove_scratch_dir(&dir, "failed to clean a language's scratch dir").await;
@@ -4090,6 +4102,34 @@ async fn remove_library_copy(dir: &Path) {
     }
 }
 
+/// What the files `fetch` delivered say ([`crate::file_evidence::read_delivered`]),
+/// read before any copy rewrites them, under the source id of `title`'s
+/// store product.
+async fn read_delivery(
+    library: &LibraryStore,
+    req: &AcquireRequest,
+    title: &bookclerk_library::AcquireTitle,
+    fetch: &PlainFetch,
+) -> crate::file_evidence::Delivered {
+    let paths: Vec<&Path> = match fetch.m4b_path.as_deref() {
+        Some(m4b) => vec![m4b],
+        None => fetch.parts.iter().map(|part| part.path.as_path()).collect(),
+    };
+    let product = if title.product_id.is_empty() {
+        req.asin.as_str()
+    } else {
+        title.product_id.as_str()
+    };
+    crate::file_evidence::read_delivered(
+        &req.library_copies.media(),
+        library,
+        &paths,
+        fetch.cover_path.as_deref(),
+        crate::file_evidence::delivery_source_id(&title.plugin_key, product),
+    )
+    .await
+}
+
 /// Packages or stores a source `PlainFetch` according to output options and chapter overlay.
 async fn store_plain_fetch(
     library: &LibraryStore,
@@ -4098,6 +4138,7 @@ async fn store_plain_fetch(
     work_dir: &Path,
     plain: PlainFetch,
     library_pdf: Option<&Path>,
+    delivered: Option<&crate::file_evidence::Delivered>,
 ) -> Result<AcquireResult> {
     let want_mp3 = req.options.wants_mp3();
     let want_opus = req.options.wants_opus();
@@ -4110,10 +4151,31 @@ async fn store_plain_fetch(
         .as_ref()
         .filter(|_| !req.options.alternate_language)
         .map(|t| t.edition_id.clone());
+    // What the delivered files say is read before anything rewrites them;
+    // it is checked against the listing only for the edition's language.
+    // A caller making several copies reads the delivery once, before a
+    // language's copy extracts one stream from it (which drops the
+    // chapter track), and hands it in as `delivered`.
+    let delivered = match (edition_id.as_deref(), title.as_ref(), delivered) {
+        (Some(_), _, Some(read)) => Some(read.clone()),
+        (Some(_), Some(title), None) => Some(read_delivery(library, req, title, &plain).await),
+        _ => None,
+    };
     let mut evidence = ChapterEvidence {
-        plugin_key: title.map(|t| t.plugin_key).unwrap_or_default(),
+        plugin_key: title
+            .as_ref()
+            .map(|t| t.plugin_key.clone())
+            .unwrap_or_default(),
         listing: (!plain.chapters.is_empty()).then(|| (plain.chapters.clone(), plain.chapter_kind)),
         runtime_ms: parts_runtime_ms(&plain.parts),
+        delivered,
+        listed_runtime_ms: title
+            .as_ref()
+            .and_then(|t| t.length_minutes)
+            .and_then(|minutes| u64::try_from(minutes).ok())
+            .filter(|minutes| *minutes > 0)
+            .map(|minutes| minutes.saturating_mul(60_000)),
+        listed_language: title.as_ref().and_then(|t| t.language.clone()),
         ..ChapterEvidence::default()
     };
 
@@ -11330,7 +11392,7 @@ mod tests {
                 store_records: Default::default(),
                 timeline_cut: Default::default(),
             };
-            store_plain_fetch(&store, &destinations, &req, &work_dir, fetch, None)
+            store_plain_fetch(&store, &destinations, &req, &work_dir, fetch, None, None)
                 .await
                 .unwrap();
             let edition = store.edition_of_holding(&uuid).await.unwrap().unwrap();
@@ -12583,6 +12645,15 @@ mod tests {
         let claims = store.chapter_claims(&edition).await.unwrap();
         assert_eq!(claims.len(), 1);
         assert_eq!(claims[0].quality, bookclerk_library::ClaimQuality::Tracks);
+        // The delivered file was checked against the listing; a file that
+        // says nothing to compare flags nothing.
+        let checks = store.evidence_checks(&edition).await.unwrap();
+        assert_eq!(checks.len(), 1, "{checks:?}");
+        assert!(matches!(
+            checks[0].source,
+            bookclerk_library::EvidenceSource::Delivery(ref id) if id.starts_with("delivery-")
+        ));
+        assert!(!checks[0].needs_review(), "{checks:?}");
     }
 
     /// The copies `store` records for `uuid`'s edition, as

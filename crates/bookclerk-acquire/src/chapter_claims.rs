@@ -12,10 +12,12 @@
 
 use bookclerk_enrich::ProvidedChapters;
 use bookclerk_library::{
-    ChapterCheck, ChapterClaimWrite, ChapterInput, ChapterList, ChapterSource, LibraryStore,
-    MarkerKind, ProviderQuality,
+    ChapterCheck, ChapterClaimWrite, ChapterInput, ChapterList, ChapterSource, EvidenceSource,
+    EvidenceVerdict, LibraryStore, MarkerKind, ProviderQuality,
 };
 use bookclerk_source::ChapterKind;
+
+use crate::file_evidence::{check_evidence, Delivered, Expected, Mark};
 use serde_json::Value;
 
 /// Every chapter list one acquire computed for its edition.
@@ -38,6 +40,48 @@ pub(crate) struct ChapterEvidence {
     /// Length of the audio the store, part and processed lists were
     /// measured on, in milliseconds.
     pub runtime_ms: Option<u64>,
+    /// What the delivered files themselves say, read before packaging.
+    pub delivered: Option<Delivered>,
+    /// The running time the store lists, in milliseconds.
+    pub listed_runtime_ms: Option<u64>,
+    /// The language the store lists.
+    pub listed_language: Option<String>,
+}
+
+impl ChapterEvidence {
+    /// What the acquire expected the delivered files to say: the listed
+    /// and provided running times, the store's chapters (when it says
+    /// they are chapters, not tracks) and the provider's, the listed
+    /// language and how far the embedded cover is from the store's.
+    pub(crate) fn expected(&self) -> Expected {
+        let mut runtimes_ms: Vec<u64> = self.listed_runtime_ms.into_iter().collect();
+        let mut chapter_lists = Vec::new();
+        if let Some((chapters, ChapterKind::Chapters)) = &self.listing {
+            chapter_lists.push(
+                chapters
+                    .iter()
+                    .map(|(title, start_ms)| Mark::new(title.clone(), *start_ms))
+                    .collect(),
+            );
+        }
+        if let Some(found) = &self.provider {
+            runtimes_ms.extend(found.chapters.runtime_ms);
+            chapter_lists.push(
+                found
+                    .chapters
+                    .chapters
+                    .iter()
+                    .map(|chapter| Mark::new(chapter.title.clone(), chapter.start_ms))
+                    .collect(),
+            );
+        }
+        Expected {
+            runtimes_ms,
+            chapter_lists,
+            language: self.listed_language.clone(),
+            cover_distance: self.delivered.as_ref().and_then(Delivered::cover_distance),
+        }
+    }
 }
 
 /// A flat list of `(title, start)` as lenient chapter input at depth 0.
@@ -166,6 +210,17 @@ pub(crate) fn chapter_claims(evidence: &ChapterEvidence) -> Vec<ChapterClaimWrit
             runtime_ms: evidence.runtime_ms,
         });
     }
+    if let Some(delivered) = &evidence.delivered {
+        if let Some((list, runtime_ms)) = delivered.chapters.clone() {
+            claims.push(ChapterClaimWrite {
+                source: ChapterSource::File {
+                    copy: delivered.source_id.clone(),
+                },
+                list,
+                runtime_ms,
+            });
+        }
+    }
     claims.retain(|claim| !claim.list.is_empty());
     claims
 }
@@ -185,6 +240,49 @@ pub(crate) async fn record_chapter_claims(
                 "could not record a chapter claim; the files keep their chapters"
             );
         }
+    }
+    if let Some(delivered) = &evidence.delivered {
+        record_delivery_checks(library, edition_id, evidence, delivered).await;
+    }
+}
+
+/// Records the delivered files' embedded cover as a cover claim and what
+/// the checks found about them (`docs/adr/audio-streams.md`,
+/// decision 5). A mismatch flags the edition for review and fails
+/// nothing. Failures are logged, never returned.
+async fn record_delivery_checks(
+    library: &LibraryStore,
+    edition_id: &str,
+    evidence: &ChapterEvidence,
+    delivered: &Delivered,
+) {
+    if let Some((sha, _)) = &delivered.cover {
+        if let Err(err) = library
+            .record_embedded_cover(edition_id, &delivered.source_id, sha)
+            .await
+        {
+            tracing::warn!(edition = %edition_id, error = %err, "could not record the embedded cover");
+        }
+    }
+    let findings = check_evidence(&delivered.facts, &evidence.expected());
+    if findings.verdict == EvidenceVerdict::Mismatch {
+        let reasons: Vec<&str> = findings
+            .reasons
+            .iter()
+            .map(|reason| reason.as_str())
+            .collect();
+        tracing::warn!(
+            edition = %edition_id,
+            reasons = %reasons.join(","),
+            "the delivered files disagree with the listing; flagged for review"
+        );
+    }
+    let source = EvidenceSource::Delivery(delivered.source_id.clone());
+    if let Err(err) = library
+        .record_evidence_check(edition_id, &source, findings.verdict, &findings.reasons)
+        .await
+    {
+        tracing::warn!(edition = %edition_id, error = %err, "could not record the delivery check");
     }
 }
 
@@ -216,6 +314,62 @@ mod tests {
                 ..MetadataChapters::default()
             },
         }
+    }
+
+    #[test]
+    fn delivered_chapters_are_a_file_claim_and_the_listing_is_expected() {
+        let files = ChapterList::new(
+            vec![
+                ChapterInput {
+                    title: "Opening".into(),
+                    start_ms: 0,
+                    depth: 0,
+                },
+                ChapterInput {
+                    title: "Ending".into(),
+                    start_ms: 60_000,
+                    depth: 0,
+                },
+            ],
+            ChapterCheck::Lenient,
+        )
+        .unwrap();
+        let mut evidence = ChapterEvidence {
+            plugin_key: "plugin:libro".into(),
+            listing: Some((
+                vec![("Track 1".into(), 0), ("Track 2".into(), 30_000)],
+                ChapterKind::Tracks,
+            )),
+            provider: Some(layout()),
+            delivered: Some(Delivered {
+                source_id: "delivery-1".into(),
+                chapters: Some((files.clone(), Some(120_000))),
+                cover: Some(("a".repeat(64), 0b1111)),
+                store_cover: Some(0),
+                ..Delivered::default()
+            }),
+            listed_runtime_ms: Some(120_000),
+            listed_language: Some("English".into()),
+            ..ChapterEvidence::default()
+        };
+        let claims = chapter_claims(&evidence);
+        let file = claims
+            .iter()
+            .find(|claim| matches!(&claim.source, ChapterSource::File { copy } if copy == "delivery-1"))
+            .expect("a file claim");
+        assert_eq!(file.list, files);
+        assert_eq!(file.runtime_ms, Some(120_000));
+
+        let expected = evidence.expected();
+        assert_eq!(expected.runtimes_ms, vec![120_000, 120_000]);
+        // Store track markers are not compared; the provider's chapters are.
+        assert_eq!(expected.chapter_lists.len(), 1);
+        assert_eq!(expected.chapter_lists[0][0].title, "Part One");
+        assert_eq!(expected.cover_distance, Some(4));
+        assert_eq!(expected.language.as_deref(), Some("English"));
+
+        evidence.listing = Some((vec![("One".into(), 0)], ChapterKind::Chapters));
+        assert_eq!(evidence.expected().chapter_lists.len(), 2);
     }
 
     #[test]
@@ -259,6 +413,7 @@ mod tests {
                 { "title": "Part Two", "startOffsetMs": 58_400 }
             ]})),
             runtime_ms: Some(118_000),
+            ..ChapterEvidence::default()
         };
         let claims = chapter_claims(&evidence);
         let kinds: Vec<_> = claims

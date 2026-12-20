@@ -256,8 +256,8 @@ pub use store::{
         copy_source_id, resolve_chapters, Chapter, ChapterCheck, ChapterClaim, ChapterClaimWrite,
         ChapterDigest, ChapterInput, ChapterList, ChapterSource, ChapterSourceKind, ChapterSpan,
         ChaptersOutcome, ClaimQuality, EditionChapters, MarkerKind, ProviderQuality,
-        COPY_RUNTIME_TOLERANCE_MS, MAX_CHAPTERS, MAX_CHAPTER_DEPTH, MAX_CHAPTER_START_MS,
-        MAX_CHAPTER_TITLE_BYTES,
+        COPY_RUNTIME_TOLERANCE_MS, DELIVERY_SOURCE_PREFIX, MAX_CHAPTERS, MAX_CHAPTER_DEPTH,
+        MAX_CHAPTER_START_MS, MAX_CHAPTER_TITLE_BYTES,
     },
     chapters_request::{
         parse_chapter_edit_request, parse_chapter_pin_request, ChapterEditBody, ChapterEditEntry,
@@ -273,6 +273,10 @@ pub use store::{
         MAX_BROWSE_CURSOR_BYTES, MAX_BROWSE_CURSOR_FIELD_BYTES,
     },
     event_outbox::{deliver_after_for, prepare_publish_domain_event, EventPruneStep},
+    evidence_checks::{
+        EditionExpectation, EvidenceCheck, EvidenceSource, EvidenceVerdict, MismatchReason,
+        MAX_EVIDENCE_SOURCE_ID_BYTES, MAX_REVIEW_PAGE,
+    },
     fallback_work_key, group_by_track, inject_dispatch_page_failures,
     library_model::{
         call_number, edition_id_for_listing, holding_from_book, listing_from_book, TitleQuery,

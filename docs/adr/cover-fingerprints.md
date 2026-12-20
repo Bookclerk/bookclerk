@@ -2,8 +2,8 @@
 
 - **Status:** Accepted (decided with the maintainer on 2026-12-17 as part of
   the [audio streams](audio-streams.md) plan, step 3). Fingerprints are
-  computed, stored and backfilled; comparing a delivered file's embedded
-  cover with the edition's cover is planned with the file-evidence checks
+  computed, stored and backfilled, and an acquire or upload compares a
+  book's embedded cover with the store's or the edition's cover
 - **Date:** 2026-12-20
 - **Related:** [Audio streams](audio-streams.md),
   [Metadata claims and file sync](metadata-claims-and-file-sync.md),
@@ -63,6 +63,15 @@ has no bit operations or functions over columns).
    address only when it has no image yet, so it never replaces what a
    fresher download recorded meanwhile, and it stops when the job is
    cancelled.
+
+6. **Book files' covers too.** An acquire fingerprints the cover embedded
+   in the delivered files and the cover the store sent beside them; an
+   upload fingerprints the embedded cover and compares it with the
+   edition's cover, when the cover cache already fingerprinted that
+   address. The embedded picture is read from its span in the file, so
+   the file is never loaded whole, and goes through the same confined
+   worker. More than 20 bits apart is a cover mismatch
+   ([audio streams](audio-streams.md), decision 5).
 
 ## Consequences
 

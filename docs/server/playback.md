@@ -178,12 +178,43 @@ Players read the list from the database:
   `media.chapters` and a play session's `chapters`, in seconds.
 
 A list is only true on the timeline it was measured on. Each claim keeps
-that running time, and an uploaded copy records the chapters its own files
-carry as a claim of their own. When the copy a player is given runs more
+that running time, and an acquired or uploaded copy records the chapters its
+own files carry as a claim of their own. When the copy a player is given runs more
 than 2 seconds longer or shorter than the list's timeline, and its files
 carry chapters, the manifest and `/player` serve the copy's own chapters
-instead. A copy whose files were never probed, or that carries no
-chapters, keeps the edition's list.
+instead. An acquired copy's chapters are the ones the acquire read from
+the store's files, used when they were measured within 2 seconds of the
+copy's running time. A copy whose files were never probed, or that
+carries no chapters, keeps the edition's list.
+
+### Checking a copy against the edition
+
+When an acquire or an upload stores a copy, the host compares what its
+files carry with what the edition expects (decisions 5 and 6 of the
+[Audio streams ADR](../adr/audio-streams.md)):
+
+| Check | Mismatch when |
+| --- | --- |
+| Running time | It is off by more than 2% and more than 60 seconds from every running time the store or a provider listed |
+| Chapter layout | Fewer than half of the chapter starts lie within 2 seconds of an expected list's, and the counts differ by more than 2 |
+| Chapter titles | Fewer than half of the titles match in order, when both lists carry real titles |
+| Language | The files' language differs from the edition's (two-letter codes only) |
+| Cover | The embedded cover's fingerprint is more than 20 bits from the store's cover |
+
+A check passes when any expected source agrees with it, and is skipped when
+either side is missing. An upload has no store listing to compare with,
+so its chapters are recorded as a claim but not checked: an upload is
+checked on its running time, language and cover. The copy's verdict is `consistent`, `inconclusive`
+(nothing could be compared) or `mismatch`. A mismatch never fails the
+acquire or the upload: it keeps the copy and flags the edition for review.
+A cover embedded in the files is also recorded as a `cover` claim of the
+copy.
+
+| Route | Who | Purpose |
+| --- | --- | --- |
+| `GET /api/library/editions/{id}/evidence` | Administrator | Each copy's checks and the covers its files carry |
+| `GET /api/library/evidence/review?limit=` | Administrator | Mismatches nobody has reviewed, newest first (1 to 200, default 50) |
+| `POST /api/library/editions/{id}/evidence/reviewed` | Administrator | Mark the edition's mismatches reviewed; a later mismatch with other reasons flags it again, and a consistent check clears the mark without a flag |
 
 ### Aligning chapters to a copy
 

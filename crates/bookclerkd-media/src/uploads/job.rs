@@ -33,7 +33,6 @@ use chrono::Utc;
 use serde::Serialize;
 use tracing::warn;
 
-use super::chapters::{file_chapters, FilePart};
 use super::identify::{self, BookGroup, Candidate, FileKind};
 use super::intake_copy::{self, CopyFailure};
 use super::staging;
@@ -41,6 +40,9 @@ use crate::api::AppState;
 use crate::job_handler::JobExecCtx;
 use crate::jobs::AdmitJob;
 use crate::node_api::uploads::{owner_destinations, OwnerDestination};
+use bookclerk_acquire::file_evidence::{
+    check_evidence, embedded_cover_print, facts_of, file_chapters, Expected, FilePart,
+};
 
 /// What one run did, as the job's result text.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
@@ -639,6 +641,9 @@ impl Run<'_> {
                 primary = files.first().map(|file| file.key.clone());
             }
         }
+        if primary.is_some() {
+            self.check_files(&edition_id, &read).await;
+        }
         let Some(primary) = primary else {
             return Ok(all(
                 MemberOutcome::Failed,
@@ -705,6 +710,89 @@ impl Run<'_> {
             });
         }
         Ok(read)
+    }
+
+    /// Checks what `group`'s files say against what the library knows of
+    /// the edition (`docs/adr/audio-streams.md`, decision 5): their
+    /// running time, stream languages and embedded cover. The embedded
+    /// cover is fingerprinted and recorded as the batch's cover claim. A
+    /// mismatch flags the edition for review; the upload goes on either
+    /// way, and a failure is logged.
+    async fn check_files(&self, edition_id: &str, read: &[ReadAudio]) {
+        let parts: Vec<FilePart<'_>> = read
+            .iter()
+            .map(|audio| FilePart {
+                path: &audio.path,
+                tags: audio.tags.as_ref(),
+            })
+            .collect();
+        let (facts, _) = facts_of(&parts);
+        let staged: Vec<PathBuf> = read
+            .iter()
+            .map(|audio| self.staged(audio.member_no))
+            .collect();
+        let paths: Vec<&Path> = staged.iter().map(PathBuf::as_path).collect();
+        let records: Vec<Option<bookclerk_media::TagRecord>> =
+            read.iter().map(|audio| audio.tags.clone()).collect();
+        let source_id = format!("upload-{}", self.batch.id);
+        let cover =
+            embedded_cover_print(&bookclerk_media::pool(), self.library, &paths, &records).await;
+        if let Some((sha, _)) = &cover {
+            if let Err(err) = self
+                .library
+                .record_embedded_cover(edition_id, &source_id, sha)
+                .await
+            {
+                warn!(batch = %self.batch.id, edition = %edition_id, error = %err, "could not record an upload's embedded cover");
+            }
+        }
+        let known = match self.library.edition_expectation(edition_id).await {
+            Ok(known) => known.unwrap_or_default(),
+            Err(err) => {
+                warn!(batch = %self.batch.id, edition = %edition_id, error = %err, "could not read the edition to check an upload");
+                return;
+            }
+        };
+        let listed_cover = match (&cover, known.cover_url.as_deref()) {
+            (Some(_), Some(url)) => {
+                use sha2::Digest as _;
+                let key = hex::encode(sha2::Sha256::digest(url.trim().as_bytes()));
+                self.library
+                    .cover_fingerprint_for_url(&key)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|(_, print)| print.fingerprint)
+            }
+            _ => None,
+        };
+        let expected = Expected {
+            runtimes_ms: known.runtime_ms.into_iter().collect(),
+            chapter_lists: Vec::new(),
+            language: known.language,
+            cover_distance: cover
+                .as_ref()
+                .zip(listed_cover)
+                .map(|((_, embedded), listed)| (embedded ^ listed).count_ones()),
+        };
+        let findings = check_evidence(&facts, &expected);
+        if findings.verdict == bookclerk_library::EvidenceVerdict::Mismatch {
+            let reasons: Vec<&str> = findings.reasons.iter().map(|r| r.as_str()).collect();
+            warn!(
+                batch = %self.batch.id,
+                edition = %edition_id,
+                reasons = %reasons.join(","),
+                "an uploaded book's files disagree with its edition; it is flagged for review"
+            );
+        }
+        let source = bookclerk_library::EvidenceSource::Upload(self.batch.id.to_string());
+        if let Err(err) = self
+            .library
+            .record_evidence_check(edition_id, &source, findings.verdict, &findings.reasons)
+            .await
+        {
+            warn!(batch = %self.batch.id, edition = %edition_id, error = %err, "could not record an upload's check");
+        }
     }
 
     /// Records what the tag reader found in the copy just written to
