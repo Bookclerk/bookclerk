@@ -320,6 +320,39 @@ fn a_legacy_seed_keeps_valid_values_and_defaults_out_of_range_ones() {
 }
 
 #[test]
+fn a_filename_limit_too_short_for_a_language_suffix_is_refused() {
+    for (limit, ok) in [(0, true), (8, false), (63, false), (64, true), (1024, true)] {
+        let seed = OutputConfig {
+            max_filename_length: limit,
+            ..OutputConfig::default()
+        };
+        assert_eq!(OutputSettingsV1::from_config(&seed).is_ok(), ok, "{limit}");
+    }
+    // A limit stored before the floor existed reads as the floor.
+    let mut legacy = OutputSettingsV1::from_config(&OutputConfig::default()).unwrap();
+    legacy.max_filename_length = 8;
+    let stored = |body: &OutputSettingsV1| StoredDocument {
+        key: DocumentKey::library(OUTPUT_NAMESPACE),
+        schema_version: OUTPUT_SCHEMA_VERSION,
+        revision: 1,
+        document_json: serde_json::to_string(body).unwrap(),
+        updated_at: "2026-12-20T00:00:00Z".into(),
+        updated_by: "operator".into(),
+        write_operation_id: "seed".into(),
+    };
+    let read = output::parse_output(stored(&legacy)).expect("a legacy limit still loads");
+    assert_eq!(read.body.max_filename_length, 64);
+    legacy.max_filename_length = 0;
+    assert_eq!(
+        output::parse_output(stored(&legacy))
+            .unwrap()
+            .body
+            .max_filename_length,
+        0
+    );
+}
+
+#[test]
 fn a_legacy_seed_keeps_naming_templates_that_are_valid_together() {
     // The id is in both file templates, not the folder: valid as a set.
     let together = OutputConfig {

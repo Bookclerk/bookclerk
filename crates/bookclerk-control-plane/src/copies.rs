@@ -419,19 +419,29 @@ async fn files_of(
 }
 
 /// Every file row this library records for edition `edition_id`, up to a
-/// cap well past what a copy lists.
+/// cap well past what a copy lists, less the audio files that are another
+/// language's recording of their copy
+/// ([`bookclerk_library::other_language_files`]): a copy plays, and is
+/// offered, in its primary audio's language, never as one language after
+/// another.
 async fn edition_rows(store: &LibraryStore, edition_id: &str) -> Result<Vec<edition_files::Model>> {
     let cap = u64::try_from(MAX_COPY_FILES)
         .unwrap_or(u64::MAX)
         .saturating_mul(8);
-    read_paged(
+    let rows = read_paged(
         store,
         edition_files::Entity::find()
             .filter(edition_files::Column::OwnerKind.eq("edition"))
             .filter(edition_files::Column::OwnerId.eq(edition_id)),
         Some(cap),
     )
-    .await
+    .await?;
+    let others =
+        bookclerk_library::other_language_files(&store.edition_audio_files(edition_id).await?);
+    Ok(rows
+        .into_iter()
+        .filter(|row| !others.contains(&(row.destination.clone(), row.storage_key.clone())))
+        .collect())
 }
 
 /// One destination's copy among its `rows` (already narrowed to the one

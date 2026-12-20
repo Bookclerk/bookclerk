@@ -247,15 +247,19 @@ async fn read_to(
 /// another copy's: an upload or unnamed copy first, then the named copies
 /// in format and quality order. A copy's files are its primary audio, then
 /// its parts in key order; its chapter files only when it has nothing
-/// else, since they repeat the primary audio otherwise.
+/// else, since they repeat the primary audio otherwise. A file that is
+/// another language's recording of the copy is left out.
 fn copy_here<'a>(
     destinations: &'a [OwnerDestination],
     files: &'a [ProbedAudioFile],
 ) -> Option<(&'a OwnerDestination, Vec<&'a ProbedAudioFile>)> {
+    // Another language's recording of a copy is not one of its parts.
+    let others = bookclerk_library::other_language_files(files);
     destinations.iter().find_map(|destination| {
         let here: Vec<&ProbedAudioFile> = files
             .iter()
             .filter(|file| file.destination == destination.id)
+            .filter(|file| !others.contains(&(file.destination.clone(), file.storage_key.clone())))
             .collect();
         let copies: BTreeSet<&Option<OutputCopy>> = here.iter().map(|file| &file.copy).collect();
         copies.into_iter().find_map(|which| {

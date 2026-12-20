@@ -26,6 +26,10 @@ pub struct TrimRange {
 pub struct RemuxOptions {
     /// Optional start/end trim window applied during remux.
     pub trim: Option<TrimRange>,
+    /// Keep only the audio track whose `tkhd` id this is (the tag reader's
+    /// `track_ref`), so the output holds that one stream; `None` keeps
+    /// every audio track.
+    pub track: Option<u32>,
 }
 
 /// Rewrites sample payloads as they stream from input to output.
@@ -172,12 +176,37 @@ pub fn remux_progressive(
     let input = crate::fs_path::validated(input)?;
     let output = crate::fs_path::validated(output)?;
     let mp4 = parse_mp4(&input)?;
+    if let Some(wanted) = opts.track {
+        let matching = std::iter::once(&mp4.audio)
+            .chain(&mp4.more_audio)
+            .filter(|track| track.track_id == Some(wanted))
+            .count();
+        match matching {
+            0 => {
+                return Err(Mp4Error::container(format!(
+                    "no audio track with id {wanted} to keep"
+                )))
+            }
+            1 => {}
+            _ => {
+                return Err(Mp4Error::container(format!(
+                    "{matching} audio tracks share id {wanted}; which to keep is ambiguous"
+                )))
+            }
+        }
+    }
 
     let mut kept_tracks = Vec::with_capacity(1 + mp4.more_audio.len());
     for (source, track) in std::iter::once(&mp4.audio)
         .chain(&mp4.more_audio)
         .enumerate()
     {
+        if opts
+            .track
+            .is_some_and(|wanted| track.track_id != Some(wanted))
+        {
+            continue;
+        }
         let samples = &track.samples;
         let kept = match opts.trim {
             Some(trim) => {
@@ -186,7 +215,7 @@ pub fn remux_progressive(
             None => (0..samples.len()).collect(),
         };
         if kept.is_empty() {
-            if source == 0 {
+            if source == 0 || opts.track.is_some() {
                 return Err(Mp4Error::container(
                     "no samples remain after trim; check brand intro/outro durations",
                 ));

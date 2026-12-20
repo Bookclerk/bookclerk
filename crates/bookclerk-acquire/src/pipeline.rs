@@ -1019,7 +1019,8 @@ async fn acquire_book_recorded(
     // A destination still owed a safety-net copy gets it only from the
     // store's delivery: a library's or this node's stored copy may keep
     // fewer streams, and would settle the destination without it.
-    if owes_safety_net(copies, &req, stored) {
+    let vary = stored_languages_vary(library, stored).await?;
+    if owes_safety_net(copies, &req, stored, vary) {
         req.library_copies = req.library_copies.store_only();
     }
 
@@ -2073,13 +2074,27 @@ async fn plan_existing_destinations(
     }
 }
 
-/// True when a destination this acquire writes is still owed a copy made
-/// only for some deliveries (the safety-net `original` copy): its copy is
-/// pending and it receives such a copy.
-fn owes_safety_net(copies: &[CopyTarget], req: &AcquireRequest, stored: &StoredCopies) -> bool {
+/// True when a destination this acquire writes is still owed a copy only
+/// the store's delivery can fill: its copy is pending and it receives a
+/// copy made only for some deliveries (the safety-net `original`), or,
+/// when the title's recorded files hold several languages (`vary`,
+/// [`languages_vary`]), a copy made once per language, the main output's
+/// included. No stored copy, this node's or a library's, is known to keep
+/// every stream of the delivery (an M4B packaged from several parts keeps
+/// each part's first stream), so such a copy is made again from the
+/// store.
+fn owes_safety_net(
+    copies: &[CopyTarget],
+    req: &AcquireRequest,
+    stored: &StoredCopies,
+    vary: bool,
+) -> bool {
     copies
         .iter()
-        .filter(|target| target.when != CopyWhen::Always)
+        .filter(|target| {
+            target.when != CopyWhen::Always
+                || (vary && crate::languages::holds_one_stream(target.copy.format))
+        })
         .flat_map(|target| target.destinations.items.iter())
         .any(|dest| {
             stored.is_pending(&dest.id)
@@ -2088,6 +2103,109 @@ fn owes_safety_net(copies: &[CopyTarget], req: &AcquireRequest, stored: &StoredC
                     .as_deref()
                     .is_none_or(|only| only.is_empty() || only.contains(&dest.id))
         })
+}
+
+/// True when `files` (an edition's recorded audio files) hold streams in
+/// more than one language, hold a per-language file (MP3, Opus) named for
+/// its language (as only a delivery of several languages names it),
+/// never probed or holding a stream of no recorded language, or when
+/// nothing is recorded to tell (no such file nor an `original` copy, as
+/// a packaged M4B may keep only each part's first stream): a copy
+/// made once per language may then be missing a language, and only the
+/// store's delivery can make it whole. Streams labelled `und` name no
+/// language.
+fn languages_vary(files: &[bookclerk_library::ProbedAudioFile]) -> bool {
+    if files.is_empty() {
+        return true;
+    }
+    // A file of a copy written once per language whose name carries its
+    // language came from a delivery of several, even when the others'
+    // files (and a copy keeping every stream) were never stored.
+    let named_for_its_language = files.iter().any(|file| {
+        file.copy
+            .as_ref()
+            .is_some_and(|copy| crate::languages::holds_one_stream(copy.format))
+            && match file.streams.as_slice() {
+                // A stream with no recorded language (its tag write failed,
+                // or it says `und`) can't tell either.
+                [stream] => stream
+                    .language
+                    .as_deref()
+                    .filter(|language| !language.eq_ignore_ascii_case("und"))
+                    // Any occurrence counts, not only a whole word: a
+                    // template such as `<title>-<language>audio` names it
+                    // inside a word, and a false match only retries.
+                    .is_none_or(|language| {
+                        file.storage_key
+                            .to_ascii_lowercase()
+                            .contains(&language.to_ascii_lowercase())
+                    }),
+                // An unprobed per-language file can't say which language
+                // it holds, nor whether others were owed beside it.
+                [] => true,
+                _ => false,
+            }
+    });
+    if named_for_its_language {
+        return true;
+    }
+    let languages: std::collections::BTreeSet<String> = files
+        .iter()
+        .flat_map(|file| file.streams.iter())
+        .filter_map(|stream| stream.language.as_deref())
+        .filter(|language| !language.eq_ignore_ascii_case("und"))
+        .map(str::to_ascii_lowercase)
+        .collect();
+    // One language is shown only by a file known to hold what the delivery
+    // held in it: a per-language file (checked above) or an `original`
+    // copy. A packaged M4B alone may keep only each part's first stream.
+    // An `original` part with a stream of no known language beside others
+    // may hold another language; a part of one stream holds one recording.
+    let known = |stream: &bookclerk_library::AudioStream| {
+        stream
+            .language
+            .as_deref()
+            .is_some_and(|language| !language.eq_ignore_ascii_case("und"))
+    };
+    let per_language = files.iter().any(|file| {
+        !file.streams.is_empty()
+            && file
+                .copy
+                .as_ref()
+                .is_some_and(|copy| crate::languages::holds_one_stream(copy.format))
+    });
+    let mut originals = files
+        .iter()
+        .filter(|file| {
+            file.copy
+                .as_ref()
+                .is_some_and(|copy| copy.format == bookclerk_config::CopyFormat::Original)
+        })
+        .peekable();
+    let original = originals.peek().is_some()
+        && originals.all(|file| match file.streams.as_slice() {
+            [] => false,
+            [_] => true,
+            streams => streams.iter().all(known),
+        });
+    languages.len() > 1 || !(per_language || original)
+}
+
+/// [`languages_vary`] for the edition of `stored`, read only when some
+/// destination's copy is pending (otherwise `false`: nothing is owed).
+///
+/// # Errors
+///
+/// Returns an error when the recorded files cannot be read.
+async fn stored_languages_vary(library: &LibraryStore, stored: &StoredCopies) -> Result<bool> {
+    match stored {
+        StoredCopies::Tracked {
+            edition, pending, ..
+        } if !pending.is_empty() => {
+            Ok(languages_vary(&library.edition_audio_files(edition).await?))
+        }
+        StoredCopies::Tracked { .. } | StoredCopies::Untracked => Ok(false),
+    }
 }
 
 /// The copies an acquire makes beside the main output's
@@ -2105,6 +2223,10 @@ struct ExtraCopies<'a> {
     conditional: Vec<&'a CopyTarget>,
     /// Destinations whose copy is `pending` ([`StoredCopies::is_pending`]).
     pending: Vec<DestinationId>,
+    /// True when the title's recorded files hold several languages, or
+    /// none are recorded ([`languages_vary`]); read only when a
+    /// destination is pending.
+    languages_vary: bool,
     /// The edition's recorded audio files, each naming its copy; empty for
     /// an untracked title or one with no other copy.
     recorded: Vec<bookclerk_library::ProbedAudioFile>,
@@ -2142,16 +2264,18 @@ impl<'a> ExtraCopies<'a> {
             .filter(|dest| stored.is_pending(&dest.id))
             .map(|dest| dest.id.clone())
             .collect();
-        let owed = !targets.is_empty() || (!conditional.is_empty() && !pending.is_empty());
+        let owed = !targets.is_empty() || !pending.is_empty();
         let recorded = match stored.edition() {
             Some(edition) if owed => library.edition_audio_files(edition).await?,
             Some(_) | None => Vec::new(),
         };
+        let languages_vary = !pending.is_empty() && languages_vary(&recorded);
         Ok(Self {
             main,
             targets,
             conditional,
             pending,
+            languages_vary,
             recorded,
         })
     }
@@ -2164,17 +2288,33 @@ impl<'a> ExtraCopies<'a> {
             .is_some_and(|target| target.destinations.destination(id).is_some())
     }
 
-    /// True when destination `id` is owed a copy made only for some
-    /// deliveries: its copy is pending and it receives such a copy. Only
-    /// the store's own delivery can say whether that copy is needed, so a
-    /// stored copy of the title, which may keep fewer streams, cannot fill
-    /// it.
+    /// True when destination `id` is owed a copy only the store's delivery
+    /// can fill: its copy is pending and it receives a copy made only for
+    /// some deliveries, or one made once per language
+    /// ([`Self::owes_languages`]). Only the delivery can say whether such
+    /// a copy is needed or which languages it takes, so a stored copy of
+    /// the title, which may keep fewer streams, cannot fill it.
     fn owes_conditional(&self, id: &DestinationId) -> bool {
-        self.pending.contains(id)
-            && self
-                .conditional
-                .iter()
-                .any(|target| target.destinations.destination(id).is_some())
+        self.owes_languages(id)
+            || (self.pending.contains(id)
+                && self
+                    .conditional
+                    .iter()
+                    .any(|target| target.destinations.destination(id).is_some()))
+    }
+
+    /// True when destination `id`'s copy is pending, the title's recorded
+    /// files hold several languages, and it receives a copy made once per
+    /// language (MP3, Opus), the main output's included: one language's
+    /// file may be stored and the next failed, and one stored file cannot
+    /// tell. A title of one language is filled as any other copy.
+    fn owes_languages(&self, id: &DestinationId) -> bool {
+        self.languages_vary
+            && self.pending.contains(id)
+            && self.main.iter().chain(self.targets.iter()).any(|target| {
+                crate::languages::holds_one_stream(target.copy.format)
+                    && target.destinations.destination(id).is_some()
+            })
     }
 
     /// True when destination `id` receives any of these copies.
@@ -2190,7 +2330,9 @@ impl<'a> ExtraCopies<'a> {
     /// still present, or, for an untracked title or a file recorded before
     /// copies were named, when its planned key is. A destination that
     /// cannot answer lacks it, so the write there fails or succeeds on its
-    /// own.
+    /// own. A copy made once per language (MP3 or Opus) on a destination
+    /// whose copy is pending is missing: one language's file may be stored
+    /// and another's not.
     async fn missing_on(
         &self,
         library: &LibraryStore,
@@ -2198,6 +2340,14 @@ impl<'a> ExtraCopies<'a> {
         dest: &AcquireDestination,
     ) -> bool {
         let pending = self.pending.contains(&dest.id);
+        if self.owes_languages(&dest.id) {
+            tracing::info!(
+                asin = %req.asin,
+                destination = %dest.id,
+                "a copy made per language may be incomplete; fetching it again"
+            );
+            return true;
+        }
         let owed = self
             .targets
             .iter()
@@ -2532,6 +2682,15 @@ fn request_for_destination(
 ) -> AcquireRequest {
     let mut dest_req = req.clone();
     dest_req.options = destination.options.clone();
+    // The stream a copy holds is the copy's, not the destination's.
+    dest_req
+        .options
+        .stream_language
+        .clone_from(&req.options.stream_language);
+    dest_req
+        .options
+        .audio_language
+        .clone_from(&req.options.audio_language);
     dest_req.destination_keys = crate::keys::DestinationKeys::of(destination.backend.as_ref());
     dest_req
 }
@@ -3064,6 +3223,9 @@ async fn store_copies_from(
         check_copy_folders(library, &made, req).await?;
     }
     let several = made.len() > 1;
+    // The delivery as each language's single-stream copies see it, read
+    // once, when the first such copy is made.
+    let mut languages: Option<Option<Vec<crate::languages::LanguageFetch>>> = None;
     while let Some(target) = copies.get(progress.next) {
         let at = progress.next;
         if !target.when.applies(several_streams) {
@@ -3116,17 +3278,40 @@ async fn store_copies_from(
             destinations = target.destinations.len(),
             "storing a copy"
         );
-        // Boxed: the packaging future is large, and an acquire already runs
-        // deep in its caller's stack.
-        let stored = Box::pin(store_plain_fetch(
-            library,
-            &target.destinations,
-            &copy_req,
-            &copy_dir,
-            fetch.clone(),
-            library_pdf,
-        ))
-        .await;
+        let by_language = if crate::languages::holds_one_stream(target.copy.format) {
+            if languages.is_none() {
+                languages = Some(language_fetches_for(req, fetch, work_dir).await);
+            }
+            languages.as_ref().and_then(Option::as_deref)
+        } else {
+            None
+        };
+        let stored = match by_language {
+            Some(by_language) => {
+                store_copy_per_language(
+                    library,
+                    &target.destinations,
+                    &copy_req,
+                    &copy_dir,
+                    by_language,
+                    library_pdf,
+                )
+                .await
+            }
+            // Boxed: the packaging future is large, and an acquire already
+            // runs deep in its caller's stack.
+            None => {
+                Box::pin(store_plain_fetch(
+                    library,
+                    &target.destinations,
+                    &copy_req,
+                    &copy_dir,
+                    fetch.clone(),
+                    library_pdf,
+                ))
+                .await
+            }
+        };
         let stored = match stored {
             Ok(stored) => stored,
             // A later copy no destination stored, once an earlier one is:
@@ -3215,6 +3400,87 @@ async fn store_copies_from(
         progress.next += 1;
     }
     Ok(())
+}
+
+/// The delivery as each language's single-stream copies see it
+/// ([`crate::languages`]), or `None` when they are made from the delivery
+/// as it is: one stream per file, streams this cannot copy apart, or a
+/// stream the remux cannot copy out (one it leaves out of every remux).
+/// The safety-net `original` copy keeps the streams then.
+async fn language_fetches_for(
+    req: &AcquireRequest,
+    fetch: &PlainFetch,
+    work_dir: &Path,
+) -> Option<Vec<crate::languages::LanguageFetch>> {
+    let media = req.library_copies.media();
+    let files = crate::languages::delivered_files(&media, fetch).await?;
+    let plans = crate::languages::plan_languages(&files, &req.options.languages)?;
+    tracing::info!(
+        id = %status_key(req),
+        languages = ?plans.iter().map(|plan| plan.language.as_deref()).collect::<Vec<_>>(),
+        "a delivery has several audio streams; single-stream copies are made per language"
+    );
+    let dir = work_dir.join("streams");
+    match crate::languages::language_fetches(&media, fetch, &plans, &dir).await {
+        Ok(by_language) => Some(by_language),
+        Err(err) => {
+            tracing::warn!(
+                id = %status_key(req),
+                error = %err,
+                "a stream could not be copied out; single-stream copies use the default stream"
+            );
+            remove_scratch_dir(&dir, "failed to clean the streams scratch dir").await;
+            None
+        }
+    }
+}
+
+/// Stores one copy that holds a single stream once per language in
+/// `by_language`, each from that language's delivery and named for it
+/// (`<language>`), folding the results as one copy's.
+///
+/// # Errors
+///
+/// The first language whose copy fails; languages stored before it stay
+/// stored.
+async fn store_copy_per_language(
+    library: &LibraryStore,
+    destinations: &AcquireDestinations,
+    copy_req: &AcquireRequest,
+    copy_dir: &Path,
+    by_language: &[crate::languages::LanguageFetch],
+    library_pdf: Option<&Path>,
+) -> Result<AcquireResult> {
+    let mut result: Option<AcquireResult> = None;
+    for (at, language) in by_language.iter().enumerate() {
+        let mut one = copy_req.clone();
+        one.options.stream_language.clone_from(&language.language);
+        one.options
+            .audio_language
+            .clone_from(&language.audio_language);
+        // The companion PDF is one file for every language, and the
+        // edition's chapter claims are the first language's.
+        if at > 0 {
+            one.options.download_pdf = false;
+            one.options.alternate_language = true;
+        }
+        let dir = copy_dir.join(format!("language-{at}"));
+        tokio::fs::create_dir_all(&dir).await?;
+        // Boxed: the packaging future is large, and an acquire already
+        // runs deep in its caller's stack.
+        let stored = Box::pin(store_plain_fetch(
+            library,
+            destinations,
+            &one,
+            &dir,
+            language.fetch.clone(),
+            library_pdf,
+        ))
+        .await?;
+        remove_scratch_dir(&dir, "failed to clean a language's scratch dir").await;
+        fold_copy_result(&mut result, stored);
+    }
+    result.ok_or(AcquireError::NoDestinationAccepts)
 }
 
 /// Removes what an acquire of several copies left in scratch: the work
@@ -3838,7 +4104,12 @@ async fn store_plain_fetch(
     let multi = plain.parts.len() > 1;
     let audible_overlay_possible = plain_source_has_audible_asin(library, req).await;
     let title = resolve_title(library, req).await;
-    let edition_id = title.as_ref().map(|t| t.edition_id.clone());
+    // A later language's recording may run to other timings: the
+    // edition's chapter claims stay the first language's.
+    let edition_id = title
+        .as_ref()
+        .filter(|_| !req.options.alternate_language)
+        .map(|t| t.edition_id.clone());
     let mut evidence = ChapterEvidence {
         plugin_key: title.map(|t| t.plugin_key).unwrap_or_default(),
         listing: (!plain.chapters.is_empty()).then(|| (plain.chapters.clone(), plain.chapter_kind)),
@@ -4092,9 +4363,10 @@ async fn store_plain_fetch(
 
     // Prefer Audible catalog cover when enrichment matched an ASIN.
     let cover_path = catalog.cover_path.clone().or(plain.cover_path.clone());
-    if req.options.fixup_metadata && !will_split {
+    if writes_tags(req) && !will_split {
         let fixed = work_dir.join(format!("{}.fixed.{}", status_key(req), ext));
-        match fixup_audiobook(
+        match fixup_audiobook(tags_to_write(
+            req,
             build_fixup_request(
                 library,
                 req,
@@ -4107,7 +4379,7 @@ async fn store_plain_fetch(
                 &catalog,
             )
             .await,
-        )
+        ))
         .await
         {
             Ok(outcome) => acquired_path = outcome.output,
@@ -4159,10 +4431,11 @@ async fn store_plain_fetch(
                 chapter_path = mp3_path;
                 chapter_ext = "mp3".to_string();
             }
-            if req.options.fixup_metadata {
+            if writes_tags(req) {
                 let fixed = chapter_path.with_extension(format!("fixed.{}", ext));
                 let chapter_chapters = vec![(ch.title.clone(), 0u64)];
-                match fixup_audiobook(
+                match fixup_audiobook(tags_to_write(
+                    req,
                     build_fixup_request(
                         library,
                         req,
@@ -4175,7 +4448,7 @@ async fn store_plain_fetch(
                         &catalog,
                     )
                     .await,
-                )
+                ))
                 .await
                 {
                     Ok(outcome) => chapter_path = outcome.output,
@@ -4431,7 +4704,10 @@ async fn fixup_passthrough(
 /// takes the parts reads their chapters from their tags only, so the
 /// chapters must travel in them. Each part is tagged as
 /// [`fixup_passthrough`] tags one file; a part whose fixup fails keeps
-/// its delivered file.
+/// its delivered file. A part of one language's copy
+/// ([`bookclerk_source::DownloadOptions::audio_language`]) is otherwise
+/// tagged with its title and language alone, so the library tells it
+/// from the copy's parts in other languages.
 ///
 /// # Returns
 ///
@@ -4443,7 +4719,10 @@ async fn fixup_passthrough_parts(
     work_dir: &Path,
     plain: &PlainFetch,
 ) -> Vec<PathBuf> {
-    if !(req.options.fixup_passthrough && req.options.fixup_metadata) {
+    // A part of one language's copy says its language even where the
+    // library embeds no other tag in delivered parts.
+    let full = req.options.fixup_passthrough && req.options.fixup_metadata;
+    if !full && req.options.audio_language.is_none() {
         return Vec::new();
     }
     // Chapters that cannot be placed leave each part's own embedded
@@ -4475,6 +4754,11 @@ async fn fixup_passthrough_parts(
             &PlainAudibleCatalog::default(),
         )
         .await;
+        let request = if full {
+            request
+        } else {
+            title_and_language_only(request)
+        };
         match fixup_audiobook(request).await {
             Ok(outcome) => paths.push(outcome.output),
             Err(err) => {
@@ -5483,8 +5767,83 @@ async fn build_fixup_request(
         asin,
         isbn,
         description: catalog.description.clone(),
-        language: catalog.language.clone(),
+        // A copy of one language's stream says that language, so the
+        // library tells it from the copy's parts when it reads it back.
+        language: req
+            .options
+            .audio_language
+            .clone()
+            .or_else(|| catalog.language.clone()),
         tool: Some(bookclerk_tool_tag()),
+        keep_album: false,
+    }
+}
+
+/// True when a packaged file gets tags written: the library embeds them
+/// (`fixup_metadata`), or the file is one language's copy of a delivery
+/// in several, which must say its language for the library to tell it
+/// from the copy's parts.
+fn writes_tags(req: &AcquireRequest) -> bool {
+    req.options.fixup_metadata || req.options.audio_language.is_some()
+}
+
+/// The tags written to a packaged file: all of `request` where the
+/// library embeds tags, else only its title and language
+/// ([`writes_tags`]).
+fn tags_to_write(req: &AcquireRequest, request: FixupRequest) -> FixupRequest {
+    if req.options.fixup_metadata {
+        return request;
+    }
+    title_and_language_only(request)
+}
+
+/// `request` cut to the file's title, language and tool tag: what a copy
+/// of one language's stream writes so the library can tell it apart,
+/// leaving every other tag the file has alone.
+fn title_and_language_only(request: FixupRequest) -> FixupRequest {
+    let FixupRequest {
+        input,
+        output,
+        title,
+        language,
+        tool,
+        author: _,
+        narrator: _,
+        cover: _,
+        chapters: _,
+        replace_chapters: _,
+        subtitle: _,
+        publisher: _,
+        year: _,
+        genre: _,
+        series: _,
+        series_index: _,
+        asin: _,
+        isbn: _,
+        description: _,
+        keep_album: _,
+    } = request;
+    FixupRequest {
+        input,
+        output,
+        title,
+        author: None,
+        narrator: None,
+        cover: None,
+        chapters: Vec::new(),
+        replace_chapters: false,
+        subtitle: None,
+        publisher: None,
+        year: None,
+        genre: None,
+        series: None,
+        series_index: None,
+        asin: None,
+        isbn: None,
+        description: None,
+        language,
+        tool,
+        keep_album: true,
     }
 }
 
@@ -5686,6 +6045,9 @@ async fn base_naming_ctx(library: &LibraryStore, req: &AcquireRequest) -> Naming
         length_minutes: book.as_ref().and_then(|b| b.length_minutes),
         is_abridged: book.as_ref().is_some_and(|b| b.is_abridged),
         content_kind: book.as_ref().map(|b| b.content_kind.to_string()),
+        // Only a copy written once per language names one; `<language>`
+        // is empty otherwise.
+        language: req.options.stream_language.clone(),
         ..Default::default()
     }
 }
@@ -5741,6 +6103,9 @@ async fn base_folder_naming_ctx(
             Some(id) => Some(id.clone()),
             None => bookclerk_library::call_number(&parent.edition_id),
         },
+        // The language is the copy's, not the parent's: a folder template
+        // that names it keeps each language's files apart.
+        language: episode.language,
         ..Default::default()
     }
 }
@@ -7058,6 +7423,54 @@ mod tests {
         }
         let tagged = fixup_passthrough_parts(&store, &req, tmp.path(), &unplaced).await;
         assert_eq!(read_first(tagged[0].clone()).await, embedded);
+    }
+
+    /// The parts of one language's copy say their language even where
+    /// delivered parts get no other tag, and keep their own chapters.
+    #[tokio::test]
+    async fn parts_of_one_languages_copy_are_tagged_with_it() {
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let mut parts = Vec::new();
+        for n in 1..=2 {
+            let path = tmp.path().join(format!("part{n}.mp3"));
+            std::fs::write(&path, bookclerk_tags::fixtures::tagged_mp3()).unwrap();
+            parts.push(bookclerk_source::PlainAudioPart {
+                path,
+                title: None,
+                duration_ms: Some(1_000),
+            });
+        }
+        let mut req = dummy_req(tmp.path(), None, None);
+        req.options.format = bookclerk_config::OutputFormat::SplitMp3ByChapter;
+        req.options.fixup_metadata = false;
+        let plain = PlainFetch {
+            parts: parts.clone(),
+            m4b_path: None,
+            cover_path: None,
+            chapters: Vec::new(),
+            chapter_kind: bookclerk_source::ChapterKind::Unknown,
+            pdf_url: None,
+            store_records: Default::default(),
+            timeline_cut: Default::default(),
+        };
+        assert!(fixup_passthrough_parts(&store, &req, tmp.path(), &plain)
+            .await
+            .is_empty());
+        req.options.audio_language = Some("es".into());
+        let tagged = fixup_passthrough_parts(&store, &req, tmp.path(), &plain).await;
+        assert_eq!(tagged.len(), 2);
+        for path in &tagged {
+            let tags = bookclerk_media::pool()
+                .read_tags(
+                    std::fs::metadata(path).unwrap().len(),
+                    &bookclerk_media::FileRange::new(path),
+                )
+                .await
+                .unwrap();
+            assert_eq!(tags.streams[0].language.as_deref(), Some("es"));
+            assert_eq!(tags.chapters.len(), 2, "its own chapters stay");
+        }
     }
 
     #[test]
@@ -10443,19 +10856,201 @@ mod tests {
         // acquire then asks no library for a copy.
         assert!(!settled.owes_conditional(&dest.id));
         assert!(retried.owes_conditional(&dest.id));
-        assert!(!owes_safety_net(&copies, &req, &tracked(Vec::new())));
+        assert!(!owes_safety_net(&copies, &req, &tracked(Vec::new()), true));
         assert!(owes_safety_net(
             &copies,
             &req,
-            &tracked(vec![dest.id.clone()])
+            &tracked(vec![dest.id.clone()]),
+            true
         ));
         // A fill that writes only other destinations owes nothing here.
         req.write_destinations = Some(vec![DestinationId::new("another").unwrap()]);
         assert!(!owes_safety_net(
             &copies,
             &req,
-            &tracked(vec![dest.id.clone()])
+            &tracked(vec![dest.id.clone()]),
+            true
         ));
+    }
+
+    /// A per-language copy on a destination whose copy is pending is owed
+    /// again even when one of its files is stored, since another
+    /// language's file may have failed; a settled one is not.
+    #[tokio::test]
+    async fn a_pending_per_language_copy_is_made_again() {
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let puts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let destinations = title_named_destinations(&tmp.path().join("local"), puts.clone());
+        let dest = destinations.primary_destination();
+        let mut req = edition_req(tmp.path(), "job".into(), "B00LANG001", "user-1");
+        req.options = dest.options.clone();
+        let copies = vec![CopyTarget {
+            copy: output_copy("mp3:64k"),
+            destinations: title_named_destinations(&tmp.path().join("local"), puts),
+            when: CopyWhen::Always,
+        }];
+        let tracked = |pending: Vec<DestinationId>| StoredCopies::Tracked {
+            edition: "an-edition".into(),
+            present: Vec::new(),
+            held: Vec::new(),
+            pending,
+            complete: false,
+        };
+        // The first language's file is stored where the copy's key lies.
+        let copy_req = request_for_destination(&req, dest);
+        let ext = fallback_audio_ext(&copy_req.options);
+        let key = planned_storage_key_for(&store, &copy_req, ext).await;
+        let local = tmp.path().join("local").join(&key);
+        std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+        std::fs::write(&local, b"one language").unwrap();
+        let settled = ExtraCopies::of(&store, &copies, &req, &tracked(Vec::new()))
+            .await
+            .unwrap();
+        assert!(!settled.missing_on(&store, &req, dest).await, "stored");
+        let pending = ExtraCopies::of(&store, &copies, &req, &tracked(vec![dest.id.clone()]))
+            .await
+            .unwrap();
+        assert!(
+            pending.missing_on(&store, &req, dest).await,
+            "a pending per-language copy may lack a language"
+        );
+        // Not even a stored M4B main copy fills it (one packaged from several
+        // parts keeps each part's first stream): only the store's delivery,
+        // and the retry asks no library or stored copy.
+        let main = req.options.copies_to_make().into_iter().next().unwrap();
+        assert!(!crate::languages::holds_one_stream(main.format));
+        let target = |copy: &str| CopyTarget {
+            copy: output_copy(copy),
+            destinations: title_named_destinations(&tmp.path().join("local"), Arc::default()),
+            when: CopyWhen::Always,
+        };
+        assert!(pending.owes_conditional(&dest.id));
+        assert!(!settled.owes_conditional(&dest.id));
+        assert!(owes_safety_net(
+            &copies,
+            &req,
+            &tracked(vec![dest.id.clone()]),
+            true
+        ));
+        assert!(!owes_safety_net(&copies, &req, &tracked(Vec::new()), true));
+        // The same holds for a main output of one language per file (MP3):
+        // its stored first language does not settle a pending destination.
+        let mut mp3_req = req.clone();
+        mp3_req.options.format = bookclerk_config::OutputFormat::SingleMp3;
+        let mp3_main = mp3_req.options.copies_to_make().into_iter().next().unwrap();
+        assert!(crate::languages::holds_one_stream(mp3_main.format));
+        let main_only = vec![CopyTarget {
+            copy: mp3_main,
+            destinations: title_named_destinations(&tmp.path().join("local"), Arc::default()),
+            when: CopyWhen::Always,
+        }];
+        let pending = ExtraCopies::of(
+            &store,
+            &main_only,
+            &mp3_req,
+            &tracked(vec![dest.id.clone()]),
+        )
+        .await
+        .unwrap();
+        assert!(
+            pending.targets.is_empty(),
+            "the main output is no extra copy"
+        );
+        assert!(pending.missing_on(&store, &mp3_req, dest).await);
+        assert!(pending.owes_conditional(&dest.id));
+        let settled = ExtraCopies::of(&store, &main_only, &mp3_req, &tracked(Vec::new()))
+            .await
+            .unwrap();
+        assert!(!settled.owes_conditional(&dest.id));
+        let opus = vec![target("opus:64k")];
+        let settled = ExtraCopies::of(&store, &opus, &mp3_req, &tracked(Vec::new()))
+            .await
+            .unwrap();
+        let pending = ExtraCopies::of(&store, &opus, &mp3_req, &tracked(vec![dest.id.clone()]))
+            .await
+            .unwrap();
+        assert!(!settled.owes_conditional(&dest.id));
+        assert!(pending.owes_conditional(&dest.id));
+        assert!(!owes_safety_net(
+            &opus,
+            &mp3_req,
+            &tracked(Vec::new()),
+            true
+        ));
+        assert!(owes_safety_net(
+            &opus,
+            &mp3_req,
+            &tracked(vec![dest.id.clone()]),
+            true
+        ));
+    }
+
+    /// Only a title recorded with streams in several languages (or with
+    /// nothing recorded) owes its per-language copies to the store.
+    #[test]
+    fn languages_vary_only_across_recorded_languages() {
+        let file = |languages: &[&str]| bookclerk_library::ProbedAudioFile {
+            destination: "local".into(),
+            storage_key: "T.m4b".into(),
+            role: bookclerk_library::FileRole::Audio,
+            copy: None,
+            probe: None,
+            streams: languages
+                .iter()
+                .map(|language| bookclerk_library::AudioStream {
+                    track_ref: 0,
+                    language: Some((*language).to_owned()),
+                    name: None,
+                    role: bookclerk_tags::StreamRole::Main,
+                    is_default: true,
+                    alt_group: None,
+                    codec: None,
+                    format: bookclerk_tags::AudioFormat::default(),
+                    bitrate_kbps: None,
+                    duration_ms: None,
+                })
+                .collect(),
+        };
+        assert!(languages_vary(&[]), "nothing recorded to tell");
+        // A packaged M4B alone may have kept one stream of several.
+        assert!(languages_vary(&[file(&["en"])]));
+        let mut original = file(&["EN", "en"]);
+        original.copy = bookclerk_config::OutputCopy::parse("original:original").ok();
+        assert!(original.copy.is_some());
+        assert!(!languages_vary(&[file(&["en"]), original.clone()]));
+        // An original with a stream of no known language may hold another.
+        original.streams[1].language = Some("und".into());
+        assert!(languages_vary(&[file(&["en"]), original.clone()]));
+        original.streams[1].language = None;
+        assert!(languages_vary(&[file(&["en"]), original.clone()]));
+        // A part of one stream holds one recording, labelled or not; every
+        // part must show it.
+        let mut single = original.clone();
+        single.streams.truncate(1);
+        single.streams[0].language = None;
+        assert!(!languages_vary(&[file(&["en"]), single.clone()]));
+        assert!(languages_vary(&[file(&["en"]), single, original]));
+        assert!(languages_vary(&[file(&["en"]), file(&["es"])]));
+        assert!(languages_vary(&[file(&["en", "es"])]));
+        // Only the English MP3 of an English/Spanish delivery was stored.
+        let mut english = file(&["en"]);
+        english.storage_key = "T (en).mp3".into();
+        english.copy = bookclerk_config::OutputCopy::parse("mp3:64k").ok();
+        assert!(languages_vary(&[file(&["en"]), english.clone()]));
+        english.storage_key = "T-enaudio.mp3".into();
+        assert!(languages_vary(&[file(&["en"]), english.clone()]));
+        english.storage_key = "T.mp3".into();
+        assert!(!languages_vary(&[file(&["en"]), english.clone()]));
+        // An MP3 whose language tag was never written tells nothing.
+        let mut untagged = english.clone();
+        untagged.streams[0].language = None;
+        assert!(languages_vary(&[file(&["en"]), untagged.clone()]));
+        untagged.streams[0].language = Some("und".into());
+        assert!(languages_vary(&[file(&["en"]), untagged]));
+        // An MP3 whose probe failed tells nothing.
+        english.streams.clear();
+        assert!(languages_vary(&[file(&["en"]), english]));
     }
 
     /// The confined tag reader tells a delivered file with several audio
@@ -10562,6 +11157,216 @@ mod tests {
             "no safety-net copy of a single-stream delivery"
         );
         assert!(!work_dir.join("copy-0").exists(), "one copy, made in place");
+    }
+
+    /// A real AAC M4B with two tracks of silence, the first two seconds in
+    /// English and the second half as long in Spanish.
+    ///
+    /// [`ProgressiveFixture`]: bookclerk_mp4::fixture::ProgressiveFixture
+    fn two_language_m4b(path: &Path) {
+        let one = path.with_extension("one.m4b");
+        bookclerk_media::package_m4b_from_pcm(
+            &vec![0i16; 44_100 * 2 * 2],
+            44_100,
+            2,
+            &one,
+            &[("One".to_string(), 0)],
+        )
+        .unwrap();
+        let parsed = bookclerk_mp4::parse_mp4(&one).unwrap();
+        let bytes = std::fs::read(&one).unwrap();
+        let samples: Vec<Vec<u8>> = parsed
+            .audio
+            .samples
+            .iter()
+            .map(|sample| {
+                let at = usize::try_from(sample.offset).unwrap();
+                bytes[at..at + usize::try_from(sample.size).unwrap()].to_vec()
+            })
+            .collect();
+        bookclerk_mp4::fixture::ProgressiveFixture {
+            timescale: 44_100,
+            sample_duration: 1024,
+            ..bookclerk_mp4::fixture::ProgressiveFixture::with_generated_samples(1)
+        }
+        .with_samples(samples.clone())
+        .with_more_audio(samples[..samples.len() / 2].to_vec())
+        .write(path)
+        .unwrap();
+        // The fixture's first track is "und"; make it English. Its `mdhd`
+        // (version 0) holds the packed code 20 bytes into its body.
+        let mut bytes = std::fs::read(path).unwrap();
+        let mdhd = bytes.windows(4).position(|w| w == b"mdhd").unwrap();
+        bytes[mdhd + 24..mdhd + 26].copy_from_slice(&0x15c7u16.to_be_bytes());
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    /// Every file under `root`, at any depth.
+    fn walk_files(root: &Path) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        let mut dirs = vec![root.to_path_buf()];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else {
+                    found.push(path);
+                }
+            }
+        }
+        found
+    }
+
+    /// Stores an MP3 library's copies of a two-language delivery with
+    /// `languages` kept, and returns the MP3 files written, by name, each
+    /// with its size in bytes, and the names of those the library records
+    /// as another language's recording of the copy rather than a part.
+    async fn mp3_copies_of_two_languages(
+        languages: &str,
+    ) -> (Vec<(String, u64, Option<String>)>, Vec<String>) {
+        media_in_process();
+        let store = test_store().await;
+        let uuid = edition_book(&store, "B00TWOLANG", "user-1", "Duo", None).await;
+        let owner = store.file_owner_of_holding(&uuid).await.unwrap().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        tokio::fs::create_dir_all(&cache).await.unwrap();
+        let puts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut destinations = title_named_destinations(&tmp.path().join("local"), puts);
+        destinations.items[0].options.format = bookclerk_config::OutputFormat::SingleMp3;
+        destinations.items[0].options.languages =
+            bookclerk_config::parse_output_languages(languages).unwrap();
+        let copies: Vec<CopyTarget> =
+            with_stream_safety_net(&destinations, destinations.copy_plan())
+                .into_iter()
+                .map(|(copy, targets, when)| CopyTarget {
+                    when,
+                    destinations: recording_copy_destinations(
+                        &store,
+                        &targets,
+                        Some(&owner),
+                        "audible",
+                        &crate::library_copies::StoredFrom::default(),
+                        &copy,
+                        &crate::record::AcquireRun::new(),
+                    ),
+                    copy,
+                })
+                .collect();
+        let job = job_id(&store).await;
+        let mut req = edition_req(&cache, job, "B00TWOLANG", "user-1");
+        req.options = destinations.primary_destination().options.clone();
+        pin_call_number(&mut req, Some(&owner));
+        let work_dir = cache.join("acquire").join(&uuid);
+        tokio::fs::create_dir_all(&work_dir).await.unwrap();
+        let m4b = work_dir.join("store.m4b");
+        two_language_m4b(&m4b);
+        let fetch = PlainFetch {
+            parts: Vec::new(),
+            m4b_path: Some(m4b),
+            cover_path: None,
+            chapters: Vec::new(),
+            chapter_kind: bookclerk_source::ChapterKind::Unknown,
+            pdf_url: None,
+            store_records: Default::default(),
+            timeline_cut: Default::default(),
+        };
+        store_copies(&store, &copies, &req, &work_dir, fetch, None)
+            .await
+            .unwrap();
+        let mut names: Vec<(String, u64, Option<String>)> = walk_files(&tmp.path().join("local"))
+            .into_iter()
+            .filter(|path| path.extension().is_some_and(|ext| ext == "mp3"))
+            .map(|path| {
+                let bytes = std::fs::read(&path).unwrap();
+                let tagged = bookclerk_tags::read_all(&bytes).unwrap().streams[0]
+                    .language
+                    .clone();
+                (
+                    path.file_name().unwrap().to_string_lossy().into_owned(),
+                    u64::try_from(bytes.len()).unwrap(),
+                    tagged,
+                )
+            })
+            .collect();
+        names.sort();
+        let edition = store.edition_of_holding(&uuid).await.unwrap().unwrap();
+        let mut others: Vec<String> = bookclerk_library::other_language_files(
+            &store.edition_audio_files(&edition).await.unwrap(),
+        )
+        .into_iter()
+        .map(|(_, key)| key.rsplit('/').next().unwrap().to_owned())
+        .collect();
+        others.sort();
+        (names, others)
+    }
+
+    /// A copy in a later language leaves the edition's chapter claims to
+    /// the first language's recording, which playback uses.
+    #[tokio::test]
+    async fn a_later_languages_copy_records_no_edition_chapters() {
+        media_in_process();
+        for alternate in [true, false] {
+            let store = test_store().await;
+            let uuid = edition_book(&store, "B00ALTLANG", "user-1", "Alt", None).await;
+            let tmp = tempfile::tempdir().unwrap();
+            let puts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let destinations = title_named_destinations(&tmp.path().join("local"), puts);
+            let mut req = edition_req(tmp.path(), "job".into(), "B00ALTLANG", "user-1");
+            req.options = destinations.primary_destination().options.clone();
+            req.options.alternate_language = alternate;
+            let work_dir = tmp.path().join("work");
+            tokio::fs::create_dir_all(&work_dir).await.unwrap();
+            let m4b = work_dir.join("store.m4b");
+            real_m4b(&m4b);
+            let fetch = PlainFetch {
+                parts: Vec::new(),
+                m4b_path: Some(m4b),
+                cover_path: None,
+                chapters: vec![("One".into(), 0), ("Two".into(), 500)],
+                chapter_kind: bookclerk_source::ChapterKind::Unknown,
+                pdf_url: None,
+                store_records: Default::default(),
+                timeline_cut: Default::default(),
+            };
+            store_plain_fetch(&store, &destinations, &req, &work_dir, fetch, None)
+                .await
+                .unwrap();
+            let edition = store.edition_of_holding(&uuid).await.unwrap().unwrap();
+            let claims = store.chapter_claims(&edition).await.unwrap();
+            assert_eq!(claims.is_empty(), alternate, "{claims:?}");
+        }
+    }
+
+    /// An MP3 holds one stream, so a delivery in two languages gets an MP3
+    /// per language, each from its own stream and named for its language;
+    /// with one language kept, the MP3 is that language's alone and its
+    /// name stays as it would be for a delivery of one language.
+    #[tokio::test]
+    async fn each_kept_language_of_a_delivery_gets_its_own_mp3() {
+        let (written, others) = mp3_copies_of_two_languages("").await;
+        assert_eq!(others, ["Twin (es).mp3"], "the second language is no part");
+        let names: Vec<&str> = written.iter().map(|(name, ..)| name.as_str()).collect();
+        assert_eq!(names, ["Twin (en).mp3", "Twin (es).mp3"]);
+        assert_eq!(written[0].2.as_deref(), Some("en"));
+        assert_eq!(written[1].2.as_deref(), Some("es"));
+        assert!(
+            written[1].1 < written[0].1,
+            "Spanish is the shorter track: {written:?}"
+        );
+
+        let (kept, others) = mp3_copies_of_two_languages("spa").await;
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(kept[0].0, "Twin.mp3");
+        assert_eq!(
+            kept[0].2.as_deref(),
+            Some("es"),
+            "a lone kept language is still tagged"
+        );
+        // The Spanish audio, shorter than the English.
+        assert!(kept[0].1 < written[0].1, "{kept:?} {written:?}");
+        assert!(others.is_empty());
     }
 
     /// With companion PDFs on, a destination that takes only an extra copy

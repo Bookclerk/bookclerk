@@ -992,7 +992,10 @@ async fn trim_clear_mp4(from: &Path, to: &Path, range: TrimRange, title_id: &str
         remux_progressive(
             &from,
             &to,
-            &RemuxOptions { trim: Some(range) },
+            &RemuxOptions {
+                trim: Some(range),
+                track: None,
+            },
             &mut CopySamples,
         )
         .map(|()| true)

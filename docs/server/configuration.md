@@ -543,7 +543,9 @@ multi_destination = "sync_missing"
 The shared output table is the second settings domain in the database,
 `core.output`: one document every host applies. It holds the format and
 the extra copies of each book (`copies`, see
-[Keeping several copies](output.md#keeping-several-copies)), whether an
+[Keeping several copies](output.md#keeping-several-copies)), the
+languages a copy of one stream is written in (`languages`, see
+[One file per language](output.md#one-file-per-language)), whether an
 M4B keeps unusual audio unchanged (`keep_codec_in_m4b`, see
 [Keeping unusual audio in M4B](output.md#keeping-unusual-audio-in-m4b)), Widevine
 and CDM provider, naming profile and templates, sidecars, cover

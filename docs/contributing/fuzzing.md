@@ -114,6 +114,7 @@ boundary extends it.
 | `intake_settings` | A drop folder's settings: the body of `PUT /api/config/plugin-instances/{id}/intake` and the stored `core.intake` document | `bookclerk-config::parse_intake_settings` |
 | `intake_items` | A drop folder's listing: object keys, sizes and change signatures grouped into items and settled | `bookclerk-intake::ItemGrouper`, `step` |
 | `output_copies` | A library's extra copies of every book, the `copies` array of the `core.output` document (`PUT /api/config/domains/core.output` and the stored row) | `bookclerk-config::OutputCopy`, `validate_copies` |
+| `output_languages` | The languages a library keeps from a delivery with several audio streams: the `languages` array of the `core.output` document (`PUT /api/config/domains/core.output` and the stored row) and the `output.languages` setting | `bookclerk-config::OutputLanguage`, `validate_output_languages`, `parse_output_languages` |
 | `destination_id` | A destination id another node sends: an acquire plan's destination and upload records naming the owner's storage plugin instances | `bookclerk-config::DestinationId::new` |
 | `cache_settings` | `cache.*` values from the settings API and CLI: the image caches' budget and unviewed age | `bookclerk-config::parse_cache_setting` |
 | `traceparent` | A web request's W3C `traceparent` header, which continues the caller's trace when the request carries credentials | `bookclerk-config::trace_context::TraceParent::parse` |
@@ -414,6 +415,19 @@ The others check:
   list holds the oracle's copies in canonical form and survives a JSON
   round trip. The shared oracle is `fuzz/oracles/output_copies.rs`,
   replayed from `bookclerk-config`.
+- **`output_languages`**: the first byte picks the form (even: the
+  `languages` array of `core.output`, read with `OutputLanguage`'s serde
+  derive and `validate_output_languages`; odd: the `output.languages`
+  setting, read with `parse_output_languages`) and the rest is the value.
+  A tag, trimmed, is accepted exactly when it is 1 to 35 bytes of ASCII
+  letters, digits, `-` and `_`, and reads lowercased; the array is
+  accepted exactly when every element is such a string, none repeats and
+  there are at most 16; the setting skips blank entries, drops repeats
+  and keeps at most 16. The oracle reads the array with
+  `serde_json::Value` and checks tags byte by byte; an accepted list
+  survives a JSON round trip and a round trip through its text form. The
+  shared oracle is `fuzz/oracles/output_languages.rs`, replayed from
+  `bookclerk-config`.
 - **`destination_id`**: the input is the id as received, read as UTF-8
   lossily. It is accepted exactly when it is 1 to 64 bytes, each a
   lowercase ASCII letter, a digit, `_` or `-`, checked byte by byte, so no

@@ -315,9 +315,12 @@ impl RecordBuilder {
     fn finish_streams(&mut self) -> Vec<AudioStream> {
         let mut streams = std::mem::take(&mut self.streams);
         if streams.is_empty() && self.codec.is_some() {
+            // A container with one stream and no stream header (MP3,
+            // FLAC) names the stream's language only in its tags.
+            let language = self.first_value(&TagField::Language).map(str::to_owned);
             streams.push(sane_stream(AudioStream {
                 track_ref: 0,
-                language: None,
+                language,
                 name: None,
                 role: StreamRole::Main,
                 is_default: true,

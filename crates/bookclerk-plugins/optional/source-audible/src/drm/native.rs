@@ -27,7 +27,12 @@ fn decrypt_to_m4b(
     trim: Option<TrimRange>,
 ) -> Result<()> {
     let mut decryptor = Decryptor::new(cipher);
-    remux_progressive(input, output, &RemuxOptions { trim }, &mut decryptor)?;
+    remux_progressive(
+        input,
+        output,
+        &RemuxOptions { trim, track: None },
+        &mut decryptor,
+    )?;
     Ok(())
 }
 
@@ -110,7 +115,12 @@ pub fn decrypt_adrm_native(
     match per_track {
         Some(ciphers) => {
             let mut decryptor = Decryptor::per_track(ciphers);
-            remux_progressive(&input, &output, &RemuxOptions { trim }, &mut decryptor)?;
+            remux_progressive(
+                &input,
+                &output,
+                &RemuxOptions { trim, track: None },
+                &mut decryptor,
+            )?;
         }
         None => decrypt_to_m4b(&input, &output, SampleCipher::Adrm { key, iv }, trim)?,
     }
@@ -265,7 +275,12 @@ pub fn decrypt_cenc_native(
     );
 
     let mut decryptor = Decryptor::per_track(ciphers);
-    remux_progressive(&input, &output, &RemuxOptions { trim }, &mut decryptor)?;
+    remux_progressive(
+        &input,
+        &output,
+        &RemuxOptions { trim, track: None },
+        &mut decryptor,
+    )?;
 
     finish_cenc_output(&output)
 }
@@ -784,6 +799,7 @@ mod tests {
                 header_len: 8,
                 kind: bookclerk_mp4::boxutil::FourCC(*b"trak"),
             },
+            track_id: Some(1),
             timescale: 1,
             duration: 2,
             sample_entry_kind: SampleEntryKind::Mp4a,

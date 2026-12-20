@@ -81,6 +81,7 @@ fn request(input: &Path, output: &Path, cover: Option<&Path>) -> FixupRequest {
         description: Some("A description.".into()),
         language: Some("en".into()),
         tool: None,
+        keep_album: false,
     }
 }
 

@@ -64,8 +64,10 @@ fuzz_target!(|data: &[u8]| {
             start_ms: 10,
             end_ms: None,
         }),
+        track: None,
     };
     let _ = remux_progressive(input, output, &trim, &mut CopySamples);
-    // Every audio track comes out whole, each in one run of `mdat`.
+    // Every audio track comes out whole, each in one run of `mdat`, and a
+    // track asked for by its id comes out alone.
     oracle::check(input, output);
 });
