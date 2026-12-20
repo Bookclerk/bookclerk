@@ -323,18 +323,23 @@ pub async fn acquire_book_indexed(
     );
     let copies: Vec<CopyTarget> = plan
         .into_iter()
-        .map(|(copy, targets, when)| CopyTarget {
-            when,
-            destinations: recording_copy_destinations(
-                library,
-                &targets,
-                owner.as_ref(),
-                &req.source,
-                req.library_copies.stored_from(),
-                &copy,
-                &run,
-            ),
-            copy,
+        .map(|(copy, targets, when)| {
+            let language = crate::record::CopyLanguage::default();
+            CopyTarget {
+                when,
+                destinations: recording_copy_destinations(
+                    library,
+                    &targets,
+                    owner.as_ref(),
+                    &req.source,
+                    req.library_copies.stored_from(),
+                    &copy,
+                    &language,
+                    &run,
+                ),
+                copy,
+                language,
+            }
         })
         .collect();
     // The edition the copies are recorded for (its `FileOwner` id).
@@ -575,6 +580,9 @@ struct CopyTarget {
     destinations: AcquireDestinations,
     /// When the copy is made.
     when: CopyWhen,
+    /// The language its recorded audio is written in while it is made
+    /// once per language ([`store_copy_per_language`]).
+    language: crate::record::CopyLanguage,
 }
 
 /// When an acquire makes one of its copies.
@@ -2105,48 +2113,22 @@ fn owes_safety_net(
         })
 }
 
-/// True when `files` (an edition's recorded audio files) hold streams in
-/// more than one language, hold a per-language file (MP3, Opus) named for
-/// its language (as only a delivery of several languages names it),
-/// never probed or holding a stream of no recorded language, or when
-/// nothing is recorded to tell (no such file nor an `original` copy, as
-/// a packaged M4B may keep only each part's first stream): a copy
-/// made once per language may then be missing a language, and only the
-/// store's delivery can make it whole. Streams labelled `und` name no
-/// language.
+/// True when `files` (an edition's recorded audio files) show a delivery
+/// of several languages, or cannot show it was one language: a file was
+/// written by a copy made once per language (`copy_language`), streams
+/// are in more than one language, or nothing recorded tells (no MP3 or
+/// Opus copy, which records its language when there were several, nor an
+/// `original` copy, as a packaged M4B may keep only each part's first
+/// stream). A copy made once per language may then be missing a language,
+/// and only the store's delivery can make it whole. Streams labelled
+/// `und` name no language.
 fn languages_vary(files: &[bookclerk_library::ProbedAudioFile]) -> bool {
     if files.is_empty() {
         return true;
     }
-    // A file of a copy written once per language whose name carries its
-    // language came from a delivery of several, even when the others'
-    // files (and a copy keeping every stream) were never stored.
-    let named_for_its_language = files.iter().any(|file| {
-        file.copy
-            .as_ref()
-            .is_some_and(|copy| crate::languages::holds_one_stream(copy.format))
-            && match file.streams.as_slice() {
-                // A stream with no recorded language (its tag write failed,
-                // or it says `und`) can't tell either.
-                [stream] => stream
-                    .language
-                    .as_deref()
-                    .filter(|language| !language.eq_ignore_ascii_case("und"))
-                    // Any occurrence counts, not only a whole word: a
-                    // template such as `<title>-<language>audio` names it
-                    // inside a word, and a false match only retries.
-                    .is_none_or(|language| {
-                        file.storage_key
-                            .to_ascii_lowercase()
-                            .contains(&language.to_ascii_lowercase())
-                    }),
-                // An unprobed per-language file can't say which language
-                // it holds, nor whether others were owed beside it.
-                [] => true,
-                _ => false,
-            }
-    });
-    if named_for_its_language {
+    // A copy recorded in a language was made from a delivery of several,
+    // even when the other languages' files were never stored.
+    if files.iter().any(|file| file.copy_language.is_some()) {
         return true;
     }
     let languages: std::collections::BTreeSet<String> = files
@@ -2156,11 +2138,12 @@ fn languages_vary(files: &[bookclerk_library::ProbedAudioFile]) -> bool {
         .filter(|language| !language.eq_ignore_ascii_case("und"))
         .map(str::to_ascii_lowercase)
         .collect();
-    // One language is shown only by a file known to hold what the delivery
-    // held in it: a per-language file (checked above) or an `original`
-    // copy. A packaged M4B alone may keep only each part's first stream.
-    // An `original` part with a stream of no known language beside others
-    // may hold another language; a part of one stream holds one recording.
+    // One language is shown by a copy that records its language when a
+    // delivery has several (MP3, Opus: none was recorded), or by an
+    // `original` copy that holds what the delivery held. A packaged M4B
+    // alone may keep only each part's first stream. An `original` part
+    // with a stream of no known language beside others may hold another
+    // language; a part of one stream holds one recording.
     let known = |stream: &bookclerk_library::AudioStream| {
         stream
             .language
@@ -2168,11 +2151,9 @@ fn languages_vary(files: &[bookclerk_library::ProbedAudioFile]) -> bool {
             .is_some_and(|language| !language.eq_ignore_ascii_case("und"))
     };
     let per_language = files.iter().any(|file| {
-        !file.streams.is_empty()
-            && file
-                .copy
-                .as_ref()
-                .is_some_and(|copy| crate::languages::holds_one_stream(copy.format))
+        file.copy
+            .as_ref()
+            .is_some_and(|copy| crate::languages::holds_one_stream(copy.format))
     });
     let mut originals = files
         .iter()
@@ -3298,7 +3279,7 @@ async fn store_copies_from(
             Some(by_language) => {
                 store_copy_per_language(
                     library,
-                    &target.destinations,
+                    target,
                     &copy_req,
                     &copy_dir,
                     by_language,
@@ -3446,8 +3427,9 @@ async fn language_fetches_for(
 }
 
 /// Stores one copy that holds a single stream once per language in
-/// `by_language`, each from that language's delivery and named for it
-/// (`<language>`), folding the results as one copy's.
+/// `by_language`, each from that language's delivery, named for it
+/// (`<language>`) and recorded in it (`copy_language`), folding the
+/// results as one copy's.
 ///
 /// # Errors
 ///
@@ -3455,7 +3437,7 @@ async fn language_fetches_for(
 /// stored.
 async fn store_copy_per_language(
     library: &LibraryStore,
-    destinations: &AcquireDestinations,
+    target: &CopyTarget,
     copy_req: &AcquireRequest,
     copy_dir: &Path,
     by_language: &[crate::languages::LanguageFetch],
@@ -3477,18 +3459,21 @@ async fn store_copy_per_language(
         }
         let dir = copy_dir.join(format!("language-{at}"));
         tokio::fs::create_dir_all(&dir).await?;
+        target.language.set(language.language.as_deref());
         // Boxed: the packaging future is large, and an acquire already
         // runs deep in its caller's stack.
         let stored = Box::pin(store_plain_fetch(
             library,
-            destinations,
+            &target.destinations,
             &one,
             &dir,
             language.fetch.clone(),
             library_pdf,
             delivered,
         ))
-        .await?;
+        .await;
+        target.language.set(None);
+        let stored = stored?;
         remove_scratch_dir(&dir, "failed to clean a language's scratch dir").await;
         fold_copy_result(&mut result, stored);
     }
@@ -10595,6 +10580,7 @@ mod tests {
         let ids: Vec<DestinationId> = destinations.items.iter().map(|d| d.id.clone()).collect();
         let copies = vec![CopyTarget {
             when: CopyWhen::Always,
+            language: crate::record::CopyLanguage::default(),
             copy: output_copy("original:original"),
             destinations,
         }];
@@ -10704,6 +10690,7 @@ mod tests {
                 copy,
                 destinations,
                 when: CopyWhen::Always,
+                language: crate::record::CopyLanguage::default(),
             })
             .collect();
         copies[0].destinations.items[0].options.folder_template = Some(label);
@@ -10793,18 +10780,23 @@ mod tests {
         let copies: Vec<CopyTarget> = destinations
             .copy_plan()
             .into_iter()
-            .map(|(copy, targets)| CopyTarget {
-                when: CopyWhen::Always,
-                destinations: recording_copy_destinations(
-                    &store,
-                    &targets,
-                    Some(&owner),
-                    "audible",
-                    &crate::library_copies::StoredFrom::default(),
-                    &copy,
-                    &crate::record::AcquireRun::new(),
-                ),
-                copy,
+            .map(|(copy, targets)| {
+                let language = crate::record::CopyLanguage::default();
+                CopyTarget {
+                    when: CopyWhen::Always,
+                    destinations: recording_copy_destinations(
+                        &store,
+                        &targets,
+                        Some(&owner),
+                        "audible",
+                        &crate::library_copies::StoredFrom::default(),
+                        &copy,
+                        &language,
+                        &crate::record::AcquireRun::new(),
+                    ),
+                    copy,
+                    language,
+                }
             })
             .collect();
         assert_eq!(copies.len(), 1);
@@ -10889,6 +10881,7 @@ mod tests {
                     copy,
                     destinations,
                     when,
+                    language: crate::record::CopyLanguage::default(),
                 })
                 .collect();
         let dest = destinations.primary_destination();
@@ -10951,6 +10944,7 @@ mod tests {
             copy: output_copy("mp3:64k"),
             destinations: title_named_destinations(&tmp.path().join("local"), puts),
             when: CopyWhen::Always,
+            language: crate::record::CopyLanguage::default(),
         }];
         let tracked = |pending: Vec<DestinationId>| StoredCopies::Tracked {
             edition: "an-edition".into(),
@@ -10986,6 +10980,7 @@ mod tests {
             copy: output_copy(copy),
             destinations: title_named_destinations(&tmp.path().join("local"), Arc::default()),
             when: CopyWhen::Always,
+            language: crate::record::CopyLanguage::default(),
         };
         assert!(pending.owes_conditional(&dest.id));
         assert!(!settled.owes_conditional(&dest.id));
@@ -11006,6 +11001,7 @@ mod tests {
             copy: mp3_main,
             destinations: title_named_destinations(&tmp.path().join("local"), Arc::default()),
             when: CopyWhen::Always,
+            language: crate::record::CopyLanguage::default(),
         }];
         let pending = ExtraCopies::of(
             &store,
@@ -11057,6 +11053,7 @@ mod tests {
             storage_key: "T.m4b".into(),
             role: bookclerk_library::FileRole::Audio,
             copy: None,
+            copy_language: None,
             probe: None,
             streams: languages
                 .iter()
@@ -11095,23 +11092,16 @@ mod tests {
         assert!(languages_vary(&[file(&["en"]), single, original]));
         assert!(languages_vary(&[file(&["en"]), file(&["es"])]));
         assert!(languages_vary(&[file(&["en", "es"])]));
-        // Only the English MP3 of an English/Spanish delivery was stored.
+        // An MP3 of a one-language delivery records no language, named
+        // for it or not, probed or not.
         let mut english = file(&["en"]);
         english.storage_key = "T (en).mp3".into();
         english.copy = bookclerk_config::OutputCopy::parse("mp3:64k").ok();
-        assert!(languages_vary(&[file(&["en"]), english.clone()]));
-        english.storage_key = "T-enaudio.mp3".into();
-        assert!(languages_vary(&[file(&["en"]), english.clone()]));
-        english.storage_key = "T.mp3".into();
         assert!(!languages_vary(&[file(&["en"]), english.clone()]));
-        // An MP3 whose language tag was never written tells nothing.
-        let mut untagged = english.clone();
-        untagged.streams[0].language = None;
-        assert!(languages_vary(&[file(&["en"]), untagged.clone()]));
-        untagged.streams[0].language = Some("und".into());
-        assert!(languages_vary(&[file(&["en"]), untagged]));
-        // An MP3 whose probe failed tells nothing.
         english.streams.clear();
+        assert!(!languages_vary(&[file(&["en"]), english.clone()]));
+        // Only the English MP3 of an English/Spanish delivery was stored.
+        english.copy_language = Some("en".into());
         assert!(languages_vary(&[file(&["en"]), english]));
     }
 
@@ -11175,18 +11165,23 @@ mod tests {
         let copies: Vec<CopyTarget> =
             with_stream_safety_net(&destinations, destinations.copy_plan())
                 .into_iter()
-                .map(|(copy, targets, when)| CopyTarget {
-                    when,
-                    destinations: recording_copy_destinations(
-                        &store,
-                        &targets,
-                        Some(&owner),
-                        "audible",
-                        &crate::library_copies::StoredFrom::default(),
-                        &copy,
-                        &crate::record::AcquireRun::new(),
-                    ),
-                    copy,
+                .map(|(copy, targets, when)| {
+                    let language = crate::record::CopyLanguage::default();
+                    CopyTarget {
+                        when,
+                        destinations: recording_copy_destinations(
+                            &store,
+                            &targets,
+                            Some(&owner),
+                            "audible",
+                            &crate::library_copies::StoredFrom::default(),
+                            &copy,
+                            &language,
+                            &crate::record::AcquireRun::new(),
+                        ),
+                        copy,
+                        language,
+                    }
                 })
                 .collect();
         assert_eq!(copies.len(), 2);
@@ -11302,18 +11297,23 @@ mod tests {
         let copies: Vec<CopyTarget> =
             with_stream_safety_net(&destinations, destinations.copy_plan())
                 .into_iter()
-                .map(|(copy, targets, when)| CopyTarget {
-                    when,
-                    destinations: recording_copy_destinations(
-                        &store,
-                        &targets,
-                        Some(&owner),
-                        "audible",
-                        &crate::library_copies::StoredFrom::default(),
-                        &copy,
-                        &crate::record::AcquireRun::new(),
-                    ),
-                    copy,
+                .map(|(copy, targets, when)| {
+                    let language = crate::record::CopyLanguage::default();
+                    CopyTarget {
+                        when,
+                        destinations: recording_copy_destinations(
+                            &store,
+                            &targets,
+                            Some(&owner),
+                            "audible",
+                            &crate::library_copies::StoredFrom::default(),
+                            &copy,
+                            &language,
+                            &crate::record::AcquireRun::new(),
+                        ),
+                        copy,
+                        language,
+                    }
                 })
                 .collect();
         let job = job_id(&store).await;
@@ -11460,18 +11460,23 @@ mod tests {
         let copies: Vec<CopyTarget> = destinations
             .copy_plan()
             .into_iter()
-            .map(|(copy, targets)| CopyTarget {
-                when: CopyWhen::Always,
-                destinations: recording_copy_destinations(
-                    &store,
-                    &targets,
-                    Some(&owner),
-                    "audible",
-                    &crate::library_copies::StoredFrom::default(),
-                    &copy,
-                    &crate::record::AcquireRun::new(),
-                ),
-                copy,
+            .map(|(copy, targets)| {
+                let language = crate::record::CopyLanguage::default();
+                CopyTarget {
+                    when: CopyWhen::Always,
+                    destinations: recording_copy_destinations(
+                        &store,
+                        &targets,
+                        Some(&owner),
+                        "audible",
+                        &crate::library_copies::StoredFrom::default(),
+                        &copy,
+                        &language,
+                        &crate::record::AcquireRun::new(),
+                    ),
+                    copy,
+                    language,
+                }
             })
             .collect();
         assert_eq!(copies.len(), 2);
@@ -11572,18 +11577,23 @@ mod tests {
         let copies: Vec<CopyTarget> = destinations
             .copy_plan()
             .into_iter()
-            .map(|(copy, targets)| CopyTarget {
-                when: CopyWhen::Always,
-                destinations: recording_copy_destinations(
-                    &store,
-                    &targets,
-                    Some(&owner),
-                    "audible",
-                    &crate::library_copies::StoredFrom::default(),
-                    &copy,
-                    &run,
-                ),
-                copy,
+            .map(|(copy, targets)| {
+                let language = crate::record::CopyLanguage::default();
+                CopyTarget {
+                    when: CopyWhen::Always,
+                    destinations: recording_copy_destinations(
+                        &store,
+                        &targets,
+                        Some(&owner),
+                        "audible",
+                        &crate::library_copies::StoredFrom::default(),
+                        &copy,
+                        &language,
+                        &run,
+                    ),
+                    copy,
+                    language,
+                }
             })
             .collect();
         assert_eq!(copies.len(), 2);
@@ -11683,18 +11693,23 @@ mod tests {
         let copies: Vec<CopyTarget> = destinations
             .copy_plan()
             .into_iter()
-            .map(|(copy, targets)| CopyTarget {
-                when: CopyWhen::Always,
-                destinations: recording_copy_destinations(
-                    &store,
-                    &targets,
-                    Some(&owner),
-                    "audible",
-                    &crate::library_copies::StoredFrom::default(),
-                    &copy,
-                    &run,
-                ),
-                copy,
+            .map(|(copy, targets)| {
+                let language = crate::record::CopyLanguage::default();
+                CopyTarget {
+                    when: CopyWhen::Always,
+                    destinations: recording_copy_destinations(
+                        &store,
+                        &targets,
+                        Some(&owner),
+                        "audible",
+                        &crate::library_copies::StoredFrom::default(),
+                        &copy,
+                        &language,
+                        &run,
+                    ),
+                    copy,
+                    language,
+                }
             })
             .collect();
         let job = job_id(&store).await;
@@ -11772,18 +11787,23 @@ mod tests {
         let copies: Vec<CopyTarget> = destinations
             .copy_plan()
             .into_iter()
-            .map(|(copy, targets)| CopyTarget {
-                when: CopyWhen::Always,
-                destinations: recording_copy_destinations(
-                    &store,
-                    &targets,
-                    Some(&owner),
-                    "audible",
-                    &crate::library_copies::StoredFrom::default(),
-                    &copy,
-                    &run,
-                ),
-                copy,
+            .map(|(copy, targets)| {
+                let language = crate::record::CopyLanguage::default();
+                CopyTarget {
+                    when: CopyWhen::Always,
+                    destinations: recording_copy_destinations(
+                        &store,
+                        &targets,
+                        Some(&owner),
+                        "audible",
+                        &crate::library_copies::StoredFrom::default(),
+                        &copy,
+                        &language,
+                        &run,
+                    ),
+                    copy,
+                    language,
+                }
             })
             .collect();
         assert_eq!(copies.len(), 2);
@@ -11898,18 +11918,23 @@ mod tests {
         let copies: Vec<CopyTarget> = destinations
             .copy_plan()
             .into_iter()
-            .map(|(copy, targets)| CopyTarget {
-                when: CopyWhen::Always,
-                destinations: recording_copy_destinations(
-                    &store,
-                    &targets,
-                    Some(&owner),
-                    "audible",
-                    &crate::library_copies::StoredFrom::default(),
-                    &copy,
-                    &run,
-                ),
-                copy,
+            .map(|(copy, targets)| {
+                let language = crate::record::CopyLanguage::default();
+                CopyTarget {
+                    when: CopyWhen::Always,
+                    destinations: recording_copy_destinations(
+                        &store,
+                        &targets,
+                        Some(&owner),
+                        "audible",
+                        &crate::library_copies::StoredFrom::default(),
+                        &copy,
+                        &language,
+                        &run,
+                    ),
+                    copy,
+                    language,
+                }
             })
             .collect();
         assert_eq!(copies.len(), 2);
@@ -12081,6 +12106,7 @@ mod tests {
                 "audible",
                 &crate::library_copies::StoredFrom::default(),
                 &output_copy(copy),
+                &crate::record::CopyLanguage::default(),
                 run,
             )
         };
@@ -12161,6 +12187,7 @@ mod tests {
                 "audible",
                 &crate::library_copies::StoredFrom::default(),
                 copy,
+                &crate::record::CopyLanguage::default(),
                 run,
             )
         };
@@ -12238,18 +12265,23 @@ mod tests {
         let plan = destinations.copy_plan();
         let copies: Vec<CopyTarget> = plan
             .into_iter()
-            .map(|(copy, targets)| CopyTarget {
-                when: CopyWhen::Always,
-                destinations: recording_copy_destinations(
-                    &store,
-                    &targets,
-                    Some(&owner),
-                    "audible",
-                    &crate::library_copies::StoredFrom::default(),
-                    &copy,
-                    &crate::record::AcquireRun::new(),
-                ),
-                copy,
+            .map(|(copy, targets)| {
+                let language = crate::record::CopyLanguage::default();
+                CopyTarget {
+                    when: CopyWhen::Always,
+                    destinations: recording_copy_destinations(
+                        &store,
+                        &targets,
+                        Some(&owner),
+                        "audible",
+                        &crate::library_copies::StoredFrom::default(),
+                        &copy,
+                        &language,
+                        &crate::record::AcquireRun::new(),
+                    ),
+                    copy,
+                    language,
+                }
             })
             .collect();
         let job = job_id(&store).await;
@@ -12387,18 +12419,23 @@ mod tests {
 
         let copies: Vec<CopyTarget> = plan
             .into_iter()
-            .map(|(copy, targets)| CopyTarget {
-                when: CopyWhen::Always,
-                destinations: recording_copy_destinations(
-                    &store,
-                    &targets,
-                    Some(&owner),
-                    "audible",
-                    &crate::library_copies::StoredFrom::default(),
-                    &copy,
-                    &crate::record::AcquireRun::new(),
-                ),
-                copy,
+            .map(|(copy, targets)| {
+                let language = crate::record::CopyLanguage::default();
+                CopyTarget {
+                    when: CopyWhen::Always,
+                    destinations: recording_copy_destinations(
+                        &store,
+                        &targets,
+                        Some(&owner),
+                        "audible",
+                        &crate::library_copies::StoredFrom::default(),
+                        &copy,
+                        &language,
+                        &crate::record::AcquireRun::new(),
+                    ),
+                    copy,
+                    language,
+                }
             })
             .collect();
         let job = job_id(&store).await;

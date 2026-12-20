@@ -1067,6 +1067,7 @@ async fn take_offer(store: &LibraryStore, upload_id: &str, keys: &[&str]) {
                 &owner,
                 FileRole::for_key(key, keys.first().copied()),
                 None,
+                None,
                 &writer,
             )
             .await

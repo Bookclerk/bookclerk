@@ -235,6 +235,7 @@ mod tests {
                 format: bookclerk_config::CopyFormat::M4b,
                 quality,
             }),
+            copy_language: None,
             probe: Some(crate::FileProbe {
                 content_type: "audio/mp4".into(),
                 bitrate_kbps: kbps,

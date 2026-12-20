@@ -524,6 +524,10 @@ pub struct ProbedAudioFile {
     /// The library copy (`output.copies`) the file belongs to; `None` for
     /// an upload or a copy this build cannot read.
     pub copy: Option<bookclerk_config::OutputCopy>,
+    /// The language a copy made once per language wrote the file in
+    /// (normalized, `en`; `und` for a stream that names none), when the
+    /// delivery had a stream per language; `None` otherwise.
+    pub copy_language: Option<String>,
     /// What the last probe found; `None` until the file has been probed.
     pub probe: Option<FileProbe>,
     /// The audio streams the last probe found, in container order; empty
@@ -573,59 +577,32 @@ impl ProbedAudioFile {
 }
 
 /// The audio files among `files` that are another language's recording
-/// of their copy, not parts of it. Only MP3 and Opus copies are looked at,
-/// and a stream with no language reads as `und`. An MP3 or Opus copy of a delivery with
-/// a stream per language is stored once per language beside the first,
-/// each file saying its language, so on one destination and in one copy
-/// an audio file of a single stream in another language than the copy's
-/// reference file is left out of the copy's playing order and the files
-/// it offers. The reference is the copy's primary audio
+/// of their copy, not parts of it. An MP3 or Opus copy of a delivery with
+/// a stream per language is stored once per language, and each file's row
+/// records the language it was written in (`copy_language`). Within one
+/// destination and copy, a file recorded in another language than the
+/// copy's reference file is left out of the copy's playing order and the
+/// files it offers. The reference is the copy's primary audio
 /// ([`FileRole::Audio`]), or for a copy split by chapter (none), the
-/// chapter file first by key. A file counts only when the copy holds its
-/// sibling in the reference's language: the same key with the language
-/// (the ` (<language>)` suffix or the `<language>` token) swapped for the
-/// reference's (`swapped_siblings`). So a chapter-split
-/// copy kept as delivered, whose parts are tagged in different languages
-/// but named apart (or share a folder naming both), stays one copy of
-/// parts.
+/// chapter file first by key. Nothing is read from names or tags, so a
+/// chapter-split copy kept as delivered, whose parts are tagged in
+/// different languages, stays one copy of parts.
 ///
 /// # Returns
 ///
 /// The `(destination, storage key)` of each such file; empty when no copy
-/// holds files in two languages, or the reference holds several streams.
+/// was written once per language.
 #[must_use]
 pub fn other_language_files(
     files: &[ProbedAudioFile],
 ) -> std::collections::HashSet<(String, String)> {
-    // A stream with no language, or labelled `und`, reads as `und`: the
-    // per-language copy names such a recording `(und)`, so it is told
-    // apart only from a sibling whose name swaps that word.
-    let sole = |file: &ProbedAudioFile| match file.streams.as_slice() {
-        [stream] => Some(
-            stream
-                .language
-                .clone()
-                .filter(|language| !language.eq_ignore_ascii_case("und"))
-                .unwrap_or_else(|| "und".to_owned()),
-        ),
-        _ => None,
-    };
-    // Only the copies written once per language: an `original` copy or an
-    // upload may be a multi-part book whose parts differ in language.
-    let per_language = |file: &&ProbedAudioFile| {
-        file.copy.as_ref().is_some_and(|copy| match copy.format {
-            bookclerk_config::CopyFormat::Mp3
-            | bookclerk_config::CopyFormat::Mp3Chapters
-            | bookclerk_config::CopyFormat::Opus => true,
-            bookclerk_config::CopyFormat::M4b | bookclerk_config::CopyFormat::Original => false,
-        })
-    };
     let audio = |file: &&ProbedAudioFile| {
         matches!(file.role, FileRole::Audio | FileRole::Part | FileRole::Chapter)
+            && file.copy.is_some()
     };
     let mut groups: std::collections::BTreeMap<_, Vec<&ProbedAudioFile>> =
         std::collections::BTreeMap::new();
-    for file in files.iter().filter(audio).filter(per_language) {
+    for file in files.iter().filter(audio) {
         groups
             .entry((file.destination.as_str(), file.copy.as_ref().map(ToString::to_string)))
             .or_default()
@@ -643,141 +620,21 @@ pub fn other_language_files(
                 .min_by(|a, b| a.storage_key.cmp(&b.storage_key))
                 .copied(),
         };
-        let Some(language) = reference.and_then(sole) else {
+        let Some(language) = reference.and_then(|file| file.copy_language.as_deref()) else {
             continue;
         };
-        let keys_in_language: std::collections::HashSet<String> = group
-            .iter()
-            .filter(|file| sole(file).as_deref() == Some(language.as_str()))
-            .map(|file| file.storage_key.to_ascii_lowercase())
-            .collect();
-        for file in group {
-            let Some(other) = sole(file).filter(|other| *other != language) else {
-                continue;
-            };
-            if keys_in_language
+        others.extend(
+            group
                 .iter()
-                .any(|key| swapped_siblings(&file.storage_key, &other, key, &language))
-            {
-                others.insert((file.destination.clone(), file.storage_key.clone()));
-            }
-        }
+                .filter(|file| {
+                    file.copy_language
+                        .as_deref()
+                        .is_some_and(|other| !other.eq_ignore_ascii_case(language))
+                })
+                .map(|file| (file.destination.clone(), file.storage_key.clone())),
+        );
     }
     others
-}
-
-/// True when `sibling` (a stored key in language `to`, lowercased) is
-/// `key` (in language `from`) with one or more occurrences of `from`
-/// swapped for `to` and every other character kept: the name its copy
-/// would have in the other language. A language tag may sit against
-/// other letters (`<title>-<language>audio`) or appear more than once in
-/// a template (`<language>-<title>-<language>`), while a title word that
-/// spells a code (`Todo es posible`) stays as it is, so any set of
-/// occurrences may be the swapped ones.
-///
-/// A name shortened to the destination's limit keeps its language whole
-/// and loses the difference before it: with codes of different lengths,
-/// the name with the shorter code may keep a few more bytes (the
-/// difference for each code it holds, plus up to three where the cut fell
-/// back to a character boundary), anywhere in each folder and file
-/// name, each shortened on its own: before a swapped code, or before an
-/// end both share (the extension, a kept ` [<id>]`). At least one code
-/// must still be swapped, and only a name long enough to have met a limit
-/// (at least `MIN_MAX_FILENAME_LENGTH` bytes) counts as shortened. That one stretch may be
-/// skipped (`Title… (en).mp3` beside `Title (haw).mp3`,
-/// `en-Title….mp3` beside `haw-Title.mp3`).
-fn swapped_siblings(key: &str, from: &str, sibling: &str, to: &str) -> bool {
-    let key = key.to_ascii_lowercase();
-    let from = from.to_ascii_lowercase();
-    let to = to.to_ascii_lowercase();
-    if from.is_empty() || to.is_empty() || from == to {
-        return false;
-    }
-    let (key, from, sibling, to) = (
-        key.as_bytes(),
-        from.as_bytes(),
-        sibling.as_bytes(),
-        to.as_bytes(),
-    );
-    // The most bytes shortening may have kept in the name with the
-    // shorter code, and in which of the two that is.
-    let codes = key.windows(from.len()).filter(|window| *window == from).count();
-    let slack = match from.len().abs_diff(to.len()) {
-        0 => 0,
-        each => each * codes + 3,
-    };
-    let key_is_longer = from.len() < to.len();
-    /// Where the walk stands: bytes of `key` and `sibling` matched, a code
-    /// swapped, and this folder or file name's shortened stretch skipped.
-    type State = (usize, usize, bool, bool);
-    let mut seen = std::collections::HashSet::new();
-    let mut pending: Vec<State> = vec![(0, 0, false, false)];
-    while let Some(state) = pending.pop() {
-        if !seen.insert(state) {
-            continue;
-        }
-        let (at, other_at, swapped, skipped) = state;
-        let (rest, other_rest) = (&key[at..], &sibling[other_at..]);
-        if rest.is_empty() && other_rest.is_empty() {
-            if swapped {
-                return true;
-            }
-            continue;
-        }
-        if rest.starts_with(from) && other_rest.starts_with(to) {
-            pending.push((at + from.len(), other_at + to.len(), true, skipped));
-        }
-        if let (Some(byte), Some(other)) = (rest.first(), other_rest.first()) {
-            if byte == other {
-                // Each folder and file name is shortened on its own.
-                let skipped = skipped && *byte != b'/';
-                pending.push((at + 1, other_at + 1, swapped, skipped));
-            }
-        }
-        // Only a name long enough to have met a limit (none is below
-        // `MIN_MAX_FILENAME_LENGTH`) was shortened: short names such as
-        // `en-01.mp3` and `haw-1.mp3` keep every character.
-        let (whole, whole_at) = if key_is_longer {
-            (key, at)
-        } else {
-            (sibling, other_at)
-        };
-        let component_start = whole[..whole_at]
-            .iter()
-            .rposition(|b| *b == b'/')
-            .map_or(0, |slash| slash + 1);
-        let component_end = whole[whole_at..]
-            .iter()
-            .position(|b| *b == b'/')
-            .map_or(whole.len(), |slash| whole_at + slash);
-        let shortened = component_end - component_start
-            >= usize::try_from(bookclerk_config::MIN_MAX_FILENAME_LENGTH).unwrap_or(usize::MAX);
-        // A shortened stretch never touches a number: part and chapter
-        // numbers (`01`, `1`) are compared whole, so `en-01` and `haw-1`
-        // stay two parts however long the names around them are.
-        let after_number = whole_at > 0 && whole[whole_at - 1].is_ascii_digit();
-        if !skipped && shortened && !after_number {
-            let longer = if key_is_longer { rest } else { other_rest };
-            for skip in 1..=slack.min(longer.len()) {
-                if longer[..skip]
-                    .iter()
-                    .any(|byte| *byte == b'/' || byte.is_ascii_digit())
-                {
-                    break;
-                }
-                if longer.get(skip).is_some_and(u8::is_ascii_digit) {
-                    continue;
-                }
-                let next = if key_is_longer {
-                    (at + skip, other_at)
-                } else {
-                    (at, other_at + skip)
-                };
-                pending.push((next.0, next.1, swapped, true));
-            }
-        }
-    }
-    false
 }
 
 /// Stream rows grouped by the file and probe that wrote them:
@@ -809,6 +666,10 @@ fn probed_audio_file(row: edition_files::Model, streams: &mut StreamsByProbe) ->
         })
         .unwrap_or_default();
     ProbedAudioFile {
+        copy_language: row
+            .copy_language
+            .clone()
+            .filter(|_| row.copy_format.is_some()),
         copy: row.copy_format.as_deref().and_then(|format| {
             Some(bookclerk_config::OutputCopy {
                 format: bookclerk_config::CopyFormat::parse(format)?,
@@ -1082,13 +943,25 @@ impl LibraryStore {
         copy: Option<&bookclerk_config::OutputCopy>,
     ) -> Result<bool> {
         let recorded = self
-            .record_file_as(destination, key, owner, role, copy, ACQUIRE_WRITER, true)
+            .record_file_as(
+                destination,
+                key,
+                owner,
+                role,
+                copy,
+                None,
+                ACQUIRE_WRITER,
+                true,
+            )
             .await?;
         Ok(recorded != RecordedFile::Refused)
     }
 
     /// [`Self::record_edition_copy_file`] for one acquire run, recorded
-    /// under the run's own `writer`.
+    /// under the run's own `writer`. `language` is the language a copy
+    /// made once per language writes the file in (normalized, `en`), when
+    /// the delivery had a stream per language; it is kept only with a
+    /// `copy` ([`ProbedAudioFile::copy_language`]).
     ///
     /// # Returns
     ///
@@ -1100,6 +973,7 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns an error when a write fails.
+    #[allow(clippy::too_many_arguments)]
     pub async fn record_run_edition_file(
         &self,
         destination: &str,
@@ -1107,6 +981,7 @@ impl LibraryStore {
         owner: &FileOwner,
         role: FileRole,
         copy: Option<&bookclerk_config::OutputCopy>,
+        language: Option<&str>,
         writer: &AcquireWriter,
     ) -> Result<RecordedFile> {
         // Audio is recorded ahead of the write: incomplete until the
@@ -1127,6 +1002,7 @@ impl LibraryStore {
             owner,
             role,
             copy,
+            language,
             writer.as_str(),
             !probed,
         )
@@ -1175,6 +1051,7 @@ impl LibraryStore {
         owner: &FileOwner,
         role: FileRole,
         copy: Option<&bookclerk_config::OutputCopy>,
+        language: Option<&str>,
         writer: &str,
         complete: bool,
     ) -> Result<RecordedFile> {
@@ -1182,6 +1059,11 @@ impl LibraryStore {
         let complete = i64::from(complete);
         let copy_format = copy.map(|copy| copy.format.as_str().to_string());
         let copy_quality = copy.map(|copy| copy.quality.to_string());
+        // A language names one copy's recording: a file of no copy has none.
+        let copy_language = copy
+            .and(language)
+            .map(|language| language.trim().to_ascii_lowercase())
+            .filter(|language| !language.is_empty());
         let inserted = edition_files::Entity::insert(edition_files::ActiveModel {
             destination: Set(destination.to_string()),
             storage_key: Set(key.to_string()),
@@ -1196,6 +1078,7 @@ impl LibraryStore {
             sha256: Set(None),
             copy_format: Set(copy_format.clone()),
             copy_quality: Set(copy_quality.clone()),
+            copy_language: Set(copy_language.clone()),
             writer: Set(writer.to_string()),
             written_at: Set(now.clone()),
             write_complete: Set(complete),
@@ -1256,6 +1139,10 @@ impl LibraryStore {
             .col_expr(
                 edition_files::Column::CopyQuality,
                 Expr::value(copy_quality),
+            )
+            .col_expr(
+                edition_files::Column::CopyLanguage,
+                Expr::value(copy_language),
             )
             .col_expr(edition_files::Column::Writer, Expr::value(writer))
             .col_expr(edition_files::Column::WrittenAt, Expr::value(now))
@@ -2118,127 +2005,76 @@ mod tests {
 
     #[test]
     fn a_copys_recording_in_another_language_is_not_a_part() {
-        let file = |destination: &str, key: &str, role, copy: &str, languages: &[&str]| {
-            ProbedAudioFile {
-                destination: destination.into(),
-                storage_key: key.into(),
-                role,
-                copy: bookclerk_config::OutputCopy::parse(copy).ok(),
-                probe: None,
-                streams: languages
-                    .iter()
-                    .enumerate()
-                    .map(|(at, language)| AudioStream {
-                        track_ref: u32::try_from(at).unwrap_or(0),
-                        language: Some((*language).to_owned()),
-                        name: None,
-                        role: bookclerk_tags::StreamRole::Main,
-                        is_default: at == 0,
-                        alt_group: None,
-                        codec: None,
-                        format: bookclerk_tags::AudioFormat::default(),
-                        bitrate_kbps: None,
-                        duration_ms: None,
-                    })
-                    .collect(),
-            }
+        let file = |destination: &str,
+                    key: &str,
+                    role,
+                    copy: &str,
+                    recorded: Option<&str>,
+                    languages: &[&str]| ProbedAudioFile {
+            destination: destination.into(),
+            storage_key: key.into(),
+            role,
+            copy: bookclerk_config::OutputCopy::parse(copy).ok(),
+            copy_language: recorded.map(str::to_owned),
+            probe: None,
+            streams: languages
+                .iter()
+                .enumerate()
+                .map(|(at, language)| AudioStream {
+                    track_ref: u32::try_from(at).unwrap_or(0),
+                    language: Some((*language).to_owned()),
+                    name: None,
+                    role: bookclerk_tags::StreamRole::Main,
+                    is_default: at == 0,
+                    alt_group: None,
+                    codec: None,
+                    format: bookclerk_tags::AudioFormat::default(),
+                    bitrate_kbps: None,
+                    duration_ms: None,
+                })
+                .collect(),
         };
+        let (en, es, und) = (Some("en"), Some("es"), Some("und"));
         let files = [
-            file("local", "T (en).mp3", FileRole::Audio, "mp3:64k", &["en"]),
-            file("local", "T (es).mp3", FileRole::Part, "mp3:64k", &["es"]),
-            // A part in the primary's language, another copy, another
-            // destination, a file of two streams, an unprobed file.
-            file("local", "T 2.mp3", FileRole::Part, "mp3:64k", &["en"]),
-            file("local", "m4b/T.m4b", FileRole::Audio, "m4b:original", &["fr"]),
-            file("s3", "T (es).mp3", FileRole::Part, "mp3:96k", &["es"]),
-            file("local", "T both.mp3", FileRole::Part, "mp3:64k", &["en", "es"]),
-            file("local", "T 3.mp3", FileRole::Part, "mp3:64k", &[]),
+            file("local", "T (en).mp3", FileRole::Audio, "mp3:64k", en, &["en"]),
+            file("local", "T (es).mp3", FileRole::Part, "mp3:64k", es, &["es"]),
+            // Names say nothing: a Spanish recording named anything is
+            // one, and an English part named for Spanish is a part.
+            file("local", "Desert.mp3", FileRole::Part, "mp3:64k", es, &[]),
+            file("local", "T (es) 2.mp3", FileRole::Part, "mp3:64k", en, &["es"]),
+            // Another copy, another destination, a file of no copy.
+            file("local", "m4b/T.m4b", FileRole::Audio, "m4b:original", None, &["fr"]),
+            file("s3", "T (es).mp3", FileRole::Part, "mp3:96k", es, &["es"]),
+            file("local", "up/T.mp3", FileRole::Part, "", es, &["es"]),
             // A copy split by chapter, in two languages.
-            file("local", "c/T (en) 01.mp3", FileRole::Chapter, "mp3_chapters:64k", &["en"]),
-            file("local", "c/T (es) 01.mp3", FileRole::Chapter, "mp3_chapters:64k", &["es"]),
-            // An original copy's parts in two languages stay parts, and so
-            // does a part labelled `und`.
-            file("local", "o/T.mp3", FileRole::Audio, "original:original", &["en"]),
-            file("local", "o/T 2.mp3", FileRole::Part, "original:original", &["es"]),
-            file("local", "T und.mp3", FileRole::Part, "mp3:64k", &["und"]),
-            // An unlabelled default stream's file and the French one
-            // named from it are two recordings.
-            file("ovh", "U (und).mp3", FileRole::Audio, "mp3:64k", &["und"]),
-            file("ovh", "U (fr).mp3", FileRole::Part, "mp3:64k", &["fr"]),
+            file("local", "c/01.mp3", FileRole::Chapter, "mp3_chapters:64k", en, &["en"]),
+            file("local", "c/02.mp3", FileRole::Chapter, "mp3_chapters:64k", es, &["es"]),
             // A chapter-split copy kept as delivered: parts tagged in two
-            // languages but not named by them stay parts.
-            file("s3", "d/Ch 01.mp3", FileRole::Chapter, "mp3_chapters:64k", &["en"]),
-            file("s3", "d/Ch 02.mp3", FileRole::Chapter, "mp3_chapters:64k", &["es"]),
-            // A language token mid-name counts; a code inside a word does not.
-            file("s3", "t/en/T.opus", FileRole::Audio, "opus:64k", &["en"]),
-            file("s3", "t/es/T.opus", FileRole::Part, "opus:64k", &["es"]),
-            file("s3", "t/Desert.opus", FileRole::Part, "opus:64k", &["es"]),
-            // Sequential parts in a folder that names both languages.
-            file("s3", "en-es/Ch 01.mp3", FileRole::Chapter, "mp3_chapters:96k", &["en"]),
-            file("s3", "en-es/Ch 02.mp3", FileRole::Chapter, "mp3_chapters:96k", &["es"]),
-            // A tag against other letters.
-            file("r2", "Book-enaudio.mp3", FileRole::Audio, "mp3:64k", &["en"]),
-            file("r2", "Book-esaudio.mp3", FileRole::Part, "mp3:64k", &["es"]),
-            // A non-ASCII title next to the code.
-            // A cut that fell back to a character boundary.
-            file("gcs", &format!("{}é (en).mp3", "A".repeat(53)), FileRole::Audio, "mp3:96k", &["en"]),
-            file("gcs", &format!("{} (haw).mp3", "A".repeat(53)), FileRole::Part, "mp3:96k", &["haw"]),
-            // A longer title beside the longer code is no shortening.
-            file("sftp", "ü (en).mp3", FileRole::Audio, "mp3:96k", &["en"]),
-            file("sftp", "aü (haw).mp3", FileRole::Part, "mp3:96k", &["haw"]),
-            // Two codes, each shortening the title.
-            file("sftp", &format!("en-{} (en).mp3", "A".repeat(52)), FileRole::Audio, "mp3:64k", &["en"]),
-            file("sftp", &format!("haw-{} (haw).mp3", "A".repeat(50)), FileRole::Part, "mp3:64k", &["haw"]),
-            // One leading code, the name cut at its end.
-            file("s3", &format!("Books/en-{}.mp3", "A".repeat(248)), FileRole::Audio, "mp3:96k", &["en"]),
-            file("s3", &format!("Books/haw-{}.mp3", "A".repeat(247)), FileRole::Part, "mp3:96k", &["haw"]),
-            // One leading code, the name cut before a kept id.
-            file("r2", &format!("en-{} [B0X].mp3", "A".repeat(242)), FileRole::Audio, "mp3:96k", &["en"]),
-            file("r2", &format!("haw-{} [B0X].mp3", "A".repeat(241)), FileRole::Part, "mp3:96k", &["haw"]),
-            // Short sequential parts are never shortened names.
-            file("hetzner", "id/en-01.mp3", FileRole::Audio, "mp3:96k", &["en"]),
-            file("hetzner", "id/haw-1.mp3", FileRole::Part, "mp3:96k", &["haw"]),
-            // Long names that were never shortened keep their numbers whole.
-            file("minio", &format!("{}en-01.mp3", "A".repeat(55)), FileRole::Audio, "mp3:96k", &["en"]),
-            file("minio", &format!("{}haw-1.mp3", "A".repeat(55)), FileRole::Part, "mp3:96k", &["haw"]),
-            file("wasabi", &format!("{}en-x1.mp3", "A".repeat(55)), FileRole::Audio, "mp3:96k", &["en"]),
-            file("wasabi", &format!("{}haw-1.mp3", "A".repeat(55)), FileRole::Part, "mp3:96k", &["haw"]),
-            // A folder and a file name, each shortened on its own.
-            file("b2", &format!("en-{}/{} (en).mp3", "A".repeat(252), "A".repeat(246)), FileRole::Audio, "mp3:128k", &["en"]),
-            file("b2", &format!("haw-{}/{} (haw).mp3", "A".repeat(251), "A".repeat(245)), FileRole::Part, "mp3:128k", &["haw"]),
-            // Codes of different lengths shorten the title differently.
-            file("gcs", &format!("{} (en).mp3", "a".repeat(246)), FileRole::Audio, "mp3:64k", &["en"]),
-            file("gcs", &format!("{} (haw).mp3", "a".repeat(245)), FileRole::Part, "mp3:64k", &["haw"]),
-            // A title word that spells the other language's code.
-            file("b2", "Todo es posible (en).mp3", FileRole::Audio, "mp3:64k", &["en"]),
-            file("b2", "Todo es posible (es).mp3", FileRole::Part, "mp3:64k", &["es"]),
-            // A template naming the language twice, around such a title.
-            file("b2", "en-Todo es posible-en.mp3", FileRole::Audio, "mp3:96k", &["en"]),
-            file("b2", "es-Todo es posible-es.mp3", FileRole::Part, "mp3:96k", &["es"]),
+            // languages but recorded in none stay parts.
+            file("s3", "d/Ch 01.mp3", FileRole::Chapter, "mp3_chapters:64k", None, &["en"]),
+            file("s3", "d/Ch 02.mp3", FileRole::Chapter, "mp3_chapters:64k", None, &["es"]),
+            // An unlabelled default stream's file and the French one.
+            file("ovh", "U (und).mp3", FileRole::Audio, "mp3:64k", und, &[]),
+            file("ovh", "U (fr).opus", FileRole::Part, "mp3:64k", Some("FR"), &["fr"]),
+            file("ovh", "U 2.mp3", FileRole::Part, "mp3:64k", Some("UND"), &[]),
         ];
         let others = other_language_files(&files);
         assert_eq!(
             others,
             std::collections::HashSet::from([
                 ("local".to_owned(), "T (es).mp3".to_owned()),
-                ("ovh".to_owned(), "U (fr).mp3".to_owned()),
-                ("local".to_owned(), "c/T (es) 01.mp3".to_owned()),
-                ("s3".to_owned(), "t/es/T.opus".to_owned()),
-                ("b2".to_owned(), "Todo es posible (es).mp3".to_owned()),
-                ("b2".to_owned(), "es-Todo es posible-es.mp3".to_owned()),
-                ("r2".to_owned(), "Book-esaudio.mp3".to_owned()),
-                ("gcs".to_owned(), format!("{} (haw).mp3", "a".repeat(245))),
-                ("gcs".to_owned(), format!("{} (haw).mp3", "A".repeat(53))),
-                ("sftp".to_owned(), format!("haw-{} (haw).mp3", "A".repeat(50))),
-                ("s3".to_owned(), format!("Books/haw-{}.mp3", "A".repeat(247))),
-                ("r2".to_owned(), format!("haw-{} [B0X].mp3", "A".repeat(241))),
-                ("b2".to_owned(), format!("haw-{}/{} (haw).mp3", "A".repeat(251), "A".repeat(245))),
+                ("local".to_owned(), "Desert.mp3".to_owned()),
+                ("local".to_owned(), "c/02.mp3".to_owned()),
+                ("ovh".to_owned(), "U (fr).opus".to_owned()),
             ])
         );
         assert!(
             other_language_files(&files[1..3]).is_empty(),
             "parts with no primary are not judged"
         );
+        let mut two_primaries = files[..2].to_vec();
+        two_primaries[1].role = FileRole::Audio;
+        assert!(other_language_files(&two_primaries).is_empty());
     }
 
     #[test]

@@ -124,6 +124,33 @@ impl AcquireRun {
     }
 }
 
+/// The language a copy made once per language is writing now, shared by
+/// every recording backend of that copy's destinations: the per-language
+/// loop sets it before each language's files are stored, and each audio
+/// row records it (`copy_language`). Unset for every other copy.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CopyLanguage(Arc<Mutex<Option<String>>>);
+
+impl CopyLanguage {
+    /// Records later audio files of the copy as written in `language`
+    /// (normalized, `en`), or in no one language when `None`.
+    pub(crate) fn set(&self, language: Option<&str>) {
+        // A poisoned lock still holds the language it last stored.
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = language.map(str::to_owned);
+    }
+
+    /// The language audio files of the copy are being written in now.
+    fn get(&self) -> Option<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
 /// One destination's backend whose writes are recorded for one edition.
 pub(crate) struct RecordingBackend {
     /// The destination's own backend.
@@ -150,6 +177,9 @@ pub(crate) struct RecordingBackend {
     /// The library copy (`output.copies`) this run writes here, named on
     /// the row of each audio file; `None` names no copy.
     copy: Option<OutputCopy>,
+    /// The language that copy is writing now, when it is made once per
+    /// language.
+    language: CopyLanguage,
     /// What the run's backends share.
     run: Arc<AcquireRun>,
 }
@@ -337,6 +367,7 @@ impl RecordingBackend {
             | FileRole::Transcript
             | FileRole::Epub => None,
         };
+        let language = copy.and_then(|_| self.language.get());
         let recorded = self
             .library
             .record_run_edition_file(
@@ -345,6 +376,7 @@ impl RecordingBackend {
                 &self.owner,
                 role,
                 copy,
+                language.as_deref(),
                 &self.run.writer,
             )
             .await
@@ -455,8 +487,10 @@ pub(crate) fn recording_destinations(
 }
 
 /// [`recording_destinations`] whose audio rows name the library copy
-/// `copy` the run writes, and whose first audio key on each destination is
-/// that copy's primary audio.
+/// `copy` the run writes, and the language `language` holds while that
+/// copy is made once per language, and whose first audio key on each
+/// destination is that copy's primary audio.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn recording_copy_destinations(
     library: &LibraryStore,
     destinations: &AcquireDestinations,
@@ -464,6 +498,7 @@ pub(crate) fn recording_copy_destinations(
     source: &str,
     stored_from: &StoredFrom,
     copy: &OutputCopy,
+    language: &CopyLanguage,
     run: &Arc<AcquireRun>,
 ) -> AcquireDestinations {
     recording_with(
@@ -473,7 +508,7 @@ pub(crate) fn recording_copy_destinations(
         source,
         stored_from,
         bookclerk_media::pool(),
-        Some(copy),
+        Some((copy, language)),
         run,
     )
 }
@@ -502,7 +537,7 @@ pub(crate) fn recording_destinations_probed_by(
 }
 
 /// The recording wrap of [`recording_destinations_probed_by`], naming
-/// `copy` on audio rows, for the run `run`.
+/// `copy` and the language it writes now on audio rows, for the run `run`.
 #[allow(clippy::too_many_arguments)]
 fn recording_with(
     library: &LibraryStore,
@@ -511,7 +546,7 @@ fn recording_with(
     source: &str,
     stored_from: &StoredFrom,
     media: Arc<bookclerk_media::MediaPool>,
-    copy: Option<&OutputCopy>,
+    copy: Option<(&OutputCopy, &CopyLanguage)>,
     run: &Arc<AcquireRun>,
 ) -> AcquireDestinations {
     let items = destinations
@@ -529,7 +564,10 @@ fn recording_with(
                     stored_from: stored_from.clone(),
                     media: Arc::clone(&media),
                     primary: Arc::default(),
-                    copy: copy.cloned(),
+                    copy: copy.map(|(copy, _)| copy.clone()),
+                    language: copy
+                        .map(|(_, language)| language.clone())
+                        .unwrap_or_default(),
                     run: Arc::clone(run),
                 }),
                 None => item.backend.clone_box(),
@@ -570,6 +608,7 @@ impl StorageBackend for RecordingBackend {
             media: Arc::clone(&self.media),
             primary: Arc::clone(&self.primary),
             copy: self.copy.clone(),
+            language: self.language.clone(),
             run: Arc::clone(&self.run),
         })
     }

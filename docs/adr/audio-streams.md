@@ -65,9 +65,11 @@ store sells today.
    track. See [the shared MP4 code](../server/media.md#the-shared-mp4-code).
    For each language, a copy of one stream is made from that stream
    copied out of its MP4 alone, so packaging sees a delivery of one
-   stream; a file name that does not say the language gains it, and
-   each file's tags name its language, so the library reads a file in
-   another language than the copy's primary file (the first language
+   stream; a file name that does not say the language gains it, each
+   file's tags name its language, and the library records on each file's
+   row the language it was written in (`edition_files.copy_language`).
+   From that record, never from names or tags, the library reads a file
+   in another language than the copy's primary file (the first language
    written) as that language's version rather than a further part of
    the copy. See
    [One file per language](../server/output.md#one-file-per-language).
