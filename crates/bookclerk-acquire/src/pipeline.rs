@@ -2107,8 +2107,8 @@ fn owes_safety_net(
 
 /// True when `files` (an edition's recorded audio files) hold streams in
 /// more than one language, hold a per-language file (MP3, Opus) named for
-/// its language (as only a delivery of several languages names it), or
-/// when nothing is recorded to tell: a copy
+/// its language (as only a delivery of several languages names it) or
+/// never probed, or when nothing is recorded to tell: a copy
 /// made once per language may then be missing a language, and only the
 /// store's delivery can make it whole. Streams labelled `und` name no
 /// language.
@@ -2127,6 +2127,9 @@ fn languages_vary(files: &[bookclerk_library::ProbedAudioFile]) -> bool {
                 [stream] => stream.language.as_deref().is_some_and(|language| {
                     bookclerk_config::key_names_language(&file.storage_key, language)
                 }),
+                // An unprobed per-language file can't say which language
+                // it holds, nor whether others were owed beside it.
+                [] => true,
                 _ => false,
             }
     });
@@ -10967,7 +10970,10 @@ mod tests {
         english.copy = bookclerk_config::OutputCopy::parse("mp3:64k").ok();
         assert!(languages_vary(&[file(&["en"]), english.clone()]));
         english.storage_key = "T.mp3".into();
-        assert!(!languages_vary(&[file(&["en"]), english]));
+        assert!(!languages_vary(&[file(&["en"]), english.clone()]));
+        // An MP3 whose probe failed tells nothing.
+        english.streams.clear();
+        assert!(languages_vary(&[file(&["en"]), english]));
     }
 
     /// The confined tag reader tells a delivered file with several audio

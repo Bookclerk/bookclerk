@@ -790,8 +790,8 @@ acquire of the book writes every language again from the store's
 delivery: no stored copy, this node's or another library's, is known to
 keep every stream (an M4B packaged from several parts keeps each part's
 first stream). A book whose recorded files hold only one language, and
-no file named for its language, is filled from a stored copy as any
-other.
+no file named for its language or left unread, is filled from a stored
+copy as any other.
 
 `output.languages` narrows which languages are kept. It takes language
 codes, comma-separated (`en`, `es-MX` and `spa` all work; at most 16).
