@@ -537,8 +537,9 @@ mod tests {
 
     #[test]
     fn a_later_track_under_other_protection_is_refused() {
-        let key = [1u8; 16];
-        let iv = [2u8; 16];
+        // The refusal does not depend on the key material.
+        let key: [u8; 16] = rand::random();
+        let iv: [u8; 16] = rand::random();
         assert!(matches!(
             adrm_track_cipher(SampleEntryKind::Aavd, SampleEntryKind::Enca, 1, key, iv),
             Err(DrmError::Native(_))
