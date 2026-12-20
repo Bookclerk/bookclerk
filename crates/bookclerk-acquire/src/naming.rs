@@ -510,9 +510,12 @@ fn limit_keeping_language(
         return enforce_storage_key_limits_keeping(key, limits, &suffix);
     };
     let altered_suffix = format!(" ({})", altered_code(language));
+    let limit = |key: &str, keep: &str| {
+        within_filesystem_component(&enforce_storage_key_limits_keeping(key, limits, keep), keep)
+    };
     let distinct = |key: &str, altered: &str| {
-        let limited = enforce_storage_key_limits_keeping(key, limits, &suffix);
-        let other = enforce_storage_key_limits_keeping(altered, limits, &altered_suffix);
+        let limited = limit(key, &suffix);
+        let other = limit(altered, &altered_suffix);
         names_language_where_they_differ(&limited, &other, language).then_some(limited)
     };
     if let Some(limited) = distinct(key, altered) {
@@ -526,7 +529,27 @@ fn limit_keeping_language(
     }
     // Too little room for ` (<language>)`: the language alone is the name.
     let bare = with_file_stem(key, |_| language.to_owned());
-    enforce_storage_key_limits_keeping(&bare, limits, language)
+    limit(&bare, language)
+}
+
+/// `key` with its file name cut, where needed, to the
+/// [`bookclerk_storage::key_syntax::MAX_FILESYSTEM_COMPONENT`] bytes a
+/// filesystem destination later cuts every name to (keeping only the
+/// extension), here keeping `keep` instead, so a language's suffix
+/// survives a limit of `0` or above that size.
+fn within_filesystem_component(key: &str, keep: &str) -> String {
+    let file = key.rsplit('/').next().unwrap_or(key);
+    let most = bookclerk_storage::key_syntax::MAX_FILESYSTEM_COMPONENT;
+    if file.len() <= most {
+        return key.to_owned();
+    }
+    let ext = file.rsplit_once('.').map_or(0, |(_, ext)| ext.len() + 1);
+    let cap = PathLimits {
+        max_filename_length: most.saturating_sub(ext),
+        max_storage_key_bytes: 0,
+        measure: bookclerk_config::PathLengthMeasure::Utf8Bytes,
+    };
+    enforce_storage_key_limits_keeping(key, cap, keep)
 }
 
 /// True when `key` and `altered` (the same name rendered with the code's
@@ -1003,6 +1026,34 @@ mod tests {
                 PathLimits::default(),
             )
         };
+        // No limit set, a filesystem still cuts each name to 255 bytes:
+        // the language survives that cut too.
+        let unlimited = |language: &str| {
+            let ctx = NamingContext {
+                asin: "B00X".into(),
+                title: "A".repeat(300),
+                language: Some(language.to_owned()),
+                ..Default::default()
+            };
+            storage_key_with_contexts(
+                &ctx,
+                &ctx,
+                Some("Books"),
+                Some("<title>"),
+                "mp3",
+                &[],
+                PathLimits {
+                    max_filename_length: 0,
+                    ..PathLimits::default()
+                },
+            )
+        };
+        let (en, es) = (unlimited("en"), unlimited("es"));
+        assert!(
+            en.ends_with(" (en).mp3") && es.ends_with(" (es).mp3"),
+            "{en} {es}"
+        );
+        assert!(en.rsplit('/').next().unwrap().len() <= 255, "{en}");
         let (en, es) = (replaced("en"), replaced("es"));
         assert_ne!(en, es);
         assert!(
