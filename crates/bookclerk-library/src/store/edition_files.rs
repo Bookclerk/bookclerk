@@ -650,8 +650,9 @@ pub fn other_language_files(
             let Some(other) = sole(file).filter(|other| *other != language) else {
                 continue;
             };
-            if swap_language(&file.storage_key, &other, &language)
-                .is_some_and(|sibling| keys_in_language.contains(&sibling))
+            if language_siblings(&file.storage_key, &other, &language)
+                .iter()
+                .any(|sibling| keys_in_language.contains(sibling))
             {
                 others.insert((file.destination.clone(), file.storage_key.clone()));
             }
@@ -660,39 +661,45 @@ pub fn other_language_files(
     others
 }
 
-/// `key` lowercased with each word-bounded `from` (a language code, as
-/// [`bookclerk_config::key_names_language`] finds it) replaced by `to`:
-/// the key the same file has in language `to` when the copy was written
-/// once per language. `None` when `key` names `from` nowhere.
-fn swap_language(key: &str, from: &str, to: &str) -> Option<String> {
+/// The keys `key` (lowercased) may have in language `to` when its copy
+/// was written once per language: each word-bounded `from` (a language
+/// code, as [`bookclerk_config::key_names_language`] finds it) swapped for
+/// `to` alone, then every one at once. A title word that happens to spell
+/// the code (`Todo es posible (es)`) is left alone in one of them. Empty
+/// when `key` names `from` nowhere.
+fn language_siblings(key: &str, from: &str, to: &str) -> Vec<String> {
     let key = key.to_ascii_lowercase();
     let from = from.to_ascii_lowercase();
     let to = to.to_ascii_lowercase();
     if from.is_empty() {
-        return None;
+        return Vec::new();
     }
     let bytes = key.as_bytes();
     let boundary = |at: Option<&u8>| at.is_none_or(|byte| !byte.is_ascii_alphanumeric());
-    let mut swapped = String::with_capacity(key.len());
-    let mut copied = 0;
-    for (at, found) in key.match_indices(&from) {
-        if at < copied {
-            continue;
-        }
-        let end = at + found.len();
-        if boundary(at.checked_sub(1).and_then(|before| bytes.get(before)))
-            && boundary(bytes.get(end))
-        {
+    let words: Vec<usize> = key
+        .match_indices(&from)
+        .map(|(at, _)| at)
+        .filter(|&at| {
+            boundary(at.checked_sub(1).and_then(|before| bytes.get(before)))
+                && boundary(bytes.get(at + from.len()))
+        })
+        .collect();
+    let swap = |chosen: &[usize]| {
+        let mut swapped = String::with_capacity(key.len());
+        let mut copied = 0;
+        for &at in chosen {
             swapped.push_str(&key[copied..at]);
             swapped.push_str(&to);
-            copied = end;
+            copied = at + from.len();
         }
+        swapped.push_str(&key[copied..]);
+        swapped
+    };
+    let mut siblings: Vec<String> = words.iter().map(|&at| swap(&[at])).collect();
+    if words.len() > 1 {
+        siblings.push(swap(&words));
     }
-    if copied == 0 {
-        return None;
-    }
-    swapped.push_str(&key[copied..]);
-    Some(swapped)
+    siblings
 }
 
 /// Stream rows grouped by the file and probe that wrote them:
@@ -2087,6 +2094,9 @@ mod tests {
             // Sequential parts in a folder that names both languages.
             file("s3", "en-es/Ch 01.mp3", FileRole::Chapter, "mp3_chapters:96k", &["en"]),
             file("s3", "en-es/Ch 02.mp3", FileRole::Chapter, "mp3_chapters:96k", &["es"]),
+            // A title word that spells the other language's code.
+            file("b2", "Todo es posible (en).mp3", FileRole::Audio, "mp3:64k", &["en"]),
+            file("b2", "Todo es posible (es).mp3", FileRole::Part, "mp3:64k", &["es"]),
         ];
         let others = other_language_files(&files);
         assert_eq!(
@@ -2095,6 +2105,7 @@ mod tests {
                 ("local".to_owned(), "T (es).mp3".to_owned()),
                 ("local".to_owned(), "c/T (es) 01.mp3".to_owned()),
                 ("s3".to_owned(), "t/es/T.opus".to_owned()),
+                ("b2".to_owned(), "Todo es posible (es).mp3".to_owned()),
             ])
         );
         assert!(
