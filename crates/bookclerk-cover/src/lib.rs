@@ -161,6 +161,11 @@ pub struct CoverSet {
     pub height: u32,
     /// Perceptual hash of the decoded image, before any resizing.
     pub fingerprint: CoverFingerprint,
+    /// Width of the decoded image before any resizing, in pixels; the
+    /// size [`CoverSet::fingerprint`] was measured on.
+    pub source_width: u32,
+    /// Height of the decoded image before any resizing, in pixels.
+    pub source_height: u32,
     /// [`CoverSize::Thumb`] JPEG.
     pub thumb: Vec<u8>,
     /// [`CoverSize::Card`] JPEG.
@@ -235,6 +240,8 @@ pub fn process(bytes: &[u8]) -> Result<CoverSet, CoverError> {
         width: full.width,
         height: full.height,
         fingerprint,
+        source_width: source.width,
+        source_height: source.height,
         thumb: encode(&thumb, THUMB_QUALITY, false)?,
         card: encode(&card, THUMB_QUALITY, false)?,
         full: encode(&full, FULL_QUALITY, true)?,
@@ -434,6 +441,7 @@ mod tests {
     fn process_writes_every_size_as_jpeg() {
         let set = process(&png(3000, 1500, false)).expect("processed");
         assert_eq!((set.width, set.height), (2400, 1200));
+        assert_eq!((set.source_width, set.source_height), (3000, 1500));
         assert_eq!(jpeg_info(&set.full).0, 2400);
         let (w, h, _) = jpeg_info(&set.card);
         assert_eq!((w, h), (360, 180));

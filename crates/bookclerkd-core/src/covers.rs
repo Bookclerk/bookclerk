@@ -550,8 +550,8 @@ impl CoverService {
         };
         let print = bookclerk_library::CoverPrint {
             fingerprint: set.fingerprint.bits(),
-            width: set.width,
-            height: set.height,
+            width: set.source_width,
+            height: set.source_height,
         };
         let key = key.to_owned();
         bookclerk_config::task::spawn(async move {
@@ -634,8 +634,8 @@ impl CoverService {
                 };
                 let print = bookclerk_library::CoverPrint {
                     fingerprint: set.fingerprint.bits(),
-                    width: set.width,
-                    height: set.height,
+                    width: set.source_width,
+                    height: set.source_height,
                 };
                 match store
                     .record_cover_fingerprint(&image_sha256, print, Some(key))

@@ -265,7 +265,7 @@ pub use store::{
         MAX_CHAPTER_SOURCE_ID_BYTES,
     },
     copy_retry_delay,
-    cover_fingerprints::{CoverPrint, NearCover, MAX_COVER_CANDIDATES},
+    cover_fingerprints::{CoverPrint, NearCover, NearCovers, MAX_COVER_CANDIDATES, MAX_COVER_SCAN},
     default_track, edition_lookup_backoff,
     entity_pages::{
         BrowseKind, EntityBrowseCursor, EntityBrowsePage, EntityBrowseRow, EntityRef,

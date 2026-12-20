@@ -47,6 +47,10 @@ pub fn check(data: &[u8]) {
     match &reply {
         Reply::Ok { set, .. } => {
             assert!(set.width >= 1 && set.height >= 1, "empty size accepted");
+            assert!(
+                set.source_width >= 1 && set.source_height >= 1,
+                "empty source size accepted"
+            );
             for image in [&set.thumb, &set.card, &set.full] {
                 assert!(
                     image.starts_with(&[0xFF, 0xD8, 0xFF]),

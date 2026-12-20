@@ -13,15 +13,19 @@
 //!
 //! Every write is one atomic batch through the database plugin.
 
-use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
 use super::{now_str, LibraryStore};
 use crate::entities::{cover_fingerprints, cover_sources};
 use crate::error::{LibraryError, Result};
 use crate::store_support::batch;
 
-/// Most rows one near-duplicate lookup reads.
+/// Most rows one page of a lookup reads.
 pub const MAX_COVER_CANDIDATES: u64 = 200;
+
+/// Most candidate rows one near-duplicate lookup reads, over every band and
+/// page; past it [`NearCovers::complete`] is `false`.
+pub const MAX_COVER_SCAN: usize = 2_000;
 
 /// One image's stored fingerprint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +67,17 @@ pub struct NearCover {
     pub print: CoverPrint,
     /// Bits it differs from the hash looked up by.
     pub distance: u32,
+}
+
+/// What [`LibraryStore::near_cover_fingerprints`] found.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NearCovers {
+    /// The images within the distance asked for, nearest first.
+    pub covers: Vec<NearCover>,
+    /// Whether every image sharing a band with the probe was measured;
+    /// `false` when more than [`MAX_COVER_SCAN`] did, so some near image
+    /// may be missing.
+    pub complete: bool,
 }
 
 /// Whether `text` is a lowercase hex SHA-256 digest.
@@ -260,8 +275,11 @@ impl LibraryStore {
     ///
     /// Only images sharing a 16-bit band with `fingerprint` are read, so
     /// every image within three bits is found; one farther away is found
-    /// only when it happens to share a band. Reads at most
-    /// [`MAX_COVER_CANDIDATES`] rows.
+    /// only when it happens to share a band. Each band is read in pages of
+    /// [`MAX_COVER_CANDIDATES`] rows, ordered by image, until it runs out or
+    /// [`MAX_COVER_SCAN`] rows have been read in all; a lookup cut short
+    /// says so in [`NearCovers::complete`] rather than passing a prefix off
+    /// as the whole answer.
     ///
     /// # Errors
     ///
@@ -270,43 +288,70 @@ impl LibraryStore {
         &self,
         fingerprint: u64,
         max_distance: u32,
-    ) -> Result<Vec<NearCover>> {
+    ) -> Result<NearCovers> {
         let probe = CoverPrint {
             fingerprint,
             width: 1,
             height: 1,
         };
-        let [band0, band1, band2, band3] = probe.bands();
-        let rows = cover_fingerprints::Entity::find()
-            .filter(
-                Condition::any()
-                    .add(cover_fingerprints::Column::Band0.eq(i64::from(band0)))
-                    .add(cover_fingerprints::Column::Band1.eq(i64::from(band1)))
-                    .add(cover_fingerprints::Column::Band2.eq(i64::from(band2)))
-                    .add(cover_fingerprints::Column::Band3.eq(i64::from(band3))),
-            )
-            .order_by_asc(cover_fingerprints::Column::ImageSha256)
-            .limit(MAX_COVER_CANDIDATES)
-            .all(&self.db)
-            .await
-            .map_err(LibraryError::Orm)?;
-        let mut near: Vec<NearCover> = rows
-            .iter()
-            .filter_map(|row| {
-                let print = print_of(row)?;
-                let distance = print.distance(probe);
-                (distance <= max_distance).then(|| NearCover {
-                    image_sha256: row.image_sha256.clone(),
-                    print,
-                    distance,
-                })
-            })
-            .collect();
-        near.sort_by(|a, b| {
+        let page = usize::try_from(MAX_COVER_CANDIDATES).unwrap_or(usize::MAX);
+        let columns = [
+            cover_fingerprints::Column::Band0,
+            cover_fingerprints::Column::Band1,
+            cover_fingerprints::Column::Band2,
+            cover_fingerprints::Column::Band3,
+        ];
+        let mut seen = std::collections::HashSet::new();
+        let mut covers = Vec::new();
+        let mut scanned = 0usize;
+        let mut complete = true;
+        'bands: for (column, band) in columns.into_iter().zip(probe.bands()) {
+            let mut after: Option<String> = None;
+            loop {
+                if scanned >= MAX_COVER_SCAN {
+                    complete = false;
+                    break 'bands;
+                }
+                let mut query = cover_fingerprints::Entity::find()
+                    .filter(column.eq(i64::from(band)));
+                if let Some(last) = &after {
+                    query = query.filter(cover_fingerprints::Column::ImageSha256.gt(last.clone()));
+                }
+                let rows = query
+                    .order_by_asc(cover_fingerprints::Column::ImageSha256)
+                    .limit(MAX_COVER_CANDIDATES)
+                    .all(&self.db)
+                    .await
+                    .map_err(LibraryError::Orm)?;
+                scanned = scanned.saturating_add(rows.len());
+                let full_page = rows.len() >= page;
+                after = rows.last().map(|row| row.image_sha256.clone());
+                for row in rows {
+                    if !seen.insert(row.image_sha256.clone()) {
+                        continue;
+                    }
+                    let Some(print) = print_of(&row) else {
+                        continue;
+                    };
+                    let distance = print.distance(probe);
+                    if distance <= max_distance {
+                        covers.push(NearCover {
+                            image_sha256: row.image_sha256,
+                            print,
+                            distance,
+                        });
+                    }
+                }
+                if !full_page {
+                    break;
+                }
+            }
+        }
+        covers.sort_by(|a, b| {
             a.distance
                 .cmp(&b.distance)
                 .then_with(|| a.image_sha256.cmp(&b.image_sha256))
         });
-        Ok(near)
+        Ok(NearCovers { covers, complete })
     }
 }

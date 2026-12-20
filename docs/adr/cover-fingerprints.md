@@ -32,7 +32,8 @@ has no bit operations or functions over columns).
    says whether one coefficient is above the block's median. The
    arithmetic is integer only, with a fixed basis table, so every
    platform computes the same bits; a test pins the hash of a fixed image.
-   The worker's reply carries the hash beside the image size.
+   The worker's reply carries the hash and the decoded image's own size
+   beside the size of the full-size JPEG it made.
 2. **Distance is the count of differing bits.** Up to 8 bits apart is the
    same artwork, 9 to 20 is unsure, more than 20 is different
    (`bookclerk_cover::Likeness`). Resizing and recompressing move a hash by
@@ -47,7 +48,9 @@ has no bit operations or functions over columns).
    16-bit bands, each indexed. Two hashes at most three bits apart share a
    band exactly, so a lookup by band equality finds every such image with
    portable SQL; the store then measures the real distance and drops the
-   farther candidates. One lookup reads at most 200 rows.
+   farther candidates. Each band is read in pages of 200 rows; a lookup
+   reads at most 2,000 rows in all, and one cut short says so rather than
+   passing a prefix off as the whole answer.
 5. **Recorded as a side effect of caching.** Every cover the daemon
    processes for its cover cache is recorded in the background, also
    when the image host says not to keep the image, and a failed record

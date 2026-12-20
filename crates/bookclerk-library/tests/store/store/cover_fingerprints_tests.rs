@@ -81,14 +81,41 @@ async fn near_fingerprints_come_from_a_shared_band_nearest_first() {
                 .unwrap();
         }
         let found = store.near_cover_fingerprints(base, 8).await.unwrap();
+        assert!(found.complete);
         let found: Vec<(String, u32)> = found
+            .covers
             .into_iter()
             .map(|near| (near.image_sha256, near.distance))
             .collect();
         assert_eq!(found, vec![(digest('b'), 1), (digest('a'), 3)]);
         let all = store.near_cover_fingerprints(base, 64).await.unwrap();
-        assert_eq!(all.len(), 3, "the unrelated hash shares no band");
+        assert_eq!(all.covers.len(), 3, "the unrelated hash shares no band");
     }
+}
+
+#[tokio::test]
+async fn a_close_image_is_found_past_a_full_page_of_far_ones() {
+    let store = memory(Profile::ALL[0]).await.into_store();
+    let base = 0x1234_5678_9abc_def0_u64;
+    let far = (base & 0xffff) | 0xffff_ffff_ffff_0000;
+    let page = usize::try_from(MAX_COVER_CANDIDATES).unwrap();
+    // More far images sharing band 0 than one page holds, all ordered
+    // before the exact match.
+    for index in 0..=page {
+        store
+            .record_cover_fingerprint(&format!("{index:064x}"), print(far), None)
+            .await
+            .unwrap();
+    }
+    store
+        .record_cover_fingerprint(&digest('f'), print(base), None)
+        .await
+        .unwrap();
+    let found = store.near_cover_fingerprints(base, 3).await.unwrap();
+    assert!(found.complete);
+    assert_eq!(found.covers.len(), 1);
+    assert_eq!(found.covers[0].image_sha256, digest('f'));
+    assert_eq!(found.covers[0].distance, 0);
 }
 
 #[tokio::test]
