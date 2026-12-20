@@ -33,6 +33,9 @@ pub const ID: &str = "audible";
 
 pub use artifacts::fetch_chapter_info;
 pub use download::{request_content_license, summarize_license, LicenseSummary};
+/// The progressive decrypt passes, public so the `audible_decrypt` fuzz
+/// target and its replay test drive the code a fetch runs.
+pub use drm::{decrypt_adrm_native, decrypt_cenc_native, DecryptOutcome, DrmError};
 pub use error::{AudibleError, Result};
 pub use guest::{
     deregister_device, guest_fetch_title, guest_login_complete, guest_login_request,

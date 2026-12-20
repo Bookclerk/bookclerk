@@ -60,6 +60,8 @@ tempfile = "3"
 bookclerk-config = { path = "../crates/bookclerk-config" }
 bookclerk-intake = { path = "../crates/bookclerk-intake" }
 bookclerk-audible-catalog = { path = "../crates/bookclerk-audible-catalog" }
+# audible_decrypt drives the Audible plugin's progressive decrypt passes.
+bookclerk-plugin-source-audible = { path = "../crates/bookclerk-plugins/optional/source-audible" }
 bookclerk-library = { path = "../crates/bookclerk-library" }
 bookclerk-library-schema = { path = "../crates/bookclerk-library-schema" }
 # plan_authz drives the scan and acquire planners over an in-memory library.
@@ -856,6 +858,13 @@ bench = false
 [[bin]]
 name = "diagnostics_lookup_reply"
 path = "fuzz_targets/diagnostics_lookup_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "audible_decrypt"
+path = "fuzz_targets/audible_decrypt.rs"
 test = false
 doc = false
 bench = false

@@ -26,6 +26,9 @@ pub struct SampleInfo {
     pub duration: u32,
     /// 1-based chunk index that contains this sample.
     pub chunk_index: u32,
+    /// 1-based index into the track's sample description table (`stsd`)
+    /// naming the decoder configuration this sample uses.
+    pub description_index: u32,
 }
 
 /// Builds a flat sample table from `stts` / `stsc` / `stsz` / `stco` (or `co64`).
@@ -89,22 +92,29 @@ pub fn build_samples(
         }
     }
 
-    // Expand stsc → samples_per_chunk for each chunk.
-    let mut samples_per_chunk = Vec::with_capacity(chunk_offsets.len());
+    // Expand stsc → (samples per chunk, description) for each chunk in one
+    // forward pass. A chunk takes the last run of the leading runs whose
+    // first chunk is at or before it; that prefix only grows as the chunk
+    // number does, so one cursor serves every chunk and a table of one run
+    // per chunk stays linear rather than quadratic.
+    let mut chunk_runs = Vec::with_capacity(chunk_offsets.len());
+    // `leading` counts the runs before the first one that starts after the
+    // chunk; the chunk takes the last of them (the first run when none).
+    let mut leading = 0usize;
     for chunk_idx in 0..chunk_offsets.len() {
-        let chunk_number = (chunk_idx as u32) + 1; // 1-based
-        let mut spc = stsc[0].samples_per_chunk;
-        for entry in stsc {
-            if entry.first_chunk <= chunk_number {
-                spc = entry.samples_per_chunk;
-            } else {
-                break;
-            }
+        let chunk_number = u32::try_from(chunk_idx + 1)
+            .map_err(|_| Mp4Error::container("chunk count exceeds 32 bits"))?;
+        while stsc
+            .get(leading)
+            .is_some_and(|run| run.first_chunk <= chunk_number)
+        {
+            leading += 1;
         }
-        samples_per_chunk.push(spc);
+        let entry = &stsc[leading.saturating_sub(1)];
+        chunk_runs.push((entry.samples_per_chunk, entry.sample_description_index));
     }
 
-    let total_from_chunks: u64 = samples_per_chunk.iter().map(|n| u64::from(*n)).sum();
+    let total_from_chunks: u64 = chunk_runs.iter().map(|(n, _)| u64::from(*n)).sum();
     if total_from_chunks != sample_sizes.len() as u64 {
         return Err(Mp4Error::container(format!(
             "sample count mismatch: stsz={} vs stsc/chunks={total_from_chunks}",
@@ -117,7 +127,7 @@ pub fn build_samples(
     let mut cts = 0u64;
     for (chunk_idx, &chunk_offset) in chunk_offsets.iter().enumerate() {
         let mut offset = chunk_offset;
-        let spc = samples_per_chunk[chunk_idx] as usize;
+        let (spc, description_index) = chunk_runs[chunk_idx];
         for _ in 0..spc {
             let size = sample_sizes[sample_idx];
             let duration = durations[sample_idx];
@@ -127,6 +137,7 @@ pub fn build_samples(
                 start_cts: cts,
                 duration,
                 chunk_index: chunk_idx as u32,
+                description_index,
             });
             offset = offset
                 .checked_add(u64::from(size))
@@ -233,6 +244,76 @@ mod tests {
     }
 
     #[test]
+    fn each_chunk_takes_its_run_and_description() {
+        let stsc = [
+            ChunkMapEntry {
+                first_chunk: 1,
+                samples_per_chunk: 2,
+                sample_description_index: 1,
+            },
+            ChunkMapEntry {
+                first_chunk: 3,
+                samples_per_chunk: 1,
+                sample_description_index: 2,
+            },
+        ];
+        let samples = build_samples(&[(5, 1024)], &stsc, &[10; 5], &[100, 200, 300]).unwrap();
+        let per_chunk: Vec<_> = samples
+            .iter()
+            .map(|s| (s.chunk_index, s.description_index))
+            .collect();
+        assert_eq!(per_chunk, [(0, 1), (0, 1), (1, 1), (1, 1), (2, 2)]);
+    }
+
+    #[test]
+    fn runs_out_of_order_map_as_a_restarting_scan_would() {
+        // A scan from the first run stops at the first run that starts after
+        // the chunk, so chunks 1 and 2 take the first run (3 samples each)
+        // even though the second names chunk 1.
+        let stsc = [
+            ChunkMapEntry {
+                first_chunk: 3,
+                samples_per_chunk: 3,
+                sample_description_index: 1,
+            },
+            ChunkMapEntry {
+                first_chunk: 1,
+                samples_per_chunk: 1,
+                sample_description_index: 2,
+            },
+        ];
+        let samples = build_samples(&[(7, 1)], &stsc, &[1; 7], &[0, 10, 20]).unwrap();
+        let per_chunk: Vec<_> = samples
+            .iter()
+            .map(|s| (s.chunk_index, s.description_index))
+            .collect();
+        assert_eq!(
+            per_chunk,
+            [(0, 1), (0, 1), (0, 1), (1, 1), (1, 1), (1, 1), (2, 2)]
+        );
+    }
+
+    #[test]
+    fn one_run_per_chunk_maps_every_chunk_in_order() {
+        // 200k chunks, one run each: a restart from the first run per chunk
+        // would make tens of billions of comparisons.
+        let chunks = 200_000u32;
+        let stsc: Vec<_> = (1..=chunks)
+            .map(|first_chunk| ChunkMapEntry {
+                first_chunk,
+                samples_per_chunk: 1,
+                sample_description_index: 1 + first_chunk % 2,
+            })
+            .collect();
+        let offsets: Vec<u64> = (0..u64::from(chunks)).map(|i| i * 10).collect();
+        let sizes = vec![10; chunks as usize];
+        let samples = build_samples(&[(chunks, 1)], &stsc, &sizes, &offsets).unwrap();
+        assert_eq!(samples.len(), chunks as usize);
+        assert_eq!(samples[1].description_index, 1);
+        assert_eq!(samples[2].description_index, 2);
+    }
+
+    #[test]
     fn selects_by_time() {
         let samples: Vec<_> = (0..10)
             .map(|i| SampleInfo {
@@ -241,6 +322,7 @@ mod tests {
                 start_cts: i * 1000,
                 duration: 1000,
                 chunk_index: 0,
+                description_index: 1,
             })
             .collect();
         // timescale 1000 → 1 tick = 1 ms. Keep 2000..5000 ms.

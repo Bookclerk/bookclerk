@@ -37,25 +37,64 @@ pub enum SampleCipher {
 }
 
 /// Decrypts payloads in place as [`bookclerk_mp4::remux_progressive`] streams them.
+///
+/// The remux keeps every audio track, so each track has a cipher: one shared
+/// by all of them ([`Decryptor::new`]), or one each ([`Decryptor::per_track`]).
 #[derive(Debug)]
 pub struct Decryptor {
-    /// Per-title cipher applied in place as the remuxer streams each sample.
-    cipher: SampleCipher,
+    /// The cipher of each audio track, by its position among the input's
+    /// audio tracks; with [`Self::shared`], the one cipher of every track.
+    ciphers: Vec<SampleCipher>,
+    /// Whether `ciphers` holds one cipher that every track is under.
+    shared: bool,
 }
 
 impl Decryptor {
+    /// Wraps `cipher` for use as a [`SampleTransform`] during remux, for
+    /// every audio track. A per-sample IV table describes one track, so
+    /// [`SampleCipher::CencSampleIvs`] covers the first track only and a
+    /// remux with another is refused.
     #[must_use]
-    /// Wraps `cipher` for use as a [`SampleTransform`] during remux.
     pub fn new(cipher: SampleCipher) -> Self {
-        Self { cipher }
+        let shared = !matches!(cipher, SampleCipher::CencSampleIvs { .. });
+        Self {
+            ciphers: vec![cipher],
+            shared,
+        }
+    }
+
+    /// One cipher for each audio track, in the order of the input's audio
+    /// tracks; a remux with a track past the end is refused.
+    ///
+    /// # Arguments
+    ///
+    /// * `ciphers` - Each track's cipher, the first track's first.
+    #[must_use]
+    pub fn per_track(ciphers: Vec<SampleCipher>) -> Self {
+        Self {
+            ciphers,
+            shared: false,
+        }
+    }
+
+    /// The cipher `track` is under.
+    ///
+    /// # Errors
+    ///
+    /// No cipher for `track`.
+    fn cipher_mut(&mut self, track: usize) -> bookclerk_mp4::Result<&mut SampleCipher> {
+        let at = if self.shared { 0 } else { track };
+        self.ciphers.get_mut(at).ok_or_else(|| {
+            Mp4Error::transform(format!("no cipher for audio track {track} of the file"))
+        })
     }
 }
 
 impl SampleTransform for Decryptor {
     /// Narrow a per-sample IV table to the samples that survived the trim, so
     /// that afterwards an IV can be found by output position.
-    fn retain(&mut self, kept: &[usize]) -> bookclerk_mp4::Result<()> {
-        let SampleCipher::CencSampleIvs { ivs, .. } = &mut self.cipher else {
+    fn retain(&mut self, track: usize, kept: &[usize]) -> bookclerk_mp4::Result<()> {
+        let SampleCipher::CencSampleIvs { ivs, .. } = self.cipher_mut(track)? else {
             return Ok(());
         };
         if let Some(&missing) = kept.iter().find(|&&index| index >= ivs.len()) {
@@ -68,8 +107,13 @@ impl SampleTransform for Decryptor {
         Ok(())
     }
 
-    fn sample(&mut self, index: usize, payload: &mut [u8]) -> bookclerk_mp4::Result<()> {
-        match &self.cipher {
+    fn sample(
+        &mut self,
+        track: usize,
+        index: usize,
+        payload: &mut [u8],
+    ) -> bookclerk_mp4::Result<()> {
+        match self.cipher_mut(track)? {
             SampleCipher::Adrm { key, iv } => decrypt_aavd_sample_in_place(key, iv, payload),
             SampleCipher::CencConstantIv { key, iv } => {
                 decrypt_cenc_sample_in_place(key, iv, payload);
@@ -100,8 +144,8 @@ mod tests {
             key: [7u8; 16],
             ivs: ivs(10),
         });
-        decryptor.retain(&[3, 4, 5]).unwrap();
-        let SampleCipher::CencSampleIvs { ivs, .. } = &decryptor.cipher else {
+        decryptor.retain(0, &[3, 4, 5]).unwrap();
+        let SampleCipher::CencSampleIvs { ivs, .. } = &decryptor.ciphers[0] else {
             unreachable!()
         };
         assert_eq!(ivs, &[[3u8; 16], [4u8; 16], [5u8; 16]]);
@@ -113,7 +157,40 @@ mod tests {
             key: [7u8; 16],
             ivs: ivs(2),
         });
-        let err = decryptor.retain(&[0, 1, 2]).unwrap_err();
+        let err = decryptor.retain(0, &[0, 1, 2]).unwrap_err();
+        assert!(matches!(err, Mp4Error::Transform(_)), "{err}");
+    }
+
+    #[test]
+    fn an_iv_table_covers_only_the_track_it_was_read_from() {
+        let mut decryptor = Decryptor::new(SampleCipher::CencSampleIvs {
+            key: [7u8; 16],
+            ivs: ivs(4),
+        });
+        decryptor.retain(0, &[0, 1]).unwrap();
+        let err = decryptor.retain(1, &[0, 1]).unwrap_err();
+        assert!(matches!(err, Mp4Error::Transform(_)), "{err}");
+    }
+
+    #[test]
+    fn each_track_is_decrypted_under_its_own_cipher() {
+        let mut decryptor = Decryptor::per_track(vec![
+            SampleCipher::Clear,
+            SampleCipher::CencSampleIvs {
+                key: [7u8; 16],
+                ivs: ivs(3),
+            },
+        ]);
+        decryptor.retain(0, &[0, 1, 2]).unwrap();
+        decryptor.retain(1, &[2]).unwrap();
+        let mut payload = b"plain".to_vec();
+        decryptor.sample(0, 2, &mut payload).unwrap();
+        assert_eq!(payload, b"plain");
+        let SampleCipher::CencSampleIvs { ivs, .. } = &decryptor.ciphers[1] else {
+            unreachable!()
+        };
+        assert_eq!(ivs, &[[2u8; 16]]);
+        let err = decryptor.retain(2, &[0]).unwrap_err();
         assert!(matches!(err, Mp4Error::Transform(_)), "{err}");
     }
 
@@ -121,7 +198,7 @@ mod tests {
     fn a_clear_track_is_copied_untouched() {
         let mut decryptor = Decryptor::new(SampleCipher::Clear);
         let mut payload = b"already plain".to_vec();
-        decryptor.sample(0, &mut payload).unwrap();
+        decryptor.sample(0, 0, &mut payload).unwrap();
         assert_eq!(payload, b"already plain");
     }
 
@@ -139,7 +216,7 @@ mod tests {
             .unwrap();
 
         let mut decryptor = Decryptor::new(SampleCipher::Adrm { key, iv });
-        decryptor.sample(0, &mut cipher_text).unwrap();
+        decryptor.sample(0, 0, &mut cipher_text).unwrap();
         assert_eq!(cipher_text, plain);
     }
 }

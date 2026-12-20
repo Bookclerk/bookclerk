@@ -53,7 +53,12 @@ store sells today.
    audio streams; MP3, Opus and FLAC copies, which hold one, write one
    file per language from that language's best stream. A library chooses
    the languages it keeps (`output.languages`), and naming templates gain
-   a `<language>` token. (Step 2.) Until then, an acquire whose library
+   a `<language>` token. This is the design; it is not all built yet.
+   (Step 2 so far: the progressive MP4 remux, in the host and in the
+   Audible plugin, keeps every audio track it can read, each in one run of
+   `mdat`; a fragmented Audible download still yields one track. See
+   [the shared MP4 code](../server/media.md#the-shared-mp4-code).)
+   Until every copy does, an acquire whose library
    keeps no `original` copy stores a delivery that has several streams as
    one anyway, on each destination whose filter takes that copy, since
    packaging keeps one stream and the others would be lost; a delivery
