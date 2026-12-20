@@ -255,7 +255,10 @@ mod tests {
                 let step = u32::try_from((2 * x + 1) * u).expect("small");
                 let exact = 16384.0 * (f64::from(step) * std::f64::consts::PI / 64.0).cos();
                 let stored = f64::from(i32::try_from(*value).expect("within 16384"));
-                assert!((stored - exact).abs() <= 0.5, "u {u}, x {x}: {stored} vs {exact}");
+                assert!(
+                    (stored - exact).abs() <= 0.5,
+                    "u {u}, x {x}: {stored} vs {exact}"
+                );
             }
         }
     }
