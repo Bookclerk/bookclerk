@@ -532,15 +532,17 @@ fn limit_keeping_language(
     limit(&bare, language)
 }
 
-/// `key` with its file name cut, where needed, to the
+/// `key` with its folder and file names cut, where needed, to the
 /// [`bookclerk_storage::key_syntax::MAX_FILESYSTEM_COMPONENT`] bytes a
 /// filesystem destination later cuts every name to (keeping only the
-/// extension), here keeping `keep` instead, so a language's suffix
-/// survives a limit of `0` or above that size.
+/// extension), here keeping `keep` on the file name instead, so a
+/// language's suffix survives a limit of `0` or above that size. A
+/// language that only a cut folder name carried is then lost here, where
+/// [`limit_keeping_language`] sees it and gives the file name its suffix.
 fn within_filesystem_component(key: &str, keep: &str) -> String {
     let file = key.rsplit('/').next().unwrap_or(key);
     let most = bookclerk_storage::key_syntax::MAX_FILESYSTEM_COMPONENT;
-    if file.len() <= most {
+    if key.split('/').all(|segment| segment.len() <= most) {
         return key.to_owned();
     }
     let ext = file.rsplit_once('.').map_or(0, |(_, ext)| ext.len() + 1);
@@ -1054,6 +1056,34 @@ mod tests {
             "{en} {es}"
         );
         assert!(en.rsplit('/').next().unwrap().len() <= 255, "{en}");
+        // A language that only an oversized folder name carries would be
+        // cut off there: the file name carries it as well.
+        let in_folder = |language: &str| {
+            let ctx = NamingContext {
+                asin: "B00X".into(),
+                title: "A".repeat(300),
+                language: Some(language.to_owned()),
+                ..Default::default()
+            };
+            storage_key_with_contexts(
+                &ctx,
+                &ctx,
+                Some("<title> (<language>)"),
+                Some("Book"),
+                "mp3",
+                &[],
+                PathLimits {
+                    max_filename_length: 0,
+                    ..PathLimits::default()
+                },
+            )
+        };
+        let (en, es) = (in_folder("en"), in_folder("es"));
+        assert!(
+            en.ends_with("/Book (en).mp3") && es.ends_with("/Book (es).mp3"),
+            "{en} {es}"
+        );
+        assert!(en.split('/').all(|segment| segment.len() <= 255), "{en}");
         let (en, es) = (replaced("en"), replaced("es"));
         assert_ne!(en, es);
         assert!(

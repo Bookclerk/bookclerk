@@ -817,7 +817,8 @@ stream that names no language reads as `und`. When only one language is
 written, `<language>` is empty and names stay as they were. A name too
 long for the destination (or for a filesystem's 255-byte names, even with
 no limit set) is shortened before its language, never through it, so the
-languages' files stay apart. A name that ends up without its
+languages' files stay apart; a language that only a folder name too long
+for a filesystem carries is added to the file name too. A name that ends up without its
 language (a `<language>` tag inside a condition that is false for the
 book, a code cut short by shortening, or one a replacement rule
 rewrote) gains it at the end, as written. So that a
