@@ -32,6 +32,8 @@ pub mod destination_objects;
 pub mod entity_pages;
 /// The library's `event_outbox` module, re-exported with its tests beside it.
 pub mod event_outbox;
+/// The library's `evidence_checks` module, re-exported with its tests beside it.
+pub mod evidence_checks;
 /// The library's `follows` module, re-exported with its tests beside it.
 pub mod follows;
 /// The library's `library_index` module, re-exported with its tests beside it.

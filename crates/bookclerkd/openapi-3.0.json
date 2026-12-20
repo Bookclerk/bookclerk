@@ -23129,6 +23129,466 @@
         "x-bookclerk-access": "The operator, or any signed-in user."
       }
     },
+    "/api/library/editions/{id}/evidence": {
+      "get": {
+        "tags": [
+          "Library"
+        ],
+        "summary": "Lists what an edition's files said: each checked source's verdict and\nthe covers they carry.",
+        "operationId": "get_edition_evidence",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Edition id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The checks and embedded covers.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EditionEvidenceJson"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No one is signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in first"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not an Administrator. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorMessage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "only an Administrator can review a book's files"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such edition.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "edition 6c1f2e8a-4b3d-4f5e-8a9b-0c1d2e3f4a5b not found"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any signed-in user."
+      }
+    },
+    "/api/library/evidence/review": {
+      "get": {
+        "tags": [
+          "Library"
+        ],
+        "summary": "Lists the checks that flag their edition for review: mismatches nobody\nhas marked reviewed, newest first.",
+        "operationId": "get_evidence_review",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Most checks to return, 1 to 200; 50 when absent.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The flagged checks.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvidenceReviewJson"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No one is signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in first"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not an Administrator. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorMessage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "only an Administrator can review a book's files"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any signed-in user."
+      }
+    },
+    "/api/library/editions/{id}/evidence/reviewed": {
+      "post": {
+        "tags": [
+          "Library"
+        ],
+        "summary": "Marks every open mismatch of an edition reviewed, which clears its\nreview flag until a later check finds something new.",
+        "operationId": "post_evidence_reviewed",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Edition id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The mismatches were marked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvidenceReviewedJson"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No one is signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in first"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not an Administrator. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorMessage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "only an Administrator can review a book's files"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such edition.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "edition 6c1f2e8a-4b3d-4f5e-8a9b-0c1d2e3f4a5b not found"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any signed-in user."
+      }
+    },
     "/api/library/editions/{id}/chapters/realign": {
       "post": {
         "tags": [
@@ -68332,6 +68792,30 @@
           }
         }
       },
+      "EditionEvidenceJson": {
+        "type": "object",
+        "description": "What an edition's files said.",
+        "required": [
+          "checks",
+          "embedded_covers"
+        ],
+        "properties": {
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EvidenceCheckJson"
+            },
+            "description": "Each checked source's latest check, oldest first."
+          },
+          "embedded_covers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EmbeddedCoverJson"
+            },
+            "description": "The covers the files carry, newest first."
+          }
+        }
+      },
       "EditionIdentifierJson": {
         "type": "object",
         "description": "One identifier of an edition.",
@@ -68529,6 +69013,26 @@
             "type": "boolean",
             "description": "Always true; a link that did not verify is a `400`.",
             "example": true
+          }
+        }
+      },
+      "EmbeddedCoverJson": {
+        "type": "object",
+        "description": "One cover a book's files carry.",
+        "required": [
+          "source_id",
+          "image_sha256"
+        ],
+        "properties": {
+          "source_id": {
+            "type": "string",
+            "description": "The delivery or upload batch whose files carry it.",
+            "example": "delivery-0f3a9c1d2e4b5a6978c0d1e2f3a4b5c6"
+          },
+          "image_sha256": {
+            "type": "string",
+            "description": "SHA-256 of the picture, 64 lower-case hex characters.",
+            "example": "9f2c4e6a8b0d1f3e5a7c9b1d3f5e7a9c2b4d6f8e0a1c3e5b7d9f1a3c5e7b9d0f"
           }
         }
       },
@@ -69169,6 +69673,99 @@
           "wished",
           "household"
         ]
+      },
+      "EvidenceCheckJson": {
+        "type": "object",
+        "description": "One check of one source's files.",
+        "required": [
+          "edition_id",
+          "source_kind",
+          "source_id",
+          "verdict",
+          "reasons",
+          "checked_at",
+          "needs_review"
+        ],
+        "properties": {
+          "edition_id": {
+            "type": "string",
+            "description": "The edition.",
+            "example": "6c1f2e8a-4b3d-4f5e-8a9b-0c1d2e3f4a5b"
+          },
+          "source_kind": {
+            "type": "string",
+            "description": "`delivery` for the files a store delivered, `upload` for the files\nof an upload batch.",
+            "example": "delivery"
+          },
+          "source_id": {
+            "type": "string",
+            "description": "Which delivery or upload batch.",
+            "example": "delivery-0f3a9c1d2e4b5a6978c0d1e2f3a4b5c6"
+          },
+          "verdict": {
+            "type": "string",
+            "description": "`consistent`, `inconclusive` (too little to compare) or `mismatch`.",
+            "example": "mismatch"
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "For a mismatch, what disagreed: `runtime`, `chapter_layout`,\n`chapter_titles`, `language` or `cover`.",
+            "example": [
+              "runtime",
+              "cover"
+            ]
+          },
+          "checked_at": {
+            "type": "string",
+            "description": "When the files were checked (RFC 3339).",
+            "example": "2026-12-20T12:00:00Z"
+          },
+          "reviewed_at": {
+            "type": "string",
+            "description": "When an Administrator marked the mismatch reviewed (RFC 3339).",
+            "nullable": true
+          },
+          "needs_review": {
+            "type": "boolean",
+            "description": "Whether this check flags the edition for review: a mismatch nobody\nhas marked reviewed.",
+            "example": true
+          }
+        }
+      },
+      "EvidenceReviewJson": {
+        "type": "object",
+        "description": "Checks that flag their edition for review.",
+        "required": [
+          "checks"
+        ],
+        "properties": {
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EvidenceCheckJson"
+            },
+            "description": "The checks, newest first."
+          }
+        }
+      },
+      "EvidenceReviewedJson": {
+        "type": "object",
+        "description": "How many checks were marked reviewed.",
+        "required": [
+          "marked"
+        ],
+        "properties": {
+          "marked": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Mismatches marked reviewed; 0 when the edition had none open.",
+            "example": 1,
+            "minimum": 0
+          }
+        }
       },
       "ExplicitContent": {
         "type": "string",

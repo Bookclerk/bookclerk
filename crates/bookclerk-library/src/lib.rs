@@ -273,6 +273,10 @@ pub use store::{
         MAX_BROWSE_CURSOR_BYTES, MAX_BROWSE_CURSOR_FIELD_BYTES,
     },
     event_outbox::{deliver_after_for, prepare_publish_domain_event, EventPruneStep},
+    evidence_checks::{
+        EditionExpectation, EvidenceCheck, EvidenceSource, EvidenceVerdict, MismatchReason,
+        MAX_EVIDENCE_SOURCE_ID_BYTES, MAX_REVIEW_PAGE,
+    },
     fallback_work_key, group_by_track, inject_dispatch_page_failures,
     library_model::{
         call_number, edition_id_for_listing, holding_from_book, listing_from_book, TitleQuery,

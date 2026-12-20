@@ -51,6 +51,9 @@ pub fn module_route_groups() -> Vec<RouteGroup> {
 fn user_scoped_routes() -> OpenApiRouter<Arc<AppState>> {
     OpenApiRouter::new()
         .routes(routes!(crate::library_chapters::list_chapter_claims))
+        .routes(routes!(crate::library_evidence::get_edition_evidence))
+        .routes(routes!(crate::library_evidence::get_evidence_review))
+        .routes(routes!(crate::library_evidence::post_evidence_reviewed))
         .routes(routes!(crate::library_chapters::post_chapter_realign))
         .routes(routes!(
             crate::library_chapters::put_edition_chapters,

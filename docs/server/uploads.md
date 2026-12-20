@@ -62,7 +62,11 @@ another path (by case or Unicode form) is refused.
    its tags, as for an acquired copy. When the files carry chapters, they
    become the copy's chapter claim, each file's chapters shifted by the
    running time of the files before it (see
-   [Chapters](playback.md#chapters)).
+   [Chapters](playback.md#chapters)). A cover embedded in the files is
+   recorded as a cover claim, and the copy is checked against the
+   edition's running time, language and cover; a mismatch flags the
+   edition for review and keeps the copy (see
+   [Checking a copy against the edition](playback.md#checking-a-copy-against-the-edition)).
 9. When the book names an ASIN, a `chapter_align` job is queued: it asks
    the metadata providers for the book's chapters and lines them up with
    the stored audio (see

@@ -7,7 +7,12 @@
   file by one stream, the MP4 remux keeps every audio track, MP3 and Opus
   copies are written once per language (`output.languages`), and an
   acquire keeps a delivery with several streams as its `original` copy
-  where a destination's filter takes that copy. Steps 3 to 5 are planned
+  where a destination's filter takes that copy. Step 3 is built: a
+  delivered or uploaded book's own chapters and cover are recorded as
+  claims and checked against the edition, and every processed cover has
+  a perceptual hash ([cover fingerprints](cover-fingerprints.md)). The
+  embedded cover is not shown yet, and chapter claims are not yet kept
+  per language. Steps 4 and 5 are planned
 - **Date:** 2026-12-17
 - **Related:** [Library data model](library-data-model.md),
   [Edition chapters](edition-chapters.md),
@@ -83,8 +88,34 @@ store sells today.
    chapters or cover disagree with the matched edition flags the edition
    for review and never fails the acquire. (Step 3, with the cover's
    64-bit perceptual hash.)
+   An acquire reads the files a store delivered before packaging
+   rewrites them; an upload reads the files a patron sent. The files'
+   chapters become a `file` chapter claim named after the delivery
+   (`delivery-` and a digest of the store and its product id), and each
+   check compares the files with what was expected:
+
+   | Check | Disagrees when |
+   | --- | --- |
+   | Running time | The default stream's running time is more than 2% and more than 60 s from the listed one and from the provider's |
+   | Chapter layout | Fewer than half the files' chapter starts are within 2 s of one in the store's chapters (not track markers) or the provider's, and the counts differ by more than 2 |
+   | Chapter titles | Under half the titles match in order, where both lists have real titles (not "Chapter 1" and the like) |
+   | Language | No stream is in the listed language, while every stream that states a language states one the library knows |
+   | Cover | The embedded cover is more than 20 bits from the store's cover |
+
+   A check agrees when any expected source agrees, and a list of one
+   chapter is not compared. Together they give a verdict, kept per
+   edition and source in `edition_evidence_checks`: `consistent`,
+   `inconclusive` (nothing to compare) or `mismatch` with its reasons. A
+   mismatch flags the edition until an Administrator marks it reviewed
+   (`GET /api/library/evidence/review`,
+   `POST /api/library/editions/{id}/evidence/reviewed`); a later check
+   that finds something else flags it again. An upload is checked against
+   the edition's stored running time, language and cover.
 6. **An embedded cover ranks below the store's and the provider's.**
-   (Step 3.)
+   The cover a file carries is fingerprinted in the confined cover
+   worker and recorded as a `cover` claim from source `file`, which
+   names the picture by its SHA-256. (Step 3 records it; showing it when
+   no other cover exists comes later.)
 7. **Matroska is read now, ASF later.** (Step 5.)
 
 The quality-upgrade check judges a file by the stream in the title's

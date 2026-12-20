@@ -28,6 +28,7 @@ pub mod destinations;
 pub mod file_probes;
 pub mod intake;
 pub mod library_chapters;
+pub mod library_evidence;
 pub mod playback;
 pub mod player;
 pub mod routes;

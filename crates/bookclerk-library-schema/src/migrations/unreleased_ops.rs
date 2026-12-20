@@ -3243,7 +3243,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         r"CREATE TABLE IF NOT EXISTS metadata_claims (
         subject_kind TEXT NOT NULL CHECK (subject_kind IN ('edition')),
         subject_id TEXT NOT NULL,
-        field TEXT NOT NULL CHECK (field IN ('chapters')),
+        field TEXT NOT NULL CHECK (field IN ('chapters', 'cover')),
         source_kind TEXT NOT NULL CHECK (source_kind IN ('person', 'outside_edit', 'processed', 'provider', 'listing', 'file', 'part_names')),
         source_id TEXT NOT NULL DEFAULT '',
         locale TEXT NOT NULL DEFAULT '',
@@ -3319,6 +3319,30 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     ),
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_cover_sources_image ON cover_sources(image_sha256)",
+    ),
+    // What a book's own files said against what the acquire expected
+    // (`docs/adr/audio-streams.md`, decision 5): one row per edition and
+    // checked source (`delivery` for a store's delivered files, `upload`
+    // for an upload batch), with the verdict and, for a mismatch, the
+    // comma-separated reasons in a fixed order. A mismatch flags the
+    // edition for review until an Administrator marks it reviewed
+    // (`reviewed_at`); a later check that finds something else clears the
+    // mark.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS edition_evidence_checks (
+        edition_id TEXT NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
+        source_kind TEXT NOT NULL CHECK (source_kind IN ('delivery', 'upload')),
+        source_id TEXT NOT NULL,
+        verdict TEXT NOT NULL CHECK (verdict IN ('consistent', 'inconclusive', 'mismatch')),
+        reasons TEXT NOT NULL DEFAULT '',
+        checked_at TEXT NOT NULL,
+        reviewed_at TEXT,
+        reviewed_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        PRIMARY KEY (edition_id, source_kind, source_id)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_edition_evidence_checks_verdict ON edition_evidence_checks(verdict, reviewed_at)",
     ),
     // Passwords a patron makes in Account settings for one player app
     // that has only a username and password box (`docs/adr/player-api.md`).

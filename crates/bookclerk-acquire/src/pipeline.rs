@@ -4110,10 +4110,47 @@ async fn store_plain_fetch(
         .as_ref()
         .filter(|_| !req.options.alternate_language)
         .map(|t| t.edition_id.clone());
+    // What the delivered files say is read before anything rewrites them;
+    // it is checked against the listing only for the edition's language.
+    let delivered = match (edition_id.as_deref(), title.as_ref()) {
+        (Some(_), Some(title)) => {
+            let paths: Vec<&Path> = match plain.m4b_path.as_deref() {
+                Some(m4b) => vec![m4b],
+                None => plain.parts.iter().map(|part| part.path.as_path()).collect(),
+            };
+            let product = if title.product_id.is_empty() {
+                req.asin.as_str()
+            } else {
+                title.product_id.as_str()
+            };
+            Some(
+                crate::file_evidence::read_delivered(
+                    &req.library_copies.media(),
+                    library,
+                    &paths,
+                    plain.cover_path.as_deref(),
+                    crate::file_evidence::delivery_source_id(&title.plugin_key, product),
+                )
+                .await,
+            )
+        }
+        _ => None,
+    };
     let mut evidence = ChapterEvidence {
-        plugin_key: title.map(|t| t.plugin_key).unwrap_or_default(),
+        plugin_key: title
+            .as_ref()
+            .map(|t| t.plugin_key.clone())
+            .unwrap_or_default(),
         listing: (!plain.chapters.is_empty()).then(|| (plain.chapters.clone(), plain.chapter_kind)),
         runtime_ms: parts_runtime_ms(&plain.parts),
+        delivered,
+        listed_runtime_ms: title
+            .as_ref()
+            .and_then(|t| t.length_minutes)
+            .and_then(|minutes| u64::try_from(minutes).ok())
+            .filter(|minutes| *minutes > 0)
+            .map(|minutes| minutes.saturating_mul(60_000)),
+        listed_language: title.as_ref().and_then(|t| t.language.clone()),
         ..ChapterEvidence::default()
     };
 
@@ -12583,6 +12620,15 @@ mod tests {
         let claims = store.chapter_claims(&edition).await.unwrap();
         assert_eq!(claims.len(), 1);
         assert_eq!(claims[0].quality, bookclerk_library::ClaimQuality::Tracks);
+        // The delivered file was checked against the listing; a file that
+        // says nothing to compare flags nothing.
+        let checks = store.evidence_checks(&edition).await.unwrap();
+        assert_eq!(checks.len(), 1, "{checks:?}");
+        assert!(matches!(
+            checks[0].source,
+            bookclerk_library::EvidenceSource::Delivery(ref id) if id.starts_with("delivery-")
+        ));
+        assert!(!checks[0].needs_review(), "{checks:?}");
     }
 
     /// The copies `store` records for `uuid`'s edition, as

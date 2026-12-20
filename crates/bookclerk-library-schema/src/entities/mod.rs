@@ -61,6 +61,7 @@ pub mod edition_acquisitions;
 pub mod edition_chapters;
 pub mod edition_copies;
 pub mod edition_enrich_attempts;
+pub mod edition_evidence_checks;
 pub mod edition_file_streams;
 pub mod edition_files;
 pub mod edition_identifiers;

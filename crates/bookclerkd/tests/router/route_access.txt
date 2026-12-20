@@ -205,8 +205,11 @@ DELETE /api/library/editions/{id}/chapters/pin OperatorOrUser require_operator_o
 PUT /api/library/editions/{id}/chapters/pin OperatorOrUser require_operator_or_user_auth
 POST /api/library/editions/{id}/chapters/realign OperatorOrUser require_operator_or_user_auth
 GET /api/library/editions/{id}/cover OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/library/editions/{id}/evidence OperatorOrUser require_operator_or_user_auth
+POST /api/library/editions/{id}/evidence/reviewed OperatorOrUser require_operator_or_user_auth
 GET /api/library/editions/{id}/playback OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/library/editions/{id}/sample OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/library/evidence/review OperatorOrUser require_operator_or_user_auth
 DELETE /api/library/listings/{id}/pin OperatorOrUser require_operator_or_user_auth
 PUT /api/library/listings/{id}/pin OperatorOrUser require_operator_or_user_auth
 GET /api/library/narrators OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth

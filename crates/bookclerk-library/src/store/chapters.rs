@@ -1210,7 +1210,7 @@ impl LibraryStore {
     }
 
     /// Fails with [`LibraryError::NotFound`] unless the edition exists.
-    async fn require_edition(&self, edition_id: &str) -> Result<()> {
+    pub(super) async fn require_edition(&self, edition_id: &str) -> Result<()> {
         crate::entities::editions::Entity::find_by_id(edition_id.to_string())
             .one(&self.db)
             .await

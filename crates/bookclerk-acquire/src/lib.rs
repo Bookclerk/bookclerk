@@ -17,6 +17,7 @@ mod cue;
 mod destinations;
 /// Acquire-pipeline error types (`AcquireError`) returned to host callers.
 mod error;
+pub mod file_evidence;
 /// Host keys translated by the destination that stores them.
 mod keys;
 mod languages;
