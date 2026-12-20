@@ -2132,8 +2132,13 @@ fn languages_vary(files: &[bookclerk_library::ProbedAudioFile]) -> bool {
                     .language
                     .as_deref()
                     .filter(|language| !language.eq_ignore_ascii_case("und"))
+                    // Any occurrence counts, not only a whole word: a
+                    // template such as `<title>-<language>audio` names it
+                    // inside a word, and a false match only retries.
                     .is_none_or(|language| {
-                        bookclerk_config::key_names_language(&file.storage_key, language)
+                        file.storage_key
+                            .to_ascii_lowercase()
+                            .contains(&language.to_ascii_lowercase())
                     }),
                 // An unprobed per-language file can't say which language
                 // it holds, nor whether others were owed beside it.
@@ -11011,6 +11016,8 @@ mod tests {
         let mut english = file(&["en"]);
         english.storage_key = "T (en).mp3".into();
         english.copy = bookclerk_config::OutputCopy::parse("mp3:64k").ok();
+        assert!(languages_vary(&[file(&["en"]), english.clone()]));
+        english.storage_key = "T-enaudio.mp3".into();
         assert!(languages_vary(&[file(&["en"]), english.clone()]));
         english.storage_key = "T.mp3".into();
         assert!(!languages_vary(&[file(&["en"]), english.clone()]));
