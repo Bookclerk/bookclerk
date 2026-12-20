@@ -69,6 +69,15 @@ pub struct NearCover {
     pub distance: u32,
 }
 
+/// How a recorded image becomes the one an address served.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Link {
+    /// The address moves to this image: it was just downloaded from there.
+    Replace,
+    /// The address gets this image only when it has none yet.
+    IfMissing,
+}
+
 /// What [`LibraryStore::near_cover_fingerprints`] found.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct NearCovers {
@@ -134,6 +143,48 @@ impl LibraryStore {
         print: CoverPrint,
         url_sha256: Option<&str>,
     ) -> Result<()> {
+        self.record_print(image_sha256, print, url_sha256, Link::Replace)
+            .await
+    }
+
+    /// Records a fingerprint as [`LibraryStore::record_cover_fingerprint`]
+    /// does, but links the address to the image only when the address has
+    /// no image yet: a backfill of an older cached copy never replaces what
+    /// a fresher download recorded meanwhile.
+    ///
+    /// # Arguments
+    ///
+    /// * `image_sha256` - Lowercase hex SHA-256 of the image bytes hashed.
+    /// * `print` - The fingerprint and the decoded size.
+    /// * `url_sha256` - Lowercase hex SHA-256 of the cover's address.
+    ///
+    /// # Errors
+    ///
+    /// [`LibraryError::Invalid`] for a digest that is not lowercase
+    /// hex SHA-256 or a zero size; otherwise the database error.
+    pub async fn record_cover_fingerprint_if_unlinked(
+        &self,
+        image_sha256: &str,
+        print: CoverPrint,
+        url_sha256: &str,
+    ) -> Result<()> {
+        self.record_print(image_sha256, print, Some(url_sha256), Link::IfMissing)
+            .await
+    }
+
+    /// Writes one fingerprint and, with `url_sha256`, the address's link as
+    /// `link` says.
+    ///
+    /// # Errors
+    ///
+    /// As [`LibraryStore::record_cover_fingerprint`].
+    async fn record_print(
+        &self,
+        image_sha256: &str,
+        print: CoverPrint,
+        url_sha256: Option<&str>,
+        link: Link,
+    ) -> Result<()> {
         if !is_sha256_hex(image_sha256) || url_sha256.is_some_and(|url| !is_sha256_hex(url)) {
             return Err(LibraryError::Invalid(
                 "cover digests must be lowercase hex SHA-256".into(),
@@ -160,7 +211,7 @@ impl LibraryStore {
                 batch::text(&now),
             ],
         )];
-        if let Some(url) = url_sha256 {
+        if let (Some(url), Link::Replace) = (url_sha256, link) {
             // Canonical SQL-v1 has no `ON CONFLICT … DO UPDATE`: an existing
             // row is moved, then the insert adds a new one.
             statements.push(batch::exec(
@@ -171,6 +222,8 @@ impl LibraryStore {
                     batch::text(url),
                 ],
             ));
+        }
+        if let Some(url) = url_sha256 {
             statements.push(batch::exec(
                 "INSERT OR IGNORE INTO cover_sources (url_sha256, image_sha256, seen_at) \
                  VALUES (?, ?, ?)",

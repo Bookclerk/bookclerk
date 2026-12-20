@@ -579,12 +579,23 @@ impl CoverService {
     ///
     /// * `backend` - Processes each cached image.
     /// * `limit` - Most images to fingerprint in this pass.
+    /// * `cancelled` - Asked before each image; `true` ends the pass.
     ///
     /// # Returns
     ///
     /// How many fingerprints were recorded; zero without a cache directory,
     /// before [`CoverService::record_fingerprints_in`], or on a low disk.
-    pub(crate) async fn backfill_with<B: CoverBackend>(&self, backend: &B, limit: usize) -> usize {
+    pub(crate) async fn backfill_with<B, C, F>(
+        &self,
+        backend: &B,
+        limit: usize,
+        cancelled: C,
+    ) -> usize
+    where
+        B: CoverBackend,
+        C: Fn() -> F,
+        F: std::future::Future<Output = bool>,
+    {
         let (Some(dir), Some(library)) = (self.dir.as_deref(), self.fingerprints.get().cloned())
         else {
             return 0;
@@ -612,7 +623,7 @@ impl CoverService {
                 }
             };
             for key in part.iter().filter(|key| !known.contains(*key)) {
-                if recorded >= limit {
+                if recorded >= limit || cancelled().await {
                     return recorded;
                 }
                 let Some(bytes) = read_cached(dir, key, CoverSize::Full).await else {
@@ -638,7 +649,7 @@ impl CoverService {
                     height: set.source_height,
                 };
                 match store
-                    .record_cover_fingerprint(&image_sha256, print, Some(key))
+                    .record_cover_fingerprint_if_unlinked(&image_sha256, print, key)
                     .await
                 {
                     Ok(()) => recorded += 1,
@@ -2022,16 +2033,27 @@ pub async fn acquire_metadata(state: &crate::api::AppState) -> bookclerk_acquire
 /// their fingerprints were recorded; the `cache_sweep` job calls it after
 /// the eviction sweep.
 ///
+/// # Arguments
+///
+/// * `state` - The daemon's state.
+/// * `ctx` - The running job, checked for cancellation before each image.
+///
 /// # Returns
 ///
 /// How many fingerprints were recorded.
-pub async fn backfill_fingerprints(state: &crate::api::AppState) -> usize {
+pub async fn backfill_fingerprints(
+    state: &crate::api::AppState,
+    ctx: Option<&crate::job_handler::JobExecCtx>,
+) -> usize {
     let backend = LiveBackend {
         integrations: Arc::clone(&state.integrations),
     };
+    let library = state.library_snapshot().await;
     state
         .covers
-        .backfill_with(&backend, BACKFILL_PER_PASS)
+        .backfill_with(&backend, BACKFILL_PER_PASS, || {
+            crate::jobs::job_cancelled(ctx, &library)
+        })
         .await
 }
 
@@ -2768,7 +2790,12 @@ mod tests {
             .image(&backend, &token, CoverSize::Full)
             .await
             .expect("image");
-        assert_eq!(service.backfill_with(backend.as_ref(), 8).await, 0);
+        assert_eq!(
+            service
+                .backfill_with(backend.as_ref(), 8, || std::future::ready(false))
+                .await,
+            0
+        );
 
         service.record_fingerprints_in(Arc::clone(&state.library));
         let newer = "https://img.example/ok.png?v=2";
@@ -2789,8 +2816,20 @@ mod tests {
             None
         );
 
+        // A cancelled pass records nothing.
+        assert_eq!(
+            service
+                .backfill_with(backend.as_ref(), 8, || std::future::ready(true))
+                .await,
+            0
+        );
         // The backfill reads the older entry's cached JPEG, once.
-        assert_eq!(service.backfill_with(backend.as_ref(), 8).await, 1);
+        assert_eq!(
+            service
+                .backfill_with(backend.as_ref(), 8, || std::future::ready(false))
+                .await,
+            1
+        );
         let (cached, backfilled) = recorded_print(&store, older).await.expect("backfilled");
         assert_ne!(cached, original, "recorded under the cached JPEG");
         assert!(
@@ -2799,7 +2838,12 @@ mod tests {
             ) <= 8,
             "the re-encoded copy hashes like the original"
         );
-        assert_eq!(service.backfill_with(backend.as_ref(), 8).await, 0);
+        assert_eq!(
+            service
+                .backfill_with(backend.as_ref(), 8, || std::future::ready(false))
+                .await,
+            0
+        );
     }
 
     #[tokio::test]

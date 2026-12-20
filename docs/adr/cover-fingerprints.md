@@ -59,7 +59,10 @@ has no bit operations or functions over columns).
    up to 32 cached covers that have no record, from the cached full-size
    JPEG. That copy is recorded under its own SHA-256; it hashes within a
    few bits of the original, and the next download of the address records
-   the original image and moves the address to it.
+   the original image and moves the address to it. A backfill links an
+   address only when it has no image yet, so it never replaces what a
+   fresher download recorded meanwhile, and it stops when the job is
+   cancelled.
 
 ## Consequences
 

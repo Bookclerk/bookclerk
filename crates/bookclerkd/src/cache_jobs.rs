@@ -172,7 +172,10 @@ pub(crate) async fn run_cache_sweep(
     };
     let cache_dir = state.config.read().await.download_cache_dir();
     let scratch = sweep_orphan_temp_dirs(&library, &cache_dir, SCRATCH_GRACE).await?;
-    let fingerprinted = crate::covers::backfill_fingerprints(state).await;
+    let fingerprinted = crate::covers::backfill_fingerprints(state, ctx).await;
+    if job_cancelled(ctx, &library).await {
+        anyhow::bail!("cancelled");
+    }
     Ok(format!(
         "{covers}; scratch removed={scratch}; covers fingerprinted={fingerprinted}"
     ))

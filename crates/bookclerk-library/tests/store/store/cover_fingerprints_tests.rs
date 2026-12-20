@@ -62,6 +62,40 @@ async fn a_fingerprint_is_kept_once_and_found_by_address() {
 }
 
 #[tokio::test]
+async fn a_backfill_never_moves_an_address_already_linked() {
+    for profile in Profile::ALL {
+        let store = memory(profile).await.into_store();
+        store
+            .record_cover_fingerprint(&digest('b'), print(9), Some(&digest('1')))
+            .await
+            .unwrap();
+        // An older cached copy of the same address arrives later.
+        store
+            .record_cover_fingerprint_if_unlinked(&digest('a'), print(7), &digest('1'))
+            .await
+            .unwrap();
+        assert_eq!(
+            store.cover_fingerprint_for_url(&digest('1')).await.unwrap(),
+            Some((digest('b'), print(9)))
+        );
+        assert_eq!(
+            store.cover_fingerprint(&digest('a')).await.unwrap(),
+            Some(print(7)),
+            "the image is still recorded"
+        );
+        // An address with no image yet takes it.
+        store
+            .record_cover_fingerprint_if_unlinked(&digest('a'), print(7), &digest('2'))
+            .await
+            .unwrap();
+        assert_eq!(
+            store.cover_fingerprint_for_url(&digest('2')).await.unwrap(),
+            Some((digest('a'), print(7)))
+        );
+    }
+}
+
+#[tokio::test]
 async fn near_fingerprints_come_from_a_shared_band_nearest_first() {
     for profile in Profile::ALL {
         let store = memory(profile).await.into_store();
