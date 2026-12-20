@@ -833,7 +833,8 @@ Opus copies (never in an `original` copy, whose parts may differ in
 language), and only from files stored beside a file of the same name
 in the reference's language (the suffix or each `<language>` tag swapped,
 every other character kept, but for what shortening a long name to the
-destination's limit took from the name with the longer code):
+destination's limit took from the name with the longer code, never
+part of a number, so `01` and `1` stay two parts):
 a chapter-split copy kept as delivered, whose parts are tagged in
 different languages but named apart, stays one copy of parts. The copy's primary file is its reference (for chapter-split
 copies, the chapter file first by storage key), and that reference is

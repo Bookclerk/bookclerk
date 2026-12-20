@@ -747,11 +747,21 @@ fn swapped_siblings(key: &str, from: &str, sibling: &str, to: &str) -> bool {
             .map_or(whole.len(), |slash| whole_at + slash);
         let shortened = component_end - component_start
             >= usize::try_from(bookclerk_config::MIN_MAX_FILENAME_LENGTH).unwrap_or(usize::MAX);
-        if !skipped && shortened {
+        // A shortened stretch never touches a number: part and chapter
+        // numbers (`01`, `1`) are compared whole, so `en-01` and `haw-1`
+        // stay two parts however long the names around them are.
+        let after_number = whole_at > 0 && whole[whole_at - 1].is_ascii_digit();
+        if !skipped && shortened && !after_number {
             let longer = if key_is_longer { rest } else { other_rest };
             for skip in 1..=slack.min(longer.len()) {
-                if longer[..skip].contains(&b'/') {
+                if longer[..skip]
+                    .iter()
+                    .any(|byte| *byte == b'/' || byte.is_ascii_digit())
+                {
                     break;
+                }
+                if longer.get(skip).is_some_and(u8::is_ascii_digit) {
+                    continue;
                 }
                 let next = if key_is_longer {
                     (at + skip, other_at)
@@ -2179,6 +2189,11 @@ mod tests {
             // Short sequential parts are never shortened names.
             file("hetzner", "id/en-01.mp3", FileRole::Audio, "mp3:96k", &["en"]),
             file("hetzner", "id/haw-1.mp3", FileRole::Part, "mp3:96k", &["haw"]),
+            // Long names that were never shortened keep their numbers whole.
+            file("minio", &format!("{}en-01.mp3", "A".repeat(55)), FileRole::Audio, "mp3:96k", &["en"]),
+            file("minio", &format!("{}haw-1.mp3", "A".repeat(55)), FileRole::Part, "mp3:96k", &["haw"]),
+            file("wasabi", &format!("{}en-x1.mp3", "A".repeat(55)), FileRole::Audio, "mp3:96k", &["en"]),
+            file("wasabi", &format!("{}haw-1.mp3", "A".repeat(55)), FileRole::Part, "mp3:96k", &["haw"]),
             // A folder and a file name, each shortened on its own.
             file("b2", &format!("en-{}/{} (en).mp3", "A".repeat(252), "A".repeat(246)), FileRole::Audio, "mp3:128k", &["en"]),
             file("b2", &format!("haw-{}/{} (haw).mp3", "A".repeat(251), "A".repeat(245)), FileRole::Part, "mp3:128k", &["haw"]),
