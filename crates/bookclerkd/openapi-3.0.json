@@ -76056,7 +76056,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The languages kept from a delivery with an audio stream per\nlanguage, as language codes (`en`, `es-MX`), at most 16: a copy\nthat holds one stream (MP3, Opus) is written once per language here\nthat the delivery carries. Empty keeps every language.",
+            "description": "The languages kept from a delivery with an audio stream per\nlanguage, as language codes (`en`, `es-MX`), at most 16: a copy\nthat holds one stream (MP3, Opus) is written once per language here\nthat the delivery carries; when it carries none of them, once in\nthe language of its default stream. None repeats another. Empty\nkeeps every language.",
             "example": [
               "en",
               "es"

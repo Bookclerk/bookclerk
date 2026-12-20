@@ -385,6 +385,9 @@ fn read_track_id(file: &mut File, trak: &BoxHeader) -> Result<Option<u32>> {
     let Some(tkhd) = find_child(file, trak.content_start(), trak.end(), TKHD)? else {
         return Ok(None);
     };
+    if tkhd.content_start() + 4 > tkhd.end() {
+        return Ok(None);
+    }
     file.seek(SeekFrom::Start(tkhd.content_start()))?;
     let (version, _) = read_full_box_version_flags(file)?;
     // Creation and modification times come first: 64-bit in version 1.

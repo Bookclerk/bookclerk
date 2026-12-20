@@ -46,7 +46,7 @@ impl OutputLanguage {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         {
             return Err(format!(
-                "`{tag}` is not a language code (letters, digits and `-` only)"
+                "`{tag}` is not a language code (letters, digits, `-` and `_` only)"
             ));
         }
         Ok(Self(tag.to_ascii_lowercase()))
@@ -100,12 +100,19 @@ pub fn parse_output_languages(value: &str) -> Result<Vec<OutputLanguage>, String
 }
 
 /// Checks a list read some other way (a settings document) against the
-/// same limit [`parse_output_languages`] applies.
+/// rules [`parse_output_languages`] applies: no language named twice and
+/// at most [`MAX_OUTPUT_LANGUAGES`].
 ///
 /// # Errors
 ///
-/// A message when the list names more than [`MAX_OUTPUT_LANGUAGES`].
+/// A message when the list names a language twice or more than
+/// [`MAX_OUTPUT_LANGUAGES`] languages.
 pub fn validate_output_languages(languages: &[OutputLanguage]) -> Result<(), String> {
+    for (at, language) in languages.iter().enumerate() {
+        if languages[..at].contains(language) {
+            return Err(format!("`{language}` is named twice"));
+        }
+    }
     if languages.len() > MAX_OUTPUT_LANGUAGES {
         return Err(format!(
             "at most {MAX_OUTPUT_LANGUAGES} languages, got {}",
@@ -146,6 +153,9 @@ mod tests {
             .map(|i| format!("x{i}"))
             .collect();
         assert!(parse_output_languages(&many.join(",")).is_err());
+        let twice: Vec<OutputLanguage> =
+            serde_json::from_str(r#"["en","EN"]"#).expect("each tag reads");
+        assert!(validate_output_languages(&twice).is_err());
     }
 
     #[test]

@@ -10,7 +10,8 @@
 //! callers pass explicit templates).
 
 use bookclerk_config::{
-    enforce_storage_key_limits, NamingProfile, PathLimits, ReplacementRule, ResolvedNamingTemplates,
+    enforce_storage_key_limits_keeping, NamingProfile, PathLimits, ReplacementRule,
+    ResolvedNamingTemplates,
 };
 use bookclerk_naming::{BookContext, ChapterContext, ContentKind, Contributor, Series};
 
@@ -305,7 +306,7 @@ pub fn storage_key_with_contexts(
     let mut parts = folder_parts;
     parts.push(format!("{file}.{ext}"));
     let key = parts.join("/");
-    let limited = enforce_storage_key_limits(&key, path_limits);
+    let limited = enforce_storage_key_limits_keeping(&key, path_limits, &language_suffix(file_ctx));
     if limited != key {
         tracing::debug!(
             original = %key,
@@ -385,7 +386,7 @@ pub fn chapter_storage_key_with_folder(
     } else {
         format!("{}/{file}.{ext}", folder_parts.join("/"))
     };
-    let limited = enforce_storage_key_limits(&key, path_limits);
+    let limited = enforce_storage_key_limits_keeping(&key, path_limits, &language_suffix(file_ctx));
     if limited != key {
         tracing::debug!(
             original = %key,
@@ -394,6 +395,16 @@ pub fn chapter_storage_key_with_folder(
         );
     }
     limited
+}
+
+/// The ` (<language>)` suffix a copy written once per language ends its file
+/// names with, kept whole when a long name is shortened so the languages'
+/// files stay apart; empty for a copy in no one language.
+fn language_suffix(ctx: &NamingContext) -> String {
+    ctx.language
+        .as_deref()
+        .map(|language| format!(" ({language})"))
+        .unwrap_or_default()
 }
 
 /// Expand a folder template into hardened, non-empty path segments.
@@ -649,6 +660,52 @@ mod tests {
         }
         assert!(key.contains("[B00X]"));
         assert!(key.ends_with(".m4b"));
+    }
+
+    #[test]
+    fn a_shortened_name_keeps_its_language() {
+        let file_template = format!("{} (<language>)", profile_defaults().file);
+        let keys: Vec<String> = ["en", "es"]
+            .iter()
+            .map(|language| {
+                let ctx = NamingContext {
+                    asin: "B00X".into(),
+                    title: "A".repeat(300),
+                    authors: Some("Jane Doe".into()),
+                    language: Some((*language).to_owned()),
+                    ..Default::default()
+                };
+                let key = storage_key_with_rules(
+                    &ctx,
+                    None,
+                    Some(&file_template),
+                    "mp3",
+                    &bookclerk_config::posix_replacement_characters(),
+                );
+                let file = key.rsplit('/').next().unwrap_or_default();
+                assert!(file.len() <= 255, "{file}");
+                assert!(file.ends_with(&format!(" ({language}).mp3")), "{file}");
+                let mut chapter_ctx = ctx.clone();
+                chapter_ctx.title = "B".repeat(300);
+                let chapter = chapter_storage_key_with_folder(
+                    &chapter_ctx,
+                    &chapter_ctx,
+                    None,
+                    Some("<title> - <ch#> (<language>)"),
+                    &[],
+                    1,
+                    "Intro",
+                    "mp3",
+                    PathLimits::default(),
+                );
+                assert!(
+                    chapter.ends_with(&format!(" ({language}).mp3")),
+                    "{chapter}"
+                );
+                key
+            })
+            .collect();
+        assert_ne!(keys[0], keys[1]);
     }
 
     #[test]

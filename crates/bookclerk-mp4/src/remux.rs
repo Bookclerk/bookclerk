@@ -177,13 +177,22 @@ pub fn remux_progressive(
     let output = crate::fs_path::validated(output)?;
     let mp4 = parse_mp4(&input)?;
     if let Some(wanted) = opts.track {
-        if !std::iter::once(&mp4.audio)
+        let matching = std::iter::once(&mp4.audio)
             .chain(&mp4.more_audio)
-            .any(|track| track.track_id == Some(wanted))
-        {
-            return Err(Mp4Error::container(format!(
-                "no audio track with id {wanted} to keep"
-            )));
+            .filter(|track| track.track_id == Some(wanted))
+            .count();
+        match matching {
+            0 => {
+                return Err(Mp4Error::container(format!(
+                    "no audio track with id {wanted} to keep"
+                )))
+            }
+            1 => {}
+            _ => {
+                return Err(Mp4Error::container(format!(
+                    "{matching} audio tracks share id {wanted}; which to keep is ambiguous"
+                )))
+            }
         }
     }
 

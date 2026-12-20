@@ -60,7 +60,10 @@ store sells today.
    track. See [the shared MP4 code](../server/media.md#the-shared-mp4-code).
    For each language, a copy of one stream is made from that stream
    copied out of its MP4 alone, so packaging sees a delivery of one
-   stream; a file name that does not say the language gains it. See
+   stream; a file name that does not say the language gains it, and
+   each file's tags name its language, so the library reads a file in
+   another language than the book's as that language's version rather
+   than a further part of the copy. See
    [One file per language](../server/output.md#one-file-per-language).
    Streams in an Ogg file are not yet copied apart.)
    Until every copy keeps every stream, an acquire whose library

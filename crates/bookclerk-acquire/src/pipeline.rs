@@ -2190,7 +2190,9 @@ impl<'a> ExtraCopies<'a> {
     /// still present, or, for an untracked title or a file recorded before
     /// copies were named, when its planned key is. A destination that
     /// cannot answer lacks it, so the write there fails or succeeds on its
-    /// own.
+    /// own. A copy made once per language (MP3 or Opus) on a destination
+    /// whose copy is pending is missing: one language's file may be stored
+    /// and another's not.
     async fn missing_on(
         &self,
         library: &LibraryStore,
@@ -2206,6 +2208,19 @@ impl<'a> ExtraCopies<'a> {
             let Some(copy_dest) = target.destinations.destination(&dest.id) else {
                 continue;
             };
+            // A copy made once per language can be partly stored (one
+            // language written, the next failed), and one stored file
+            // cannot tell: where the destination's copy is pending, it is
+            // made again from the store's delivery.
+            if pending && crate::languages::holds_one_stream(target.copy.format) {
+                tracing::info!(
+                    asin = %req.asin,
+                    destination = %dest.id,
+                    copy = %target.copy,
+                    "a copy made per language may be incomplete; fetching it again"
+                );
+                return true;
+            }
             let mut there = false;
             for file in self.recorded.iter().filter(|file| {
                 file.destination == dest.id.as_str()
@@ -4199,9 +4214,10 @@ async fn store_plain_fetch(
 
     // Prefer Audible catalog cover when enrichment matched an ASIN.
     let cover_path = catalog.cover_path.clone().or(plain.cover_path.clone());
-    if req.options.fixup_metadata && !will_split {
+    if writes_tags(req) && !will_split {
         let fixed = work_dir.join(format!("{}.fixed.{}", status_key(req), ext));
-        match fixup_audiobook(
+        match fixup_audiobook(tags_to_write(
+            req,
             build_fixup_request(
                 library,
                 req,
@@ -4214,7 +4230,7 @@ async fn store_plain_fetch(
                 &catalog,
             )
             .await,
-        )
+        ))
         .await
         {
             Ok(outcome) => acquired_path = outcome.output,
@@ -4266,10 +4282,11 @@ async fn store_plain_fetch(
                 chapter_path = mp3_path;
                 chapter_ext = "mp3".to_string();
             }
-            if req.options.fixup_metadata {
+            if writes_tags(req) {
                 let fixed = chapter_path.with_extension(format!("fixed.{}", ext));
                 let chapter_chapters = vec![(ch.title.clone(), 0u64)];
-                match fixup_audiobook(
+                match fixup_audiobook(tags_to_write(
+                    req,
                     build_fixup_request(
                         library,
                         req,
@@ -4282,7 +4299,7 @@ async fn store_plain_fetch(
                         &catalog,
                     )
                     .await,
-                )
+                ))
                 .await
                 {
                     Ok(outcome) => chapter_path = outcome.output,
@@ -5590,8 +5607,73 @@ async fn build_fixup_request(
         asin,
         isbn,
         description: catalog.description.clone(),
-        language: catalog.language.clone(),
+        // A copy of one language's stream says that language, so the
+        // library tells it from the copy's parts when it reads it back.
+        language: req
+            .options
+            .stream_language
+            .clone()
+            .or_else(|| catalog.language.clone()),
         tool: Some(bookclerk_tool_tag()),
+    }
+}
+
+/// True when a packaged file gets tags written: the library embeds them
+/// (`fixup_metadata`), or the file is one language's copy of a delivery
+/// in several, which must say its language for the library to tell it
+/// from the copy's parts.
+fn writes_tags(req: &AcquireRequest) -> bool {
+    req.options.fixup_metadata || req.options.stream_language.is_some()
+}
+
+/// The tags written to a packaged file: all of `request` where the
+/// library embeds tags, else only its title and language
+/// ([`writes_tags`]).
+fn tags_to_write(req: &AcquireRequest, request: FixupRequest) -> FixupRequest {
+    if req.options.fixup_metadata {
+        return request;
+    }
+    let FixupRequest {
+        input,
+        output,
+        title,
+        language,
+        tool,
+        author: _,
+        narrator: _,
+        cover: _,
+        chapters: _,
+        replace_chapters: _,
+        subtitle: _,
+        publisher: _,
+        year: _,
+        genre: _,
+        series: _,
+        series_index: _,
+        asin: _,
+        isbn: _,
+        description: _,
+    } = request;
+    FixupRequest {
+        input,
+        output,
+        title,
+        author: None,
+        narrator: None,
+        cover: None,
+        chapters: Vec::new(),
+        replace_chapters: false,
+        subtitle: None,
+        publisher: None,
+        year: None,
+        genre: None,
+        series: None,
+        series_index: None,
+        asin: None,
+        isbn: None,
+        description: None,
+        language,
+        tool,
     }
 }
 
@@ -5851,6 +5933,9 @@ async fn base_folder_naming_ctx(
             Some(id) => Some(id.clone()),
             None => bookclerk_library::call_number(&parent.edition_id),
         },
+        // The language is the copy's, not the parent's: a folder template
+        // that names it keeps each language's files apart.
+        language: episode.language,
         ..Default::default()
     }
 }
@@ -10568,6 +10653,50 @@ mod tests {
         ));
     }
 
+    /// A per-language copy on a destination whose copy is pending is owed
+    /// again even when one of its files is stored, since another
+    /// language's file may have failed; a settled one is not.
+    #[tokio::test]
+    async fn a_pending_per_language_copy_is_made_again() {
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let puts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let destinations = title_named_destinations(&tmp.path().join("local"), puts.clone());
+        let dest = destinations.primary_destination();
+        let mut req = edition_req(tmp.path(), "job".into(), "B00LANG001", "user-1");
+        req.options = dest.options.clone();
+        let copies = vec![CopyTarget {
+            copy: output_copy("mp3:64k"),
+            destinations: title_named_destinations(&tmp.path().join("local"), puts),
+            when: CopyWhen::Always,
+        }];
+        let tracked = |pending: Vec<DestinationId>| StoredCopies::Tracked {
+            edition: "an-edition".into(),
+            present: Vec::new(),
+            held: Vec::new(),
+            pending,
+            complete: false,
+        };
+        // The first language's file is stored where the copy's key lies.
+        let copy_req = request_for_destination(&req, dest);
+        let ext = fallback_audio_ext(&copy_req.options);
+        let key = planned_storage_key_for(&store, &copy_req, ext).await;
+        let local = tmp.path().join("local").join(&key);
+        std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+        std::fs::write(&local, b"one language").unwrap();
+        let settled = ExtraCopies::of(&store, &copies, &req, &tracked(Vec::new()))
+            .await
+            .unwrap();
+        assert!(!settled.missing_on(&store, &req, dest).await, "stored");
+        let pending = ExtraCopies::of(&store, &copies, &req, &tracked(vec![dest.id.clone()]))
+            .await
+            .unwrap();
+        assert!(
+            pending.missing_on(&store, &req, dest).await,
+            "a pending per-language copy may lack a language"
+        );
+    }
+
     /// The confined tag reader tells a delivered file with several audio
     /// streams from one with a single stream.
     #[tokio::test]
@@ -10675,8 +10804,7 @@ mod tests {
     }
 
     /// A real AAC M4B with two tracks of silence, the first two seconds in
-    /// no language and the second half as long in Spanish
-    /// ([`ProgressiveFixture`]'s languages).
+    /// English and the second half as long in Spanish.
     ///
     /// [`ProgressiveFixture`]: bookclerk_mp4::fixture::ProgressiveFixture
     fn two_language_m4b(path: &Path) {
@@ -10709,6 +10837,12 @@ mod tests {
         .with_more_audio(samples[..samples.len() / 2].to_vec())
         .write(path)
         .unwrap();
+        // The fixture's first track is "und"; make it English. Its `mdhd`
+        // (version 0) holds the packed code 20 bytes into its body.
+        let mut bytes = std::fs::read(path).unwrap();
+        let mdhd = bytes.windows(4).position(|w| w == b"mdhd").unwrap();
+        bytes[mdhd + 24..mdhd + 26].copy_from_slice(&0x15c7u16.to_be_bytes());
+        std::fs::write(path, bytes).unwrap();
     }
 
     /// Every file under `root`, at any depth.
@@ -10730,8 +10864,9 @@ mod tests {
 
     /// Stores an MP3 library's copies of a two-language delivery with
     /// `languages` kept, and returns the MP3 files written, by name, each
-    /// with its size in bytes.
-    async fn mp3_copies_of_two_languages(languages: &str) -> Vec<(String, u64)> {
+    /// with its size in bytes, and the names of those the library records
+    /// as another language's recording of the copy rather than a part.
+    async fn mp3_copies_of_two_languages(languages: &str) -> (Vec<(String, u64)>, Vec<String>) {
         media_in_process();
         let store = test_store().await;
         let uuid = edition_book(&store, "B00TWOLANG", "user-1", "Duo", None).await;
@@ -10793,7 +10928,15 @@ mod tests {
             })
             .collect();
         names.sort();
-        names
+        let edition = store.edition_of_holding(&uuid).await.unwrap().unwrap();
+        let mut others: Vec<String> = bookclerk_library::other_language_files(
+            &store.edition_audio_files(&edition).await.unwrap(),
+        )
+        .into_iter()
+        .map(|(_, key)| key.rsplit('/').next().unwrap().to_owned())
+        .collect();
+        others.sort();
+        (names, others)
     }
 
     /// An MP3 holds one stream, so a delivery in two languages gets an MP3
@@ -10802,16 +10945,22 @@ mod tests {
     /// name stays as it would be for a delivery of one language.
     #[tokio::test]
     async fn each_kept_language_of_a_delivery_gets_its_own_mp3() {
-        let written = mp3_copies_of_two_languages("").await;
+        let (written, others) = mp3_copies_of_two_languages("").await;
+        assert_eq!(others, ["Twin (es).mp3"], "the second language is no part");
         let names: Vec<&str> = written.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(names, ["Twin (es).mp3", "Twin (und).mp3"]);
+        assert_eq!(names, ["Twin (en).mp3", "Twin (es).mp3"]);
         assert!(
-            written[0].1 < written[1].1,
+            written[1].1 < written[0].1,
             "Spanish is the shorter track: {written:?}"
         );
 
-        let kept = mp3_copies_of_two_languages("spa").await;
-        assert_eq!(kept, vec![("Twin.mp3".to_string(), written[0].1)]);
+        let (kept, others) = mp3_copies_of_two_languages("spa").await;
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(kept[0].0, "Twin.mp3");
+        // The Spanish audio, less the tags a file named for its language
+        // carries.
+        assert!(kept[0].1 < written[0].1, "{kept:?} {written:?}");
+        assert!(others.is_empty());
     }
 
     /// With companion PDFs on, a destination that takes only an extra copy

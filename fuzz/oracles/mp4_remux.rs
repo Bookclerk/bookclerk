@@ -11,7 +11,8 @@
 //!   after another in track order.
 //!
 //! A remux asked for one track by its `tkhd` id (a copy of one language)
-//! is held to the same checks against the input tracks with that id.
+//! succeeds only when exactly one input track has that id, and is held to
+//! the same checks against that track.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -51,10 +52,16 @@ pub fn check(input: &Path, output: &Path) {
         trim: None,
         track: Some(wanted),
     };
+    let named = tracks()
+        .filter(|track| track.track_id == Some(wanted))
+        .count();
     if remux_progressive(input, output, &one, &mut CopySamples).is_ok() {
+        // An id two tracks share is refused, so a kept track is the one.
+        assert_eq!(named, 1, "a track id two tracks share is refused");
         let expected: Vec<&AudioTrack> = tracks()
             .filter(|track| track.track_id == Some(wanted) && !track.samples.is_empty())
             .collect();
+        assert!(expected.len() <= 1, "one named track at most");
         compare(input, output, &expected);
     }
 }

@@ -624,6 +624,13 @@ input_from = "operator"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.output_languages]
+crate = "bookclerk-config"
+boundary = "The languages a library keeps from a delivery with several audio streams: the languages array of PUT /api/config/domains/core.output and the stored core.output document, and the output.languages setting"
+input_from = "operator"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.destination_id]
 crate = "bookclerk-config"
 boundary = "A destination id another node sends: an acquire plan's PlanDestination.id and upload records naming the owner's storage plugin instances"

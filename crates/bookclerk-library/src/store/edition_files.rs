@@ -572,6 +572,63 @@ impl ProbedAudioFile {
     }
 }
 
+/// The audio files among `files` that are another language's recording
+/// of their copy, not parts of it. An MP3 or Opus copy of a delivery with
+/// a stream per language is stored once per language beside the first,
+/// each file saying its language, so on one destination and in one copy
+/// an audio file of a single stream in another language than the copy's
+/// reference file is left out of the copy's playing order and the files
+/// it offers. The reference is the copy's primary audio
+/// ([`FileRole::Audio`]), or for a copy split by chapter (none), the
+/// chapter file first by key.
+///
+/// # Returns
+///
+/// The `(destination, storage key)` of each such file; empty when no copy
+/// holds files in two languages, or the reference's language is unknown.
+#[must_use]
+pub fn other_language_files(
+    files: &[ProbedAudioFile],
+) -> std::collections::HashSet<(String, String)> {
+    let sole = |file: &ProbedAudioFile| match file.streams.as_slice() {
+        [stream] => stream.language.clone(),
+        _ => None,
+    };
+    let audio = |file: &&ProbedAudioFile| {
+        matches!(file.role, FileRole::Audio | FileRole::Part | FileRole::Chapter)
+    };
+    let mut groups: std::collections::BTreeMap<_, Vec<&ProbedAudioFile>> =
+        std::collections::BTreeMap::new();
+    for file in files.iter().filter(audio) {
+        groups
+            .entry((file.destination.as_str(), file.copy.as_ref().map(ToString::to_string)))
+            .or_default()
+            .push(file);
+    }
+    let mut others = std::collections::HashSet::new();
+    for group in groups.values() {
+        let mut primaries = group.iter().filter(|file| file.role == FileRole::Audio);
+        let reference = match (primaries.next(), primaries.next()) {
+            (Some(primary), None) => Some(*primary),
+            (Some(_), Some(_)) => None,
+            (None, _) => group
+                .iter()
+                .filter(|file| file.role == FileRole::Chapter)
+                .min_by(|a, b| a.storage_key.cmp(&b.storage_key))
+                .copied(),
+        };
+        let Some(language) = reference.and_then(sole) else {
+            continue;
+        };
+        for file in group {
+            if sole(file).is_some_and(|other| other != language) {
+                others.insert((file.destination.clone(), file.storage_key.clone()));
+            }
+        }
+    }
+    others
+}
+
 /// Stream rows grouped by the file and probe that wrote them:
 /// `(destination, storage key, probed_at)` to the rows in stream order.
 type StreamsByProbe =
@@ -1906,6 +1963,61 @@ mod tests {
         assert!(AudioStream::are_well_formed(&several));
         let empty = AudioStream::all_from_tags(&[stream(0, true, Some(0))], None);
         assert_eq!(empty[0].duration_ms, None);
+    }
+
+    #[test]
+    fn a_copys_recording_in_another_language_is_not_a_part() {
+        let file = |destination: &str, key: &str, role, copy: &str, languages: &[&str]| {
+            ProbedAudioFile {
+                destination: destination.into(),
+                storage_key: key.into(),
+                role,
+                copy: bookclerk_config::OutputCopy::parse(copy).ok(),
+                probe: None,
+                streams: languages
+                    .iter()
+                    .enumerate()
+                    .map(|(at, language)| AudioStream {
+                        track_ref: u32::try_from(at).unwrap_or(0),
+                        language: Some((*language).to_owned()),
+                        name: None,
+                        role: bookclerk_tags::StreamRole::Main,
+                        is_default: at == 0,
+                        alt_group: None,
+                        codec: None,
+                        format: bookclerk_tags::AudioFormat::default(),
+                        bitrate_kbps: None,
+                        duration_ms: None,
+                    })
+                    .collect(),
+            }
+        };
+        let files = [
+            file("local", "T (en).mp3", FileRole::Audio, "mp3:64k", &["en"]),
+            file("local", "T (es).mp3", FileRole::Part, "mp3:64k", &["es"]),
+            // A part in the primary's language, another copy, another
+            // destination, a file of two streams, an unprobed file.
+            file("local", "T 2.mp3", FileRole::Part, "mp3:64k", &["en"]),
+            file("local", "m4b/T.m4b", FileRole::Audio, "m4b:original", &["fr"]),
+            file("s3", "T (es).mp3", FileRole::Part, "mp3:96k", &["es"]),
+            file("local", "T both.mp3", FileRole::Part, "mp3:64k", &["en", "es"]),
+            file("local", "T 3.mp3", FileRole::Part, "mp3:64k", &[]),
+            // A copy split by chapter, in two languages.
+            file("local", "c/T (en) 01.mp3", FileRole::Chapter, "mp3_chapters:64k", &["en"]),
+            file("local", "c/T (es) 01.mp3", FileRole::Chapter, "mp3_chapters:64k", &["es"]),
+        ];
+        let others = other_language_files(&files);
+        assert_eq!(
+            others,
+            std::collections::HashSet::from([
+                ("local".to_owned(), "T (es).mp3".to_owned()),
+                ("local".to_owned(), "c/T (es) 01.mp3".to_owned()),
+            ])
+        );
+        assert!(
+            other_language_files(&files[1..3]).is_empty(),
+            "parts with no primary are not judged"
+        );
     }
 
     #[test]

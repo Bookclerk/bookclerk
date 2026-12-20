@@ -277,6 +277,7 @@ pub use store::{
         WorkEnrichment,
     },
     listening::{ListeningIdentifiers, ListeningMatch, ListeningProgressWrite},
+    other_language_files,
     overrides::{ConflictCursor, PinOutcome, ResolutionConflict, MAX_CONFLICT_PAGE},
     pacing::{AccountPaceState, DownloadId, DownloadStarter},
     personal_merge::{

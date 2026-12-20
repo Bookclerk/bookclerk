@@ -781,8 +781,12 @@ MP3, chapter-split MP3 or Opus copy is written once per language, from
 that language's best stream: a reading before a commentary or an audio
 description, then the file's default stream, then the highest stated
 bitrate. A language only some parts of a multi-part book carry is not
-written. A delivery whose streams are all one language (two qualities,
-say) gets one file, from the best of them.
+written; when no language runs through every part, one copy is written
+from each part's default stream, as a player would play the delivery. A
+delivery whose streams are all one language (two qualities, say) gets
+one file, from the best of them. When one language's file is stored and
+another's fails, the copy stays pending on that destination and the next
+acquire of the book writes every language again.
 
 `output.languages` narrows which languages are kept. It takes language
 codes, comma-separated (`en`, `es-MX` and `spa` all work; at most 16).
@@ -798,7 +802,18 @@ name: the naming templates' `<language>` tag renders the stream's
 language (`es`), and when neither the folder template nor the file
 template uses it, the file name ends with it (`Title (es).mp3`). A
 stream that names no language reads as `und`. When only one language is
-written, `<language>` is empty and names stay as they were.
+written, `<language>` is empty and names stay as they were. A name too
+long for the destination is shortened before its language, never through
+it, so the languages' files stay apart.
+
+Each file also carries its language in its tags (`TLAN` in an MP3, a
+`LANGUAGE` comment in an Opus file), even with metadata fix-up off. The
+library reads it back: the copy's file in the book's own language (or,
+for chapter-split copies, the language of its first chapter) is the
+copy, and a file in another language is that language's version, not a
+further part, so playback, chapter checks and copy offers use only the
+book's language. A stream with no language (`und`) can't be told apart
+this way and is listed as another part of the copy.
 
 A destination counts as holding a book only when it holds every copy it
 takes. When a copy failed after the main output was stored, the next

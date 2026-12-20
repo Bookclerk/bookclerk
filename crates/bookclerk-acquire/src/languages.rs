@@ -106,7 +106,8 @@ fn best<'a>(candidates: &[&'a AudioStream]) -> Option<&'a AudioStream> {
 /// cannot copy apart (the safety-net `original` copy keeps them).
 /// Otherwise one plan per language, the default stream's language first:
 /// each language every file carries, narrowed to `keep` when that leaves
-/// any, else the default stream's language alone.
+/// any, else the default stream's language alone. When no language runs
+/// through every file, one plan of each file's default stream.
 pub(crate) fn plan_languages(
     files: &[DeliveredFile],
     keep: &[OutputLanguage],
@@ -157,7 +158,26 @@ pub(crate) fn plan_languages(
         })
         .collect();
     if plans.is_empty() {
-        return None;
+        // No language runs through every file (one part in English and
+        // Spanish, the next in German and French): no copy can be one
+        // language throughout, so it is made from each file's default
+        // stream, as a player would play the delivery.
+        let tracks = files
+            .iter()
+            .map(|file| match file.streams.as_slice() {
+                [_] => Some(None),
+                streams => streams
+                    .iter()
+                    .find(|stream| stream.is_default)
+                    .or_else(|| streams.first())
+                    .and_then(|stream| u32::try_from(stream.track_ref).ok())
+                    .map(Some),
+            })
+            .collect::<Option<Vec<Option<u32>>>>()?;
+        return Some(vec![LanguagePlan {
+            language: None,
+            tracks,
+        }]);
     }
     if !keep.is_empty() {
         let keep: Vec<String> = keep.iter().map(kept_language).collect();
@@ -380,6 +400,24 @@ mod tests {
             Some(vec![LanguagePlan {
                 language: None,
                 tracks: vec![Some(1), None, None],
+            }])
+        );
+    }
+
+    #[test]
+    fn parts_sharing_no_language_play_their_default_streams() {
+        let mut german = stream(4, Some("de"));
+        german.is_default = true;
+        let files = [
+            mp4(vec![stream(1, Some("en")), stream(2, Some("es"))]),
+            mp4(vec![stream(3, Some("fr")), german]),
+            mp4(vec![stream(5, Some("it"))]),
+        ];
+        assert_eq!(
+            plan_languages(&files, &keep("en")),
+            Some(vec![LanguagePlan {
+                language: None,
+                tracks: vec![Some(1), Some(4), None],
             }])
         );
     }

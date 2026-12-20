@@ -138,7 +138,8 @@ pub use overrides::{
     apply_config_updates, apply_config_updates_from_path, apply_setting_overrides,
 };
 pub use path_limits::{
-    enforce_storage_key_limits, path_len, truncate_filename_stem, truncate_path_component,
+    enforce_storage_key_limits, enforce_storage_key_limits_keeping, path_len,
+    truncate_filename_stem, truncate_filename_stem_keeping, truncate_path_component,
     PathLengthMeasure, PathLimits, DEFAULT_MAX_FILENAME_LENGTH, MAX_HOST_KEY_BYTES,
 };
 pub use paths::{

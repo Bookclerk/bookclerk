@@ -356,6 +356,45 @@ fn one_track_named_by_its_id_is_kept_alone() {
 
     let err = remux_progressive(&input, &output, &only(7), &mut CopySamples).unwrap_err();
     assert!(matches!(err, Mp4Error::Container(_)), "{err}");
+
+    // Two tracks with one id: which to keep is ambiguous, so none is.
+    let mut bytes = std::fs::read(&input).unwrap();
+    let second = bytes
+        .windows(4)
+        .enumerate()
+        .filter(|(_, w)| w == b"tkhd")
+        .nth(1)
+        .map(|(at, _)| at)
+        .unwrap();
+    // Version 0: the id follows the version/flags and two 32-bit times.
+    bytes[second + 16..second + 20].copy_from_slice(&1u32.to_be_bytes());
+    std::fs::write(&input, &bytes).unwrap();
+    let parsed = parse_mp4(&input).unwrap();
+    assert_eq!(parsed.more_audio[0].track_id, Some(1));
+    let err = remux_progressive(&input, &output, &only(1), &mut CopySamples).unwrap_err();
+    assert!(matches!(err, Mp4Error::Container(_)), "{err}");
+    assert!(err.to_string().contains("ambiguous"), "{err}");
+}
+
+/// A `tkhd` too short to hold even its version names no track id; the
+/// file still parses.
+#[test]
+fn a_short_track_header_names_no_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.m4b");
+    ProgressiveFixture::with_generated_samples(4)
+        .write(&input)
+        .unwrap();
+    let mut bytes = std::fs::read(&input).unwrap();
+    let tkhd = bytes.windows(4).position(|w| w == b"tkhd").unwrap() - 4;
+    let size = u32::from_be_bytes(bytes[tkhd..tkhd + 4].try_into().unwrap());
+    // The `tkhd` keeps only its 8-byte header; a `free` box fills the rest.
+    bytes[tkhd..tkhd + 4].copy_from_slice(&8u32.to_be_bytes());
+    bytes[tkhd + 8..tkhd + 12].copy_from_slice(&(size - 8).to_be_bytes());
+    bytes[tkhd + 12..tkhd + 16].copy_from_slice(b"free");
+    std::fs::write(&input, &bytes).unwrap();
+    let parsed = parse_mp4(&input).unwrap();
+    assert_eq!(parsed.audio.track_id, None);
 }
 
 /// Two languages in no alternate group would both play at once; the output
