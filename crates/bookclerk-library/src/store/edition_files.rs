@@ -650,9 +650,13 @@ pub fn other_language_files(
             let Some(other) = sole(file).filter(|other| *other != language) else {
                 continue;
             };
-            if language_siblings(&file.storage_key, &other, &language)
+            let swapped = language_siblings(&file.storage_key, &other, &language)
                 .iter()
-                .any(|sibling| keys_in_language.contains(sibling))
+                .any(|sibling| keys_in_language.contains(sibling));
+            if swapped
+                || keys_in_language
+                    .iter()
+                    .any(|key| shortened_siblings(&file.storage_key, &other, key, &language))
             {
                 others.insert((file.destination.clone(), file.storage_key.clone()));
             }
@@ -699,6 +703,50 @@ fn language_siblings(key: &str, from: &str, to: &str) -> Vec<String> {
         siblings.push(swap(&apart));
     }
     siblings
+}
+
+/// True when `key` (in language `from`) and `sibling` (a stored key in
+/// language `to`, lowercased) are one name shortened to the same limit
+/// around codes of different lengths: after an occurrence of each code
+/// they end alike, and before it one is the other cut by at most the
+/// codes' difference in length (`Title… (en).mp3` beside
+/// `Title… (haw).mp3`, one character shorter).
+fn shortened_siblings(key: &str, from: &str, sibling: &str, to: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    let from = from.to_ascii_lowercase();
+    let to = to.to_ascii_lowercase();
+    if from.is_empty() || to.is_empty() || from.len() == to.len() {
+        return false;
+    }
+    let slack = from.len().abs_diff(to.len());
+    key.match_indices(&from).any(|(at, _)| {
+        let (head, tail) = (&key[..at], &key[at + from.len()..]);
+        sibling.match_indices(&to).any(|(other_at, _)| {
+            let (other_head, other_tail) =
+                (&sibling[..other_at], &sibling[other_at + to.len()..]);
+            // What sits just before each code (` (`) is kept by both; the
+            // shortening happened before it.
+            let common: usize = head
+                .chars()
+                .rev()
+                .zip(other_head.chars().rev())
+                .take_while(|(a, b)| a == b)
+                .map(|(a, _)| a.len_utf8())
+                .sum();
+            let (head, other_head) = (
+                &head[..head.len() - common],
+                &other_head[..other_head.len() - common],
+            );
+            let (short, long) = if head.len() <= other_head.len() {
+                (head, other_head)
+            } else {
+                (other_head, head)
+            };
+            tail == other_tail
+                && long.len() - short.len() <= slack
+                && long.starts_with(short.trim_end())
+        })
+    })
 }
 
 /// Stream rows grouped by the file and probe that wrote them:
@@ -2096,6 +2144,12 @@ mod tests {
             // A tag against other letters.
             file("r2", "Book-enaudio.mp3", FileRole::Audio, "mp3:64k", &["en"]),
             file("r2", "Book-esaudio.mp3", FileRole::Part, "mp3:64k", &["es"]),
+            // A non-ASCII title next to the code.
+            file("gcs", "ü (en).mp3", FileRole::Audio, "mp3:96k", &["en"]),
+            file("gcs", "aü (haw).mp3", FileRole::Part, "mp3:96k", &["haw"]),
+            // Codes of different lengths shorten the title differently.
+            file("gcs", &format!("{} (en).mp3", "a".repeat(246)), FileRole::Audio, "mp3:64k", &["en"]),
+            file("gcs", &format!("{} (haw).mp3", "a".repeat(245)), FileRole::Part, "mp3:64k", &["haw"]),
             // A title word that spells the other language's code.
             file("b2", "Todo es posible (en).mp3", FileRole::Audio, "mp3:64k", &["en"]),
             file("b2", "Todo es posible (es).mp3", FileRole::Part, "mp3:64k", &["es"]),
@@ -2109,6 +2163,8 @@ mod tests {
                 ("s3".to_owned(), "t/es/T.opus".to_owned()),
                 ("b2".to_owned(), "Todo es posible (es).mp3".to_owned()),
                 ("r2".to_owned(), "Book-esaudio.mp3".to_owned()),
+                ("gcs".to_owned(), format!("{} (haw).mp3", "a".repeat(245))),
+                ("gcs".to_owned(), "aü (haw).mp3".to_owned()),
             ])
         );
         assert!(
