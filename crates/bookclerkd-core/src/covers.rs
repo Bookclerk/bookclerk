@@ -2018,7 +2018,7 @@ pub async fn acquire_metadata(state: &crate::api::AppState) -> bookclerk_acquire
         }))
 }
 
-/// Fingerprints up to [`BACKFILL_PER_PASS`] covers this node cached before
+/// Fingerprints up to 32 covers (`BACKFILL_PER_PASS`) this node cached before
 /// their fingerprints were recorded; the `cache_sweep` job calls it after
 /// the eviction sweep.
 ///
