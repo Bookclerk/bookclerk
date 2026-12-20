@@ -677,7 +677,8 @@ pub fn other_language_files(
 /// back to a character boundary), anywhere in each folder and file
 /// name, each shortened on its own: before a swapped code, or before an
 /// end both share (the extension, a kept ` [<id>]`). At least one code
-/// must still be swapped. That one stretch may be
+/// must still be swapped, and only a name long enough to have met a limit
+/// (at least `MIN_MAX_FILENAME_LENGTH` bytes) counts as shortened. That one stretch may be
 /// skipped (`Title… (en).mp3` beside `Title (haw).mp3`,
 /// `en-Title….mp3` beside `haw-Title.mp3`).
 fn swapped_siblings(key: &str, from: &str, sibling: &str, to: &str) -> bool {
@@ -728,7 +729,25 @@ fn swapped_siblings(key: &str, from: &str, sibling: &str, to: &str) -> bool {
                 pending.push((at + 1, other_at + 1, swapped, skipped));
             }
         }
-        if !skipped {
+        // Only a name long enough to have met a limit (none is below
+        // `MIN_MAX_FILENAME_LENGTH`) was shortened: short names such as
+        // `en-01.mp3` and `haw-1.mp3` keep every character.
+        let (whole, whole_at) = if key_is_longer {
+            (key, at)
+        } else {
+            (sibling, other_at)
+        };
+        let component_start = whole[..whole_at]
+            .iter()
+            .rposition(|b| *b == b'/')
+            .map_or(0, |slash| slash + 1);
+        let component_end = whole[whole_at..]
+            .iter()
+            .position(|b| *b == b'/')
+            .map_or(whole.len(), |slash| whole_at + slash);
+        let shortened = component_end - component_start
+            >= usize::try_from(bookclerk_config::MIN_MAX_FILENAME_LENGTH).unwrap_or(usize::MAX);
+        if !skipped && shortened {
             let longer = if key_is_longer { rest } else { other_rest };
             for skip in 1..=slack.min(longer.len()) {
                 if longer[..skip].contains(&b'/') {
@@ -2157,6 +2176,9 @@ mod tests {
             // One leading code, the name cut before a kept id.
             file("r2", &format!("en-{} [B0X].mp3", "A".repeat(242)), FileRole::Audio, "mp3:96k", &["en"]),
             file("r2", &format!("haw-{} [B0X].mp3", "A".repeat(241)), FileRole::Part, "mp3:96k", &["haw"]),
+            // Short sequential parts are never shortened names.
+            file("hetzner", "id/en-01.mp3", FileRole::Audio, "mp3:96k", &["en"]),
+            file("hetzner", "id/haw-1.mp3", FileRole::Part, "mp3:96k", &["haw"]),
             // A folder and a file name, each shortened on its own.
             file("b2", &format!("en-{}/{} (en).mp3", "A".repeat(252), "A".repeat(246)), FileRole::Audio, "mp3:128k", &["en"]),
             file("b2", &format!("haw-{}/{} (haw).mp3", "A".repeat(251), "A".repeat(245)), FileRole::Part, "mp3:128k", &["haw"]),

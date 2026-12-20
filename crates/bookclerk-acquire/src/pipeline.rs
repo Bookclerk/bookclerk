@@ -2154,11 +2154,20 @@ fn languages_vary(files: &[bookclerk_library::ProbedAudioFile]) -> bool {
     // One language is shown only by a file known to hold what the delivery
     // held in it: a per-language file (checked above) or an `original`
     // copy. A packaged M4B alone may keep only each part's first stream.
+    // An `original` with a stream of no known language may hold another.
+    let known = |stream: &bookclerk_library::AudioStream| {
+        stream
+            .language
+            .as_deref()
+            .is_some_and(|language| !language.eq_ignore_ascii_case("und"))
+    };
     let witnessed = files.iter().any(|file| {
-        file.copy.as_ref().is_some_and(|copy| {
-            crate::languages::holds_one_stream(copy.format)
-                || copy.format == bookclerk_config::CopyFormat::Original
-        }) && !file.streams.is_empty()
+        !file.streams.is_empty()
+            && file.copy.as_ref().is_some_and(|copy| {
+                crate::languages::holds_one_stream(copy.format)
+                    || (copy.format == bookclerk_config::CopyFormat::Original
+                        && file.streams.iter().all(known))
+            })
     });
     languages.len() > 1 || !witnessed
 }
@@ -10987,10 +10996,15 @@ mod tests {
         assert!(languages_vary(&[]), "nothing recorded to tell");
         // A packaged M4B alone may have kept one stream of several.
         assert!(languages_vary(&[file(&["en"])]));
-        let mut original = file(&["EN", "und"]);
+        let mut original = file(&["EN", "en"]);
         original.copy = bookclerk_config::OutputCopy::parse("original:original").ok();
         assert!(original.copy.is_some());
-        assert!(!languages_vary(&[file(&["en"]), original]));
+        assert!(!languages_vary(&[file(&["en"]), original.clone()]));
+        // An original with a stream of no known language may hold another.
+        original.streams[1].language = Some("und".into());
+        assert!(languages_vary(&[file(&["en"]), original.clone()]));
+        original.streams[1].language = None;
+        assert!(languages_vary(&[file(&["en"]), original]));
         assert!(languages_vary(&[file(&["en"]), file(&["es"])]));
         assert!(languages_vary(&[file(&["en", "es"])]));
         // Only the English MP3 of an English/Spanish delivery was stored.
