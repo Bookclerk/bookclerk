@@ -202,7 +202,9 @@ files carry with what the edition expects (decisions 5 and 6 of the
 | Cover | The embedded cover's fingerprint is more than 20 bits from the store's cover |
 
 A check passes when any expected source agrees with it, and is skipped when
-either side is missing. The copy's verdict is `consistent`, `inconclusive`
+either side is missing. An upload has no store listing to compare with,
+so its chapters are recorded as a claim but not checked: an upload is
+checked on its running time, language and cover. The copy's verdict is `consistent`, `inconclusive`
 (nothing could be compared) or `mismatch`. A mismatch never fails the
 acquire or the upload: it keeps the copy and flags the edition for review.
 A cover embedded in the files is also recorded as a `cover` claim of the
@@ -212,7 +214,7 @@ copy.
 | --- | --- | --- |
 | `GET /api/library/editions/{id}/evidence` | Administrator | Each copy's checks and the covers its files carry |
 | `GET /api/library/evidence/review?limit=` | Administrator | Mismatches nobody has reviewed, newest first (1 to 200, default 50) |
-| `POST /api/library/editions/{id}/evidence/reviewed` | Administrator | Mark the edition's mismatches reviewed; a later different verdict flags it again |
+| `POST /api/library/editions/{id}/evidence/reviewed` | Administrator | Mark the edition's mismatches reviewed; a later mismatch with other reasons flags it again, and a consistent check clears the mark without a flag |
 
 ### Aligning chapters to a copy
 

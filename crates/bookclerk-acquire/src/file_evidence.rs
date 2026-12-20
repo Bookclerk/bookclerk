@@ -533,42 +533,56 @@ async fn fingerprint_image(
     Some((sha, print.fingerprint))
 }
 
-/// The bytes of the first embedded cover among `records` the cover worker
-/// can read, from its span in the file; `None` when there is none, or it
-/// lies inside an unsynchronised ID3 tag, or its bytes no longer match.
+/// The bytes of the embedded cover of `record`, read from `path` at its
+/// span, when the cover worker could read it; `None` when there is none,
+/// it is too large, it lies inside an unsynchronised ID3 tag, or its bytes
+/// no longer match.
 async fn embedded_cover_bytes(
-    paths: &[&std::path::Path],
-    records: &[Option<TagRecord>],
+    path: &std::path::Path,
+    record: Option<&TagRecord>,
 ) -> Option<Vec<u8>> {
     use bookclerk_media::RangeSource as _;
     use sha2::Digest as _;
-    for (path, record) in paths.iter().zip(records) {
-        let Some(cover) = record.as_ref().and_then(|record| record.cover.as_ref()) else {
-            continue;
-        };
-        let readable = matches!(
-            cover.format,
-            bookclerk_tags::PictureFormat::Jpeg
-                | bookclerk_tags::PictureFormat::Png
-                | bookclerk_tags::PictureFormat::Webp
-        );
-        let small =
-            usize::try_from(cover.len).is_ok_and(|len| len <= bookclerk_cover::MAX_INPUT_BYTES);
-        let (Some(span), true, true) = (cover.span, readable, small) else {
-            continue;
-        };
-        let Ok(bytes) = bookclerk_media::FileRange::new(path).read_range(span).await else {
-            continue;
-        };
-        if sha2::Sha256::digest(&bytes).as_slice() == cover.sha256.0.as_slice() {
-            return Some(bytes);
-        }
-    }
-    None
+    let cover = record.and_then(|record| record.cover.as_ref())?;
+    let readable = matches!(
+        cover.format,
+        bookclerk_tags::PictureFormat::Jpeg
+            | bookclerk_tags::PictureFormat::Png
+            | bookclerk_tags::PictureFormat::Webp
+    );
+    let small = usize::try_from(cover.len).is_ok_and(|len| len <= bookclerk_cover::MAX_INPUT_BYTES);
+    let (Some(span), true, true) = (cover.span, readable, small) else {
+        return None;
+    };
+    let bytes = bookclerk_media::FileRange::new(path)
+        .read_range(span)
+        .await
+        .ok()?;
+    (sha2::Sha256::digest(&bytes).as_slice() == cover.sha256.0.as_slice()).then_some(bytes)
 }
 
-/// Fingerprints the first embedded cover among `records` in the confined
-/// cover worker and records the fingerprint.
+/// The bytes of an image file the cover worker could read: `None` when it
+/// cannot be read or is over [`bookclerk_cover::MAX_INPUT_BYTES`], which is
+/// checked before anything is read.
+async fn cover_file_bytes(path: &std::path::Path) -> Option<Vec<u8>> {
+    use tokio::io::AsyncReadExt as _;
+    let limit = u64::try_from(bookclerk_cover::MAX_INPUT_BYTES).ok()?;
+    let file = tokio::fs::File::open(path).await.ok()?;
+    if file.metadata().await.ok()?.len() > limit {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    // Bounded even if the file grows after the size check.
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .await
+        .ok()?;
+    (bytes.len() <= bookclerk_cover::MAX_INPUT_BYTES).then_some(bytes)
+}
+
+/// Fingerprints the first embedded cover among `records` the confined
+/// cover worker can decode, and records the fingerprint. A cover that
+/// cannot be read or decoded is passed over for the next file's.
 ///
 /// # Arguments
 ///
@@ -587,8 +601,15 @@ pub async fn embedded_cover_print(
     paths: &[&std::path::Path],
     records: &[Option<TagRecord>],
 ) -> Option<(String, u64)> {
-    let bytes = embedded_cover_bytes(paths, records).await?;
-    fingerprint_image(media, library, bytes).await
+    for (path, record) in paths.iter().zip(records) {
+        let Some(bytes) = embedded_cover_bytes(path, record.as_ref()).await else {
+            continue;
+        };
+        if let Some(print) = fingerprint_image(media, library, bytes).await {
+            return Some(print);
+        }
+    }
+    None
 }
 
 /// Reads what a store's delivered files say: their tags, chapters,
@@ -637,11 +658,11 @@ pub(crate) async fn read_delivered(
     let (facts, chapters) = facts_of(&parts);
     let cover = embedded_cover_print(media, library, paths, &records).await;
     let store_cover = match store_cover {
-        Some(path) => match tokio::fs::read(path).await {
-            Ok(bytes) => fingerprint_image(media, library, bytes)
+        Some(path) => match cover_file_bytes(path).await {
+            Some(bytes) => fingerprint_image(media, library, bytes)
                 .await
                 .map(|(_, print)| print),
-            Err(_) => None,
+            None => None,
         },
         None => None,
     };

@@ -321,6 +321,10 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   // Re-align reads a stored copy and writes claims to the visitor's own
   // library; the image has no output plugin, so the job finds no copy.
   ["POST", "/api/library/editions/{id}/chapters/realign", "allow"],
+  // File evidence: reads and a review stamp in the visitor's own library.
+  ["GET", "/api/library/editions/{id}/evidence", "allow"],
+  ["GET", "/api/library/evidence/review", "allow"],
+  ["POST", "/api/library/editions/{id}/evidence/reviewed", "allow"],
   ["GET", "/api/library/conflicts", "allow"],
   ["PUT", "/api/library/listings/{id}/pin", "allow"],
   ["DELETE", "/api/library/listings/{id}/pin", "allow"],

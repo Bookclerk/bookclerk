@@ -776,6 +776,15 @@ impl Run<'_> {
                 .map(|((_, embedded), listed)| (embedded ^ listed).count_ones()),
         };
         let findings = check_evidence(&facts, &expected);
+        if findings.verdict == bookclerk_library::EvidenceVerdict::Mismatch {
+            let reasons: Vec<&str> = findings.reasons.iter().map(|r| r.as_str()).collect();
+            warn!(
+                batch = %self.batch.id,
+                edition = %edition_id,
+                reasons = %reasons.join(","),
+                "an uploaded book's files disagree with its edition; it is flagged for review"
+            );
+        }
         let source = bookclerk_library::EvidenceSource::Upload(self.batch.id.to_string());
         if let Err(err) = self
             .library
