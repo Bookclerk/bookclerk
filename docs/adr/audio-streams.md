@@ -1,12 +1,13 @@
 # ADR: Every audio stream of a file is kept
 
 - **Status:** Accepted (decisions made with the maintainer on 2026-12-17).
-  Building in five steps; step 1 is built: the tag reader reads every
-  audio stream of an MP4 or Ogg file, each stored file's streams are
+  Building in five steps; steps 1 and 2 are built: the tag reader reads
+  every audio stream of an MP4 or Ogg file, each stored file's streams are
   recorded in `edition_file_streams`, the quality-upgrade check judges a
-  file by one stream, and an acquire keeps a delivery with several streams
-  as its `original` copy where a destination's filter takes that copy.
-  Steps 2 to 5 are planned
+  file by one stream, the MP4 remux keeps every audio track, MP3 and Opus
+  copies are written once per language (`output.languages`), and an
+  acquire keeps a delivery with several streams as its `original` copy
+  where a destination's filter takes that copy. Steps 3 to 5 are planned
 - **Date:** 2026-12-17
 - **Related:** [Library data model](library-data-model.md),
   [Edition chapters](edition-chapters.md),
@@ -53,12 +54,16 @@ store sells today.
    audio streams; MP3, Opus and FLAC copies, which hold one, write one
    file per language from that language's best stream. A library chooses
    the languages it keeps (`output.languages`), and naming templates gain
-   a `<language>` token. This is the design; it is not all built yet.
-   (Step 2 so far: the progressive MP4 remux, in the host and in the
-   Audible plugin, keeps every audio track it can read, each in one run of
-   `mdat`; a fragmented Audible download still yields one track. See
-   [the shared MP4 code](../server/media.md#the-shared-mp4-code).)
-   Until every copy does, an acquire whose library
+   a `<language>` token. (Step 2: the progressive MP4 remux, in the host
+   and in the Audible plugin, keeps every audio track it can read, each
+   in one run of `mdat`; a fragmented Audible download still yields one
+   track. See [the shared MP4 code](../server/media.md#the-shared-mp4-code).
+   For each language, a copy of one stream is made from that stream
+   copied out of its MP4 alone, so packaging sees a delivery of one
+   stream; a file name that does not say the language gains it. See
+   [One file per language](../server/output.md#one-file-per-language).
+   Streams in an Ogg file are not yet copied apart.)
+   Until every copy keeps every stream, an acquire whose library
    keeps no `original` copy stores a delivery that has several streams as
    one anyway, on each destination whose filter takes that copy, since
    packaging keeps one stream and the others would be lost; a delivery

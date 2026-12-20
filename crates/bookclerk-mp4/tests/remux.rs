@@ -308,6 +308,56 @@ fn every_audio_track_is_kept_each_in_one_run() {
     assert_eq!(count(&[0x4e, 0x01, 0, 0]), 1);
 }
 
+/// Asking for one track by its `tkhd` id writes a file of that stream
+/// alone, enabled, and refuses an id the file does not hold.
+#[test]
+fn one_track_named_by_its_id_is_kept_alone() {
+    #[derive(Default)]
+    struct Tracks(Vec<usize>);
+    impl SampleTransform for Tracks {
+        fn sample(
+            &mut self,
+            track: usize,
+            _index: usize,
+            _payload: &mut [u8],
+        ) -> bookclerk_mp4::Result<()> {
+            self.0.push(track);
+            Ok(())
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.m4b");
+    let output = dir.path().join("out.m4b");
+    let fixture = ProgressiveFixture::with_generated_samples(4)
+        .with_more_audio(vec![vec![9; 8]; 3])
+        .with_chapter_track();
+    fixture.write(&input).unwrap();
+    let parsed = parse_mp4(&input).unwrap();
+    assert_eq!(parsed.audio.track_id, Some(1));
+    assert_eq!(parsed.more_audio[0].track_id, Some(2));
+
+    let mut seen = Tracks::default();
+    let only = |track| RemuxOptions {
+        trim: None,
+        track: Some(track),
+    };
+    remux_progressive(&input, &output, &only(2), &mut seen).unwrap();
+
+    assert_eq!(seen.0, vec![1; 3], "the transform is told the source track");
+    assert_eq!(payloads(&output), fixture.more_audio[0]);
+    let out = parse_mp4(&output).unwrap();
+    assert!(out.more_audio.is_empty());
+    assert_eq!(out.audio.track_id, Some(2));
+    let (_, moov) = read_moov(&output).unwrap();
+    let count = |fourcc: &[u8]| moov.windows(fourcc.len()).filter(|w| w == &fourcc).count();
+    assert_eq!(count(b"trak"), 1);
+    let tkhd = moov.windows(4).position(|w| w == b"tkhd").unwrap();
+    assert_eq!(moov[tkhd + 7] & 1, 1, "the lone track is enabled");
+
+    let err = remux_progressive(&input, &output, &only(7), &mut CopySamples).unwrap_err();
+    assert!(matches!(err, Mp4Error::Container(_)), "{err}");
+}
+
 /// Two languages in no alternate group would both play at once; the output
 /// groups them and leaves only the first enabled.
 #[test]
@@ -386,6 +436,7 @@ fn a_trim_and_a_transform_apply_to_every_track() {
                 start_ms: 200,
                 end_ms: Some(500),
             }),
+            track: None,
         },
         &mut record,
     )
@@ -436,6 +487,7 @@ fn a_later_track_the_trim_empties_is_dropped() {
                 start_ms: 300,
                 end_ms: None,
             }),
+            track: None,
         },
         &mut CopySamples,
     )
@@ -468,6 +520,7 @@ fn a_trim_keeps_only_the_requested_window() {
                 start_ms: 500,
                 end_ms: Some(1500),
             }),
+            track: None,
         },
         &mut CopySamples,
     )
@@ -499,6 +552,7 @@ fn a_trim_that_keeps_nothing_is_an_error() {
                 start_ms: 5_000,
                 end_ms: None,
             }),
+            track: None,
         },
         &mut CopySamples,
     )
@@ -539,6 +593,7 @@ fn a_trim_of_a_file_larger_than_the_read_buffer_still_copies_exactly() {
                 start_ms: 5_000,
                 end_ms: Some(35_000),
             }),
+            track: None,
         },
         &mut CopySamples,
     )
@@ -615,6 +670,7 @@ fn a_transform_rewrites_each_kept_sample_once_with_its_own_state() {
                 start_ms: 400,
                 end_ms: Some(1_000),
             }),
+            track: None,
         },
         &mut transform,
     )

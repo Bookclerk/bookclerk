@@ -74,6 +74,8 @@ pub const STCO: FourCC = FourCC::new(b"stco");
 pub const CO64: FourCC = FourCC::new(b"co64");
 /// ISO-BMFF `mvhd` (movie header) FourCC.
 pub const MVHD: FourCC = FourCC::new(b"mvhd");
+/// ISO-BMFF `tkhd` (track header) FourCC.
+pub const TKHD: FourCC = FourCC::new(b"tkhd");
 /// ISO-BMFF `mdhd` (media header) FourCC.
 pub const MDHD: FourCC = FourCC::new(b"mdhd");
 /// ISO-BMFF `hdlr` (handler reference) FourCC.

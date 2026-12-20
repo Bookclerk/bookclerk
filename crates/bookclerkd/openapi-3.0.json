@@ -76051,6 +76051,18 @@
             ],
             "maxItems": 8
           },
+          "languages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The languages kept from a delivery with an audio stream per\nlanguage, as language codes (`en`, `es-MX`), at most 16: a copy\nthat holds one stream (MP3, Opus) is written once per language here\nthat the delivery carries. Empty keeps every language.",
+            "example": [
+              "en",
+              "es"
+            ],
+            "maxItems": 16
+          },
           "widevine": {
             "type": "boolean",
             "description": "Prefer Widevine/CENC.",

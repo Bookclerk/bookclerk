@@ -9,6 +9,9 @@ use bookclerk_config::{
 };
 use serde::{Deserialize, Serialize};
 
+/// The naming-template token that renders a copy's stream language.
+const LANGUAGE_TOKEN: &str = "<language>";
+
 /// Options for acquire / fetch packaging and naming.
 ///
 /// Store-specific ingest knobs live on each [`crate::ContentSource`] instance
@@ -50,6 +53,17 @@ pub struct DownloadOptions {
     /// the store's bytes, so no setting turns this on.
     #[serde(default)]
     pub fixup_passthrough: bool,
+    /// The languages kept from a delivery with an audio stream per
+    /// language (`output.languages`); empty keeps every language.
+    #[serde(default)]
+    pub languages: Vec<bookclerk_config::OutputLanguage>,
+    /// The language of the one audio stream this copy holds, when the
+    /// delivery had a stream per language and the copy keeps one
+    /// (normalized, `en`): set by the acquire for each language it writes
+    /// such a copy in, never by configuration. Naming templates render it
+    /// as `<language>`.
+    #[serde(default)]
+    pub stream_language: Option<String>,
     /// When true, an M4B keeps Opus, FLAC, ALAC, E-AC-3 or AC-4 audio as it
     /// is instead of encoding it to AAC (`output.keep_codec_in_m4b`).
     pub keep_codec_in_m4b: bool,
@@ -128,6 +142,8 @@ impl From<&OutputConfig> for DownloadOptions {
             fixup_metadata: cfg.fixup_metadata,
             fixup_passthrough: false,
             keep_codec_in_m4b: cfg.keep_codec_in_m4b,
+            languages: cfg.languages.clone(),
+            stream_language: None,
             chapter_json: cfg.effective_chapter_json(),
             save_metadata_json: cfg.save_metadata_json,
             cover_size: cfg.cover_size.clone(),
@@ -283,12 +299,25 @@ impl DownloadOptions {
     /// with per-field overrides.
     #[must_use]
     pub fn naming_templates(&self) -> ResolvedNamingTemplates {
-        ResolvedNamingTemplates::resolve(
+        let mut templates = ResolvedNamingTemplates::resolve(
             self.naming_profile,
             self.folder_template.as_deref(),
             self.file_template.as_deref(),
             self.chapter_file_template.as_deref(),
-        )
+        );
+        // A copy written once per language must name each file apart: when
+        // neither the folder nor the file name says the language, the file
+        // name gains it.
+        if self.stream_language.is_some() && !templates.folder.contains(LANGUAGE_TOKEN) {
+            for template in [&mut templates.file, &mut templates.chapter_file] {
+                if !template.contains(LANGUAGE_TOKEN) {
+                    template.push_str(" (");
+                    template.push_str(LANGUAGE_TOKEN);
+                    template.push(')');
+                }
+            }
+        }
+        templates
     }
 }
 
@@ -296,6 +325,26 @@ impl DownloadOptions {
 mod tests {
     use super::*;
     use bookclerk_config::Config;
+
+    #[test]
+    fn a_copy_in_one_language_names_its_files_apart() {
+        let mut options = DownloadOptions {
+            file_template: Some("<title>".into()),
+            chapter_file_template: Some("<title> <language> - <ch#>".into()),
+            ..DownloadOptions::default()
+        };
+        let plain = options.naming_templates();
+        assert_eq!(plain.file, "<title>");
+
+        options.stream_language = Some("es".into());
+        let named = options.naming_templates();
+        assert_eq!(named.file, "<title> (<language>)");
+        assert_eq!(named.chapter_file, "<title> <language> - <ch#>");
+        assert_eq!(named.folder, plain.folder);
+
+        options.folder_template = Some("<author>/<title> [<language>]".into());
+        assert_eq!(options.naming_templates().file, "<title>");
+    }
 
     #[test]
     fn for_destination_applies_destination_naming_overrides() {

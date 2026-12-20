@@ -758,8 +758,14 @@ asks for the library's copy.
 
 A file can carry more than one audio stream, such as a second language
 or a commentary track (see [What a stored file's row
-says](media.md#what-a-stored-files-row-says)). The copies keep one
-stream for now, so when a store or a library delivers such a file and
+says](media.md#what-a-stored-files-row-says)). An M4B copy made from an
+MP4 delivery keeps every stream. An MP3 or Opus file holds one stream,
+so those copies are made once per language, each from that language's
+best stream (see [One file per language](#one-file-per-language)).
+
+Not every delivery can be taken apart that way yet: a fragmented
+download yields one stream, and streams in an Ogg file stay together.
+So when a store or a library delivers a file with several streams and
 `output.copies` holds no `original` copy, the acquire also stores the
 file as delivered, as an `original` copy in its own folder
 (`original original/Title [1a2b3c4d]/`), on each destination whose
@@ -767,6 +773,32 @@ filter takes that copy, and logs that it did. A file with one stream is
 not stored twice. When that copy failed on a destination, the next
 acquire downloads from the store again rather than take another
 destination's or a library's copy, which may keep only one stream.
+
+### One file per language
+
+When a delivered MP4 holds audio streams in more than one language, each
+MP3, chapter-split MP3 or Opus copy is written once per language, from
+that language's best stream: a reading before a commentary or an audio
+description, then the file's default stream, then the highest stated
+bitrate. A language only some parts of a multi-part book carry is not
+written. A delivery whose streams are all one language (two qualities,
+say) gets one file, from the best of them.
+
+`output.languages` narrows which languages are kept. It takes language
+codes, comma-separated (`en`, `es-MX` and `spa` all work; at most 16).
+Empty, the default, keeps every language. When the list names none of
+the languages a delivery carries, the default stream's language is kept.
+
+```sh
+bookclerk config set output.languages "en,es"
+```
+
+Each file gets its language in its name, so two languages never share a
+name: the naming templates' `<language>` tag renders the stream's
+language (`es`), and when neither the folder template nor the file
+template uses it, the file name ends with it (`Title (es).mp3`). A
+stream that names no language reads as `und`. When only one language is
+written, `<language>` is empty and names stay as they were.
 
 A destination counts as holding a book only when it holds every copy it
 takes. When a copy failed after the main output was stored, the next
@@ -1108,6 +1140,7 @@ apply that set everywhere instead, or list your own
 [output]
 format = "enriched_m4b"   # single_mp3 | split_mp3_by_chapter | opus | none
 copies = []               # extra copies, see "Keeping several copies"
+languages = []            # languages kept, see "One file per language"
 keep_codec_in_m4b = false # see "Keeping unusual audio in M4B"
 download_cover = true
 download_pdf = true

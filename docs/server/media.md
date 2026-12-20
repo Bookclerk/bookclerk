@@ -687,6 +687,12 @@ a decryptor holds one cipher per track: the Audible plugin decrypts each
 CENC track under its own `tenc`, and refuses a file with a track under
 another key rather than copy ciphertext out as clear.
 
+A remux can also keep one audio track alone, named by its `tkhd` id. The
+media worker's `keep_stream` job does that for each language of a
+delivery whose MP3 or Opus copy is written once per language (see
+[One file per language](output.md#one-file-per-language)); the track
+comes out enabled, with the same checks as any kept track.
+
 Any track that is not audio, such as the chapter `text` track in an
 Audible download, is left out along with the audio tracks' references to
 it, because the output's `mdat` holds only audio samples. Chapters go back

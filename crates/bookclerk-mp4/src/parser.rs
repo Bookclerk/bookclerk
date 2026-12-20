@@ -8,7 +8,7 @@ use crate::boxutil::{
     ensure_table_entries, find_child, read_box_header, read_fourcc, read_full_box_version_flags,
     read_u32, read_u64, walk_children, BoxHeader, FourCC, AAVD, CO64, ENCA, FTYP, HDLR,
     MAX_MP4_TABLE_ENTRIES, MDAT, MDHD, MDIA, MINF, MOOV, MP4A, MVHD, STBL, STCO, STSC, STSD, STSZ,
-    STTS, STZ2, TRAK,
+    STTS, STZ2, TKHD, TRAK,
 };
 use crate::edit::find_child_in_range;
 use crate::error::{Mp4Error, Result};
@@ -72,6 +72,10 @@ pub const MAX_AUDIO_TRACKS: usize = 32;
 pub struct AudioTrack {
     /// ISO-BMFF `trak` (track) FourCC.
     pub trak: BoxHeader,
+    /// The track's id from `tkhd`, which other boxes and readers name it
+    /// by (the tag reader's `track_ref`); `None` when the track has no
+    /// readable `tkhd`.
+    pub track_id: Option<u32>,
     /// Media timescale (ticks per second) for this track.
     pub timescale: u32,
     /// Track duration in media timescale ticks.
@@ -329,6 +333,7 @@ fn try_parse_audio_trak(
         return Ok(None);
     }
 
+    let track_id = read_track_id(file, trak)?;
     let mdhd = find_child(file, mdia.content_start(), mdia.end(), MDHD)?
         .ok_or_else(|| Mp4Error::container("audio track missing mdhd"))?;
     file.seek(SeekFrom::Start(mdhd.content_start()))?;
@@ -358,12 +363,37 @@ fn try_parse_audio_trak(
 
     Ok(Some(AudioTrack {
         trak: trak.clone(),
+        track_id,
         timescale,
         duration,
         sample_entry_kind,
         sample_entry_type_offset,
         samples,
     }))
+}
+
+/// Reads the track id from `trak`'s `tkhd`.
+///
+/// # Returns
+///
+/// `None` when the track has no `tkhd`, or one too short to hold the id.
+///
+/// # Errors
+///
+/// An I/O error, or a box header that does not parse.
+fn read_track_id(file: &mut File, trak: &BoxHeader) -> Result<Option<u32>> {
+    let Some(tkhd) = find_child(file, trak.content_start(), trak.end(), TKHD)? else {
+        return Ok(None);
+    };
+    file.seek(SeekFrom::Start(tkhd.content_start()))?;
+    let (version, _) = read_full_box_version_flags(file)?;
+    // Creation and modification times come first: 64-bit in version 1.
+    let times: u8 = if version == 1 { 16 } else { 8 };
+    if tkhd.content_start() + 4 + u64::from(times) + 4 > tkhd.end() {
+        return Ok(None);
+    }
+    file.seek(SeekFrom::Current(i64::from(times)))?;
+    Ok(Some(read_u32(file)?))
 }
 
 /// Reads the first sample-entry FourCC and its absolute type-field offset from `stsd`.

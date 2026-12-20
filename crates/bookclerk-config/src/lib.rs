@@ -42,6 +42,7 @@ mod oidc_broker;
 mod operator_auth;
 mod output;
 mod output_copy;
+mod output_language;
 mod overrides;
 mod path_limits;
 mod paths;
@@ -128,6 +129,10 @@ pub use output_copy::{
     copies_to_make, mp3_cbr_kbps, validate_copies, CopyError, CopyFormat, CopyQuality,
     OpusSettings, OutputCopy, MAX_EXTRA_COPIES, MAX_QUALITY_BYTES, MP3_CBR_KBPS, OPUS_KBPS,
     OPUS_MAIN_KBPS,
+};
+pub use output_language::{
+    format_output_languages, parse_output_languages, validate_output_languages, OutputLanguage,
+    MAX_LANGUAGE_TAG_BYTES, MAX_OUTPUT_LANGUAGES,
 };
 pub use overrides::{
     apply_config_updates, apply_config_updates_from_path, apply_setting_overrides,

@@ -2532,6 +2532,11 @@ fn request_for_destination(
 ) -> AcquireRequest {
     let mut dest_req = req.clone();
     dest_req.options = destination.options.clone();
+    // The stream a copy holds is the copy's, not the destination's.
+    dest_req
+        .options
+        .stream_language
+        .clone_from(&req.options.stream_language);
     dest_req.destination_keys = crate::keys::DestinationKeys::of(destination.backend.as_ref());
     dest_req
 }
@@ -3064,6 +3069,9 @@ async fn store_copies_from(
         check_copy_folders(library, &made, req).await?;
     }
     let several = made.len() > 1;
+    // The delivery as each language's single-stream copies see it, read
+    // once, when the first such copy is made.
+    let mut languages: Option<Option<Vec<crate::languages::LanguageFetch>>> = None;
     while let Some(target) = copies.get(progress.next) {
         let at = progress.next;
         if !target.when.applies(several_streams) {
@@ -3116,17 +3124,40 @@ async fn store_copies_from(
             destinations = target.destinations.len(),
             "storing a copy"
         );
-        // Boxed: the packaging future is large, and an acquire already runs
-        // deep in its caller's stack.
-        let stored = Box::pin(store_plain_fetch(
-            library,
-            &target.destinations,
-            &copy_req,
-            &copy_dir,
-            fetch.clone(),
-            library_pdf,
-        ))
-        .await;
+        let by_language = if crate::languages::holds_one_stream(target.copy.format) {
+            if languages.is_none() {
+                languages = Some(language_fetches_for(req, fetch, work_dir).await);
+            }
+            languages.as_ref().and_then(Option::as_deref)
+        } else {
+            None
+        };
+        let stored = match by_language {
+            Some(by_language) => {
+                store_copy_per_language(
+                    library,
+                    &target.destinations,
+                    &copy_req,
+                    &copy_dir,
+                    by_language,
+                    library_pdf,
+                )
+                .await
+            }
+            // Boxed: the packaging future is large, and an acquire already
+            // runs deep in its caller's stack.
+            None => {
+                Box::pin(store_plain_fetch(
+                    library,
+                    &target.destinations,
+                    &copy_req,
+                    &copy_dir,
+                    fetch.clone(),
+                    library_pdf,
+                ))
+                .await
+            }
+        };
         let stored = match stored {
             Ok(stored) => stored,
             // A later copy no destination stored, once an earlier one is:
@@ -3215,6 +3246,82 @@ async fn store_copies_from(
         progress.next += 1;
     }
     Ok(())
+}
+
+/// The delivery as each language's single-stream copies see it
+/// ([`crate::languages`]), or `None` when they are made from the delivery
+/// as it is: one stream per file, streams this cannot copy apart, or a
+/// stream the remux cannot copy out (one it leaves out of every remux).
+/// The safety-net `original` copy keeps the streams then.
+async fn language_fetches_for(
+    req: &AcquireRequest,
+    fetch: &PlainFetch,
+    work_dir: &Path,
+) -> Option<Vec<crate::languages::LanguageFetch>> {
+    let media = req.library_copies.media();
+    let files = crate::languages::delivered_files(&media, fetch).await?;
+    let plans = crate::languages::plan_languages(&files, &req.options.languages)?;
+    tracing::info!(
+        id = %status_key(req),
+        languages = ?plans.iter().map(|plan| plan.language.as_deref()).collect::<Vec<_>>(),
+        "a delivery has several audio streams; single-stream copies are made per language"
+    );
+    let dir = work_dir.join("streams");
+    match crate::languages::language_fetches(&media, fetch, &plans, &dir).await {
+        Ok(by_language) => Some(by_language),
+        Err(err) => {
+            tracing::warn!(
+                id = %status_key(req),
+                error = %err,
+                "a stream could not be copied out; single-stream copies use the default stream"
+            );
+            remove_scratch_dir(&dir, "failed to clean the streams scratch dir").await;
+            None
+        }
+    }
+}
+
+/// Stores one copy that holds a single stream once per language in
+/// `by_language`, each from that language's delivery and named for it
+/// (`<language>`), folding the results as one copy's.
+///
+/// # Errors
+///
+/// The first language whose copy fails; languages stored before it stay
+/// stored.
+async fn store_copy_per_language(
+    library: &LibraryStore,
+    destinations: &AcquireDestinations,
+    copy_req: &AcquireRequest,
+    copy_dir: &Path,
+    by_language: &[crate::languages::LanguageFetch],
+    library_pdf: Option<&Path>,
+) -> Result<AcquireResult> {
+    let mut result: Option<AcquireResult> = None;
+    for (at, language) in by_language.iter().enumerate() {
+        let mut one = copy_req.clone();
+        one.options.stream_language.clone_from(&language.language);
+        // The companion PDF is one file for every language.
+        if at > 0 {
+            one.options.download_pdf = false;
+        }
+        let dir = copy_dir.join(format!("language-{at}"));
+        tokio::fs::create_dir_all(&dir).await?;
+        // Boxed: the packaging future is large, and an acquire already
+        // runs deep in its caller's stack.
+        let stored = Box::pin(store_plain_fetch(
+            library,
+            destinations,
+            &one,
+            &dir,
+            language.fetch.clone(),
+            library_pdf,
+        ))
+        .await?;
+        remove_scratch_dir(&dir, "failed to clean a language's scratch dir").await;
+        fold_copy_result(&mut result, stored);
+    }
+    result.ok_or(AcquireError::NoDestinationAccepts)
 }
 
 /// Removes what an acquire of several copies left in scratch: the work
@@ -5686,6 +5793,9 @@ async fn base_naming_ctx(library: &LibraryStore, req: &AcquireRequest) -> Naming
         length_minutes: book.as_ref().and_then(|b| b.length_minutes),
         is_abridged: book.as_ref().is_some_and(|b| b.is_abridged),
         content_kind: book.as_ref().map(|b| b.content_kind.to_string()),
+        // Only a copy written once per language names one; `<language>`
+        // is empty otherwise.
+        language: req.options.stream_language.clone(),
         ..Default::default()
     }
 }
@@ -10562,6 +10672,146 @@ mod tests {
             "no safety-net copy of a single-stream delivery"
         );
         assert!(!work_dir.join("copy-0").exists(), "one copy, made in place");
+    }
+
+    /// A real AAC M4B with two tracks of silence, the first two seconds in
+    /// no language and the second half as long in Spanish
+    /// ([`ProgressiveFixture`]'s languages).
+    ///
+    /// [`ProgressiveFixture`]: bookclerk_mp4::fixture::ProgressiveFixture
+    fn two_language_m4b(path: &Path) {
+        let one = path.with_extension("one.m4b");
+        bookclerk_media::package_m4b_from_pcm(
+            &vec![0i16; 44_100 * 2 * 2],
+            44_100,
+            2,
+            &one,
+            &[("One".to_string(), 0)],
+        )
+        .unwrap();
+        let parsed = bookclerk_mp4::parse_mp4(&one).unwrap();
+        let bytes = std::fs::read(&one).unwrap();
+        let samples: Vec<Vec<u8>> = parsed
+            .audio
+            .samples
+            .iter()
+            .map(|sample| {
+                let at = usize::try_from(sample.offset).unwrap();
+                bytes[at..at + usize::try_from(sample.size).unwrap()].to_vec()
+            })
+            .collect();
+        bookclerk_mp4::fixture::ProgressiveFixture {
+            timescale: 44_100,
+            sample_duration: 1024,
+            ..bookclerk_mp4::fixture::ProgressiveFixture::with_generated_samples(1)
+        }
+        .with_samples(samples.clone())
+        .with_more_audio(samples[..samples.len() / 2].to_vec())
+        .write(path)
+        .unwrap();
+    }
+
+    /// Every file under `root`, at any depth.
+    fn walk_files(root: &Path) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        let mut dirs = vec![root.to_path_buf()];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else {
+                    found.push(path);
+                }
+            }
+        }
+        found
+    }
+
+    /// Stores an MP3 library's copies of a two-language delivery with
+    /// `languages` kept, and returns the MP3 files written, by name, each
+    /// with its size in bytes.
+    async fn mp3_copies_of_two_languages(languages: &str) -> Vec<(String, u64)> {
+        media_in_process();
+        let store = test_store().await;
+        let uuid = edition_book(&store, "B00TWOLANG", "user-1", "Duo", None).await;
+        let owner = store.file_owner_of_holding(&uuid).await.unwrap().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        tokio::fs::create_dir_all(&cache).await.unwrap();
+        let puts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut destinations = title_named_destinations(&tmp.path().join("local"), puts);
+        destinations.items[0].options.format = bookclerk_config::OutputFormat::SingleMp3;
+        destinations.items[0].options.languages =
+            bookclerk_config::parse_output_languages(languages).unwrap();
+        let copies: Vec<CopyTarget> =
+            with_stream_safety_net(&destinations, destinations.copy_plan())
+                .into_iter()
+                .map(|(copy, targets, when)| CopyTarget {
+                    when,
+                    destinations: recording_copy_destinations(
+                        &store,
+                        &targets,
+                        Some(&owner),
+                        "audible",
+                        &crate::library_copies::StoredFrom::default(),
+                        &copy,
+                        &crate::record::AcquireRun::new(),
+                    ),
+                    copy,
+                })
+                .collect();
+        let job = job_id(&store).await;
+        let mut req = edition_req(&cache, job, "B00TWOLANG", "user-1");
+        req.options = destinations.primary_destination().options.clone();
+        pin_call_number(&mut req, Some(&owner));
+        let work_dir = cache.join("acquire").join(&uuid);
+        tokio::fs::create_dir_all(&work_dir).await.unwrap();
+        let m4b = work_dir.join("store.m4b");
+        two_language_m4b(&m4b);
+        let fetch = PlainFetch {
+            parts: Vec::new(),
+            m4b_path: Some(m4b),
+            cover_path: None,
+            chapters: Vec::new(),
+            chapter_kind: bookclerk_source::ChapterKind::Unknown,
+            pdf_url: None,
+            store_records: Default::default(),
+            timeline_cut: Default::default(),
+        };
+        store_copies(&store, &copies, &req, &work_dir, fetch, None)
+            .await
+            .unwrap();
+        let mut names: Vec<(String, u64)> = walk_files(&tmp.path().join("local"))
+            .into_iter()
+            .filter(|path| path.extension().is_some_and(|ext| ext == "mp3"))
+            .map(|path| {
+                (
+                    path.file_name().unwrap().to_string_lossy().into_owned(),
+                    std::fs::metadata(&path).unwrap().len(),
+                )
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// An MP3 holds one stream, so a delivery in two languages gets an MP3
+    /// per language, each from its own stream and named for its language;
+    /// with one language kept, the MP3 is that language's alone and its
+    /// name stays as it would be for a delivery of one language.
+    #[tokio::test]
+    async fn each_kept_language_of_a_delivery_gets_its_own_mp3() {
+        let written = mp3_copies_of_two_languages("").await;
+        let names: Vec<&str> = written.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["Twin (es).mp3", "Twin (und).mp3"]);
+        assert!(
+            written[0].1 < written[1].1,
+            "Spanish is the shorter track: {written:?}"
+        );
+
+        let kept = mp3_copies_of_two_languages("spa").await;
+        assert_eq!(kept, vec![("Twin.mp3".to_string(), written[0].1)]);
     }
 
     /// With companion PDFs on, a destination that takes only an extra copy

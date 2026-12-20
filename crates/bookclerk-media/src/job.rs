@@ -60,6 +60,16 @@ pub enum MediaJob {
         /// Inclusive start / exclusive end window in milliseconds.
         trim: TrimRange,
     },
+    /// Copy one audio stream of a progressive MP4 into a file of its own.
+    KeepStream {
+        /// Absolute path of the source MP4.
+        input: PathBuf,
+        /// Absolute path where the single-stream M4B is written.
+        output: PathBuf,
+        /// The `tkhd` id of the audio track to keep (the tag reader's
+        /// `track_ref`).
+        track: u32,
+    },
     /// Write metadata tags, cover art, and chapters.
     Fixup {
         /// Fix-up request payload (boxed for enum size).
@@ -152,7 +162,8 @@ impl MediaJob {
         match self {
             Self::EncodeMp3 { input, .. }
             | Self::EncodeOpus { input, .. }
-            | Self::RemuxTrimmed { input, .. } => {
+            | Self::RemuxTrimmed { input, .. }
+            | Self::KeepStream { input, .. } => {
                 vec![input.clone()]
             }
             Self::Fixup { request } => {
@@ -179,7 +190,8 @@ impl MediaJob {
         let output = match self {
             Self::EncodeMp3 { output, .. }
             | Self::EncodeOpus { output, .. }
-            | Self::RemuxTrimmed { output, .. } => Some(output),
+            | Self::RemuxTrimmed { output, .. }
+            | Self::KeepStream { output, .. } => Some(output),
             Self::Fixup { request } => Some(&request.output),
             Self::PackageM4b { request } => Some(&request.output),
             Self::AlignChapters { .. } | Self::ExtractArchive { .. } => None,
@@ -197,6 +209,7 @@ impl MediaJob {
             Self::EncodeMp3 { .. } => "encode_mp3",
             Self::EncodeOpus { .. } => "encode_opus",
             Self::RemuxTrimmed { .. } => "remux_trimmed",
+            Self::KeepStream { .. } => "keep_stream",
             Self::Fixup { .. } => "fixup",
             Self::PackageM4b { .. } => "package_m4b",
             Self::AlignChapters { .. } => "align_chapters",
@@ -284,6 +297,14 @@ impl MediaJob {
                 trim,
             } => {
                 crate::native::remux_trimmed(&input, &output, trim)?;
+                Ok(MediaJobOutput::File { output })
+            }
+            Self::KeepStream {
+                input,
+                output,
+                track,
+            } => {
+                crate::native::keep_stream(&input, &output, track)?;
                 Ok(MediaJobOutput::File { output })
             }
             Self::Fixup { request } => {
@@ -375,6 +396,48 @@ mod tests {
         let job = encode_job("/cache/in.m4b", "/out/book/ch1.mp3");
         assert_eq!(job.read_paths(), vec![PathBuf::from("/cache/in.m4b")]);
         assert_eq!(job.write_dirs(), vec![PathBuf::from("/out/book")]);
+    }
+
+    /// A stream copy reads its source, writes beside its output, and runs
+    /// in process to a file holding only the stream asked for.
+    #[test]
+    fn keep_stream_copies_the_one_track_it_names() {
+        let job = MediaJob::KeepStream {
+            input: PathBuf::from("/cache/in.m4b"),
+            output: PathBuf::from("/work/es.m4b"),
+            track: 2,
+        };
+        assert_eq!(job.read_paths(), vec![PathBuf::from("/cache/in.m4b")]);
+        assert_eq!(job.write_dirs(), vec![PathBuf::from("/work")]);
+        assert_eq!(job.label(), "keep_stream");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let input = dir.path().join("in.m4b");
+        let output = dir.path().join("out").join("es.m4b");
+        bookclerk_mp4::fixture::ProgressiveFixture::with_generated_samples(4)
+            .with_more_audio(vec![vec![7; 6]; 2])
+            .write(&input)
+            .expect("fixture");
+        let job = MediaJob::KeepStream {
+            input: input.clone(),
+            output: output.clone(),
+            track: 2,
+        };
+        let done = job.run().expect("keep stream");
+        assert_eq!(done.output(), Some(output.as_path()));
+        let kept = bookclerk_mp4::parse_mp4(&output).expect("parse");
+        assert_eq!(kept.audio.track_id, Some(2));
+        assert!(kept.more_audio.is_empty());
+
+        let missing = MediaJob::KeepStream {
+            input: dir.path().join("absent.m4b"),
+            output,
+            track: 2,
+        };
+        assert!(matches!(
+            missing.run(),
+            Err(crate::MediaError::InputMissing(_))
+        ));
     }
 
     #[test]

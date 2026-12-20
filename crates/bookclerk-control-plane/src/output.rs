@@ -66,6 +66,7 @@ const MAX_COVER_SIZE: u32 = 10_000;
 pub const OUTPUT_SETTING_KEYS: &[&str] = &[
     "output.format",
     "output.copies",
+    "output.languages",
     "output.widevine",
     "output.xhe_aac",
     "output.widevine_cdm",
@@ -140,6 +141,13 @@ pub struct OutputSettingsV1 {
     #[serde(default)]
     #[schema(max_items = 8, example = json!([{"format": "mp3", "quality": "64k-mono"}]))]
     pub copies: Vec<OutputCopy>,
+    /// The languages kept from a delivery with an audio stream per
+    /// language, as language codes (`en`, `es-MX`), at most 16: a copy
+    /// that holds one stream (MP3, Opus) is written once per language here
+    /// that the delivery carries. Empty keeps every language.
+    #[serde(default)]
+    #[schema(value_type = Vec<String>, max_items = 16, example = json!(["en", "es"]))]
+    pub languages: Vec<bookclerk_config::OutputLanguage>,
     /// Prefer Widevine/CENC.
     #[schema(example = true)]
     pub widevine: bool,
@@ -333,6 +341,9 @@ const SEED_FIELDS: &[(&str, CopyField)] = &[
     ("copies", |to, from| {
         to.copies.clone_from(&from.copies);
     }),
+    ("languages", |to, from| {
+        to.languages.clone_from(&from.languages);
+    }),
     ("widevine_cdm", |to, from| {
         to.widevine_cdm.clone_from(&from.widevine_cdm);
     }),
@@ -492,6 +503,7 @@ impl OutputSettingsV1 {
         Self {
             format: config.format,
             copies: config.copies.clone(),
+            languages: config.languages.clone(),
             widevine: config.widevine,
             xhe_aac: config.xhe_aac,
             widevine_cdm: config
@@ -544,6 +556,7 @@ impl OutputSettingsV1 {
     pub fn apply_to(&self, config: &mut OutputConfig, files_dir: Option<&Path>) {
         config.format = self.format;
         config.copies = self.copies.clone();
+        config.languages = self.languages.clone();
         config.widevine = self.widevine;
         config.xhe_aac = self.xhe_aac;
         config.widevine_cdm = self.widevine_cdm.as_ref().map(|path| match files_dir {
@@ -598,6 +611,8 @@ impl OutputSettingsV1 {
             &self.copies,
         )
         .map_err(|err| invalid(&format!("copies: {err}")))?;
+        bookclerk_config::validate_output_languages(&self.languages)
+            .map_err(|err| invalid(&format!("languages: {err}")))?;
         if let Some(path) = &self.widevine_cdm {
             let text = path.to_string_lossy();
             check_text("widevine_cdm", &text, MAX_PATH_BYTES)?;
@@ -709,6 +724,7 @@ impl OutputSettingsV1 {
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(","),
+            "output.languages" => bookclerk_config::format_output_languages(&self.languages),
             "output.widevine" => self.widevine.to_string(),
             "output.xhe_aac" => self.xhe_aac.to_string(),
             "output.widevine_cdm" => self
@@ -821,6 +837,10 @@ impl OutputSettingsV1 {
                             .map_err(|err| invalid(&format!("output.copies: {err}")))
                     })
                     .collect::<Result<Vec<_>>>()?;
+            }
+            "output.languages" => {
+                self.languages = bookclerk_config::parse_output_languages(v)
+                    .map_err(|err| invalid(&format!("output.languages: {err}")))?;
             }
             "output.widevine" => self.widevine = bool_value(key, v)?,
             "output.xhe_aac" => self.xhe_aac = bool_value(key, v)?,
@@ -1380,6 +1400,11 @@ mod tests {
         body.set("output.missing_files", "Restore").unwrap();
         assert_eq!(body.get("output.missing_files").as_deref(), Some("restore"));
         assert!(body.clone().set("output.missing_files", "ignore").is_err());
+        body.set("output.languages", " EN, es ,en").unwrap();
+        assert_eq!(body.get("output.languages").as_deref(), Some("en,es"));
+        assert!(body.clone().set("output.languages", "en;es").is_err());
+        body.set("output.languages", "").unwrap();
+        assert!(body.languages.is_empty());
         body.set("output.bad_book_action", "Abort").unwrap();
         assert_eq!(body.get("output.bad_book_action").as_deref(), Some("abort"));
         assert!(body.clone().set("output.file_template", "<title>").is_err());

@@ -9,6 +9,9 @@
 //! - each output track has the input track's sample sizes and payload bytes;
 //! - each output track's samples sit in one run of `mdat`, the runs one
 //!   after another in track order.
+//!
+//! A remux asked for one track by its `tkhd` id (a copy of one language)
+//! is held to the same checks against the input tracks with that id.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -34,14 +37,35 @@ pub fn check(input: &Path, output: &Path) {
     let Ok(source) = parse_mp4(input) else {
         return;
     };
-    if remux_progressive(input, output, &RemuxOptions::default(), &mut CopySamples).is_err() {
-        return;
+    let tracks = || std::iter::once(&source.audio).chain(&source.more_audio);
+    if remux_progressive(input, output, &RemuxOptions::default(), &mut CopySamples).is_ok() {
+        let expected: Vec<&AudioTrack> =
+            tracks().filter(|track| !track.samples.is_empty()).collect();
+        compare(input, output, &expected);
     }
+    // The last track alone, named by its id, as a copy of one language is.
+    let Some(wanted) = tracks().last().and_then(|track| track.track_id) else {
+        return;
+    };
+    let one = RemuxOptions {
+        trim: None,
+        track: Some(wanted),
+    };
+    if remux_progressive(input, output, &one, &mut CopySamples).is_ok() {
+        let expected: Vec<&AudioTrack> = tracks()
+            .filter(|track| track.track_id == Some(wanted) && !track.samples.is_empty())
+            .collect();
+        compare(input, output, &expected);
+    }
+}
+
+/// Checks the remuxed `output` against the `expected` tracks of `input`.
+///
+/// # Panics
+///
+/// When the output breaks one of the invariants above.
+fn compare(input: &Path, output: &Path, expected: &[&AudioTrack]) {
     let written = parse_mp4(output).expect("a remuxed file parses");
-    let expected: Vec<&AudioTrack> = std::iter::once(&source.audio)
-        .chain(&source.more_audio)
-        .filter(|track| !track.samples.is_empty())
-        .collect();
     let got: Vec<&AudioTrack> = std::iter::once(&written.audio)
         .chain(&written.more_audio)
         .collect();
