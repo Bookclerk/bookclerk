@@ -8,7 +8,8 @@
 //! 1. [`sniff`] reads the file signature and accepts only JPEG, PNG and WebP.
 //! 2. The `image` crate decodes it with that format forced (never guessed)
 //!    and with [`MAX_DIMENSION`] and [`MAX_DECODE_ALLOC`] as hard limits.
-//! 3. Transparency is flattened onto white, so every output is plain RGB.
+//! 3. Transparency is flattened onto white, so every output is plain RGB,
+//!    and [`fingerprint`] hashes the picture for cover similarity.
 //! 4. `fast_image_resize` (Lanczos3) fits the image into each
 //!    [`CoverSize`], never enlarging it.
 //! 5. `jpeg-encoder` writes each size as a 4:4:4 JPEG (no chroma
@@ -21,6 +22,7 @@
 //! [`token`] signs the cover URLs the daemon serves, and [`http_cache`]
 //! holds the validators those answers carry.
 
+pub mod fingerprint;
 pub mod http_cache;
 pub mod token;
 pub mod wire;
@@ -30,6 +32,8 @@ use std::io::Cursor;
 use fast_image_resize::images::Image;
 use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
 use image::{DynamicImage, ImageFormat, ImageReader, Limits};
+
+pub use fingerprint::{CoverFingerprint, Likeness};
 
 /// Largest input accepted, in bytes. Matches the plugin ABI's
 /// `maxImageBytes`, the most a media downloader may hand the host.
@@ -155,6 +159,13 @@ pub struct CoverSet {
     pub width: u32,
     /// Height of the [`CoverSize::Full`] image, in pixels.
     pub height: u32,
+    /// Perceptual hash of the decoded image, before any resizing.
+    pub fingerprint: CoverFingerprint,
+    /// Width of the decoded image before any resizing, in pixels; the
+    /// size [`CoverSet::fingerprint`] was measured on.
+    pub source_width: u32,
+    /// Height of the decoded image before any resizing, in pixels.
+    pub source_height: u32,
     /// [`CoverSize::Thumb`] JPEG.
     pub thumb: Vec<u8>,
     /// [`CoverSize::Card`] JPEG.
@@ -221,12 +232,16 @@ pub fn process(bytes: &[u8]) -> Result<CoverSet, CoverError> {
     }
     let format = sniff(bytes).ok_or(CoverError::UnknownFormat)?;
     let source = decode(bytes, format)?;
+    let fingerprint = fingerprint::fingerprint_rgb(source.width, source.height, &source.pixels);
     let full = fit(&source, CoverSize::Full.max_edge())?;
     let card = fit(&full, CoverSize::Card.max_edge())?;
     let thumb = fit(&card, CoverSize::Thumb.max_edge())?;
     Ok(CoverSet {
         width: full.width,
         height: full.height,
+        fingerprint,
+        source_width: source.width,
+        source_height: source.height,
         thumb: encode(&thumb, THUMB_QUALITY, false)?,
         card: encode(&card, THUMB_QUALITY, false)?,
         full: encode(&full, FULL_QUALITY, true)?,
@@ -426,6 +441,7 @@ mod tests {
     fn process_writes_every_size_as_jpeg() {
         let set = process(&png(3000, 1500, false)).expect("processed");
         assert_eq!((set.width, set.height), (2400, 1200));
+        assert_eq!((set.source_width, set.source_height), (3000, 1500));
         assert_eq!(jpeg_info(&set.full).0, 2400);
         let (w, h, _) = jpeg_info(&set.card);
         assert_eq!((w, h), (360, 180));

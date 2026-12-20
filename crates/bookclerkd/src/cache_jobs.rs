@@ -11,6 +11,9 @@
 //! eviction sweep, then deletes job scratch directories under the download
 //! cache that no active job has registered and that have been unchanged for
 //! [`SCRATCH_GRACE`]; at startup the same cleanup runs without the grace.
+//! Last, it fingerprints a bounded batch of covers cached before their
+//! fingerprints were recorded
+//! ([`crate::covers::backfill_fingerprints`]).
 //!
 //! When the job cannot be queued (the queue is full, or the database
 //! refuses the write), or a queued one has waited more than
@@ -169,7 +172,13 @@ pub(crate) async fn run_cache_sweep(
     };
     let cache_dir = state.config.read().await.download_cache_dir();
     let scratch = sweep_orphan_temp_dirs(&library, &cache_dir, SCRATCH_GRACE).await?;
-    Ok(format!("{covers}; scratch removed={scratch}"))
+    let fingerprinted = crate::covers::backfill_fingerprints(state, ctx).await;
+    if job_cancelled(ctx, &library).await {
+        anyhow::bail!("cancelled");
+    }
+    Ok(format!(
+        "{covers}; scratch removed={scratch}; covers fingerprinted={fingerprinted}"
+    ))
 }
 
 #[cfg(test)]
@@ -206,7 +215,7 @@ mod tests {
         let young = cache_dir.join("acquire").join("just-made");
         tokio::fs::create_dir_all(&young).await.unwrap();
         let summary = run_cache_sweep(&state, &job.payload, None).await.unwrap();
-        assert!(summary.ends_with("scratch removed=0"), "{summary}");
+        assert!(summary.contains("scratch removed=0"), "{summary}");
         assert!(young.exists());
 
         let elsewhere = JobPayload {

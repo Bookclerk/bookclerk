@@ -264,7 +264,9 @@ pub use store::{
         ChapterPinBody, ChapterPinRequest, MAX_CHAPTER_EDIT_BYTES, MAX_CHAPTER_PIN_BYTES,
         MAX_CHAPTER_SOURCE_ID_BYTES,
     },
-    copy_retry_delay, default_track, edition_lookup_backoff,
+    copy_retry_delay,
+    cover_fingerprints::{CoverPrint, NearCover, NearCovers, MAX_COVER_CANDIDATES, MAX_COVER_SCAN},
+    default_track, edition_lookup_backoff,
     entity_pages::{
         BrowseKind, EntityBrowseCursor, EntityBrowsePage, EntityBrowseRow, EntityRef,
         EntityStoreText, EntityWorks, PersonPageRows, PersonRole, SeriesEntryRow, SeriesPageRows,

@@ -133,7 +133,10 @@ covers` process turns each download into the JPEGs Bookclerk serves:
    WebP (no SVG, GIF or HTML).
 2. It decodes with pure-Rust codecs under limits: at most 10 MiB in,
    5000 px a side and 128 MiB of decode memory.
-3. It resizes with a Lanczos filter and writes three 4:4:4 JPEGs: 128 px
+3. It computes the image's 64-bit perceptual hash, which Bookclerk
+   stores to tell whether two covers show the same artwork (see
+   [Cover fingerprints](../adr/cover-fingerprints.md)).
+4. It resizes with a Lanczos filter and writes three 4:4:4 JPEGs: 128 px
    and 360 px (quality 85) and the full image up to 2400 px (quality 90,
    progressive).
 

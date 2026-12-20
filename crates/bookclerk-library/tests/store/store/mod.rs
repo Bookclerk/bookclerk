@@ -24,6 +24,8 @@ pub mod tests;
 pub mod catalog_listings;
 /// The library's `chapters` module, re-exported with its tests beside it.
 pub mod chapters;
+/// The library's `cover_fingerprints` module, re-exported with its tests beside it.
+pub mod cover_fingerprints;
 /// The library's `destination_objects` module, re-exported with its tests beside it.
 pub mod destination_objects;
 /// The library's `entity_pages` module, re-exported with its tests beside it.
