@@ -408,39 +408,51 @@ fn language_suffix(ctx: &NamingContext) -> String {
 }
 
 /// `key` within `limits`, still naming the copy's language when it has
-/// one ([`NamingContext::language`]). A file name ending with the
-/// language keeps it whole; a template that puts the language elsewhere
-/// (mid-name, or only in a folder) may lose it to shortening, and the
-/// shortened file name then gains the language at its end, so two
-/// languages' files never share a key.
+/// one ([`NamingContext::language`]), so two languages' files never share
+/// a key. A key that names the language as a word of its own
+/// ([`bookclerk_config::key_names_language`]) keeps it: a file name ending
+/// with it keeps it whole through shortening. A key that does not (a
+/// `<language>` tag inside a conditional that rendered empty) or that
+/// loses it to shortening (mid-name, or only in a folder) gains the
+/// language at the end of its file name. With no room even for that,
+/// the file is named by its language alone.
 fn limit_keeping_language(key: &str, limits: PathLimits, ctx: &NamingContext) -> String {
     let suffix = language_suffix(ctx);
-    let limited = enforce_storage_key_limits_keeping(key, limits, &suffix);
-    if suffix.is_empty() || limited == key {
-        return limited;
-    }
-    let ends_with_language = |key: &str| {
-        let file = key.rsplit('/').next().unwrap_or(key);
-        file.rsplit_once('.')
-            .map_or(file, |(stem, _)| stem)
-            .ends_with(&suffix)
+    let Some(language) = ctx.language.as_deref().filter(|_| !suffix.is_empty()) else {
+        return enforce_storage_key_limits_keeping(key, limits, &suffix);
     };
-    if ends_with_language(&limited) {
+    let names = |key: &str| bookclerk_config::key_names_language(key, language);
+    if names(key) {
+        let limited = enforce_storage_key_limits_keeping(key, limits, &suffix);
+        if names(&limited) {
+            return limited;
+        }
+    }
+    let suffixed = with_file_stem(key, |stem| format!("{stem}{suffix}"));
+    let limited = enforce_storage_key_limits_keeping(&suffixed, limits, &suffix);
+    if names(&limited) {
         return limited;
     }
+    // Too little room for ` (<language>)`: the language alone is the name.
+    let bare = with_file_stem(key, |_| language.to_owned());
+    enforce_storage_key_limits_keeping(&bare, limits, language)
+}
+
+/// `key` with its file name's stem (the part before the last `.`)
+/// replaced by `stem` applied to it; the folders and extension stay.
+fn with_file_stem(key: &str, stem: impl FnOnce(&str) -> String) -> String {
     let (folder, file) = match key.rsplit_once('/') {
         Some((folder, file)) => (Some(folder), file),
         None => (None, key),
     };
     let named = match file.rsplit_once('.') {
-        Some((stem, ext)) => format!("{stem}{suffix}.{ext}"),
-        None => format!("{file}{suffix}"),
+        Some((old, ext)) => format!("{}.{ext}", stem(old)),
+        None => stem(file),
     };
-    let key = match folder {
+    match folder {
         Some(folder) => format!("{folder}/{named}"),
         None => named,
-    };
-    enforce_storage_key_limits_keeping(&key, limits, &suffix)
+    }
 }
 
 /// Expand a folder template into hardened, non-empty path segments.
@@ -769,6 +781,44 @@ mod tests {
             })
             .collect();
         assert_ne!(keys[0], keys[1]);
+    }
+
+    #[test]
+    fn a_language_that_renders_empty_or_has_no_room_still_names_the_file() {
+        let key = |language: &str, file_template: &str, max_filename_length| {
+            let ctx = NamingContext {
+                asin: "B00X".into(),
+                title: "A".repeat(40),
+                language: Some(language.to_owned()),
+                ..Default::default()
+            };
+            storage_key_with_contexts(
+                &ctx,
+                &ctx,
+                Some("d"),
+                Some(file_template),
+                "mp3",
+                &[],
+                PathLimits {
+                    max_filename_length,
+                    ..PathLimits::default()
+                },
+            )
+        };
+        // A `<language>` tag inside a condition that is false for this
+        // book (no series) renders nothing: the name gains the language.
+        let conditional = "<title><has series-> (<language>)<-has>";
+        assert_eq!(
+            key("en", conditional, 255),
+            format!("d/{} (en).mp3", "A".repeat(40))
+        );
+        assert_eq!(
+            key("es", conditional, 255),
+            format!("d/{} (es).mp3", "A".repeat(40))
+        );
+        // Eight bytes leave no room for ` (en)`: the language is the name.
+        assert_eq!(key("en", "<title> (<language>)", 8), "d/en.mp3");
+        assert_eq!(key("es", "<title> (<language>)", 8), "d/es.mp3");
     }
 
     #[test]

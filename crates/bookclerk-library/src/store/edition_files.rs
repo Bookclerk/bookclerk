@@ -619,7 +619,7 @@ pub fn other_language_files(
     // A copy written once per language names each file's language in its
     // key; parts of a copy kept as delivered (a chapter-split copy whose
     // parts were tagged in different languages) don't, and stay parts.
-    let names = |file: &ProbedAudioFile, language: &str| key_names_language(&file.storage_key, language);
+    let names = |file: &ProbedAudioFile, language: &str| bookclerk_config::key_names_language(&file.storage_key, language);
     let mut groups: std::collections::BTreeMap<_, Vec<&ProbedAudioFile>> =
         std::collections::BTreeMap::new();
     for file in files.iter().filter(audio).filter(per_language) {
@@ -653,24 +653,6 @@ pub fn other_language_files(
         }
     }
     others
-}
-
-/// Whether `key` names `language` as a word of its own: the code between
-/// characters that are not letters or digits (or the key's ends), as the
-/// ` (<language>)` suffix and the `<language>` token write it. Case is
-/// ignored.
-fn key_names_language(key: &str, language: &str) -> bool {
-    let key = key.to_ascii_lowercase();
-    let language = language.to_ascii_lowercase();
-    if language.is_empty() {
-        return false;
-    }
-    let bytes = key.as_bytes();
-    let boundary = |at: Option<&u8>| at.is_none_or(|byte| !byte.is_ascii_alphanumeric());
-    key.match_indices(&language).any(|(at, found)| {
-        boundary(at.checked_sub(1).and_then(|before| bytes.get(before)))
-            && boundary(bytes.get(at + found.len()))
-    })
 }
 
 /// Stream rows grouped by the file and probe that wrote them:

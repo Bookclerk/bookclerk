@@ -810,7 +810,10 @@ template uses it, the file name ends with it (`Title (es).mp3`). A
 stream that names no language reads as `und`. When only one language is
 written, `<language>` is empty and names stay as they were. A name too
 long for the destination is shortened before its language, never through
-it, so the languages' files stay apart.
+it, so the languages' files stay apart. A name that ends up without its
+language (a `<language>` tag inside a condition that is false for the
+book) gains it at the end, and when `max_filename_length` leaves no room
+for the language in parentheses, the file is named by its language alone (`es.mp3`).
 
 Each file also carries its language in its tags (`TLAN` in an MP3, a
 `LANGUAGE` comment in an Opus file), even with metadata fix-up off and

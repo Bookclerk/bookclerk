@@ -131,8 +131,8 @@ pub use output_copy::{
     OPUS_MAIN_KBPS,
 };
 pub use output_language::{
-    format_output_languages, parse_output_languages, validate_output_languages, OutputLanguage,
-    MAX_LANGUAGE_TAG_BYTES, MAX_OUTPUT_LANGUAGES,
+    format_output_languages, key_names_language, parse_output_languages, validate_output_languages,
+    OutputLanguage, MAX_LANGUAGE_TAG_BYTES, MAX_OUTPUT_LANGUAGES,
 };
 pub use overrides::{
     apply_config_updates, apply_config_updates_from_path, apply_setting_overrides,
