@@ -290,70 +290,95 @@ async fn the_probe_backfill_writes_only_the_row_it_read() {
 /// later claim of the key replaces what an earlier one recorded.
 #[tokio::test]
 async fn a_per_language_copy_records_each_files_language() {
-    let store = kit_store().await;
-    let owner = crate::FileOwner::Edition("ed-lang".into());
-    let writer = crate::AcquireWriter::for_run();
-    let opus = bookclerk_config::OutputCopy::parse("opus:64k").unwrap();
-    for (key, role, copy, language) in [
-        (
-            "T (en).opus",
-            crate::FileRole::Audio,
-            Some(&opus),
-            Some("en"),
-        ),
-        (
-            "T (es).opus",
-            crate::FileRole::Part,
-            Some(&opus),
-            Some(" ES "),
-        ),
-        ("T.pdf", crate::FileRole::Pdf, None, Some("en")),
-        ("T 2.opus", crate::FileRole::Part, Some(&opus), Some("")),
-    ] {
+    for profile in crate::test_support::Profile::ALL {
+        let kit = crate::test_support::sqlite::memory(profile).await;
+        let store = kit.store();
+        let owner = crate::FileOwner::Edition("ed-lang".into());
+        let writer = crate::AcquireWriter::for_run();
+        let opus = bookclerk_config::OutputCopy::parse("opus:64k").unwrap();
+        for (key, role, copy, language) in [
+            (
+                "T (en).opus",
+                crate::FileRole::Audio,
+                Some(&opus),
+                Some("en"),
+            ),
+            (
+                "T (es).opus",
+                crate::FileRole::Part,
+                Some(&opus),
+                Some(" ES "),
+            ),
+            ("T.pdf", crate::FileRole::Pdf, None, Some("en")),
+            ("T 2.opus", crate::FileRole::Part, Some(&opus), Some("")),
+        ] {
+            assert_eq!(
+                store
+                    .record_run_edition_file("local", key, &owner, role, copy, language, &writer)
+                    .await
+                    .unwrap(),
+                crate::RecordedFile::New,
+                "{key}"
+            );
+        }
+        let recorded = |files: &[crate::ProbedAudioFile]| -> Vec<(String, Option<String>)> {
+            files
+                .iter()
+                .map(|file| (file.storage_key.clone(), file.copy_language.clone()))
+                .collect()
+        };
+        let files = store.edition_audio_files("ed-lang").await.unwrap();
+        assert_eq!(
+            recorded(&files),
+            [
+                ("T (en).opus".to_owned(), Some("en".to_owned())),
+                ("T (es).opus".to_owned(), Some("es".to_owned())),
+                ("T 2.opus".to_owned(), None),
+            ],
+            "{profile:?}"
+        );
+        assert_eq!(
+            crate::other_language_files(&files),
+            std::collections::HashSet::from([("local".to_owned(), "T (es).opus".to_owned())])
+        );
+        // The next run takes the key over with no language: the row keeps
+        // its language until that write lands, so a failed write leaves
+        // the Spanish file Spanish.
+        let next = crate::AcquireWriter::for_run();
         assert_eq!(
             store
-                .record_run_edition_file("local", key, &owner, role, copy, language, &writer)
+                .record_run_edition_file(
+                    "local",
+                    "T (es).opus",
+                    &owner,
+                    crate::FileRole::Part,
+                    Some(&opus),
+                    None,
+                    &next,
+                )
                 .await
                 .unwrap(),
-            crate::RecordedFile::New,
-            "{key}"
+            crate::RecordedFile::TakenOver
         );
+        let files = store.edition_audio_files("ed-lang").await.unwrap();
+        assert_eq!(files[1].copy_language.as_deref(), Some("es"));
+        // Only the writer that holds the row sets its language.
+        assert!(!store
+            .set_written_file_language("local", "T (es).opus", &owner, &writer, Some("fr"))
+            .await
+            .unwrap());
+        assert!(store
+            .set_written_file_language("local", "T (es).opus", &owner, &next, None)
+            .await
+            .unwrap());
+        assert!(!store
+            .set_written_file_language("local", "T.pdf", &owner, &writer, Some("en"))
+            .await
+            .unwrap());
+        let files = store.edition_audio_files("ed-lang").await.unwrap();
+        assert_eq!(files[1].copy_language, None);
+        assert!(crate::other_language_files(&files).is_empty());
     }
-    let recorded = |files: &[crate::ProbedAudioFile]| -> Vec<(String, Option<String>)> {
-        files
-            .iter()
-            .map(|file| (file.storage_key.clone(), file.copy_language.clone()))
-            .collect()
-    };
-    let files = store.edition_audio_files("ed-lang").await.unwrap();
-    assert_eq!(
-        recorded(&files),
-        [
-            ("T (en).opus".to_owned(), Some("en".to_owned())),
-            ("T (es).opus".to_owned(), Some("es".to_owned())),
-            ("T 2.opus".to_owned(), None),
-        ]
-    );
-    assert_eq!(
-        crate::other_language_files(&files),
-        std::collections::HashSet::from([("local".to_owned(), "T (es).opus".to_owned())])
-    );
-    // The next run writes the key with no language: the row says so.
-    store
-        .record_run_edition_file(
-            "local",
-            "T (es).opus",
-            &owner,
-            crate::FileRole::Part,
-            Some(&opus),
-            None,
-            &crate::AcquireWriter::for_run(),
-        )
-        .await
-        .unwrap();
-    let files = store.edition_audio_files("ed-lang").await.unwrap();
-    assert_eq!(files[1].copy_language, None);
-    assert!(crate::other_language_files(&files).is_empty());
 }
 
 /// An audio key an acquire recorded ahead of its write is left out of the

@@ -2119,7 +2119,8 @@ fn owes_safety_net(
 /// are in more than one language, or nothing recorded tells (no MP3 or
 /// Opus copy, which records its language when there were several, nor an
 /// `original` copy, as a packaged M4B may keep only each part's first
-/// stream). A copy made once per language may then be missing a language,
+/// stream), or an MP3 or Opus file can't show its language (never probed,
+/// or its stream names none). A copy made once per language may then be missing a language,
 /// and only the store's delivery can make it whole. Streams labelled
 /// `und` name no language.
 fn languages_vary(files: &[bookclerk_library::ProbedAudioFile]) -> bool {
@@ -2129,6 +2130,27 @@ fn languages_vary(files: &[bookclerk_library::ProbedAudioFile]) -> bool {
     // A copy recorded in a language was made from a delivery of several,
     // even when the other languages' files were never stored.
     if files.iter().any(|file| file.copy_language.is_some()) {
+        return true;
+    }
+    let known = |stream: &bookclerk_library::AudioStream| {
+        stream
+            .language
+            .as_deref()
+            .is_some_and(|language| !language.eq_ignore_ascii_case("und"))
+    };
+    let holds_one_stream = |file: &&bookclerk_library::ProbedAudioFile| {
+        file.copy
+            .as_ref()
+            .is_some_and(|copy| crate::languages::holds_one_stream(copy.format))
+    };
+    // An MP3 or Opus file never probed, or whose stream names no language,
+    // can't show what it holds: it may be a convert of a copy that kept
+    // one stream of several.
+    if files
+        .iter()
+        .filter(holds_one_stream)
+        .any(|file| !matches!(file.streams.as_slice(), [stream] if known(stream)))
+    {
         return true;
     }
     let languages: std::collections::BTreeSet<String> = files
@@ -2144,17 +2166,7 @@ fn languages_vary(files: &[bookclerk_library::ProbedAudioFile]) -> bool {
     // alone may keep only each part's first stream. An `original` part
     // with a stream of no known language beside others may hold another
     // language; a part of one stream holds one recording.
-    let known = |stream: &bookclerk_library::AudioStream| {
-        stream
-            .language
-            .as_deref()
-            .is_some_and(|language| !language.eq_ignore_ascii_case("und"))
-    };
-    let per_language = files.iter().any(|file| {
-        file.copy
-            .as_ref()
-            .is_some_and(|copy| crate::languages::holds_one_stream(copy.format))
-    });
+    let per_language = files.iter().any(|file| holds_one_stream(&file));
     let mut originals = files
         .iter()
         .filter(|file| {
@@ -11092,14 +11104,18 @@ mod tests {
         assert!(languages_vary(&[file(&["en"]), single, original]));
         assert!(languages_vary(&[file(&["en"]), file(&["es"])]));
         assert!(languages_vary(&[file(&["en", "es"])]));
-        // An MP3 of a one-language delivery records no language, named
-        // for it or not, probed or not.
+        // An MP3 of a one-language delivery records no language, whatever
+        // it is named; one never probed, or whose stream names no
+        // language, shows nothing.
         let mut english = file(&["en"]);
         english.storage_key = "T (en).mp3".into();
         english.copy = bookclerk_config::OutputCopy::parse("mp3:64k").ok();
         assert!(!languages_vary(&[file(&["en"]), english.clone()]));
-        english.streams.clear();
-        assert!(!languages_vary(&[file(&["en"]), english.clone()]));
+        let mut untagged = english.clone();
+        untagged.streams[0].language = Some("und".into());
+        assert!(languages_vary(&[file(&["en"]), untagged.clone()]));
+        untagged.streams.clear();
+        assert!(languages_vary(&[file(&["en"]), untagged]));
         // Only the English MP3 of an English/Spanish delivery was stored.
         english.copy_language = Some("en".into());
         assert!(languages_vary(&[file(&["en"]), english]));
@@ -12082,6 +12098,61 @@ mod tests {
         let kept = store.edition_file("local", key).await.unwrap().unwrap();
         assert_eq!(kept.owner, owner);
         assert!(bookclerk_library::AcquireWriter::is_acquire(&kept.writer));
+    }
+
+    /// A run that writes over a file the edition holds records its
+    /// language only once the write lands: a failed write leaves the file
+    /// in the language its bytes are in.
+    #[tokio::test]
+    async fn a_file_taken_over_keeps_its_language_until_the_write_lands() {
+        let store = test_store().await;
+        let uuid = edition_book(&store, "B00LANGKEY", "user-1", "Keys", None).await;
+        let owner = store.file_owner_of_holding(&uuid).await.unwrap().unwrap();
+        let edition = store.edition_of_holding(&uuid).await.unwrap().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let local = counting_destinations(&tmp.path().join("local"), Arc::default());
+        let copy = output_copy("mp3:64k");
+        let run_in = |language: Option<&str>| {
+            let cell = crate::record::CopyLanguage::default();
+            cell.set(language);
+            recording_copy_destinations(
+                &store,
+                &local,
+                Some(&owner),
+                "audible",
+                &crate::library_copies::StoredFrom::default(),
+                &copy,
+                &cell,
+                &crate::record::AcquireRun::new(),
+            )
+        };
+        let recorded = || async {
+            store.edition_audio_files(&edition).await.unwrap()[0]
+                .copy_language
+                .clone()
+        };
+        let src = tmp.path().join("audio.mp3");
+        std::fs::write(&src, b"audio").unwrap();
+        let key = "Keys/Keys.mp3";
+        let put = |destinations: AcquireDestinations, from: PathBuf| async move {
+            destinations
+                .primary_destination()
+                .backend
+                .put_file(key, &from, ObjectMeta::default())
+                .await
+        };
+        put(run_in(Some("es")), src.clone()).await.unwrap();
+        assert_eq!(recorded().await.as_deref(), Some("es"));
+        // A write that fails leaves the Spanish bytes, and their language.
+        put(run_in(Some("fr")), tmp.path().join("missing.mp3"))
+            .await
+            .unwrap_err();
+        assert_eq!(recorded().await.as_deref(), Some("es"));
+        // One that lands records its own, none included.
+        put(run_in(None), src.clone()).await.unwrap();
+        assert_eq!(recorded().await, None);
+        put(run_in(Some("de")), src).await.unwrap();
+        assert_eq!(recorded().await.as_deref(), Some("de"));
     }
 
     /// Within one acquire run, a copy never writes at a key another copy

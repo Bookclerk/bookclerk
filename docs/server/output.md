@@ -791,9 +791,10 @@ delivery: no stored copy, this node's or another library's, is known to
 keep every stream (an M4B packaged from several parts keeps each part's
 first stream). A book whose recorded files show one language is filled
 from a stored copy as any other: no file was written for one language of
-several (see below), and an MP3, chapter-split MP3 or Opus copy, or an
-`original` copy whose every part holds one stream or names the language
-of each, holds that language (an M4B alone can't show it).
+several (see below), and an MP3, chapter-split MP3 or Opus copy whose
+every file was read back with its language, or an `original` copy whose
+every part holds one stream or names the language of each, holds that
+language (an M4B alone can't show it).
 
 `output.languages` narrows which languages are kept. It takes language
 codes, comma-separated (`en`, `es-MX` and `spa` all work; at most 16).

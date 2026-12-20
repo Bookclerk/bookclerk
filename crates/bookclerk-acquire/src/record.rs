@@ -438,7 +438,49 @@ impl RecordingBackend {
             self.release(key, role, recorded).await;
             return Err(err);
         }
+        if recorded == RecordedFile::TakenOver {
+            self.record_language(key, role).await?;
+        }
         Ok(role)
+    }
+
+    /// Records the language the copy wrote `key` in, once its write over a
+    /// key the edition already held has landed: the take-over left the
+    /// row's earlier language, which a failed write keeps
+    /// ([`LibraryStore::set_written_file_language`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError::Other`] when the language cannot be written:
+    /// the write then fails, and the retry records the key again.
+    async fn record_language(&self, key: &str, role: FileRole) -> bookclerk_storage::Result<()> {
+        match role {
+            FileRole::Audio | FileRole::Part | FileRole::Chapter => {}
+            FileRole::Pdf
+            | FileRole::Cover
+            | FileRole::Sidecar
+            | FileRole::Transcript
+            | FileRole::Epub => return Ok(()),
+        }
+        if self.copy.is_none() {
+            return Ok(());
+        }
+        let language = self.language.get();
+        self.library
+            .set_written_file_language(
+                self.destination.as_str(),
+                key,
+                &self.owner,
+                &self.run.writer,
+                language.as_deref(),
+            )
+            .await
+            .map(|_| ())
+            .map_err(|err| {
+                StorageError::Other(anyhow::anyhow!(
+                    "could not record a written file's language: {err}"
+                ))
+            })
     }
 }
 

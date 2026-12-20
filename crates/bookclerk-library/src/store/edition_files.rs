@@ -961,7 +961,9 @@ impl LibraryStore {
     /// under the run's own `writer`. `language` is the language a copy
     /// made once per language writes the file in (normalized, `en`), when
     /// the delivery had a stream per language; it is kept only with a
-    /// `copy` ([`ProbedAudioFile::copy_language`]).
+    /// `copy` ([`ProbedAudioFile::copy_language`]). A new row takes it at
+    /// once; a row taken over keeps its earlier language until the write
+    /// lands ([`Self::set_written_file_language`]).
     ///
     /// # Returns
     ///
@@ -1060,6 +1062,9 @@ impl LibraryStore {
         let copy_format = copy.map(|copy| copy.format.as_str().to_string());
         let copy_quality = copy.map(|copy| copy.quality.to_string());
         // A language names one copy's recording: a file of no copy has none.
+        // A take-over keeps the row's language until its write lands
+        // (`Self::set_written_file_language`): a failed write leaves the
+        // earlier bytes, in their language.
         let copy_language = copy
             .and(language)
             .map(|language| language.trim().to_ascii_lowercase())
@@ -1140,10 +1145,7 @@ impl LibraryStore {
                 edition_files::Column::CopyQuality,
                 Expr::value(copy_quality),
             )
-            .col_expr(
-                edition_files::Column::CopyLanguage,
-                Expr::value(copy_language),
-            )
+
             .col_expr(edition_files::Column::Writer, Expr::value(writer))
             .col_expr(edition_files::Column::WrittenAt, Expr::value(now))
             .col_expr(edition_files::Column::WriteComplete, Expr::value(complete))
@@ -1334,6 +1336,45 @@ impl LibraryStore {
                 sha256: None,
             })
         }))
+    }
+
+    /// Records `language` as the language `owner`'s file `key` on
+    /// `destination` was written in ([`ProbedAudioFile::copy_language`]),
+    /// once the write of a key [`Self::record_run_edition_file`] took over
+    /// ([`RecordedFile::TakenOver`]) has landed: the take-over keeps the
+    /// earlier language, which stays when the write fails. Only a row
+    /// `writer` recorded, of a copy, changes; `None` clears the language.
+    ///
+    /// # Returns
+    ///
+    /// `true` when the row was `owner`'s and `writer`'s.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when the write fails.
+    pub async fn set_written_file_language(
+        &self,
+        destination: &str,
+        key: &str,
+        owner: &FileOwner,
+        writer: &AcquireWriter,
+        language: Option<&str>,
+    ) -> Result<bool> {
+        let language = language
+            .map(|language| language.trim().to_ascii_lowercase())
+            .filter(|language| !language.is_empty());
+        let updated = edition_files::Entity::update_many()
+            .col_expr(edition_files::Column::CopyLanguage, Expr::value(language))
+            .filter(edition_files::Column::Destination.eq(destination))
+            .filter(edition_files::Column::StorageKey.eq(key))
+            .filter(edition_files::Column::OwnerKind.eq(owner.kind()))
+            .filter(edition_files::Column::OwnerId.eq(owner.id()))
+            .filter(edition_files::Column::Writer.eq(writer.as_str()))
+            .filter(edition_files::Column::CopyFormat.is_not_null())
+            .exec(self.db())
+            .await
+            .map_err(LibraryError::Orm)?;
+        Ok(updated.rows_affected > 0)
     }
 
     /// Clears any probe and stream values on `owner`'s row of `key` on
