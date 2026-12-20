@@ -1062,9 +1062,9 @@ impl LibraryStore {
         let copy_format = copy.map(|copy| copy.format.as_str().to_string());
         let copy_quality = copy.map(|copy| copy.quality.to_string());
         // A language names one copy's recording: a file of no copy has none.
-        // A take-over keeps the row's language until its write lands
-        // (`Self::set_written_file_language`): a failed write leaves the
-        // earlier bytes, in their language.
+        // A take-over by a copy keeps the row's language until its write
+        // lands (`Self::set_written_file_language`): a failed write leaves
+        // the earlier bytes, in their language.
         let copy_language = copy
             .and(language)
             .map(|language| language.trim().to_ascii_lowercase())
@@ -1115,7 +1115,16 @@ impl LibraryStore {
         let mine = Condition::all()
             .add(edition_files::Column::OwnerKind.eq(owner.kind()))
             .add(edition_files::Column::OwnerId.eq(owner.id()));
-        let recorded = edition_files::Entity::update_many()
+        let mut take_over = edition_files::Entity::update_many();
+        if copy.is_none() {
+            // A file of no copy has no copy's language: the claim clears
+            // it with the copy (the column's check refuses one without).
+            take_over = take_over.col_expr(
+                edition_files::Column::CopyLanguage,
+                Expr::value(Option::<String>::None),
+            );
+        }
+        let recorded = take_over
             .col_expr(edition_files::Column::OwnerKind, Expr::value(owner.kind()))
             .col_expr(edition_files::Column::OwnerId, Expr::value(owner.id()))
             .col_expr(edition_files::Column::Role, Expr::value(role.as_str()))

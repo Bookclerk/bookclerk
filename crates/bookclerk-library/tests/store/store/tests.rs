@@ -378,6 +378,17 @@ async fn a_per_language_copy_records_each_files_language() {
         let files = store.edition_audio_files("ed-lang").await.unwrap();
         assert_eq!(files[1].copy_language, None);
         assert!(crate::other_language_files(&files).is_empty());
+        // A claim with no copy (an upload's) takes over a file recorded in
+        // a language, and clears the language with the copy.
+        assert!(store
+            .record_edition_file("local", "T (en).opus", &owner, crate::FileRole::Audio)
+            .await
+            .unwrap());
+        let files = store.edition_audio_files("ed-lang").await.unwrap();
+        assert_eq!(
+            (files[0].copy.as_ref(), files[0].copy_language.as_deref()),
+            (None, None)
+        );
     }
 }
 
