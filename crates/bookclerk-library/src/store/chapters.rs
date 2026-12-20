@@ -20,7 +20,7 @@
 
 use std::fmt;
 
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use sha2::{Digest as _, Sha256};
 
 use super::{now_str, LibraryStore};
@@ -499,6 +499,15 @@ pub fn copy_source_id(destination: &str, keys: &[String]) -> String {
     let hex = hex::encode(hasher.finalize());
     format!("copy-{}", hex.get(..32).unwrap_or(&hex))
 }
+
+/// How the source id of a store delivery's file claim begins: an acquire
+/// records the chapters it read from the store's files before writing any
+/// copy, under `delivery-` and 32 hex digits.
+pub const DELIVERY_SOURCE_PREFIX: &str = "delivery-";
+
+/// Most file chapter claims [`LibraryStore::chapters_for_copy`] reads for
+/// one edition: one per stored copy and delivery, far more than a book has.
+const MAX_COPY_FILE_CLAIMS: u64 = 200;
 
 /// How a provider found the edition, and how exact its offsets are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1094,7 +1103,10 @@ impl LibraryStore {
     /// [`COPY_RUNTIME_TOLERANCE_MS`] from the timeline that list was
     /// measured on and the copy's files carried chapters of their own
     /// ([`ChapterSource::File`]), which it then plays instead
-    /// (`docs/adr/edition-chapters.md`, decision 1).
+    /// (`docs/adr/edition-chapters.md`, decision 1). The copy's own claim
+    /// wins; without one, the chapters an acquire read from the store's
+    /// delivery stand in when they were measured on the copy's timeline
+    /// (within [`COPY_RUNTIME_TOLERANCE_MS`]).
     ///
     /// The copy's running time is the sum of its probed files' durations;
     /// when a file was never probed, or the list's runtime is unknown, the
@@ -1144,17 +1156,37 @@ impl LibraryStore {
         if keys.is_empty() || own.abs_diff(listed) <= COPY_RUNTIME_TOLERANCE_MS {
             return Ok(Some(resolved));
         }
-        let Some(row) = metadata_claims::Entity::find_by_id((
-            SUBJECT_EDITION.to_string(),
-            edition_id.to_string(),
-            FIELD_CHAPTERS.to_string(),
-            ChapterSourceKind::File.as_str().to_string(),
-            copy.clone(),
-            String::new(),
-        ))
-        .one(&self.db)
-        .await
-        .map_err(LibraryError::Orm)?
+        // The copy's own claim (an upload records one per stored copy);
+        // else a store delivery's claim measured on the same timeline: the
+        // chapters an acquire read from the store's files before it wrote
+        // this copy. Another copy's claim never stands in.
+        let file_claims = metadata_claims::Entity::find()
+            .filter(metadata_claims::Column::SubjectKind.eq(SUBJECT_EDITION))
+            .filter(metadata_claims::Column::SubjectId.eq(edition_id))
+            .filter(metadata_claims::Column::Field.eq(FIELD_CHAPTERS))
+            .filter(metadata_claims::Column::SourceKind.eq(ChapterSourceKind::File.as_str()))
+            .order_by_asc(metadata_claims::Column::SourceId)
+            .limit(MAX_COPY_FILE_CLAIMS)
+            .all(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?;
+        let measured = |row: &metadata_claims::Model| {
+            row.runtime_ms
+                .and_then(|ms| u64::try_from(ms).ok())
+                .map(|ms| ms.abs_diff(own))
+        };
+        let Some(row) = file_claims
+            .iter()
+            .find(|row| row.source_id == copy)
+            .or_else(|| {
+                file_claims
+                    .iter()
+                    .filter(|row| {
+                        row.source_id.starts_with(DELIVERY_SOURCE_PREFIX)
+                            && measured(row).is_some_and(|off| off <= COPY_RUNTIME_TOLERANCE_MS)
+                    })
+                    .min_by_key(|row| measured(row))
+            })
         else {
             return Ok(Some(resolved));
         };
@@ -1165,7 +1197,7 @@ impl LibraryStore {
             Some(list) if !list.chapters().is_empty() => Ok(Some(EditionChapters {
                 list,
                 source_kind: ChapterSourceKind::File,
-                source_id: copy,
+                source_id: row.source_id.clone(),
                 runtime_ms: row.runtime_ms.and_then(|ms| u64::try_from(ms).ok()),
             })),
             Some(_) | None => Ok(Some(resolved)),

@@ -590,6 +590,48 @@ async fn a_copy_far_from_the_lists_timeline_plays_its_own_chapters_under_every_p
             .await
             .unwrap();
         assert_eq!(played.map(|p| p.list), Some(marks.clone()), "{name}");
+
+        // The chapters an acquire read from the store's delivery, measured
+        // on the same fifty minutes, stand in for a copy with none of its
+        // own; one measured on another timeline does not.
+        let delivered = list("Delivered", 2);
+        let delivery = format!("{DELIVERY_SOURCE_PREFIX}{}", "0".repeat(32));
+        store
+            .record_chapter_claim(
+                &edition,
+                &ChapterClaimWrite {
+                    source: ChapterSource::File {
+                        copy: delivery.clone(),
+                    },
+                    list: delivered.clone(),
+                    runtime_ms: Some(3_000_900),
+                },
+            )
+            .await
+            .unwrap();
+        let played = store
+            .chapters_for_copy(&edition, "local", &other)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(played.list, delivered, "{name}");
+        assert_eq!(played.source_id, delivery, "{name}");
+        store
+            .set_edition_file_probe("local", &other[0], &owner, &probe, &stream(2_000_000))
+            .await
+            .unwrap();
+        let played = store
+            .chapters_for_copy(&edition, "local", &other)
+            .await
+            .unwrap();
+        assert_eq!(played.map(|p| p.list), Some(marks.clone()), "{name}");
+        // A copy with a claim of its own keeps it.
+        let played = store
+            .chapters_for_copy(&edition, "local", &keys)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(played.list, own, "{name}");
     }
 }
 

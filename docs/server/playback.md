@@ -182,8 +182,10 @@ that running time, and an acquired or uploaded copy records the chapters its
 own files carry as a claim of their own. When the copy a player is given runs more
 than 2 seconds longer or shorter than the list's timeline, and its files
 carry chapters, the manifest and `/player` serve the copy's own chapters
-instead. A copy whose files were never probed, or that carries no
-chapters, keeps the edition's list.
+instead. An acquired copy's chapters are the ones the acquire read from
+the store's files, used when they were measured within 2 seconds of the
+copy's running time. A copy whose files were never probed, or that
+carries no chapters, keeps the edition's list.
 
 ### Checking a copy against the edition
 

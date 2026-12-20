@@ -443,7 +443,11 @@ pub fn delivery_source_id(plugin_key: &str, product_id: &str) -> String {
     hasher.update([0u8]);
     hasher.update(product_id.as_bytes());
     let hex = hex::encode(hasher.finalize());
-    format!("delivery-{}", hex.get(..32).unwrap_or(&hex))
+    format!(
+        "{}{}",
+        bookclerk_library::DELIVERY_SOURCE_PREFIX,
+        hex.get(..32).unwrap_or(&hex)
+    )
 }
 
 /// The running time a file's default stream states, else the file's.
