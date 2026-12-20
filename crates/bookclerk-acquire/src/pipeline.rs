@@ -4603,7 +4603,10 @@ async fn fixup_passthrough(
 /// takes the parts reads their chapters from their tags only, so the
 /// chapters must travel in them. Each part is tagged as
 /// [`fixup_passthrough`] tags one file; a part whose fixup fails keeps
-/// its delivered file.
+/// its delivered file. A part of one language's copy
+/// ([`bookclerk_source::DownloadOptions::audio_language`]) is otherwise
+/// tagged with its title and language alone, so the library tells it
+/// from the copy's parts in other languages.
 ///
 /// # Returns
 ///
@@ -4615,7 +4618,10 @@ async fn fixup_passthrough_parts(
     work_dir: &Path,
     plain: &PlainFetch,
 ) -> Vec<PathBuf> {
-    if !(req.options.fixup_passthrough && req.options.fixup_metadata) {
+    // A part of one language's copy says its language even where the
+    // library embeds no other tag in delivered parts.
+    let full = req.options.fixup_passthrough && req.options.fixup_metadata;
+    if !full && req.options.audio_language.is_none() {
         return Vec::new();
     }
     // Chapters that cannot be placed leave each part's own embedded
@@ -4647,6 +4653,11 @@ async fn fixup_passthrough_parts(
             &PlainAudibleCatalog::default(),
         )
         .await;
+        let request = if full {
+            request
+        } else {
+            title_and_language_only(request)
+        };
         match fixup_audiobook(request).await {
             Ok(outcome) => paths.push(outcome.output),
             Err(err) => {
@@ -5681,6 +5692,13 @@ fn tags_to_write(req: &AcquireRequest, request: FixupRequest) -> FixupRequest {
     if req.options.fixup_metadata {
         return request;
     }
+    title_and_language_only(request)
+}
+
+/// `request` cut to the file's title, language and tool tag: what a copy
+/// of one language's stream writes so the library can tell it apart,
+/// leaving every other tag the file has alone.
+fn title_and_language_only(request: FixupRequest) -> FixupRequest {
     let FixupRequest {
         input,
         output,
@@ -7301,6 +7319,54 @@ mod tests {
         }
         let tagged = fixup_passthrough_parts(&store, &req, tmp.path(), &unplaced).await;
         assert_eq!(read_first(tagged[0].clone()).await, embedded);
+    }
+
+    /// The parts of one language's copy say their language even where
+    /// delivered parts get no other tag, and keep their own chapters.
+    #[tokio::test]
+    async fn parts_of_one_languages_copy_are_tagged_with_it() {
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let mut parts = Vec::new();
+        for n in 1..=2 {
+            let path = tmp.path().join(format!("part{n}.mp3"));
+            std::fs::write(&path, bookclerk_tags::fixtures::tagged_mp3()).unwrap();
+            parts.push(bookclerk_source::PlainAudioPart {
+                path,
+                title: None,
+                duration_ms: Some(1_000),
+            });
+        }
+        let mut req = dummy_req(tmp.path(), None, None);
+        req.options.format = bookclerk_config::OutputFormat::SplitMp3ByChapter;
+        req.options.fixup_metadata = false;
+        let plain = PlainFetch {
+            parts: parts.clone(),
+            m4b_path: None,
+            cover_path: None,
+            chapters: Vec::new(),
+            chapter_kind: bookclerk_source::ChapterKind::Unknown,
+            pdf_url: None,
+            store_records: Default::default(),
+            timeline_cut: Default::default(),
+        };
+        assert!(fixup_passthrough_parts(&store, &req, tmp.path(), &plain)
+            .await
+            .is_empty());
+        req.options.audio_language = Some("es".into());
+        let tagged = fixup_passthrough_parts(&store, &req, tmp.path(), &plain).await;
+        assert_eq!(tagged.len(), 2);
+        for path in &tagged {
+            let tags = bookclerk_media::pool()
+                .read_tags(
+                    std::fs::metadata(path).unwrap().len(),
+                    &bookclerk_media::FileRange::new(path),
+                )
+                .await
+                .unwrap();
+            assert_eq!(tags.streams[0].language.as_deref(), Some("es"));
+            assert_eq!(tags.chapters.len(), 2, "its own chapters stay");
+        }
     }
 
     #[test]
