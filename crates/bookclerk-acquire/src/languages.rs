@@ -39,6 +39,10 @@ pub(crate) struct LanguagePlan {
     /// `None` when the delivery carries one language, so names stay as
     /// they were.
     pub language: Option<String>,
+    /// The language the copy's audio is in, normalized, written to its
+    /// tags whether or not its name says it; `None` when unknown or when
+    /// the copy mixes languages.
+    pub audio_language: Option<String>,
     /// For each delivered file, in order, the MP4 track id of the stream
     /// to copy out, or `None` when the file is used as it is (it holds
     /// that language's one stream).
@@ -154,7 +158,11 @@ pub(crate) fn plan_languages(
                     }
                 })
                 .collect::<Option<Vec<Option<u32>>>>()?;
-            Some(LanguagePlan { language, tracks })
+            Some(LanguagePlan {
+                audio_language: language.clone(),
+                language,
+                tracks,
+            })
         })
         .collect();
     if plans.is_empty() {
@@ -176,6 +184,7 @@ pub(crate) fn plan_languages(
             .collect::<Option<Vec<Option<u32>>>>()?;
         return Some(vec![LanguagePlan {
             language: None,
+            audio_language: None,
             tracks,
         }]);
     }
@@ -208,6 +217,9 @@ pub(crate) struct LanguageFetch {
     /// The language the copies are named for; `None` for a delivery of
     /// one language.
     pub language: Option<String>,
+    /// The language the copies' audio is in, for their tags
+    /// ([`LanguagePlan::audio_language`]).
+    pub audio_language: Option<String>,
     /// The delivery with each file holding that language's stream alone.
     pub fetch: PlainFetch,
 }
@@ -294,6 +306,7 @@ pub(crate) async fn language_fetches(
         }
         out.push(LanguageFetch {
             language: plan.language.clone(),
+            audio_language: plan.audio_language.clone(),
             fetch: one,
         });
     }
@@ -348,10 +361,12 @@ mod tests {
             vec![
                 LanguagePlan {
                     language: Some("es".into()),
+                    audio_language: Some("es".into()),
                     tracks: vec![Some(2)],
                 },
                 LanguagePlan {
                     language: Some("en".into()),
+                    audio_language: Some("en".into()),
                     tracks: vec![Some(1)],
                 },
             ]
@@ -361,9 +376,10 @@ mod tests {
             only,
             vec![LanguagePlan {
                 language: None,
+                audio_language: Some("en".into()),
                 tracks: vec![Some(1)],
             }],
-            "one language kept names no language"
+            "one language kept names no language, but its audio still says it"
         );
         let none_kept = plan_languages(&files, &keep("fr")).expect("plans");
         assert_eq!(none_kept[0].tracks, vec![Some(2)], "the default stands");
@@ -383,6 +399,7 @@ mod tests {
             plan_languages(&files, &[]),
             Some(vec![LanguagePlan {
                 language: None,
+                audio_language: Some("en".into()),
                 tracks: vec![Some(3)],
             }])
         );
@@ -399,6 +416,7 @@ mod tests {
             plan_languages(&files, &[]),
             Some(vec![LanguagePlan {
                 language: None,
+                audio_language: Some("en".into()),
                 tracks: vec![Some(1), None, None],
             }])
         );
@@ -417,6 +435,7 @@ mod tests {
             plan_languages(&files, &keep("en")),
             Some(vec![LanguagePlan {
                 language: None,
+                audio_language: None,
                 tracks: vec![Some(1), Some(4), None],
             }])
         );
@@ -428,6 +447,10 @@ mod tests {
         let plans = plan_languages(&files, &[]).expect("plans");
         let labels: Vec<_> = plans.iter().map(|p| p.language.clone()).collect();
         assert_eq!(labels, vec![Some("und".into()), Some("fr".into())]);
+        assert_eq!(
+            plans[0].audio_language, None,
+            "`und` is never written as a tag"
+        );
     }
 
     #[test]
@@ -493,10 +516,12 @@ mod tests {
         let plans = [
             LanguagePlan {
                 language: Some("und".into()),
+                audio_language: None,
                 tracks: vec![None, Some(1)],
             },
             LanguagePlan {
                 language: Some("es".into()),
+                audio_language: Some("es".into()),
                 tracks: vec![None, Some(2)],
             },
         ];
@@ -507,6 +532,7 @@ mod tests {
         assert_eq!(by_language.len(), 2);
         for (at, language) in by_language.iter().enumerate() {
             assert_eq!(language.language, plans[at].language);
+            assert_eq!(language.audio_language, plans[at].audio_language);
             assert_eq!(language.fetch.parts[0].path, one, "used as it is");
             let m4b = language.fetch.m4b_path.as_deref().expect("m4b");
             assert!(m4b.starts_with(&work));
@@ -517,6 +543,7 @@ mod tests {
 
         let missing = [LanguagePlan {
             language: None,
+            audio_language: None,
             tracks: vec![None, Some(9)],
         }];
         assert!(language_fetches(&media, &fetch, &missing, &work)

@@ -573,7 +573,8 @@ impl ProbedAudioFile {
 }
 
 /// The audio files among `files` that are another language's recording
-/// of their copy, not parts of it. An MP3 or Opus copy of a delivery with
+/// of their copy, not parts of it. Only MP3 and Opus copies are looked at,
+/// and a stream labelled `und` names no language. An MP3 or Opus copy of a delivery with
 /// a stream per language is stored once per language beside the first,
 /// each file saying its language, so on one destination and in one copy
 /// an audio file of a single stream in another language than the copy's
@@ -590,16 +591,30 @@ impl ProbedAudioFile {
 pub fn other_language_files(
     files: &[ProbedAudioFile],
 ) -> std::collections::HashSet<(String, String)> {
+    // `und` names no language: such a file can't be told apart.
     let sole = |file: &ProbedAudioFile| match file.streams.as_slice() {
-        [stream] => stream.language.clone(),
+        [stream] => stream
+            .language
+            .clone()
+            .filter(|language| !language.eq_ignore_ascii_case("und")),
         _ => None,
+    };
+    // Only the copies written once per language: an `original` copy or an
+    // upload may be a multi-part book whose parts differ in language.
+    let per_language = |file: &&ProbedAudioFile| {
+        file.copy.as_ref().is_some_and(|copy| match copy.format {
+            bookclerk_config::CopyFormat::Mp3
+            | bookclerk_config::CopyFormat::Mp3Chapters
+            | bookclerk_config::CopyFormat::Opus => true,
+            bookclerk_config::CopyFormat::M4b | bookclerk_config::CopyFormat::Original => false,
+        })
     };
     let audio = |file: &&ProbedAudioFile| {
         matches!(file.role, FileRole::Audio | FileRole::Part | FileRole::Chapter)
     };
     let mut groups: std::collections::BTreeMap<_, Vec<&ProbedAudioFile>> =
         std::collections::BTreeMap::new();
-    for file in files.iter().filter(audio) {
+    for file in files.iter().filter(audio).filter(per_language) {
         groups
             .entry((file.destination.as_str(), file.copy.as_ref().map(ToString::to_string)))
             .or_default()
@@ -2005,6 +2020,11 @@ mod tests {
             // A copy split by chapter, in two languages.
             file("local", "c/T (en) 01.mp3", FileRole::Chapter, "mp3_chapters:64k", &["en"]),
             file("local", "c/T (es) 01.mp3", FileRole::Chapter, "mp3_chapters:64k", &["es"]),
+            // An original copy's parts in two languages stay parts, and so
+            // does a part labelled `und`.
+            file("local", "o/T.mp3", FileRole::Audio, "original:original", &["en"]),
+            file("local", "o/T 2.mp3", FileRole::Part, "original:original", &["es"]),
+            file("local", "T und.mp3", FileRole::Part, "mp3:64k", &["und"]),
         ];
         let others = other_language_files(&files);
         assert_eq!(

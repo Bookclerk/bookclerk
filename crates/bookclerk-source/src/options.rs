@@ -64,6 +64,14 @@ pub struct DownloadOptions {
     /// as `<language>`.
     #[serde(default)]
     pub stream_language: Option<String>,
+    /// The language of the one audio stream this copy holds, written to
+    /// the copy's tags (normalized, `en`): set by the acquire for each
+    /// copy made from one stream of a delivery with several, even when
+    /// only one language is kept and [`Self::stream_language`] leaves
+    /// names as they were; `None` when the stream names no language or
+    /// the copy mixes languages. Never set by configuration.
+    #[serde(default)]
+    pub audio_language: Option<String>,
     /// When true, an M4B keeps Opus, FLAC, ALAC, E-AC-3 or AC-4 audio as it
     /// is instead of encoding it to AAC (`output.keep_codec_in_m4b`).
     pub keep_codec_in_m4b: bool,
@@ -144,6 +152,7 @@ impl From<&OutputConfig> for DownloadOptions {
             keep_codec_in_m4b: cfg.keep_codec_in_m4b,
             languages: cfg.languages.clone(),
             stream_language: None,
+            audio_language: None,
             chapter_json: cfg.effective_chapter_json(),
             save_metadata_json: cfg.save_metadata_json,
             cover_size: cfg.cover_size.clone(),

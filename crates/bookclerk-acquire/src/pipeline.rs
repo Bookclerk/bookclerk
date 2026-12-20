@@ -2552,6 +2552,10 @@ fn request_for_destination(
         .options
         .stream_language
         .clone_from(&req.options.stream_language);
+    dest_req
+        .options
+        .audio_language
+        .clone_from(&req.options.audio_language);
     dest_req.destination_keys = crate::keys::DestinationKeys::of(destination.backend.as_ref());
     dest_req
 }
@@ -3316,6 +3320,9 @@ async fn store_copy_per_language(
     for (at, language) in by_language.iter().enumerate() {
         let mut one = copy_req.clone();
         one.options.stream_language.clone_from(&language.language);
+        one.options
+            .audio_language
+            .clone_from(&language.audio_language);
         // The companion PDF is one file for every language.
         if at > 0 {
             one.options.download_pdf = false;
@@ -5611,7 +5618,7 @@ async fn build_fixup_request(
         // library tells it from the copy's parts when it reads it back.
         language: req
             .options
-            .stream_language
+            .audio_language
             .clone()
             .or_else(|| catalog.language.clone()),
         tool: Some(bookclerk_tool_tag()),
@@ -5623,7 +5630,7 @@ async fn build_fixup_request(
 /// in several, which must say its language for the library to tell it
 /// from the copy's parts.
 fn writes_tags(req: &AcquireRequest) -> bool {
-    req.options.fixup_metadata || req.options.stream_language.is_some()
+    req.options.fixup_metadata || req.options.audio_language.is_some()
 }
 
 /// The tags written to a packaged file: all of `request` where the
@@ -10866,7 +10873,9 @@ mod tests {
     /// `languages` kept, and returns the MP3 files written, by name, each
     /// with its size in bytes, and the names of those the library records
     /// as another language's recording of the copy rather than a part.
-    async fn mp3_copies_of_two_languages(languages: &str) -> (Vec<(String, u64)>, Vec<String>) {
+    async fn mp3_copies_of_two_languages(
+        languages: &str,
+    ) -> (Vec<(String, u64, Option<String>)>, Vec<String>) {
         media_in_process();
         let store = test_store().await;
         let uuid = edition_book(&store, "B00TWOLANG", "user-1", "Duo", None).await;
@@ -10917,13 +10926,18 @@ mod tests {
         store_copies(&store, &copies, &req, &work_dir, fetch, None)
             .await
             .unwrap();
-        let mut names: Vec<(String, u64)> = walk_files(&tmp.path().join("local"))
+        let mut names: Vec<(String, u64, Option<String>)> = walk_files(&tmp.path().join("local"))
             .into_iter()
             .filter(|path| path.extension().is_some_and(|ext| ext == "mp3"))
             .map(|path| {
+                let bytes = std::fs::read(&path).unwrap();
+                let tagged = bookclerk_tags::read_all(&bytes).unwrap().streams[0]
+                    .language
+                    .clone();
                 (
                     path.file_name().unwrap().to_string_lossy().into_owned(),
-                    std::fs::metadata(&path).unwrap().len(),
+                    u64::try_from(bytes.len()).unwrap(),
+                    tagged,
                 )
             })
             .collect();
@@ -10947,8 +10961,10 @@ mod tests {
     async fn each_kept_language_of_a_delivery_gets_its_own_mp3() {
         let (written, others) = mp3_copies_of_two_languages("").await;
         assert_eq!(others, ["Twin (es).mp3"], "the second language is no part");
-        let names: Vec<&str> = written.iter().map(|(name, _)| name.as_str()).collect();
+        let names: Vec<&str> = written.iter().map(|(name, ..)| name.as_str()).collect();
         assert_eq!(names, ["Twin (en).mp3", "Twin (es).mp3"]);
+        assert_eq!(written[0].2.as_deref(), Some("en"));
+        assert_eq!(written[1].2.as_deref(), Some("es"));
         assert!(
             written[1].1 < written[0].1,
             "Spanish is the shorter track: {written:?}"
@@ -10957,8 +10973,12 @@ mod tests {
         let (kept, others) = mp3_copies_of_two_languages("spa").await;
         assert_eq!(kept.len(), 1, "{kept:?}");
         assert_eq!(kept[0].0, "Twin.mp3");
-        // The Spanish audio, less the tags a file named for its language
-        // carries.
+        assert_eq!(
+            kept[0].2.as_deref(),
+            Some("es"),
+            "a lone kept language is still tagged"
+        );
+        // The Spanish audio, shorter than the English.
         assert!(kept[0].1 < written[0].1, "{kept:?} {written:?}");
         assert!(others.is_empty());
     }

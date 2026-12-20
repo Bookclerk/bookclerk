@@ -807,8 +807,10 @@ long for the destination is shortened before its language, never through
 it, so the languages' files stay apart.
 
 Each file also carries its language in its tags (`TLAN` in an MP3, a
-`LANGUAGE` comment in an Opus file), even with metadata fix-up off. The
-library reads it back: the copy's file in the book's own language (or,
+`LANGUAGE` comment in an Opus file), even with metadata fix-up off and
+when only one language is kept. The library reads it back in MP3 and
+Opus copies (never in an `original` copy, whose parts may differ in
+language): the copy's file in the book's own language (or,
 for chapter-split copies, the language of its first chapter) is the
 copy, and a file in another language is that language's version, not a
 further part, so playback, chapter checks and copy offers use only the
