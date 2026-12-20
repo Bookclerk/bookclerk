@@ -12,6 +12,7 @@ fn file(destination: &str, key: &str, role: FileRole, ms: Option<u64>) -> Probed
         storage_key: key.into(),
         role,
         copy: None,
+        copy_language: None,
         probe: None,
         streams: vec![AudioStream {
             duration_ms: ms,
@@ -67,6 +68,7 @@ fn files_of_two_library_copies_are_never_mixed() {
     };
     let in_copy = |key: &str, ms: Option<u64>, copy: Option<OutputCopy>| ProbedAudioFile {
         copy,
+        copy_language: None,
         ..file("a", key, FileRole::Part, ms)
     };
     let files = [

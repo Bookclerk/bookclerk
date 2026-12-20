@@ -48,6 +48,11 @@ pub struct Model {
     /// Quality of that copy (`original`, `64k-mono`, `v2`); `None` exactly
     /// when [`Self::copy_format`] is.
     pub copy_quality: Option<String>,
+    /// The language a copy made once per language wrote this file in
+    /// (normalized, `en`; `und` for a stream that names none), when the
+    /// delivery had an audio stream per language; `None` for every other
+    /// file, and always when [`Self::copy_format`] is.
+    pub copy_language: Option<String>,
     /// The host upload id that claimed the key last, or an acquire's
     /// writer (`crate::store::AcquireWriter`) for an acquire on this node.
     pub writer: String,

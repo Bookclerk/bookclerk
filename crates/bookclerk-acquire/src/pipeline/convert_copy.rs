@@ -171,6 +171,7 @@ pub async fn convert_copy(
     guarded.sort();
     guarded.dedup();
     let guard = crate::record::AcquireRun::converting(guarded);
+    let language = crate::record::CopyLanguage::default();
     let recorded = recording_copy_destinations(
         library,
         &target,
@@ -178,6 +179,7 @@ pub async fn convert_copy(
         &req.source,
         req.library_copies.stored_from(),
         copy,
+        &language,
         &guard,
     );
     req.options = recorded.primary_destination().options.clone();
@@ -207,6 +209,7 @@ pub async fn convert_copy(
             copy: copy.clone(),
             destinations: recorded,
             when: CopyWhen::Always,
+            language,
         }];
         store_copies(library, &targets, &req, &work_dir, fetch, None).await
     }

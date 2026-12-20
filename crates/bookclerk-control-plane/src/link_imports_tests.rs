@@ -675,7 +675,15 @@ async fn a_run_releases_only_its_own_new_record() {
             let (store, owner, writer) = (store.clone(), owner.clone(), writer.clone());
             async move {
                 store
-                    .record_run_edition_file("local", key, &owner, FileRole::Audio, None, &writer)
+                    .record_run_edition_file(
+                        "local",
+                        key,
+                        &owner,
+                        FileRole::Audio,
+                        None,
+                        None,
+                        &writer,
+                    )
                     .await
                     .unwrap()
             }

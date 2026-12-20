@@ -136,38 +136,9 @@ pub fn format_output_languages(languages: &[OutputLanguage]) -> String {
         .join(",")
 }
 
-/// Whether storage key `key` names `language` as a word of its own: the
-/// code between characters that are not ASCII letters or digits (or the
-/// key's ends), as the ` (<language>)` suffix and the `<language>` naming
-/// token write it. Case is ignored; an empty language names nothing.
-#[must_use]
-pub fn key_names_language(key: &str, language: &str) -> bool {
-    if language.is_empty() {
-        return false;
-    }
-    let key = key.to_ascii_lowercase();
-    let language = language.to_ascii_lowercase();
-    let bytes = key.as_bytes();
-    let boundary = |at: Option<&u8>| at.is_none_or(|byte| !byte.is_ascii_alphanumeric());
-    key.match_indices(&language).any(|(at, found)| {
-        boundary(at.checked_sub(1).and_then(|before| bytes.get(before)))
-            && boundary(bytes.get(at + found.len()))
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_key_names_a_language_only_as_a_word() {
-        assert!(key_names_language("A/T (es).mp3", "es"));
-        assert!(key_names_language("A/en/T.opus", "EN"));
-        assert!(key_names_language("es-MX.mp3", "es-mx"));
-        assert!(!key_names_language("A/Desert.mp3", "es"));
-        assert!(!key_names_language("A/T.mp3", ""));
-        assert!(!key_names_language("A/T (en).mp3", "es"));
-    }
 
     #[test]
     fn a_list_reads_lowercased_once_each_and_blank_is_every_language() {

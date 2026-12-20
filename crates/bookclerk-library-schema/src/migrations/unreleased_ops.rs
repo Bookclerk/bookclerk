@@ -2176,9 +2176,13 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // `copy_format` and `copy_quality` name the library copy
     // (`output.copies`) an acquire wrote an audio file for (`m4b` /
     // `original`, `mp3` / `64k-mono`); both are null for files that belong
-    // to no one copy (sidecars, the PDF) and for uploads. What the same
-    // probe found about each audio stream of the file is in
-    // `edition_file_streams`.
+    // to no one copy (sidecars, the PDF) and for uploads. `copy_language`
+    // is the language (normalized, `en`; `und` for a stream that names
+    // none) a copy made once per language wrote the file in, when the
+    // delivery had a stream per language; null for every other file. It
+    // tells that copy's languages apart (`other_language_files`) without
+    // reading names. What the same probe found about each audio stream of
+    // the file is in `edition_file_streams`.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS edition_files (
         destination TEXT NOT NULL,
@@ -2192,8 +2196,9 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         source_store TEXT,
         probed_at TEXT,
         sha256 TEXT,
-        copy_format TEXT CHECK (copy_format IN ('m4b', 'mp3', 'mp3_chapters', 'original')),
+        copy_format TEXT CHECK (copy_format IN ('m4b', 'mp3', 'mp3_chapters', 'original', 'opus')),
         copy_quality TEXT,
+        copy_language TEXT CHECK (copy_language IS NULL OR copy_format IS NOT NULL),
         writer TEXT NOT NULL,
         written_at TEXT NOT NULL,
         write_complete INTEGER NOT NULL DEFAULT 1 CHECK (write_complete IN (0, 1)),

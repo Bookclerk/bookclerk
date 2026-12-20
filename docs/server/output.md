@@ -789,11 +789,12 @@ another's fails, the copy stays pending on that destination and the next
 acquire of the book writes every language again from the store's
 delivery: no stored copy, this node's or another library's, is known to
 keep every stream (an M4B packaged from several parts keeps each part's
-first stream). A book whose recorded files hold only one language, shown
-by a per-language file or an `original` copy whose every part holds
-one stream or names the language of each (an M4B alone can't show it), and no file whose name holds its language anywhere (`T (en)`,
-`T-enaudio`), left unread or left without a
-language tag, is filled from a stored copy as any other.
+first stream). A book whose recorded files show one language is filled
+from a stored copy as any other: no file was written for one language of
+several (see below), and an MP3, chapter-split MP3 or Opus copy whose
+every file was read back with its language, or an `original` copy whose
+every part holds one stream or names the language of each, holds that
+language (an M4B alone can't show it).
 
 `output.languages` narrows which languages are kept. It takes language
 codes, comma-separated (`en`, `es-MX` and `spa` all work; at most 16).
@@ -829,24 +830,19 @@ one already stored reads as 64.
 
 Each file also carries its language in its tags (`TLAN` in an MP3, a
 `LANGUAGE` comment in an Opus file), even with metadata fix-up off and
-when only one language is kept. The library reads it back in MP3 and
-Opus copies (never in an `original` copy, whose parts may differ in
-language), and only from files stored beside a file of the same name
-in the reference's language (the suffix or each `<language>` tag swapped,
-every other character kept, but for what shortening a long name to the
-destination's limit took from the name with the longer code, never
-part of a number, so `01` and `1` stay two parts):
-a chapter-split copy kept as delivered, whose parts are tagged in
-different languages but named apart, stays one copy of parts. The copy's primary file is its reference (for chapter-split
-copies, the chapter file first by storage key), and that reference is
-the first language written: the delivery's default stream's, when every
-part carries it. A file in another language is that language's version,
-not a further part, so playback, chapter checks and copy offers use only
-the reference's language, and the edition's chapters are recorded from
-the first language's recording alone. A stream with no language reads as `und`: its file, named
-`(und)`, and another language's file named from it are two recordings,
-but an unlabelled file not named so is listed as another part of the
-copy.
+when only one language is kept. When more than one language is written,
+the library also records on each file the language it was written in
+(`und` for a stream that names none), and reads that record, never the
+file's name or tags, to tell the languages apart: a chapter-split copy
+kept as delivered, whose parts are tagged in different languages, stays
+one copy of parts. The copy's primary file is its reference (for
+chapter-split copies, the chapter file first by storage key), and that
+reference is the first language written: the delivery's default
+stream's, when every part carries it. A file recorded in another
+language is that language's version, not a further part, so playback,
+chapter checks and copy offers use only the reference's language, and
+the edition's chapters are recorded from the first language's recording
+alone.
 
 A destination counts as holding a book only when it holds every copy it
 takes. When a copy failed after the main output was stored, the next
