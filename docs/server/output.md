@@ -786,12 +786,17 @@ from each part's default stream, as a player would play the delivery. A
 delivery whose streams are all one language (two qualities, say) gets
 one file, from the best of them. When one language's file is stored and
 another's fails, the copy stays pending on that destination and the next
-acquire of the book writes every language again.
+acquire of the book writes every language again, from a stored M4B or
+`original` copy, which keeps every stream, or else from the store's
+delivery.
 
 `output.languages` narrows which languages are kept. It takes language
 codes, comma-separated (`en`, `es-MX` and `spa` all work; at most 16).
 Empty, the default, keeps every language. When the list names none of
-the languages a delivery carries, the default stream's language is kept.
+the languages every part carries, the first language that runs through
+every part is kept (the default stream's, when it does). Streams in an
+Ogg delivery are not yet copied apart: such a delivery is packaged as
+it comes.
 
 ```sh
 bookclerk config set output.languages "en,es"
@@ -810,11 +815,12 @@ Each file also carries its language in its tags (`TLAN` in an MP3, a
 `LANGUAGE` comment in an Opus file), even with metadata fix-up off and
 when only one language is kept. The library reads it back in MP3 and
 Opus copies (never in an `original` copy, whose parts may differ in
-language): the copy's file in the book's own language (or,
-for chapter-split copies, the language of its first chapter) is the
-copy, and a file in another language is that language's version, not a
-further part, so playback, chapter checks and copy offers use only the
-book's language. A stream with no language (`und`) can't be told apart
+language). The copy's primary file is its reference (for chapter-split
+copies, the chapter file first by storage key), and that reference is
+the first language written: the delivery's default stream's, when every
+part carries it. A file in another language is that language's version,
+not a further part, so playback, chapter checks and copy offers use only
+the reference's language. A stream with no language (`und`) can't be told apart
 this way and is listed as another part of the copy.
 
 A destination counts as holding a book only when it holds every copy it

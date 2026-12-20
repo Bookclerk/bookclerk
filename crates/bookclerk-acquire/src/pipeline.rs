@@ -2073,13 +2073,32 @@ async fn plan_existing_destinations(
     }
 }
 
-/// True when a destination this acquire writes is still owed a copy made
-/// only for some deliveries (the safety-net `original` copy): its copy is
+/// True when a copy only the store's delivery can fill: one made only
+/// for some deliveries (the safety-net `original` copy), or one made once
+/// per language (MP3, Opus), which a stored copy holding fewer streams
+/// would fill with fewer languages.
+fn store_fills_only(target: &CopyTarget) -> bool {
+    target.when != CopyWhen::Always || crate::languages::holds_one_stream(target.copy.format)
+}
+
+/// True when a destination this acquire writes is still owed a copy only
+/// the store's delivery can fill ([`store_fills_only`]): its copy is
 /// pending and it receives such a copy.
 fn owes_safety_net(copies: &[CopyTarget], req: &AcquireRequest, stored: &StoredCopies) -> bool {
+    // A main copy that keeps every stream (M4B, `original`) can fill a
+    // copy made once per language; one holding a language per file
+    // cannot.
+    let main_keeps_streams = req
+        .options
+        .copies_to_make()
+        .into_iter()
+        .next()
+        .is_some_and(|main| !crate::languages::holds_one_stream(main.format));
     copies
         .iter()
-        .filter(|target| target.when != CopyWhen::Always)
+        .filter(|target| {
+            target.when != CopyWhen::Always || (store_fills_only(target) && !main_keeps_streams)
+        })
         .flat_map(|target| target.destinations.items.iter())
         .any(|dest| {
             stored.is_pending(&dest.id)
@@ -2105,6 +2124,9 @@ struct ExtraCopies<'a> {
     conditional: Vec<&'a CopyTarget>,
     /// Destinations whose copy is `pending` ([`StoredCopies::is_pending`]).
     pending: Vec<DestinationId>,
+    /// True when the main output's copy keeps every stream (M4B,
+    /// `original`), so a stored one can fill a copy made per language.
+    main_keeps_streams: bool,
     /// The edition's recorded audio files, each naming its copy; empty for
     /// an untracked title or one with no other copy.
     recorded: Vec<bookclerk_library::ProbedAudioFile>,
@@ -2147,11 +2169,15 @@ impl<'a> ExtraCopies<'a> {
             Some(edition) if owed => library.edition_audio_files(edition).await?,
             Some(_) | None => Vec::new(),
         };
+        let main_keeps_streams = main_copy
+            .as_ref()
+            .is_some_and(|copy| !crate::languages::holds_one_stream(copy.format));
         Ok(Self {
             main,
             targets,
             conditional,
             pending,
+            main_keeps_streams,
             recorded,
         })
     }
@@ -2165,8 +2191,10 @@ impl<'a> ExtraCopies<'a> {
     }
 
     /// True when destination `id` is owed a copy made only for some
-    /// deliveries: its copy is pending and it receives such a copy. Only
-    /// the store's own delivery can say whether that copy is needed, so a
+    /// deliveries, or one made once per language while the stored main
+    /// copy holds one language per file: its copy is pending and it
+    /// receives such a copy. Only the store's own delivery can say
+    /// whether that copy is needed or which languages it takes, so a
     /// stored copy of the title, which may keep fewer streams, cannot fill
     /// it.
     fn owes_conditional(&self, id: &DestinationId) -> bool {
@@ -2174,7 +2202,20 @@ impl<'a> ExtraCopies<'a> {
             && self
                 .conditional
                 .iter()
+                .chain(
+                    self.targets
+                        .iter()
+                        .filter(|target| store_fills_only(target) && !self.main_keeps_streams()),
+                )
                 .any(|target| target.destinations.destination(id).is_some())
+    }
+
+    /// True when the stored main copy keeps every stream of the delivery
+    /// (M4B or `original`), so a copy made once per language can be filled
+    /// from it; an MP3 or Opus main copy holds one language per file and
+    /// is offered as one.
+    fn main_keeps_streams(&self) -> bool {
+        self.main_keeps_streams
     }
 
     /// True when destination `id` receives any of these copies.
@@ -10702,6 +10743,39 @@ mod tests {
             pending.missing_on(&store, &req, dest).await,
             "a pending per-language copy may lack a language"
         );
+        // A stored main copy that keeps every stream (the M4B) can fill it.
+        let main = req.options.copies_to_make().into_iter().next().unwrap();
+        assert!(!crate::languages::holds_one_stream(main.format));
+        let target = |copy: &str| CopyTarget {
+            copy: output_copy(copy),
+            destinations: title_named_destinations(&tmp.path().join("local"), Arc::default()),
+            when: CopyWhen::Always,
+        };
+        assert!(!pending.owes_conditional(&dest.id));
+        assert!(!owes_safety_net(
+            &copies,
+            &req,
+            &tracked(vec![dest.id.clone()])
+        ));
+        // A main copy of one language per file (MP3) cannot: only the
+        // store's delivery fills it.
+        let mut mp3_req = req.clone();
+        mp3_req.options.format = bookclerk_config::OutputFormat::SingleMp3;
+        let opus = vec![target("opus:64k")];
+        let settled = ExtraCopies::of(&store, &opus, &mp3_req, &tracked(Vec::new()))
+            .await
+            .unwrap();
+        let pending = ExtraCopies::of(&store, &opus, &mp3_req, &tracked(vec![dest.id.clone()]))
+            .await
+            .unwrap();
+        assert!(!settled.owes_conditional(&dest.id));
+        assert!(pending.owes_conditional(&dest.id));
+        assert!(!owes_safety_net(&opus, &mp3_req, &tracked(Vec::new())));
+        assert!(owes_safety_net(
+            &opus,
+            &mp3_req,
+            &tracked(vec![dest.id.clone()])
+        ));
     }
 
     /// The confined tag reader tells a delivered file with several audio

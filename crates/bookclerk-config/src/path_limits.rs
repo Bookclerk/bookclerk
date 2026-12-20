@@ -165,6 +165,11 @@ pub fn truncate_filename_stem_keeping(
             let head = truncate_filename_stem(head, "", stem_limit - keep_len, measure);
             return format!("{}{keep}", head.trim_end());
         }
+        // Room for the suffix alone: it, not the start of the name, keeps
+        // the files apart.
+        if keep_len == stem_limit {
+            return keep.to_owned();
+        }
     }
 
     // Prefer keeping a trailing " [ID]" uniqueness suffix.
@@ -364,6 +369,10 @@ mod tests {
             truncate_filename_stem_keeping(&long, "mp3", 40, measure, " (en)"),
             truncate_filename_stem(&long, "mp3", 40, measure)
         );
+        // A suffix that fills the room exactly is all that is kept.
+        let exact =
+            truncate_filename_stem_keeping(&format!("{long} (en)"), "mp3", 9, measure, " (en)");
+        assert_eq!(exact, " (en)");
         // A suffix that leaves no room is not kept.
         let tight =
             truncate_filename_stem_keeping(&format!("{long} (en)"), "mp3", 8, measure, " (en)");

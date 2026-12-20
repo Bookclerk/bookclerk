@@ -62,8 +62,9 @@ store sells today.
    copied out of its MP4 alone, so packaging sees a delivery of one
    stream; a file name that does not say the language gains it, and
    each file's tags name its language, so the library reads a file in
-   another language than the book's as that language's version rather
-   than a further part of the copy. See
+   another language than the copy's primary file (the first language
+   written) as that language's version rather than a further part of
+   the copy. See
    [One file per language](../server/output.md#one-file-per-language).
    Streams in an Ogg file are not yet copied apart.)
    Until every copy keeps every stream, an acquire whose library

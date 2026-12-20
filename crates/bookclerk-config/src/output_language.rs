@@ -92,6 +92,9 @@ pub fn parse_output_languages(value: &str) -> Result<Vec<OutputLanguage>, String
     for entry in value.split(',').filter(|entry| !entry.trim().is_empty()) {
         let language = OutputLanguage::parse(entry)?;
         if !languages.contains(&language) {
+            if languages.len() == MAX_OUTPUT_LANGUAGES {
+                return Err(format!("at most {MAX_OUTPUT_LANGUAGES} languages"));
+            }
             languages.push(language);
         }
     }
@@ -108,16 +111,17 @@ pub fn parse_output_languages(value: &str) -> Result<Vec<OutputLanguage>, String
 /// A message when the list names a language twice or more than
 /// [`MAX_OUTPUT_LANGUAGES`] languages.
 pub fn validate_output_languages(languages: &[OutputLanguage]) -> Result<(), String> {
-    for (at, language) in languages.iter().enumerate() {
-        if languages[..at].contains(language) {
-            return Err(format!("`{language}` is named twice"));
-        }
-    }
+    // The count first: the repeat scan is quadratic in the list's length.
     if languages.len() > MAX_OUTPUT_LANGUAGES {
         return Err(format!(
             "at most {MAX_OUTPUT_LANGUAGES} languages, got {}",
             languages.len()
         ));
+    }
+    for (at, language) in languages.iter().enumerate() {
+        if languages[..at].contains(language) {
+            return Err(format!("`{language}` is named twice"));
+        }
     }
     Ok(())
 }

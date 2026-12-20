@@ -144,8 +144,10 @@ pub struct OutputSettingsV1 {
     /// The languages kept from a delivery with an audio stream per
     /// language, as language codes (`en`, `es-MX`), at most 16: a copy
     /// that holds one stream (MP3, Opus) is written once per language here
-    /// that the delivery carries; when it carries none of them, once in
-    /// the language of its default stream. None repeats another. Empty
+    /// that every part of an MP4 delivery carries; when none of them is,
+    /// once in the first language every part carries (the default
+    /// stream's, when it runs through every part). The streams of an Ogg
+    /// delivery are not yet copied apart. None repeats another. Empty
     /// keeps every language.
     #[serde(default)]
     #[schema(value_type = Vec<String>, max_items = 16, example = json!(["en", "es"]))]

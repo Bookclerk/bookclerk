@@ -306,7 +306,7 @@ pub fn storage_key_with_contexts(
     let mut parts = folder_parts;
     parts.push(format!("{file}.{ext}"));
     let key = parts.join("/");
-    let limited = enforce_storage_key_limits_keeping(&key, path_limits, &language_suffix(file_ctx));
+    let limited = limit_keeping_language(&key, path_limits, file_ctx);
     if limited != key {
         tracing::debug!(
             original = %key,
@@ -386,7 +386,7 @@ pub fn chapter_storage_key_with_folder(
     } else {
         format!("{}/{file}.{ext}", folder_parts.join("/"))
     };
-    let limited = enforce_storage_key_limits_keeping(&key, path_limits, &language_suffix(file_ctx));
+    let limited = limit_keeping_language(&key, path_limits, file_ctx);
     if limited != key {
         tracing::debug!(
             original = %key,
@@ -405,6 +405,42 @@ fn language_suffix(ctx: &NamingContext) -> String {
         .as_deref()
         .map(|language| format!(" ({language})"))
         .unwrap_or_default()
+}
+
+/// `key` within `limits`, still naming the copy's language when it has
+/// one ([`NamingContext::language`]). A file name ending with the
+/// language keeps it whole; a template that puts the language elsewhere
+/// (mid-name, or only in a folder) may lose it to shortening, and the
+/// shortened file name then gains the language at its end, so two
+/// languages' files never share a key.
+fn limit_keeping_language(key: &str, limits: PathLimits, ctx: &NamingContext) -> String {
+    let suffix = language_suffix(ctx);
+    let limited = enforce_storage_key_limits_keeping(key, limits, &suffix);
+    if suffix.is_empty() || limited == key {
+        return limited;
+    }
+    let ends_with_language = |key: &str| {
+        let file = key.rsplit('/').next().unwrap_or(key);
+        file.rsplit_once('.')
+            .map_or(file, |(stem, _)| stem)
+            .ends_with(&suffix)
+    };
+    if ends_with_language(&limited) {
+        return limited;
+    }
+    let (folder, file) = match key.rsplit_once('/') {
+        Some((folder, file)) => (Some(folder), file),
+        None => (None, key),
+    };
+    let named = match file.rsplit_once('.') {
+        Some((stem, ext)) => format!("{stem}{suffix}.{ext}"),
+        None => format!("{file}{suffix}"),
+    };
+    let key = match folder {
+        Some(folder) => format!("{folder}/{named}"),
+        None => named,
+    };
+    enforce_storage_key_limits_keeping(&key, limits, &suffix)
 }
 
 /// Expand a folder template into hardened, non-empty path segments.
@@ -702,6 +738,33 @@ mod tests {
                     chapter.ends_with(&format!(" ({language}).mp3")),
                     "{chapter}"
                 );
+                key
+            })
+            .collect();
+        assert_ne!(keys[0], keys[1]);
+    }
+
+    #[test]
+    fn a_language_mid_name_survives_shortening() {
+        let keys: Vec<String> = ["en", "es"]
+            .iter()
+            .map(|language| {
+                let ctx = NamingContext {
+                    asin: "B00X".into(),
+                    title: "A".repeat(300),
+                    language: Some((*language).to_owned()),
+                    ..Default::default()
+                };
+                let key = storage_key_with_rules(
+                    &ctx,
+                    Some("d"),
+                    Some("<title> (<language>) extra"),
+                    "mp3",
+                    &[],
+                );
+                let file = key.rsplit('/').next().unwrap_or_default();
+                assert!(file.len() <= 255, "{file}");
+                assert!(file.ends_with(&format!(" ({language}).mp3")), "{file}");
                 key
             })
             .collect();
