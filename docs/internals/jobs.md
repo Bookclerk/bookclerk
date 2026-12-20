@@ -291,7 +291,9 @@ so it runs under the limits in force by then. The job evicts from the node's ima
 directories under `{cache}/acquire`, `{cache}/acquire-pdf`,
 `{cache}/convert` and `{cache}/chapter-align` that no active job has registered and in which nothing
 has changed for an hour (a job may create its directory just before
-registering it, so a file still being written keeps its directory). The heartbeat queues it only after its own beat is
+registering it, so a file still being written keeps its directory). Last,
+it fingerprints up to 32 cached covers that have no fingerprint yet
+(see [Cover fingerprints](../adr/cover-fingerprints.md)). The heartbeat queues it only after its own beat is
 recorded, so the requirements sweep never finds the job before the node's
 heartbeat. When the queue is full, the admission fails, or the queued job
 has waited five minutes for a worker, the heartbeat sweeps the image caches

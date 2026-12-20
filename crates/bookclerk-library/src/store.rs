@@ -7977,6 +7977,7 @@ test_visible_mod! {
     mod catalog_intake;
     mod chapters;
     mod chapters_request;
+    mod cover_fingerprints;
     mod destination_objects;
     mod discover;
     mod edition_copies;

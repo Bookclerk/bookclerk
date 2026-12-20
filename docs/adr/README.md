@@ -57,6 +57,8 @@ a later change supersedes one, its **Status** says so.
 - [Audio streams](audio-streams.md): every audio stream of a file
   (languages, commentary, qualities) is recorded and kept, one row per
   stream.
+- [Cover fingerprints](cover-fingerprints.md): a 64-bit perceptual hash
+  of every processed cover, stored per image and found by band lookups.
 - [Patron scopes and linked sign-in](patron-scopes.md): which part of the
   library a Member sees, and how a linked server's permissions and
   suspensions follow one authority.

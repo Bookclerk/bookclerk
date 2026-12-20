@@ -209,6 +209,13 @@ impl Index {
         self.entries.get(key)
     }
 
+    /// Every indexed key, in ascending order.
+    pub(super) fn keys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self.entries.keys().cloned().collect();
+        keys.sort_unstable();
+        keys
+    }
+
     /// Bytes of every indexed entry.
     pub(super) fn total(&self) -> u64 {
         self.total

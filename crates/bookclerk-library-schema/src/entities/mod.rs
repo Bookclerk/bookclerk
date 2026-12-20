@@ -36,6 +36,8 @@ pub mod configuration_documents;
 pub mod contributor_identifiers;
 pub mod contributors;
 pub mod copy_grants;
+pub mod cover_fingerprints;
+pub mod cover_sources;
 pub mod credits;
 pub mod destination_feeds;
 pub mod destination_objects;

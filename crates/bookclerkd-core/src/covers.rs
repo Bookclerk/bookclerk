@@ -154,6 +154,10 @@ const OPEN_FETCHES: usize = 4;
 /// served while all are busy is checked on a later request instead.
 const REVALIDATIONS: usize = 4;
 
+/// Most cached covers one backfill pass fingerprints
+/// ([`backfill_fingerprints`]), so the node's housekeeping job stays short.
+pub(crate) const BACKFILL_PER_PASS: usize = 32;
+
 /// Failures remembered at once; older ones are dropped first when full.
 const MAX_FAILURES: usize = 4096;
 
@@ -461,6 +465,12 @@ pub struct CoverService {
     open_fetches: Arc<tokio::sync::Semaphore>,
     /// One permit per background revalidation, at most [`REVALIDATIONS`].
     revalidations: Arc<tokio::sync::Semaphore>,
+    /// Where each processed cover's fingerprint is recorded, once the
+    /// library is open ([`CoverService::record_fingerprints_in`]).
+    fingerprints: std::sync::OnceLock<Arc<tokio::sync::RwLock<bookclerk_library::LibraryStore>>>,
+    /// Cache keys whose cached image the backfill could not fingerprint,
+    /// so later passes move on to others; forgotten at restart.
+    unprintable: Mutex<HashSet<String>>,
 }
 
 impl std::fmt::Debug for CoverService {
@@ -516,7 +526,130 @@ impl CoverService {
             batches: Arc::new(tokio::sync::Semaphore::new(PREFETCH_BATCHES)),
             open_fetches: Arc::new(tokio::sync::Semaphore::new(OPEN_FETCHES)),
             revalidations: Arc::new(tokio::sync::Semaphore::new(REVALIDATIONS)),
+            fingerprints: std::sync::OnceLock::new(),
+            unprintable: Mutex::default(),
         }
+    }
+
+    /// Records the fingerprint of every cover processed from now on in
+    /// the library `library` holds at the time (`cover_fingerprints`, and
+    /// `cover_sources` for its address). A second call keeps the first.
+    pub fn record_fingerprints_in(
+        &self,
+        library: Arc<tokio::sync::RwLock<bookclerk_library::LibraryStore>>,
+    ) {
+        let _ = self.fingerprints.set(library);
+    }
+
+    /// Records `set`'s fingerprint for the image whose SHA-256 is
+    /// `image_sha256`, served by the address whose cache key is `key`, in
+    /// the background. A failed write is logged; the cover is still served.
+    fn remember_fingerprint(&self, key: &str, image_sha256: String, set: &CoverSet) {
+        let Some(library) = self.fingerprints.get().cloned() else {
+            return;
+        };
+        let print = bookclerk_library::CoverPrint {
+            fingerprint: set.fingerprint.bits(),
+            width: set.width,
+            height: set.height,
+        };
+        let key = key.to_owned();
+        bookclerk_config::task::spawn(async move {
+            let store = library.read().await.clone();
+            if let Err(err) = store
+                .record_cover_fingerprint(&image_sha256, print, Some(&key))
+                .await
+            {
+                tracing::warn!(error = %err, "could not record a cover fingerprint");
+            }
+        });
+    }
+
+    /// Fingerprints up to `limit` covers that were cached before their
+    /// fingerprints were recorded (`docs/adr/cover-fingerprints.md`).
+    ///
+    /// Each one's cached full-size JPEG goes through `backend`'s confined
+    /// worker; the fingerprint is recorded under that JPEG's SHA-256 and the
+    /// entry's address. The JPEG is the downloaded image re-encoded and at
+    /// most [`bookclerk_cover::FULL_MAX_EDGE`] on its longer side, so its
+    /// hash lands within a few bits of the original's; the next download of
+    /// the address records the original and moves the address to it.
+    ///
+    /// # Arguments
+    ///
+    /// * `backend` - Processes each cached image.
+    /// * `limit` - Most images to fingerprint in this pass.
+    ///
+    /// # Returns
+    ///
+    /// How many fingerprints were recorded; zero without a cache directory,
+    /// before [`CoverService::record_fingerprints_in`], or on a low disk.
+    pub(crate) async fn backfill_with<B: CoverBackend>(&self, backend: &B, limit: usize) -> usize {
+        let (Some(dir), Some(library)) = (self.dir.as_deref(), self.fingerprints.get().cloned())
+        else {
+            return 0;
+        };
+        if self.low_disk.load(Ordering::Acquire) {
+            return 0;
+        }
+        let keys: Vec<String> = {
+            let skipped = lock(&self.unprintable);
+            lock(&self.index)
+                .keys()
+                .into_iter()
+                .filter(|key| !skipped.contains(key))
+                .collect()
+        };
+        let store = library.read().await.clone();
+        let lookup = usize::try_from(bookclerk_library::MAX_COVER_CANDIDATES).unwrap_or(1);
+        let mut recorded = 0;
+        for part in keys.chunks(lookup.max(1)) {
+            let known = match store.recorded_cover_urls(part).await {
+                Ok(known) => known,
+                Err(err) => {
+                    tracing::warn!(error = %err, "could not read recorded cover fingerprints");
+                    return recorded;
+                }
+            };
+            for key in part.iter().filter(|key| !known.contains(*key)) {
+                if recorded >= limit {
+                    return recorded;
+                }
+                let Some(bytes) = read_cached(dir, key, CoverSize::Full).await else {
+                    // Evicted since the keys were read.
+                    continue;
+                };
+                let image_sha256 = hex::encode(Sha256::digest(&bytes));
+                let set = match backend.process(bytes).await {
+                    Ok(set) => set,
+                    Err(CoverFailure::Unavailable(reason)) => {
+                        tracing::debug!(%reason, "no cover worker; fingerprint backfill stops");
+                        return recorded;
+                    }
+                    Err(failure) => {
+                        tracing::debug!(?failure, "a cached cover could not be fingerprinted");
+                        lock(&self.unprintable).insert(key.clone());
+                        continue;
+                    }
+                };
+                let print = bookclerk_library::CoverPrint {
+                    fingerprint: set.fingerprint.bits(),
+                    width: set.width,
+                    height: set.height,
+                };
+                match store
+                    .record_cover_fingerprint(&image_sha256, print, Some(key))
+                    .await
+                {
+                    Ok(()) => recorded += 1,
+                    Err(err) => {
+                        tracing::warn!(error = %err, "could not record a cover fingerprint");
+                        return recorded;
+                    }
+                }
+            }
+        }
+        recorded
     }
 
     /// The same-origin path for a remote cover URL, without a size: append
@@ -724,12 +857,13 @@ impl CoverService {
                 match fetched {
                     Ok((bytes, policy)) => {
                         let input_bytes = bytes.len();
+                        let image_sha256 = hex::encode(Sha256::digest(&bytes));
                         let process_started = std::time::Instant::now();
                         let processed = backend.process(bytes).await;
                         let process_time = process_started.elapsed();
                         let write_started = std::time::Instant::now();
                         let stored = match processed {
-                            Ok(set) => Ok(self.keep(&dir, &key, set, policy).await),
+                            Ok(set) => Ok(self.keep(&dir, &key, set, policy, image_sha256).await),
                             Err(failure) => Err(failure),
                         };
                         // The split a slow cover response can't show: time
@@ -1052,8 +1186,9 @@ impl CoverService {
         bytes: Vec<u8>,
         policy: UpstreamPolicy,
     ) -> Result<CoverSet, CoverFailure> {
+        let image_sha256 = hex::encode(Sha256::digest(&bytes));
         let set = backend.process(bytes).await?;
-        Ok(self.keep(dir, key, set, policy).await)
+        Ok(self.keep(dir, key, set, policy, image_sha256).await)
     }
 
     /// Writes processed images as the entry for `key`, unless upstream said
@@ -1067,11 +1202,21 @@ impl CoverService {
     /// * `key` - Cache key of the cover's URL.
     /// * `set` - The processed images.
     /// * `policy` - Upstream's caching headers for this download.
+    /// * `image_sha256` - Lowercase hex SHA-256 of the downloaded bytes, the
+    ///   image the fingerprint is recorded under, also with `no-store`.
     ///
     /// # Returns
     ///
     /// `set`, whether or not it was written.
-    async fn keep(&self, dir: &Path, key: &str, set: CoverSet, policy: UpstreamPolicy) -> CoverSet {
+    async fn keep(
+        &self,
+        dir: &Path,
+        key: &str,
+        set: CoverSet,
+        policy: UpstreamPolicy,
+        image_sha256: String,
+    ) -> CoverSet {
+        self.remember_fingerprint(key, image_sha256, &set);
         let fresh_for = match policy.storage {
             Storage::DoNotStore => {
                 self.forget(dir, key).await;
@@ -1873,6 +2018,23 @@ pub async fn acquire_metadata(state: &crate::api::AppState) -> bookclerk_acquire
         }))
 }
 
+/// Fingerprints up to [`BACKFILL_PER_PASS`] covers this node cached before
+/// their fingerprints were recorded; the `cache_sweep` job calls it after
+/// the eviction sweep.
+///
+/// # Returns
+///
+/// How many fingerprints were recorded.
+pub async fn backfill_fingerprints(state: &crate::api::AppState) -> usize {
+    let backend = LiveBackend {
+        integrations: Arc::clone(&state.integrations),
+    };
+    state
+        .covers
+        .backfill_with(&backend, BACKFILL_PER_PASS)
+        .await
+}
+
 /// Warms the cache for the covers a response is about to link to.
 #[doc(hidden)]
 pub fn prefetch(state: &crate::api::AppState, urls: impl IntoIterator<Item = String>) {
@@ -2571,6 +2733,73 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(lock(&service.flights).is_empty());
+    }
+
+    /// Waits for the fingerprint of `url` to be recorded in `store`.
+    async fn recorded_print(
+        store: &bookclerk_library::LibraryStore,
+        url: &str,
+    ) -> Option<(String, bookclerk_library::CoverPrint)> {
+        for _ in 0..200 {
+            let found = store
+                .cover_fingerprint_for_url(&cache_key(url))
+                .await
+                .expect("read");
+            if found.is_some() {
+                return found;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        None
+    }
+
+    #[tokio::test]
+    async fn processed_covers_are_fingerprinted_and_older_ones_backfilled() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let files = tempfile::tempdir().expect("tempdir");
+        let (state, store) = crate::test_support::test_state(&files).await;
+        let service = service(temp.path());
+        let backend = Arc::new(Fake::default());
+
+        // Cached before fingerprints were recorded.
+        let older = "https://img.example/ok.png";
+        let token = token_for(&service, older);
+        service
+            .image(&backend, &token, CoverSize::Full)
+            .await
+            .expect("image");
+        assert_eq!(service.backfill_with(backend.as_ref(), 8).await, 0);
+
+        service.record_fingerprints_in(Arc::clone(&state.library));
+        let newer = "https://img.example/ok.png?v=2";
+        let token = token_for(&service, newer);
+        service
+            .image(&backend, &token, CoverSize::Full)
+            .await
+            .expect("image");
+        let (image, print) = recorded_print(&store, newer).await.expect("recorded");
+        let original = hex::encode(Sha256::digest(PNG));
+        assert_eq!(image, original, "the downloaded bytes name the image");
+        assert!(print.width > 0 && print.height > 0);
+        assert_eq!(
+            store
+                .cover_fingerprint_for_url(&cache_key(older))
+                .await
+                .expect("read"),
+            None
+        );
+
+        // The backfill reads the older entry's cached JPEG, once.
+        assert_eq!(service.backfill_with(backend.as_ref(), 8).await, 1);
+        let (cached, backfilled) = recorded_print(&store, older).await.expect("backfilled");
+        assert_ne!(cached, original, "recorded under the cached JPEG");
+        assert!(
+            bookclerk_cover::CoverFingerprint::from_bits(backfilled.fingerprint).distance(
+                bookclerk_cover::CoverFingerprint::from_bits(print.fingerprint)
+            ) <= 8,
+            "the re-encoded copy hashes like the original"
+        );
+        assert_eq!(service.backfill_with(backend.as_ref(), 8).await, 0);
     }
 
     #[tokio::test]

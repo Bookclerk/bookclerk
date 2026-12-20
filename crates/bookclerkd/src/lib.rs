@@ -771,6 +771,7 @@ async fn assemble_host(
         hooks: std::sync::OnceLock::new(),
     });
     daemon_hooks::install(&state);
+    state.covers.record_fingerprints_in(state.library.clone());
 
     // Only a listening daemon serves a public address: the ingress host is
     // set before the first reconcile so an active ingress starts with it.
