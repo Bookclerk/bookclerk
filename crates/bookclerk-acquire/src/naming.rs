@@ -493,7 +493,8 @@ fn language_suffix(ctx: &NamingContext) -> String {
 /// one ([`NamingContext::language`]), so two languages' files never share
 /// a key. `altered` is the same name rendered with the code's last
 /// character changed ([`altered_code`]): where the two still differ after
-/// shortening, the whole code is in the name (a file name ending with
+/// shortening, at the code as written
+/// ([`names_language_where_they_differ`]), the whole code is in the name (a file name ending with
 /// ` (<language>)` keeps it whole). Where they don't (a `<language>` tag
 /// inside a condition that rendered empty, or a code cut by shortening),
 /// the file name gains ` (<language>)` at its end. With no room even for
@@ -512,19 +513,45 @@ fn limit_keeping_language(
     let distinct = |key: &str, altered: &str| {
         let limited = enforce_storage_key_limits_keeping(key, limits, &suffix);
         let other = enforce_storage_key_limits_keeping(altered, limits, &altered_suffix);
-        (limited != other).then_some(limited)
+        names_language_where_they_differ(&limited, &other, language).then_some(limited)
     };
     if let Some(limited) = distinct(key, altered) {
         return limited;
     }
     let suffixed = with_file_stem(key, |stem| format!("{stem}{suffix}"));
-    let altered = with_file_stem(altered, |stem| format!("{stem}{altered_suffix}"));
+    // Only the added suffix tells the two apart now.
+    let altered = with_file_stem(key, |stem| format!("{stem}{altered_suffix}"));
     if let Some(limited) = distinct(&suffixed, &altered) {
         return limited;
     }
     // Too little room for ` (<language>)`: the language alone is the name.
     let bare = with_file_stem(key, |_| language.to_owned());
     enforce_storage_key_limits_keeping(&bare, limits, language)
+}
+
+/// True when `key` and `altered` (the same name rendered with the code's
+/// last character changed) first differ inside an occurrence of
+/// `language` itself (any case) in `key`: the name carries the code as
+/// written. A replacement rule may rewrite the code's letters (`en` and
+/// `es` both read `ez`), so names that differ only because the altered
+/// code rendered differently prove nothing.
+fn names_language_where_they_differ(key: &str, altered: &str, language: &str) -> bool {
+    let Some(at) = key
+        .bytes()
+        .zip(altered.bytes())
+        .position(|(a, b)| a != b)
+        .or_else(|| (key.len() != altered.len()).then(|| key.len().min(altered.len())))
+    else {
+        return false;
+    };
+    let (key, language) = (key.as_bytes(), language.as_bytes());
+    if language.is_empty() {
+        return false;
+    }
+    (at.saturating_sub(language.len() - 1)..=at).any(|start| {
+        key.get(start..start + language.len())
+            .is_some_and(|window| window.eq_ignore_ascii_case(language))
+    })
 }
 
 /// `key` with its file name's stem (the part before the last `.`)
@@ -953,6 +980,35 @@ mod tests {
         );
         assert_eq!(titled("it"), "It Is What It Is/It Is What It Is (it).mp3");
         assert_eq!(titled("is"), "It Is What It Is/It Is What It Is (is).mp3");
+        // Replacement rules that rewrite the code's letters (`en` and `es`
+        // both read `ez`) leave the name to gain the code as written.
+        let replaced = |language: &str| {
+            let ctx = NamingContext {
+                asin: "B00X".into(),
+                title: "Book".into(),
+                language: Some(language.to_owned()),
+                ..Default::default()
+            };
+            let rule = |find: &str| ReplacementRule {
+                find: find.into(),
+                replace: "z".into(),
+            };
+            storage_key_with_contexts(
+                &ctx,
+                &ctx,
+                Some("Books"),
+                Some("<title> (<language>)"),
+                "mp3",
+                &[rule("n"), rule("s")],
+                PathLimits::default(),
+            )
+        };
+        let (en, es) = (replaced("en"), replaced("es"));
+        assert_ne!(en, es);
+        assert!(
+            en.ends_with(" (en).mp3") && es.ends_with(" (es).mp3"),
+            "{en} {es}"
+        );
     }
 
     #[test]

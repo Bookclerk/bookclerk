@@ -817,7 +817,8 @@ written, `<language>` is empty and names stay as they were. A name too
 long for the destination is shortened before its language, never through
 it, so the languages' files stay apart. A name that ends up without its
 language (a `<language>` tag inside a condition that is false for the
-book, or a code cut short by shortening) gains it at the end. So that a
+book, a code cut short by shortening, or one a replacement rule
+rewrote) gains it at the end, as written. So that a
 name always has room beside its language, `output.max_filename_length`
 is either `0` (no limit) or at least 64; a smaller value is refused, and
 one already stored reads as 64.
