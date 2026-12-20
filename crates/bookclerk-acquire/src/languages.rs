@@ -4,8 +4,8 @@
 //! qualities of one). An M4B or `original` copy keeps them all, but an MP3
 //! or Opus file holds one stream, so such a copy is written once per
 //! language the delivery carries and the library keeps
-//! (`output.languages`), each from that language's best stream. See the
-//! [audio streams ADR](../../../docs/adr/audio-streams.md), decision 3.
+//! (`output.languages`), each from that language's best stream (the audio
+//! streams ADR, `docs/adr/audio-streams.md`, decision 3).
 //!
 //! [`plan_languages`] decides from the streams the tag reader found;
 //! [`language_fetches`] copies each chosen stream out of its MP4 into a
