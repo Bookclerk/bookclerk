@@ -2227,7 +2227,12 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // own average when the container states it; `duration_ms` is the
     // running time a player sees (null when unknown, never 0), and a
     // quality upgrade compares `codec`, `aac_profile` and the bitrate with
-    // what a store offers now.
+    // what a store offers now. `expression_id` is the expression the
+    // stream reads (docs/adr/audio-streams.md, decision 2): the edition's
+    // own for a stream in its language or in none, the work's expression
+    // in the stream's language otherwise (created when the work has none);
+    // null for a commentary or a description, which read no expression,
+    // and until the stream is linked.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS edition_file_streams (
         destination TEXT NOT NULL,
@@ -2246,6 +2251,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         sample_rate_hz INTEGER CHECK (sample_rate_hz > 0),
         bitrate_kbps INTEGER CHECK (bitrate_kbps > 0),
         duration_ms INTEGER CHECK (duration_ms > 0),
+        expression_id TEXT REFERENCES expressions(id) ON DELETE SET NULL,
         PRIMARY KEY (destination, storage_key, stream_index),
         FOREIGN KEY(destination, storage_key) REFERENCES edition_files(destination, storage_key) ON DELETE CASCADE
     )",

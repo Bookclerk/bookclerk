@@ -155,6 +155,10 @@ pub struct EditionDetail {
     /// id says nothing of its scheme (an Audible ASIN can be all digits,
     /// like an ISBN-10), so these are what name an edition's ASIN and ISBN.
     pub identifiers: Vec<EditionIdentifier>,
+    /// The languages the edition's stored audio reads in, its own first
+    /// ([`super::stream_expressions::edition_languages`]): one file can
+    /// carry readings in several. Empty until a stored file is probed.
+    pub languages: Vec<super::stream_expressions::EditionLanguage>,
 }
 
 /// A top-level work with everything its detail view shows.
@@ -523,6 +527,20 @@ impl LibraryStore {
             .into_iter()
             .map(|a| (a.edition_id, a.status))
             .collect();
+        let own_languages: HashMap<String, Option<String>> = edition_rows
+            .iter()
+            .map(|e| {
+                (
+                    e.id.clone(),
+                    expressions
+                        .get(&e.expression_id)
+                        .and_then(|x| x.language.clone()),
+                )
+            })
+            .collect();
+        let mut languages = self
+            .edition_stream_languages(&edition_ids, &own_languages)
+            .await?;
         let (authors, _) = self.work_authors(&work, &edition_rows).await?;
         let series = self.work_series(&work.id).await?;
         let editions = edition_rows
@@ -540,6 +558,7 @@ impl LibraryStore {
                     identifiers: identifiers_by_edition
                         .remove(&edition.id)
                         .unwrap_or_default(),
+                    languages: languages.remove(&edition.id).unwrap_or_default(),
                     expression_id: edition.expression_id,
                     title: edition.title,
                     subtitle: edition.subtitle,

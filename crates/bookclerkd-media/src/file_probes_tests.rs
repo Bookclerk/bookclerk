@@ -271,3 +271,82 @@ async fn the_walk_waits_for_an_acquire_writing_its_file() {
         "the replaced file keeps no probe of the old bytes"
     );
 }
+
+/// Streams probed before each named the expression it reads are linked by
+/// the walk, which the heartbeat queues for them even when every file is
+/// probed.
+#[tokio::test]
+async fn the_walk_links_streams_probed_before_links() {
+    use bookclerk_library::store_support::batch;
+    let files = tempfile::tempdir().expect("tempdir");
+    let storage = tempfile::tempdir().expect("tempdir");
+    let (state, library) = crate::node_api::tests::test_state(&files).await;
+    crate::node_api::uploads::set_test_destination(files.path(), storage.path());
+    library
+        .upsert_account(PLUGIN, "acct", "us", None, true, "audible")
+        .await
+        .expect("account");
+    let book = library
+        .upsert_book(&NewBook {
+            plugin_key: PLUGIN.to_string(),
+            ..NewBook::minimal("B0LINK01", "acct", "us", "Two Readings")
+        })
+        .await
+        .expect("book");
+    let edition = library
+        .edition_of_holding(&book.holding_id)
+        .await
+        .expect("read")
+        .expect("edition");
+    let owner = FileOwner::Edition(edition.clone());
+    assert!(library
+        .record_edition_file("local", "T/T.m4b", &owner, FileRole::Audio)
+        .await
+        .expect("record"));
+    let reading = |track_ref: u32, language: &str, is_default: bool| AudioStream {
+        track_ref,
+        language: Some(language.into()),
+        is_default,
+        ..AudioStream::default()
+    };
+    let probe = FileProbe {
+        content_type: "audio/mp4".to_string(),
+        bitrate_kbps: Some(64),
+        lossless: false,
+        source_store: None,
+    };
+    assert!(library
+        .set_edition_file_probe(
+            "local",
+            "T/T.m4b",
+            &owner,
+            &probe,
+            &[reading(1, "en", true), reading(2, "fr", false)],
+        )
+        .await
+        .expect("probe"));
+    library
+        .execute_host_batch(batch::request(
+            "test-unlink",
+            vec![batch::exec(
+                "UPDATE edition_file_streams SET expression_id = NULL",
+                vec![],
+            )],
+        ))
+        .await
+        .expect("unlink");
+
+    queue_file_probe_settled(&state, "node-a", std::time::Duration::ZERO).await;
+    let key = JobKind::FileProbe.dedup_key(&probe_payload("node-a"));
+    assert!(library
+        .job_admitted_since(&key, Utc::now() - chrono::Duration::minutes(1))
+        .await
+        .expect("read"));
+    let summary = walk_file_probes(&state, None, std::time::Duration::ZERO)
+        .await
+        .expect("walk");
+    assert!(summary.ends_with("2 stream(s) linked"), "{summary}");
+    let stored = library.edition_audio_files(&edition).await.expect("files");
+    assert!(stored[0].streams.iter().all(|s| s.expression_id.is_some()));
+    assert!(!library.has_unlinked_streams().await.expect("read"));
+}

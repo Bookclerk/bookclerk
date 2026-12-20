@@ -1366,7 +1366,8 @@ library holds as works, expressions and editions:
   container, not the file name), its average bitrate (`bitrate_kbps`),
   whether the encoding is lossless (`lossless`), the store the copy came
   from (`source_store`) and when it was probed (`probed_at`). What the
-  probe found about each audio stream is in `edition_file_streams`. The acquire
+  probe found about each audio stream is in `edition_file_streams`, with the
+  expression each reading stream reads (`expression_id`). The acquire
   that writes a file probes it; an upload carries the sender's values and
   they are stored when it commits. `probed_at` is empty for a file that
   was never probed (it is not audio, the media worker was unavailable, or

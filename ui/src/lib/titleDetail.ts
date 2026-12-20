@@ -67,6 +67,11 @@ export type TitleDetail = {
   store_genres?: StoreGenres[];
   tags?: string | null;
   language?: string | null;
+  /**
+   * The languages the library's stored audio of the book reads in, the
+   * main one first (library works only); one file can carry several.
+   */
+  languages?: string[];
   /** `true` abridged / `false` unabridged when known. */
   is_abridged?: boolean | null;
   rating_overall?: number | null;
@@ -240,6 +245,7 @@ export function titleDetailFromWork(work: WorkDetail, status: AcquireStatus): Ti
     length_minutes: first((e) => e.duration_minutes),
     published_at: first((e) => e.published_at),
     language: first((e) => e.language),
+    languages: [...new Set(editions.flatMap((e) => (e.languages ?? []).map((l) => l.language)))],
     is_abridged: abridgement === null ? null : abridgement === "abridged",
     tags: work.state?.tags ?? null,
     rating_overall: work.state?.rating_overall ?? null,

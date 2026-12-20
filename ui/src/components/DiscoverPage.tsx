@@ -1483,12 +1483,14 @@ function AvailableThrough({
  */
 function InLibrary({
   copy,
+  languages,
   className,
 }: {
   copy: LibraryCopy | null | undefined;
+  languages?: string[];
   className?: string;
 }) {
-  const label = inLibraryLabel(copy);
+  const label = inLibraryLabel(copy, languages);
   if (!label) return null;
   return (
     <p className={cn("flex items-center gap-1 font-medium text-teal-text", className)}>
@@ -1547,7 +1549,11 @@ function ResultRow({
             {secondaryFacts.join(" · ")}
           </p>
         ) : null}
-        <InLibrary copy={title.in_library} className="mt-0.5 text-xs" />
+        <InLibrary
+          copy={title.in_library}
+          languages={title.library_languages}
+          className="mt-0.5 text-xs"
+        />
         <AvailableThrough through={title.available_through} className="mt-0.5 text-xs" />
         {uniqueSources.length > 0 || shownGenres.length > 0 ? (
           <div className="mt-1.5 flex items-center gap-1.5 overflow-hidden">

@@ -65189,6 +65189,17 @@
             ],
             "description": "The library work this hit is a copy of, when the library holds that\nwork (whichever edition), so the hit's dialog can open the library's\nown record. Filled by the daemon after the search.",
             "example": "0e9a4b2c-6d1f-4a8e-b3c5-7f2d1e0a9b84"
+          },
+          "library_languages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The languages the library holds that work in (normalized codes):\neach held edition's own language and every language its stored\naudio reads in, so a book held only as a second-language stream of\nanother file shows here. Empty when the work is not held or no\nlanguage is known. Filled by the daemon after the search.",
+            "example": [
+              "en",
+              "de"
+            ]
           }
         }
       },
@@ -68433,7 +68444,8 @@
           "title",
           "acquire_status",
           "listings",
-          "identifiers"
+          "identifiers",
+          "languages"
         ],
         "properties": {
           "id": {
@@ -68526,6 +68538,35 @@
               "$ref": "#/components/schemas/EditionIdentifierJson"
             },
             "description": "The edition's identifiers. A listing's product id has no scheme of\nits own (an Audible ASIN can be all digits), so a client names an\nedition's ASIN and ISBN from these."
+          },
+          "languages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EditionLanguageJson"
+            },
+            "description": "The languages the edition's stored audio reads in, `language`'s\nfirst: one file can carry readings in several (a second language\nis another expression of the work). Empty until a stored file has\nbeen probed."
+          }
+        }
+      },
+      "EditionLanguageJson": {
+        "type": "object",
+        "description": "One language an edition's stored audio reads in.",
+        "required": [
+          "language"
+        ],
+        "properties": {
+          "language": {
+            "type": "string",
+            "description": "Normalized language code.",
+            "example": "de"
+          },
+          "expression_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The expression the streams in this language read, once linked.",
+            "example": "8e9f0a1b-2c3d-4e5f-8a6b-7c8d9e0f1a2b"
           }
         }
       },

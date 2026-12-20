@@ -69,6 +69,8 @@ export type CatalogTitle = {
   in_library?: LibraryCopy | null;
   /** The library work a held search hit is a copy of (search hits only). */
   library_work_id?: string | null;
+  /** The languages the library holds that work in (search hits only). */
+  library_languages?: string[];
   /** The catalog work a Discover card names, held or not (name links only). */
   catalog_work_id?: string | null;
 };
@@ -643,6 +645,7 @@ export function catalogTitleFromHit(
     available_through: hit.available_through,
     in_library: hit.in_library ?? null,
     library_work_id: hit.library_work_id ?? null,
+    library_languages: hit.library_languages ?? [],
   });
 }
 

@@ -638,6 +638,16 @@ async fn the_detail_carries_the_callers_state_and_every_holder() {
                 value: "1004032994".into(),
                 marketplace: Some("us".into()),
             }],
+            languages: vec![
+                bookclerk_library::EditionLanguage {
+                    language: "en".into(),
+                    expression_id: Some("x".into()),
+                },
+                bookclerk_library::EditionLanguage {
+                    language: "de".into(),
+                    expression_id: None,
+                },
+            ],
         }],
         genres: vec![WorkGenre {
             id: "epic-fantasy".into(),
@@ -685,6 +695,13 @@ async fn the_detail_carries_the_callers_state_and_every_holder() {
     assert_eq!(edition["expression_kind"], "original_audio");
     assert_eq!(edition["abridgement"], "unknown");
     assert_eq!(edition["acquire_status"], "acquired");
+    assert_eq!(
+        edition["languages"],
+        serde_json::json!([
+            {"language": "en", "expression_id": "x"},
+            {"language": "de", "expression_id": null},
+        ])
+    );
     assert!(
         edition["cover_path"].is_null(),
         "only https covers are proxied"

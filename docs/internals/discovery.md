@@ -2680,6 +2680,14 @@ already holds and marks them instead (`in_library` on each hit, filled by
   resolver would place the hit in, as it places a scanned listing. That is
   another recording of the book, or the same recording from another store.
 
+A held hit also carries `library_languages`, the languages the library
+holds its work in: each held edition's own language and each language its
+stored audio reads in, since one file can carry readings in several
+(`held_work_languages`; see [A file in several
+languages](../server/media.md#a-file-in-several-languages)). The row adds
+them to "Another edition in your library", and to "In your library" when
+there are two or more.
+
 A held hit also carries `library_work_id`, the library work it is a copy
 of. Its dialog loads that work and shows the library's own record of the
 book (normalized genres, language, the stored cover, the patron's state),

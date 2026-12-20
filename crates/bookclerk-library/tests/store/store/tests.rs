@@ -10773,3 +10773,156 @@ fn listing_text_changes_only_for_a_set_field_that_differs() {
 
 #[path = "txn_lock_tests.rs"]
 mod txn_lock_tests;
+
+/// One audio stream for [`a_second_language_reads_its_own_expression`].
+fn stream_in(
+    track_ref: u32,
+    language: Option<&str>,
+    role: bookclerk_tags::StreamRole,
+    is_default: bool,
+) -> crate::AudioStream {
+    crate::AudioStream {
+        track_ref,
+        language: language.map(str::to_owned),
+        role,
+        is_default,
+        // A probe's own link is ignored.
+        expression_id: Some("not-this".into()),
+        ..crate::AudioStream::default()
+    }
+}
+
+/// A file with a reading in a second language links that stream to the
+/// work's expression in the language, created once; the edition's own
+/// language reads its own expression, a commentary reads none, and the
+/// book's page and the library's held languages list both. A stream
+/// stored before links were recorded is linked by the probe walk.
+#[tokio::test]
+async fn a_second_language_reads_its_own_expression() {
+    use bookclerk_tags::StreamRole;
+    for profile in crate::test_support::Profile::ALL {
+        let kit = crate::test_support::sqlite::memory(profile).await;
+        let store = kit.store();
+        store
+            .upsert_account("audible", "acct", "us", None, true, "audible")
+            .await
+            .unwrap();
+        let book = store
+            .upsert_book(&NewBook::minimal("B0LANG", "acct", "us", "Two Tongues"))
+            .await
+            .unwrap();
+        let edition = store
+            .edition_of_holding(&book.holding_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let work = store.work_of_edition(&edition).await.unwrap().unwrap();
+        let owner = crate::FileOwner::Edition(edition.clone());
+        assert!(store
+            .record_edition_file("local", "T/T.m4b", &owner, crate::FileRole::Audio)
+            .await
+            .unwrap());
+        let probe = crate::FileProbe {
+            content_type: "audio/mp4".into(),
+            bitrate_kbps: Some(64),
+            lossless: false,
+            source_store: None,
+        };
+        let streams = [
+            stream_in(1, Some("en"), StreamRole::Main, true),
+            stream_in(2, Some("de"), StreamRole::Dub, false),
+            stream_in(3, Some("en"), StreamRole::Commentary, false),
+            stream_in(4, None, StreamRole::Main, false),
+        ];
+        assert!(store
+            .set_edition_file_probe("local", "T/T.m4b", &owner, &probe, &streams)
+            .await
+            .unwrap());
+        let links = |files: Vec<crate::ProbedAudioFile>| -> Vec<Option<String>> {
+            files[0]
+                .streams
+                .iter()
+                .map(|s| s.expression_id.clone())
+                .collect()
+        };
+        let detail = store.library_work_detail(&work).await.unwrap().unwrap();
+        let primary = detail.editions[0].expression_id.clone();
+        let linked = links(store.edition_audio_files(&edition).await.unwrap());
+        // The edition states no language, so the default stream's names it.
+        assert_eq!(linked[0].as_deref(), Some(primary.as_str()), "{profile:?}");
+        assert_eq!(linked[3].as_deref(), Some(primary.as_str()));
+        assert_eq!(linked[2], None);
+        let german = linked[1].clone().expect("the German reading is linked");
+        assert_ne!(german, primary);
+        let languages: Vec<(String, Option<String>)> = detail.editions[0]
+            .languages
+            .iter()
+            .map(|l| (l.language.clone(), l.expression_id.clone()))
+            .collect();
+        assert_eq!(
+            languages,
+            [
+                ("de".to_owned(), Some(german.clone())),
+                ("en".to_owned(), Some(primary.clone())),
+            ]
+        );
+        let held = store
+            .held_work_languages(std::slice::from_ref(&work))
+            .await
+            .unwrap();
+        assert_eq!(
+            held.get(&work)
+                .map(|l| l.iter().cloned().collect::<Vec<_>>()),
+            Some(vec!["de".to_owned(), "en".to_owned()])
+        );
+
+        // Probed again, the same expression is found, not a second one.
+        assert!(store
+            .set_edition_file_probe("local", "T/T.m4b", &owner, &probe, &streams)
+            .await
+            .unwrap());
+        assert_eq!(
+            links(store.edition_audio_files(&edition).await.unwrap())[1].as_deref(),
+            Some(german.as_str())
+        );
+
+        // Streams stored before links were recorded: the walk links them,
+        // the edition's own language now first.
+        let statements = vec![
+            batch::exec(
+                "UPDATE edition_file_streams SET expression_id = NULL",
+                vec![],
+            ),
+            batch::exec(
+                "UPDATE expressions SET language = 'German' WHERE id = ?",
+                vec![batch::text(&primary)],
+            ),
+        ];
+        store
+            .execute_host_batch(batch::request("test-unlink", statements))
+            .await
+            .unwrap();
+        assert!(store.has_unlinked_streams().await.unwrap());
+        let mut after = None;
+        let mut total = 0;
+        loop {
+            let page = store
+                .link_unlinked_streams(after.as_ref(), 2)
+                .await
+                .unwrap();
+            total += page.linked;
+            let Some(last) = page.last else { break };
+            after = Some(last);
+        }
+        assert_eq!(total, 3, "{profile:?}");
+        assert!(!store.has_unlinked_streams().await.unwrap());
+        let linked = links(store.edition_audio_files(&edition).await.unwrap());
+        assert_eq!(linked[1].as_deref(), Some(primary.as_str()));
+        assert_eq!(linked[3].as_deref(), Some(primary.as_str()));
+        let english = linked[0].clone().unwrap();
+        assert!(english != primary && english != german);
+        let detail = store.library_work_detail(&work).await.unwrap().unwrap();
+        assert_eq!(detail.editions[0].languages[0].language, "de");
+        assert_eq!(detail.editions[0].languages[1].language, "en");
+    }
+}

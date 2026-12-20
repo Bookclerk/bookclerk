@@ -57,6 +57,7 @@ import { cn, titleDetailDialogClass } from "@/lib/utils";
 import { useOpenEntity } from "@/lib/entityNav";
 import { pathForEntity, type EntityRoute } from "@/lib/routes";
 import { useKeyChanged } from "@/lib/hooks";
+import { languageName } from "@/lib/recording";
 
 const FALLBACK_COVER = "/bookclerk-mark.svg";
 
@@ -1318,7 +1319,14 @@ export function TitleDetailModal({
                   onSearch={onMetaSearch}
                 />
                 <MetaRow label="Tags" value={detail.tags} />
-                <MetaRow label="Language" value={detail.language} />
+                {detail.languages && detail.languages.length > 1 ? (
+                  <MetaRow
+                    label="Languages"
+                    value={detail.languages.map((code) => languageName(code)).join(", ")}
+                  />
+                ) : (
+                  <MetaRow label="Language" value={detail.language} />
+                )}
                 <MetaRow label="Kind" value={detail.content_kind} />
                 <MetaRow label="Marketplace" value={detail.marketplace} />
                 <MetaRow label="Account" value={detail.account_id} />

@@ -131,6 +131,25 @@ describe("titleDetailFromWork", () => {
     });
   });
 
+  it("lists every language the stored audio reads in, the main one first", () => {
+    const detail = titleDetailFromWork(
+      work([
+        edition("audio", {
+          languages: [
+            { language: "en", expression_id: "x" },
+            { language: "de", expression_id: "x-de" },
+          ],
+        }),
+        edition("audio-2", { languages: [{ language: "en", expression_id: "x" }] }),
+        edition("print", { media_kind: "print" }),
+      ]),
+      "acquired",
+    );
+    expect(detail.languages).toEqual(["en", "de"]);
+    // An older server sends none.
+    expect(titleDetailFromWork(work([edition("audio")]), "acquired").languages).toEqual([]);
+  });
+
   it("names ASIN and ISBN from the stored identifiers, not the product id's shape", () => {
     // Audible sells some editions under an all-digit ASIN, the shape of an
     // ISBN-10: it is an ASIN only.

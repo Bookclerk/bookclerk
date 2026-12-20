@@ -174,7 +174,7 @@ impl FileOwner {
     }
 
     /// The owner a stored row names; `None` for an unknown `owner_kind`.
-    fn from_row(kind: &str, id: String) -> Option<Self> {
+    pub(super) fn from_row(kind: &str, id: String) -> Option<Self> {
         match kind {
             "edition" => Some(Self::Edition(id)),
             _ => None,
@@ -390,6 +390,12 @@ pub struct AudioStream {
     /// it after edit lists and encoder priming; never zero
     /// ([`Self::is_well_formed`]).
     pub duration_ms: Option<u64>,
+    /// The expression (`expressions.id`) the stream reads, as the library
+    /// linked it when it stored the probe: `None` for an extra (a
+    /// commentary or a description) and for a stream not linked yet. A
+    /// probe's own value is ignored: the library decides it from the
+    /// edition and the stream's language (`docs/adr/audio-streams.md`).
+    pub expression_id: Option<String>,
 }
 
 impl AudioStream {
@@ -421,6 +427,7 @@ impl AudioStream {
                 .duration
                 .map(|duration| duration.ms)
                 .filter(|&ms| ms > 0),
+            expression_id: None,
         })
     }
 
@@ -718,6 +725,7 @@ fn stored_stream(row: edition_file_streams::Model) -> AudioStream {
             .duration_ms
             .and_then(|ms| u64::try_from(ms).ok())
             .filter(|&ms| ms > 0),
+        expression_id: row.expression_id,
     }
 }
 
@@ -759,6 +767,14 @@ impl ProbeHolder<'_> {
                     batch::text(&file.written_at),
                 ],
             ),
+        }
+    }
+
+    /// The owner the row must still name.
+    fn owner(&self) -> &FileOwner {
+        match self {
+            Self::Owner(owner) | Self::Written(owner, _) => owner,
+            Self::Backfill(file) => &file.owner,
         }
     }
 
@@ -1539,6 +1555,7 @@ impl LibraryStore {
                     .to_string(),
             ));
         }
+        let links = self.link_file_streams(holder.owner(), streams).await?;
         let stamp = now_str();
         let (held, held_values) = holder.condition();
         let complete = if holder.completes() {
@@ -1582,7 +1599,7 @@ impl LibraryStore {
             ),
             delete,
         ));
-        for (index, stream) in (0_i64..).zip(streams) {
+        for ((index, stream), expression_id) in (0_i64..).zip(streams).zip(&links) {
             let mut values = vec![
                 batch::text(destination),
                 batch::text(key),
@@ -1605,14 +1622,16 @@ impl LibraryStore {
                 batch::int_opt(stream.format.sample_rate_hz.map(i64::from)),
                 batch::int_opt(stream.bitrate_kbps.map(i64::from)),
                 batch::int_opt(stream.duration_ms.and_then(|ms| i64::try_from(ms).ok())),
+                batch::text_opt(expression_id.as_deref()),
             ];
             values.extend(guard_values());
             statements.push(batch::exec(
                 &format!(
                     "INSERT INTO edition_file_streams (destination, storage_key, stream_index, \
                      probed_at, track_ref, language, name, role, is_default, alt_group, codec, \
-                     aac_profile, channels, sample_rate_hz, bitrate_kbps, duration_ms) \
-                     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE {guard}"
+                     aac_profile, channels, sample_rate_hz, bitrate_kbps, duration_ms, \
+                     expression_id) \
+                     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE {guard}"
                 ),
                 values,
             ));
@@ -2081,6 +2100,7 @@ mod tests {
                     format: bookclerk_tags::AudioFormat::default(),
                     bitrate_kbps: None,
                     duration_ms: None,
+                    expression_id: None,
                 })
                 .collect(),
         };

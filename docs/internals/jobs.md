@@ -307,8 +307,11 @@ A `library_index_rebuild` job is not pinned: any node claims it. See
 
 A `file_probe` job is pinned to one node too. The heartbeat queues one,
 at most once a day, when a destination deployed on the node has an audio
-file with no probe. It walks those files in pages and skips one it
-cannot read, so the next day's job tries it again.
+file with no probe, or when a reading stream probed earlier names no
+expression yet. It walks those files in pages and skips one it
+cannot read, so the next day's job tries it again, then links those
+streams (see [A file in several
+languages](../server/media.md#a-file-in-several-languages)).
 
 Reserved classes (no worker in this release): `media`, `transcription`,
 `indexing`.

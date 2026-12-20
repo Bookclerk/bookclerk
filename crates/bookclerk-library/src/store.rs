@@ -7985,6 +7985,7 @@ test_visible_mod! {
     mod edition_enrichment;
     mod edition_files;
     mod entity_pages;
+    mod stream_expressions;
     mod follow_request;
     mod follows;
     mod listening;
@@ -8100,6 +8101,7 @@ pub use recovery_requests::{
 };
 pub use request_queue::{QueueRank, StoredQueueRank, MAX_QUEUE_REASONS};
 pub use store_feeds::StoreFeed;
+pub use stream_expressions::{EditionLanguage, LinkedStreams, StreamCursor};
 pub use taste_choices::{
     LibraryPrior, TasteAxisChange, TasteAxisChoice, TasteAxisId, TasteChoices, TasteImportance,
     TasteWorkId, MAX_TASTE_AXIS_CHOICES, MAX_TASTE_AXIS_NAME_CHARS, MAX_TASTE_EXCLUSIONS,

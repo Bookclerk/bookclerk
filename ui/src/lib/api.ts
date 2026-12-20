@@ -3,6 +3,7 @@ import { coversSettled } from "@/lib/coverLoads";
 import { createLookupBatcher } from "@/lib/lookupBatcher";
 import { clearLookupCaches, createLookupCache, lookupGeneration } from "@/lib/lookupCache";
 import { parseInboxPage, type InboxPageView } from "@/lib/notifications";
+import { languageName } from "@/lib/recording";
 
 /**
  * Pipeline acquire state for a library book row.
@@ -346,6 +347,20 @@ export interface Edition {
    * from these. Absent from an older server.
    */
   identifiers?: EditionIdentifier[];
+  /**
+   * The languages its stored audio reads in, `language`'s first: one file
+   * can carry readings in several. Empty until a stored file is probed;
+   * absent from an older server.
+   */
+  languages?: EditionLanguage[];
+}
+
+/** One language an edition's stored audio reads in. */
+export interface EditionLanguage {
+  /** Normalized language code (`en`, `de`). */
+  language: string;
+  /** The expression the readings in it realise, once linked. */
+  expression_id: string | null;
 }
 
 /** One identifier of an edition. */
@@ -5715,6 +5730,11 @@ export interface CatalogSearchHit {
   in_library?: LibraryCopy | null;
   /** The library work this hit is a copy of, when the library holds that work. */
   library_work_id?: string | null;
+  /**
+   * The languages the library holds that work in (codes), counting every
+   * language its stored audio reads in. Absent when it is not held.
+   */
+  library_languages?: string[];
 }
 
 /**
@@ -5726,18 +5746,31 @@ export interface CatalogSearchHit {
 export type LibraryCopy = "this_edition" | "other_edition";
 
 /**
- * The line a search row shows for a title the library already holds.
+ * The line a search row shows for a title the library already holds, with
+ * the languages it holds the book in when they tell the reader something:
+ * any for another edition (is it in a language they read?), and more than
+ * one for this edition (a second reading came in the same file).
  *
  * @param copy - The hit's `in_library` mark.
- * @returns "In your library", "Another edition in your library", or `null`
- *   when the library holds neither.
+ * @param languages - The hit's `library_languages`.
+ * @param locale - The reader's locale, for the language names.
+ * @returns "In your library", "Another edition in your library (German)",
+ *   or `null` when the library holds neither.
  */
-export function inLibraryLabel(copy: LibraryCopy | null | undefined): string | null {
+export function inLibraryLabel(
+  copy: LibraryCopy | null | undefined,
+  languages: readonly string[] = [],
+  locale?: string,
+): string | null {
+  const named = (label: string, min: number) =>
+    languages.length >= min
+      ? `${label} (${languages.map((code) => languageName(code, locale)).join(", ")})`
+      : label;
   switch (copy) {
     case "this_edition":
-      return "In your library";
+      return named("In your library", 2);
     case "other_edition":
-      return "Another edition in your library";
+      return named("Another edition in your library", 1);
     case null:
     case undefined:
       return null;
