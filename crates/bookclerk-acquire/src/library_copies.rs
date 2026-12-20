@@ -141,6 +141,9 @@ pub trait LibraryCopies: Send + Sync {
 pub struct LibraryCopySource {
     /// Who is asked; `None` asks no one.
     copies: Option<Arc<dyn LibraryCopies>>,
+    /// This node's own stored copy, when [`Self::own_first`] put it ahead
+    /// of the libraries asked.
+    own: Option<Arc<dyn LibraryCopies>>,
     /// The pool that reads a downloaded file's tags; `None` uses the
     /// process pool ([`bookclerk_media::pool`]).
     media: Option<Arc<MediaPool>>,
@@ -191,6 +194,7 @@ impl LibraryCopySource {
     pub fn new(copies: Arc<dyn LibraryCopies>) -> Self {
         Self {
             copies: Some(copies),
+            own: None,
             media: None,
             stored_from: StoredFrom::default(),
         }
@@ -200,6 +204,7 @@ impl LibraryCopySource {
     /// anyone else.
     #[must_use]
     pub(crate) fn own_first(mut self, own: Arc<dyn LibraryCopies>) -> Self {
+        self.own = Some(own.clone());
         self.copies = Some(Arc::new(crate::own_copies::OwnFirst {
             own,
             then: self.copies.take(),
@@ -220,6 +225,17 @@ impl LibraryCopySource {
     #[must_use]
     pub(crate) fn store_only(mut self) -> Self {
         self.copies = None;
+        self.own = None;
+        self
+    }
+
+    /// The same source asking only this node's own stored copy (when
+    /// [`Self::own_first`] named one) before the store: a library's copy
+    /// may keep fewer streams than the delivery, where the node's own
+    /// stored copy is one the acquire chose to fill from.
+    #[must_use]
+    pub(crate) fn own_only(mut self) -> Self {
+        self.copies = self.own.clone();
         self
     }
 
@@ -832,6 +848,36 @@ pub(crate) mod tests {
             let next = self.copies.lock().unwrap().pop_front()?;
             Some(Box::new(next))
         }
+    }
+
+    /// Asking only the node's own copy drops the libraries joined, and
+    /// with no own copy named it asks no one.
+    #[tokio::test]
+    async fn own_only_asks_the_nodes_own_copy_alone() {
+        let listing = LibraryCopyListing {
+            store: "audible",
+            plugin_key: "audible",
+            account_id: "a",
+            marketplace: "us",
+            product_id: "B00LANG001",
+        };
+        let own = QueuedCopies::of(Vec::new());
+        let library = QueuedCopies::of(Vec::new());
+        let source = LibraryCopySource::new(library.clone())
+            .own_first(own.clone())
+            .own_only();
+        assert!(source.copies().unwrap().copy_of(listing).await.is_none());
+        assert_eq!((own.asks(), library.asks()), (1, 0));
+        assert!(LibraryCopySource::new(library.clone())
+            .own_only()
+            .copies()
+            .is_none());
+        assert!(LibraryCopySource::new(library)
+            .own_first(own)
+            .store_only()
+            .own_only()
+            .copies()
+            .is_none());
     }
 
     /// An acquire that keeps companion PDFs.

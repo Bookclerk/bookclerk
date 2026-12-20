@@ -146,9 +146,10 @@ pub struct OutputSettingsV1 {
     /// that holds one stream (MP3, Opus) is written once per language here
     /// that every part of an MP4 delivery carries; when none of them is,
     /// once in the first language every part carries (the default
-    /// stream's, when it runs through every part). The streams of an Ogg
-    /// delivery are not yet copied apart. None repeats another. Empty
-    /// keeps every language.
+    /// stream's, when it runs through every part); when no language runs
+    /// through every part, once from each part's default stream. The
+    /// streams of an Ogg delivery are not yet copied apart. None repeats
+    /// another. Empty keeps every language.
     #[serde(default)]
     #[schema(value_type = Vec<String>, max_items = 16, example = json!(["en", "es"]))]
     pub languages: Vec<bookclerk_config::OutputLanguage>,

@@ -1021,6 +1021,11 @@ async fn acquire_book_recorded(
     // fewer streams, and would settle the destination without it.
     if owes_safety_net(copies, &req, stored) {
         req.library_copies = req.library_copies.store_only();
+    } else if owes_per_language(copies, &req, stored) {
+        // A copy made once per language, pending, beside a main copy that
+        // keeps every stream: the node's own stored main copy can fill it,
+        // but a library's copy may keep fewer languages.
+        req.library_copies = req.library_copies.own_only();
     }
 
     if req.force || req.options.overwrite_existing {
@@ -2099,6 +2104,23 @@ fn owes_safety_net(copies: &[CopyTarget], req: &AcquireRequest, stored: &StoredC
         .filter(|target| {
             target.when != CopyWhen::Always || (store_fills_only(target) && !main_keeps_streams)
         })
+        .flat_map(|target| target.destinations.items.iter())
+        .any(|dest| {
+            stored.is_pending(&dest.id)
+                && req
+                    .write_destinations
+                    .as_deref()
+                    .is_none_or(|only| only.is_empty() || only.contains(&dest.id))
+        })
+}
+
+/// True when a destination this acquire writes is still owed a copy made
+/// once per language (MP3, Opus): its copy is pending and it receives
+/// such a copy, whatever the main copy's format.
+fn owes_per_language(copies: &[CopyTarget], req: &AcquireRequest, stored: &StoredCopies) -> bool {
+    copies
+        .iter()
+        .filter(|target| crate::languages::holds_one_stream(target.copy.format))
         .flat_map(|target| target.destinations.items.iter())
         .any(|dest| {
             stored.is_pending(&dest.id)
@@ -10823,6 +10845,14 @@ mod tests {
             &req,
             &tracked(vec![dest.id.clone()])
         ));
+        // ...but only the node's own stored copy: a library's may keep
+        // fewer languages, so the retry asks no library.
+        assert!(owes_per_language(
+            &copies,
+            &req,
+            &tracked(vec![dest.id.clone()])
+        ));
+        assert!(!owes_per_language(&copies, &req, &tracked(Vec::new())));
         // A main copy of one language per file (MP3) cannot: only the
         // store's delivery fills it.
         let mut mp3_req = req.clone();

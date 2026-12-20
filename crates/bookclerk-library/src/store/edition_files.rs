@@ -581,7 +581,11 @@ impl ProbedAudioFile {
 /// reference file is left out of the copy's playing order and the files
 /// it offers. The reference is the copy's primary audio
 /// ([`FileRole::Audio`]), or for a copy split by chapter (none), the
-/// chapter file first by key.
+/// chapter file first by key. A file is judged only when its key names
+/// its language as a word of its own (the ` (<language>)` suffix or the
+/// `<language>` token), as the reference's key must too: a chapter-split
+/// copy kept as delivered, whose parts are tagged in different languages
+/// but named alike, stays one copy of parts.
 ///
 /// # Returns
 ///
@@ -612,6 +616,10 @@ pub fn other_language_files(
     let audio = |file: &&ProbedAudioFile| {
         matches!(file.role, FileRole::Audio | FileRole::Part | FileRole::Chapter)
     };
+    // A copy written once per language names each file's language in its
+    // key; parts of a copy kept as delivered (a chapter-split copy whose
+    // parts were tagged in different languages) don't, and stay parts.
+    let names = |file: &ProbedAudioFile, language: &str| key_names_language(&file.storage_key, language);
     let mut groups: std::collections::BTreeMap<_, Vec<&ProbedAudioFile>> =
         std::collections::BTreeMap::new();
     for file in files.iter().filter(audio).filter(per_language) {
@@ -632,16 +640,37 @@ pub fn other_language_files(
                 .min_by(|a, b| a.storage_key.cmp(&b.storage_key))
                 .copied(),
         };
-        let Some(language) = reference.and_then(sole) else {
+        let Some(reference) = reference else {
+            continue;
+        };
+        let Some(language) = sole(reference).filter(|language| names(reference, language)) else {
             continue;
         };
         for file in group {
-            if sole(file).is_some_and(|other| other != language) {
+            if sole(file).is_some_and(|other| other != language && names(file, &other)) {
                 others.insert((file.destination.clone(), file.storage_key.clone()));
             }
         }
     }
     others
+}
+
+/// Whether `key` names `language` as a word of its own: the code between
+/// characters that are not letters or digits (or the key's ends), as the
+/// ` (<language>)` suffix and the `<language>` token write it. Case is
+/// ignored.
+fn key_names_language(key: &str, language: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    let language = language.to_ascii_lowercase();
+    if language.is_empty() {
+        return false;
+    }
+    let bytes = key.as_bytes();
+    let boundary = |at: Option<&u8>| at.is_none_or(|byte| !byte.is_ascii_alphanumeric());
+    key.match_indices(&language).any(|(at, found)| {
+        boundary(at.checked_sub(1).and_then(|before| bytes.get(before)))
+            && boundary(bytes.get(at + found.len()))
+    })
 }
 
 /// Stream rows grouped by the file and probe that wrote them:
@@ -2025,6 +2054,14 @@ mod tests {
             file("local", "o/T.mp3", FileRole::Audio, "original:original", &["en"]),
             file("local", "o/T 2.mp3", FileRole::Part, "original:original", &["es"]),
             file("local", "T und.mp3", FileRole::Part, "mp3:64k", &["und"]),
+            // A chapter-split copy kept as delivered: parts tagged in two
+            // languages but not named by them stay parts.
+            file("s3", "d/Ch 01.mp3", FileRole::Chapter, "mp3_chapters:64k", &["en"]),
+            file("s3", "d/Ch 02.mp3", FileRole::Chapter, "mp3_chapters:64k", &["es"]),
+            // A language token mid-name counts; a code inside a word does not.
+            file("s3", "t/en/T.opus", FileRole::Audio, "opus:64k", &["en"]),
+            file("s3", "t/es/T.opus", FileRole::Part, "opus:64k", &["es"]),
+            file("s3", "t/Desert.opus", FileRole::Part, "opus:64k", &["es"]),
         ];
         let others = other_language_files(&files);
         assert_eq!(
@@ -2032,6 +2069,7 @@ mod tests {
             std::collections::HashSet::from([
                 ("local".to_owned(), "T (es).mp3".to_owned()),
                 ("local".to_owned(), "c/T (es) 01.mp3".to_owned()),
+                ("s3".to_owned(), "t/es/T.opus".to_owned()),
             ])
         );
         assert!(
