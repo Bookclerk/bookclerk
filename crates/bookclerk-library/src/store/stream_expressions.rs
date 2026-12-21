@@ -256,7 +256,7 @@ pub(crate) fn edition_languages<'a>(
 
 impl LibraryStore {
     /// The languages the stored audio files of each of `edition_ids` read
-    /// in ([`edition_languages`]), from their current probes. An edition
+    /// in (`edition_languages`), from their current probes. An edition
     /// with no probed stream is left out, so a caller tells "not probed"
     /// from "probed, one language".
     ///
@@ -541,9 +541,9 @@ impl LibraryStore {
         Ok(!self.unlinked_streams(None, 1).await?.is_empty())
     }
 
-    /// Links one page of reading streams that name no expression yet (see
-    /// [`Self::unlinked_streams`]) to the expressions they read, as a new
-    /// probe would. Each link is written only while the stream's probe is
+    /// Links one page of reading streams of current probes that name no
+    /// expression yet, in `(destination, storage key, stream index)`
+    /// order, to the expressions they read, as a new probe would. Each link is written only while the stream's probe is
     /// still the file's current one and the stream is still unlinked.
     ///
     /// # Arguments

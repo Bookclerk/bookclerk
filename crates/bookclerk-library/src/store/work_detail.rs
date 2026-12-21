@@ -155,9 +155,9 @@ pub struct EditionDetail {
     /// id says nothing of its scheme (an Audible ASIN can be all digits,
     /// like an ISBN-10), so these are what name an edition's ASIN and ISBN.
     pub identifiers: Vec<EditionIdentifier>,
-    /// The languages the edition's stored audio reads in, its own first
-    /// ([`super::stream_expressions::edition_languages`]): one file can
-    /// carry readings in several. Empty until a stored file is probed.
+    /// The languages the edition's stored audio reads in, its own first,
+    /// then the rest in code order: one file can carry readings in
+    /// several. Empty until a stored file is probed.
     pub languages: Vec<super::stream_expressions::EditionLanguage>,
 }
 
