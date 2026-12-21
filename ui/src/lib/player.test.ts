@@ -465,6 +465,33 @@ describe("Player", () => {
     expect(w.player.state.positionMs).toBe(120_000);
   });
 
+  it("keeps bookmark edits made while a failed switch was waiting", async () => {
+    const w = world({ startMs: 90_000, languages: ["en", "es"] });
+    await w.player.play(TARGET);
+    w.audio.ready(3600);
+    await settle();
+    expect(w.player.state.bookmarks.map((bookmark) => bookmark.id)).toEqual(["b1"]);
+    let fail = () => {};
+    w.holds.close = new Promise<void>((resolve) => {
+      fail = () => {
+        w.failures.close = new Error("offline");
+        resolve();
+      };
+    });
+    const switching = w.player.setLanguage("es");
+    await settle();
+    // The bookmarks stay on show while the close is out, and edits land.
+    expect(w.player.state.bookmarks.map((bookmark) => bookmark.id)).toEqual(["b1"]);
+    await w.player.removeBookmark("b1");
+    expect(w.player.state.bookmarks).toEqual([]);
+    fail();
+    await switching;
+    await settle();
+    expect(w.player.state.error).toBe(LANGUAGE_SWITCH_FAILED);
+    // The failed switch does not bring the removed bookmark back.
+    expect(w.player.state.bookmarks).toEqual([]);
+  });
+
   it("does not switch language on a close that never answers", async () => {
     const w = world({ startMs: 90_000, languages: ["en", "es"] });
     await w.player.play(TARGET);

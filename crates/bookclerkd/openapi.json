@@ -65579,7 +65579,7 @@
       },
       "ChapterClaimsJson": {
         "type": "object",
-        "description": "Every chapter claim for an edition.",
+        "description": "The chapter claims for an edition in its own language; claims for\nanother language of a multi-language copy are left out.",
         "required": [
           "claims"
         ],

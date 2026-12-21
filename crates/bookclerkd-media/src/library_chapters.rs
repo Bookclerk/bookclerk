@@ -91,7 +91,8 @@ pub(crate) struct ChapterClaimJson {
     updated_at: String,
 }
 
-/// Every chapter claim for an edition.
+/// The chapter claims for an edition in its own language; claims for
+/// another language of a multi-language copy are left out.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 #[doc(hidden)]
 pub struct ChapterClaimsJson {

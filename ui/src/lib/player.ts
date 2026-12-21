@@ -216,11 +216,13 @@ export const LANGUAGE_SWITCH_FAILED =
 
 /**
  * What the player showed of the language a change of language leaves:
- * shown again, as it was, when the change cannot store the place.
+ * shown again, as it was, when the change cannot store the place. The
+ * bookmarks are not part of it: the same book keeps them through the
+ * change, edits made meanwhile included.
  */
 type Handoff = Pick<
   PlayerState,
-  "language" | "languages" | "positionMs" | "durationMs" | "chapters" | "bookmarks"
+  "language" | "languages" | "positionMs" | "durationMs" | "chapters"
 >;
 
 /** Milliseconds one skip button moves. */
@@ -486,14 +488,13 @@ export class Player {
     if (this.retired || !target || !this.session) return;
     if (language === this.state.language || !this.state.languages.includes(language)) return;
     const playing = this.state.status === "playing";
-    const { language: was, languages, positionMs, durationMs, chapters, bookmarks } = this.state;
+    const { language: was, languages, positionMs, durationMs, chapters } = this.state;
     const handoff: Handoff = {
       language: was,
       languages,
       positionMs,
       durationMs,
       chapters,
-      bookmarks,
     };
     this.claims += 1;
     this.picked = language;
@@ -526,6 +527,8 @@ export class Player {
     // Everything that decides which request is the latest happens before
     // the first await, so a slow close of the book before cannot let an
     // earlier request overtake a later one.
+    // Read before the unload below resets the state to idle.
+    const shown = this.state.bookmarks;
     const closing = this.unload();
     const pending = handoff
       ? { editionId: target.editionId, from: handoff, closing }
@@ -541,7 +544,10 @@ export class Player {
     const generation = (this.generation += 1);
     this.retriedAt = null;
     this.wantPlay = play;
-    this.set({ ...idle(this.state.speed), status: "loading", target, sleepAt });
+    // A change of language keeps the book's bookmarks on show, so one
+    // added or removed while the close is out is not lost if it fails.
+    const bookmarks = pending ? shown : [];
+    this.set({ ...idle(this.state.speed), status: "loading", target, sleepAt, bookmarks });
     // The close goes first so the server sees the books in order, but one
     // that does not answer must not keep the next book from starting.
     // A change of language waits for its close as long as another book
