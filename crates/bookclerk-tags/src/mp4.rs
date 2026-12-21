@@ -900,12 +900,15 @@ fn read_chapter_track(
     }
     // Each text track is read once, however many streams name it.
     let mut read: Vec<(u32, Option<TextChapters>)> = vec![(wide.id, wide_chapters)];
+    // The audio track ids already given chapters: a later track repeating
+    // one was dropped by the record (the first stands), like one past the
+    // cap, and neither has its text track read.
+    let mut admitted: Vec<u32> = Vec::new();
     for stream in audio {
-        if !builder.holds_stream(u64::from(stream.id)) {
-            // A stream the record dropped (past its cap) gets no chapters:
-            // its text track is not read at all.
+        if admitted.contains(&stream.id) || !builder.holds_stream(u64::from(stream.id)) {
             continue;
         }
+        admitted.push(stream.id);
         let Some(own) = stream.chapter_refs.iter().find_map(text_track) else {
             continue;
         };
@@ -1639,6 +1642,42 @@ pub(crate) mod tests {
         assert!(record.truncated, "a stream was dropped");
         assert_eq!(record.chapters.len(), 2);
         assert!(record.streams.iter().all(|s| s.chapters.is_empty()));
+    }
+
+    #[test]
+    fn a_track_repeating_an_audio_id_has_its_chapter_track_left_unread() {
+        // Two audio tracks claim id 1; the record keeps the first, and the
+        // second's chapter track (pointing past the end of the file) is
+        // not read, nor are its chapters given to the first.
+        let list: &[(&str, u32)] = &[("One", 0), ("Two", 500)];
+        let mut file = crate::fixtures::multitrack_m4b_with_chapters(
+            &[track(1, *b"eng"), track(2, *b"deu"), track(1, *b"fra")],
+            &[(1, list), (2, list), (1, &[("Lost", 0)])],
+        );
+        let stco: Vec<usize> = file
+            .windows(4)
+            .enumerate()
+            .filter(|(_, name)| *name == b"stco")
+            .map(|(at, _)| at)
+            .collect();
+        // Audio tracks carry no `stco`: the third is text track 1003's.
+        let offset = stco[2] + 4 + 4 + 4;
+        file[offset..offset + 4].copy_from_slice(&u32::MAX.to_be_bytes());
+        // The fixture points both id-1 tracks at the first text track; the
+        // repeat's `tref/chap` is pointed at its own, 1003.
+        let chap = file
+            .windows(4)
+            .enumerate()
+            .filter(|(_, name)| *name == b"chap")
+            .map(|(at, _)| at)
+            .nth(2)
+            .expect("three chapter references");
+        file[chap + 4..chap + 8].copy_from_slice(&1003u32.to_be_bytes());
+        let record = read_all(&file).expect("the dropped track's chapters are not read");
+        assert_eq!(record.streams.len(), 2);
+        assert_eq!(record.chapters.len(), 2);
+        assert!(record.streams[0].plays_file_chapters);
+        assert!(record.streams[0].chapters.is_empty());
     }
 
     #[test]
