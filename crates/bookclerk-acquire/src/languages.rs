@@ -330,6 +330,7 @@ mod tests {
             format: bookclerk_tags::AudioFormat::default(),
             bitrate_kbps: None,
             duration: None,
+            chapters: Vec::new(),
         }
     }
 

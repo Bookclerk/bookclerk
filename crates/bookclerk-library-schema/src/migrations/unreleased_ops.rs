@@ -3270,20 +3270,26 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         PRIMARY KEY (subject_kind, subject_id, field, source_kind, source_id, locale)
     )",
     ),
-    // Where an edition's chapters resolved to: the winning claim's list
-    // (`digest`, a `chapter_lists` row), its source and the timeline it was
-    // measured on. `revision` is the highest claim revision the resolver
-    // read, so a resolution computed from older claims never overwrites a
-    // newer one. No row means the edition has no chapters.
+    // Where an edition's chapters resolved to, per language: the winning
+    // claim's list (`digest`, a `chapter_lists` row), its source and the
+    // timeline it was measured on. `locale` is the language of that
+    // timeline: empty for the edition's own language, else the normalized
+    // language of another stream its files carry (two narrations never
+    // share timings). `revision` is the highest claim revision the
+    // resolver read, so a resolution computed from older claims never
+    // overwrites a newer one. No row means the edition has no chapters in
+    // that language.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS edition_chapters (
-        edition_id TEXT PRIMARY KEY NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
+        edition_id TEXT NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
+        locale TEXT NOT NULL DEFAULT '',
         digest TEXT NOT NULL,
         source_kind TEXT NOT NULL CHECK (source_kind IN ('person', 'outside_edit', 'processed', 'provider', 'listing', 'file', 'part_names')),
         source_id TEXT NOT NULL DEFAULT '',
         runtime_ms INTEGER,
         revision INTEGER NOT NULL,
-        updated_at TEXT NOT NULL
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (edition_id, locale)
     )",
     ),
     // A cover's perceptual hash (`docs/adr/cover-fingerprints.md`), keyed

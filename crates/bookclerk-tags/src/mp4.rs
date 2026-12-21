@@ -373,6 +373,7 @@ fn audio_stream(track: &Track, description: Description, movie_timescale: u32) -
         format: description.format,
         bitrate_kbps: description.avg_bitrate.map(|bits| bits.div_ceil(1000)),
         duration,
+        chapters: Vec::new(),
     }
 }
 
@@ -854,8 +855,10 @@ impl<'a> Bits<'a> {
     }
 }
 
-/// Reads the chapter titles from the text track the audio track's
-/// `tref/chap` names.
+/// Reads the chapter titles from the text track the audio tracks'
+/// `tref/chap` names: the first one named is the file-wide list, and an
+/// audio track that names another text track gets that one as its own
+/// ([`AudioStream::chapters`]).
 ///
 /// A track whose samples point into `moov` itself is broken (its media was
 /// cut off when `moov` was rewritten), so it is ignored and the Nero list,
@@ -866,28 +869,64 @@ fn read_chapter_track(
     moov: &BoxHeader,
     builder: &mut RecordBuilder,
 ) -> Step<()> {
-    let src = walker.src;
-    let Some(text) = tracks
+    let text_track = |id: &u32| {
+        tracks
+            .iter()
+            .find(|track| track.id == *id && track.id != 0 && &track.handler == b"text")
+    };
+    let Some(wide) = tracks
         .iter()
         .flat_map(|track| track.chapter_refs.iter())
-        .find_map(|id| {
-            tracks
-                .iter()
-                .find(|track| track.id == *id && track.id != 0 && &track.handler == b"text")
-        })
+        .find_map(text_track)
     else {
         return Ok(());
     };
+    if let Some(chapters) = text_chapters(walker, wide, moov, builder)? {
+        for (start_ms, title) in &chapters {
+            builder.chapter(*start_ms, title);
+        }
+        builder.chapter_source(ChapterSource::Mp4Track);
+    }
+    for audio in tracks.iter().filter(|track| &track.handler == b"soun") {
+        let Some(own) = audio.chapter_refs.iter().find_map(text_track) else {
+            continue;
+        };
+        if own.id == wide.id {
+            continue;
+        }
+        if let Some(chapters) = text_chapters(walker, own, moov, builder)? {
+            for (start_ms, title) in &chapters {
+                builder.stream_chapter(u64::from(audio.id), *start_ms, title);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The chapters a chapter text track holds: `(start ms, title)` in sample
+/// order, or `None` when the track has no usable tables or is broken.
+///
+/// # Errors
+///
+/// A sample that runs past the end of the file is malformed; a span not
+/// yet read is a cache miss.
+fn text_chapters(
+    walker: &Walker<'_, '_>,
+    text: &Track,
+    moov: &BoxHeader,
+    builder: &mut RecordBuilder,
+) -> Step<Option<Vec<(u64, String)>>> {
+    let src = walker.src;
     let Some(stbl) = text.stbl else {
-        return Ok(());
+        return Ok(None);
     };
     if text.timescale == 0 {
-        return Ok(());
+        return Ok(None);
     }
     let tables = walker.body(&stbl, MAX_TEXT_STBL)?;
     let Some(samples) = SampleTable::parse(tables) else {
         builder.mark_truncated();
-        return Ok(());
+        return Ok(None);
     };
     let spans: Vec<ByteSpan> = samples
         .samples
@@ -905,21 +944,21 @@ fn read_chapter_track(
         .iter()
         .any(|span| span.offset < moov_end && span.end().is_some_and(|end| end > moov.offset))
     {
-        return Ok(());
+        return Ok(None);
     }
     let bodies = src.many(&spans, NAME)?;
     builder.region(stbl.span());
+    let mut chapters = Vec::with_capacity(spans.len());
     for ((span, body), &(_, _, start)) in spans.iter().zip(&bodies).zip(&samples.samples) {
         builder.region(*span);
         let start_ms = u128::from(start) * 1000 / u128::from(text.timescale);
         let start_ms = u64::try_from(start_ms).unwrap_or(u64::MAX);
-        builder.chapter(start_ms, &sample_text(body));
+        chapters.push((start_ms, sample_text(body)));
     }
     if samples.truncated {
         builder.mark_truncated();
     }
-    builder.chapter_source(ChapterSource::Mp4Track);
-    Ok(())
+    Ok(Some(chapters))
 }
 
 /// A chapter track's samples: `(file offset, length, start in track ticks)`.
@@ -1436,6 +1475,68 @@ pub(crate) mod tests {
         let file = crate::fixtures::multitrack_m4b(&[track(4, *b"eng"), track(5, *b"fra")]);
         let record = read_all(&file).expect("record");
         assert_eq!(record.default_stream().map(|s| s.track_ref), Some(4));
+    }
+
+    #[test]
+    fn a_track_with_a_chapter_track_of_its_own_keeps_its_chapters() {
+        let english: &[(&str, u32)] = &[("Opening", 0), ("One", 30_000)];
+        let german: &[(&str, u32)] = &[("Anfang", 0), ("Eins", 32_500), ("Zwei", 50_000)];
+        let file = crate::fixtures::multitrack_m4b_with_chapters(
+            &[track(1, *b"eng"), track(2, *b"deu"), track(3, *b"fra")],
+            &[(1, english), (2, german)],
+        );
+        let record = read_all(&file).expect("record");
+        record
+            .validate(u64::try_from(file.len()).expect("len"))
+            .expect("valid");
+        let titles = |list: &[crate::Chapter]| {
+            list.iter()
+                .map(|c| (c.title.clone(), c.start_ms))
+                .collect::<Vec<_>>()
+        };
+        // The first list named is the file's own; the German track's
+        // differs, so it keeps it; the French track names none.
+        assert_eq!(
+            titles(&record.chapters),
+            vec![("Opening".to_string(), 0), ("One".to_string(), 30_000)]
+        );
+        assert_eq!(record.chapter_source, Some(ChapterSource::Mp4Track));
+        assert!(record.streams[0].chapters.is_empty());
+        assert_eq!(
+            titles(&record.streams[1].chapters),
+            vec![
+                ("Anfang".to_string(), 0),
+                ("Eins".to_string(), 32_500),
+                ("Zwei".to_string(), 50_000)
+            ]
+        );
+        assert!(record.streams[2].chapters.is_empty());
+    }
+
+    #[test]
+    fn stream_chapters_count_against_the_record_limits() {
+        let file = crate::fixtures::multitrack_m4b(&[track(1, *b"eng"), track(2, *b"deu")]);
+        let size = u64::try_from(file.len()).expect("len");
+        let mut record = read_all(&file).expect("record");
+        let chapter = |start_ms| crate::Chapter {
+            start_ms,
+            title: "x".into(),
+        };
+        record.streams[1].chapters = vec![chapter(5), chapter(1)];
+        assert!(matches!(
+            record.validate(size),
+            Err(crate::RecordError::ChapterOrder)
+        ));
+        record.streams[1].chapters = vec![chapter(crate::MAX_DURATION_MS + 1)];
+        assert!(matches!(
+            record.validate(size),
+            Err(crate::RecordError::Duration)
+        ));
+        record.streams[1].chapters = vec![chapter(0); crate::MAX_CHAPTERS + 1];
+        assert!(matches!(
+            record.validate(size),
+            Err(crate::RecordError::TooMany("chapters"))
+        ));
     }
 
     #[test]

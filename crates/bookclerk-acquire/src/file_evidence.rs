@@ -420,6 +420,48 @@ pub(crate) struct Delivered {
     pub cover: Option<(String, u64)>,
     /// The fingerprint of the cover the store sent beside the audio.
     pub store_cover: Option<u64>,
+    /// The chapters of each stream that carries a list of its own, from a
+    /// delivery of one file (a book in parts has one timeline per part,
+    /// so only one file's streams can be placed).
+    pub stream_chapters: Vec<StreamChapters>,
+}
+
+/// One stream's own chapters, from a delivered file.
+#[derive(Debug, Clone)]
+pub(crate) struct StreamChapters {
+    /// The stream's language as the file spells it.
+    pub language: String,
+    /// Its chapters.
+    pub list: ChapterList,
+    /// The stream's running time, in milliseconds, when the file states it.
+    pub runtime_ms: Option<u64>,
+}
+
+/// The chapters of each stream of `tags` that carries a list of its own
+/// and states its language; a list that fails the lenient checks is left
+/// out.
+#[must_use]
+pub(crate) fn stream_chapters(tags: &TagRecord) -> Vec<StreamChapters> {
+    tags.streams
+        .iter()
+        .filter(|stream| !stream.chapters.is_empty())
+        .filter_map(|stream| {
+            let input = stream
+                .chapters
+                .iter()
+                .map(|chapter| ChapterInput {
+                    title: chapter.title.clone(),
+                    start_ms: chapter.start_ms,
+                    depth: 0,
+                })
+                .collect();
+            Some(StreamChapters {
+                language: stream.language.clone()?,
+                list: ChapterList::new(input, ChapterCheck::Lenient).ok()?,
+                runtime_ms: stream.duration.map(|duration| duration.ms),
+            })
+        })
+        .collect()
 }
 
 impl Delivered {
@@ -666,12 +708,17 @@ pub(crate) async fn read_delivered(
         },
         None => None,
     };
+    let stream_chapters = match records.as_slice() {
+        [Some(only)] => stream_chapters(only),
+        _ => Vec::new(),
+    };
     Delivered {
         source_id,
         facts,
         chapters,
         cover,
         store_cover,
+        stream_chapters,
     }
 }
 

@@ -252,8 +252,80 @@ pub struct FixtureTrack {
 /// Never: the fixed sizes all fit their fields.
 #[must_use]
 pub fn multitrack_m4b(tracks: &[FixtureTrack]) -> Vec<u8> {
+    multitrack_m4b_with_chapters(tracks, &[])
+}
+
+/// [`multitrack_m4b`] where each `(audio track id, chapters)` entry of
+/// `chapters` gives that audio track a QuickTime chapter text track of its
+/// own (ids from 1001 up, in entry order), named by its `tref/chap`; each
+/// chapter is `(title, start ms)`, in order.
+///
+/// # Panics
+///
+/// Never: the fixed sizes all fit their fields.
+#[must_use]
+pub fn multitrack_m4b_with_chapters(
+    tracks: &[FixtureTrack],
+    chapters: &[(u32, &[(&str, u32)])],
+) -> Vec<u8> {
     let ftyp = mp4_box(b"ftyp", b"M4B \0\0\0\0M4B mp42isom");
-    let mdat = mp4_box(b"mdat", &[0xAAu8; 256]);
+    let mut mdat_body = vec![0xAAu8; 256];
+    // Each text track's samples, one chunk each, after the fake audio.
+    let mut text_traks = Vec::new();
+    let mut text_ids = Vec::new();
+    for (at, (audio_id, list)) in chapters.iter().enumerate() {
+        let text_id = 1001 + u32::try_from(at).expect("few tracks");
+        text_ids.push((*audio_id, text_id));
+        let first = u32::try_from(ftyp.len() + 8 + mdat_body.len()).expect("offset");
+        let samples: Vec<Vec<u8>> = list.iter().map(|(title, _)| text_sample(title)).collect();
+        for sample in &samples {
+            mdat_body.extend_from_slice(sample);
+        }
+        let count = u32::try_from(list.len()).expect("few chapters");
+        let mut stts = count.to_be_bytes().to_vec();
+        for (index, (_, start)) in list.iter().enumerate() {
+            let next = list.get(index + 1).map_or(start + 1000, |(_, next)| *next);
+            stts.extend_from_slice(&1u32.to_be_bytes());
+            stts.extend_from_slice(&(next - start).to_be_bytes());
+        }
+        let mut stsz = 0u32.to_be_bytes().to_vec();
+        stsz.extend_from_slice(&count.to_be_bytes());
+        for sample in &samples {
+            stsz.extend_from_slice(&u32::try_from(sample.len()).expect("len").to_be_bytes());
+        }
+        let mut stsc = 1u32.to_be_bytes().to_vec();
+        stsc.extend_from_slice(&[1u32, count, 1].map(u32::to_be_bytes).concat());
+        let mut stco = 1u32.to_be_bytes().to_vec();
+        stco.extend_from_slice(&first.to_be_bytes());
+        let stbl = mp4_box(
+            b"stbl",
+            &[
+                full(b"stts", 0, &stts),
+                full(b"stsz", 0, &stsz),
+                full(b"stsc", 0, &stsc),
+                full(b"stco", 0, &stco),
+            ]
+            .concat(),
+        );
+        let mut tkhd = vec![0u8; 80];
+        tkhd[8..12].copy_from_slice(&text_id.to_be_bytes());
+        let mut mdhd = vec![0u8; 20];
+        mdhd[8..12].copy_from_slice(&1000u32.to_be_bytes());
+        let mut hdlr = vec![0u8; 4];
+        hdlr.extend_from_slice(b"text");
+        hdlr.extend_from_slice(&[0u8; 13]);
+        let mdia = mp4_box(
+            b"mdia",
+            &[
+                full(b"mdhd", 0, &mdhd),
+                full(b"hdlr", 0, &hdlr),
+                mp4_box(b"minf", &stbl),
+            ]
+            .concat(),
+        );
+        text_traks.push(mp4_box(b"trak", &[full(b"tkhd", 0, &tkhd), mdia].concat()));
+    }
+    let mdat = mp4_box(b"mdat", &mdat_body);
     let longest = tracks.iter().map(|t| t.duration_ms).max().unwrap_or(0);
     let mut mvhd = vec![0u8; 96];
     mvhd[8..12].copy_from_slice(&1000u32.to_be_bytes());
@@ -313,11 +385,17 @@ pub fn multitrack_m4b(tracks: &[FixtureTrack]) -> Vec<u8> {
             udta.extend(full(b"kind", 0, &body));
         }
         let mut trak = tkhd_box;
+        if let Some((_, text_id)) = text_ids.iter().find(|(audio, _)| *audio == track.id) {
+            trak.extend(mp4_box(b"tref", &mp4_box(b"chap", &text_id.to_be_bytes())));
+        }
         trak.extend(mp4_box(b"mdia", &mdia));
         if !udta.is_empty() {
             trak.extend(mp4_box(b"udta", &udta));
         }
         moov.extend(mp4_box(b"trak", &trak));
+    }
+    for text in text_traks {
+        moov.extend(text);
     }
     [ftyp, mdat, mp4_box(b"moov", &moov)].concat()
 }

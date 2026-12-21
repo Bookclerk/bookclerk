@@ -12,8 +12,8 @@
 
 use bookclerk_enrich::ProvidedChapters;
 use bookclerk_library::{
-    ChapterCheck, ChapterClaimWrite, ChapterInput, ChapterList, ChapterSource, EvidenceSource,
-    EvidenceVerdict, LibraryStore, MarkerKind, ProviderQuality,
+    ChapterCheck, ChapterClaimWrite, ChapterInput, ChapterLanguage, ChapterList, ChapterSource,
+    EvidenceSource, EvidenceVerdict, LibraryStore, MarkerKind, ProviderQuality,
 };
 use bookclerk_source::ChapterKind;
 
@@ -152,6 +152,7 @@ pub(crate) fn chapter_claims(evidence: &ChapterEvidence) -> Vec<ChapterClaimWrit
             },
             list,
             runtime_ms: evidence.runtime_ms,
+            language: ChapterLanguage::Edition,
         });
     }
     if let Some(list) = evidence
@@ -165,6 +166,7 @@ pub(crate) fn chapter_claims(evidence: &ChapterEvidence) -> Vec<ChapterClaimWrit
             },
             list,
             runtime_ms: evidence.runtime_ms,
+            language: ChapterLanguage::Edition,
         });
     }
     let provider = evidence.provider.as_ref().and_then(|found| {
@@ -195,6 +197,7 @@ pub(crate) fn chapter_claims(evidence: &ChapterEvidence) -> Vec<ChapterClaimWrit
             },
             list,
             runtime_ms: found.chapters.runtime_ms,
+            language: ChapterLanguage::Edition,
         });
     }
     if let Some(list) = evidence
@@ -208,6 +211,7 @@ pub(crate) fn chapter_claims(evidence: &ChapterEvidence) -> Vec<ChapterClaimWrit
             },
             list,
             runtime_ms: evidence.runtime_ms,
+            language: ChapterLanguage::Edition,
         });
     }
     if let Some(delivered) = &evidence.delivered {
@@ -218,7 +222,26 @@ pub(crate) fn chapter_claims(evidence: &ChapterEvidence) -> Vec<ChapterClaimWrit
                 },
                 list,
                 runtime_ms,
+                language: ChapterLanguage::Edition,
             });
+        }
+        // A stream in another language than the listing's keeps its own
+        // timeline; one in the listing's language is the file-wide list's.
+        for stream in &delivered.stream_chapters {
+            let language = ChapterLanguage::of_stream(
+                Some(&stream.language),
+                evidence.listed_language.as_deref(),
+            );
+            if language != ChapterLanguage::Edition {
+                claims.push(ChapterClaimWrite {
+                    source: ChapterSource::File {
+                        copy: delivered.source_id.clone(),
+                    },
+                    list: stream.list.clone(),
+                    runtime_ms: stream.runtime_ms,
+                    language,
+                });
+            }
         }
     }
     claims.retain(|claim| !claim.list.is_empty());
@@ -370,6 +393,73 @@ mod tests {
 
         evidence.listing = Some((vec![("One".into(), 0)], ChapterKind::Chapters));
         assert_eq!(evidence.expected().chapter_lists.len(), 2);
+    }
+
+    #[test]
+    fn a_stream_in_another_language_claims_its_own_timeline() {
+        let file = bookclerk_tags::fixtures::multitrack_m4b_with_chapters(
+            &[
+                bookclerk_tags::fixtures::FixtureTrack {
+                    id: 1,
+                    enabled: true,
+                    alt_group: 1,
+                    language: *b"eng",
+                    extended_language: None,
+                    name: None,
+                    dash_role: None,
+                    duration_ms: 60_000,
+                    btrt_bits: None,
+                },
+                bookclerk_tags::fixtures::FixtureTrack {
+                    id: 2,
+                    enabled: false,
+                    alt_group: 1,
+                    language: *b"deu",
+                    extended_language: None,
+                    name: None,
+                    dash_role: None,
+                    duration_ms: 65_000,
+                    btrt_bits: None,
+                },
+                bookclerk_tags::fixtures::FixtureTrack {
+                    id: 3,
+                    enabled: false,
+                    alt_group: 1,
+                    language: *b"eng",
+                    extended_language: None,
+                    name: None,
+                    dash_role: None,
+                    duration_ms: 60_000,
+                    btrt_bits: None,
+                },
+            ],
+            &[
+                (1, &[("One", 0)]),
+                (2, &[("Eins", 0), ("Zwei", 30_000)]),
+                (3, &[("Uno", 0)]),
+            ],
+        );
+        let tags = bookclerk_tags::read_all(&file).expect("record");
+        let evidence = ChapterEvidence {
+            delivered: Some(Delivered {
+                source_id: "delivery-2".into(),
+                stream_chapters: crate::file_evidence::stream_chapters(&tags),
+                ..Delivered::default()
+            }),
+            listed_language: Some("English".into()),
+            ..ChapterEvidence::default()
+        };
+        let claims = chapter_claims(&evidence);
+        // The German stream's list is its own claim; the third stream's,
+        // in the listing's language, is not.
+        assert_eq!(claims.len(), 1);
+        assert_eq!(claims[0].language, ChapterLanguage::Other("de".into()));
+        assert_eq!(claims[0].runtime_ms, Some(65_000));
+        assert_eq!(claims[0].list.chapters().len(), 2);
+        assert!(matches!(
+            &claims[0].source,
+            ChapterSource::File { copy } if copy == "delivery-2"
+        ));
     }
 
     #[test]

@@ -584,6 +584,8 @@ pub struct ChapterClaim {
     pub runtime_ms: Option<u64>,
     /// For a processed claim, the list it was derived from.
     pub input_digest: Option<ChapterDigest>,
+    /// The language its timeline was measured on.
+    pub language: ChapterLanguage,
     /// The edition's claim counter when this claim last changed.
     pub revision: i64,
     /// When an Administrator pinned it (RFC 3339).
@@ -685,6 +687,57 @@ pub struct ChapterClaimWrite {
     /// Length of the timeline the chapters were measured on, in
     /// milliseconds, when known.
     pub runtime_ms: Option<u64>,
+    /// The language of that timeline.
+    pub language: ChapterLanguage,
+}
+
+/// The language a chapter list's timeline was measured on: chapters are
+/// kept per language, since two narrations never share timings.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ChapterLanguage {
+    /// The edition's own language (stored as an empty locale), which store
+    /// listings, providers and edits speak for.
+    #[default]
+    Edition,
+    /// Another language one of the edition's files carries, normalized
+    /// (`de`, `es-419`); never the edition's own.
+    Other(String),
+}
+
+impl ChapterLanguage {
+    /// The language of a stream in `language` of an edition whose own
+    /// language is `edition_language`: [`Self::Edition`] when the stream
+    /// states none, when the edition's is unknown, or when the two are the
+    /// same once normalized.
+    #[must_use]
+    pub fn of_stream(language: Option<&str>, edition_language: Option<&str>) -> Self {
+        let normalize = bookclerk_resolve::listing::canonical_language;
+        match (language.map(normalize), edition_language.map(normalize)) {
+            (Some(stream), Some(edition)) if !stream.is_empty() && stream != edition => {
+                Self::Other(stream)
+            }
+            _ => Self::Edition,
+        }
+    }
+
+    /// The stored locale: empty for the edition's own language.
+    #[must_use]
+    pub fn locale(&self) -> &str {
+        match self {
+            Self::Edition => "",
+            Self::Other(language) => language,
+        }
+    }
+
+    /// The language a stored locale names.
+    #[must_use]
+    pub fn from_locale(locale: &str) -> Self {
+        if locale.is_empty() {
+            Self::Edition
+        } else {
+            Self::Other(locale.to_owned())
+        }
+    }
 }
 
 /// The chapters an edition resolved to.
@@ -720,6 +773,7 @@ fn map_claim(row: metadata_claims::Model, count: Option<u64>) -> Option<ChapterC
         chapter_count: count,
         runtime_ms: row.runtime_ms.and_then(|ms| u64::try_from(ms).ok()),
         input_digest: row.input_digest.as_deref().and_then(ChapterDigest::parse),
+        language: ChapterLanguage::from_locale(&row.locale),
         revision: row.revision,
         pinned_at: row.pinned_at,
         created_by_user_id: row.created_by_user_id,
@@ -774,7 +828,7 @@ impl LibraryStore {
             FIELD_CHAPTERS.to_string(),
             kind.as_str().to_string(),
             source_id.to_string(),
-            String::new(),
+            write.language.locale().to_string(),
         ))
         .one(&self.db)
         .await
@@ -828,7 +882,7 @@ impl LibraryStore {
                      input_digest = ?, created_by_user_id = ?, updated_at = ?, \
                      revision = {NEXT_REVISION} \
                      WHERE subject_kind = 'edition' AND subject_id = ? AND field = 'chapters' \
-                     AND source_kind = ? AND source_id = ? AND locale = ''"
+                     AND source_kind = ? AND source_id = ? AND locale = ?"
                 ),
                 vec![
                     batch::text(quality.as_str()),
@@ -841,6 +895,7 @@ impl LibraryStore {
                     batch::text(edition_id),
                     batch::text(kind.as_str()),
                     batch::text(source_id),
+                    batch::text(write.language.locale()),
                 ],
             ),
             batch::exec(
@@ -848,12 +903,13 @@ impl LibraryStore {
                     "INSERT OR IGNORE INTO metadata_claims (subject_kind, subject_id, field, \
                      source_kind, source_id, locale, quality, value_digest, runtime_ms, \
                      input_digest, revision, created_by_user_id, updated_at) \
-                     SELECT 'edition', ?, 'chapters', ?, ?, '', ?, ?, ?, ?, {NEXT_REVISION}, ?, ?"
+                     SELECT 'edition', ?, 'chapters', ?, ?, ?, ?, ?, ?, ?, {NEXT_REVISION}, ?, ?"
                 ),
                 vec![
                     batch::text(edition_id),
                     batch::text(kind.as_str()),
                     batch::text(source_id),
+                    batch::text(write.language.locale()),
                     batch::text(quality.as_str()),
                     batch::text(digest.as_str()),
                     batch::int_opt(runtime),
@@ -1027,15 +1083,36 @@ impl LibraryStore {
         Ok(claims)
     }
 
-    /// The chapters an edition resolved to; `None` when it has none.
+    /// The chapters an edition resolved to in its own language; `None`
+    /// when it has none.
     ///
     /// # Errors
     ///
     /// Returns the read error, or [`LibraryError::Other`] when the stored
     /// list is missing or no longer passes its own checks.
     pub async fn edition_chapters(&self, edition_id: &str) -> Result<Option<EditionChapters>> {
-        let Some(row) = edition_chapters::Entity::find_by_id(edition_id.to_string())
-            .one(&self.db)
+        self.edition_chapters_in(edition_id, &ChapterLanguage::Edition)
+            .await
+    }
+
+    /// The chapters an edition resolved to in `language`; `None` when it
+    /// has none in that language (another language's list is never
+    /// offered in its place: its timings belong to another narration).
+    ///
+    /// # Errors
+    ///
+    /// Returns the read error, or [`LibraryError::Other`] when the stored
+    /// list is missing or no longer passes its own checks.
+    pub async fn edition_chapters_in(
+        &self,
+        edition_id: &str,
+        language: &ChapterLanguage,
+    ) -> Result<Option<EditionChapters>> {
+        let Some(row) = edition_chapters::Entity::find_by_id((
+            edition_id.to_string(),
+            language.locale().to_string(),
+        ))
+        .one(&self.db)
             .await
             .map_err(LibraryError::Orm)?
         else {
@@ -1315,106 +1392,168 @@ impl LibraryStore {
     /// Resolves an edition's chapters from its claims and writes the
     /// result, publishing `edition_updated` when the list changed.
     ///
-    /// The write is guarded on the highest claim revision the resolution
-    /// read; when a newer claim landed in between, the resolution is
-    /// computed again.
+    /// Each language resolves from its own claims alone (the edition's own
+    /// language from claims with an empty locale), since two narrations
+    /// never share timings. Every write is guarded on the highest claim
+    /// revision the resolution read; when a newer claim landed in between,
+    /// the resolution is computed again.
     ///
     /// # Errors
     ///
     /// Returns the database error, or [`LibraryError::Conflict`] when
     /// claims kept changing for every attempt.
     pub async fn resolve_edition_chapters(&self, edition_id: &str) -> Result<ChaptersOutcome> {
-        for _ in 0..RESOLVE_ATTEMPTS {
+        'attempt: for _ in 0..RESOLVE_ATTEMPTS {
             let claims = self.chapter_claims(edition_id).await?;
             let revision = claims.iter().map(|c| c.revision).max().unwrap_or(0);
-            let current = edition_chapters::Entity::find_by_id(edition_id.to_string())
-                .one(&self.db)
-                .await
-                .map_err(LibraryError::Orm)?;
-            let winner = resolve_chapters(&claims);
-            let changed = match (&current, winner) {
-                (None, None) => false,
-                (Some(row), Some(w)) => row.digest != w.digest.as_str(),
-                (None, Some(_)) | (Some(_), None) => true,
-            };
-            let now = now_str();
-            let guard = "(SELECT COALESCE(MAX(revision), 0) FROM metadata_claims \
-                 WHERE subject_kind = 'edition' AND subject_id = ? AND field = 'chapters') = ?";
-            let mut statements = Vec::new();
-            if changed {
-                statements.push(chapters_event(edition_id, revision, &now, guard));
-            }
-            match winner {
-                Some(w) => {
-                    statements.push(batch::exec(
-                        &format!(
-                            "INSERT OR IGNORE INTO edition_chapters (edition_id, digest, \
-                             source_kind, source_id, runtime_ms, revision, updated_at) \
-                             SELECT ?, ?, ?, ?, ?, ?, ? WHERE {guard}"
-                        ),
-                        vec![
-                            batch::text(edition_id),
-                            batch::text(w.digest.as_str()),
-                            batch::text(w.source_kind.as_str()),
-                            batch::text(&w.source_id),
-                            batch::int_opt(w.runtime_ms.map(stored)),
-                            batch::int(revision),
-                            batch::text(&now),
-                            batch::text(edition_id),
-                            batch::int(revision),
-                        ],
-                    ));
-                    statements.push(batch::exec(
-                        &format!(
-                            "UPDATE edition_chapters SET digest = ?, source_kind = ?, \
-                             source_id = ?, runtime_ms = ?, revision = ?, updated_at = ? \
-                             WHERE edition_id = ? AND {guard}"
-                        ),
-                        vec![
-                            batch::text(w.digest.as_str()),
-                            batch::text(w.source_kind.as_str()),
-                            batch::text(&w.source_id),
-                            batch::int_opt(w.runtime_ms.map(stored)),
-                            batch::int(revision),
-                            batch::text(&now),
-                            batch::text(edition_id),
-                            batch::text(edition_id),
-                            batch::int(revision),
-                        ],
-                    ));
+            let current = read_paged(
+                self,
+                edition_chapters::Entity::find()
+                    .filter(edition_chapters::Column::EditionId.eq(edition_id)),
+                None,
+            )
+            .await?;
+            let mut locales: Vec<&str> = claims
+                .iter()
+                .map(|c| c.language.locale())
+                .chain(current.iter().map(|row| row.locale.as_str()))
+                .collect();
+            locales.sort_unstable();
+            locales.dedup();
+            let mut changed_any = false;
+            for locale in locales {
+                let mine: Vec<ChapterClaim> = claims
+                    .iter()
+                    .filter(|c| c.language.locale() == locale)
+                    .cloned()
+                    .collect();
+                let row = current.iter().find(|row| row.locale == locale);
+                match self
+                    .write_resolution(edition_id, locale, &mine, row, revision)
+                    .await?
+                {
+                    Some(changed) => changed_any |= changed,
+                    None => continue 'attempt,
                 }
-                None => statements.push(batch::exec(
-                    &format!("DELETE FROM edition_chapters WHERE edition_id = ? AND {guard}"),
-                    vec![
-                        batch::text(edition_id),
-                        batch::text(edition_id),
-                        batch::int(revision),
-                    ],
-                )),
             }
-            // A last statement that matches exactly when the guard held,
-            // so the reply says whether the resolution was applied.
-            statements.push(batch::query(
-                &format!("SELECT 1 AS applied WHERE {guard}"),
-                vec![batch::text(edition_id), batch::int(revision)],
-                1,
-            ));
-            let last = statements.len() - 1;
-            let operation_id = format!("chapter-resolve-{}", uuid::Uuid::new_v4());
-            let reply = self
-                .execute_host_batch(batch::request(&operation_id, statements))
-                .await?;
-            if !batch::rows(&reply, last).is_empty() {
-                return Ok(if changed {
-                    ChaptersOutcome::Changed
-                } else {
-                    ChaptersOutcome::Unchanged
-                });
-            }
+            return Ok(if changed_any {
+                ChaptersOutcome::Changed
+            } else {
+                ChaptersOutcome::Unchanged
+            });
         }
         Err(LibraryError::Conflict(format!(
             "edition {edition_id}'s chapter claims kept changing while they were resolved"
         )))
+    }
+
+    /// Writes one language's resolution of an edition's chapters, guarded
+    /// on `revision` still being the edition's newest claim revision.
+    ///
+    /// # Arguments
+    ///
+    /// * `edition_id` - The edition.
+    /// * `locale` - The language (empty for the edition's own).
+    /// * `claims` - That language's claims.
+    /// * `current` - That language's stored resolution, if any.
+    /// * `revision` - The highest claim revision the caller read.
+    ///
+    /// # Returns
+    ///
+    /// Whether the language's list changed, or `None` when a newer claim
+    /// landed first and nothing was written.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    async fn write_resolution(
+        &self,
+        edition_id: &str,
+        locale: &str,
+        claims: &[ChapterClaim],
+        current: Option<&edition_chapters::Model>,
+        revision: i64,
+    ) -> Result<Option<bool>> {
+        let winner = resolve_chapters(claims);
+        let changed = match (current, winner) {
+            (None, None) => false,
+            (Some(row), Some(w)) => row.digest != w.digest.as_str(),
+            (None, Some(_)) | (Some(_), None) => true,
+        };
+        let now = now_str();
+        let guard = "(SELECT COALESCE(MAX(revision), 0) FROM metadata_claims \
+             WHERE subject_kind = 'edition' AND subject_id = ? AND field = 'chapters') = ?";
+        let mut statements = Vec::new();
+        if changed {
+            statements.push(chapters_event(edition_id, revision, &now, guard));
+        }
+        match winner {
+            Some(w) => {
+                statements.push(batch::exec(
+                    &format!(
+                        "INSERT OR IGNORE INTO edition_chapters (edition_id, locale, digest, \
+                         source_kind, source_id, runtime_ms, revision, updated_at) \
+                         SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE {guard}"
+                    ),
+                    vec![
+                        batch::text(edition_id),
+                        batch::text(locale),
+                        batch::text(w.digest.as_str()),
+                        batch::text(w.source_kind.as_str()),
+                        batch::text(&w.source_id),
+                        batch::int_opt(w.runtime_ms.map(stored)),
+                        batch::int(revision),
+                        batch::text(&now),
+                        batch::text(edition_id),
+                        batch::int(revision),
+                    ],
+                ));
+                statements.push(batch::exec(
+                    &format!(
+                        "UPDATE edition_chapters SET digest = ?, source_kind = ?, \
+                         source_id = ?, runtime_ms = ?, revision = ?, updated_at = ? \
+                         WHERE edition_id = ? AND locale = ? AND {guard}"
+                    ),
+                    vec![
+                        batch::text(w.digest.as_str()),
+                        batch::text(w.source_kind.as_str()),
+                        batch::text(&w.source_id),
+                        batch::int_opt(w.runtime_ms.map(stored)),
+                        batch::int(revision),
+                        batch::text(&now),
+                        batch::text(edition_id),
+                        batch::text(locale),
+                        batch::text(edition_id),
+                        batch::int(revision),
+                    ],
+                ));
+            }
+            None => statements.push(batch::exec(
+                &format!(
+                    "DELETE FROM edition_chapters WHERE edition_id = ? AND locale = ? \
+                     AND {guard}"
+                ),
+                vec![
+                    batch::text(edition_id),
+                    batch::text(locale),
+                    batch::text(edition_id),
+                    batch::int(revision),
+                ],
+            )),
+        }
+        // A last statement that matches exactly when the guard held, so
+        // the reply says whether the resolution was applied.
+        statements.push(batch::query(
+            &format!("SELECT 1 AS applied WHERE {guard}"),
+            vec![batch::text(edition_id), batch::int(revision)],
+            1,
+        ));
+        let last = statements.len() - 1;
+        let operation_id = format!("chapter-resolve-{}", uuid::Uuid::new_v4());
+        let reply = self
+            .execute_host_batch(batch::request(&operation_id, statements))
+            .await?;
+        Ok((!batch::rows(&reply, last).is_empty()).then_some(changed))
     }
 }
 

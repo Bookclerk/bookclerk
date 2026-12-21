@@ -27,6 +27,7 @@ fn claim(source: ChapterSource, list: &ChapterList) -> ChapterClaimWrite {
         source,
         list: list.clone(),
         runtime_ms: Some(3_600_000),
+        language: ChapterLanguage::Edition,
     }
 }
 
@@ -77,6 +78,7 @@ fn bare(kind: ChapterSourceKind, id: &str, quality: ClaimQuality, revision: i64)
         chapter_count: Some(1),
         runtime_ms: None,
         input_digest: None,
+        language: ChapterLanguage::Edition,
         revision,
         pinned_at: None,
         created_by_user_id: None,
@@ -520,6 +522,7 @@ async fn a_copy_far_from_the_lists_timeline_plays_its_own_chapters_under_every_p
                     source: ChapterSource::File { copy: copy.clone() },
                     list: own.clone(),
                     runtime_ms: Some(3_000_000),
+                    language: ChapterLanguage::Edition,
                 },
             )
             .await
@@ -605,6 +608,7 @@ async fn a_copy_far_from_the_lists_timeline_plays_its_own_chapters_under_every_p
                     },
                     list: delivered.clone(),
                     runtime_ms: Some(3_000_900),
+                    language: ChapterLanguage::Edition,
                 },
             )
             .await
@@ -652,4 +656,149 @@ async fn an_editions_asins_are_listed_under_every_profile() {
             "{name}"
         );
     }
+}
+
+/// Each language resolves from its own claims alone: a German stream's
+/// own chapters never replace the edition's, the edition's store list
+/// never fills the German timeline, and dropping the German claim drops
+/// its resolution.
+#[tokio::test]
+async fn each_language_resolves_its_own_chapters_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let edition = edition(&store, "B0CHAPLANG").await;
+        let german = ChapterLanguage::Other("de".into());
+
+        let marks = list("Store", 3);
+        store
+            .record_chapter_claim(&edition, &claim(store_chapters(), &marks))
+            .await
+            .unwrap();
+        assert_eq!(
+            store.edition_chapters_in(&edition, &german).await.unwrap(),
+            None,
+            "{name}: the store list is the edition's language only"
+        );
+
+        let delivery = format!("{DELIVERY_SOURCE_PREFIX}{}", "1".repeat(32));
+        let kapitel = list("Kapitel", 4);
+        let outcome = store
+            .record_chapter_claim(
+                &edition,
+                &ChapterClaimWrite {
+                    source: ChapterSource::File {
+                        copy: delivery.clone(),
+                    },
+                    list: kapitel.clone(),
+                    runtime_ms: Some(3_900_000),
+                    language: german.clone(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome, ChaptersOutcome::Changed, "{name}");
+        let resolved = store
+            .edition_chapters_in(&edition, &german)
+            .await
+            .unwrap()
+            .expect("German chapters");
+        assert_eq!(resolved.list, kapitel, "{name}");
+        assert_eq!(resolved.runtime_ms, Some(3_900_000), "{name}");
+        assert_eq!(
+            store
+                .edition_chapters(&edition)
+                .await
+                .unwrap()
+                .unwrap()
+                .list,
+            marks,
+            "{name}: the edition's own list stands"
+        );
+        let claims = store.chapter_claims(&edition).await.unwrap();
+        assert!(
+            claims
+                .iter()
+                .any(|c| c.language == german && c.source_id == delivery),
+            "{name}"
+        );
+
+        // The same delivery's file-wide list in the edition's language is
+        // a claim of its own beside the German one.
+        let file_wide = list("File", 3);
+        store
+            .record_chapter_claim(
+                &edition,
+                &ChapterClaimWrite {
+                    source: ChapterSource::File {
+                        copy: delivery.clone(),
+                    },
+                    list: file_wide,
+                    runtime_ms: Some(3_600_000),
+                    language: ChapterLanguage::Edition,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .edition_chapters_in(&edition, &german)
+                .await
+                .unwrap()
+                .unwrap()
+                .list,
+            kapitel,
+            "{name}"
+        );
+
+        // With the German claim gone, its resolution goes too.
+        store
+            .execute_host_batch(batch::request(
+                "test-drop-german",
+                vec![batch::exec(
+                    "DELETE FROM metadata_claims WHERE locale = 'de'",
+                    vec![],
+                )],
+            ))
+            .await
+            .unwrap();
+        store.resolve_edition_chapters(&edition).await.unwrap();
+        assert_eq!(
+            store.edition_chapters_in(&edition, &german).await.unwrap(),
+            None,
+            "{name}"
+        );
+        assert!(
+            store.edition_chapters(&edition).await.unwrap().is_some(),
+            "{name}"
+        );
+    }
+}
+
+/// A stream's language is the edition's own when it states none, when the
+/// edition's is unknown, or when they match once normalized.
+#[test]
+fn a_streams_chapter_language_is_normalized_against_the_editions() {
+    assert_eq!(
+        ChapterLanguage::of_stream(Some("deu"), Some("English")),
+        ChapterLanguage::Other("de".into())
+    );
+    assert_eq!(
+        ChapterLanguage::of_stream(Some("eng"), Some("en")),
+        ChapterLanguage::Edition
+    );
+    assert_eq!(
+        ChapterLanguage::of_stream(None, Some("en")),
+        ChapterLanguage::Edition
+    );
+    assert_eq!(
+        ChapterLanguage::of_stream(Some("de"), None),
+        ChapterLanguage::Edition
+    );
+    assert_eq!(ChapterLanguage::Edition.locale(), "");
+    assert_eq!(
+        ChapterLanguage::from_locale("de"),
+        ChapterLanguage::Other("de".into())
+    );
+    assert_eq!(ChapterLanguage::from_locale(""), ChapterLanguage::Edition);
 }
