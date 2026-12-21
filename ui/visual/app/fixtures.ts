@@ -619,6 +619,7 @@ function workDetail(id: string) {
         duration_minutes: b.minutes,
         acquire_status: b.status,
         identifiers: [],
+        languages: [{ language: "en", expression_id: `x-${b.id}` }],
         listings: [
           {
             id: `l-${b.id}`,
