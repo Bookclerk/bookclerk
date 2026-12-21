@@ -112,7 +112,7 @@ rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 futures.workspace = true
 # Checks every example in the OpenAPI document against its schema; no
 # remote references, so no resolver features. Only with `test-support`.
-jsonschema = { version = "0.65.0", default-features = false, optional = true }
+jsonschema = { version = "0.66.1", default-features = false, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = [
