@@ -90,7 +90,7 @@ pub(crate) struct NewExpression {
     pub id: String,
     /// The work it realises.
     pub work_id: String,
-    /// Its kind (`narration`, `dramatisation` or `podcast_audio`).
+    /// Its kind (`narration`, `dramatisation` or `original_audio`).
     pub kind: String,
     /// Its language, normalized.
     pub language: String,
@@ -115,13 +115,13 @@ fn compared(language: &str) -> String {
 }
 
 /// The kind of an expression created for another language of `primary`:
-/// a dramatisation or a podcast keeps its kind, anything else (a
-/// narration, or a text or translation an edition rarely carries) is a
-/// narration.
+/// a dramatisation or a podcast's original audio keeps its kind,
+/// anything else (a narration, or a text, translation or graphic an
+/// edition rarely carries) is a narration.
 fn created_kind(primary: &expressions::Model) -> &'static str {
     match primary.kind.as_str() {
         "dramatisation" => "dramatisation",
-        "podcast_audio" => "podcast_audio",
+        "original_audio" => "original_audio",
         _ => "narration",
     }
 }
@@ -157,9 +157,14 @@ pub(crate) fn link_streams(
         .as_deref()
         .map(compared)
         .or_else(|| {
+            // The stream a player starts on: the first marked default,
+            // else the first stream, as `ProbedAudioFile::default_stream`
+            // picks it. Its language counts only when it reads the book.
             streams
                 .iter()
-                .find(|s| s.is_default && s.reads)
+                .find(|s| s.is_default)
+                .or_else(|| streams.first())
+                .filter(|s| s.reads)
                 .and_then(|s| s.language.map(compared))
         });
     let kind = created_kind(primary);
@@ -477,9 +482,20 @@ impl LibraryStore {
         let current = {
             // In scope here only: its `max` would shadow `Ord::max` below.
             use sea_orm::sea_query::ExprTrait;
+            // The file's current probe, of an edition that still exists:
+            // a removed edition's files stay until their release run, and
+            // their streams can never be linked.
             Query::select()
             .expr(Expr::val(1))
             .from(edition_files::Entity)
+            .inner_join(
+                editions::Entity,
+                Expr::col((editions::Entity, editions::Column::Id))
+                    .equals((edition_files::Entity, edition_files::Column::OwnerId)),
+            )
+            .and_where(
+                Expr::col((edition_files::Entity, edition_files::Column::OwnerKind)).eq("edition"),
+            )
             .and_where(
                 Expr::col((edition_files::Entity, edition_files::Column::Destination)).equals((
                     edition_file_streams::Entity,
@@ -531,8 +547,9 @@ impl LibraryStore {
         query.all(&self.db).await.map_err(LibraryError::Orm)
     }
 
-    /// Whether any reading stream of a current probe still names no
-    /// expression, so the probe walk has links to fill in.
+    /// Whether any reading stream of a current probe, of an edition that
+    /// still exists, names no expression yet, so the probe walk has links
+    /// to fill in.
     ///
     /// # Errors
     ///
@@ -656,10 +673,13 @@ impl LibraryStore {
     }
 }
 
+/// Unit tests for the pure linking rules: which expression each stream
+/// reads and which expressions get created.
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// An expression of work `w1` with no credits.
     fn expression(id: &str, kind: &str, language: Option<&str>, abridgement: &str) -> expressions::Model {
         expressions::Model {
             id: id.into(),
@@ -673,6 +693,7 @@ mod tests {
         }
     }
 
+    /// A stream that reads the book, in `language`.
     fn reading(language: Option<&str>, is_default: bool) -> StreamToLink<'_> {
         StreamToLink {
             language,
@@ -681,6 +702,7 @@ mod tests {
         }
     }
 
+    /// The edition's own language leads; the rest follow in code order.
     #[test]
     fn an_editions_own_language_comes_first() {
         let languages = edition_languages(
@@ -703,6 +725,7 @@ mod tests {
         assert!(edition_languages(None, [(None, None)]).is_empty());
     }
 
+    /// A stream in the edition's language, or in none, reads the primary.
     #[test]
     fn a_stream_in_the_editions_language_or_none_reads_the_primary() {
         let primary = expression("x1", "narration", Some("English"), "unabridged");
@@ -718,6 +741,7 @@ mod tests {
         assert!(links.new_expressions.is_empty());
     }
 
+    /// A commentary or description reads no expression.
     #[test]
     fn an_extra_reads_no_expression() {
         let primary = expression("x1", "narration", Some("en"), "unabridged");
@@ -731,6 +755,8 @@ mod tests {
         assert!(links.new_expressions.is_empty());
     }
 
+    /// Another language reads the work's only fitting expression, whatever
+    /// its abridgement, and never one of another kind.
     #[test]
     fn another_language_reads_the_works_only_expression_in_it() {
         let primary = expression("x1", "narration", Some("en"), "unabridged");
@@ -748,6 +774,7 @@ mod tests {
         assert!(links.new_expressions.is_empty());
     }
 
+    /// Two fitting expressions are told apart by the edition's abridgement.
     #[test]
     fn several_fitting_expressions_are_told_apart_by_abridgement() {
         let primary = expression("x1", "narration", Some("en"), "unabridged");
@@ -761,6 +788,7 @@ mod tests {
         assert_eq!(links.expression_ids, vec![Some("x3".to_string())]);
     }
 
+    /// A missing language, or a tie, gets the created expression, made once.
     #[test]
     fn a_language_the_work_lacks_or_cannot_pick_gets_one_created_once() {
         let primary = expression("x1", "dramatisation", Some("en"), "unabridged");
@@ -792,6 +820,8 @@ mod tests {
         assert!(again.new_expressions.is_empty());
     }
 
+    /// With no primary language, the marked default stream's language
+    /// counts as the edition's.
     #[test]
     fn an_unknown_primary_language_is_the_default_streams() {
         let primary = expression("x1", "text", None, "unknown");
@@ -804,5 +834,48 @@ mod tests {
         assert_eq!(links.new_expressions.len(), 1);
         assert_eq!(links.new_expressions[0].kind, "narration");
         assert_eq!(links.new_expressions[0].language, "de");
+    }
+
+    /// With no stream marked default, the first stream's language counts as
+    /// the edition's, but only when that stream reads the book.
+    #[test]
+    fn with_no_marked_default_the_first_stream_counts() {
+        let primary = expression("x1", "narration", None, "unknown");
+        let links = link_streams(
+            &primary,
+            &[],
+            &[reading(Some("de"), false), reading(Some("en"), false)],
+        );
+        assert_eq!(links.expression_ids[0].as_deref(), Some("x1"));
+        assert_eq!(links.new_expressions.len(), 1);
+        assert_eq!(links.new_expressions[0].language, "en");
+
+        let commentary = StreamToLink {
+            language: Some("fr"),
+            reads: false,
+            is_default: false,
+        };
+        let links = link_streams(&primary, &[], &[commentary, reading(Some("de"), false)]);
+        assert_eq!(links.expression_ids[0], None);
+        assert_eq!(links.new_expressions.len(), 1);
+        assert_eq!(links.new_expressions[0].language, "de");
+    }
+
+    /// A podcast's other language is created as original audio, the kind
+    /// the schema stores for it.
+    #[test]
+    fn a_podcast_keeps_its_original_audio_kind() {
+        let primary = expression("x1", "original_audio", Some("en"), "unabridged");
+        let spanish = expression("x2", "original_audio", Some("es"), "unabridged");
+        let links = link_streams(
+            &primary,
+            &[primary.clone(), spanish],
+            &[reading(Some("en"), true), reading(Some("es"), false)],
+        );
+        assert_eq!(links.expression_ids[1].as_deref(), Some("x2"));
+
+        let links = link_streams(&primary, &[], &[reading(Some("fr"), false)]);
+        assert_eq!(links.new_expressions.len(), 1);
+        assert_eq!(links.new_expressions[0].kind, "original_audio");
     }
 }

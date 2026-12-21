@@ -389,7 +389,8 @@ probe:
 
 - A stream in the edition's own language, or one that states no
   language, reads the edition's expression. When the edition's language
-  is unknown, a stream in the default stream's language reads it too.
+  is unknown, a stream in the default stream's language (the first
+  stream marked default, else the first stream) reads it too.
 - A stream in another language reads the work's expression in that
   language: the only one of the right kind (a narration, or a
   dramatisation or podcast like the edition), else the only one of those

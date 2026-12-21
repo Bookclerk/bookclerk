@@ -61,7 +61,8 @@ store sells today.
    The link is `edition_file_streams.expression_id`, written with the
    probe. A reading (`main` or `dub`) in the edition's language, or in
    none, reads the edition's expression; when that expression's language
-   is unknown, the default stream's language counts as its language. A
+   is unknown, the default stream's language (the first marked default,
+   else the first stream) counts as its language. A
    reading in another language reads the work's only expression of the
    right kind in that language (a narration, or a dramatisation or
    podcast like the edition), else the only one of those with the

@@ -389,6 +389,7 @@ function mergeLibraryWork(detail: TitleDetail, work: TitleDetail): TitleDetail {
     genre_concepts: work.genre_concepts?.length ? work.genre_concepts : detail.genre_concepts,
     store_genres: work.store_genres?.length ? work.store_genres : detail.store_genres,
     language: work.language ?? detail.language,
+    languages: work.languages?.length ? work.languages : detail.languages,
     is_abridged: detail.is_abridged ?? work.is_abridged,
     rating_overall: work.rating_overall ?? detail.rating_overall,
     rating_performance: work.rating_performance ?? detail.rating_performance,
@@ -1319,9 +1320,9 @@ export function TitleDetailModal({
                   onSearch={onMetaSearch}
                 />
                 <MetaRow label="Tags" value={detail.tags} />
-                {detail.languages && detail.languages.length > 1 ? (
+                {detail.languages?.length ? (
                   <MetaRow
-                    label="Languages"
+                    label={detail.languages.length > 1 ? "Languages" : "Language"}
                     value={detail.languages.map((code) => languageName(code)).join(", ")}
                   />
                 ) : (

@@ -349,4 +349,24 @@ async fn the_walk_links_streams_probed_before_links() {
     let stored = library.edition_audio_files(&edition).await.expect("files");
     assert!(stored[0].streams.iter().all(|s| s.expression_id.is_some()));
     assert!(!library.has_unlinked_streams().await.expect("read"));
+
+    // A removed edition's file stays until its release run; its streams
+    // can never be linked, so they queue no walk.
+    library
+        .execute_host_batch(batch::request(
+            "test-orphan",
+            vec![
+                batch::exec(
+                    "UPDATE edition_file_streams SET expression_id = NULL",
+                    vec![],
+                ),
+                batch::exec(
+                    "UPDATE edition_files SET owner_id = 'removed-edition'",
+                    vec![],
+                ),
+            ],
+        ))
+        .await
+        .expect("orphan");
+    assert!(!library.has_unlinked_streams().await.expect("read"));
 }
