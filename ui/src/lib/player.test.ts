@@ -167,13 +167,22 @@ function session(id: string, positionMs: number, tracks = 1): PlaybackSession {
  * timer never runs out.
  *
  * @param options - `tracks` and `lengths` (milliseconds per track) shape
- *   the edition; `startMs` is where the server says to start.
+ *   the edition; `startMs` is where the server says to start; `languages`
+ *   are the readings its file holds, the first played when none is asked
+ *   for.
  * @returns The player, its fakes and the requests it made.
  */
-function world(options: { tracks?: number; startMs?: number; lengths?: number[] } = {}) {
+function world(
+  options: { tracks?: number; startMs?: number; lengths?: number[]; languages?: string[] } = {},
+) {
   const audio = new FakeAudio();
   const clock = { now: 0 };
   const opened: string[] = [];
+  // The language each open and each manifest read asked for.
+  const asked: { open: (string | null)[]; manifest: (string | null)[] } = {
+    open: [],
+    manifest: [],
+  };
   const synced: { id: string; report: PlaybackReport }[] = [];
   const closed: { id: string; report: PlaybackReport; keepalive: boolean }[] = [];
   const finished: string[] = [];
@@ -209,8 +218,9 @@ function world(options: { tracks?: number; startMs?: number; lengths?: number[] 
   const flags = { finishedNow: false };
   const deps: PlayerDeps = {
     audio: () => audio,
-    manifest: async (editionId) => {
+    manifest: async (editionId, language) => {
       if (failures.manifest) throw failures.manifest;
+      asked.manifest.push(language ?? null);
       // What the server held when it was asked, however late the answer.
       const snapshot = [...bookmarks];
       await holds.manifest;
@@ -226,12 +236,22 @@ function world(options: { tracks?: number; startMs?: number; lengths?: number[] 
         chapters: [],
       };
     },
-    open: async (editionId) => {
+    open: async (editionId, language) => {
       if (failures.open) throw failures.open;
       opened.push(editionId);
+      asked.open.push(language ?? null);
       const id = `s${opened.length}`;
       await holds.open;
-      return session(id, options.startMs ?? 0, options.tracks ?? 1);
+      const opened_ = session(id, options.startMs ?? 0, options.tracks ?? 1);
+      const languages = options.languages ?? [];
+      if (languages.length > 1) {
+        opened_.languages = languages;
+        opened_.language = language ?? languages[0];
+        if (language && language !== languages[0]) {
+          opened_.moved_from = { language: languages[0], position_ms: 90_000, mapped: false };
+        }
+      }
+      return opened_;
     },
     sync: async (id, report) => {
       if (failures.syncOnce) {
@@ -281,7 +301,20 @@ function world(options: { tracks?: number; startMs?: number; lengths?: number[] 
     saveSpeed: (speed) => saved.push(speed),
   };
   const player = new Player(deps);
-  return { player, audio, clock, opened, synced, closed, finished, saved, failures, flags, holds };
+  return {
+    player,
+    audio,
+    clock,
+    opened,
+    asked,
+    synced,
+    closed,
+    finished,
+    saved,
+    failures,
+    flags,
+    holds,
+  };
 }
 
 /**
@@ -317,6 +350,34 @@ describe("Player", () => {
     const before = seen.length;
     w.audio.at(91);
     expect(seen.length).toBe(before);
+  });
+
+  it("switches language with a new session that keeps a paused book paused", async () => {
+    const w = world({ startMs: 90_000, languages: ["en", "es"] });
+    await w.player.play(TARGET);
+    w.audio.ready(3600);
+    await settle();
+    expect(w.player.state.languages).toEqual(["en", "es"]);
+    expect(w.player.state.language).toBe("en");
+    expect(w.asked.manifest).toEqual(["en"]);
+    w.player.pause();
+    await settle();
+    await w.player.setLanguage("es");
+    expect(w.closed.map((close) => close.id)).toContain("s1");
+    expect(w.asked.open).toEqual([null, "es"]);
+    w.audio.ready(3600);
+    await settle();
+    expect(w.player.state.language).toBe("es");
+    expect(w.player.state.status).toBe("paused");
+    expect(w.player.state.movedFrom).toBe("en");
+    expect(w.asked.manifest).toEqual(["en", "es"]);
+    // A language the book does not hold, or the one playing, changes nothing.
+    await w.player.setLanguage("fr");
+    await w.player.setLanguage("es");
+    expect(w.asked.open).toEqual([null, "es"]);
+    // A new book starts without the pick.
+    await w.player.play({ ...TARGET, editionId: "ed2" });
+    expect(w.asked.open).toEqual([null, "es", null]);
   });
 
   it("reports the position every fifteen seconds and when paused", async () => {

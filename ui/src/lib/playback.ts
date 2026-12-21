@@ -41,6 +41,8 @@ export interface PlaybackProgress {
   finished_at: string | null;
   /** When the progress last changed (RFC 3339). */
   updated_at: string;
+  /** The language the position was measured in, for files with a stream per language. */
+  language?: string | null;
 }
 
 /** A place the caller marked in an edition. */
@@ -87,8 +89,22 @@ export interface PlaybackManifest {
   progress: PlaybackProgress | null;
   /** The caller's bookmarks, in timeline order. */
   bookmarks: Bookmark[];
-  /** The chapters the edition plays, in pre-order; empty when it has none. */
+  /** The chapters the edition plays in `language`, in pre-order; empty when it has none. */
   chapters: ChapterSpan[];
+  /** The languages to choose between (`en`), the default first; empty for no choice. */
+  languages?: string[];
+  /** The language `duration_ms` and `chapters` describe; `null` with no choice. */
+  language?: string | null;
+}
+
+/** Where a session's listener was in another language. */
+export interface LanguageMove {
+  /** The language the stored position was measured in. */
+  language: string;
+  /** The stored position, on that language's timeline. */
+  position_ms: number;
+  /** True when the session starts at the same point of the same chapter; false for the start. */
+  mapped: boolean;
 }
 
 /** `POST /api/playback/sessions` answer. */
@@ -107,6 +123,12 @@ export interface PlaybackSession {
   tracks: PlaybackTrack[];
   /** Seconds a silent session keeps streaming. */
   idle_secs: number;
+  /** The language the session plays; `null` when the files hold one stream each. */
+  language?: string | null;
+  /** The languages a new session could play instead; empty for no choice. */
+  languages?: string[];
+  /** Set when the stored position was in another language. */
+  moved_from?: LanguageMove;
 }
 
 /** A position report. */
@@ -183,10 +205,37 @@ const part = encodeURIComponent;
  * Reads whether and what the caller may play of an edition.
  *
  * @param editionId - The edition.
+ * @param language - The language whose chapters and running time to read;
+ *   left out, the one a session would play.
  * @returns The manifest.
  */
-export async function fetchPlaybackManifest(editionId: string): Promise<PlaybackManifest> {
-  return answer(await send("GET", `/api/library/editions/${part(editionId)}/playback`));
+export async function fetchPlaybackManifest(
+  editionId: string,
+  language?: string | null,
+): Promise<PlaybackManifest> {
+  const query = language ? `?language=${encodeURIComponent(language)}` : "";
+  return answer(await send("GET", `/api/library/editions/${part(editionId)}/playback${query}`));
+}
+
+/** Most languages a session body may list as preferred. */
+const MAX_PREFERRED_LANGUAGES = 8;
+
+/** Longest preferred language tag a session body may list, in bytes. */
+const MAX_LANGUAGE_TAG_BYTES = 35;
+
+/**
+ * The browser's languages, most preferred first, as a session body takes
+ * them: at most eight, each a short tag.
+ *
+ * @param languages - `navigator.languages`.
+ * @returns The tags to send.
+ */
+export function preferredLanguages(languages: readonly string[]): string[] {
+  return languages
+    .filter(
+      (tag) => tag.length > 0 && tag.length <= MAX_LANGUAGE_TAG_BYTES && /^[\x20-\x7e]+$/.test(tag),
+    )
+    .slice(0, MAX_PREFERRED_LANGUAGES);
 }
 
 /**
@@ -194,17 +243,25 @@ export async function fetchPlaybackManifest(editionId: string): Promise<Playback
  *
  * @param editionId - The edition to play.
  * @param playerName - A short name for this player, shown in history.
+ * @param language - The language the listener picked; left out, the
+ *   server chooses (their last language, else `preferred`, else the
+ *   edition's).
+ * @param preferred - The browser's languages, most preferred first.
  * @returns The session, its tracks and where to start.
  */
 export async function openPlaybackSession(
   editionId: string,
   playerName: string,
+  language?: string | null,
+  preferred: readonly string[] = [],
 ): Promise<PlaybackSession> {
   return answer(
     await send("POST", "/api/playback/sessions", {
       edition_id: editionId,
       player: "web",
       player_name: playerName,
+      ...(language ? { language } : {}),
+      ...(preferred.length > 0 ? { preferred_languages: preferredLanguages(preferred) } : {}),
     }),
   );
 }

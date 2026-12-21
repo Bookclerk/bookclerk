@@ -51,16 +51,20 @@ export interface PlayerDeps {
    * `GET .../playback`.
    *
    * @param editionId - The edition to read.
+   * @param language - The language whose chapters to read; left out, the
+   *   one a session would play.
    * @returns Its manifest, with the listener's bookmarks.
    */
-  manifest(editionId: string): Promise<PlaybackManifest>;
+  manifest(editionId: string, language?: string | null): Promise<PlaybackManifest>;
   /**
    * `POST /api/playback/sessions`.
    *
    * @param editionId - The edition to play.
+   * @param language - The language the listener picked; left out, the
+   *   server chooses.
    * @returns The opened session, with its tracks and starting position.
    */
-  open(editionId: string): Promise<PlaybackSession>;
+  open(editionId: string, language?: string | null): Promise<PlaybackSession>;
   /**
    * `POST .../sync`.
    *
@@ -169,6 +173,15 @@ export interface PlayerState {
   bookmarks: Bookmark[];
   /** The loaded edition's chapters, in pre-order; empty when it has none. */
   chapters: ChapterSpan[];
+  /** The language the session plays; `null` when the files hold one stream each. */
+  language: string | null;
+  /** The languages the listener can switch to; empty when there is no choice. */
+  languages: string[];
+  /**
+   * Set when the session started in another language than the listener's
+   * place and could not carry it over: the language the place was in.
+   */
+  movedFrom: string | null;
   /** True once the listener reached the end in this sitting. */
   finished: boolean;
   /** What went wrong, in words for the listener. */
@@ -212,6 +225,9 @@ function idle(speed: number): PlayerState {
     sleepAt: null,
     bookmarks: [],
     chapters: [],
+    language: null,
+    languages: [],
+    movedFrom: null,
     finished: false,
     error: null,
   };
@@ -336,6 +352,11 @@ export class Player {
   private retired = false;
   /** {@link PlayerDeps.now} at the last automatic new session for a stream failure. */
   private retriedAt: number | null = null;
+  /**
+   * The language the listener picked for the loaded book; `null` lets the
+   * server choose. A new book starts without one.
+   */
+  private picked: string | null = null;
 
   /**
    * @param deps - Routes and browser facilities.
@@ -416,7 +437,26 @@ export class Player {
     }
     // A book given up after a failure goes on from where the listener was.
     const again = this.state.target?.editionId === target.editionId;
+    if (!again) this.picked = null;
     await this.begin(target, again ? this.resumeMs : null);
+  }
+
+  /**
+   * Plays the loaded book in another of its languages: the session closes
+   * with the place, and a new one in `language` starts at the same point
+   * of the same chapter (or at the start when the server cannot match
+   * them). A paused book stays paused.
+   *
+   * @param language - One of {@link PlayerState.languages}.
+   */
+  async setLanguage(language: string): Promise<void> {
+    const target = this.state.target;
+    if (this.retired || !target || !this.session) return;
+    if (language === this.state.language || !this.state.languages.includes(language)) return;
+    const playing = this.state.status === "playing";
+    this.claims += 1;
+    this.picked = language;
+    await this.begin(target, null, playing);
   }
 
   /**
@@ -426,22 +466,27 @@ export class Player {
    * @param target - What to play.
    * @param startMs - Where to start; `null` for where the server says the
    *   listener left it.
+   * @param play - False to load the book paused.
    */
-  private async begin(target: PlayTarget, startMs: number | null = null): Promise<void> {
+  private async begin(
+    target: PlayTarget,
+    startMs: number | null = null,
+    play = true,
+  ): Promise<void> {
     // Everything that decides which request is the latest happens before
     // the first await, so a slow close of the book before cannot let an
     // earlier request overtake a later one.
     const closing = this.unload();
     const generation = (this.generation += 1);
     this.retriedAt = null;
-    this.wantPlay = true;
+    this.wantPlay = play;
     this.set({ ...idle(this.state.speed), status: "loading", target });
     // The close goes first so the server sees the books in order, but one
     // that does not answer must not keep the next book from starting.
     await Promise.race([closing, this.deps.wait(SWITCH_WAIT_MS)]);
     if (generation !== this.generation) return;
     try {
-      const session = await this.deps.open(target.editionId);
+      const session = await this.deps.open(target.editionId, this.picked);
       if (generation !== this.generation) {
         void this.deps
           .close(session.session_id, { position_ms: session.position_ms }, false)
@@ -476,7 +521,7 @@ export class Player {
       // cannot add bookmarks faster than they are read for long.
       for (;;) {
         const edits = this.bookmarkEdits;
-        const manifest = await this.deps.manifest(editionId);
+        const manifest = await this.deps.manifest(editionId, this.session?.language ?? null);
         if (generation !== this.generation) return;
         if (edits === this.bookmarkEdits) {
           this.set({ bookmarks: manifest.bookmarks, chapters: manifest.chapters });
@@ -537,10 +582,14 @@ export class Player {
     const total = paths.length > 1 ? durations.reduce((sum, ms) => sum + ms, 0) : null;
     // A listener who pressed pause while the session opened gets a book
     // that is loaded and waiting, not one that starts anyway.
+    const moved = session.moved_from;
     this.set({
       positionMs,
       durationMs: total ?? session.duration_ms,
       status: !this.wantPlay && this.state.status === "loading" ? "paused" : this.state.status,
+      language: session.language ?? null,
+      languages: session.languages ?? [],
+      movedFrom: moved && !moved.mapped ? moved.language : null,
     });
     this.load(locate(durations, positionMs).index, positionMs);
   }
@@ -806,7 +855,8 @@ export class Player {
     // Decided before the await, so a pause pressed meanwhile still holds.
     this.wantPlay = this.wantPlay || this.state.status === "playing";
     try {
-      const session = await this.deps.open(target.editionId);
+      // The replacement plays the language the failed session played.
+      const session = await this.deps.open(target.editionId, this.state.language ?? this.picked);
       if (generation !== this.generation) {
         void this.deps
           .close(session.session_id, { position_ms: session.position_ms }, false)
