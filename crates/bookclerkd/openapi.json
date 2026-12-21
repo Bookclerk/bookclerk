@@ -40540,6 +40540,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "language",
+            "in": "query",
+            "description": "The language to describe, one of the manifest's `languages`; one\nthe copy does not hold reads as left out.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "es"
           }
         ],
         "responses": {
@@ -40549,6 +40559,19 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PlaybackManifestJson"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The language is not 2 or 3 lowercase letters.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "language must be 2 or 3 lowercase letters"
                 }
               }
             }
@@ -40743,7 +40766,7 @@
             }
           },
           "400": {
-            "description": "The edition id is empty or over 128 bytes. As `text/plain`, when the body is not syntactically valid JSON.",
+            "description": "The edition id is empty or over 128 bytes, the language is not 2 or 3 lowercase letters, or `preferred_languages` holds more than 8 tags or one over 35 bytes. As `text/plain`, when the body is not syntactically valid JSON.",
             "content": {
               "application/json": {
                 "schema": {
@@ -71190,6 +71213,34 @@
         },
         "additionalProperties": false
       },
+      "LanguageMoveJson": {
+        "type": "object",
+        "description": "Where a session's listener was in another language.",
+        "required": [
+          "language",
+          "position_ms",
+          "mapped"
+        ],
+        "properties": {
+          "language": {
+            "type": "string",
+            "description": "The language the stored position was measured in.",
+            "example": "en"
+          },
+          "position_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The stored position, on that language's timeline.",
+            "example": 754000,
+            "minimum": 0
+          },
+          "mapped": {
+            "type": "boolean",
+            "description": "True when `position_ms` of the session is the same point of the\nsame chapter; false when the two languages' chapters could not be\nmatched and the session starts at the beginning.",
+            "example": true
+          }
+        }
+      },
       "LeaseView": {
         "type": "object",
         "description": "A library lease as the status page shows it.",
@@ -75595,6 +75646,25 @@
             "type": "string",
             "description": "The player's own name, shown in listening history. Control\ncharacters are dropped and at most 64 bytes are kept.",
             "example": "Firefox on Linux"
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The language to play, a primary code as the manifest's `languages`\ngive it (2 or 3 lowercase letters): the listener's own pick. Left\nout, the session plays the language the listener's position is in,\nelse the first of `preferred_languages` the copy holds, else the\nedition's own language, else the files' default stream.",
+            "example": "es"
+          },
+          "preferred_languages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The player's languages, most preferred first (a browser's\n`navigator.languages`): at most 8 tags of at most 35 bytes.",
+            "example": [
+              "es-MX",
+              "en"
+            ]
           }
         },
         "additionalProperties": false
@@ -77925,7 +77995,8 @@
           "playable",
           "tracks",
           "bookmarks",
-          "chapters"
+          "chapters",
+          "languages"
         ],
         "properties": {
           "edition_id": {
@@ -77991,7 +78062,26 @@
             "items": {
               "$ref": "#/components/schemas/ChapterSpan"
             },
-            "description": "The chapters the edition plays, in pre-order, each ending where the\nnext starts and the last at `duration_ms`; empty when it has none."
+            "description": "The chapters the edition plays in `language`, in pre-order, each\nending where the next starts and the last at `duration_ms`; empty\nwhen it has none in that language."
+          },
+          "languages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The languages the caller can choose between (normalized codes,\n`en`), the files' default first: only when this node's copy holds\na stream per language; empty otherwise, and a player shows no\nchoice.",
+            "example": [
+              "en",
+              "es"
+            ]
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The language a session would play and `duration_ms` and `chapters`\ndescribe: the `language` asked for, else the one the caller's\nposition is in, else the edition's own, else the files' default.\nNull when `languages` is empty.",
+            "example": "en"
           }
         }
       },
@@ -81023,6 +81113,14 @@
             "type": "string",
             "description": "When the progress last changed (RFC 3339).",
             "example": "2026-11-19T09:02:41+00:00"
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The language of the recording the position was measured in, when\nthe edition's files hold a stream per language (`en`); null\notherwise.",
+            "example": null
           }
         }
       },
@@ -84520,7 +84618,8 @@
           "edition_id",
           "position_ms",
           "tracks",
-          "idle_secs"
+          "idle_secs",
+          "languages"
         ],
         "properties": {
           "session_id": {
@@ -84570,6 +84669,36 @@
             "format": "int64",
             "description": "Seconds without a report after which the session stops streaming\nand the player opens a new one.",
             "example": 86400
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The language the session plays, one of `languages`; null when the\nfiles hold one stream each. Read the manifest with this `language`\nfor the chapters it plays.",
+            "example": "es"
+          },
+          "languages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The languages a new session could play instead (see the\nmanifest); empty when there is no choice.",
+            "example": [
+              "en",
+              "es"
+            ]
+          },
+          "moved_from": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LanguageMoveJson",
+                "description": "Set when the caller's position was measured in another language:\nwhere it was, and whether `position_ms` is that place mapped by\nchapter or the start of the recording."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
