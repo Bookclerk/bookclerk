@@ -166,6 +166,13 @@ jobs:
           name: ci-plan-${{ matrix.target.number }}
           path: ${{ runner.temp }}/ci-plan
 
+      # Python for the plan and baseline scripts below, not the image's:
+      # from Playwright 1.66 the image installs Node.js from the release
+      # tarball, which pulls no Python in (docs/contributing/ui/visual-testing.md).
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
       - name: Trust the checkout
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 

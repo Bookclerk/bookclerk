@@ -234,7 +234,10 @@ requests and in the merge queue.
 
 It runs inside the pinned Playwright image
 (`mcr.microsoft.com/playwright:v<version>-noble`, pinned by digest), so every
-run renders with the same browser, fonts and system libraries. The image's
+run renders with the same browser, fonts and system libraries. The job
+installs Python 3.12 with `actions/setup-python` for the plan and baseline
+scripts rather than rely on the image for it: from Playwright 1.66 the image
+installs Node.js from the release tarball, which pulls no Python in. The image's
 version must match `@playwright/test` in `ui/package.json`. When they
 differ, Playwright can't find its browser and the job fails. So Playwright
 is pinned in [`.tool-versions`](../ci.md#tool-versions): the daily tool
