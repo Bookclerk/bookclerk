@@ -19,6 +19,11 @@
 //!    another recording of the book, or the same recording bought from
 //!    another store.
 //!
+//! A held hit also says which languages the library holds its work in
+//! (`library_languages`): each held edition's own, and each language its
+//! stored audio reads in, since one file can carry readings in several
+//! ([`LibraryStore::held_work_languages`]).
+//!
 //! The mark is filled when a search page is read, never stored, so a book
 //! the library gains or loses shows on the next search.
 
@@ -80,14 +85,16 @@ fn holds_this_edition(hit: &CatalogSearchHit, held: &bookclerk_library::HeldIden
         || products.iter().any(|p| held.product_ids.contains(p))
 }
 
-/// Sets `in_library` and `library_work_id` on every hit of a catalog
-/// search page.
+/// Sets `in_library`, `library_work_id` and `library_languages` on every
+/// hit of a catalog search page.
 ///
 /// A hit is this edition when one of its ASIN, ISBN or store products
 /// belongs to a held edition, and another edition when only its work (from
 /// the listing pool, or else the library's resolver) is held. A hit the library
 /// does not hold gets `None`. A hit whose work is held also names that work,
-/// so its dialog shows the library's own record of the book.
+/// so its dialog shows the library's own record of the book, and the
+/// languages the library holds it in
+/// ([`LibraryStore::held_work_languages`]).
 ///
 /// # Arguments
 ///
@@ -172,13 +179,18 @@ pub async fn join_search_library_copies(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let held_works = library.held_works(&works).await?;
+    let held_works = library.held_work_languages(&works).await?;
     for ((hit, c), work) in hits.iter_mut().zip(copy.iter_mut()).zip(work_of_hit) {
-        let held = work.filter(|w| held_works.contains(w));
+        let held = work.filter(|w| held_works.contains_key(w));
         if c.is_none() && held.is_some() {
             *c = Some(LibraryCopy::OtherEdition);
         }
         hit.in_library = *c;
+        hit.library_languages = held
+            .as_ref()
+            .and_then(|w| held_works.get(w))
+            .map(|languages| languages.iter().cloned().collect())
+            .unwrap_or_default();
         hit.library_work_id = held;
     }
     Ok(())
@@ -272,6 +284,58 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(marks(&hits), [Some(LibraryCopy::ThisEdition)]);
+        assert!(
+            hits[0].library_languages.is_empty(),
+            "no language known yet"
+        );
+
+        // Its stored file reads in English and German: another store's
+        // edition of the book says the library holds it in both.
+        let edition = store
+            .edition_of_listing("audible", "us", "B002V1OF70")
+            .await
+            .unwrap()
+            .unwrap();
+        let owner = bookclerk_library::FileOwner::Edition(edition);
+        assert!(store
+            .record_edition_file(
+                "local",
+                "D/D.m4b",
+                &owner,
+                bookclerk_library::FileRole::Audio
+            )
+            .await
+            .unwrap());
+        let reading =
+            |track_ref: u32, language: &str, is_default: bool| bookclerk_library::AudioStream {
+                track_ref,
+                language: Some(language.into()),
+                is_default,
+                ..bookclerk_library::AudioStream::default()
+            };
+        let probe = bookclerk_library::FileProbe {
+            content_type: "audio/mp4".into(),
+            bitrate_kbps: None,
+            lossless: false,
+            source_store: None,
+        };
+        assert!(store
+            .set_edition_file_probe(
+                "local",
+                "D/D.m4b",
+                &owner,
+                &probe,
+                &[reading(1, "en", true), reading(2, "de", false)],
+            )
+            .await
+            .unwrap());
+        let mut hits = page();
+        join_search_library_copies(&store, &mut hits, plugin_key)
+            .await
+            .unwrap();
+        assert_eq!(hits[1].in_library, Some(LibraryCopy::OtherEdition));
+        assert_eq!(hits[1].library_languages, ["de", "en"]);
+        assert!(hits[2].library_languages.is_empty());
 
         let mut none: Vec<CatalogSearchHit> = Vec::new();
         join_search_library_copies(&store, &mut none, plugin_key)

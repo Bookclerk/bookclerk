@@ -172,7 +172,9 @@ even when several stores, or one store under two publishers, sell it.
 
 Search also shows books your library already has. Those say **In your
 library**, or **Another edition in your library** when you have the book in
-another recording or from another store.
+another recording or from another store. The line names the languages you
+have the book in, such as **Another edition in your library (German)**,
+counting a second language that came inside the same audiobook file.
 
 Prices take the stores you have connected into account, so a member price
 counts where you are a member.

@@ -70,18 +70,26 @@ const KIND_LABELS: Record<RecordingTrack["kind"], string> = {
 export function recordingLabel(track: RecordingTrack, locale?: string): string {
   const parts = [KIND_LABELS[track.kind]];
   if (track.abridged) parts.push("Abridged");
-  if (track.language) {
-    let name: string | undefined;
-    try {
-      name = new Intl.DisplayNames(locale ? [locale] : undefined, { type: "language" }).of(
-        track.language,
-      );
-    } catch {
-      name = undefined;
-    }
-    parts.push(name ?? track.language.toUpperCase());
-  }
+  if (track.language) parts.push(languageName(track.language, locale));
   return parts.join(" · ");
+}
+
+/**
+ * A language code's name in the reader's language (`de` -> `German`), or
+ * the code in capitals when the browser cannot name it.
+ *
+ * @param code - The language code (`en`, `de`).
+ * @param locale - The reader's locale.
+ * @returns The name.
+ */
+export function languageName(code: string, locale?: string): string {
+  let name: string | undefined;
+  try {
+    name = new Intl.DisplayNames(locale ? [locale] : undefined, { type: "language" }).of(code);
+  } catch {
+    name = undefined;
+  }
+  return name ?? code.toUpperCase();
 }
 
 /**

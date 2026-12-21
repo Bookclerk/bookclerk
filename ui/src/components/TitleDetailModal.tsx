@@ -57,6 +57,7 @@ import { cn, titleDetailDialogClass } from "@/lib/utils";
 import { useOpenEntity } from "@/lib/entityNav";
 import { pathForEntity, type EntityRoute } from "@/lib/routes";
 import { useKeyChanged } from "@/lib/hooks";
+import { languageName } from "@/lib/recording";
 
 const FALLBACK_COVER = "/bookclerk-mark.svg";
 
@@ -388,6 +389,7 @@ function mergeLibraryWork(detail: TitleDetail, work: TitleDetail): TitleDetail {
     genre_concepts: work.genre_concepts?.length ? work.genre_concepts : detail.genre_concepts,
     store_genres: work.store_genres?.length ? work.store_genres : detail.store_genres,
     language: work.language ?? detail.language,
+    languages: work.languages?.length ? work.languages : detail.languages,
     is_abridged: detail.is_abridged ?? work.is_abridged,
     rating_overall: work.rating_overall ?? detail.rating_overall,
     rating_performance: work.rating_performance ?? detail.rating_performance,
@@ -1318,7 +1320,14 @@ export function TitleDetailModal({
                   onSearch={onMetaSearch}
                 />
                 <MetaRow label="Tags" value={detail.tags} />
-                <MetaRow label="Language" value={detail.language} />
+                {detail.languages?.length ? (
+                  <MetaRow
+                    label={detail.languages.length > 1 ? "Languages" : "Language"}
+                    value={detail.languages.map((code) => languageName(code)).join(", ")}
+                  />
+                ) : (
+                  <MetaRow label="Language" value={detail.language} />
+                )}
                 <MetaRow label="Kind" value={detail.content_kind} />
                 <MetaRow label="Marketplace" value={detail.marketplace} />
                 <MetaRow label="Account" value={detail.account_id} />

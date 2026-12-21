@@ -23,6 +23,11 @@
 //! part way (cancelled, or its node restarted) resumes where it left off
 //! when the next one runs. A file that still cannot be probed is skipped
 //! and tried again by the next job.
+//!
+//! The same walk links the reading streams of files probed before each
+//! stream named the expression it reads
+//! ([`LibraryStore::link_unlinked_streams`]); a node queues it when such a
+//! stream is left even if every file is probed.
 
 use bookclerk_library::{
     AudioStream, EnqueueJobSpec, FileProbe, JobKind, JobPayload, JobTrigger, LibraryStore,
@@ -146,7 +151,14 @@ async fn queue_file_probe_settled(state: &AppState, node_id: &str, settle: std::
         )
         .await
     {
-        Ok(rows) if rows.is_empty() => return,
+        Ok(rows) if rows.is_empty() => match library.has_unlinked_streams().await {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(err) => {
+                warn!(error = %err, "could not look for unlinked audio streams");
+                return;
+            }
+        },
         Ok(_) => {}
         Err(err) => {
             warn!(error = %err, "could not look for unprobed audio files");
@@ -298,9 +310,39 @@ async fn walk_file_probes(
                 .await;
         }
     }
+    let linked = link_streams(&library, ctx).await?;
     Ok(format!(
-        "{stored} file(s) probed, {unreadable} could not be read, {moved} changed hands"
+        "{stored} file(s) probed, {unreadable} could not be read, {moved} changed hands, \
+         {linked} stream(s) linked"
     ))
+}
+
+/// Links every reading stream probed before streams named their
+/// expression ([`LibraryStore::link_unlinked_streams`]), page by page.
+///
+/// # Returns
+///
+/// How many streams now name their expression.
+///
+/// # Errors
+///
+/// Fails when the job is cancelled or a read or write fails.
+async fn link_streams(library: &LibraryStore, ctx: Option<&JobExecCtx>) -> anyhow::Result<u64> {
+    let mut after = None;
+    let mut linked = 0;
+    loop {
+        if job_cancelled(ctx, library).await {
+            anyhow::bail!("cancelled");
+        }
+        let page = library
+            .link_unlinked_streams(after.as_ref(), PROBE_PAGE)
+            .await?;
+        linked += page.linked;
+        let Some(last) = page.last else {
+            return Ok(linked);
+        };
+        after = Some(last);
+    }
 }
 
 #[cfg(test)]

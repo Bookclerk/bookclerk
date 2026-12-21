@@ -1044,6 +1044,60 @@ impl LibraryStore {
     ///
     /// Returns [`LibraryError::Orm`] when a read fails.
     pub async fn held_works(&self, work_ids: &[String]) -> Result<BTreeSet<String>> {
+        Ok(self
+            .held_editions_of_works(work_ids)
+            .await?
+            .into_iter()
+            .map(|held| held.work_id)
+            .collect())
+    }
+
+    /// The languages the library holds each of `work_ids` in: the language
+    /// of each held edition's expression, and every language its stored
+    /// audio reads in ([`Self::edition_stream_languages`]), so a work held
+    /// only as a second stream of another language's file counts in that
+    /// language too.
+    ///
+    /// # Arguments
+    ///
+    /// * `work_ids` - Works to check.
+    ///
+    /// # Returns
+    ///
+    /// Each held work's normalized language codes, in code order; a held
+    /// work with no known language maps to an empty set, and an unheld one
+    /// is left out.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    pub async fn held_work_languages(
+        &self,
+        work_ids: &[String],
+    ) -> Result<BTreeMap<String, BTreeSet<String>>> {
+        let held = self.held_editions_of_works(work_ids).await?;
+        let edition_ids: Vec<String> = held.iter().map(|h| h.edition_id.clone()).collect();
+        let own: std::collections::HashMap<String, Option<String>> = held
+            .iter()
+            .map(|h| (h.edition_id.clone(), h.language.clone()))
+            .collect();
+        let mut streams = self.edition_stream_languages(&edition_ids, &own).await?;
+        let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for h in held {
+            let languages = out.entry(h.work_id).or_default();
+            if let Some(language) = h.language.as_deref() {
+                languages.insert(bookclerk_resolve::listing::canonical_language(language));
+            }
+            for language in streams.remove(&h.edition_id).unwrap_or_default() {
+                languages.insert(language.language);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The editions of `work_ids` an account or a branch holds a listing
+    /// of, each with its work and its expression's language.
+    async fn held_editions_of_works(&self, work_ids: &[String]) -> Result<Vec<HeldEdition>> {
         let ids: Vec<String> = work_ids
             .iter()
             .cloned()
@@ -1051,49 +1105,70 @@ impl LibraryStore {
             .into_iter()
             .collect();
         if ids.is_empty() {
-            return Ok(BTreeSet::new());
+            return Ok(Vec::new());
         }
-        let work_of_expression: BTreeMap<String, String> =
+        let expression_of: BTreeMap<String, (String, Option<String>)> =
             find_chunked_paged(self, &ids, &[expressions::Column::Id], |part| {
                 expressions::Entity::find()
                     .filter(expressions::Column::WorkId.is_in(part.iter().cloned()))
             })
             .await?
             .into_iter()
-            .map(|x| (x.id, x.work_id))
+            .map(|x| (x.id, (x.work_id, x.language)))
             .collect();
-        let expression_ids: Vec<String> = work_of_expression.keys().cloned().collect();
-        let work_of_edition: BTreeMap<String, String> =
+        let expression_ids: Vec<String> = expression_of.keys().cloned().collect();
+        let edition_of: BTreeMap<String, (String, Option<String>)> =
             find_chunked_paged(self, &expression_ids, &[editions::Column::Id], |part| {
                 editions::Entity::find()
                     .filter(editions::Column::ExpressionId.is_in(part.iter().cloned()))
             })
             .await?
             .into_iter()
-            .filter_map(|e| Some((e.id, work_of_expression.get(&e.expression_id)?.clone())))
+            .filter_map(|e| Some((e.id, expression_of.get(&e.expression_id)?.clone())))
             .collect();
-        let edition_ids: Vec<String> = work_of_edition.keys().cloned().collect();
-        let work_of_listing: BTreeMap<String, String> =
+        let edition_ids: Vec<String> = edition_of.keys().cloned().collect();
+        let edition_of_listing: BTreeMap<String, String> =
             find_chunked_paged(self, &edition_ids, &[store_listings::Column::Id], |part| {
                 store_listings::Entity::find()
                     .filter(store_listings::Column::EditionId.is_in(part.iter().cloned()))
             })
             .await?
             .into_iter()
-            .filter_map(|l| Some((l.id, work_of_edition.get(&l.edition_id)?.clone())))
+            .map(|l| (l.id, l.edition_id))
             .collect();
-        let listing_ids: Vec<String> = work_of_listing.keys().cloned().collect();
-        Ok(
+        let listing_ids: Vec<String> = edition_of_listing.keys().cloned().collect();
+        let held: BTreeSet<String> =
             find_chunked_paged(self, &listing_ids, &[holdings::Column::Id], |part| {
                 super::holdings::find_holdings()
                     .filter(holdings::Column::ListingId.is_in(part.iter().cloned()))
             })
             .await?
             .into_iter()
-            .filter_map(|h| work_of_listing.get(&h.listing_id).cloned())
-            .collect(),
-        )
+            .filter_map(|h| edition_of_listing.get(&h.listing_id).cloned())
+            .collect();
+        Ok(held
+            .into_iter()
+            .filter_map(|edition_id| {
+                let (work_id, language) = edition_of.get(&edition_id)?.clone();
+                Some(HeldEdition {
+                    edition_id,
+                    work_id,
+                    language,
+                })
+            })
+            .collect())
     }
+}
+
+/// An edition the library holds, as [`LibraryStore::held_editions_of_works`]
+/// reads it.
+struct HeldEdition {
+    /// The edition id.
+    edition_id: String,
+    /// The work its expression realises.
+    work_id: String,
+    /// Its expression's language, as stored.
+    language: Option<String>,
 }
 
 /// Which of a set of store identifiers belong to titles the library holds.

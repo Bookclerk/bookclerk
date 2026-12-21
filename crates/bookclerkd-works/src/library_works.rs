@@ -601,6 +601,22 @@ pub(crate) struct EditionJson {
     /// its own (an Audible ASIN can be all digits), so a client names an
     /// edition's ASIN and ISBN from these.
     identifiers: Vec<EditionIdentifierJson>,
+    /// The languages the edition's stored audio reads in, `language`'s
+    /// first: one file can carry readings in several (a second language
+    /// is another expression of the work). Empty until a stored file has
+    /// been probed.
+    languages: Vec<EditionLanguageJson>,
+}
+
+/// One language an edition's stored audio reads in.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct EditionLanguageJson {
+    /// Normalized language code.
+    #[schema(example = "de")]
+    language: String,
+    /// The expression the streams in this language read, once linked.
+    #[schema(example = "8e9f0a1b-2c3d-4e5f-8a6b-7c8d9e0f1a2b")]
+    expression_id: Option<String>,
 }
 
 /// Scheme of an edition identifier (`edition_identifiers.scheme`).
@@ -1051,6 +1067,14 @@ fn edition_json(
             .map(|l| listing_json(l, stores))
             .collect(),
         identifiers: edition.identifiers.into_iter().map(Into::into).collect(),
+        languages: edition
+            .languages
+            .into_iter()
+            .map(|l| EditionLanguageJson {
+                language: l.language,
+                expression_id: l.expression_id,
+            })
+            .collect(),
     }
 }
 

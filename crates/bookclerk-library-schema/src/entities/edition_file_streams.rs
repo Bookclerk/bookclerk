@@ -58,6 +58,11 @@ pub struct Model {
     /// The running time a player sees, in milliseconds; null when unknown,
     /// never zero.
     pub duration_ms: Option<i64>,
+    /// The expression (`expressions.id`) the stream reads: the edition's
+    /// own for a stream in its language or in none, the work's expression
+    /// in the stream's language otherwise; `None` for a commentary or a
+    /// description, and until the stream is linked.
+    pub expression_id: Option<String>,
 }
 
 /// Declared SeaORM relations (none).

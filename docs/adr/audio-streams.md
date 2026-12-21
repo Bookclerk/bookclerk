@@ -12,7 +12,10 @@
   claims and checked against the edition, and every processed cover has
   a perceptual hash ([cover fingerprints](cover-fingerprints.md)). The
   embedded cover is not shown yet, and chapter claims are not yet kept
-  per language. Steps 4 and 5 are planned
+  per language. Step 4 is partly built: each reading stream links to the
+  expression it reads, and a book's page and search list the languages
+  the library holds it in; the single-stream view, the language picker
+  and per-language chapters are planned, as is step 5
 - **Date:** 2026-12-17
 - **Related:** [Library data model](library-data-model.md),
   [Edition chapters](edition-chapters.md),
@@ -55,6 +58,23 @@ store sells today.
 2. **Each stream reads its own expression.** A stream links to the
    expression (the language and reading) it carries; the edition keeps
    the default stream's expression as its primary. (Step 4.)
+   The link is `edition_file_streams.expression_id`, written with the
+   probe. A reading (`main` or `dub`) in the edition's language, or in
+   none, reads the edition's expression; when that expression's language
+   is unknown, the default stream's language (the first marked default,
+   else the first stream) counts as its language. A
+   reading in another language reads the work's only expression of the
+   right kind in that language (a narration, or a dramatisation or
+   podcast like the edition), else the only one of those with the
+   edition's abridgement; titles never decide. When none fits, or several
+   fit equally, the library creates one with no credits, whose id is a
+   version 5 UUID over the work, kind, abridgement and language, so every
+   node and every probe names the same row. Commentaries, descriptions
+   and other extras read no expression. Streams probed before links were
+   recorded are linked by the daily `file_probe` job. A book's page lists
+   each edition's languages (`languages` on
+   `GET /api/library/works/{id}`), and a search hit for a held book names
+   the languages the library holds it in (`library_languages`).
 3. **Copies keep every stream.** The `original` and M4B copies keep all
    audio streams; MP3, Opus and FLAC copies, which hold one, write one
    file per language from that language's best stream. A library chooses
@@ -130,6 +150,12 @@ and a stream's language and role travel inside the file.
 
 ## Consequences
 
+- A created expression has no credits, so a store listing never joins
+  it (the resolver gives a listing only an expression whose credits match
+  its own); it stays a separate row until a merge folds it into the
+  store's. Splitting a work moves the edition's expression, not the ones
+  its streams created, so those keep the old work until the file is
+  probed again.
 - A file's quality, language and running time are per stream; callers
   read the default stream (`ProbedAudioFile::default_stream`) or the one
   in a language (`ProbedAudioFile::stream_in`).

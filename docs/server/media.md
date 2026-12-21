@@ -319,6 +319,7 @@ them (see the [audio streams ADR](../adr/audio-streams.md)):
 | Channels and sample rate | As the stream's headers state them; for HE-AAC, the rate after band replication |
 | Bitrate | The stream's own average bitrate in kbps, when the MP4 track states one (`btrt` or the decoder configuration's average). Empty otherwise |
 | Duration | The running time a player sees, in milliseconds: for a file's only stream, an MP4's movie duration (which edit lists shape), an Opus stream's samples past its pre-skip, an MP3's frame count; for each of several streams, its own (an MP4 track's duration after edits, an Ogg stream's last granule). Empty when the stream states none, never 0 |
+| Expression | The reading of the book the stream is (`expression_id`); see [A file in several languages](#a-file-in-several-languages). Empty for a commentary, a description or another extra |
 
 Nothing is decoded to find these values. A node stores them for every
 audio file it probes: an acquire on that node, a library upload, or the
@@ -355,7 +356,10 @@ after it, and the next job reads the new file. If the database takes
 neither the probe nor the clear, the write fails and the acquire's retry
 records the file again, which drops any probe of the old one. A file it still cannot read is tried again by the
 next day's job; until then, comparing copies treats it as unknown
-quality.
+quality. The same job links every reading stream probed before streams
+named their expression (see [A file in several
+languages](#a-file-in-several-languages)), and a node queues it for that
+even when every file is probed.
 
 The row answers "what copy do we hold?" without opening the file again,
 so comparing two copies of one edition, or telling another install what
@@ -375,6 +379,34 @@ stays held, whether the offer is aborted afterwards or its commit never
 finishes. The values are the sender's word about its own file. They come
 from a node the library already trusts with the title, and they are only
 used to choose between two copies of the same edition.
+
+### A file in several languages
+
+In the library's book model a reading in another language is another
+expression of the work, so the library links each stream that reads the
+book (role `main` or `dub`) to the expression it reads when it stores the
+probe:
+
+- A stream in the edition's own language, or one that states no
+  language, reads the edition's expression. When the edition's language
+  is unknown, a stream in the default stream's language (the first
+  stream marked default, else the first stream) reads it too.
+- A stream in another language reads the work's expression in that
+  language: the only one of the right kind (a narration, or a
+  dramatisation or podcast like the edition), else the only one of those
+  with the edition's abridgement. Titles are never compared.
+- When the work has none that fits, or several that fit equally, the
+  library creates one: that kind and language, the edition's
+  abridgement, no credits. Its id is derived from the work, kind,
+  abridgement and language, so every node and every later probe finds
+  the same one. A store listing never joins it, since a listing only
+  joins an expression whose narrators match its own.
+
+A book's page then lists every language its stored files read in
+(`languages` on each edition of `GET /api/library/works/{id}`), and a
+search hit for a book the library holds names the languages it holds it
+in (see [Discover](../guide/discover.md)). Streams probed before links
+were recorded are linked by the daily `file_probe` job.
 
 ### Chapters an acquire records
 
