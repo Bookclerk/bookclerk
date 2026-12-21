@@ -76,8 +76,24 @@ async fn call(
 /// The JSON content type.
 const JSON: &str = "application/json";
 
-/// Records a store listing claim of two tracks for `edition`.
+/// Records a store listing claim of two tracks for `edition`, in the
+/// edition's own language.
 async fn listing_claim(library: &LibraryStore, edition: &str) {
+    listing_claim_in(
+        library,
+        edition,
+        bookclerk_library::ChapterLanguage::Edition,
+    )
+    .await;
+}
+
+/// Records a store listing claim of two tracks for `edition` on the
+/// timeline of `language`.
+async fn listing_claim_in(
+    library: &LibraryStore,
+    edition: &str,
+    language: bookclerk_library::ChapterLanguage,
+) {
     let list = ChapterList::new(
         vec![
             ChapterInput {
@@ -104,7 +120,7 @@ async fn listing_claim(library: &LibraryStore, edition: &str) {
                 },
                 list,
                 runtime_ms: Some(120_000),
-                language: bookclerk_library::ChapterLanguage::Edition,
+                language,
             },
         )
         .await
@@ -137,10 +153,18 @@ async fn an_administrator_edits_pins_and_restores_chapters() {
     assert_eq!(json["source_kind"], "person");
     assert_eq!(json["chapters"][1]["depth"], 1);
 
+    // A list for another language a file carries plays in that language
+    // only: chapter management shows the edition's own timeline.
+    listing_claim_in(
+        &library,
+        &edition,
+        bookclerk_library::ChapterLanguage::Other("es".into()),
+    )
+    .await;
     let (status, json) = call(&app, Some(&admin), "GET", &format!("{uri}/claims"), None).await;
     assert_eq!(status, StatusCode::OK, "{json}");
     let claims = json["claims"].as_array().expect("claims");
-    assert_eq!(claims.len(), 2);
+    assert_eq!(claims.len(), 2, "{json}");
     assert_eq!(claims[0]["source_kind"], "person", "newest first");
     assert_eq!(claims[0]["plays"], true);
     assert_eq!(claims[1]["quality"], "tracks");

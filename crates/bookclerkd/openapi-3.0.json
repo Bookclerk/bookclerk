@@ -22977,7 +22977,7 @@
         "tags": [
           "Library"
         ],
-        "summary": "Lists every source's chapter claim for an edition, with its chapters.",
+        "summary": "Lists every source's chapter claim for an edition's own language,\nwith its chapters; lists a file carries for its other languages play\nin those languages and are not managed here.",
         "operationId": "list_chapter_claims",
         "parameters": [
           {
@@ -22992,7 +22992,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The claims, most recently changed first.",
+            "description": "The claims on the edition's own language timeline, most recently changed first.",
             "content": {
               "application/json": {
                 "schema": {

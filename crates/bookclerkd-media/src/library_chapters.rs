@@ -302,13 +302,15 @@ pub(crate) async fn get_edition_chapters(
     Ok(Json(chapters_json(id, found)))
 }
 
-/// Lists every source's chapter claim for an edition, with its chapters.
+/// Lists every source's chapter claim for an edition's own language,
+/// with its chapters; lists a file carries for its other languages play
+/// in those languages and are not managed here.
 #[utoipa::path(
     get,
     path = "/api/library/editions/{id}/chapters/claims",
     params(("id" = String, Path, description = "Edition id.")),
     responses(
-        (status = 200, description = "The claims, most recently changed first.", body = ChapterClaimsJson),
+        (status = 200, description = "The claims on the edition's own language timeline, most recently changed first.", body = ChapterClaimsJson),
         (status = 401, description = "No one is signed in.", body = ErrorMessage, example = json!({"error": "sign in first"})),
         (status = 403, description = "The caller is not an Administrator.", body = ErrorMessage, example = json!({"error": "only an Administrator can change chapters"})),
         (status = 404, description = "No such edition.", body = ErrorMessage, example = json!({"error": "edition 6c1f2e8a-4b3d-4f5e-8a9b-0c1d2e3f4a5b not found"})),
@@ -331,10 +333,16 @@ pub(crate) async fn list_chapter_claims(
     {
         return Err(store_failed(ROUTE, LibraryError::not_found(EntityKind::Edition, &id)).into());
     }
-    let claims = library
+    // The edition's own timeline only: lists a file carries for its other
+    // languages play in those languages, and pins and edits speak for the
+    // edition's language alone.
+    let claims: Vec<_> = library
         .chapter_claims(&id)
         .await
-        .map_err(|err| store_failed(ROUTE, err))?;
+        .map_err(|err| store_failed(ROUTE, err))?
+        .into_iter()
+        .filter(|claim| claim.language == bookclerk_library::ChapterLanguage::Edition)
+        .collect();
     let winner = resolve_chapters(&claims);
     let mut out = Vec::with_capacity(claims.len());
     for claim in &claims {

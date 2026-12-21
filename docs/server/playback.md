@@ -218,7 +218,7 @@ track list never outranks a book's real chapters.
 | Route | Who | Purpose |
 | --- | --- | --- |
 | `GET /api/library/editions/{id}/chapters` | Anyone who may see the edition | The chapters it plays, in pre-order with depths, and where they came from |
-| `GET /api/library/editions/{id}/chapters/claims` | Administrator | Every source's list, and which one plays |
+| `GET /api/library/editions/{id}/chapters/claims` | Administrator | Every source's list in the edition's own language, and which one plays |
 | `PUT /api/library/editions/{id}/chapters` | Administrator | Set the chapters by hand; `{"chapters": []}` clears them |
 | `DELETE /api/library/editions/{id}/chapters` | Administrator | Remove the edit, so the best remaining source plays again |
 | `PUT`, `DELETE /api/library/editions/{id}/chapters/pin` | Administrator | Pin one source's list, or remove the pin |
