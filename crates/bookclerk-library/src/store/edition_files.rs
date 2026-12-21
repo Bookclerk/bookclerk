@@ -2049,6 +2049,7 @@ mod tests {
                 precision: bookclerk_tags::DurationPrecision::Exact,
             }),
             chapters: Vec::new(),
+            plays_file_chapters: false,
         };
         // The only stream takes the file's playable time.
         let one = AudioStream::all_from_tags(&[stream(0, true, Some(59_000))], Some(60_000));

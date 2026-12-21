@@ -331,6 +331,7 @@ mod tests {
             bitrate_kbps: None,
             duration: None,
             chapters: Vec::new(),
+            plays_file_chapters: false,
         }
     }
 

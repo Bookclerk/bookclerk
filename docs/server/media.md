@@ -419,14 +419,20 @@ header under `cache/stream-views/` and serves it followed by the byte
 range of the stored file that holds the track's samples (see
 [Books in several languages](playback.md#books-in-several-languages)).
 
-A delivered or uploaded file whose streams each carry their own chapter
-track gives the library a chapter list per language: each language's
-reading (the default stream when it reads in that language, else the
-first reading in it; commentary is left out) claims its own track's list
-in its language. The list in the edition's language (the listing's, else
-the default stream's) is the edition's own, whichever track the file
-names first. The tag reader gives every stream of a multi-stream file
-the list it names, the file-wide one included.
+A delivered or uploaded copy of one file whose streams each carry their
+own chapter track gives the library a chapter list per language: each
+language's reading (the default stream when it reads in that language,
+else the first reading in it; commentary is left out) claims its own
+track's list in its language. The list in the edition's language (the
+listing's, else the default stream's) is the edition's own, whichever
+track the file names first, and a reading that names its language goes
+before one that names none. A copy in several files claims only the
+file-wide list, since each file is its own timeline. The tag reader gives
+every stream of a multi-stream file the list it names; a stream that
+names the file-wide list is marked as playing it, so that list counts
+once toward the 4,096-chapter limit. An upload whose edition's language
+can't be read records no chapters rather than guess which list is the
+edition's own.
 
 ### Chapters an acquire records
 

@@ -722,6 +722,9 @@ function manifest(editionId: string) {
         depth: 0,
       }),
     ),
+    // One reading: no language to choose.
+    language: null,
+    languages: [],
   };
 }
 
@@ -1764,6 +1767,8 @@ function signedIn(viewer: "owner" | "operator"): Routes {
           duration_ms: m.duration_ms,
           tracks: m.tracks,
           idle_secs: 300,
+          language: m.language,
+          languages: m.languages,
         },
       };
     },

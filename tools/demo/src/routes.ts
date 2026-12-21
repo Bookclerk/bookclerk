@@ -519,6 +519,7 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["POST", "/player/api/items/{id}/play", "deny"],
   ["GET", "/player/api/items/{id}/file/{ino}", "deny"],
   ["GET", "/player/api/items/{id}/file/{ino}/download", "deny"],
+  ["GET", "/player/api/items/{id}/file/{ino}/{language}", "deny"],
   ["POST", "/player/api/session/{id}/sync", "deny"],
   ["POST", "/player/api/session/{id}/close", "deny"],
   ["POST", "/player/api/session/local", "deny"],

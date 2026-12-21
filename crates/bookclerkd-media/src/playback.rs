@@ -478,7 +478,8 @@ pub struct ManifestQuery {
 /// * `languages` - What the copy holds.
 /// * `language` - The language chosen; `None` for a copy without a choice.
 /// * `stored` - The listener's progress, whose reported runtime stands
-///   when it was measured in `language`.
+///   when it was measured in `language` (one with no language was
+///   measured on the default stream).
 ///
 /// # Errors
 ///
@@ -491,8 +492,17 @@ async fn timeline(
     language: Option<&str>,
     stored: Option<&PlaybackProgress>,
 ) -> Result<(Option<PlaybackMs>, Vec<bookclerk_library::ChapterSpan>), LibraryError> {
+    // A position recorded with no language was measured on the default
+    // stream, and so was its runtime.
     let reported = stored
-        .filter(|progress| language.is_none() || progress.language.as_deref() == language)
+        .filter(|progress| {
+            language.is_none()
+                || progress
+                    .language
+                    .as_deref()
+                    .or_else(|| languages.default_language())
+                    == language
+        })
         .and_then(|progress| progress.duration);
     let duration = reported
         .or_else(|| {

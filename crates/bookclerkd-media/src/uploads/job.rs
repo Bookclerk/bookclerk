@@ -863,8 +863,10 @@ impl Run<'_> {
         let listed_language = match self.library.playback_edition(edition_id).await {
             Ok(edition) => edition.and_then(|edition| edition.language),
             Err(err) => {
-                warn!(batch = %self.batch.id, error = %err, "could not read an upload's edition language");
-                None
+                // Without it the streams cannot be told apart from the
+                // edition's own reading; recording none beats misfiling them.
+                warn!(batch = %self.batch.id, error = %err, "could not read an upload's edition language; its chapters are not recorded");
+                return;
             }
         };
         let claims = file_chapter_claims(

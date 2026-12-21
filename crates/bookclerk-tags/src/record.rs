@@ -130,6 +130,13 @@ pub struct AudioStream {
     /// list, at most [`MAX_CHAPTERS`] chapters in all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chapters: Vec<Chapter>,
+    /// True when the container names [`TagRecord::chapters`] as this
+    /// stream's own list, in a file of several streams (an MP4 audio track
+    /// whose `tref/chap` names the text track the file-wide list was read
+    /// from). Only then is the file-wide list known to be this stream's
+    /// timeline; such a stream has no [`Self::chapters`] of its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plays_file_chapters: bool,
 }
 
 /// What an audio stream is for, as the container states it.
@@ -796,6 +803,13 @@ impl TagRecord {
             }
             if let Some(name) = &stream.name {
                 check_text(name, MAX_STREAM_NAME_BYTES, false, "stream name")?;
+            }
+            if stream.plays_file_chapters
+                && (self.chapters.is_empty() || !stream.chapters.is_empty())
+            {
+                return Err(RecordError::Streams(
+                    "a stream plays file chapters there are none of, or has its own",
+                ));
             }
             if stream
                 .bitrate_kbps

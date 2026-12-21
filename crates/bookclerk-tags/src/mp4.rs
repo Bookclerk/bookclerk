@@ -374,6 +374,7 @@ fn audio_stream(track: &Track, description: Description, movie_timescale: u32) -
         bitrate_kbps: description.avg_bitrate.map(|bits| bits.div_ceil(1000)),
         duration,
         chapters: Vec::new(),
+        plays_file_chapters: false,
     }
 }
 
@@ -903,6 +904,17 @@ fn read_chapter_track(
         let Some(own) = stream.chapter_refs.iter().find_map(text_track) else {
             continue;
         };
+        if own.id == wide.id {
+            // The file-wide list is this stream's: it is marked, not copied.
+            if read[0]
+                .1
+                .as_ref()
+                .is_some_and(|chapters| !chapters.is_empty())
+            {
+                builder.stream_plays_file_chapters(u64::from(stream.id));
+            }
+            continue;
+        }
         if !read.iter().any(|(id, _)| *id == own.id) {
             let chapters = text_chapters(walker, own, moov, builder)?;
             read.push((own.id, chapters));
@@ -1511,17 +1523,17 @@ pub(crate) mod tests {
                 .map(|c| (c.title.clone(), c.start_ms))
                 .collect::<Vec<_>>()
         };
-        // The first list named is the file's own, and the English track's;
-        // the German track keeps its own; the French track names none.
+        // The first list named is the file's own, and the English track is
+        // marked as playing it (not given a copy); the German track keeps
+        // its own; the French track names none.
         assert_eq!(
             titles(&record.chapters),
             vec![("Opening".to_string(), 0), ("One".to_string(), 30_000)]
         );
         assert_eq!(record.chapter_source, Some(ChapterSource::Mp4Track));
-        assert_eq!(
-            titles(&record.streams[0].chapters),
-            titles(&record.chapters)
-        );
+        assert!(record.streams[0].chapters.is_empty());
+        assert!(record.streams[0].plays_file_chapters);
+        assert!(!record.streams[1].plays_file_chapters);
         assert_eq!(
             titles(&record.streams[1].chapters),
             vec![
@@ -1531,16 +1543,17 @@ pub(crate) mod tests {
             ]
         );
         assert!(record.streams[2].chapters.is_empty());
+        assert!(!record.streams[2].plays_file_chapters);
 
         // German first: the file-wide list is German's, and English keeps
-        // its own; two streams naming one text track both get it.
+        // its own.
         let file = crate::fixtures::multitrack_m4b_with_chapters(
             &[track(1, *b"deu"), track(2, *b"eng")],
             &[(1, german), (2, english)],
         );
         let record = read_all(&file).expect("record");
         assert_eq!(titles(&record.chapters)[0].0, "Anfang");
-        assert_eq!(titles(&record.streams[0].chapters)[0].0, "Anfang");
+        assert!(record.streams[0].plays_file_chapters);
         assert_eq!(titles(&record.streams[1].chapters)[0].0, "Opening");
         // One audio track: the file-wide list alone, nothing duplicated.
         let file =
@@ -1548,6 +1561,31 @@ pub(crate) mod tests {
         let record = read_all(&file).expect("record");
         assert_eq!(record.chapters.len(), 2);
         assert!(record.streams.iter().all(|s| s.chapters.is_empty()));
+        assert!(record.streams.iter().all(|s| !s.plays_file_chapters));
+    }
+
+    #[test]
+    fn two_long_timelines_both_fit_when_the_file_wide_one_is_not_copied() {
+        // 1500 chapters each: 3000 in all, under the 4096 limit, so long
+        // as the file-wide list counts once.
+        let names: Vec<String> = (0..1500).map(|n| format!("C{n}")).collect();
+        let list: Vec<(&str, u32)> = names
+            .iter()
+            .zip(0u32..)
+            .map(|(name, n)| (name.as_str(), n * 10))
+            .collect();
+        let file = crate::fixtures::multitrack_m4b_with_chapters(
+            &[track(1, *b"eng"), track(2, *b"deu")],
+            &[(1, &list), (2, &list)],
+        );
+        let record = read_all(&file).expect("record");
+        record
+            .validate(u64::try_from(file.len()).expect("len"))
+            .expect("valid");
+        assert_eq!(record.chapters.len(), 1500);
+        assert!(record.streams[0].plays_file_chapters);
+        assert_eq!(record.streams[1].chapters.len(), 1500);
+        assert!(!record.truncated);
     }
 
     #[test]
@@ -1600,6 +1638,11 @@ pub(crate) mod tests {
         ));
         assert!(matches!(
             refused(&|r| r.streams[1].language = Some("en glish".into())),
+            Err(crate::RecordError::Streams(_))
+        ));
+        // The fixture has no file-wide chapters to play.
+        assert!(matches!(
+            refused(&|r| r.streams[1].plays_file_chapters = true),
             Err(crate::RecordError::Streams(_))
         ));
         assert_eq!(

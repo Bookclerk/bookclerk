@@ -1568,4 +1568,58 @@ async fn apps_hear_the_language_the_patron_last_listened_in() {
     assert_eq!(closed.status, StatusCode::OK, "{:?}", closed.json());
     let third = send(&world, Method::GET, &file, As::Card(&access), None, &[]).await;
     assert_eq!(track_of(&third.bytes, "still-es.m4b"), Some(2));
+
+    // Each track path names the language its session plays, so two apps
+    // in two languages each keep their own stream.
+    let spanish_url = play.json()["audioTracks"][0]["contentUrl"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(spanish_url, format!("/api/items/{}/file/0/es", world.item));
+    let other = send(
+        &world,
+        Method::POST,
+        &format!("/player/api/items/{}/play", world.item),
+        As::Card(&access),
+        Some(json!({})),
+        &[],
+    )
+    .await;
+    assert_eq!(other.status, StatusCode::OK, "{:?}", other.json());
+    let english_url = other.json()["audioTracks"][0]["contentUrl"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(english_url, format!("/api/items/{}/file/0/en", world.item));
+    for (url, name, track) in [
+        (&spanish_url, "a-es.m4b", Some(2)),
+        (&english_url, "b-en.m4b", Some(1)),
+        (&spanish_url, "a-es-again.m4b", Some(2)),
+    ] {
+        let part = send(
+            &world,
+            Method::GET,
+            &format!("/player{url}"),
+            As::Card(&access),
+            None,
+            &[],
+        )
+        .await;
+        assert_eq!(part.status, StatusCode::OK);
+        assert_eq!(track_of(&part.bytes, name), track);
+    }
+    // A language the file does not hold, or no language at all, is not a
+    // file of the item.
+    for language in ["fr", "EN", "es-MX"] {
+        let missing = send(
+            &world,
+            Method::GET,
+            &format!("{file}/{language}"),
+            As::Card(&access),
+            None,
+            &[],
+        )
+        .await;
+        assert_eq!(missing.status, StatusCode::NOT_FOUND, "{language}");
+    }
 }

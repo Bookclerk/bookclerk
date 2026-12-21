@@ -447,7 +447,8 @@ pub struct StreamChapters {
 /// it (`ProbedAudioFile::stream_in`): per language, the default stream
 /// when it reads in that language, else the first reading in it.
 /// Commentary and description tracks are left out, and so is a picked
-/// stream with no list of its own, or one that fails the lenient checks.
+/// stream with no list (its own, or the file-wide one it is marked as
+/// playing), or one that fails the lenient checks.
 #[must_use]
 pub fn stream_chapters(tags: &TagRecord) -> Vec<StreamChapters> {
     let language = |stream: &bookclerk_tags::AudioStream| {
@@ -473,10 +474,17 @@ pub fn stream_chapters(tags: &TagRecord) -> Vec<StreamChapters> {
     }
     picked
         .into_iter()
-        .filter(|stream| !stream.chapters.is_empty())
         .filter_map(|stream| {
-            let input = stream
-                .chapters
+            // A stream marked as playing the file-wide list has it as its own.
+            let own = if stream.plays_file_chapters {
+                &tags.chapters
+            } else {
+                &stream.chapters
+            };
+            if own.is_empty() {
+                return None;
+            }
+            let input = own
                 .iter()
                 .map(|chapter| ChapterInput {
                     title: chapter.title.clone(),
@@ -542,9 +550,13 @@ pub fn file_chapter_claims(
             .collect();
     }
     let mut claims: Vec<ChapterClaimWrite> = Vec::new();
-    for stream in streams {
+    // One list per timeline: the first stream in a language wins it, and a
+    // stream that names its language goes before one that names none, as
+    // playback picks the reading tagged in the language it plays.
+    let tagged = streams.iter().filter(|stream| stream.language.is_some());
+    let untagged = streams.iter().filter(|stream| stream.language.is_none());
+    for stream in tagged.chain(untagged) {
         let language = ChapterLanguage::of_stream(stream.language.as_deref(), edition_language);
-        // One list per timeline: the first stream in a language wins it.
         if claims.iter().all(|kept| kept.language != language) {
             claims.push(claim(&stream.list, stream.runtime_ms, language));
         }
@@ -830,6 +842,39 @@ mod tests {
             .zip(0u64..)
             .map(|(title, n)| Mark::new(*title, n * 600_000))
             .collect()
+    }
+
+    #[test]
+    fn a_reading_tagged_in_the_editions_language_wins_over_an_untagged_one() {
+        let stream = |language: Option<&str>, title: &str| StreamChapters {
+            language: language.map(str::to_owned),
+            list: ChapterList::new(
+                vec![ChapterInput {
+                    title: title.to_owned(),
+                    start_ms: 0,
+                    depth: 0,
+                }],
+                ChapterCheck::Lenient,
+            )
+            .expect("a list"),
+            runtime_ms: None,
+        };
+        // The untagged default comes first, as `stream_chapters` lists it.
+        let streams = [
+            stream(None, "Untagged"),
+            stream(Some("eng"), "English"),
+            stream(Some("deu"), "German"),
+        ];
+        let claims = file_chapter_claims("delivery-1", None, &streams, Some("en"), None);
+        assert_eq!(claims.len(), 2);
+        let edition = claims
+            .iter()
+            .find(|claim| claim.language == ChapterLanguage::Edition)
+            .expect("the edition's own");
+        assert_eq!(edition.list.chapters()[0].title, "English");
+        // With no English reading tagged, the untagged one is the edition's.
+        let claims = file_chapter_claims("delivery-1", None, &streams[..1], Some("en"), None);
+        assert_eq!(claims[0].list.chapters()[0].title, "Untagged");
     }
 
     #[test]

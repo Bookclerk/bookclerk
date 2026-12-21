@@ -22,7 +22,8 @@
 //!   gives the same id.
 //! - `i`: a file's `ino`. Accepted exactly when it is a decimal number
 //!   below 512 with no sign or leading zero; writing it back gives the
-//!   same text.
+//!   same text. The same text as the language after a track's `ino` is
+//!   accepted exactly when it is 2 or 3 lowercase ASCII letters.
 //! - `s`, `p`, `a`, `b` and `k`: a session sync, a progress change, a
 //!   batch of progress changes, a bookmark body and a bookmark time in a
 //!   path. Every length an accepted one yields is at most sixty days of
@@ -38,7 +39,9 @@
 //!
 //! Any other first byte, and an empty input, is outside the boundary.
 
-use bookclerk_player_api::ids::{facet_id, file_ino, is_entity_id, parse_facet_id, parse_file_ino};
+use bookclerk_player_api::ids::{
+    facet_id, file_ino, is_entity_id, parse_facet_id, parse_file_ino, parse_file_language,
+};
 use bookclerk_player_api::oauth::{
     format_player_password, normalize_player_password, parse_mobile_redirect, parse_openid_start,
     PASSWORD_ALPHABET, PASSWORD_SYMBOLS, PLAYER_APPS,
@@ -146,6 +149,15 @@ pub fn check(data: &[u8]) {
                     assert_eq!(file_ino(index), text);
                 }
                 None => assert!(!canonical, "{text:?}"),
+            }
+            let code =
+                (2..=3).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_lowercase());
+            match parse_file_language(text) {
+                Some(language) => {
+                    assert!(code);
+                    assert_eq!(language, text);
+                }
+                None => assert!(!code, "{text:?}"),
             }
         }
         b's' => {

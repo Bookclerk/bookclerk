@@ -107,10 +107,11 @@ and plays one language at a time:
   stored one only when it was measured in the same language.
 - Chapters are kept per language. A store's, a provider's and an
   Administrator's chapters belong to the edition's own language. A
-  delivered or uploaded file whose streams each name a chapter track
-  claims each reading's list in that reading's language: the one in the
-  edition's language (the listing's, else the file's default stream's)
-  is the edition's own, whichever track the file names first. Each
+  delivered or uploaded copy of one file whose streams each name a
+  chapter track claims each reading's list in that reading's language:
+  the one in the edition's language (the listing's, else the file's
+  default stream's) is the edition's own, whichever track the file names
+  first. A copy in several files claims only its file-wide list. Each
   language resolves its own list, and a language with none plays without
   chapters, never with another language's timings. A copy whose running
   time in the language played is off that language's list plays its own
@@ -123,9 +124,11 @@ sleep timer keeps running. The [player apps](player-apps.md) have no
 picker: `/player` plays the language the patron last listened in, else
 the edition's own, with that language's track lengths and chapters, and
 starts from the same chapter when the position was measured in another.
-While the app's session is open, its tracks keep streaming that language
-even when the patron listens in another elsewhere. A download from
-`/player` keeps every stream.
+Each track's `contentUrl` names that language
+(`/api/items/{id}/file/{ino}/{language}`), so every range an app asks
+for comes from the stream its session was planned for, even when the
+patron, or another app, listens in another language meanwhile. A
+download from `/player` keeps every stream.
 
 ## Rules worth knowing
 

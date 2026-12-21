@@ -1017,26 +1017,26 @@ fn encode_co64(offsets: &[u64]) -> Vec<u8> {
 }
 
 /// Writes `duration` into the `mvhd`, `tkhd` or `mdhd` box at
-/// `start..end`, honoring its version-0 (32-bit) or version-1 (64-bit) layout.
-/// A version-0 box gets the duration capped at `u32::MAX`; a box too short to
-/// hold the field is left alone.
+/// `start..end`, honoring its version-0 (32-bit) or version-1 (64-bit) layout
+/// and its 8-byte or 16-byte (64-bit size) header. A version-0 box gets the
+/// duration capped at `u32::MAX`; a box too short to hold the field is left
+/// alone.
 pub(crate) fn patch_duration(moov: &mut [u8], start: usize, end: usize, duration: u64) {
-    if start + 12 > end {
+    let end = end.min(moov.len());
+    let Some(head) = moov.get(start..start.saturating_add(8)) else {
+        return;
+    };
+    // A size of 1 means a 64-bit size follows the type.
+    let body = start + if head[..4] == [0, 0, 0, 1] { 16 } else { 8 };
+    let is_tkhd = &head[4..8] == b"tkhd";
+    if body + 4 > end {
         return;
     }
-    let version = moov[start + 8];
-    // Header 8, version and flags 4, then two times; `tkhd` has its track id
-    // and a reserved word before the duration, the others their timescale.
+    let version = moov[body];
+    // Version and flags 4, then two times; `tkhd` has its track id and a
+    // reserved word before the duration, the others their timescale.
     let times = if version == 1 { 16 } else { 8 };
-    let off = start
-        + 8
-        + 4
-        + times
-        + if &moov[start + 4..start + 8] == b"tkhd" {
-            8
-        } else {
-            4
-        };
+    let off = body + 4 + times + if is_tkhd { 8 } else { 4 };
     if version == 1 {
         if off + 8 <= end {
             moov[off..off + 8].copy_from_slice(&duration.to_be_bytes());
@@ -1050,6 +1050,25 @@ pub(crate) fn patch_duration(moov: &mut [u8], start: usize, end: usize, duration
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_duration_lands_after_a_64_bit_size_header() {
+        // A version-0 `mvhd` behind a 16-byte header: size 1, type, largesize.
+        let mut mvhd = vec![0, 0, 0, 1];
+        mvhd.extend_from_slice(b"mvhd");
+        mvhd.extend_from_slice(&(16u64 + 100).to_be_bytes());
+        mvhd.extend_from_slice(&[0; 100]);
+        let end = mvhd.len();
+        patch_duration(&mut mvhd, 0, end, 7_000);
+        // Version and flags 4, two times 8, timescale 4: duration at +16.
+        assert_eq!(&mvhd[16 + 16..16 + 20], &7_000u32.to_be_bytes());
+        // The two times are untouched.
+        assert!(mvhd[16 + 4..16 + 12].iter().all(|&b| b == 0));
+        // A short box is left alone.
+        let mut short = mvhd[..20].to_vec();
+        patch_duration(&mut short, 0, 20, 7_000);
+        assert_eq!(short, mvhd[..20]);
+    }
 
     /// A box of `kind` around `body`.
     fn boxed(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {

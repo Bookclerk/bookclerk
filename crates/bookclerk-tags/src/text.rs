@@ -270,6 +270,20 @@ impl RecordBuilder {
         }
     }
 
+    /// Marks the stream `track_ref` added earlier as playing the file-wide
+    /// chapters ([`AudioStream::plays_file_chapters`]); the list is not
+    /// copied, so it counts once toward [`MAX_CHAPTERS`]. Nothing happens
+    /// for a stream the record does not hold.
+    pub(crate) fn stream_plays_file_chapters(&mut self, track_ref: u64) {
+        if let Some(stream) = self
+            .streams
+            .iter_mut()
+            .find(|stream| stream.track_ref == track_ref)
+        {
+            stream.plays_file_chapters = true;
+        }
+    }
+
     /// The chapter to add, cut to the limits, or `None` (and the record
     /// marked truncated) once [`MAX_CHAPTERS`] chapters are held in all.
     fn next_chapter(&mut self, start_ms: u64, title: &str) -> Option<Chapter> {
@@ -360,6 +374,7 @@ impl RecordBuilder {
                 bitrate_kbps: None,
                 duration: self.duration,
                 chapters: Vec::new(),
+                plays_file_chapters: false,
             }));
         }
         let default = streams

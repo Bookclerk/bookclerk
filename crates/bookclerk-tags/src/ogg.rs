@@ -211,6 +211,7 @@ pub(crate) fn read(src: &Source<'_>) -> Step<TagRecord> {
             bitrate_kbps: None,
             duration,
             chapters: Vec::new(),
+            plays_file_chapters: false,
         });
         primary = false;
     }

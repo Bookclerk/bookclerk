@@ -150,7 +150,7 @@ boundary extends it.
 | `chapter_request` | An Administrator's chapter list for an edition or the claim to pin, the bodies of `PUT /api/library/editions/{id}/chapters` and `PUT /api/library/editions/{id}/chapters/pin` | `bookclerk-library::parse_chapter_edit_request`, `parse_chapter_pin_request` |
 | `work_split_request` | An Administrator's choice of expressions to move out of a wrongly merged work, the body of `POST /api/library/works/{id}/split` | `bookclerk-library::parse_work_split_request` |
 | `playback_request` | What a player sends the playback routes: the bodies of `POST /api/playback/sessions`, `.../{id}/sync` and `.../close`, `PUT /api/playback/progress/{edition_id}`, `POST /api/library/editions/{id}/bookmarks` and `PUT /api/playback/bookmarks/{id}`, the `cursor` of `GET /api/playback/progress`, and the path of `GET /api/playback/sessions/{id}/tracks/{n}` | `bookclerk-library::parse_playback_sync_request`, `parse_progress_cursor`, `parse_open_session_request`, `parse_progress_edit_request`, `parse_new_bookmark_request`, `parse_bookmark_edit_request`, `parse_track_path` |
-| `player_request` | What a player app sends the `/player` API: the bodies of `POST /player/login`, session syncs, offline sessions, progress changes and bookmarks, card tokens (`Authorization: Bearer` or `?token=`), list and detail queries, author, series and file ids in paths, and the browser sign-in's queries | `bookclerk-player-api::request`, `ids`, `oauth` |
+| `player_request` | What a player app sends the `/player` API: the bodies of `POST /player/login`, session syncs, offline sessions, progress changes and bookmarks, card tokens (`Authorization: Bearer` or `?token=`), list and detail queries, author, series and file ids and a file's language in paths, and the browser sign-in's queries | `bookclerk-player-api::request`, `ids`, `oauth` |
 | `player_socket` | Text frames a player app sends on the live socket, `GET /player/socket.io/` (Engine.IO 4 and Socket.IO 5 over a websocket) | `bookclerk-player-api::socket::parse_client_frame` |
 | `taste_request` | What a patron sends the taste routes: the bodies of `POST /api/discover/taste/radar`, `PATCH /api/discover/taste/axes/{axis_id}` and `PATCH /api/discover/taste`, and the axis and work ids in their paths | `bookclerk-library::parse_taste_radar_request`, `parse_taste_axis_request`, `parse_taste_settings_request`, `TasteAxisId::parse`, `TasteWorkId::parse` |
 | `preferences_request` | What a signed-in caller sends `PATCH /api/preferences`: the views, sorts, language, theme, shelf and store lists and My Taste chart | `bookclerk-library::parse_preferences_patch` (the route reads the same type with the JSON extractor) |
@@ -1577,7 +1577,8 @@ The others check:
   queries are at most 4,096 bytes, with a page size of at most 1,000 and a
   search term of at most 256 bytes with no control character. An author,
   series or narrator id writes back from its key to the same id, and a
-  file `ino` is accepted exactly when it is a canonical decimal below 512.
+  file `ino` is accepted exactly when it is a canonical decimal below 512,
+  and a file's language exactly when it is 2 or 3 lowercase ASCII letters.
   Every length a sync, progress change, batch or bookmark yields is at
   most sixty days of milliseconds, a bookmark title at most 200 bytes, and
   a batch at most 100 entries of entity ids. The browser sign-in's start

@@ -1359,4 +1359,54 @@ async fn each_language_of_a_file_plays_on_its_own() {
         english["moved_from"],
         json!({"language": "es", "position_ms": 75_000, "mapped": true})
     );
+
+    // A position recorded before languages were kept was measured on the
+    // default stream, and so was the running time its player reported: 75 s
+    // of a 150 s English recording is a quarter into "Two" (50 s to 150 s),
+    // so Spanish starts a quarter into "Dos" (70 s to 120 s).
+    let ms = |ms| bookclerk_library::PlaybackMs::new(ms).unwrap();
+    let legacy = world
+        .store
+        .open_playback_session(bookclerk_library::NewPlaybackSession {
+            user_id: world.riley_id,
+            edition_id: &id,
+            serving_node_id: "node-before-languages",
+            destination: "local",
+            files_digest: "digest",
+            client_kind: bookclerk_library::PlayerKind::Web,
+            client_name: "Before languages",
+            language: None,
+            start: None,
+        })
+        .await
+        .unwrap();
+    let change = world
+        .store
+        .sync_playback_session(
+            &legacy,
+            None,
+            &bookclerk_library::PlaybackSync {
+                position: ms(75_000),
+                listened: ms(1_000),
+                duration: Some(ms(150_000)),
+                close: true,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(change.progress.language, None);
+    let answer = post(
+        &world,
+        "/api/playback/sessions",
+        Some(riley),
+        json!({"edition_id": id, "language": "es"}),
+    )
+    .await;
+    let spanish = answer.json();
+    assert_eq!(spanish["position_ms"], 82_500, "{spanish}");
+    assert_eq!(
+        spanish["moved_from"],
+        json!({"language": "en", "position_ms": 75_000, "mapped": true})
+    );
 }

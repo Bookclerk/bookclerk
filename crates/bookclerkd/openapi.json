@@ -55867,6 +55867,155 @@
         "x-bookclerk-access": "A player card's access token only (`/player/login`, `/player/auth/refresh` or the browser sign-in), from a signed-in, active patron; what the patron's scope hides answers 404."
       }
     },
+    "/player/api/items/{id}/file/{ino}/{language}": {
+      "get": {
+        "tags": [
+          "Player"
+        ],
+        "summary": "Streams one audio file of an item in one of its languages: the path\nthe item's tracks give for a file with a stream per language, so every\nrange of a playback comes from the stream it was planned for.",
+        "operationId": "get_item_file_in_language",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Item id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ino",
+            "in": "path",
+            "description": "The file's `ino` from the item's tracks.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "language",
+            "in": "path",
+            "description": "The language the track's `contentUrl` names: 2 or 3 lowercase letters, one the file holds.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "es"
+          },
+          {
+            "name": "Range",
+            "in": "header",
+            "description": "One byte range.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The whole stream, as a file of its own.",
+            "content": {
+              "audio/mp4": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "206": {
+            "description": "The requested byte range.",
+            "content": {
+              "audio/mp4": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No live player card (`Unauthorized`, plain text).",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Unauthorized"
+              }
+            }
+          },
+          "403": {
+            "description": "The patron must enroll a second factor on the library's website first (plain text).",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Enroll a second factor on the library's website first"
+              }
+            }
+          },
+          "404": {
+            "description": "No such item, file or language of the file, or nothing of it this patron may play here.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Not Found"
+              }
+            }
+          },
+          "416": {
+            "description": "The range starts past the end of the file; `Content-Range` states the size.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "range_not_satisfiable"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Internal Server Error"
+              }
+            }
+          },
+          "503": {
+            "description": "Storage could not be asked; retry.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Service Unavailable"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "playerToken": []
+          }
+        ],
+        "x-bookclerk-access": "A player card's access token only (`/player/login`, `/player/auth/refresh` or the browser sign-in), from a signed-in, active patron; what the patron's scope hides answers 404."
+      }
+    },
     "/player/api/items/{id}/file/{ino}/download": {
       "get": {
         "tags": [
