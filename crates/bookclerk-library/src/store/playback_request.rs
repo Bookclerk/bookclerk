@@ -823,6 +823,8 @@ mod tests {
                 edition_id: "ed1".into(),
                 player: PlayerKind::Web,
                 player_name: String::new(),
+                language: None,
+                preferred_languages: Vec::new(),
             }
         );
         let long = format!(
