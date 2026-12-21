@@ -190,10 +190,11 @@ export function NowPlayingView({
             </Button>
           </div>
 
-          {state.movedFrom && state.language ? (
+          {state.movedFrom !== null && state.language ? (
             <p className="text-center text-sm text-ink/70" role="status">
-              {languageName(state.language)} starts from the beginning: its chapters don't line up
-              with {languageName(state.movedFrom)}, where you were.
+              {state.movedFrom
+                ? `${languageName(state.language)} starts from the beginning: its chapters don't line up with ${languageName(state.movedFrom)}, where you were.`
+                : `${languageName(state.language)} starts from the beginning: your place was saved in another reading.`}
             </p>
           ) : null}
           {state.finished ? (

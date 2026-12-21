@@ -530,14 +530,17 @@ async fn timeline(
 /// Where a session in `language` starts when the listener's stored
 /// position was measured in another: the same point of the same chapter
 /// ([`map_by_chapter`]), or the start. A position recorded with no
-/// language was measured on the default stream.
+/// language was measured on the default stream; when that stream names
+/// no language either, the position's timeline is unknown and the session
+/// starts at the beginning.
 ///
 /// # Returns
 ///
-/// The language the position was measured in, the position, and where
-/// it falls in `language` (`None`: start at the beginning); `None` when
-/// the session goes on from the stored position as it is (same language,
-/// no choice, a finished edition or nothing stored).
+/// The language the position was measured in (`None` when unknown), the
+/// position, and where it falls in `language` (`None`: start at the
+/// beginning); `None` when the session goes on from the stored position
+/// as it is (same language, no choice, a finished edition or nothing
+/// stored).
 ///
 /// # Errors
 ///
@@ -549,24 +552,29 @@ pub(crate) async fn language_move(
     languages: &CopyLanguages,
     stored: Option<&PlaybackProgress>,
     language: Option<&str>,
-) -> Result<Option<(String, PlaybackMs, Option<PlaybackMs>)>, LibraryError> {
+) -> Result<Option<(Option<String>, PlaybackMs, Option<PlaybackMs>)>, LibraryError> {
     let (Some(stored), Some(language)) = (stored, language) else {
         return Ok(None);
     };
+    if stored.is_finished {
+        return Ok(None);
+    }
     let Some(was) = stored
         .language
         .clone()
         .or_else(|| languages.default_language().map(str::to_owned))
     else {
-        return Ok(None);
+        // Measured on a stream that names no language: no timeline to map
+        // from, and copying it would place it on another's.
+        return Ok(Some((None, stored.position, None)));
     };
-    if stored.is_finished || was == language {
+    if was == language {
         return Ok(None);
     }
     let (_, from) = timeline(library, edition, copy, languages, Some(&was), Some(stored)).await?;
     let (_, to) = timeline(library, edition, copy, languages, Some(language), None).await?;
     let mapped = map_by_chapter(stored.position, &from, &to);
-    Ok(Some((was, stored.position, mapped)))
+    Ok(Some((Some(was), stored.position, mapped)))
 }
 
 /// A `language` query or body value as a normalized code: 2 or 3
@@ -733,9 +741,11 @@ pub struct SessionJson {
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 #[doc(hidden)]
 pub struct LanguageMoveJson {
-    /// The language the stored position was measured in.
+    /// The language the stored position was measured in; null when it is
+    /// unknown (recorded before languages were kept, on a default stream
+    /// that names none), and the session then starts at the beginning.
     #[schema(example = "en")]
-    language: String,
+    language: Option<String>,
     /// The stored position, on that language's timeline.
     #[schema(example = 754_000)]
     position_ms: u64,

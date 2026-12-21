@@ -95,7 +95,9 @@ and plays one language at a time:
   default stream.
 - A position records the language it was measured in (`language` in a
   progress row); one recorded before languages were kept was measured on
-  the default stream. A session in another language starts at the same
+  the default stream. When that stream names no language either, the
+  position's timeline is unknown: a session in a chosen language starts
+  at the beginning, and `moved_from.language` is null. A session in another language starts at the same
   point of the same chapter (the same fraction of the way through it)
   when both languages have chapter lists of the same length; otherwise it
   starts at the beginning. Either way the answer's `moved_from` says

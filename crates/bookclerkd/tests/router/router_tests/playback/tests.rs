@@ -1409,4 +1409,51 @@ async fn each_language_of_a_file_plays_on_its_own() {
         spanish["moved_from"],
         json!({"language": "en", "position_ms": 75_000, "mapped": true})
     );
+
+    // When the default stream names no language either (and two others
+    // do, so there is a choice), the unlabelled place has no known
+    // timeline: Spanish starts at the beginning.
+    assert!(world
+        .store
+        .set_edition_file_probe(
+            "local",
+            KEY,
+            &owner,
+            &FileProbe {
+                content_type: "audio/mp4".into(),
+                bitrate_kbps: None,
+                lossless: false,
+                source_store: None,
+            },
+            &[
+                AudioStream {
+                    language: None,
+                    ..stream(1, "en", StreamRole::Main, 100_000)
+                },
+                stream(2, "es", StreamRole::Dub, 120_000),
+                stream(3, "en", StreamRole::Dub, 100_000),
+            ],
+        )
+        .await
+        .unwrap());
+    let stored = world
+        .store
+        .playback_progress(world.riley_id, &id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.language, None, "the Spanish session went unheard");
+    let answer = post(
+        &world,
+        "/api/playback/sessions",
+        Some(riley),
+        json!({"edition_id": id, "language": "es"}),
+    )
+    .await;
+    let spanish = answer.json();
+    assert_eq!(spanish["position_ms"], 0, "{spanish}");
+    assert_eq!(
+        spanish["moved_from"],
+        json!({"language": null, "position_ms": 75_000, "mapped": false})
+    );
 }

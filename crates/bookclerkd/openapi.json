@@ -71366,14 +71366,16 @@
         "type": "object",
         "description": "Where a session's listener was in another language.",
         "required": [
-          "language",
           "position_ms",
           "mapped"
         ],
         "properties": {
           "language": {
-            "type": "string",
-            "description": "The language the stored position was measured in.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The language the stored position was measured in; null when it is\nunknown (recorded before languages were kept, on a default stream\nthat names none), and the session then starts at the beginning.",
             "example": "en"
           },
           "position_ms": {

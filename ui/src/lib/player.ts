@@ -179,7 +179,8 @@ export interface PlayerState {
   languages: string[];
   /**
    * Set when the session started in another language than the listener's
-   * place and could not carry it over: the language the place was in.
+   * place and could not carry it over: the language the place was in, or
+   * `""` when that language is unknown.
    */
   movedFrom: string | null;
   /** True once the listener reached the end in this sitting. */
@@ -616,7 +617,7 @@ export class Player {
       status: !this.wantPlay && this.state.status === "loading" ? "paused" : this.state.status,
       language: session.language ?? null,
       languages: session.languages ?? [],
-      movedFrom: moved && !moved.mapped ? moved.language : null,
+      movedFrom: moved && !moved.mapped ? (moved.language ?? "") : null,
     });
     this.load(locate(durations, positionMs).index, positionMs);
   }

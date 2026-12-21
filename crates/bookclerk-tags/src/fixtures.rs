@@ -268,6 +268,32 @@ pub fn multitrack_m4b_with_chapters(
     tracks: &[FixtureTrack],
     chapters: &[(u32, &[(&str, u32)])],
 ) -> Vec<u8> {
+    multitrack_m4b_chapters(tracks, chapters, false)
+}
+
+/// [`multitrack_m4b`] where every audio track names one chapter text track
+/// (id 1001) holding `chapters`, each `(title, start ms)`, in order.
+///
+/// # Panics
+///
+/// Never: the fixed sizes all fit their fields.
+#[must_use]
+pub fn multitrack_m4b_sharing_chapters(
+    tracks: &[FixtureTrack],
+    chapters: &[(&str, u32)],
+) -> Vec<u8> {
+    let first = tracks.first().map_or(1, |track| track.id);
+    multitrack_m4b_chapters(tracks, &[(first, chapters)], true)
+}
+
+/// The file [`multitrack_m4b_with_chapters`] and
+/// [`multitrack_m4b_sharing_chapters`] build; with `shared`, every audio
+/// track names the first text track.
+fn multitrack_m4b_chapters(
+    tracks: &[FixtureTrack],
+    chapters: &[(u32, &[(&str, u32)])],
+    shared: bool,
+) -> Vec<u8> {
     let ftyp = mp4_box(b"ftyp", b"M4B \0\0\0\0M4B mp42isom");
     let mut mdat_body = vec![0xAAu8; 256];
     // Each text track's samples, one chunk each, after the fake audio.
@@ -385,7 +411,12 @@ pub fn multitrack_m4b_with_chapters(
             udta.extend(full(b"kind", 0, &body));
         }
         let mut trak = tkhd_box;
-        if let Some((_, text_id)) = text_ids.iter().find(|(audio, _)| *audio == track.id) {
+        let named = if shared {
+            text_ids.first()
+        } else {
+            text_ids.iter().find(|(audio, _)| *audio == track.id)
+        };
+        if let Some((_, text_id)) = named {
             trak.extend(mp4_box(b"tref", &mp4_box(b"chap", &text_id.to_be_bytes())));
         }
         trak.extend(mp4_box(b"mdia", &mdia));

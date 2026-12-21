@@ -1565,6 +1565,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn tracks_naming_one_chapter_track_all_play_the_file_wide_list() {
+        let list: &[(&str, u32)] = &[("Opening", 0), ("One", 30_000)];
+        let file = crate::fixtures::multitrack_m4b_sharing_chapters(
+            &[track(1, *b"eng"), track(2, *b"deu")],
+            list,
+        );
+        let record = read_all(&file).expect("record");
+        record
+            .validate(u64::try_from(file.len()).expect("len"))
+            .expect("valid");
+        assert_eq!(record.chapters.len(), 2);
+        assert!(record
+            .streams
+            .iter()
+            .all(|s| s.plays_file_chapters && s.chapters.is_empty()));
+    }
+
+    #[test]
     fn two_long_timelines_both_fit_when_the_file_wide_one_is_not_copied() {
         // 1500 chapters each: 3000 in all, under the 4096 limit, so long
         // as the file-wide list counts once.

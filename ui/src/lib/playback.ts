@@ -99,8 +99,11 @@ export interface PlaybackManifest {
 
 /** Where a session's listener was in another language. */
 export interface LanguageMove {
-  /** The language the stored position was measured in. */
-  language: string;
+  /**
+   * The language the stored position was measured in; `null` when unknown
+   * (a place from before languages were kept, on a stream naming none).
+   */
+  language: string | null;
   /** The stored position, on that language's timeline. */
   position_ms: number;
   /** True when the session starts at the same point of the same chapter; false for the start. */
