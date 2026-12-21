@@ -254,6 +254,15 @@ impl RecordBuilder {
         }
     }
 
+    /// Whether the record holds the stream `track_ref`: one past
+    /// [`MAX_STREAMS`], or a second claiming a known id, was dropped, and
+    /// its chapters need not be read.
+    pub(crate) fn holds_stream(&self, track_ref: u64) -> bool {
+        self.streams
+            .iter()
+            .any(|stream| stream.track_ref == track_ref)
+    }
+
     /// Adds one chapter of the stream `track_ref` added earlier, to its own
     /// list ([`AudioStream::chapters`]); past [`MAX_CHAPTERS`] in all it is
     /// dropped, and so is a chapter for a stream the record does not hold.

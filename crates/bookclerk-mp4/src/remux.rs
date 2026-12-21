@@ -825,18 +825,18 @@ pub(crate) fn one_enabled_track_in_one_group(moov: &mut [u8], group: bool) -> Re
     while pos + 8 <= moov.len() {
         let end = sibling_end(moov, pos)?;
         if &moov[pos + 4..pos + 8] == b"trak" {
-            if let Some((start, tkhd_end)) = find_direct_child(moov, pos, end, b"tkhd")?
-                .filter(|(start, tkhd_end)| start + 12 <= *tkhd_end)
+            if let Some((body, tkhd_end)) =
+                child_body(moov, pos, end, b"tkhd")?.filter(|(body, end)| body + 4 <= *end)
             {
-                // header 8, version 1 and flags 3, then times, id, reserved and
+                // Version 1 and flags 3, then times, id, reserved and
                 // duration (32 or 64-bit), reserved 8 and layer 2.
-                let group_at = if moov[start + 8] == 1 {
-                    start + 8 + 4 + 8 + 8 + 4 + 4 + 8 + 8 + 2
+                let group_at = if moov[body] == 1 {
+                    body + 4 + 8 + 8 + 4 + 4 + 8 + 8 + 2
                 } else {
-                    start + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 8 + 2
+                    body + 4 + 4 + 4 + 4 + 4 + 4 + 8 + 2
                 };
                 headers.push(Header {
-                    flags_at: start + 11,
+                    flags_at: body + 3,
                     group_at: Some(group_at).filter(|at| at + 2 <= tkhd_end),
                 });
             }
@@ -868,6 +868,41 @@ pub(crate) fn one_enabled_track_in_one_group(moov: &mut [u8], group: bool) -> Re
         }
     }
     Ok(())
+}
+
+/// The body of the first `fourcc` child of the box at `parent..parent_end`
+/// and the child's end, reading every header form (a 64-bit size included)
+/// for the parent and its children alike.
+///
+/// # Errors
+///
+/// A parent header that runs past the buffer.
+fn child_body(
+    buf: &[u8],
+    parent: usize,
+    parent_end: usize,
+    fourcc: &[u8; 4],
+) -> Result<Option<(usize, usize)>> {
+    let header = |at: usize| -> Result<usize> {
+        let size = buf
+            .get(at..at + 4)
+            .ok_or_else(|| Mp4Error::container("box header truncated"))?;
+        Ok(if size == [0, 0, 0, 1] { 16 } else { 8 })
+    };
+    let mut pos = parent + header(parent)?;
+    while pos + 8 <= parent_end {
+        let Ok(end) = sibling_end(buf, pos) else {
+            break;
+        };
+        if end > parent_end {
+            break;
+        }
+        if &buf[pos + 4..pos + 8] == fourcc {
+            return Ok(Some((pos + header(pos)?, end)));
+        }
+        pos = end;
+    }
+    Ok(None)
 }
 
 /// Rewrite a protected sample entry as the clear format it wraps.
@@ -1050,6 +1085,25 @@ pub(crate) fn patch_duration(moov: &mut [u8], start: usize, end: usize, duration
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_track_whose_tkhd_has_a_64_bit_size_is_enabled() {
+        // A version-0 `tkhd` (84-byte body) behind a 16-byte header, flags
+        // clear: the only track, so it must come out enabled.
+        let mut tkhd = vec![0, 0, 0, 1];
+        tkhd.extend_from_slice(b"tkhd");
+        tkhd.extend_from_slice(&(16u64 + 84).to_be_bytes());
+        let mut body = vec![0u8; 84];
+        body[34..36].copy_from_slice(&0u16.to_be_bytes());
+        tkhd.extend_from_slice(&body);
+        let trak = boxed(b"trak", &tkhd);
+        let mut moov = boxed(b"moov", &trak);
+        one_enabled_track_in_one_group(&mut moov, true).unwrap();
+        // moov 8, trak 8, tkhd header 16: version at 32, flags end at 35,
+        // alternate group at 32 + 34.
+        assert_eq!(moov[35] & 0x01, 0x01, "enabled");
+        assert_eq!(&moov[66..68], &1u16.to_be_bytes(), "grouped");
+    }
 
     #[test]
     fn a_duration_lands_after_a_64_bit_size_header() {

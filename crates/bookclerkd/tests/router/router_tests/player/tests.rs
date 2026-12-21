@@ -1387,6 +1387,64 @@ where
 }
 
 #[tokio::test]
+async fn a_language_a_copy_does_not_hold_is_not_found_whatever_the_files_type() {
+    use bookclerk_library::{AudioStream, FileProbe};
+    let world = world().await;
+    let owner = world
+        .store
+        .edition_file("local", KEY)
+        .await
+        .unwrap()
+        .unwrap()
+        .owner;
+    // An MP3 with one stream: it plays in no language of its own.
+    assert!(world
+        .store
+        .set_edition_file_probe(
+            "local",
+            KEY,
+            &owner,
+            &FileProbe {
+                content_type: "audio/mpeg".into(),
+                bitrate_kbps: None,
+                lossless: false,
+                source_store: None,
+            },
+            &[AudioStream {
+                track_ref: 1,
+                language: Some("en".into()),
+                is_default: true,
+                ..AudioStream::default()
+            }],
+        )
+        .await
+        .unwrap());
+    let (access, _) = sign_in(&world).await;
+    let plain = send(
+        &world,
+        Method::GET,
+        &format!("/player/api/items/{}/file/0", world.item),
+        As::Card(&access),
+        None,
+        &[("range", "bytes=0-3")],
+    )
+    .await;
+    assert_eq!(plain.status, StatusCode::PARTIAL_CONTENT);
+    for language in ["en", "fr"] {
+        let asked = send(
+            &world,
+            Method::GET,
+            &format!("/player/api/items/{}/file/0/{language}", world.item),
+            As::Card(&access),
+            None,
+            &[],
+        )
+        .await;
+        assert_eq!(asked.status, StatusCode::NOT_FOUND, "{language}");
+    }
+}
+
+#[tokio::test]
 async fn apps_hear_the_language_the_patron_last_listened_in() {
     use bookclerk_library::{AudioStream, ChapterLanguage, FileProbe};
     use bookclerk_tags::StreamRole;

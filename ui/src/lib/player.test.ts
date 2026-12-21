@@ -394,17 +394,75 @@ describe("Player", () => {
     await settle();
     // A seek the server has not heard of yet; only the close carries it.
     w.player.seek(120_000);
+    w.player.setSleep(30);
+    const sleepAt = w.player.state.sleepAt;
     w.failures.close = new Error("offline");
     await w.player.setLanguage("es");
     expect(w.asked.open).toEqual([null]);
     expect(w.player.state.status).toBe("error");
     expect(w.player.state.error).toBe(LANGUAGE_SWITCH_FAILED);
-    // Play goes on in English, from the place the listener chose.
+    // The book shows as it was: English, at the listener's place.
+    expect(w.player.state.language).toBe("en");
+    expect(w.player.state.languages).toEqual(["en", "es"]);
+    expect(w.player.state.positionMs).toBe(120_000);
+    expect(w.player.state.durationMs).toBe(3_600_000);
+    // Play goes on in English, from the place the listener chose, and
+    // the sleep timer keeps its deadline.
     w.failures.close = undefined;
     await w.player.play(TARGET);
     expect(w.asked.open).toEqual([null, "en"]);
+    expect(w.player.state.sleepAt).toBe(sleepAt);
     w.audio.ready(3600);
     expect(w.audio.currentTime).toBe(120);
+  });
+
+  it("makes a play of the same book wait for a change of language", async () => {
+    const w = world({ startMs: 90_000, languages: ["en", "es"] });
+    await w.player.play(TARGET);
+    w.audio.ready(3600);
+    await settle();
+    w.player.setSleep(30);
+    const sleepAt = w.player.state.sleepAt;
+    let release = () => {};
+    w.holds.close = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const switching = w.player.setLanguage("es");
+    // Chosen again from the shelf while the English close is out.
+    const again = w.player.play(TARGET);
+    await settle();
+    expect(w.asked.open).toEqual([null]);
+    release();
+    await Promise.all([switching, again]);
+    await settle();
+    // Spanish opens once, after the close stored the English place.
+    expect(w.asked.open).toEqual([null, "es"]);
+    expect(w.player.state.sleepAt).toBe(sleepAt);
+  });
+
+  it("stays in its language when a play of the same book outlasts a failed switch", async () => {
+    const w = world({ startMs: 90_000, languages: ["en", "es"] });
+    await w.player.play(TARGET);
+    w.audio.ready(3600);
+    await settle();
+    w.player.seek(120_000);
+    let fail = () => {};
+    w.holds.close = new Promise<void>((resolve) => {
+      fail = () => {
+        w.failures.close = new Error("offline");
+        resolve();
+      };
+    });
+    const switching = w.player.setLanguage("es");
+    const again = w.player.play(TARGET);
+    await settle();
+    fail();
+    await Promise.all([switching, again]);
+    await settle();
+    expect(w.asked.open).toEqual([null]);
+    expect(w.player.state.error).toBe(LANGUAGE_SWITCH_FAILED);
+    expect(w.player.state.language).toBe("en");
+    expect(w.player.state.positionMs).toBe(120_000);
   });
 
   it("does not switch language on a close that never answers", async () => {

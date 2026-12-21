@@ -901,6 +901,11 @@ fn read_chapter_track(
     // Each text track is read once, however many streams name it.
     let mut read: Vec<(u32, Option<TextChapters>)> = vec![(wide.id, wide_chapters)];
     for stream in audio {
+        if !builder.holds_stream(u64::from(stream.id)) {
+            // A stream the record dropped (past its cap) gets no chapters:
+            // its text track is not read at all.
+            continue;
+        }
         let Some(own) = stream.chapter_refs.iter().find_map(text_track) else {
             continue;
         };
@@ -1604,6 +1609,36 @@ pub(crate) mod tests {
         assert!(record.streams[0].plays_file_chapters);
         assert_eq!(record.streams[1].chapters.len(), 1500);
         assert!(!record.truncated);
+    }
+
+    #[test]
+    fn a_stream_past_the_cap_has_its_chapter_track_left_unread() {
+        // One more audio track than a record holds; the last one's chapter
+        // track points past the end of the file, which would fail the read
+        // if it were read at all.
+        let tracks: Vec<_> = (1..=u32::try_from(crate::MAX_STREAMS + 1).expect("few"))
+            .map(|id| track(id, *b"eng"))
+            .collect();
+        let last = tracks.last().expect("tracks").id;
+        let list: &[(&str, u32)] = &[("One", 0), ("Two", 500)];
+        let mut file = crate::fixtures::multitrack_m4b_with_chapters(
+            &tracks,
+            &[(1, list), (last, &[("Lost", 0)])],
+        );
+        let stco: Vec<usize> = file
+            .windows(4)
+            .enumerate()
+            .filter(|(_, name)| *name == b"stco")
+            .map(|(at, _)| at)
+            .collect();
+        // Audio tracks carry no `stco`: the second is text track 1002's.
+        let offset = stco[1] + 4 + 4 + 4;
+        file[offset..offset + 4].copy_from_slice(&u32::MAX.to_be_bytes());
+        let record = read_all(&file).expect("the dropped stream's chapters are not read");
+        assert_eq!(record.streams.len(), crate::MAX_STREAMS);
+        assert!(record.truncated, "a stream was dropped");
+        assert_eq!(record.chapters.len(), 2);
+        assert!(record.streams.iter().all(|s| s.chapters.is_empty()));
     }
 
     #[test]

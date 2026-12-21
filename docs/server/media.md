@@ -426,13 +426,17 @@ else the first reading in it; commentary is left out) claims its own
 track's list in its language. The list in the edition's language (the
 listing's, else the default stream's) is the edition's own, whichever
 track the file names first, and a reading that names its language goes
-before one that names none. A copy in several files claims only the
-file-wide list, since each file is its own timeline. The tag reader gives
-every stream of a multi-stream file the list it names; a stream that
-names the file-wide list is marked as playing it, so that list counts
-once toward the 4,096-chapter limit. An upload whose edition's language
-can't be read records no chapters rather than guess which list is the
-edition's own.
+before one that names none. When the edition's language is unknown, every
+list is the edition's own and the default reading's wins.
+
+A copy in several files claims only the file-wide list, since each file
+is its own timeline. An upload whose edition's language can't be read
+records no chapters rather than guess which list is the edition's own.
+
+The tag reader gives every stream of a multi-stream file the list it
+names; a stream that names the file-wide list is marked as playing it, so
+that list counts once toward the 4,096-chapter limit. A stream past the
+32-stream limit is dropped, and its chapter track is not read.
 
 ### Chapters an acquire records
 

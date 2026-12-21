@@ -550,12 +550,19 @@ pub fn file_chapter_claims(
             .collect();
     }
     let mut claims: Vec<ChapterClaimWrite> = Vec::new();
-    // One list per timeline: the first stream in a language wins it, and a
-    // stream that names its language goes before one that names none, as
-    // playback picks the reading tagged in the language it plays.
-    let tagged = streams.iter().filter(|stream| stream.language.is_some());
-    let untagged = streams.iter().filter(|stream| stream.language.is_none());
-    for stream in tagged.chain(untagged) {
+    // One list per timeline: the first stream in a language wins it. With
+    // the edition's language known, a stream that names its language goes
+    // before one that names none, as playback picks the reading tagged in
+    // the language it plays. With it unknown every list is the edition's,
+    // and the default reading (first in `streams`) is the one that plays.
+    let ordered: Vec<&StreamChapters> = if edition_language.is_some() {
+        let tagged = streams.iter().filter(|stream| stream.language.is_some());
+        let untagged = streams.iter().filter(|stream| stream.language.is_none());
+        tagged.chain(untagged).collect()
+    } else {
+        streams.iter().collect()
+    };
+    for stream in ordered {
         let language = ChapterLanguage::of_stream(stream.language.as_deref(), edition_language);
         if claims.iter().all(|kept| kept.language != language) {
             claims.push(claim(&stream.list, stream.runtime_ms, language));
@@ -874,6 +881,18 @@ mod tests {
         assert_eq!(edition.list.chapters()[0].title, "English");
         // With no English reading tagged, the untagged one is the edition's.
         let claims = file_chapter_claims("delivery-1", None, &streams[..1], Some("en"), None);
+        assert_eq!(claims[0].list.chapters()[0].title, "Untagged");
+        // With the edition's language unknown every list is the edition's,
+        // and the untagged default (the reading that plays) keeps it.
+        let claims = file_chapter_claims(
+            "delivery-1",
+            None,
+            &[stream(None, "Untagged"), stream(Some("deu"), "German")],
+            None,
+            None,
+        );
+        assert_eq!(claims.len(), 1);
+        assert_eq!(claims[0].language, ChapterLanguage::Edition);
         assert_eq!(claims[0].list.chapters()[0].title, "Untagged");
     }
 

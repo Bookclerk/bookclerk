@@ -702,27 +702,35 @@ async fn stream(
         .unwrap_or(track.key.as_str())
         .to_owned();
     let content_type = track_content_type(track);
-    if !whole && content_type == "audio/mp4" {
-        // A file with a stream per language plays the patron's language
-        // as a file of its own; a download keeps every stream.
-        let keys: Vec<String> = tracks.iter().map(|t| t.key.clone()).collect();
-        let read_languages = || async {
-            crate::playback_languages::CopyLanguages::read(
-                &patron.library,
-                &item.edition_id,
-                &destination.id,
-                &keys,
-            )
-            .await
-            .map_err(|err| PlayerError::failed(route, &err))
-        };
-        let (languages, language) = if let Some(asked) = asked {
-            // The language the track path names: the one the app's session
-            // was planned for, whatever plays elsewhere since.
+    let keys: Vec<String> = tracks.iter().map(|t| t.key.clone()).collect();
+    let read_languages = || async {
+        crate::playback_languages::CopyLanguages::read(
+            &patron.library,
+            &item.edition_id,
+            &destination.id,
+            &keys,
+        )
+        .await
+        .map_err(|err| PlayerError::failed(route, &err))
+    };
+    // The language the track path names, whatever the file's type: one the
+    // copy does not offer is not there to play.
+    let asked = match asked {
+        Some(asked) => {
             let languages = read_languages().await?;
             if !languages.languages().iter().any(|held| held == asked) {
                 return Err(PlayerError::not_found());
             }
+            Some((languages, asked))
+        }
+        None => None,
+    };
+    if !whole && content_type == "audio/mp4" {
+        // A file with a stream per language plays the patron's language
+        // as a file of its own; a download keeps every stream.
+        let (languages, language) = if let Some((languages, asked)) = asked {
+            // The language the track path names: the one the app's session
+            // was planned for, whatever plays elsewhere since.
             (languages, Some(asked.to_owned()))
         } else {
             // A path without a language (from before tracks named one):
