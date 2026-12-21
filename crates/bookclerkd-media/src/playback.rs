@@ -244,13 +244,15 @@ pub fn playable_here<'a>(
 
 /// The media types a track is stated as; the stream route's document
 /// lists exactly these.
-const TRACK_MEDIA_TYPES: [&str; 7] = [
+const TRACK_MEDIA_TYPES: [&str; 9] = [
     "audio/mp4",
     "audio/mpeg",
     "audio/aac",
     "audio/flac",
     "audio/ogg",
     "audio/wav",
+    "audio/x-matroska",
+    "audio/webm",
     "application/octet-stream",
 ];
 
@@ -283,6 +285,8 @@ pub fn track_content_type(track: &PlaybackTrack) -> HeaderValue {
         "flac" => "audio/flac",
         "ogg" | "oga" | "opus" => "audio/ogg",
         "wav" => "audio/wav",
+        "mka" | "mkv" => "audio/x-matroska",
+        "webm" => "audio/webm",
         _ => "application/octet-stream",
     })
 }
@@ -1070,6 +1074,8 @@ pub(crate) async fn post_session_close(
             (crate::openapi::BinaryBody = "audio/flac"),
             (crate::openapi::BinaryBody = "audio/ogg"),
             (crate::openapi::BinaryBody = "audio/wav"),
+            (crate::openapi::BinaryBody = "audio/x-matroska"),
+            (crate::openapi::BinaryBody = "audio/webm"),
             (crate::openapi::BinaryBody = "application/octet-stream"),
         )),
         (status = 206, description = "The requested byte range, with `Content-Range`.", content(
@@ -1079,6 +1085,8 @@ pub(crate) async fn post_session_close(
             (crate::openapi::BinaryBody = "audio/flac"),
             (crate::openapi::BinaryBody = "audio/ogg"),
             (crate::openapi::BinaryBody = "audio/wav"),
+            (crate::openapi::BinaryBody = "audio/x-matroska"),
+            (crate::openapi::BinaryBody = "audio/webm"),
             (crate::openapi::BinaryBody = "application/octet-stream"),
         )),
         (status = 403, description = "The session has no library user.", body = ErrorMessage, example = json!({"error": "this session has no library user to keep listening state for"})),

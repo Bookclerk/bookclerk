@@ -14,7 +14,8 @@ use crate::FetchedFileRole;
 /// Every extension the host names drained files with: what acquire reads a
 /// fetched file's format from.
 pub const FETCHED_EXTENSIONS: &[&str] = &[
-    "mp3", "m4b", "m4a", "aac", "flac", "ogg", "opus", "wav", "wma", "jpg", "png", "webp", "json",
+    "mp3", "m4b", "m4a", "aac", "flac", "ogg", "opus", "wav", "wma", "mka", "webm", "jpg", "png",
+    "webp", "json",
 ];
 
 /// How many of a file's first bytes [`sniff_extension`] looks at; bytes past
@@ -71,6 +72,8 @@ pub fn extension_for(content_type: Option<&str>, role: FetchedFileRole) -> Optio
         "audio/opus" => "opus",
         "audio/wav" | "audio/x-wav" | "audio/wave" => "wav",
         "audio/x-ms-wma" => "wma",
+        "audio/x-matroska" | "audio/matroska" => "mka",
+        "audio/webm" => "webm",
         "image/jpeg" => "jpg",
         "image/png" => "png",
         "image/webp" => "webp",
@@ -124,6 +127,15 @@ pub fn sniff_extension(head: &[u8], role: FetchedFileRole) -> Option<&'static st
     if at(0, &[0x30, 0x26, 0xB2, 0x75]) {
         return Some("wma");
     }
+    if at(0, &[0x1A, 0x45, 0xDF, 0xA3]) {
+        // An EBML header names its document type in its first few dozen
+        // bytes: WebM says so, anything else is read as Matroska.
+        return Some(if head.windows(4).any(|w| w == b"webm") {
+            "webm"
+        } else {
+            "mka"
+        });
+    }
     if at(0, &[0xFF, 0xD8, 0xFF]) {
         return Some("jpg");
     }
@@ -156,6 +168,8 @@ mod tests {
             ("audio/opus", "opus"),
             ("audio/wav", "wav"),
             ("audio/x-ms-wma", "wma"),
+            ("audio/x-matroska", "mka"),
+            ("audio/webm", "webm"),
             ("image/png", "png"),
             ("image/webp", "webp"),
             ("application/json", "json"),
@@ -193,6 +207,8 @@ mod tests {
             (b"OggS\0", Some("ogg")),
             (&opus, Some("opus")),
             (&[0x30, 0x26, 0xB2, 0x75], Some("wma")),
+            (b"\x1aE\xdf\xa3\xa3B\x82\x88matroska", Some("mka")),
+            (b"\x1aE\xdf\xa3\x9fB\x82\x84webm", Some("webm")),
             (&[0xFF, 0xD8, 0xFF, 0xE0], Some("jpg")),
             (b"\x89PNG", Some("png")),
             (&[0xFF, 0xF1], Some("aac")),

@@ -764,7 +764,8 @@ so those copies are made once per language, each from that language's
 best stream (see [One file per language](#one-file-per-language)).
 
 Not every delivery can be taken apart that way yet: a fragmented
-download yields one stream, and streams in an Ogg file stay together.
+download yields one stream, and streams in an Ogg, Matroska or WebM
+file stay together.
 So when a store or a library delivers a file with several streams and
 `output.copies` holds no `original` copy, the acquire also stores the
 file as delivered, as an `original` copy in its own folder
@@ -804,8 +805,8 @@ every part is kept (the default stream's, when it does). A code matches
 by its primary language: `es-MX` keeps any Spanish stream, whatever its
 region. A part whose only stream names no language counts as carrying
 every language, and goes into each language's copy as it is. Streams in an
-Ogg delivery are not yet copied apart: such a delivery is packaged as
-it comes.
+Ogg, Matroska or WebM delivery are not yet copied apart: such a
+delivery is packaged as it comes.
 
 ```sh
 bookclerk config set output.languages "en,es"

@@ -1054,6 +1054,8 @@ fn content_type(ext: &str) -> &'static str {
         "flac" => "audio/flac",
         "ogg" | "oga" | "opus" => "audio/ogg",
         "wav" => "audio/wav",
+        "mka" | "mkv" => "audio/x-matroska",
+        "webm" => "audio/webm",
         "epub" => "application/epub+zip",
         "pdf" => "application/pdf",
         "jpg" | "jpeg" => "image/jpeg",

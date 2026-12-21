@@ -5596,6 +5596,8 @@ fn content_type_for_ext(ext: &str) -> &'static str {
         "flac" => "audio/flac",
         "aac" => "audio/aac",
         "ogg" | "oga" | "opus" => "audio/ogg",
+        "mka" | "mkv" => "audio/x-matroska",
+        "webm" => "audio/webm",
         "aaxc" | "aax" | "cenc" => "audio/mp4",
         _ => "application/octet-stream",
     }

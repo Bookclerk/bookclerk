@@ -611,6 +611,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "tags_matroska"
+path = "fuzz_targets/tags_matroska.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "tags_wire"
 path = "fuzz_targets/tags_wire.rs"
 test = false

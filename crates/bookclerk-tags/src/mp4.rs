@@ -712,6 +712,23 @@ fn descriptor(bytes: &[u8]) -> Option<(u8, &[u8], &[u8])> {
     None
 }
 
+/// `format` with what an MPEG-4 `AudioSpecificConfig` states applied: the
+/// AAC profile, and the rate and channels where it names them. A config
+/// that does not parse leaves `format` as it is.
+pub(crate) fn aac_format(asc: &[u8], mut format: AudioFormat) -> AudioFormat {
+    let Some(config) = AudioSpecificConfig::parse(asc) else {
+        return format;
+    };
+    format.aac_profile = AacProfile::from_object_type(config.object_type);
+    format.sample_rate_hz = config.sample_rate_hz.or(format.sample_rate_hz);
+    format.channels = config.channels.or(format.channels);
+    // Parametric stereo plays a mono core as stereo.
+    if format.aac_profile == Some(AacProfile::HeV2) {
+        format.channels = format.channels.map(|channels| channels.max(2));
+    }
+    format
+}
+
 /// The fields of an MPEG-4 `AudioSpecificConfig` a library cares about.
 struct AudioSpecificConfig {
     /// The audio object type; for explicitly signalled HE-AAC, 5 or 29.
@@ -1955,7 +1972,9 @@ pub(crate) mod tests {
                 Container::Mp3 => AudioCodec::Mp3,
                 Container::Flac => AudioCodec::Flac,
                 Container::Ogg => AudioCodec::Opus,
-                Container::Mp4 => unreachable!("not an MP4 fixture"),
+                Container::Mp4 | Container::Matroska | Container::Webm => {
+                    unreachable!("not an MP4 fixture")
+                }
             };
             assert_eq!(record.codec(), Some(own));
             assert!(!record.container.content_type().is_empty());

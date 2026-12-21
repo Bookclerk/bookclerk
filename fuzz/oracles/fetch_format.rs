@@ -53,6 +53,9 @@ const CONTENT_TYPES: &[(&str, &str)] = &[
     ("audio/x-wav", "wav"),
     ("audio/wave", "wav"),
     ("audio/x-ms-wma", "wma"),
+    ("audio/x-matroska", "mka"),
+    ("audio/matroska", "mka"),
+    ("audio/webm", "webm"),
     ("image/jpeg", "jpg"),
     ("image/png", "png"),
     ("image/webp", "webp"),
@@ -89,7 +92,9 @@ fn expected_for_head(head: &[u8], role: FetchedFileRole) -> Option<&'static str>
     let has = |offset: usize, magic: &[u8]| {
         head.len() >= offset + magic.len() && &head[offset..offset + magic.len()] == magic
     };
-    let rules: [(bool, &'static str); 9] = [
+    let ebml = has(0, &[0x1A, 0x45, 0xDF, 0xA3]);
+    let says_webm = (0..head.len().saturating_sub(3)).any(|at| has(at, b"webm"));
+    let rules: [(bool, &'static str); 11] = [
         (has(4, b"ftyp"), mp4_for(role)),
         (has(0, b"RIFF") && has(8, b"WAVE"), "wav"),
         (has(0, b"RIFF") && has(8, b"WEBP"), "webp"),
@@ -98,6 +103,8 @@ fn expected_for_head(head: &[u8], role: FetchedFileRole) -> Option<&'static str>
         (has(0, b"OggS") && has(28, b"OpusHead"), "opus"),
         (has(0, b"OggS"), "ogg"),
         (has(0, &[0x30, 0x26, 0xB2, 0x75]), "wma"),
+        (ebml && says_webm, "webm"),
+        (ebml, "mka"),
         (has(0, &[0xFF, 0xD8, 0xFF]), "jpg"),
     ];
     if let Some((_, ext)) = rules.iter().find(|(hit, _)| *hit) {
