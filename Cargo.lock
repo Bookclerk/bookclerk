@@ -3001,6 +3001,7 @@ dependencies = [
  "bookclerk-integrations",
  "bookclerk-library",
  "bookclerk-media",
+ "bookclerk-mp4",
  "bookclerk-node-proto",
  "bookclerk-player-api",
  "bookclerk-plugin-abi",

@@ -104,6 +104,7 @@ async fn listing_claim(library: &LibraryStore, edition: &str) {
                 },
                 list,
                 runtime_ms: Some(120_000),
+                language: bookclerk_library::ChapterLanguage::Edition,
             },
         )
         .await

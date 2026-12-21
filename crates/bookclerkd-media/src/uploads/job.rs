@@ -854,6 +854,7 @@ impl Run<'_> {
             },
             list,
             runtime_ms,
+            language: bookclerk_library::ChapterLanguage::Edition,
         };
         if let Err(err) = self.library.record_chapter_claim(edition_id, &claim).await {
             warn!(batch = %self.batch.id, destination = %destination.id, error = %err, "could not record an upload's chapters");

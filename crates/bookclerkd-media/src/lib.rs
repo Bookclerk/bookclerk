@@ -34,6 +34,7 @@ pub mod player;
 pub mod routes;
 pub mod samples;
 pub mod stored_files;
+pub mod stream_views;
 pub mod uploads;
 
 // The daemon modules these files name through `crate::`, now in

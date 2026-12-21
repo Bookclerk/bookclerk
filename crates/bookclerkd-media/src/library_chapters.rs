@@ -384,6 +384,8 @@ pub(crate) async fn put_edition_chapters(
                 source: ChapterSource::Person { user_id },
                 list,
                 runtime_ms: None,
+                // A person edits the edition's own timeline.
+                language: bookclerk_library::ChapterLanguage::Edition,
             },
         )
         .await

@@ -536,6 +536,7 @@ async fn record_chapters(world: &World) {
                 source: ChapterSource::Processed { input: None },
                 list,
                 runtime_ms: Some(36_000_000),
+                language: bookclerk_library::ChapterLanguage::Edition,
             },
         )
         .await
