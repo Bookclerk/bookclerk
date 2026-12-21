@@ -397,7 +397,11 @@ paths = ["fuzz/corpus/sql_lower/**"]
 [[test_input]]
 package = "bookclerk-mp4"
 # The mp4_remux oracle is shared with the replay test through `#[path]`.
-paths = ["fuzz/corpus/mp4_parse/**", "fuzz/oracles/mp4_remux.rs"]
+paths = [
+    "fuzz/corpus/mp4_parse/**",
+    "fuzz/oracles/mp4_remux.rs",
+    "fuzz/oracles/mp4_stream_view.rs",
+]
 
 [[test_input]]
 package = "bookclerk-plugin-source-audible"
