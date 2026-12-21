@@ -215,34 +215,13 @@ pub(crate) fn chapter_claims(evidence: &ChapterEvidence) -> Vec<ChapterClaimWrit
         });
     }
     if let Some(delivered) = &evidence.delivered {
-        if let Some((list, runtime_ms)) = delivered.chapters.clone() {
-            claims.push(ChapterClaimWrite {
-                source: ChapterSource::File {
-                    copy: delivered.source_id.clone(),
-                },
-                list,
-                runtime_ms,
-                language: ChapterLanguage::Edition,
-            });
-        }
-        // A stream in another language than the listing's keeps its own
-        // timeline; one in the listing's language is the file-wide list's.
-        for stream in &delivered.stream_chapters {
-            let language = ChapterLanguage::of_stream(
-                Some(&stream.language),
-                evidence.listed_language.as_deref(),
-            );
-            if language != ChapterLanguage::Edition {
-                claims.push(ChapterClaimWrite {
-                    source: ChapterSource::File {
-                        copy: delivered.source_id.clone(),
-                    },
-                    list: stream.list.clone(),
-                    runtime_ms: stream.runtime_ms,
-                    language,
-                });
-            }
-        }
+        claims.extend(crate::file_evidence::file_chapter_claims(
+            &delivered.source_id,
+            delivered.chapters.as_ref(),
+            &delivered.stream_chapters,
+            evidence.listed_language.as_deref(),
+            delivered.default_language.as_deref(),
+        ));
     }
     claims.retain(|claim| !claim.list.is_empty());
     claims
@@ -450,16 +429,89 @@ mod tests {
             ..ChapterEvidence::default()
         };
         let claims = chapter_claims(&evidence);
-        // The German stream's list is its own claim; the third stream's,
-        // in the listing's language, is not.
-        assert_eq!(claims.len(), 1);
-        assert_eq!(claims[0].language, ChapterLanguage::Other("de".into()));
-        assert_eq!(claims[0].runtime_ms, Some(65_000));
-        assert_eq!(claims[0].list.chapters().len(), 2);
+        // The default English stream's list is the edition's own, the
+        // German stream's is its own claim, and the second English
+        // stream (which playback never picks) claims nothing.
+        let titles = |claim: &ChapterClaimWrite| {
+            claim
+                .list
+                .chapters()
+                .iter()
+                .map(|c| c.title.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(claims.len(), 2);
+        assert_eq!(claims[0].language, ChapterLanguage::Edition);
+        assert_eq!(titles(&claims[0]), ["One"]);
+        assert_eq!(claims[1].language, ChapterLanguage::Other("de".into()));
+        assert_eq!(claims[1].runtime_ms, Some(65_000));
+        assert_eq!(titles(&claims[1]), ["Eins", "Zwei"]);
         assert!(matches!(
-            &claims[0].source,
+            &claims[1].source,
             ChapterSource::File { copy } if copy == "delivery-2"
         ));
+
+        // With no listed language, the default stream's is the edition's.
+        let unlisted = ChapterEvidence {
+            listed_language: None,
+            delivered: Some(Delivered {
+                default_language: crate::file_evidence::default_language(&tags),
+                ..evidence.delivered.clone().expect("delivered")
+            }),
+            ..ChapterEvidence::default()
+        };
+        let claims = chapter_claims(&unlisted);
+        assert_eq!(claims.len(), 2);
+        assert_eq!(titles(&claims[0]), ["One"]);
+        assert_eq!(claims[1].language, ChapterLanguage::Other("de".into()));
+    }
+
+    #[test]
+    fn a_file_led_by_another_language_keeps_the_editions_own_list() {
+        let track = |id, enabled, language: &[u8; 3]| bookclerk_tags::fixtures::FixtureTrack {
+            id,
+            enabled,
+            alt_group: 1,
+            language: *language,
+            extended_language: None,
+            name: None,
+            dash_role: None,
+            duration_ms: 60_000,
+            btrt_bits: None,
+        };
+        // German comes first, so the file-wide list is German's.
+        let file = bookclerk_tags::fixtures::multitrack_m4b_with_chapters(
+            &[track(1, true, b"deu"), track(2, false, b"eng")],
+            &[(1, &[("Eins", 0)]), (2, &[("One", 0), ("Two", 30_000)])],
+        );
+        let tags = bookclerk_tags::read_all(&file).expect("record");
+        let parts = [crate::file_evidence::FilePart {
+            path: "book.m4b",
+            tags: Some(&tags),
+        }];
+        let evidence = ChapterEvidence {
+            delivered: Some(Delivered {
+                source_id: "delivery-3".into(),
+                chapters: crate::file_evidence::file_chapters(&parts),
+                stream_chapters: crate::file_evidence::stream_chapters(&tags),
+                default_language: crate::file_evidence::default_language(&tags),
+                ..Delivered::default()
+            }),
+            listed_language: Some("English".into()),
+            ..ChapterEvidence::default()
+        };
+        let claims = chapter_claims(&evidence);
+        assert_eq!(claims.len(), 2);
+        let edition = claims
+            .iter()
+            .find(|claim| claim.language == ChapterLanguage::Edition)
+            .expect("the edition's own");
+        assert_eq!(edition.list.chapters()[0].title, "One");
+        let german = claims
+            .iter()
+            .find(|claim| claim.language == ChapterLanguage::Other("de".into()))
+            .expect("German's");
+        assert_eq!(german.list.chapters()[0].title, "Eins");
     }
 
     #[test]

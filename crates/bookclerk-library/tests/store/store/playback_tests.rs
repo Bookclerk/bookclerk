@@ -958,11 +958,51 @@ async fn a_position_keeps_the_language_it_was_measured_in_under_every_profile() 
             close: true,
         };
         let change = store
-            .sync_playback_session(&english, Some(&work), &report(600_000))
+            .sync_playback_session(
+                &english,
+                Some(&work),
+                &PlaybackSync {
+                    duration: Some(ms(3_600_000)),
+                    ..report(600_000)
+                },
+            )
             .await
             .unwrap()
             .unwrap();
         assert_eq!(change.progress.language.as_deref(), Some("en"), "{name}");
+        assert_eq!(change.progress.duration, Some(ms(3_600_000)), "{name}");
+
+        // The newest open session on a kind of player names its language.
+        assert_eq!(
+            store
+                .open_session_language(user, &edition, PlayerKind::Web)
+                .await
+                .unwrap(),
+            None,
+            "{name}: the English session closed"
+        );
+
+        // Opened in Spanish as if the position were Spanish (a report
+        // landed after the caller read it): an English place is not a
+        // Spanish one, so it starts at the beginning.
+        let raced = open_in(&store, user, &edition, "es", None).await;
+        assert_eq!(raced.start_position, ms(0), "{name}");
+        assert_eq!(
+            store
+                .open_session_language(user, &edition, PlayerKind::Web)
+                .await
+                .unwrap(),
+            Some(Some("es".to_string())),
+            "{name}"
+        );
+        assert_eq!(
+            store
+                .open_session_language(user, &edition, PlayerKind::App)
+                .await
+                .unwrap(),
+            None,
+            "{name}"
+        );
 
         // Spanish starts where the English place maps to; the stored
         // position stays English until Spanish reports.
@@ -983,13 +1023,24 @@ async fn a_position_keeps_the_language_it_was_measured_in_under_every_profile() 
             .unwrap();
         assert_eq!(change.progress.position, ms(545_000), "{name}");
         assert_eq!(change.progress.language.as_deref(), Some("es"), "{name}");
+        // English's length is not Spanish's: a Spanish report near where
+        // English ends, stating no length, finishes nothing.
+        assert_eq!(change.progress.duration, None, "{name}");
+        let spanish = open_in(&store, user, &edition, "es", None).await;
+        let change = store
+            .sync_playback_session(&spanish, Some(&work), &report(3_590_000))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!change.progress.is_finished, "{name}");
+        assert_eq!(change.progress.duration, None, "{name}");
 
         // A file with one stream plays no language and records none.
         let plain = open(&store, user, &edition).await;
         assert_eq!(plain.language, None, "{name}");
-        assert_eq!(plain.start_position, ms(545_000), "{name}");
+        assert_eq!(plain.start_position, ms(3_590_000), "{name}");
         let change = store
-            .sync_playback_session(&plain, Some(&work), &report(546_000))
+            .sync_playback_session(&plain, Some(&work), &report(3_591_000))
             .await
             .unwrap()
             .unwrap();

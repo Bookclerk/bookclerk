@@ -362,7 +362,10 @@ describe("Player", () => {
     expect(w.asked.manifest).toEqual(["en"]);
     w.player.pause();
     await settle();
+    w.player.setSleep(30);
+    const sleepAt = w.player.state.sleepAt;
     await w.player.setLanguage("es");
+    expect(w.player.state.sleepAt).toBe(sleepAt);
     expect(w.closed.map((close) => close.id)).toContain("s1");
     expect(w.asked.open).toEqual([null, "es"]);
     w.audio.ready(3600);
@@ -375,9 +378,10 @@ describe("Player", () => {
     await w.player.setLanguage("fr");
     await w.player.setLanguage("es");
     expect(w.asked.open).toEqual([null, "es"]);
-    // A new book starts without the pick.
+    // A new book starts without the pick, or the sleep timer.
     await w.player.play({ ...TARGET, editionId: "ed2" });
     expect(w.asked.open).toEqual([null, "es", null]);
+    expect(w.player.state.sleepAt).toBeNull();
   });
 
   it("reports the position every fifteen seconds and when paused", async () => {

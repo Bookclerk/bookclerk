@@ -506,6 +506,7 @@ async fn timeline(
         &edition.edition_id,
         copy,
         &languages.chapter_language(language, edition),
+        language,
     )
     .await?
     .map(|resolved| {
@@ -514,6 +515,48 @@ async fn timeline(
     })
     .unwrap_or_default();
     Ok((duration, chapters))
+}
+
+/// Where a session in `language` starts when the listener's stored
+/// position was measured in another: the same point of the same chapter
+/// ([`map_by_chapter`]), or the start. A position recorded with no
+/// language was measured on the default stream.
+///
+/// # Returns
+///
+/// The language the position was measured in, the position, and where
+/// it falls in `language` (`None`: start at the beginning); `None` when
+/// the session goes on from the stored position as it is (same language,
+/// no choice, a finished edition or nothing stored).
+///
+/// # Errors
+///
+/// Returns the read error.
+pub(crate) async fn language_move(
+    library: &LibraryStore,
+    edition: &PlaybackEdition,
+    copy: Option<(&str, &[String])>,
+    languages: &CopyLanguages,
+    stored: Option<&PlaybackProgress>,
+    language: Option<&str>,
+) -> Result<Option<(String, PlaybackMs, Option<PlaybackMs>)>, LibraryError> {
+    let (Some(stored), Some(language)) = (stored, language) else {
+        return Ok(None);
+    };
+    let Some(was) = stored
+        .language
+        .clone()
+        .or_else(|| languages.default_language().map(str::to_owned))
+    else {
+        return Ok(None);
+    };
+    if stored.is_finished || was == language {
+        return Ok(None);
+    }
+    let (_, from) = timeline(library, edition, copy, languages, Some(&was), Some(stored)).await?;
+    let (_, to) = timeline(library, edition, copy, languages, Some(language), None).await?;
+    let mapped = map_by_chapter(stored.position, &from, &to);
+    Ok(Some((was, stored.position, mapped)))
 }
 
 /// A `language` query or body value as a normalized code: 2 or 3
@@ -759,35 +802,16 @@ pub(crate) async fn post_session(
         &open.preferred_languages,
         edition.language.as_deref(),
     );
-    // A position measured in another language starts this one at the
-    // same point of the same chapter, or at the start.
-    let moved_from = match (&stored, &language) {
-        (Some(stored), Some(language))
-            if !stored.is_finished
-                && stored
-                    .language
-                    .as_deref()
-                    .is_some_and(|was| was != language) =>
-        {
-            let was = stored.language.clone().unwrap_or_default();
-            let (_, from) = timeline(
-                &library,
-                &edition,
-                copy,
-                &languages,
-                Some(&was),
-                Some(stored),
-            )
-            .await
-            .map_err(|err| read_failed(ROUTE, &err))?;
-            let (_, to) = timeline(&library, &edition, copy, &languages, Some(language), None)
-                .await
-                .map_err(|err| read_failed(ROUTE, &err))?;
-            let mapped = map_by_chapter(stored.position, &from, &to);
-            Some((was, stored.position, mapped))
-        }
-        _ => None,
-    };
+    let moved_from = language_move(
+        &library,
+        &edition,
+        copy,
+        &languages,
+        stored.as_ref(),
+        language.as_deref(),
+    )
+    .await
+    .map_err(|err| read_failed(ROUTE, &err))?;
     let session = library
         .open_playback_session(NewPlaybackSession {
             user_id,

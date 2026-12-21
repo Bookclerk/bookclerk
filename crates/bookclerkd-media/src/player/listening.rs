@@ -132,6 +132,9 @@ pub(crate) struct Planned {
     pub(crate) tracks: Vec<PlannedTrack>,
     /// The tracks' storage keys, in play order.
     keys: Vec<String>,
+    /// What the copy's files hold, and the language apps play of it
+    /// ([`app_language`]).
+    app: AppLanguage,
 }
 
 impl Planned {
@@ -153,6 +156,11 @@ impl Planned {
     /// Bytes in all the tracks.
     pub(crate) fn size(&self) -> u64 {
         self.tracks.iter().map(|t| t.size).sum()
+    }
+
+    /// The language apps play of the copy, and its chapter timeline.
+    pub(crate) fn app(&self) -> &AppLanguage {
+        &self.app
     }
 }
 
@@ -199,7 +207,21 @@ pub(crate) async fn plan_tracks(
         })
         .collect();
     let runtime_ms = item.runtime_minutes.map(|m| m.saturating_mul(60_000));
-    let durations = track_durations_ms(&sizes, runtime_ms);
+    let mut durations = track_durations_ms(&sizes, runtime_ms);
+    // A file with a stream per language lasts as long as the stream the
+    // app hears.
+    let app = app_language(patron, &item.edition_id, &destination.id, &keys, route).await?;
+    if let Some(language) = app.language.as_deref() {
+        for (index, duration) in durations.iter_mut().enumerate() {
+            if let Some(ms) = app
+                .languages
+                .stream_for(index, Some(language))
+                .and_then(|stream| stream.duration_ms)
+            {
+                *duration = ms;
+            }
+        }
+    }
     let starts = track_starts_ms(&durations);
     let planned = tracks
         .iter()
@@ -226,6 +248,7 @@ pub(crate) async fn plan_tracks(
         digest: digest.to_owned(),
         tracks: planned,
         keys,
+        app,
     }))
 }
 
@@ -453,6 +476,8 @@ pub(crate) async fn post_play(
     .map_err(|_| PlayerError::bad_request())?;
     let item = visible_item(&patron, &id, ROUTE).await?;
     let not_playable = || PlayerError::new(StatusCode::NOT_FOUND, "Nothing to play");
+    // Start where the store says the patron stopped.
+    crate::personal_sync::sync_before_play(&state, patron.user_id(), &item.work_id).await;
     let planned = plan_tracks(&state, &patron, &item, ROUTE)
         .await?
         .ok_or_else(not_playable)?;
@@ -466,16 +491,7 @@ pub(crate) async fn post_play(
     } else {
         play.device.name.as_str()
     };
-    // Start where the store says the patron stopped.
-    crate::personal_sync::sync_before_play(&state, patron.user_id(), &item.work_id).await;
-    let app = app_language(
-        &patron,
-        &item.edition_id,
-        planned.destination(),
-        planned.keys(),
-        ROUTE,
-    )
-    .await?;
+    let start = moved_start(&patron, &item.edition_id, &planned, ROUTE).await?;
     let session = patron
         .library
         .open_playback_session(NewPlaybackSession {
@@ -486,8 +502,8 @@ pub(crate) async fn post_play(
             files_digest: &planned.digest,
             client_kind: PlayerKind::App,
             client_name: name,
-            language: app.language.as_deref(),
-            start: None,
+            language: planned.app.language.as_deref(),
+            start,
         })
         .await
         .map_err(|err| PlayerError::failed(ROUTE, &err))?;
@@ -519,7 +535,52 @@ pub(crate) async fn post_play(
     )))
 }
 
+/// Where an app's session starts when the patron's position was measured
+/// in another language than the one the app plays
+/// ([`crate::playback::language_move`]); `None` to go on from the stored
+/// position.
+///
+/// # Errors
+///
+/// A 500 when the library cannot be read.
+async fn moved_start(
+    patron: &Patron,
+    edition_id: &str,
+    planned: &Planned,
+    route: &str,
+) -> PlayerResult<Option<PlaybackMs>> {
+    let Some(language) = planned.app.language.as_deref() else {
+        return Ok(None);
+    };
+    let failed = |err: bookclerk_library::LibraryError| PlayerError::failed(route, &err);
+    let Some(edition) = patron
+        .library
+        .playback_edition(edition_id)
+        .await
+        .map_err(failed)?
+    else {
+        return Ok(None);
+    };
+    let stored = patron
+        .library
+        .playback_progress(patron.user_id(), edition_id)
+        .await
+        .map_err(failed)?;
+    let moved = crate::playback::language_move(
+        &patron.library,
+        &edition,
+        Some((planned.destination(), planned.keys())),
+        &planned.app.languages,
+        stored.as_ref(),
+        Some(language),
+    )
+    .await
+    .map_err(failed)?;
+    Ok(moved.map(|(_, _, mapped)| mapped.unwrap_or(PlaybackMs::ZERO)))
+}
+
 /// The language a player app plays of an item, and what its copy holds.
+#[derive(Debug, Clone)]
 pub(crate) struct AppLanguage {
     /// What the copy's files hold.
     pub(crate) languages: crate::playback_languages::CopyLanguages,
@@ -626,9 +687,34 @@ async fn stream(
         // A file with a stream per language plays the patron's language
         // as a file of its own; a download keeps every stream.
         let keys: Vec<String> = tracks.iter().map(|t| t.key.clone()).collect();
-        let app = app_language(patron, &item.edition_id, &destination.id, &keys, route).await?;
+        // The language of the app's open session, which the app read its
+        // tracks for, so every range of one playback comes from one
+        // stream; without one, the language the app would open in.
+        let open = patron
+            .library
+            .open_session_language(patron.user_id(), &item.edition_id, PlayerKind::App)
+            .await
+            .map_err(|err| PlayerError::failed(route, &err))?;
+        let (languages, language) = match open {
+            Some(language) => (
+                crate::playback_languages::CopyLanguages::read(
+                    &patron.library,
+                    &item.edition_id,
+                    &destination.id,
+                    &keys,
+                )
+                .await
+                .map_err(|err| PlayerError::failed(route, &err))?,
+                language,
+            ),
+            None => {
+                let app =
+                    app_language(patron, &item.edition_id, &destination.id, &keys, route).await?;
+                (app.languages, app.language)
+            }
+        };
         let digest = plan.digest(&destination.id).unwrap_or_default();
-        if let Some(stream) = app.languages.stream_for(index, app.language.as_deref()) {
+        if let Some(stream) = languages.stream_for(index, language.as_deref()) {
             let files_dir = state.config.read().await.paths().files_dir.clone();
             let key = crate::stream_views::ViewKey {
                 destination: &destination.id,

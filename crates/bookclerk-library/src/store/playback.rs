@@ -297,8 +297,10 @@ pub struct NewPlaybackSession<'a> {
     pub language: Option<&'a str>,
     /// Where to start instead of the stored position: the stored position
     /// mapped from another language's timeline, or the start when it
-    /// could not be. `None` starts from the stored position (or the start
-    /// of a finished edition). The stored position is left as it is until
+    /// could not be. `None` starts from the stored position, or from the
+    /// start of a finished edition or of a position the row records in
+    /// another language than `language` (one a report stored after the
+    /// caller read the row). The stored position is left as it is until
     /// the session's first report.
     pub start: Option<PlaybackMs>,
 }
@@ -997,7 +999,16 @@ impl LibraryStore {
                       started_at, updated_at, language) \
                      SELECT ?, ?, ?, ?, ?, ?, ?, ?, {start}, {start}, 0, ?, ?, ? \
                      FROM playback_progress WHERE user_id = ? AND edition_id = ?",
-                    start = if new.start.is_some() { "?" } else { "position_ms" },
+                    // A position a report measured in another language
+                    // since the caller chose this one is not this
+                    // timeline's: the session starts at the beginning.
+                    start = match (new.start, new.language) {
+                        (Some(_), _) => "?",
+                        (None, Some(_)) => {
+                            "CASE WHEN language = ? OR language = '' THEN position_ms ELSE 0 END"
+                        }
+                        (None, None) => "position_ms",
+                    },
                 ),
                 {
                     let mut binds = vec![
@@ -1010,9 +1021,16 @@ impl LibraryStore {
                         batch::text(new.client_kind.as_str()),
                         batch::text(client_name),
                     ];
-                    if let Some(start) = new.start {
-                        binds.push(batch::int(start.stored()));
-                        binds.push(batch::int(start.stored()));
+                    match (new.start, new.language) {
+                        (Some(start), _) => {
+                            binds.push(batch::int(start.stored()));
+                            binds.push(batch::int(start.stored()));
+                        }
+                        (None, Some(language)) => {
+                            binds.push(batch::text(language));
+                            binds.push(batch::text(language));
+                        }
+                        (None, None) => {}
                     }
                     binds.extend([
                         batch::text(&now),
@@ -1038,6 +1056,39 @@ impl LibraryStore {
         self.playback_session(&id)
             .await?
             .ok_or_else(|| LibraryError::Other(anyhow::anyhow!("the play session was not stored")))
+    }
+
+    /// The language of a person's newest open session of an edition on a
+    /// player of `kind`: what that player is playing now, so a file it
+    /// reads in ranges keeps one language however the stored position
+    /// moves meanwhile.
+    ///
+    /// # Returns
+    ///
+    /// `None` when no such session is open; `Some(None)` for one that
+    /// plays no language.
+    ///
+    /// # Errors
+    ///
+    /// Returns the read error.
+    pub async fn open_session_language(
+        &self,
+        user_id: i64,
+        edition_id: &str,
+        kind: PlayerKind,
+    ) -> Result<Option<Option<String>>> {
+        use playback_sessions::Column as S;
+        Ok(playback_sessions::Entity::find()
+            .filter(S::UserId.eq(user_id))
+            .filter(S::EditionId.eq(edition_id))
+            .filter(S::ClientKind.eq(kind.as_str()))
+            .filter(S::ClosedAt.is_null())
+            .order_by_desc(S::StartedAt)
+            .order_by_desc(S::Id)
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?
+            .map(|row| Some(row.language).filter(|language| !language.is_empty())))
     }
 
     /// One play session by id.
@@ -1090,18 +1141,27 @@ impl LibraryStore {
         // progress update from the row as it finds it: the runtime is the
         // report's, else the row's (which an overlapping report may just
         // have stored), and only an unfinished row is finished.
+        // The row's runtime stands in only when it was measured in the
+        // session's language: another recording's length says nothing
+        // about this one's end.
+        let language = session.language.as_deref().unwrap_or_default();
+        let stored_duration = "CASE WHEN language = ? THEN duration_ms END";
         let (reaches, reaches_binds) = reaches_end_sql(
             &SqlOperand {
                 sql: "?".into(),
                 binds: vec![batch::int(sync.position.stored())],
             },
-            &SqlOperand::bound_or(sync.duration, "duration_ms"),
+            &SqlOperand {
+                sql: format!("COALESCE(?, {stored_duration})"),
+                binds: vec![ms_opt(sync.duration), batch::text(language)],
+            },
         );
         let finishes = format!("is_finished = 0 AND {reaches}");
         let mut progress_binds = vec![
             batch::int(sync.position.stored()),
-            batch::text(session.language.as_deref().unwrap_or_default()),
+            batch::text(language),
             ms_opt(sync.duration),
+            batch::text(language),
         ];
         progress_binds.extend(reaches_binds.iter().cloned());
         progress_binds.extend(reaches_binds.iter().cloned());
@@ -1161,7 +1221,7 @@ impl LibraryStore {
             batch::exec(
                 &format!(
                     "UPDATE playback_progress SET position_ms = ?, language = ?, \
-                     duration_ms = COALESCE(?, duration_ms), \
+                     duration_ms = COALESCE(?, {stored_duration}), \
                      is_finished = CASE WHEN {finishes} THEN 1 ELSE is_finished END, \
                      finished_at = CASE WHEN {finishes} THEN ? ELSE finished_at END, \
                      position_changed_at = CASE WHEN position_ms = ? \

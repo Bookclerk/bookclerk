@@ -456,7 +456,8 @@ export class Player {
     const playing = this.state.status === "playing";
     this.claims += 1;
     this.picked = language;
-    await this.begin(target, null, playing);
+    // The same book goes on, so its sleep timer does too.
+    await this.begin(target, null, playing, this.state.sleepAt);
   }
 
   /**
@@ -467,11 +468,13 @@ export class Player {
    * @param startMs - Where to start; `null` for where the server says the
    *   listener left it.
    * @param play - False to load the book paused.
+   * @param sleepAt - The sleep timer to keep; `null` clears it.
    */
   private async begin(
     target: PlayTarget,
     startMs: number | null = null,
     play = true,
+    sleepAt: number | null = null,
   ): Promise<void> {
     // Everything that decides which request is the latest happens before
     // the first await, so a slow close of the book before cannot let an
@@ -480,7 +483,7 @@ export class Player {
     const generation = (this.generation += 1);
     this.retriedAt = null;
     this.wantPlay = play;
-    this.set({ ...idle(this.state.speed), status: "loading", target });
+    this.set({ ...idle(this.state.speed), status: "loading", target, sleepAt });
     // The close goes first so the server sees the books in order, but one
     // that does not answer must not keep the next book from starting.
     await Promise.race([closing, this.deps.wait(SWITCH_WAIT_MS)]);

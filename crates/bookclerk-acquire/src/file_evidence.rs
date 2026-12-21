@@ -12,7 +12,8 @@
 //! read, so the thresholds are tested without files.
 
 use bookclerk_library::{
-    ChapterCheck, ChapterInput, ChapterList, EvidenceVerdict as Verdict, MismatchReason,
+    ChapterCheck, ChapterClaimWrite, ChapterInput, ChapterLanguage, ChapterList, ChapterSource,
+    EvidenceVerdict as Verdict, MismatchReason,
 };
 use bookclerk_media::TagRecord;
 
@@ -420,30 +421,58 @@ pub(crate) struct Delivered {
     pub cover: Option<(String, u64)>,
     /// The fingerprint of the cover the store sent beside the audio.
     pub store_cover: Option<u64>,
-    /// The chapters of each stream that carries a list of its own, from a
-    /// delivery of one file (a book in parts has one timeline per part,
-    /// so only one file's streams can be placed).
+    /// The chapters of each language's reading that carries a list of its
+    /// own, from a delivery of one file (a book in parts has one timeline
+    /// per part, so only one file's streams can be placed).
     pub stream_chapters: Vec<StreamChapters>,
+    /// The language of the delivered file's default stream (else its
+    /// first), as the file spells it: the timeline the edition's own
+    /// chapters follow when the listing states no language.
+    pub default_language: Option<String>,
 }
 
 /// One stream's own chapters, from a delivered file.
 #[derive(Debug, Clone)]
-pub(crate) struct StreamChapters {
-    /// The stream's language as the file spells it.
-    pub language: String,
+pub struct StreamChapters {
+    /// The stream's language as the file spells it; `None` when it
+    /// states none.
+    pub language: Option<String>,
     /// Its chapters.
     pub list: ChapterList,
     /// The stream's running time, in milliseconds, when the file states it.
     pub runtime_ms: Option<u64>,
 }
 
-/// The chapters of each stream of `tags` that carries a list of its own
-/// and states its language; a list that fails the lenient checks is left
-/// out.
+/// The chapters of each language's reading in `tags`, as playback picks
+/// it (`ProbedAudioFile::stream_in`): per language, the default stream
+/// when it reads in that language, else the first reading in it.
+/// Commentary and description tracks are left out, and so is a picked
+/// stream with no list of its own, or one that fails the lenient checks.
 #[must_use]
-pub(crate) fn stream_chapters(tags: &TagRecord) -> Vec<StreamChapters> {
-    tags.streams
+pub fn stream_chapters(tags: &TagRecord) -> Vec<StreamChapters> {
+    let language = |stream: &bookclerk_tags::AudioStream| {
+        stream
+            .language
+            .as_deref()
+            .map(bookclerk_resolve::listing::canonical_language)
+    };
+    let mut picked: Vec<&bookclerk_tags::AudioStream> = Vec::new();
+    let readings = tags
+        .streams
         .iter()
+        .filter(|stream| stream.role.is_reading());
+    // The default first, so it wins its language.
+    for stream in readings
+        .clone()
+        .filter(|stream| stream.is_default)
+        .chain(readings.filter(|stream| !stream.is_default))
+    {
+        if !picked.iter().any(|kept| language(kept) == language(stream)) {
+            picked.push(stream);
+        }
+    }
+    picked
+        .into_iter()
         .filter(|stream| !stream.chapters.is_empty())
         .filter_map(|stream| {
             let input = stream
@@ -456,12 +485,71 @@ pub(crate) fn stream_chapters(tags: &TagRecord) -> Vec<StreamChapters> {
                 })
                 .collect();
             Some(StreamChapters {
-                language: stream.language.clone()?,
+                language: stream.language.clone(),
                 list: ChapterList::new(input, ChapterCheck::Lenient).ok()?,
                 runtime_ms: stream.duration.map(|duration| duration.ms),
             })
         })
         .collect()
+}
+
+/// The language of `tags`' default stream, else its first, as the file
+/// spells it.
+#[must_use]
+pub fn default_language(tags: &TagRecord) -> Option<String> {
+    tags.default_stream()
+        .or_else(|| tags.streams.first())
+        .and_then(|stream| stream.language.clone())
+}
+
+/// The file chapter claims one delivered copy makes, under `copy` (its
+/// source id).
+///
+/// A file whose streams carry lists of their own claims each list on the
+/// timeline of its stream's language: the one in the edition's language
+/// (the listing's, else the default stream's) is the edition's own, every
+/// other is that language's. Without per-stream lists, the file-wide
+/// list (`wide`) is the edition's own.
+///
+/// # Arguments
+///
+/// * `copy` - The copy's source id.
+/// * `wide` - The files' chapters as one list, and their running time.
+/// * `streams` - The streams' own lists ([`stream_chapters`]).
+/// * `listed_language` - The edition's language, when known.
+/// * `default_language` - The file's default stream's language.
+#[must_use]
+pub fn file_chapter_claims(
+    copy: &str,
+    wide: Option<&(ChapterList, Option<u64>)>,
+    streams: &[StreamChapters],
+    listed_language: Option<&str>,
+    default_language: Option<&str>,
+) -> Vec<ChapterClaimWrite> {
+    let edition_language = listed_language.or(default_language);
+    let claim = |list: &ChapterList, runtime_ms: Option<u64>, language| ChapterClaimWrite {
+        source: ChapterSource::File {
+            copy: copy.to_owned(),
+        },
+        list: list.clone(),
+        runtime_ms,
+        language,
+    };
+    if streams.is_empty() {
+        return wide
+            .map(|(list, runtime_ms)| claim(list, *runtime_ms, ChapterLanguage::Edition))
+            .into_iter()
+            .collect();
+    }
+    let mut claims: Vec<ChapterClaimWrite> = Vec::new();
+    for stream in streams {
+        let language = ChapterLanguage::of_stream(stream.language.as_deref(), edition_language);
+        // One list per timeline: the first stream in a language wins it.
+        if claims.iter().all(|kept| kept.language != language) {
+            claims.push(claim(&stream.list, stream.runtime_ms, language));
+        }
+    }
+    claims
 }
 
 impl Delivered {
@@ -708,9 +796,9 @@ pub(crate) async fn read_delivered(
         },
         None => None,
     };
-    let stream_chapters = match records.as_slice() {
-        [Some(only)] => stream_chapters(only),
-        _ => Vec::new(),
+    let (stream_chapters, default_language) = match records.as_slice() {
+        [Some(only)] => (stream_chapters(only), default_language(only)),
+        _ => (Vec::new(), None),
     };
     Delivered {
         source_id,
@@ -719,6 +807,7 @@ pub(crate) async fn read_delivered(
         cover,
         store_cover,
         stream_chapters,
+        default_language,
     }
 }
 

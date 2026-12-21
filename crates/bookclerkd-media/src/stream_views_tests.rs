@@ -88,8 +88,15 @@ async fn a_view_is_built_once_kept_and_served_in_ranges() {
     let part = serve_view(&backend, "book.m4b", &view, Some(&tail), content.clone()).await;
     assert_eq!(whole(part).await, full[full.len() - 4..]);
     let past = HeaderValue::from_str(&format!("bytes={}-", view.len())).expect("range");
-    let refused = serve_view(&backend, "book.m4b", &view, Some(&past), content).await;
+    let refused = serve_view(&backend, "book.m4b", &view, Some(&past), content.clone()).await;
     assert_eq!(refused.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+
+    // A view found before the cache was trimmed still serves its header
+    // (on Windows, the entry cannot be removed while it is open).
+    let _ = std::fs::remove_file(&view.path);
+    let after = serve_view(&backend, "book.m4b", &view, None, content).await;
+    assert_eq!(after.status(), StatusCode::OK);
+    assert_eq!(whole(after).await, full);
 }
 
 #[tokio::test]

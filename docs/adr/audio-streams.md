@@ -128,9 +128,10 @@ store sells today.
    picker, hear the language the patron last listened in. See
    [Books in several languages](../server/playback.md#books-in-several-languages).
 5. **A file's own chapters and cover are evidence.** Chapters and a cover
-   embedded in a delivered file are claims, per language (a stream whose
-   own chapter track differs from the file's, in another language than
-   the edition's, gives a claim in that language; `edition_chapters` is
+   embedded in a delivered file are claims, per language (each language's
+   reading, as playback picks it, claims the chapter track it names in
+   its language, the edition's own being the listing's language, else the
+   default stream's; `edition_chapters` is
    keyed by edition and language, and each language resolves on its own,
    with pins and edits only in the edition's own); a file whose
    chapters or cover disagree with the matched edition flags the edition

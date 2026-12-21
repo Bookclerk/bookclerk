@@ -13,20 +13,20 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-use bookclerk_mp4::{parse_mp4, stream_view, AudioTrack, TopLevelBox, TOP_LEVEL_HEADER_BYTES};
+use bookclerk_mp4::{parse_mp4, stream_view, TopLevelBox, TOP_LEVEL_HEADER_BYTES};
 
-/// The payloads of `track` read from `file`; `None` when one lies outside it.
-fn payloads(file: &mut File, track: &AudioTrack) -> Option<Vec<Vec<u8>>> {
-    track
-        .samples
-        .iter()
-        .map(|sample| {
-            let mut buf = vec![0u8; usize::try_from(sample.size).ok()?];
-            file.seek(SeekFrom::Start(sample.offset)).ok()?;
-            file.read_exact(&mut buf).ok()?;
-            Some(buf)
-        })
-        .collect()
+/// The payload of `sample` in `data`; `None` when it lies outside it.
+fn slice<'a>(data: &'a [u8], sample: &bookclerk_mp4::SampleInfo) -> Option<&'a [u8]> {
+    let start = usize::try_from(sample.offset).ok()?;
+    data.get(start..start.checked_add(usize::try_from(sample.size).ok()?)?)
+}
+
+/// Reads `size` bytes at `offset` of `file` into `buf`; `None` when they
+/// lie outside it.
+fn read_sample(file: &mut File, offset: u64, size: u32, buf: &mut Vec<u8>) -> Option<()> {
+    buf.resize(usize::try_from(size).ok()?, 0);
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    file.read_exact(buf).ok()
 }
 
 /// The input's `ftyp` and `moov` boxes, whole; `None` when it lacks either.
@@ -47,9 +47,13 @@ fn ftyp_and_moov(data: &[u8]) -> Option<(&[u8], &[u8])> {
             b"moov" if moov.is_none() => moov = Some(bytes),
             _ => {}
         }
+        // As the host does: stop once both are found, whatever follows.
+        if let (Some(ftyp), Some(moov)) = (ftyp, moov) {
+            return Some((ftyp, moov));
+        }
         at = top.end();
     }
-    Some((ftyp?, moov?))
+    None
 }
 
 /// Checks every audio track's view of the file at `input` (whose bytes
@@ -63,9 +67,6 @@ pub fn check(data: &[u8], input: &Path, scratch: &Path) {
     let Some((ftyp, moov)) = ftyp_and_moov(data) else {
         return;
     };
-    let Ok(mut file) = File::open(input) else {
-        return;
-    };
     for track in std::iter::once(&mp4.audio).chain(&mp4.more_audio) {
         let Some(id) = track.track_id else { continue };
         let Ok(view) = stream_view(ftyp, moov, id) else {
@@ -76,18 +77,37 @@ pub fn check(data: &[u8], input: &Path, scratch: &Path) {
             .zip(usize::try_from(view.source_len).ok())
             .and_then(|(start, len)| data.get(start..start.checked_add(len)?));
         let Some(range) = range else { continue };
-        let Some(expected) = payloads(&mut file, track) else {
+        if track
+            .samples
+            .iter()
+            .any(|sample| slice(data, sample).is_none())
+        {
             continue;
-        };
+        }
         if std::fs::write(scratch, [view.header.as_slice(), range].concat()).is_err() {
             return;
         }
         let kept = parse_mp4(scratch).expect("a view that builds parses");
         assert!(kept.more_audio.is_empty(), "a view holds one audio track");
         assert_eq!(kept.audio.track_id, Some(id), "a view keeps its track");
+        assert_eq!(
+            kept.audio.samples.len(),
+            track.samples.len(),
+            "a view keeps every sample"
+        );
+        // One sample at a time, so memory follows the largest sample
+        // rather than the expanded track.
         let mut view_file = File::open(scratch).expect("open view");
-        let got = payloads(&mut view_file, &kept.audio).expect("view samples lie inside it");
-        assert_eq!(got.len(), expected.len(), "a view keeps every sample");
-        assert!(got == expected, "a view's payloads are the track's");
+        let mut buf = Vec::new();
+        for (source, copy) in track.samples.iter().zip(&kept.audio.samples) {
+            assert!(
+                read_sample(&mut view_file, copy.offset, copy.size, &mut buf).is_some(),
+                "view samples lie inside it"
+            );
+            assert!(
+                slice(data, source) == Some(buf.as_slice()),
+                "a view's payloads are the track's"
+            );
+        }
     }
 }

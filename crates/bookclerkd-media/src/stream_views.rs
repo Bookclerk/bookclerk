@@ -80,15 +80,26 @@ impl ViewKey<'_> {
     }
 }
 
-/// A view kept in the cache.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A view kept in the cache, with the entry held open: a request that
+/// found it reads it to the end even when the cache is trimmed meanwhile
+/// (an open file outlives its removal on Unix, and on Windows it cannot
+/// be removed while open).
+#[derive(Debug, Clone)]
 pub struct CachedView {
     /// The cache entry.
     path: PathBuf,
+    /// The entry, open.
+    file: Arc<tokio::sync::Mutex<tokio::fs::File>>,
     /// The header's length in bytes.
     header_len: u64,
     /// Where the view's media lies in the stored file.
     range: ViewRange,
+}
+
+impl PartialEq for CachedView {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.path, self.header_len, self.range) == (&other.path, other.header_len, other.range)
+    }
 }
 
 impl CachedView {
@@ -209,11 +220,13 @@ async fn read_entry(path: &Path, size: u64) -> Option<CachedView> {
         .checked_add(source_len)
         .is_some_and(|end| end <= size);
     if read.is_err() || len <= PREFIX_BYTES || !fits {
+        drop(file);
         let _ = tokio::fs::remove_file(path).await;
         return None;
     }
     Some(CachedView {
         path: path.to_path_buf(),
+        file: Arc::new(tokio::sync::Mutex::new(file)),
         header_len: len - PREFIX_BYTES,
         range: ViewRange {
             source_start,
@@ -331,9 +344,12 @@ fn keep(dir: &Path, name: &str, header: &Path, range: ViewRange) -> Result<Cache
         let _ = std::fs::remove_file(&staged);
         return Err(err.into());
     }
+    // Opened before any trim can remove it.
+    let file = std::fs::File::open(&path)?;
     trim(dir, CACHE_BUDGET_BYTES, &path);
     Ok(CachedView {
         path,
+        file: Arc::new(tokio::sync::Mutex::new(tokio::fs::File::from_std(file))),
         header_len,
         range,
     })
@@ -377,7 +393,7 @@ fn refusal(code: StatusCode, error: &'static str) -> Response {
 /// Reads `len` bytes of the header from the cache entry, from `offset`
 /// into the header.
 async fn header_part(view: &CachedView, offset: u64, len: u64) -> std::io::Result<Vec<u8>> {
-    let mut file = tokio::fs::File::open(&view.path).await?;
+    let mut file = view.file.lock().await;
     file.seek(std::io::SeekFrom::Start(PREFIX_BYTES + offset))
         .await?;
     let wanted = usize::try_from(len).map_err(std::io::Error::other)?;

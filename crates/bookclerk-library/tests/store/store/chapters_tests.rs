@@ -636,6 +636,42 @@ async fn a_copy_far_from_the_lists_timeline_plays_its_own_chapters_under_every_p
             .unwrap()
             .unwrap();
         assert_eq!(played.list, own, "{name}");
+
+        // Another language's delivered list, though measured on this
+        // copy's timeline, never stands in for the edition's own; it is
+        // that language's.
+        let german = list("Kapitel", 2);
+        let german_delivery = format!("{DELIVERY_SOURCE_PREFIX}{}", "1".repeat(32));
+        store
+            .record_chapter_claim(
+                &edition,
+                &ChapterClaimWrite {
+                    source: ChapterSource::File {
+                        copy: german_delivery,
+                    },
+                    list: german.clone(),
+                    runtime_ms: Some(2_000_000),
+                    language: ChapterLanguage::Other("de".into()),
+                },
+            )
+            .await
+            .unwrap();
+        let played = store
+            .chapters_for_copy(&edition, "local", &other)
+            .await
+            .unwrap();
+        assert_eq!(played.map(|p| p.list), Some(marks.clone()), "{name}");
+        let played = store
+            .chapters_for_copy_in(
+                &edition,
+                "local",
+                &other,
+                &ChapterLanguage::Other("de".into()),
+                Some("de"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(played.map(|p| p.list), Some(german), "{name}");
     }
 }
 

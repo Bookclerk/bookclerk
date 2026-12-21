@@ -250,19 +250,13 @@ pub(crate) async fn chapter_spans(
     planned: &Planned,
     route: &str,
 ) -> PlayerResult<Vec<ChapterSpan>> {
-    let app = super::listening::app_language(
-        patron,
-        edition_id,
-        planned.destination(),
-        planned.keys(),
-        route,
-    )
-    .await?;
+    let app = planned.app();
     let resolved = crate::playback_languages::chapters_in(
         &patron.library,
         edition_id,
         Some((planned.destination(), planned.keys())),
         &app.chapter_language,
+        app.language.as_deref(),
     )
     .await
     .map_err(|err| PlayerError::failed(route, &err))?;

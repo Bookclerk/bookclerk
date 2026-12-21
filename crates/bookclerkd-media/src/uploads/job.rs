@@ -24,8 +24,8 @@ use bookclerk_control_plane::{
     OutcomeUpdate,
 };
 use bookclerk_library::{
-    call_number, copy_source_id, AcquireStatus, AcquireWriter, AudioStream, ChapterClaimWrite,
-    ChapterSource, FileOwner, FileProbe, JobPayload, JobTrigger, LibraryStore, RecordedFile,
+    call_number, copy_source_id, AcquireStatus, AcquireWriter, AudioStream, FileOwner, FileProbe,
+    JobPayload, JobTrigger, LibraryStore, RecordedFile,
 };
 use bookclerk_resolve::{Entitlement, Holder, HoldingDraft, LinkReason, Listing};
 use bookclerk_storage::{ByteRange, ObjectMeta};
@@ -41,7 +41,8 @@ use crate::job_handler::JobExecCtx;
 use crate::jobs::AdmitJob;
 use crate::node_api::uploads::{owner_destinations, OwnerDestination};
 use bookclerk_acquire::file_evidence::{
-    check_evidence, embedded_cover_print, facts_of, file_chapters, Expected, FilePart,
+    check_evidence, default_language, embedded_cover_print, facts_of, file_chapter_claims,
+    file_chapters, stream_chapters, Expected, FilePart,
 };
 
 /// What one run did, as the job's result text.
@@ -798,8 +799,10 @@ impl Run<'_> {
 
     /// Records what the tag reader found in the copy just written to
     /// `destination`: each audio file's probe and stream, then the chapters
-    /// the files carry as the copy's [`ChapterSource::File`] claim
-    /// (`docs/adr/edition-chapters.md`). A probe is stored only while
+    /// the files carry as the copy's
+    /// [`ChapterSource::File`](bookclerk_library::ChapterSource::File)
+    /// claims, one per language a stream of a single file has its own
+    /// list in (`docs/adr/edition-chapters.md`). A probe is stored only while
     /// `writer`, the write that recorded the files, still holds the row.
     /// Best effort: the files are stored either way, so a failure is logged
     /// and the upload goes on.
@@ -845,19 +848,36 @@ impl Run<'_> {
                 tags: audio.tags.as_ref(),
             })
             .collect();
-        let Some((list, runtime_ms)) = file_chapters(&parts) else {
+        let wide = file_chapters(&parts);
+        // A book in parts has one timeline per part, so only one file's
+        // streams can be placed.
+        let (streams, default_language) = match read {
+            [only] => only.tags.as_ref().map_or((Vec::new(), None), |tags| {
+                (stream_chapters(tags), default_language(tags))
+            }),
+            _ => (Vec::new(), None),
+        };
+        if wide.is_none() && streams.is_empty() {
             return;
+        }
+        let listed_language = match self.library.playback_edition(edition_id).await {
+            Ok(edition) => edition.and_then(|edition| edition.language),
+            Err(err) => {
+                warn!(batch = %self.batch.id, error = %err, "could not read an upload's edition language");
+                None
+            }
         };
-        let claim = ChapterClaimWrite {
-            source: ChapterSource::File {
-                copy: copy_source_id(destination.id.as_str(), &keys),
-            },
-            list,
-            runtime_ms,
-            language: bookclerk_library::ChapterLanguage::Edition,
-        };
-        if let Err(err) = self.library.record_chapter_claim(edition_id, &claim).await {
-            warn!(batch = %self.batch.id, destination = %destination.id, error = %err, "could not record an upload's chapters");
+        let claims = file_chapter_claims(
+            &copy_source_id(destination.id.as_str(), &keys),
+            wide.as_ref(),
+            &streams,
+            listed_language.as_deref(),
+            default_language.as_deref(),
+        );
+        for claim in claims.iter().filter(|claim| !claim.list.is_empty()) {
+            if let Err(err) = self.library.record_chapter_claim(edition_id, claim).await {
+                warn!(batch = %self.batch.id, destination = %destination.id, error = %err, "could not record an upload's chapters");
+            }
         }
     }
 

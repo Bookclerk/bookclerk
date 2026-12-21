@@ -1413,12 +1413,12 @@ async fn apps_hear_the_language_the_patron_last_listened_in() {
         .unwrap()
         .unwrap()
         .owner;
-    let stream = |track_ref: u32, language: &str, role| AudioStream {
+    let stream = |track_ref: u32, language: &str, role, ms| AudioStream {
         track_ref,
         language: Some(language.into()),
         role,
         is_default: track_ref == 1,
-        duration_ms: Some(36_000_000),
+        duration_ms: Some(ms),
         ..AudioStream::default()
     };
     assert!(world
@@ -1434,8 +1434,8 @@ async fn apps_hear_the_language_the_patron_last_listened_in() {
                 source_store: None,
             },
             &[
-                stream(1, "en", StreamRole::Main),
-                stream(2, "es", StreamRole::Dub),
+                stream(1, "en", StreamRole::Main, 36_000_000),
+                stream(2, "es", StreamRole::Dub, 40_000_000),
             ],
         )
         .await
@@ -1538,7 +1538,34 @@ async fn apps_hear_the_language_the_patron_last_listened_in() {
     )
     .await;
     assert_eq!(play.status, StatusCode::OK, "{:?}", play.json());
+    // The app's tracks last as long as the Spanish stream.
+    assert_eq!(play.json()["duration"], 40_000.0);
     let id = play.json()["id"].as_str().unwrap().to_owned();
     let row = world.store.playback_session(&id).await.unwrap().unwrap();
     assert_eq!(row.language.as_deref(), Some("es"));
+
+    // Listening in English on the web meanwhile does not change the
+    // stream the app's open session reads its ranges from.
+    let opened = send(
+        &world,
+        Method::POST,
+        "/api/playback/sessions",
+        As::Cookie(&world.riley_cookie),
+        Some(json!({ "edition_id": world.item, "language": "en" })),
+        &[],
+    )
+    .await;
+    let web = opened.json()["session_id"].as_str().unwrap().to_owned();
+    let closed = send(
+        &world,
+        Method::POST,
+        &format!("/api/playback/sessions/{web}/close"),
+        As::Cookie(&world.riley_cookie),
+        Some(json!({ "position_ms": 70_000, "listened_ms": 1_000 })),
+        &[],
+    )
+    .await;
+    assert_eq!(closed.status, StatusCode::OK, "{:?}", closed.json());
+    let third = send(&world, Method::GET, &file, As::Card(&access), None, &[]).await;
+    assert_eq!(track_of(&third.bytes, "still-es.m4b"), Some(2));
 }

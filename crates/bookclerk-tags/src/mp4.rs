@@ -856,9 +856,11 @@ impl<'a> Bits<'a> {
 }
 
 /// Reads the chapter titles from the text track the audio tracks'
-/// `tref/chap` names: the first one named is the file-wide list, and an
-/// audio track that names another text track gets that one as its own
-/// ([`AudioStream::chapters`]).
+/// `tref/chap` names: the first one named is the file-wide list. In a
+/// file of several audio tracks, each one that names a text track also
+/// gets that track's list as its own ([`AudioStream::chapters`]), the
+/// file-wide one included, so a reader can tell which stream's timeline
+/// the file-wide list was measured on.
 ///
 /// A track whose samples point into `moov` itself is broken (its media was
 /// cut off when `moov` was rewritten), so it is ignored and the Nero list,
@@ -881,27 +883,42 @@ fn read_chapter_track(
     else {
         return Ok(());
     };
-    if let Some(chapters) = text_chapters(walker, wide, moov, builder)? {
-        for (start_ms, title) in &chapters {
+    let wide_chapters = text_chapters(walker, wide, moov, builder)?;
+    if let Some(chapters) = &wide_chapters {
+        for (start_ms, title) in chapters {
             builder.chapter(*start_ms, title);
         }
         builder.chapter_source(ChapterSource::Mp4Track);
     }
-    for audio in tracks.iter().filter(|track| &track.handler == b"soun") {
-        let Some(own) = audio.chapter_refs.iter().find_map(text_track) else {
+    let audio: Vec<&Track> = tracks
+        .iter()
+        .filter(|track| &track.handler == b"soun")
+        .collect();
+    if audio.len() < 2 {
+        return Ok(());
+    }
+    // Each text track is read once, however many streams name it.
+    let mut read: Vec<(u32, Option<TextChapters>)> = vec![(wide.id, wide_chapters)];
+    for stream in audio {
+        let Some(own) = stream.chapter_refs.iter().find_map(text_track) else {
             continue;
         };
-        if own.id == wide.id {
-            continue;
+        if !read.iter().any(|(id, _)| *id == own.id) {
+            let chapters = text_chapters(walker, own, moov, builder)?;
+            read.push((own.id, chapters));
         }
-        if let Some(chapters) = text_chapters(walker, own, moov, builder)? {
-            for (start_ms, title) in &chapters {
-                builder.stream_chapter(u64::from(audio.id), *start_ms, title);
-            }
+        let Some((_, Some(chapters))) = read.iter().find(|(id, _)| *id == own.id) else {
+            continue;
+        };
+        for (start_ms, title) in chapters {
+            builder.stream_chapter(u64::from(stream.id), *start_ms, title);
         }
     }
     Ok(())
 }
+
+/// A chapter text track's chapters: `(start ms, title)` in sample order.
+type TextChapters = Vec<(u64, String)>;
 
 /// The chapters a chapter text track holds: `(start ms, title)` in sample
 /// order, or `None` when the track has no usable tables or is broken.
@@ -915,7 +932,7 @@ fn text_chapters(
     text: &Track,
     moov: &BoxHeader,
     builder: &mut RecordBuilder,
-) -> Step<Option<Vec<(u64, String)>>> {
+) -> Step<Option<TextChapters>> {
     let src = walker.src;
     let Some(stbl) = text.stbl else {
         return Ok(None);
@@ -1494,14 +1511,17 @@ pub(crate) mod tests {
                 .map(|c| (c.title.clone(), c.start_ms))
                 .collect::<Vec<_>>()
         };
-        // The first list named is the file's own; the German track's
-        // differs, so it keeps it; the French track names none.
+        // The first list named is the file's own, and the English track's;
+        // the German track keeps its own; the French track names none.
         assert_eq!(
             titles(&record.chapters),
             vec![("Opening".to_string(), 0), ("One".to_string(), 30_000)]
         );
         assert_eq!(record.chapter_source, Some(ChapterSource::Mp4Track));
-        assert!(record.streams[0].chapters.is_empty());
+        assert_eq!(
+            titles(&record.streams[0].chapters),
+            titles(&record.chapters)
+        );
         assert_eq!(
             titles(&record.streams[1].chapters),
             vec![
@@ -1511,6 +1531,23 @@ pub(crate) mod tests {
             ]
         );
         assert!(record.streams[2].chapters.is_empty());
+
+        // German first: the file-wide list is German's, and English keeps
+        // its own; two streams naming one text track both get it.
+        let file = crate::fixtures::multitrack_m4b_with_chapters(
+            &[track(1, *b"deu"), track(2, *b"eng")],
+            &[(1, german), (2, english)],
+        );
+        let record = read_all(&file).expect("record");
+        assert_eq!(titles(&record.chapters)[0].0, "Anfang");
+        assert_eq!(titles(&record.streams[0].chapters)[0].0, "Anfang");
+        assert_eq!(titles(&record.streams[1].chapters)[0].0, "Opening");
+        // One audio track: the file-wide list alone, nothing duplicated.
+        let file =
+            crate::fixtures::multitrack_m4b_with_chapters(&[track(1, *b"eng")], &[(1, english)]);
+        let record = read_all(&file).expect("record");
+        assert_eq!(record.chapters.len(), 2);
+        assert!(record.streams.iter().all(|s| s.chapters.is_empty()));
     }
 
     #[test]

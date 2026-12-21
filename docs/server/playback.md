@@ -94,25 +94,36 @@ and plays one language at a time:
   When no header can be built, the whole file is served and plays its
   default stream.
 - A position records the language it was measured in (`language` in a
-  progress row). A session in another language starts at the same point
-  of the same chapter (the same fraction of the way through it) when both
-  languages have chapter lists of the same length; otherwise it starts at
-  the beginning. Either way the answer's `moved_from` says where the
-  caller was, and whether `position_ms` is that place (`mapped`). The
-  stored position changes with the session's first report.
+  progress row); one recorded before languages were kept was measured on
+  the default stream. A session in another language starts at the same
+  point of the same chapter (the same fraction of the way through it)
+  when both languages have chapter lists of the same length; otherwise it
+  starts at the beginning. Either way the answer's `moved_from` says
+  where the caller was, and whether `position_ms` is that place
+  (`mapped`). The stored position changes with the session's first
+  report, and a report that states no running time keeps the stored one
+  only when it was measured in the same language.
 - Chapters are kept per language. A store's, a provider's and an
-  Administrator's chapters belong to the edition's own language; a
-  delivered file's own chapter track for a stream in another language is
-  a claim in that language. Each language resolves its own list, and a
-  language with none plays without chapters, never with another
-  language's timings.
+  Administrator's chapters belong to the edition's own language. A
+  delivered or uploaded file whose streams each name a chapter track
+  claims each reading's list in that reading's language: the one in the
+  edition's language (the listing's, else the file's default stream's)
+  is the edition's own, whichever track the file names first. Each
+  language resolves its own list, and a language with none plays without
+  chapters, never with another language's timings. A copy whose running
+  time in the language played is off that language's list plays its own
+  file's list in the same language, never another language's.
 
 The web player shows a language menu in its now-playing view when a book
 has more than one language. Picking one closes the session and opens one
-in that language from the same place; a paused book stays paused. The
-[player apps](player-apps.md) have no picker: `/player` streams the
-language the patron last listened in, else the edition's own, and serves
-its chapters. A download from `/player` keeps every stream.
+in that language from the same place; a paused book stays paused, and a
+sleep timer keeps running. The [player apps](player-apps.md) have no
+picker: `/player` plays the language the patron last listened in, else
+the edition's own, with that language's track lengths and chapters, and
+starts from the same chapter when the position was measured in another.
+While the app's session is open, its tracks keep streaming that language
+even when the patron listens in another elsewhere. A download from
+`/player` keeps every stream.
 
 ## Rules worth knowing
 

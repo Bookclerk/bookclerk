@@ -419,10 +419,14 @@ header under `cache/stream-views/` and serves it followed by the byte
 range of the stored file that holds the track's samples (see
 [Books in several languages](playback.md#books-in-several-languages)).
 
-A delivered file whose streams each carry their own chapter track gives
-the library a chapter list per language: one in the edition's own
-language for the file's chapters, and one for each stream in another
-language whose chapter track differs.
+A delivered or uploaded file whose streams each carry their own chapter
+track gives the library a chapter list per language: each language's
+reading (the default stream when it reads in that language, else the
+first reading in it; commentary is left out) claims its own track's list
+in its language. The list in the edition's language (the listing's, else
+the default stream's) is the edition's own, whichever track the file
+names first. The tag reader gives every stream of a multi-stream file
+the list it names, the file-wide one included.
 
 ### Chapters an acquire records
 

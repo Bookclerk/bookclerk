@@ -117,6 +117,19 @@ impl CopyLanguages {
             .or_else(|| Some(first.clone()))
     }
 
+    /// The language of the first file's default stream: the one a player
+    /// that picks none hears, and so the one a position recorded with no
+    /// language was measured in.
+    #[must_use]
+    pub fn default_language(&self) -> Option<&str> {
+        self.files
+            .iter()
+            .flatten()
+            .next()
+            .and_then(ProbedAudioFile::default_stream)
+            .and_then(|stream| stream.language.as_deref())
+    }
+
     /// The stream track `index` plays in `language`, when its file holds
     /// more than one: a file with one stream is served whole.
     #[must_use]
@@ -153,15 +166,11 @@ impl CopyLanguages {
         let Some(language) = language else {
             return ChapterLanguage::Edition;
         };
-        let own = edition.language.clone().or_else(|| {
-            self.files
-                .iter()
-                .flatten()
-                .next()
-                .and_then(ProbedAudioFile::default_stream)
-                .and_then(|stream| stream.language.clone())
-        });
-        if own.as_deref().is_none_or(|own| own == language) {
+        let own = edition
+            .language
+            .as_deref()
+            .or_else(|| self.default_language());
+        if own.is_none_or(|own| own == language) {
             ChapterLanguage::Edition
         } else {
             ChapterLanguage::Other(language.to_owned())
@@ -170,9 +179,19 @@ impl CopyLanguages {
 }
 
 /// The chapters a copy plays in `language` ([`CopyLanguages::chapter_language`]):
-/// the edition's own timeline goes through
-/// [`LibraryStore::chapters_for_copy`]; another language's is the list
-/// the edition resolved in that language, or none.
+/// with a copy, [`LibraryStore::chapters_for_copy_in`] on that timeline,
+/// which prefers the copy's own list when its running time in `playing`
+/// is off the resolved list's; without one, the list the edition
+/// resolved in that language, or none.
+///
+/// # Arguments
+///
+/// * `library` - The library.
+/// * `edition_id` - The edition.
+/// * `copy` - The copy's destination and audio keys, when one plays.
+/// * `language` - The chapter timeline.
+/// * `playing` - The language the copy plays in; `None` for its default
+///   stream.
 ///
 /// # Errors
 ///
@@ -182,15 +201,15 @@ pub async fn chapters_in(
     edition_id: &str,
     copy: Option<(&str, &[String])>,
     language: &ChapterLanguage,
+    playing: Option<&str>,
 ) -> Result<Option<EditionChapters>, LibraryError> {
-    match (language, copy) {
-        (ChapterLanguage::Edition, Some((destination, keys))) => {
+    match copy {
+        Some((destination, keys)) => {
             library
-                .chapters_for_copy(edition_id, destination, keys)
+                .chapters_for_copy_in(edition_id, destination, keys, language, playing)
                 .await
         }
-        (ChapterLanguage::Edition, None) => library.edition_chapters(edition_id).await,
-        (other, _) => library.edition_chapters_in(edition_id, other).await,
+        None => library.edition_chapters_in(edition_id, language).await,
     }
 }
 

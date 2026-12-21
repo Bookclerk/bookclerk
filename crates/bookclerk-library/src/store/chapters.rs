@@ -1205,7 +1205,38 @@ impl LibraryStore {
         destination: &str,
         keys: &[String],
     ) -> Result<Option<EditionChapters>> {
-        let Some(resolved) = self.edition_chapters(edition_id).await? else {
+        self.chapters_for_copy_in(edition_id, destination, keys, &ChapterLanguage::Edition, None)
+            .await
+    }
+
+    /// The chapters one stored copy plays on the timeline of `language`:
+    /// [`Self::chapters_for_copy`] for any language's list. The resolved
+    /// list is the edition's in `language`; the copy's running time is
+    /// that of the stream each file plays in `playing`
+    /// ([`crate::ProbedAudioFile::stream_in`]); and only claims measured
+    /// on `language`'s timeline stand in.
+    ///
+    /// # Arguments
+    ///
+    /// * `edition_id` - The edition (`editions.id`).
+    /// * `destination` - The destination the copy is read from.
+    /// * `keys` - The storage keys of the copy's audio files.
+    /// * `language` - The chapter timeline.
+    /// * `playing` - The normalized language the copy is played in;
+    ///   `None` for each file's default stream.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::chapters_for_copy`].
+    pub async fn chapters_for_copy_in(
+        &self,
+        edition_id: &str,
+        destination: &str,
+        keys: &[String],
+        language: &ChapterLanguage,
+        playing: Option<&str>,
+    ) -> Result<Option<EditionChapters>> {
+        let Some(resolved) = self.edition_chapters_in(edition_id, language).await? else {
             return Ok(None);
         };
         let copy = copy_source_id(destination, keys);
@@ -1222,7 +1253,8 @@ impl LibraryStore {
                 files
                     .iter()
                     .find(|file| file.destination == destination && &file.storage_key == key)
-                    .and_then(crate::ProbedAudioFile::duration_ms)
+                    .and_then(|file| file.stream_in(playing))
+                    .and_then(|stream| stream.duration_ms)
             })
             .collect();
         let Some(own) =
@@ -1242,6 +1274,7 @@ impl LibraryStore {
             .filter(metadata_claims::Column::SubjectId.eq(edition_id))
             .filter(metadata_claims::Column::Field.eq(FIELD_CHAPTERS))
             .filter(metadata_claims::Column::SourceKind.eq(ChapterSourceKind::File.as_str()))
+            .filter(metadata_claims::Column::Locale.eq(language.locale()))
             .order_by_asc(metadata_claims::Column::SourceId)
             .limit(MAX_COPY_FILE_CLAIMS)
             .all(&self.db)
@@ -1403,6 +1436,9 @@ impl LibraryStore {
     /// Returns the database error, or [`LibraryError::Conflict`] when
     /// claims kept changing for every attempt.
     pub async fn resolve_edition_chapters(&self, edition_id: &str) -> Result<ChaptersOutcome> {
+        // A language written before a later one's guard failed stays
+        // written, so a change it made outlives the retry.
+        let mut changed_any = false;
         'attempt: for _ in 0..RESOLVE_ATTEMPTS {
             let claims = self.chapter_claims(edition_id).await?;
             let revision = claims.iter().map(|c| c.revision).max().unwrap_or(0);
@@ -1420,7 +1456,6 @@ impl LibraryStore {
                 .collect();
             locales.sort_unstable();
             locales.dedup();
-            let mut changed_any = false;
             for locale in locales {
                 let mine: Vec<ChapterClaim> = claims
                     .iter()

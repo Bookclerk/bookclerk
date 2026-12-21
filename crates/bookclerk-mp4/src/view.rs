@@ -291,21 +291,25 @@ fn chunk_span(buf: &[u8], stbl: &Child) -> Result<(u64, u64)> {
         } else {
             u64::from(u32_at(buf, first_offset + chunk * 4)?)
         };
-        let mut bytes = 0u64;
-        for _ in 0..per_chunk {
-            if sample >= samples {
-                return Err(Mp4Error::container("chunks hold more samples than stsz"));
-            }
-            let size = if uniform == 0 {
-                u32_at(buf, first_size + sample * 4)?
-            } else {
-                uniform
-            };
-            bytes = bytes
-                .checked_add(u64::from(size))
-                .ok_or_else(|| Mp4Error::container("chunk too large"))?;
-            sample += 1;
-        }
+        let next = sample
+            .checked_add(per_chunk)
+            .filter(|next| *next <= samples)
+            .ok_or_else(|| Mp4Error::container("chunks hold more samples than stsz"))?;
+        // One size for every sample: the chunk's length in one step, so a
+        // declared count costs nothing to walk.
+        let bytes = if uniform == 0 {
+            (sample..next).try_fold(0u64, |bytes, at| {
+                bytes
+                    .checked_add(u64::from(u32_at(buf, first_size + at * 4)?))
+                    .ok_or_else(|| Mp4Error::container("chunk too large"))
+            })?
+        } else {
+            u64::try_from(per_chunk)
+                .ok()
+                .and_then(|count| count.checked_mul(u64::from(uniform)))
+                .ok_or_else(|| Mp4Error::container("chunk too large"))?
+        };
+        sample = next;
         if bytes == 0 {
             continue;
         }
@@ -395,14 +399,14 @@ pub fn stream_view(ftyp: &[u8], moov: &[u8], track: u32) -> Result<StreamView> {
     // and lasts as long as it does.
     one_enabled_track_in_one_group(&mut new_moov, false)?;
     movie_lasts_as_long_as_its_track(&mut new_moov)?;
-    let mdat_header: Vec<u8> = match u32::try_from(source_len + 8) {
-        Ok(size) => [&size.to_be_bytes()[..], b"mdat"].concat(),
-        Err(_) => [
-            &1u32.to_be_bytes()[..],
-            b"mdat",
-            &(source_len + 16).to_be_bytes()[..],
-        ]
-        .concat(),
+    let mdat_header: Vec<u8> = match source_len.checked_add(8).map(u32::try_from) {
+        Some(Ok(size)) => [&size.to_be_bytes()[..], b"mdat"].concat(),
+        _ => {
+            let size = source_len
+                .checked_add(16)
+                .ok_or_else(|| Mp4Error::container("the track's media is too long"))?;
+            [&1u32.to_be_bytes()[..], b"mdat", &size.to_be_bytes()[..]].concat()
+        }
     };
     let header_len = u64::try_from(ftyp.len() + new_moov.len() + mdat_header.len())
         .map_err(|_| Mp4Error::container("header too large"))?;
@@ -506,6 +510,76 @@ mod tests {
         assert!(TopLevelBox::parse(&header, 90, 100).is_err());
         assert!(TopLevelBox::parse(&header[..6], 0, 100).is_err());
         assert!(TopLevelBox::parse(&header, 200, 100).is_err());
+    }
+
+    /// A full box: version 0 and no flags, then `body`.
+    fn full(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        boxed(kind, &[&[0u8; 4][..], body].concat()).expect("box")
+    }
+
+    /// A `moov` holding one audio track (id 1) whose `stbl` holds
+    /// `tables`.
+    fn moov_with(tables: &[Vec<u8>]) -> Vec<u8> {
+        let mvhd = full(b"mvhd", &[0u8; 96]);
+        let mut tkhd = vec![0u8; 80];
+        tkhd[8..12].copy_from_slice(&1u32.to_be_bytes());
+        let tkhd = full(b"tkhd", &tkhd);
+        let hdlr = full(b"hdlr", &[&[0u8; 4][..], b"soun", &[0u8; 13]].concat());
+        let stbl = boxed(b"stbl", &tables.concat()).expect("stbl");
+        let minf = boxed(b"minf", &stbl).expect("minf");
+        let mdia = boxed(b"mdia", &[hdlr, minf].concat()).expect("mdia");
+        let trak = boxed(b"trak", &[tkhd, mdia].concat()).expect("trak");
+        boxed(b"moov", &[mvhd, trak].concat()).expect("moov")
+    }
+
+    /// A table box: its count, then its entries.
+    fn table_box(kind: &[u8; 4], lead: &[u8], count: u32, entries: &[u8]) -> Vec<u8> {
+        full(kind, &[lead, &count.to_be_bytes()[..], entries].concat())
+    }
+
+    #[test]
+    fn a_declared_sample_count_costs_nothing_to_walk() {
+        let ftyp = boxed(b"ftyp", b"M4B \0\0\0\0").expect("ftyp");
+        // Four billion one-byte samples in one chunk, sized by one field.
+        let moov = moov_with(&[
+            table_box(b"stco", &[], 1, &1000u32.to_be_bytes()),
+            table_box(
+                b"stsc",
+                &[],
+                1,
+                &[1u32, u32::MAX, 1].map(u32::to_be_bytes).concat(),
+            ),
+            table_box(b"stsz", &1u32.to_be_bytes(), u32::MAX, &[]),
+        ]);
+        let view = stream_view(&ftyp, &moov, 1).expect("view");
+        assert_eq!(
+            (view.source_start, view.source_len),
+            (1000, u64::from(u32::MAX))
+        );
+        // Past 4 GiB the mdat header takes a 64-bit size.
+        let mdat = &view.header[view.header.len() - 16..];
+        assert_eq!(&mdat[4..8], b"mdat");
+        assert_eq!(
+            u64::from_be_bytes(mdat[8..16].try_into().expect("size")),
+            u64::from(u32::MAX) + 16
+        );
+    }
+
+    #[test]
+    fn media_too_long_for_an_mdat_is_refused() {
+        let ftyp = boxed(b"ftyp", b"M4B \0\0\0\0").expect("ftyp");
+        let offsets = [0u64, u64::MAX - 1].map(u64::to_be_bytes).concat();
+        let moov = moov_with(&[
+            table_box(b"co64", &[], 2, &offsets),
+            table_box(
+                b"stsc",
+                &[],
+                1,
+                &[1u32, 1, 1].map(u32::to_be_bytes).concat(),
+            ),
+            table_box(b"stsz", &1u32.to_be_bytes(), 2, &[]),
+        ]);
+        assert!(stream_view(&ftyp, &moov, 1).is_err());
     }
 
     #[test]
