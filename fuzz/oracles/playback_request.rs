@@ -27,12 +27,15 @@
 //! - `o`: the rest is the body of `POST /api/playback/sessions`, read by
 //!   [`parse_open_session_request`]. Accepted exactly when it is at most
 //!   4096 bytes and one JSON object with no repeated keys and no keys
-//!   besides `edition_id`, `player` and `player_name`, where `edition_id`
-//!   is a string of 1 to 128 bytes, `player` is absent, `"web"` or
-//!   `"desktop"`, and `player_name` is absent or a string. An accepted
-//!   body yields the id unchanged, the player's kind, and the name with
-//!   its control characters dropped, trimmed and cut to at most 64 bytes
-//!   on a character boundary.
+//!   besides `edition_id`, `player`, `player_name`, `language` and
+//!   `preferred_languages`, where `edition_id` is a string of 1 to 128
+//!   bytes, `player` is absent, `"web"` or `"desktop"`, `player_name` is
+//!   absent or a string, `language` is absent, `null` or 2 or 3 lowercase
+//!   ASCII letters, and `preferred_languages` is absent or an array of at
+//!   most 8 strings of at most 35 bytes. An accepted body yields the id
+//!   unchanged, the player's kind, the name with its control characters
+//!   dropped, trimmed and cut to at most 64 bytes on a character
+//!   boundary, the language and the preferred languages as sent.
 //! - `p`: the rest is the body of `PUT /api/playback/progress/{id}`, read
 //!   by [`parse_progress_edit_request`]. Accepted exactly when it is at
 //!   most 4096 bytes and one JSON object with no repeated keys and no
@@ -84,6 +87,12 @@ const DOCUMENTED_MAX_OTHER_BODY_BYTES: usize = 4096;
 
 /// Longest edition id the routes document, in bytes.
 const DOCUMENTED_MAX_EDITION_ID_BYTES: usize = 128;
+
+/// Most preferred languages a session body may list.
+const DOCUMENTED_MAX_PREFERRED_LANGUAGES: usize = 8;
+
+/// Longest preferred language tag a session body may list, in bytes.
+const DOCUMENTED_MAX_LANGUAGE_TAG_BYTES: usize = 35;
 
 /// Longest stored player name the routes document, in bytes.
 const DOCUMENTED_MAX_PLAYER_NAME_BYTES: usize = 64;
@@ -291,14 +300,34 @@ fn documented_title(title: &str) -> Option<String> {
 
 /// Checks one session body.
 fn check_open(body: &[u8]) -> bool {
-    let got = parse_open_session_request(body)
-        .map(|open| (open.edition_id, open.player, open.player_name));
+    let got = parse_open_session_request(body).map(|open| {
+        (
+            open.edition_id,
+            open.player,
+            open.player_name,
+            open.language,
+            open.preferred_languages,
+        )
+    });
     agree(body, got, expected_open(body))
 }
 
+/// What an accepted session body yields: the edition, the player's kind
+/// and name, the picked language and the preferred ones.
+type OpenSession = (String, PlayerKind, String, Option<String>, Vec<String>);
+
 /// Applies the documented session-body rules; `None` is a refusal.
-fn expected_open(body: &[u8]) -> Option<(String, PlayerKind, String)> {
-    let fields = object_with(body, &["edition_id", "player", "player_name"])?;
+fn expected_open(body: &[u8]) -> Option<OpenSession> {
+    let fields = object_with(
+        body,
+        &[
+            "edition_id",
+            "player",
+            "player_name",
+            "language",
+            "preferred_languages",
+        ],
+    )?;
     let edition_id = fields.get("edition_id")?.as_str()?;
     if edition_id.is_empty() || edition_id.len() > DOCUMENTED_MAX_EDITION_ID_BYTES {
         return None;
@@ -321,7 +350,28 @@ fn expected_open(body: &[u8]) -> Option<(String, PlayerKind, String)> {
         }
         name.push(c);
     }
-    Some((edition_id.to_string(), player, name))
+    let language = match fields.get("language") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(code))
+            if (2..=3).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_lowercase()) =>
+        {
+            Some(code.clone())
+        }
+        Some(_) => return None,
+    };
+    let preferred = match fields.get("preferred_languages") {
+        None => Vec::new(),
+        Some(Value::Array(tags)) if tags.len() <= DOCUMENTED_MAX_PREFERRED_LANGUAGES => tags
+            .iter()
+            .map(|tag| {
+                tag.as_str()
+                    .filter(|tag| tag.len() <= DOCUMENTED_MAX_LANGUAGE_TAG_BYTES)
+                    .map(str::to_owned)
+            })
+            .collect::<Option<Vec<_>>>()?,
+        Some(_) => return None,
+    };
+    Some((edition_id.to_string(), player, name, language, preferred))
 }
 
 /// Checks one progress body.

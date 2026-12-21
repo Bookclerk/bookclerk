@@ -49,6 +49,9 @@ export const paused: PlayerState = {
   sleepAt: null,
   bookmarks: [],
   chapters: [],
+  language: null,
+  languages: [],
+  movedFrom: null,
   finished: false,
   error: null,
 };

@@ -408,6 +408,36 @@ search hit for a book the library holds names the languages it holds it
 in (see [Discover](../guide/discover.md)). Streams probed before links
 were recorded are linked by the daily `file_probe` job.
 
+A player plays one language of such a file at a time. For a session in
+one language, the `stream_view` job builds the header of a file holding
+that language's audio track alone: the host reads the stored file's
+`ftyp` and `moov` boxes (at most 64 MiB, found by walking the top-level
+box headers with ranged reads, never the audio) into a scratch file, and
+the worker rebuilds the `moov` around the one track, enabled and with
+the movie's duration set to the track's own. The host keeps the
+header under `cache/stream-views/` and serves it followed by the byte
+range of the stored file that holds the track's samples (see
+[Books in several languages](playback.md#books-in-several-languages)).
+
+A delivered or uploaded copy of one file whose streams each carry their
+own chapter track gives the library a chapter list per language: each
+language's reading (the default stream when it reads in that language,
+else the first reading in it; commentary is left out) claims its own
+track's list in its language. The list in the edition's language (the
+listing's, else the default stream's) is the edition's own, whichever
+track the file names first, and a reading that names its language goes
+before one that names none. When the edition's language is unknown, every
+list is the edition's own and the default reading's wins.
+
+A copy in several files claims only the file-wide list, since each file
+is its own timeline. An upload whose edition's language can't be read
+records no chapters rather than guess which list is the edition's own.
+
+The tag reader gives every stream of a multi-stream file the list it
+names; a stream that names the file-wide list is marked as playing it, so
+that list counts once toward the 4,096-chapter limit. A stream past the
+32-stream limit is dropped, and its chapter track is not read.
+
 ### Chapters an acquire records
 
 An acquire writes chapters into the files and also records, in the
@@ -632,6 +662,7 @@ through `bookclerk-jail`, the launcher plugins use:
 | `fixup` | The input file and cover art | The output's folder |
 | `package_m4b` | Every part | The output's folder |
 | `align_chapters` | The input file | Nothing |
+| `stream_view` | The stored file's `ftyp` and `moov`, copied to a scratch file | The header's folder |
 | `covers` | Nothing (images arrive on stdin) | Nothing |
 | `tags` | Nothing (file ranges arrive on stdin) | Nothing |
 | `pcm` | Nothing (track ranges arrive on stdin) | Nothing |

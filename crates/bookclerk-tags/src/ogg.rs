@@ -210,6 +210,8 @@ pub(crate) fn read(src: &Source<'_>) -> Step<TagRecord> {
             format: head_format(&identification),
             bitrate_kbps: None,
             duration,
+            chapters: Vec::new(),
+            plays_file_chapters: false,
         });
         primary = false;
     }

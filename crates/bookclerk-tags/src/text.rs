@@ -246,21 +246,74 @@ impl RecordBuilder {
         }
     }
 
-    /// Adds one chapter; past [`MAX_CHAPTERS`] it is dropped.
+    /// Adds one file-wide chapter; past [`MAX_CHAPTERS`] in all (with
+    /// the streams' own) it is dropped.
     pub(crate) fn chapter(&mut self, start_ms: u64, title: &str) {
-        if self.chapters.len() >= MAX_CHAPTERS {
-            self.truncated = true;
+        if let Some(chapter) = self.next_chapter(start_ms, title) {
+            self.chapters.push(chapter);
+        }
+    }
+
+    /// Whether the record holds the stream `track_ref`: one past
+    /// [`MAX_STREAMS`], or a second claiming a known id, was dropped, and
+    /// its chapters need not be read.
+    pub(crate) fn holds_stream(&self, track_ref: u64) -> bool {
+        self.streams
+            .iter()
+            .any(|stream| stream.track_ref == track_ref)
+    }
+
+    /// Adds one chapter of the stream `track_ref` added earlier, to its own
+    /// list ([`AudioStream::chapters`]); past [`MAX_CHAPTERS`] in all it is
+    /// dropped, and so is a chapter for a stream the record does not hold.
+    pub(crate) fn stream_chapter(&mut self, track_ref: u64, start_ms: u64, title: &str) {
+        let Some(at) = self
+            .streams
+            .iter()
+            .position(|stream| stream.track_ref == track_ref)
+        else {
             return;
+        };
+        if let Some(chapter) = self.next_chapter(start_ms, title) {
+            self.streams[at].chapters.push(chapter);
+        }
+    }
+
+    /// Marks the stream `track_ref` added earlier as playing the file-wide
+    /// chapters ([`AudioStream::plays_file_chapters`]); the list is not
+    /// copied, so it counts once toward [`MAX_CHAPTERS`]. Nothing happens
+    /// for a stream the record does not hold.
+    pub(crate) fn stream_plays_file_chapters(&mut self, track_ref: u64) {
+        if let Some(stream) = self
+            .streams
+            .iter_mut()
+            .find(|stream| stream.track_ref == track_ref)
+        {
+            stream.plays_file_chapters = true;
+        }
+    }
+
+    /// The chapter to add, cut to the limits, or `None` (and the record
+    /// marked truncated) once [`MAX_CHAPTERS`] chapters are held in all.
+    fn next_chapter(&mut self, start_ms: u64, title: &str) -> Option<Chapter> {
+        let held = self
+            .streams
+            .iter()
+            .map(|stream| stream.chapters.len())
+            .fold(self.chapters.len(), usize::saturating_add);
+        if held >= MAX_CHAPTERS {
+            self.truncated = true;
+            return None;
         }
         let title = title.split('\0').next().unwrap_or_default();
         let kept = cut(title, MAX_CHAPTER_TITLE_BYTES);
         if kept.len() < title.len() {
             self.truncated = true;
         }
-        self.chapters.push(Chapter {
+        Some(Chapter {
             start_ms: start_ms.min(crate::MAX_DURATION_MS),
             title: kept.to_string(),
-        });
+        })
     }
 
     /// Records where the chapters came from (call after adding them).
@@ -329,6 +382,8 @@ impl RecordBuilder {
                 format: self.format,
                 bitrate_kbps: None,
                 duration: self.duration,
+                chapters: Vec::new(),
+                plays_file_chapters: false,
             }));
         }
         let default = streams
@@ -337,6 +392,8 @@ impl RecordBuilder {
             .unwrap_or(0);
         for (at, stream) in streams.iter_mut().enumerate() {
             stream.is_default = at == default;
+            // Stable by start; equal starts keep file order.
+            stream.chapters.sort_by_key(|chapter| chapter.start_ms);
         }
         streams
     }

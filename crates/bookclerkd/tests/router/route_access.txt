@@ -358,6 +358,7 @@ GET /player/api/items/{id} Player admit_player_card
 GET /player/api/items/{id}/cover Player admit_player_card
 GET /player/api/items/{id}/file/{ino} Player admit_player_card
 GET /player/api/items/{id}/file/{ino}/download Player admit_player_card
+GET /player/api/items/{id}/file/{ino}/{language} Player admit_player_card
 POST /player/api/items/{id}/play Player admit_player_card
 GET /player/api/libraries Player admit_player_card
 GET /player/api/libraries/{id} Player admit_player_card

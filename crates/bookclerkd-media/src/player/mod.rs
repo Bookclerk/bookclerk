@@ -92,6 +92,7 @@ pub fn route_groups() -> Vec<RouteGroup> {
         .routes(routes!(catalog::get_item_cover))
         .routes(routes!(listening::post_play))
         .routes(routes!(listening::get_item_file))
+        .routes(routes!(listening::get_item_file_in_language))
         .routes(routes!(listening::get_item_file_download))
         .routes(routes!(listening::post_session_sync))
         .routes(routes!(listening::post_session_close))

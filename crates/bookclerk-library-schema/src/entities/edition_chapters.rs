@@ -1,15 +1,19 @@
 //! SeaORM entity for `edition_chapters`: the chapter list an edition's
-//! claims resolved to (`store::chapters`).
+//! claims resolved to, per language (`store::chapters`).
 
 use sea_orm::entity::prelude::*;
 
-/// Row shape for one edition's resolved chapters.
+/// Row shape for one edition's resolved chapters in one language.
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
 #[sea_orm(table_name = "edition_chapters")]
 pub struct Model {
     /// The edition (`editions.id`).
     #[sea_orm(primary_key, auto_increment = false)]
     pub edition_id: String,
+    /// The language the list's timeline was measured on: empty for the
+    /// edition's own language, else a normalized language tag.
+    #[sea_orm(primary_key, auto_increment = false)]
+    pub locale: String,
     /// The winning claim's list (`chapter_lists.digest`).
     pub digest: String,
     /// The winning claim's source kind (`crate::ChapterSourceKind`).

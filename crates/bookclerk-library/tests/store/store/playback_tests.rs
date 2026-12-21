@@ -72,6 +72,9 @@ async fn open(store: &LibraryStore, user: i64, edition: &str) -> PlaybackSession
             files_digest: "digest",
             client_kind: PlayerKind::Web,
             client_name: "  Firefox on Linux  ",
+            language: None,
+            default_language: None,
+            start: None,
         })
         .await
         .unwrap()
@@ -913,5 +916,284 @@ async fn finishing_puts_the_work_on_the_read_shelf_under_every_profile() {
                 "{name} {asin}"
             );
         }
+    }
+}
+
+/// A session of `user` on `edition` in `language`, starting at `start`
+/// instead of the stored position when given.
+async fn open_in(
+    store: &LibraryStore,
+    user: i64,
+    edition: &str,
+    language: &str,
+    start: Option<PlaybackMs>,
+) -> PlaybackSession {
+    store
+        .open_playback_session(NewPlaybackSession {
+            user_id: user,
+            edition_id: edition,
+            serving_node_id: "node-1",
+            destination: "local",
+            files_digest: "digest",
+            client_kind: PlayerKind::Web,
+            client_name: "Firefox",
+            language: Some(language),
+            default_language: None,
+            start,
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_position_keeps_the_language_it_was_measured_in_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let (user, edition, work) = listener(&store, "B0PLAYLANG").await;
+        let english = open_in(&store, user, &edition, "en", None).await;
+        assert_eq!(english.language.as_deref(), Some("en"), "{name}");
+        let report = |position| PlaybackSync {
+            position: ms(position),
+            listened: ms(1_000),
+            duration: None,
+            close: true,
+        };
+        let change = store
+            .sync_playback_session(
+                &english,
+                Some(&work),
+                &PlaybackSync {
+                    duration: Some(ms(3_600_000)),
+                    ..report(600_000)
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(change.progress.language.as_deref(), Some("en"), "{name}");
+        assert_eq!(change.progress.duration, Some(ms(3_600_000)), "{name}");
+
+        // The newest open session on a kind of player names its language.
+        assert_eq!(
+            store
+                .open_session_language(user, &edition, PlayerKind::Web)
+                .await
+                .unwrap(),
+            None,
+            "{name}: the English session closed"
+        );
+
+        // Opened in Spanish as if the position were Spanish (a report
+        // landed after the caller read it): an English place is not a
+        // Spanish one, so it starts at the beginning.
+        let raced = open_in(&store, user, &edition, "es", None).await;
+        assert_eq!(raced.start_position, ms(0), "{name}");
+        assert_eq!(
+            store
+                .open_session_language(user, &edition, PlayerKind::Web)
+                .await
+                .unwrap(),
+            Some(Some("es".to_string())),
+            "{name}"
+        );
+        assert_eq!(
+            store
+                .open_session_language(user, &edition, PlayerKind::App)
+                .await
+                .unwrap(),
+            None,
+            "{name}"
+        );
+
+        // Spanish only looked at (opened paused, closed without listening)
+        // does not take the English place over, even if it was moved.
+        let peek = open_in(&store, user, &edition, "es", Some(ms(0))).await;
+        store
+            .sync_playback_session(
+                &peek,
+                Some(&work),
+                &PlaybackSync {
+                    listened: ms(0),
+                    ..report(30_000)
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let kept = store
+            .playback_progress(user, &edition)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept.position, ms(600_000), "{name}");
+        assert_eq!(kept.language.as_deref(), Some("en"), "{name}");
+
+        // Spanish starts where the English place maps to; the stored
+        // position stays English until Spanish reports.
+        let spanish = open_in(&store, user, &edition, "es", Some(ms(540_000))).await;
+        assert_eq!(spanish.start_position, ms(540_000), "{name}");
+        assert_eq!(spanish.position, ms(540_000), "{name}");
+        let stored = store
+            .playback_progress(user, &edition)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.position, ms(600_000), "{name}");
+        assert_eq!(stored.language.as_deref(), Some("en"), "{name}");
+        let change = store
+            .sync_playback_session(&spanish, Some(&work), &report(545_000))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(change.progress.position, ms(545_000), "{name}");
+        assert_eq!(change.progress.language.as_deref(), Some("es"), "{name}");
+        // English's length is not Spanish's: a Spanish report near where
+        // English ends, stating no length, finishes nothing.
+        assert_eq!(change.progress.duration, None, "{name}");
+        let spanish = open_in(&store, user, &edition, "es", None).await;
+        let change = store
+            .sync_playback_session(&spanish, Some(&work), &report(3_590_000))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!change.progress.is_finished, "{name}");
+        assert_eq!(change.progress.duration, None, "{name}");
+
+        // A file with one stream plays no language and records none.
+        let plain = open(&store, user, &edition).await;
+        assert_eq!(plain.language, None, "{name}");
+        assert_eq!(plain.start_position, ms(3_590_000), "{name}");
+        let change = store
+            .sync_playback_session(&plain, Some(&work), &report(3_591_000))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(change.progress.language, None, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn an_unlabelled_place_is_kept_from_a_language_only_looked_at_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let (user, edition, work) = listener(&store, "B0PLAYUNLABEL").await;
+        let report = |position, listened| PlaybackSync {
+            position: ms(position),
+            listened: ms(listened),
+            duration: None,
+            close: true,
+        };
+        // A place stored with no language, as before positions named one.
+        let plain = open(&store, user, &edition).await;
+        store
+            .sync_playback_session(&plain, Some(&work), &report(600_000, 1_000))
+            .await
+            .unwrap()
+            .unwrap();
+        let open_over = |language, default_language, start| {
+            store.open_playback_session(NewPlaybackSession {
+                user_id: user,
+                edition_id: &edition,
+                serving_node_id: "node-1",
+                destination: "local",
+                files_digest: "digest",
+                client_kind: PlayerKind::Web,
+                client_name: "Firefox",
+                language: Some(language),
+                default_language,
+                start,
+            })
+        };
+
+        // The default stream names no language: Spanish only looked at
+        // leaves the place as it was.
+        let peek = open_over("es", None, Some(ms(0))).await.unwrap();
+        store
+            .sync_playback_session(&peek, Some(&work), &report(30_000, 0))
+            .await
+            .unwrap()
+            .unwrap();
+        let kept = store
+            .playback_progress(user, &edition)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept.position, ms(600_000), "{name}");
+        assert_eq!(kept.language, None, "{name}");
+
+        // The default stream is English: the open says the place is
+        // English, and Spanish only looked at leaves it.
+        let peek = open_over("es", Some("en"), Some(ms(540_000)))
+            .await
+            .unwrap();
+        let labelled = store
+            .playback_progress(user, &edition)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(labelled.position, ms(600_000), "{name}");
+        assert_eq!(labelled.language.as_deref(), Some("en"), "{name}");
+        store
+            .sync_playback_session(&peek, Some(&work), &report(545_000, 0))
+            .await
+            .unwrap()
+            .unwrap();
+        let kept = store
+            .playback_progress(user, &edition)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept.position, ms(600_000), "{name}");
+        assert_eq!(kept.language.as_deref(), Some("en"), "{name}");
+
+        // English paused and moved without listening is still English.
+        let english = open_over("en", Some("en"), None).await.unwrap();
+        assert_eq!(english.start_position, ms(600_000), "{name}");
+        let change = store
+            .sync_playback_session(&english, Some(&work), &report(620_000, 0))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(change.progress.position, ms(620_000), "{name}");
+
+        // Spanish heard takes it over.
+        let spanish = open_over("es", Some("en"), Some(ms(560_000)))
+            .await
+            .unwrap();
+        let change = store
+            .sync_playback_session(&spanish, Some(&work), &report(565_000, 5_000))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(change.progress.position, ms(565_000), "{name}");
+        assert_eq!(change.progress.language.as_deref(), Some("es"), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_place_at_the_start_goes_to_any_language_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let (user, edition, work) = listener(&store, "B0PLAYZERO").await;
+        let peek = open_in(&store, user, &edition, "es", None).await;
+        let change = store
+            .sync_playback_session(
+                &peek,
+                Some(&work),
+                &PlaybackSync {
+                    position: ms(30_000),
+                    listened: ms(0),
+                    duration: None,
+                    close: true,
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(change.progress.position, ms(30_000), "{name}");
+        assert_eq!(change.progress.language.as_deref(), Some("es"), "{name}");
     }
 }

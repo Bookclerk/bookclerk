@@ -36,6 +36,7 @@ mod patch;
 mod read;
 mod remux;
 mod samples;
+mod view;
 
 pub use brand::{
     brand_durations_from_chapter_info, brand_trim_range, rebase_chapters_after_brand_trim,
@@ -56,3 +57,4 @@ pub use remux::{
     SampleTransform, TrimRange,
 };
 pub use samples::{build_samples, select_samples_by_ms, ChunkMapEntry, SampleInfo};
+pub use view::{stream_view, StreamView, TopLevelBox, MAX_TOP_LEVEL_BOXES, TOP_LEVEL_HEADER_BYTES};

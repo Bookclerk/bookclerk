@@ -31,6 +31,10 @@ pub struct Model {
     /// store's change time for a position the store sync pulled. `None`
     /// until a position is written.
     pub position_changed_at: Option<String>,
+    /// The language of the recording the position was measured on
+    /// (normalized, `en`); `''` when the files have one stream or none was
+    /// chosen.
+    pub language: String,
 }
 
 /// Declared SeaORM relations (none).

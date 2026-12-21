@@ -15,8 +15,8 @@ calls and the rules behind them. The decisions are in the
 
 | Table               | One row per          | Holds                                                                                    |
 | ------------------- | -------------------- | ---------------------------------------------------------------------------------------- |
-| `playback_progress` | Person and edition   | Position, the runtime the player reported, finished flag and times                       |
-| `playback_sessions` | Stretch of listening | The edition, the player's kind and name, where it started and stopped, and time listened |
+| `playback_progress` | Person and edition   | Position, the language it was measured in, the runtime the player reported, finished flag and times |
+| `playback_sessions` | Stretch of listening | The edition, the language it plays, the player's kind and name, where it started and stopped, and time listened |
 | `bookmarks`         | Marked place         | Position and a note                                                                      |
 
 All three belong to one library user and are removed with the user.
@@ -67,6 +67,73 @@ writes no progress and publishes no event. See
 Positions are milliseconds on the edition's whole timeline, across all
 of its tracks.
 
+## Books in several languages
+
+An MP4 can hold a reading per language (see the
+[Audio streams ADR](../adr/audio-streams.md)). Bookclerk keeps every one,
+and plays one language at a time:
+
+- The manifest's `languages` lists the languages the copy on this server
+  reads in, the default first, when one of its files holds more than one
+  reading; it is empty otherwise. `language` names the one a session
+  would play, and `duration_ms` and `chapters` describe that language.
+  Add `?language=es` to read another language's running time and
+  chapters.
+- A session plays the first of these that the copy holds: the
+  `language` the body asks for, the language the caller's position was
+  measured in, the body's `preferred_languages` (a browser's
+  `navigator.languages`, at most 8), the edition's own language, then the
+  file's default stream. The answer names it in `language`.
+- Each track of such a session is served as a file of its own holding
+  that language's audio track alone: the file's header rebuilt around the
+  one track, followed by the span of the stored file that holds its
+  samples. The confined media worker builds the header on the first
+  request; the server keeps it under `cache/stream-views/` (at most
+  512 MiB, oldest first out) and reads only the bytes each `Range`
+  request asks for. A file with one stream is served as it is stored.
+  When no header can be built, the whole file is served and plays its
+  default stream.
+- A position records the language it was measured in (`language` in a
+  progress row); one recorded before languages were kept was measured on
+  the default stream, and opening a session in a language labels it with
+  that stream's language. When that stream names no language either, the
+  position's timeline is unknown: a session in a chosen language starts
+  at the beginning, and `moved_from.language` is null. A session in
+  another language starts at the same
+  point of the same chapter (the same fraction of the way through it)
+  when both languages have chapter lists of the same length; otherwise it
+  starts at the beginning. Either way the answer's `moved_from` says
+  where the caller was, and whether `position_ms` is that place
+  (`mapped`). A position in another language, or in none, is replaced
+  only by a report of a session that has been listened to (`listened_ms`
+  above zero) or when it is at the start: a session opened in a language
+  and closed unheard leaves the stored place as it was. A report that states no running time keeps the
+  stored one only when it was measured in the same language.
+- Chapters are kept per language. A store's, a provider's and an
+  Administrator's chapters belong to the edition's own language. A
+  delivered or uploaded copy of one file whose streams each name a
+  chapter track claims each reading's list in that reading's language:
+  the one in the edition's language (the listing's, else the file's
+  default stream's) is the edition's own, whichever track the file names
+  first. A copy in several files claims only its file-wide list. Each
+  language resolves its own list, and a language with none plays without
+  chapters, never with another language's timings. A copy whose running
+  time in the language played is off that language's list plays its own
+  file's list in the same language, never another language's.
+
+The web player shows a language menu in its now-playing view when a book
+has more than one language. Picking one closes the session and opens one
+in that language from the same place; a paused book stays paused, and a
+sleep timer keeps running. The [player apps](player-apps.md) have no
+picker: `/player` plays the language the patron last listened in, else
+the edition's own, with that language's track lengths and chapters, and
+starts from the same chapter when the position was measured in another.
+Each track's `contentUrl` names that language
+(`/api/items/{id}/file/{ino}/{language}`), so every range an app asks
+for comes from the stream its session was planned for, even when the
+patron, or another app, listens in another language meanwhile. A
+download from `/player` keeps every stream.
+
 ## Rules worth knowing
 
 - **Tracks** are the edition's primary audio file and its parts.
@@ -87,6 +154,10 @@ of its tracks.
   lists at most 512 tracks, and a person keeps at most 200 bookmarks in
   one edition. A bookmark's note is at most 200 bytes with no control
   characters, and a player's name is kept to 64 bytes.
+- **Languages** in a session body: `language` is 2 or 3 lowercase
+  letters, as the manifest gives them; `preferred_languages` holds at most
+  8 tags of at most 35 bytes, and one the library does not recognize is
+  skipped.
 - **Request bodies** are JSON objects with only the documented fields.
   One out of range gets `400`; one of another shape gets `422`. A
   report (`sync` or `close`) is at most 1024 bytes and every other body
@@ -147,7 +218,7 @@ track list never outranks a book's real chapters.
 | Route | Who | Purpose |
 | --- | --- | --- |
 | `GET /api/library/editions/{id}/chapters` | Anyone who may see the edition | The chapters it plays, in pre-order with depths, and where they came from |
-| `GET /api/library/editions/{id}/chapters/claims` | Administrator | Every source's list, and which one plays |
+| `GET /api/library/editions/{id}/chapters/claims` | Administrator | Every source's list in the edition's own language, and which one plays |
 | `PUT /api/library/editions/{id}/chapters` | Administrator | Set the chapters by hand; `{"chapters": []}` clears them |
 | `DELETE /api/library/editions/{id}/chapters` | Administrator | Remove the edit, so the best remaining source plays again |
 | `PUT`, `DELETE /api/library/editions/{id}/chapters/pin` | Administrator | Pin one source's list, or remove the pin |

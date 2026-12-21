@@ -64,6 +64,7 @@ mod pool;
 mod probe;
 mod resample;
 mod sample_enc;
+mod stream_view;
 pub use sample_enc::{source_bitrate, SampleCodec, SampleEncoding, SampleLayout};
 mod tag_worker;
 mod vorbis_tags;
@@ -98,6 +99,7 @@ pub use pool::{
     JAIL_BIN_ENV, JAIL_BIN_NAME, WORKER_BIN_ENV, WORKER_BIN_NAME, WORKER_ENFORCEMENT_ENV,
 };
 pub use probe::{AudioProbe, FileRange};
+pub use stream_view::{header_boxes, ViewRange};
 pub use tag_worker::{RangeSource, TAG_WORKER_ARG};
 
 use std::path::{Path, PathBuf};

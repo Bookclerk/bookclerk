@@ -254,10 +254,10 @@ pub use store::{
     },
     chapters::{
         copy_source_id, resolve_chapters, Chapter, ChapterCheck, ChapterClaim, ChapterClaimWrite,
-        ChapterDigest, ChapterInput, ChapterList, ChapterSource, ChapterSourceKind, ChapterSpan,
-        ChaptersOutcome, ClaimQuality, EditionChapters, MarkerKind, ProviderQuality,
-        COPY_RUNTIME_TOLERANCE_MS, DELIVERY_SOURCE_PREFIX, MAX_CHAPTERS, MAX_CHAPTER_DEPTH,
-        MAX_CHAPTER_START_MS, MAX_CHAPTER_TITLE_BYTES,
+        ChapterDigest, ChapterInput, ChapterLanguage, ChapterList, ChapterSource,
+        ChapterSourceKind, ChapterSpan, ChaptersOutcome, ClaimQuality, EditionChapters, MarkerKind,
+        ProviderQuality, COPY_RUNTIME_TOLERANCE_MS, DELIVERY_SOURCE_PREFIX, MAX_CHAPTERS,
+        MAX_CHAPTER_DEPTH, MAX_CHAPTER_START_MS, MAX_CHAPTER_TITLE_BYTES,
     },
     chapters_request::{
         parse_chapter_edit_request, parse_chapter_pin_request, ChapterEditBody, ChapterEditEntry,
@@ -308,9 +308,9 @@ pub use store::{
         parse_playback_sync_request, parse_progress_cursor, parse_progress_edit_request,
         parse_track_path, progress_cursor_token, BookmarkEditBody, BookmarkEditRequest,
         NewBookmarkBody, NewBookmarkRequest, OpenSessionBody, OpenSessionRequest, PlaybackSyncBody,
-        PlayerKindParam, ProgressEditBody, TrackPath, MAX_EDITION_ID_BYTES,
+        PlayerKindParam, ProgressEditBody, TrackPath, MAX_EDITION_ID_BYTES, MAX_LANGUAGE_TAG_BYTES,
         MAX_PLAYBACK_BODY_BYTES, MAX_PLAYBACK_SYNC_BYTES, MAX_PLAYBACK_TRACKS,
-        MAX_PROGRESS_CURSOR_BYTES,
+        MAX_PREFERRED_LANGUAGES, MAX_PROGRESS_CURSOR_BYTES,
     },
     player_cards::{
         NewPlayerCard, PlayerCard, PlayerCardTokens, PlayerPassword, MAX_PLAYER_PASSWORDS,

@@ -156,6 +156,9 @@ async fn sessions_list_newest_first_with_a_total() {
                     files_digest: "digest",
                     client_kind: PlayerKind::App,
                     client_name: "Lissen",
+                    language: None,
+                    default_language: None,
+                    start: None,
                 })
                 .await
                 .unwrap();

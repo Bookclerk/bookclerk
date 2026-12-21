@@ -1356,7 +1356,10 @@ library holds as works, expressions and editions:
   wins. `edition_chapters` holds the list the resolver chose; it is
   written only when no claim changed since the resolver read them (the
   edition's highest claim `revision`), with an `edition_updated` event
-  in the same batch (see [Chapters](playback.md#chapters));
+  in the same batch (see [Chapters](playback.md#chapters)). Claims and
+  resolved lists carry a `locale`: empty for the edition's own language,
+  else the language of a delivered stream whose own chapters were
+  measured on another timeline, and each language resolves on its own;
 - `edition_files`: every key an acquire wrote, per
   destination, with the edition it belongs to (a branch's delivered
   title's included), its role (`audio`, `part`,
@@ -1541,9 +1544,10 @@ edition with no listing or holding.
 
 The built-in player keeps its own rows, each pointing at an edition and
 removed with its user (see [Playback reference](playback.md)):
-`playback_progress` (one row per user and edition: position, reported
-runtime and finished flag), `playback_sessions` (one row per stretch of
-listening, kept as history after it closes) and `bookmarks` (places a
+`playback_progress` (one row per user and edition: position, the
+language it was measured in, reported runtime and finished flag),
+`playback_sessions` (one row per stretch of listening, with the language
+it plays, kept as history after it closes) and `bookmarks` (places a
 user marked). `listening_progress` stays what other servers reported.
 
 Player apps ([Player apps](player-apps.md)) sign in with player cards. A

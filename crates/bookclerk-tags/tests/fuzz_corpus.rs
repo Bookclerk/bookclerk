@@ -11,8 +11,9 @@
 use std::path::{Path, PathBuf};
 
 use bookclerk_tags::fixtures::{
-    mp4_box, multitrack_m4b, ogg_page, tagged_flac, tagged_m4b, tagged_m4b_with_audio_config,
-    tagged_mp3, tagged_ogg_opus, two_language_ogg_opus, vorbis_comments, FixtureTrack,
+    mp4_box, multitrack_m4b, multitrack_m4b_with_chapters, ogg_page, tagged_flac, tagged_m4b,
+    tagged_m4b_with_audio_config, tagged_mp3, tagged_ogg_opus, two_language_ogg_opus,
+    vorbis_comments, FixtureTrack,
 };
 use bookclerk_tags::wire::{encode_reply, encode_request, Reply, Request};
 use bookclerk_tags::{read_all, ByteSpan};
@@ -61,6 +62,21 @@ fn seed(target: &str, name: &str, bytes: &[u8]) {
     );
 }
 
+/// A plain AAC track of the multitrack fixtures.
+fn track(id: u32, enabled: bool, language: [u8; 3]) -> FixtureTrack {
+    FixtureTrack {
+        id,
+        enabled,
+        alt_group: 1,
+        language,
+        extended_language: None,
+        name: None,
+        dash_role: None,
+        duration_ms: 60_000,
+        btrt_bits: Some(64_000),
+    }
+}
+
 /// The generated `tags_read` seeds: each container whole, cut short, and
 /// with a structure that lies about its size.
 fn read_seeds() -> Vec<(&'static str, Vec<u8>)> {
@@ -100,17 +116,6 @@ fn read_seeds() -> Vec<(&'static str, Vec<u8>)> {
     let mut body = vec![0xF8];
     body.extend(ogg_page(0, 12_345, 9, &[b"x"]));
     page_in_page.extend(ogg_page(0x04, 480_312, 9, &[&body]));
-    let track = |id: u32, enabled: bool, language: [u8; 3]| FixtureTrack {
-        id,
-        enabled,
-        alt_group: 1,
-        language,
-        extended_language: None,
-        name: None,
-        dash_role: None,
-        duration_ms: 60_000,
-        btrt_bits: Some(64_000),
-    };
     let multitrack = multitrack_m4b(&[
         FixtureTrack {
             name: Some("English"),
@@ -130,6 +135,17 @@ fn read_seeds() -> Vec<(&'static str, Vec<u8>)> {
         ("tagged.m4b", m4b.clone()),
         // Three audio tracks: languages, a dub and a commentary.
         ("multitrack.m4b", multitrack),
+        // Two languages, each with a chapter track of its own.
+        (
+            "chapters_per_track.m4b",
+            multitrack_m4b_with_chapters(
+                &[track(1, true, *b"eng"), track(2, false, *b"deu")],
+                &[
+                    (1, &[("Opening", 0), ("One", 30_000)]),
+                    (2, &[("Anfang", 0), ("Eins", 32_500), ("Zwei", 50_000)]),
+                ],
+            ),
+        ),
         // Two Opus streams multiplexed, one per language.
         ("two_languages.opus", two_language_ogg_opus()),
         // HE-AAC v2 signalled explicitly (24 kHz core, 48 kHz out, mono
@@ -225,6 +241,19 @@ fn wire_seeds() -> Vec<(&'static str, Vec<u8>)> {
             reply(Reply::Done {
                 id: 1,
                 record: Box::new(read_all(&two_language_ogg_opus()).unwrap()),
+            }),
+        ),
+        (
+            "done_stream_chapters.bin",
+            reply(Reply::Done {
+                id: 1,
+                record: Box::new(
+                    read_all(&multitrack_m4b_with_chapters(
+                        &[track(1, true, *b"eng"), track(2, false, *b"deu")],
+                        &[(1, &[("One", 0)]), (2, &[("Eins", 0), ("Zwei", 9_000)])],
+                    ))
+                    .unwrap(),
+                ),
             }),
         ),
         (

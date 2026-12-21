@@ -122,6 +122,21 @@ pub struct AudioStream {
     /// The stream's own running time, when the container states it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration: Option<Duration>,
+    /// The stream's own chapters, by start time, when the container gives
+    /// it a chapter list of its own other than the one
+    /// [`TagRecord::chapters`] came from (an MP4 audio track whose
+    /// `tref/chap` names another text track). Empty otherwise: the stream
+    /// plays the file-wide chapters, if any. Together with the file-wide
+    /// list, at most [`MAX_CHAPTERS`] chapters in all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chapters: Vec<Chapter>,
+    /// True when the container names [`TagRecord::chapters`] as this
+    /// stream's own list, in a file of several streams (an MP4 audio track
+    /// whose `tref/chap` names the text track the file-wide list was read
+    /// from). Only then is the file-wide list known to be this stream's
+    /// timeline; such a stream has no [`Self::chapters`] of its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plays_file_chapters: bool,
 }
 
 /// What an audio stream is for, as the container states it.
@@ -789,6 +804,13 @@ impl TagRecord {
             if let Some(name) = &stream.name {
                 check_text(name, MAX_STREAM_NAME_BYTES, false, "stream name")?;
             }
+            if stream.plays_file_chapters
+                && (self.chapters.is_empty() || !stream.chapters.is_empty())
+            {
+                return Err(RecordError::Streams(
+                    "a stream plays file chapters there are none of, or has its own",
+                ));
+            }
             if stream
                 .bitrate_kbps
                 .is_some_and(|kbps| kbps == 0 || kbps > MAX_STREAM_BITRATE_KBPS)
@@ -824,33 +846,38 @@ impl TagRecord {
                 check_text(key, MAX_KEY_BYTES, false, "key")?;
             }
         }
-        if self.chapters.len() > MAX_CHAPTERS {
+        let lists = std::iter::once(&self.chapters)
+            .chain(self.streams.iter().map(|stream| &stream.chapters));
+        let total = lists.clone().map(Vec::len).fold(0, usize::saturating_add);
+        if total > MAX_CHAPTERS {
             return Err(RecordError::TooMany("chapters"));
         }
-        for chapter in &self.chapters {
-            check_text(
-                &chapter.title,
-                MAX_CHAPTER_TITLE_BYTES,
-                true,
-                "chapter title",
-            )?;
-        }
-        if self
-            .chapters
-            .windows(2)
-            .any(|pair| pair[0].start_ms > pair[1].start_ms)
-        {
-            return Err(RecordError::ChapterOrder);
+        for list in lists {
+            for chapter in list {
+                check_text(
+                    &chapter.title,
+                    MAX_CHAPTER_TITLE_BYTES,
+                    true,
+                    "chapter title",
+                )?;
+            }
+            if list
+                .windows(2)
+                .any(|pair| pair[0].start_ms > pair[1].start_ms)
+            {
+                return Err(RecordError::ChapterOrder);
+            }
+            if list
+                .iter()
+                .any(|chapter| chapter.start_ms > MAX_DURATION_MS)
+            {
+                return Err(RecordError::Duration);
+            }
         }
         if self.chapters.is_empty() != self.chapter_source.is_none() {
             return Err(RecordError::ChapterSource);
         }
-        if self.duration.is_some_and(|d| d.ms > MAX_DURATION_MS)
-            || self
-                .chapters
-                .iter()
-                .any(|chapter| chapter.start_ms > MAX_DURATION_MS)
-        {
+        if self.duration.is_some_and(|d| d.ms > MAX_DURATION_MS) {
             return Err(RecordError::Duration);
         }
         if let Some(cover) = &self.cover {

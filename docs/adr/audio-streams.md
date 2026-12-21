@@ -11,11 +11,11 @@
   delivered or uploaded book's own chapters and cover are recorded as
   claims and checked against the edition, and every processed cover has
   a perceptual hash ([cover fingerprints](cover-fingerprints.md)). The
-  embedded cover is not shown yet, and chapter claims are not yet kept
-  per language. Step 4 is partly built: each reading stream links to the
-  expression it reads, and a book's page and search list the languages
-  the library holds it in; the single-stream view, the language picker
-  and per-language chapters are planned, as is step 5
+  embedded cover is not shown yet. Step 4 is built: each reading stream
+  links to the expression it reads, a book's page and search list the
+  languages the library holds it in, chapters are kept per language, and
+  a player plays one language at a time through a single-stream view
+  with a language picker. Step 5 is planned
 - **Date:** 2026-12-17
 - **Related:** [Library data model](library-data-model.md),
   [Edition chapters](edition-chapters.md),
@@ -105,8 +105,35 @@ store sells today.
    for the stream a listener picked. Bookclerk writes each stream's
    samples contiguously so the view is a cheap range map. (Steps 2
    and 4.)
+   The view is a header (the file's `ftyp`, its `moov` with every other
+   track and the `iods` dropped and the kept track's `tref` removed, and
+   an `mdat` header) followed by one byte range of the stored file, from
+   the track's first chunk to the end of its last, with the chunk offsets
+   shifted by a constant. The host walks the file's top-level box headers
+   with ranged reads and hands its `ftyp` and `moov` (at most 64 MiB) to
+   the confined media worker, which builds the header
+   (`bookclerk_mp4::stream_view`); the host checks only that the range lies
+   inside the file and the header is no larger than its input plus an
+   `mdat` header, and keeps it under `cache/stream-views/`, keyed by the
+   destination, key, size, the session's file digest and the track. A
+   file whose tracks are interleaved still plays, at the cost of reading
+   the other tracks' bytes inside the range.
+   A play session records the language it plays, chosen from the
+   listener's pick, then the language their position is in, then the
+   player's preferred languages, then the edition's, then the default
+   stream; each position records the language it was measured in, and a
+   session in another language maps it by chapter (same chapter, same
+   fraction) when both languages have lists of the same length, else
+   starts at the beginning and says so. Player apps, which have no
+   picker, hear the language the patron last listened in. See
+   [Books in several languages](../server/playback.md#books-in-several-languages).
 5. **A file's own chapters and cover are evidence.** Chapters and a cover
-   embedded in a delivered file are claims, per language; a file whose
+   embedded in a delivered file are claims, per language (each language's
+   reading, as playback picks it, claims the chapter track it names in
+   its language, the edition's own being the listing's language, else the
+   default stream's; `edition_chapters` is
+   keyed by edition and language, and each language resolves on its own,
+   with pins and edits only in the edition's own); a file whose
    chapters or cover disagree with the matched edition flags the edition
    for review and never fails the acquire. (Step 3, with the cover's
    64-bit perceptual hash.)

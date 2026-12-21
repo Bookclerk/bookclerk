@@ -1149,3 +1149,347 @@ fn a_track_states_a_media_type_a_player_can_use() {
         assert_eq!(track_content_type(&track(key, probed)), expected, "{key}");
     }
 }
+
+/// A chapter list of `(title, start ms)`.
+fn chapters(entries: &[(&str, u64)]) -> bookclerk_library::ChapterList {
+    bookclerk_library::ChapterList::new(
+        entries
+            .iter()
+            .map(|(title, start_ms)| bookclerk_library::ChapterInput {
+                title: (*title).into(),
+                start_ms: *start_ms,
+                depth: 0,
+            })
+            .collect(),
+        bookclerk_library::ChapterCheck::Lenient,
+    )
+    .expect("list")
+}
+
+/// An MP4 holding an English and a Spanish reading plays one language
+/// per session: the manifest offers both, each with its own chapters and
+/// running time; a Spanish session streams a file holding the Spanish
+/// track alone; and an English session after it starts at the same point
+/// of the same chapter.
+#[tokio::test]
+async fn each_language_of_a_file_plays_on_its_own() {
+    use bookclerk_library::{
+        AudioStream, ChapterClaimWrite, ChapterLanguage, ChapterSource, FileProbe,
+    };
+    use bookclerk_tags::StreamRole;
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    bookclerk_media::replace_pool(bookclerk_media::MediaPool::new(
+        bookclerk_media::MediaPoolConfig {
+            confinement: bookclerk_media::Confinement::Off,
+            ..bookclerk_media::MediaPoolConfig::default()
+        },
+    ));
+    let world = world().await;
+    let scratch = tempfile::tempdir().unwrap();
+    let fixture = scratch.path().join("two.m4b");
+    bookclerk_mp4::fixture::ProgressiveFixture::with_generated_samples(4)
+        .with_more_audio(vec![vec![7; 6]; 2])
+        .write(&fixture)
+        .unwrap();
+    let bytes = std::fs::read(&fixture).unwrap();
+    let id = edition(
+        &world,
+        "B0PLAYLANG",
+        "Two",
+        "Ann Author",
+        Some((KEY, &bytes)),
+    )
+    .await;
+    let owner = world
+        .store
+        .edition_file("local", KEY)
+        .await
+        .unwrap()
+        .unwrap()
+        .owner;
+    let stream = |track_ref: u32, language: &str, role, ms| AudioStream {
+        track_ref,
+        language: Some(language.into()),
+        role,
+        is_default: track_ref == 1,
+        duration_ms: Some(ms),
+        ..AudioStream::default()
+    };
+    assert!(world
+        .store
+        .set_edition_file_probe(
+            "local",
+            KEY,
+            &owner,
+            &FileProbe {
+                content_type: "audio/mp4".into(),
+                bitrate_kbps: None,
+                lossless: false,
+                source_store: None,
+            },
+            &[
+                stream(1, "en", StreamRole::Main, 100_000),
+                stream(2, "es", StreamRole::Dub, 120_000),
+            ],
+        )
+        .await
+        .unwrap());
+    for (list, runtime_ms, language) in [
+        (
+            chapters(&[("One", 0), ("Two", 50_000)]),
+            100_000,
+            ChapterLanguage::Edition,
+        ),
+        (
+            chapters(&[("Uno", 0), ("Dos", 70_000)]),
+            120_000,
+            ChapterLanguage::Other("es".into()),
+        ),
+    ] {
+        world
+            .store
+            .record_chapter_claim(
+                &id,
+                &ChapterClaimWrite {
+                    source: ChapterSource::Processed { input: None },
+                    list,
+                    runtime_ms: Some(runtime_ms),
+                    language,
+                },
+            )
+            .await
+            .unwrap();
+    }
+    world.store.resolve_edition_chapters(&id).await.unwrap();
+    let riley = world.riley.as_str();
+
+    let manifest = get(
+        &world,
+        &format!("/api/library/editions/{id}/playback"),
+        Some(riley),
+    )
+    .await
+    .json();
+    assert_eq!(manifest["languages"], json!(["en", "es"]));
+    assert_eq!(manifest["language"], "en", "the default stream's");
+    assert_eq!(manifest["duration_ms"], 100_000);
+    assert_eq!(manifest["chapters"][1]["start_ms"], 50_000);
+    let spanish = get(
+        &world,
+        &format!("/api/library/editions/{id}/playback?language=es"),
+        Some(riley),
+    )
+    .await
+    .json();
+    assert_eq!(spanish["language"], "es");
+    assert_eq!(spanish["duration_ms"], 120_000);
+    assert_eq!(spanish["chapters"][1]["title"], "Dos");
+    assert_eq!(spanish["chapters"][1]["end_ms"], 120_000);
+    let bad = get(
+        &world,
+        &format!("/api/library/editions/{id}/playback?language=Spanish"),
+        Some(riley),
+    )
+    .await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+
+    // A Spanish session streams the Spanish track alone, whole and by
+    // range.
+    let answer = post(
+        &world,
+        "/api/playback/sessions",
+        Some(riley),
+        json!({"edition_id": id, "language": "es", "preferred_languages": ["en-US"]}),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+    let session = answer.json();
+    assert_eq!(session["language"], "es");
+    assert_eq!(session["languages"], json!(["en", "es"]));
+    assert_eq!(session["duration_ms"], 120_000);
+    assert!(session.get("moved_from").is_none());
+    let track = session["tracks"][0]["path"].as_str().unwrap().to_string();
+    let whole = get(&world, &track, Some(riley)).await;
+    assert_eq!(whole.status, StatusCode::OK);
+    assert_eq!(whole.headers[header::CONTENT_TYPE], "audio/mp4");
+    assert_ne!(whole.bytes, bytes, "a view, not the stored file");
+    let view = scratch.path().join("view.m4b");
+    std::fs::write(&view, &whole.bytes).unwrap();
+    let parsed = bookclerk_mp4::parse_mp4(&view).expect("a playable file");
+    assert_eq!(parsed.audio.track_id, Some(2));
+    assert!(parsed.more_audio.is_empty());
+    let part = send(
+        &world,
+        Method::GET,
+        &track,
+        Some(riley),
+        None,
+        Some("bytes=4-11"),
+    )
+    .await;
+    assert_eq!(part.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(part.bytes, &whole.bytes[4..12]);
+
+    // Ten percent into the second Spanish chapter.
+    let session_id = session["session_id"].as_str().unwrap();
+    let answer = post(
+        &world,
+        &format!("/api/playback/sessions/{session_id}/close"),
+        Some(riley),
+        json!({"position_ms": 75_000, "listened_ms": 1_000}),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+    assert_eq!(answer.json()["progress"]["language"], "es");
+
+    // Left to choose, the next session plays the language the position
+    // is in; asked for English, it maps the place by chapter.
+    assert_eq!(open(&world, riley, &id).await["language"], "es");
+    let answer = post(
+        &world,
+        "/api/playback/sessions",
+        Some(riley),
+        json!({"edition_id": id, "language": "en"}),
+    )
+    .await;
+    let english = answer.json();
+    assert_eq!(english["language"], "en");
+    assert_eq!(english["position_ms"], 55_000);
+    assert_eq!(
+        english["moved_from"],
+        json!({"language": "es", "position_ms": 75_000, "mapped": true})
+    );
+
+    // A position recorded before languages were kept was measured on the
+    // default stream, and so was the running time its player reported: 75 s
+    // of a 150 s English recording is a quarter into "Two" (50 s to 150 s),
+    // so Spanish starts a quarter into "Dos" (70 s to 120 s).
+    let ms = |ms| bookclerk_library::PlaybackMs::new(ms).unwrap();
+    let legacy = world
+        .store
+        .open_playback_session(bookclerk_library::NewPlaybackSession {
+            user_id: world.riley_id,
+            edition_id: &id,
+            serving_node_id: "node-before-languages",
+            destination: "local",
+            files_digest: "digest",
+            client_kind: bookclerk_library::PlayerKind::Web,
+            client_name: "Before languages",
+            language: None,
+            default_language: None,
+            start: None,
+        })
+        .await
+        .unwrap();
+    let change = world
+        .store
+        .sync_playback_session(
+            &legacy,
+            None,
+            &bookclerk_library::PlaybackSync {
+                position: ms(75_000),
+                listened: ms(1_000),
+                duration: Some(ms(150_000)),
+                close: true,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(change.progress.language, None);
+    let answer = post(
+        &world,
+        "/api/playback/sessions",
+        Some(riley),
+        json!({"edition_id": id, "language": "es"}),
+    )
+    .await;
+    let spanish = answer.json();
+    assert_eq!(spanish["position_ms"], 82_500, "{spanish}");
+    assert_eq!(
+        spanish["moved_from"],
+        json!({"language": "en", "position_ms": 75_000, "mapped": true})
+    );
+
+    // When the default stream names no language either (and two others
+    // do, so there is a choice), the unlabelled place has no known
+    // timeline: Spanish starts at the beginning.
+    assert!(world
+        .store
+        .set_edition_file_probe(
+            "local",
+            KEY,
+            &owner,
+            &FileProbe {
+                content_type: "audio/mp4".into(),
+                bitrate_kbps: None,
+                lossless: false,
+                source_store: None,
+            },
+            &[
+                AudioStream {
+                    language: None,
+                    ..stream(1, "en", StreamRole::Main, 100_000)
+                },
+                stream(2, "es", StreamRole::Dub, 120_000),
+                stream(3, "en", StreamRole::Dub, 100_000),
+            ],
+        )
+        .await
+        .unwrap());
+    // The Spanish open said the unlabelled place was the default
+    // stream's (English); the Spanish session went unheard, so it stays.
+    let stored = world
+        .store
+        .playback_progress(world.riley_id, &id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.language.as_deref(), Some("en"));
+    assert_eq!(stored.position, ms(75_000));
+    let legacy = world
+        .store
+        .open_playback_session(bookclerk_library::NewPlaybackSession {
+            user_id: world.riley_id,
+            edition_id: &id,
+            serving_node_id: "node-before-languages",
+            destination: "local",
+            files_digest: "digest",
+            client_kind: bookclerk_library::PlayerKind::Web,
+            client_name: "Before languages",
+            language: None,
+            default_language: None,
+            start: None,
+        })
+        .await
+        .unwrap();
+    let change = world
+        .store
+        .sync_playback_session(
+            &legacy,
+            None,
+            &bookclerk_library::PlaybackSync {
+                position: ms(75_000),
+                listened: ms(1_000),
+                duration: None,
+                close: true,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(change.progress.language, None);
+    let answer = post(
+        &world,
+        "/api/playback/sessions",
+        Some(riley),
+        json!({"edition_id": id, "language": "es"}),
+    )
+    .await;
+    let spanish = answer.json();
+    assert_eq!(spanish["position_ms"], 0, "{spanish}");
+    assert_eq!(
+        spanish["moved_from"],
+        json!({"language": null, "position_ms": 75_000, "mapped": false})
+    );
+}

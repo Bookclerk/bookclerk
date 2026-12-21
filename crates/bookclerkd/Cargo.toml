@@ -138,6 +138,8 @@ async-trait.workspace = true
 bookclerk-keystore.workspace = true
 bytes.workspace = true
 bookclerk-library = { workspace = true, features = ["test-support"] }
+# A two-track MP4 for the playback language tests.
+bookclerk-mp4 = { workspace = true, features = ["fixtures"] }
 # Tagged audio fixtures for the upload manifest's probe test.
 bookclerk-tags = { workspace = true, features = ["fixtures"] }
 bookclerk-plugin-database-sqlite = { workspace = true, features = ["host-helpers"] }

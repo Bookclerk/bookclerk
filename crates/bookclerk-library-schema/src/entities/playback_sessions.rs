@@ -40,6 +40,9 @@ pub struct Model {
     pub updated_at: String,
     /// RFC 3339 time the player closed the session; `None` while open.
     pub closed_at: Option<String>,
+    /// The language the session plays (normalized, `en`) when its files
+    /// hold a stream per language; `''` otherwise.
+    pub language: String,
 }
 
 /// Declared SeaORM relations (none).

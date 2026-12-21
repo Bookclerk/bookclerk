@@ -607,6 +607,9 @@ async fn pulled_fields_keep_the_stores_change_times_under_every_profile() {
                 files_digest: "digest",
                 client_kind: crate::PlayerKind::Web,
                 client_name: "Web",
+                language: None,
+                default_language: None,
+                start: None,
             })
             .await
             .unwrap_or_else(|err| panic!("{name}: {err}"));

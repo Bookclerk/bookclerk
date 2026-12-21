@@ -536,6 +536,7 @@ async fn record_chapters(world: &World) {
                 source: ChapterSource::Processed { input: None },
                 list,
                 runtime_ms: Some(36_000_000),
+                language: bookclerk_library::ChapterLanguage::Edition,
             },
         )
         .await
@@ -1382,5 +1383,301 @@ where
                 return text;
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn a_language_a_copy_does_not_hold_is_not_found_whatever_the_files_type() {
+    use bookclerk_library::{AudioStream, FileProbe};
+    let world = world().await;
+    let owner = world
+        .store
+        .edition_file("local", KEY)
+        .await
+        .unwrap()
+        .unwrap()
+        .owner;
+    // An MP3 with one stream: it plays in no language of its own.
+    assert!(world
+        .store
+        .set_edition_file_probe(
+            "local",
+            KEY,
+            &owner,
+            &FileProbe {
+                content_type: "audio/mpeg".into(),
+                bitrate_kbps: None,
+                lossless: false,
+                source_store: None,
+            },
+            &[AudioStream {
+                track_ref: 1,
+                language: Some("en".into()),
+                is_default: true,
+                ..AudioStream::default()
+            }],
+        )
+        .await
+        .unwrap());
+    let (access, _) = sign_in(&world).await;
+    let plain = send(
+        &world,
+        Method::GET,
+        &format!("/player/api/items/{}/file/0", world.item),
+        As::Card(&access),
+        None,
+        &[("range", "bytes=0-3")],
+    )
+    .await;
+    assert_eq!(plain.status, StatusCode::PARTIAL_CONTENT);
+    for language in ["en", "fr"] {
+        let asked = send(
+            &world,
+            Method::GET,
+            &format!("/player/api/items/{}/file/0/{language}", world.item),
+            As::Card(&access),
+            None,
+            &[],
+        )
+        .await;
+        assert_eq!(asked.status, StatusCode::NOT_FOUND, "{language}");
+    }
+}
+
+#[tokio::test]
+async fn apps_hear_the_language_the_patron_last_listened_in() {
+    use bookclerk_library::{AudioStream, ChapterLanguage, FileProbe};
+    use bookclerk_tags::StreamRole;
+    bookclerk_media::replace_pool(bookclerk_media::MediaPool::new(
+        bookclerk_media::MediaPoolConfig {
+            confinement: bookclerk_media::Confinement::Off,
+            ..bookclerk_media::MediaPoolConfig::default()
+        },
+    ));
+    let world = world().await;
+    let scratch = tempfile::tempdir().unwrap();
+    // The item's file holds an English and a Spanish stream.
+    let fixture = scratch.path().join("two.m4b");
+    bookclerk_mp4::fixture::ProgressiveFixture::with_generated_samples(4)
+        .with_more_audio(vec![vec![7; 6]; 2])
+        .write(&fixture)
+        .unwrap();
+    let stored = std::fs::read(&fixture).unwrap();
+    std::fs::write(world._out.path().join(KEY), &stored).unwrap();
+    let owner = world
+        .store
+        .edition_file("local", KEY)
+        .await
+        .unwrap()
+        .unwrap()
+        .owner;
+    let stream = |track_ref: u32, language: &str, role, ms| AudioStream {
+        track_ref,
+        language: Some(language.into()),
+        role,
+        is_default: track_ref == 1,
+        duration_ms: Some(ms),
+        ..AudioStream::default()
+    };
+    assert!(world
+        .store
+        .set_edition_file_probe(
+            "local",
+            KEY,
+            &owner,
+            &FileProbe {
+                content_type: "audio/mp4".into(),
+                bitrate_kbps: None,
+                lossless: false,
+                source_store: None,
+            },
+            &[
+                stream(1, "en", StreamRole::Main, 36_000_000),
+                stream(2, "es", StreamRole::Dub, 40_000_000),
+            ],
+        )
+        .await
+        .unwrap());
+    record_chapters(&world).await;
+    let spanish = ChapterList::new(
+        vec![
+            ChapterInput {
+                title: "Uno".into(),
+                start_ms: 0,
+                depth: 0,
+            },
+            ChapterInput {
+                title: "Dos".into(),
+                start_ms: 900_000,
+                depth: 0,
+            },
+        ],
+        ChapterCheck::Strict,
+    )
+    .unwrap();
+    world
+        .store
+        .record_chapter_claim(
+            &world.item,
+            &ChapterClaimWrite {
+                source: ChapterSource::Processed { input: None },
+                list: spanish,
+                runtime_ms: Some(36_000_000),
+                language: ChapterLanguage::Other("es".into()),
+            },
+        )
+        .await
+        .unwrap();
+    let (access, _) = sign_in(&world).await;
+    let file = format!("/player/api/items/{}/file/0", world.item);
+    let track_of = |bytes: &[u8], name: &str| {
+        let path = scratch.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let parsed = bookclerk_mp4::parse_mp4(&path).expect("a playable file");
+        assert!(parsed.more_audio.is_empty(), "one stream");
+        parsed.audio.track_id
+    };
+
+    // With no position yet, an app hears the default stream on its own.
+    let first = send(&world, Method::GET, &file, As::Card(&access), None, &[]).await;
+    assert_eq!(first.status, StatusCode::OK);
+    assert_ne!(first.bytes, stored, "a view, not the stored file");
+    assert_eq!(track_of(&first.bytes, "en.m4b"), Some(1));
+    let chapters = expanded(&world, &access).await.json();
+    assert_eq!(chapters["media"]["chapters"][0]["title"], "Part One");
+    // A download keeps every stream.
+    let download = send(
+        &world,
+        Method::GET,
+        &format!("{file}/download"),
+        As::Card(&access),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(download.status, StatusCode::OK);
+    assert_eq!(download.bytes, stored);
+
+    // After listening in Spanish on the web, the app plays Spanish, on
+    // the Spanish chapters.
+    let opened = send(
+        &world,
+        Method::POST,
+        "/api/playback/sessions",
+        As::Cookie(&world.riley_cookie),
+        Some(json!({ "edition_id": world.item, "language": "es" })),
+        &[],
+    )
+    .await;
+    assert_eq!(opened.status, StatusCode::OK, "{:?}", opened.json());
+    let session = opened.json()["session_id"].as_str().unwrap().to_owned();
+    let closed = send(
+        &world,
+        Method::POST,
+        &format!("/api/playback/sessions/{session}/close"),
+        As::Cookie(&world.riley_cookie),
+        Some(json!({ "position_ms": 60_000, "listened_ms": 1_000 })),
+        &[],
+    )
+    .await;
+    assert_eq!(closed.status, StatusCode::OK, "{:?}", closed.json());
+    let second = send(&world, Method::GET, &file, As::Card(&access), None, &[]).await;
+    assert_eq!(second.status, StatusCode::OK);
+    assert_eq!(track_of(&second.bytes, "es.m4b"), Some(2));
+    let chapters = expanded(&world, &access).await.json();
+    assert_eq!(chapters["media"]["chapters"][0]["title"], "Uno");
+    let play = send(
+        &world,
+        Method::POST,
+        &format!("/player/api/items/{}/play", world.item),
+        As::Card(&access),
+        Some(json!({})),
+        &[],
+    )
+    .await;
+    assert_eq!(play.status, StatusCode::OK, "{:?}", play.json());
+    // The app's tracks last as long as the Spanish stream.
+    assert_eq!(play.json()["duration"], 40_000.0);
+    let id = play.json()["id"].as_str().unwrap().to_owned();
+    let row = world.store.playback_session(&id).await.unwrap().unwrap();
+    assert_eq!(row.language.as_deref(), Some("es"));
+
+    // Listening in English on the web meanwhile does not change the
+    // stream the app's open session reads its ranges from.
+    let opened = send(
+        &world,
+        Method::POST,
+        "/api/playback/sessions",
+        As::Cookie(&world.riley_cookie),
+        Some(json!({ "edition_id": world.item, "language": "en" })),
+        &[],
+    )
+    .await;
+    let web = opened.json()["session_id"].as_str().unwrap().to_owned();
+    let closed = send(
+        &world,
+        Method::POST,
+        &format!("/api/playback/sessions/{web}/close"),
+        As::Cookie(&world.riley_cookie),
+        Some(json!({ "position_ms": 70_000, "listened_ms": 1_000 })),
+        &[],
+    )
+    .await;
+    assert_eq!(closed.status, StatusCode::OK, "{:?}", closed.json());
+    let third = send(&world, Method::GET, &file, As::Card(&access), None, &[]).await;
+    assert_eq!(track_of(&third.bytes, "still-es.m4b"), Some(2));
+
+    // Each track path names the language its session plays, so two apps
+    // in two languages each keep their own stream.
+    let spanish_url = play.json()["audioTracks"][0]["contentUrl"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(spanish_url, format!("/api/items/{}/file/0/es", world.item));
+    let other = send(
+        &world,
+        Method::POST,
+        &format!("/player/api/items/{}/play", world.item),
+        As::Card(&access),
+        Some(json!({})),
+        &[],
+    )
+    .await;
+    assert_eq!(other.status, StatusCode::OK, "{:?}", other.json());
+    let english_url = other.json()["audioTracks"][0]["contentUrl"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(english_url, format!("/api/items/{}/file/0/en", world.item));
+    for (url, name, track) in [
+        (&spanish_url, "a-es.m4b", Some(2)),
+        (&english_url, "b-en.m4b", Some(1)),
+        (&spanish_url, "a-es-again.m4b", Some(2)),
+    ] {
+        let part = send(
+            &world,
+            Method::GET,
+            &format!("/player{url}"),
+            As::Card(&access),
+            None,
+            &[],
+        )
+        .await;
+        assert_eq!(part.status, StatusCode::OK);
+        assert_eq!(track_of(&part.bytes, name), track);
+    }
+    // A language the file does not hold, or no language at all, is not a
+    // file of the item.
+    for language in ["fr", "EN", "es-MX"] {
+        let missing = send(
+            &world,
+            Method::GET,
+            &format!("{file}/{language}"),
+            As::Card(&access),
+            None,
+            &[],
+        )
+        .await;
+        assert_eq!(missing.status, StatusCode::NOT_FOUND, "{language}");
     }
 }

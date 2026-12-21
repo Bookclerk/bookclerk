@@ -12,8 +12,8 @@
 
 use bookclerk_enrich::ProvidedChapters;
 use bookclerk_library::{
-    ChapterCheck, ChapterClaimWrite, ChapterInput, ChapterList, ChapterSource, EvidenceSource,
-    EvidenceVerdict, LibraryStore, MarkerKind, ProviderQuality,
+    ChapterCheck, ChapterClaimWrite, ChapterInput, ChapterLanguage, ChapterList, ChapterSource,
+    EvidenceSource, EvidenceVerdict, LibraryStore, MarkerKind, ProviderQuality,
 };
 use bookclerk_source::ChapterKind;
 
@@ -152,6 +152,7 @@ pub(crate) fn chapter_claims(evidence: &ChapterEvidence) -> Vec<ChapterClaimWrit
             },
             list,
             runtime_ms: evidence.runtime_ms,
+            language: ChapterLanguage::Edition,
         });
     }
     if let Some(list) = evidence
@@ -165,6 +166,7 @@ pub(crate) fn chapter_claims(evidence: &ChapterEvidence) -> Vec<ChapterClaimWrit
             },
             list,
             runtime_ms: evidence.runtime_ms,
+            language: ChapterLanguage::Edition,
         });
     }
     let provider = evidence.provider.as_ref().and_then(|found| {
@@ -195,6 +197,7 @@ pub(crate) fn chapter_claims(evidence: &ChapterEvidence) -> Vec<ChapterClaimWrit
             },
             list,
             runtime_ms: found.chapters.runtime_ms,
+            language: ChapterLanguage::Edition,
         });
     }
     if let Some(list) = evidence
@@ -208,18 +211,17 @@ pub(crate) fn chapter_claims(evidence: &ChapterEvidence) -> Vec<ChapterClaimWrit
             },
             list,
             runtime_ms: evidence.runtime_ms,
+            language: ChapterLanguage::Edition,
         });
     }
     if let Some(delivered) = &evidence.delivered {
-        if let Some((list, runtime_ms)) = delivered.chapters.clone() {
-            claims.push(ChapterClaimWrite {
-                source: ChapterSource::File {
-                    copy: delivered.source_id.clone(),
-                },
-                list,
-                runtime_ms,
-            });
-        }
+        claims.extend(crate::file_evidence::file_chapter_claims(
+            &delivered.source_id,
+            delivered.chapters.as_ref(),
+            &delivered.stream_chapters,
+            evidence.listed_language.as_deref(),
+            delivered.default_language.as_deref(),
+        ));
     }
     claims.retain(|claim| !claim.list.is_empty());
     claims
@@ -370,6 +372,146 @@ mod tests {
 
         evidence.listing = Some((vec![("One".into(), 0)], ChapterKind::Chapters));
         assert_eq!(evidence.expected().chapter_lists.len(), 2);
+    }
+
+    #[test]
+    fn a_stream_in_another_language_claims_its_own_timeline() {
+        let file = bookclerk_tags::fixtures::multitrack_m4b_with_chapters(
+            &[
+                bookclerk_tags::fixtures::FixtureTrack {
+                    id: 1,
+                    enabled: true,
+                    alt_group: 1,
+                    language: *b"eng",
+                    extended_language: None,
+                    name: None,
+                    dash_role: None,
+                    duration_ms: 60_000,
+                    btrt_bits: None,
+                },
+                bookclerk_tags::fixtures::FixtureTrack {
+                    id: 2,
+                    enabled: false,
+                    alt_group: 1,
+                    language: *b"deu",
+                    extended_language: None,
+                    name: None,
+                    dash_role: None,
+                    duration_ms: 65_000,
+                    btrt_bits: None,
+                },
+                bookclerk_tags::fixtures::FixtureTrack {
+                    id: 3,
+                    enabled: false,
+                    alt_group: 1,
+                    language: *b"eng",
+                    extended_language: None,
+                    name: None,
+                    dash_role: None,
+                    duration_ms: 60_000,
+                    btrt_bits: None,
+                },
+            ],
+            &[
+                (1, &[("One", 0)]),
+                (2, &[("Eins", 0), ("Zwei", 30_000)]),
+                (3, &[("Uno", 0)]),
+            ],
+        );
+        let tags = bookclerk_tags::read_all(&file).expect("record");
+        let evidence = ChapterEvidence {
+            delivered: Some(Delivered {
+                source_id: "delivery-2".into(),
+                stream_chapters: crate::file_evidence::stream_chapters(&tags),
+                ..Delivered::default()
+            }),
+            listed_language: Some("English".into()),
+            ..ChapterEvidence::default()
+        };
+        let claims = chapter_claims(&evidence);
+        // The default English stream's list is the edition's own, the
+        // German stream's is its own claim, and the second English
+        // stream (which playback never picks) claims nothing.
+        let titles = |claim: &ChapterClaimWrite| {
+            claim
+                .list
+                .chapters()
+                .iter()
+                .map(|c| c.title.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(claims.len(), 2);
+        assert_eq!(claims[0].language, ChapterLanguage::Edition);
+        assert_eq!(titles(&claims[0]), ["One"]);
+        assert_eq!(claims[1].language, ChapterLanguage::Other("de".into()));
+        assert_eq!(claims[1].runtime_ms, Some(65_000));
+        assert_eq!(titles(&claims[1]), ["Eins", "Zwei"]);
+        assert!(matches!(
+            &claims[1].source,
+            ChapterSource::File { copy } if copy == "delivery-2"
+        ));
+
+        // With no listed language, the default stream's is the edition's.
+        let unlisted = ChapterEvidence {
+            listed_language: None,
+            delivered: Some(Delivered {
+                default_language: crate::file_evidence::default_language(&tags),
+                ..evidence.delivered.clone().expect("delivered")
+            }),
+            ..ChapterEvidence::default()
+        };
+        let claims = chapter_claims(&unlisted);
+        assert_eq!(claims.len(), 2);
+        assert_eq!(titles(&claims[0]), ["One"]);
+        assert_eq!(claims[1].language, ChapterLanguage::Other("de".into()));
+    }
+
+    #[test]
+    fn a_file_led_by_another_language_keeps_the_editions_own_list() {
+        let track = |id, enabled, language: &[u8; 3]| bookclerk_tags::fixtures::FixtureTrack {
+            id,
+            enabled,
+            alt_group: 1,
+            language: *language,
+            extended_language: None,
+            name: None,
+            dash_role: None,
+            duration_ms: 60_000,
+            btrt_bits: None,
+        };
+        // German comes first, so the file-wide list is German's.
+        let file = bookclerk_tags::fixtures::multitrack_m4b_with_chapters(
+            &[track(1, true, b"deu"), track(2, false, b"eng")],
+            &[(1, &[("Eins", 0)]), (2, &[("One", 0), ("Two", 30_000)])],
+        );
+        let tags = bookclerk_tags::read_all(&file).expect("record");
+        let parts = [crate::file_evidence::FilePart {
+            path: "book.m4b",
+            tags: Some(&tags),
+        }];
+        let evidence = ChapterEvidence {
+            delivered: Some(Delivered {
+                source_id: "delivery-3".into(),
+                chapters: crate::file_evidence::file_chapters(&parts),
+                stream_chapters: crate::file_evidence::stream_chapters(&tags),
+                default_language: crate::file_evidence::default_language(&tags),
+                ..Delivered::default()
+            }),
+            listed_language: Some("English".into()),
+            ..ChapterEvidence::default()
+        };
+        let claims = chapter_claims(&evidence);
+        assert_eq!(claims.len(), 2);
+        let edition = claims
+            .iter()
+            .find(|claim| claim.language == ChapterLanguage::Edition)
+            .expect("the edition's own");
+        assert_eq!(edition.list.chapters()[0].title, "One");
+        let german = claims
+            .iter()
+            .find(|claim| claim.language == ChapterLanguage::Other("de".into()))
+            .expect("German's");
+        assert_eq!(german.list.chapters()[0].title, "Eins");
     }
 
     #[test]

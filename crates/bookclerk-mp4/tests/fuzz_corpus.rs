@@ -9,6 +9,9 @@ use bookclerk_mp4::parse_mp4;
 #[path = "../../../fuzz/oracles/mp4_remux.rs"]
 mod oracle;
 
+#[path = "../../../fuzz/oracles/mp4_stream_view.rs"]
+mod view_oracle;
+
 #[test]
 fn fuzz_corpus_mp4_parse_does_not_panic() {
     let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -32,6 +35,8 @@ fn fuzz_corpus_mp4_parse_does_not_panic() {
             let _ = bookclerk_mp4::extract_mp4a_config(&mp4);
         }
         oracle::check(&path, &output);
+        let data = std::fs::read(&path).expect("read corpus file");
+        view_oracle::check(&data, &path, &output);
         replayed += 1;
     }
     assert!(replayed > 0, "no corpus files under {}", dir.display());

@@ -191,6 +191,11 @@ pub struct PlaybackProgress {
     pub finished_at: Option<DateTime<Utc>>,
     /// When the row last changed.
     pub updated_at: DateTime<Utc>,
+    /// The language of the recording `position` was measured on
+    /// (normalized, `en`); `None` when the files have one stream or the
+    /// player chose none. Files with a stream per language have a timeline
+    /// per language.
+    pub language: Option<String>,
 }
 
 /// One stretch of listening on one player.
@@ -224,6 +229,9 @@ pub struct PlaybackSession {
     pub updated_at: DateTime<Utc>,
     /// When the player closed it; `None` while open.
     pub closed_at: Option<DateTime<Utc>>,
+    /// The language it plays (normalized, `en`) when the edition's files
+    /// hold a stream per language; `None` otherwise.
+    pub language: Option<String>,
 }
 
 /// A place one person marked in one edition.
@@ -259,6 +267,9 @@ pub struct PlaybackEdition {
     /// Its runtime as the catalog states it, to the minute; players
     /// report the exact one once they have loaded the audio.
     pub runtime: Option<PlaybackMs>,
+    /// The language of its expression, normalized (`en`); `None` when the
+    /// catalog does not say or the code is not one the library knows.
+    pub language: Option<String>,
 }
 
 /// A play session to open ([`LibraryStore::open_playback_session`]).
@@ -280,6 +291,24 @@ pub struct NewPlaybackSession<'a> {
     /// The player's own name; at most [`MAX_PLAYER_NAME_BYTES`] bytes are
     /// kept.
     pub client_name: &'a str,
+    /// The language the session plays (normalized, `en`) when the files
+    /// hold a stream per language; `None` otherwise. Its reports record
+    /// it as the language of the person's position.
+    pub language: Option<&'a str>,
+    /// The language of the stream a player that picks none hears (the
+    /// first file's default stream), when `language` is set and that
+    /// stream names one. A stored position with no language was measured
+    /// on that stream, so the open labels such a position with it: a
+    /// session in another language then cannot take it over unheard.
+    pub default_language: Option<&'a str>,
+    /// Where to start instead of the stored position: the stored position
+    /// mapped from another language's timeline, or the start when it
+    /// could not be. `None` starts from the stored position, or from the
+    /// start of a finished edition or of a position the row records in
+    /// another language than `language` (one a report stored after the
+    /// caller read the row). The stored position is left as it is until
+    /// the session's first report.
+    pub start: Option<PlaybackMs>,
 }
 
 /// What a player reports about a playing session
@@ -340,6 +369,7 @@ fn map_progress(m: playback_progress::Model) -> PlaybackProgress {
         started_at: parse_dt(&m.started_at),
         finished_at: parse_dt_opt(m.finished_at.as_deref()),
         updated_at: parse_dt(&m.updated_at),
+        language: Some(m.language).filter(|code| !code.is_empty()),
     }
 }
 
@@ -360,6 +390,7 @@ pub(super) fn map_session(m: playback_sessions::Model) -> PlaybackSession {
         started_at: parse_dt(&m.started_at),
         updated_at: parse_dt(&m.updated_at),
         closed_at: parse_dt_opt(m.closed_at.as_deref()),
+        language: Some(m.language).filter(|code| !code.is_empty()),
     }
 }
 
@@ -706,11 +737,15 @@ impl LibraryStore {
         else {
             return Ok(None);
         };
-        let work_id = expressions::Entity::find_by_id(edition.expression_id)
+        let expression = expressions::Entity::find_by_id(edition.expression_id)
             .one(&self.db)
             .await
-            .map_err(LibraryError::Orm)?
-            .map(|expression| expression.work_id);
+            .map_err(LibraryError::Orm)?;
+        let language = expression
+            .as_ref()
+            .and_then(|expression| expression.language.as_deref())
+            .and_then(bookclerk_resolve::language::normalize_language);
+        let work_id = expression.map(|expression| expression.work_id);
         let runtime = edition
             .duration_minutes
             .and_then(|minutes| u64::try_from(minutes).ok())
@@ -722,6 +757,7 @@ impl LibraryStore {
             work_id,
             title: edition.title,
             runtime,
+            language,
         }))
     }
 
@@ -930,48 +966,108 @@ impl LibraryStore {
                     batch::text(&now),
                 ],
             ),
+        ];
+        // A place stored before positions named their language was
+        // measured on the default stream: say so, so that the guard in
+        // `sync_playback_session` keeps it from a language only looked at.
+        // Only for a session that plays a language: a file with one stream
+        // records none and goes on matching an unlabelled place.
+        if let (Some(_), Some(default)) = (new.language, new.default_language) {
+            statements.push(batch::exec(
+                "UPDATE playback_progress SET language = ? \
+                 WHERE user_id = ? AND edition_id = ? AND COALESCE(language, '') = ''",
+                vec![
+                    batch::text(default),
+                    batch::int(new.user_id),
+                    batch::text(new.edition_id),
+                ],
+            ));
+        }
+        statements.extend([
             // The start is decided from the row as this statement finds
             // it, not from an earlier read, so a report landing just
             // before the batch is where the session starts: a finished
             // edition starts over, any other goes on from its position.
+            match new.start {
+                None => batch::exec(
+                    "UPDATE playback_progress SET \
+                     position_ms = CASE WHEN is_finished = 1 THEN 0 ELSE position_ms END, \
+                     position_changed_at = CASE WHEN is_finished = 1 AND position_ms <> 0 \
+                     THEN ? ELSE position_changed_at END, \
+                     is_finished = 0, updated_at = ? \
+                     WHERE user_id = ? AND edition_id = ?",
+                    vec![
+                        batch::text(&now),
+                        batch::text(&now),
+                        batch::int(new.user_id),
+                        batch::text(new.edition_id),
+                    ],
+                ),
+                // A start from another timeline: the stored position is
+                // that timeline's until the session's first report.
+                Some(_) => batch::exec(
+                    "UPDATE playback_progress SET is_finished = 0, updated_at = ? \
+                     WHERE user_id = ? AND edition_id = ?",
+                    vec![
+                        batch::text(&now),
+                        batch::int(new.user_id),
+                        batch::text(new.edition_id),
+                    ],
+                ),
+            },
             batch::exec(
-                "UPDATE playback_progress SET \
-                 position_ms = CASE WHEN is_finished = 1 THEN 0 ELSE position_ms END, \
-                 position_changed_at = CASE WHEN is_finished = 1 AND position_ms <> 0 \
-                 THEN ? ELSE position_changed_at END, \
-                 is_finished = 0, updated_at = ? \
-                 WHERE user_id = ? AND edition_id = ?",
-                vec![
-                    batch::text(&now),
-                    batch::text(&now),
-                    batch::int(new.user_id),
-                    batch::text(new.edition_id),
-                ],
-            ),
-            batch::exec(
-                "INSERT INTO playback_sessions \
-                 (id, user_id, edition_id, serving_node_id, destination, files_digest, \
-                  client_kind, client_name, start_position_ms, position_ms, listened_ms, \
-                  started_at, updated_at) \
-                 SELECT ?, ?, ?, ?, ?, ?, ?, ?, position_ms, position_ms, 0, ?, ? \
-                 FROM playback_progress WHERE user_id = ? AND edition_id = ?",
-                vec![
-                    batch::text(&id),
-                    batch::int(new.user_id),
-                    batch::text(new.edition_id),
-                    batch::text(new.serving_node_id),
-                    batch::text(new.destination),
-                    batch::text(new.files_digest),
-                    batch::text(new.client_kind.as_str()),
-                    batch::text(client_name),
-                    batch::text(&now),
-                    batch::text(&now),
-                    batch::int(new.user_id),
-                    batch::text(new.edition_id),
-                ],
+                &format!(
+                    "INSERT INTO playback_sessions \
+                     (id, user_id, edition_id, serving_node_id, destination, files_digest, \
+                      client_kind, client_name, start_position_ms, position_ms, listened_ms, \
+                      started_at, updated_at, language) \
+                     SELECT ?, ?, ?, ?, ?, ?, ?, ?, {start}, {start}, 0, ?, ?, ? \
+                     FROM playback_progress WHERE user_id = ? AND edition_id = ?",
+                    // A position a report measured in another language
+                    // since the caller chose this one is not this
+                    // timeline's: the session starts at the beginning.
+                    start = match (new.start, new.language) {
+                        (Some(_), _) => "?",
+                        (None, Some(_)) => {
+                            "CASE WHEN language = ? OR language = '' THEN position_ms ELSE 0 END"
+                        }
+                        (None, None) => "position_ms",
+                    },
+                ),
+                {
+                    let mut binds = vec![
+                        batch::text(&id),
+                        batch::int(new.user_id),
+                        batch::text(new.edition_id),
+                        batch::text(new.serving_node_id),
+                        batch::text(new.destination),
+                        batch::text(new.files_digest),
+                        batch::text(new.client_kind.as_str()),
+                        batch::text(client_name),
+                    ];
+                    match (new.start, new.language) {
+                        (Some(start), _) => {
+                            binds.push(batch::int(start.stored()));
+                            binds.push(batch::int(start.stored()));
+                        }
+                        (None, Some(language)) => {
+                            binds.push(batch::text(language));
+                            binds.push(batch::text(language));
+                        }
+                        (None, None) => {}
+                    }
+                    binds.extend([
+                        batch::text(&now),
+                        batch::text(&now),
+                        batch::text(new.language.unwrap_or_default()),
+                        batch::int(new.user_id),
+                        batch::text(new.edition_id),
+                    ]);
+                    binds
+                },
             ),
             bump(LiveTopic::Playback),
-        ];
+        ]);
         statements.extend(person_change(
             new.user_id,
             PersonKind::Progress,
@@ -984,6 +1080,39 @@ impl LibraryStore {
         self.playback_session(&id)
             .await?
             .ok_or_else(|| LibraryError::Other(anyhow::anyhow!("the play session was not stored")))
+    }
+
+    /// The language of a person's newest open session of an edition on a
+    /// player of `kind`: what that player is playing now, so a file it
+    /// reads in ranges keeps one language however the stored position
+    /// moves meanwhile.
+    ///
+    /// # Returns
+    ///
+    /// `None` when no such session is open; `Some(None)` for one that
+    /// plays no language.
+    ///
+    /// # Errors
+    ///
+    /// Returns the read error.
+    pub async fn open_session_language(
+        &self,
+        user_id: i64,
+        edition_id: &str,
+        kind: PlayerKind,
+    ) -> Result<Option<Option<String>>> {
+        use playback_sessions::Column as S;
+        Ok(playback_sessions::Entity::find()
+            .filter(S::UserId.eq(user_id))
+            .filter(S::EditionId.eq(edition_id))
+            .filter(S::ClientKind.eq(kind.as_str()))
+            .filter(S::ClosedAt.is_null())
+            .order_by_desc(S::StartedAt)
+            .order_by_desc(S::Id)
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?
+            .map(|row| Some(row.language).filter(|language| !language.is_empty())))
     }
 
     /// One play session by id.
@@ -1032,19 +1161,40 @@ impl LibraryStore {
         }
         let now = now_str();
         let open_session = SESSION_MOVED;
+        // A position kept in another language, or in none (measured on a
+        // stream that names no language, or stored before positions named
+        // theirs and not labelled by an open since), stays until this
+        // session has been listened to: a language the listener only
+        // looked at (opened paused, then left) does not take the place
+        // over. A place at the start has nothing to lose.
+        let listened_in_language = "(COALESCE(language, '') = ? OR position_ms = 0 \
+             OR EXISTS (SELECT 1 FROM playback_sessions WHERE id = ? AND listened_ms > 0))";
         // Whether the report finishes the edition is decided by the
         // progress update from the row as it finds it: the runtime is the
         // report's, else the row's (which an overlapping report may just
         // have stored), and only an unfinished row is finished.
+        // The row's runtime stands in only when it was measured in the
+        // session's language: another recording's length says nothing
+        // about this one's end.
+        let language = session.language.as_deref().unwrap_or_default();
+        let stored_duration = "CASE WHEN language = ? THEN duration_ms END";
         let (reaches, reaches_binds) = reaches_end_sql(
             &SqlOperand {
                 sql: "?".into(),
                 binds: vec![batch::int(sync.position.stored())],
             },
-            &SqlOperand::bound_or(sync.duration, "duration_ms"),
+            &SqlOperand {
+                sql: format!("COALESCE(?, {stored_duration})"),
+                binds: vec![ms_opt(sync.duration), batch::text(language)],
+            },
         );
         let finishes = format!("is_finished = 0 AND {reaches}");
-        let mut progress_binds = vec![batch::int(sync.position.stored()), ms_opt(sync.duration)];
+        let mut progress_binds = vec![
+            batch::int(sync.position.stored()),
+            batch::text(language),
+            ms_opt(sync.duration),
+            batch::text(language),
+        ];
         progress_binds.extend(reaches_binds.iter().cloned());
         progress_binds.extend(reaches_binds.iter().cloned());
         progress_binds.extend([
@@ -1056,6 +1206,8 @@ impl LibraryStore {
             batch::text(&session.edition_id),
             batch::text(&session.id),
             batch::text(&now),
+            batch::text(language),
+            batch::text(&session.id),
         ]);
         let mut statements = vec![
             // The person may have forgotten their progress while the
@@ -1102,14 +1254,15 @@ impl LibraryStore {
             // session moved in this batch.
             batch::exec(
                 &format!(
-                    "UPDATE playback_progress SET position_ms = ?, \
-                     duration_ms = COALESCE(?, duration_ms), \
+                    "UPDATE playback_progress SET position_ms = ?, language = ?, \
+                     duration_ms = COALESCE(?, {stored_duration}), \
                      is_finished = CASE WHEN {finishes} THEN 1 ELSE is_finished END, \
                      finished_at = CASE WHEN {finishes} THEN ? ELSE finished_at END, \
                      position_changed_at = CASE WHEN position_ms = ? \
                      THEN position_changed_at ELSE ? END, \
                      updated_at = ? \
-                     WHERE user_id = ? AND edition_id = ? AND {open_session}"
+                     WHERE user_id = ? AND edition_id = ? AND {open_session} \
+                     AND {listened_in_language}"
                 ),
                 progress_binds,
             ),

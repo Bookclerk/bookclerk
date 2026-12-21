@@ -456,6 +456,10 @@ desktop/player-nowplaying--finished--dark.png 8d05420908dfd07e138cb0fc8cc825be24
 
 desktop/player-nowplaying--finished--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
+desktop/player-nowplaying--in-two-languages--dark.png a96bf5fa3c9eceaff34d332a8e7a63eace0fa446
+
+desktop/player-nowplaying--in-two-languages--light.png a96bf5fa3c9eceaff34d332a8e7a63eace0fa446
+
 desktop/player-nowplaying--loading--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 desktop/player-nowplaying--loading--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
@@ -1271,6 +1275,10 @@ phone/pages-notfoundpage--default--light.png 8d05420908dfd07e138cb0fc8cc825be243
 phone/player-nowplaying--finished--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
 
 phone/player-nowplaying--finished--light.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+
+phone/player-nowplaying--in-two-languages--dark.png a96bf5fa3c9eceaff34d332a8e7a63eace0fa446
+
+phone/player-nowplaying--in-two-languages--light.png a96bf5fa3c9eceaff34d332a8e7a63eace0fa446
 
 phone/player-nowplaying--loading--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
 
