@@ -4,6 +4,7 @@ import type { Bookmark, PlaybackProgress, PlaybackReport, PlaybackSession } from
 import {
   Player,
   SKIP_MS,
+  LANGUAGE_SWITCH_FAILED,
   SWITCH_WAIT_MS,
   SYNC_EVERY_MS,
   playbackErrorText,
@@ -382,6 +383,40 @@ describe("Player", () => {
     await w.player.play({ ...TARGET, editionId: "ed2" });
     expect(w.asked.open).toEqual([null, "es", null]);
     expect(w.player.state.sleepAt).toBeNull();
+  });
+
+  it("stays in its language when the close before a switch fails", async () => {
+    const w = world({ startMs: 90_000, languages: ["en", "es"] });
+    await w.player.play(TARGET);
+    w.audio.ready(3600);
+    await settle();
+    w.player.pause();
+    await settle();
+    // A seek the server has not heard of yet; only the close carries it.
+    w.player.seek(120_000);
+    w.failures.close = new Error("offline");
+    await w.player.setLanguage("es");
+    expect(w.asked.open).toEqual([null]);
+    expect(w.player.state.status).toBe("error");
+    expect(w.player.state.error).toBe(LANGUAGE_SWITCH_FAILED);
+    // Play goes on in English, from the place the listener chose.
+    w.failures.close = undefined;
+    await w.player.play(TARGET);
+    expect(w.asked.open).toEqual([null, "en"]);
+    w.audio.ready(3600);
+    expect(w.audio.currentTime).toBe(120);
+  });
+
+  it("does not switch language on a close that never answers", async () => {
+    const w = world({ startMs: 90_000, languages: ["en", "es"] });
+    await w.player.play(TARGET);
+    w.audio.ready(3600);
+    await settle();
+    w.holds.close = new Promise<void>(() => {});
+    w.holds.switchWait = Promise.resolve();
+    await w.player.setLanguage("es");
+    expect(w.asked.open).toEqual([null]);
+    expect(w.player.state.error).toBe(LANGUAGE_SWITCH_FAILED);
   });
 
   it("reports the position every fifteen seconds and when paused", async () => {

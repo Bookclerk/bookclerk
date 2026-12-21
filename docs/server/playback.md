@@ -100,9 +100,11 @@ and plays one language at a time:
   when both languages have chapter lists of the same length; otherwise it
   starts at the beginning. Either way the answer's `moved_from` says
   where the caller was, and whether `position_ms` is that place
-  (`mapped`). The stored position changes with the session's first
-  report, and a report that states no running time keeps the stored one
-  only when it was measured in the same language.
+  (`mapped`). A position in another language is replaced only by a
+  report of a session that has been listened to (`listened_ms` above
+  zero): a session opened in a language and closed unheard leaves the
+  stored place as it was. A report that states no running time keeps the
+  stored one only when it was measured in the same language.
 - Chapters are kept per language. A store's, a provider's and an
   Administrator's chapters belong to the edition's own language. A
   delivered or uploaded file whose streams each name a chapter track

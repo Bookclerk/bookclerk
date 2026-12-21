@@ -206,6 +206,13 @@ export const CLOSE_WAIT_MS = 2000;
  */
 export const SWITCH_WAIT_MS = 5000;
 
+/**
+ * What the listener reads when a change of language could not store the
+ * place it left, so the book stayed in its language.
+ */
+export const LANGUAGE_SWITCH_FAILED =
+  "Your place could not be saved, so the language did not change. Press play to go on.";
+
 /** Milliseconds one skip button moves. */
 export const SKIP_MS = 30_000;
 
@@ -333,7 +340,7 @@ export class Player {
   /** The replacement of a failed session under way; `null` with none. */
   private recovery: Promise<void> | null = null;
   /** Closes not yet answered, so a later stop can wait for them too. */
-  private readonly closing = new Set<Promise<void>>();
+  private readonly closing = new Set<Promise<boolean>>();
   /**
    * One function per close still waiting for reports; calling it sends that
    * close at once, as a `keepalive` request.
@@ -454,10 +461,11 @@ export class Player {
     if (this.retired || !target || !this.session) return;
     if (language === this.state.language || !this.state.languages.includes(language)) return;
     const playing = this.state.status === "playing";
+    const handoff = { language: this.state.language, positionMs: this.state.positionMs };
     this.claims += 1;
     this.picked = language;
     // The same book goes on, so its sleep timer does too.
-    await this.begin(target, null, playing, this.state.sleepAt);
+    await this.begin(target, null, playing, this.state.sleepAt, handoff);
   }
 
   /**
@@ -469,12 +477,17 @@ export class Player {
    *   listener left it.
    * @param play - False to load the book paused.
    * @param sleepAt - The sleep timer to keep; `null` clears it.
+   * @param handoff - For a change of language, the language and place
+   *   being left. The server maps the place it stored, so the new session
+   *   opens only once the close has stored this one; when the close fails,
+   *   the book stays in the language it was in, at this place.
    */
   private async begin(
     target: PlayTarget,
     startMs: number | null = null,
     play = true,
     sleepAt: number | null = null,
+    handoff: { language: string | null; positionMs: number } | null = null,
   ): Promise<void> {
     // Everything that decides which request is the latest happens before
     // the first await, so a slow close of the book before cannot let an
@@ -486,8 +499,19 @@ export class Player {
     this.set({ ...idle(this.state.speed), status: "loading", target, sleepAt });
     // The close goes first so the server sees the books in order, but one
     // that does not answer must not keep the next book from starting.
-    await Promise.race([closing, this.deps.wait(SWITCH_WAIT_MS)]);
+    // A change of language waits for its close as long as another book
+    // would, and a close that has not answered by then counts as failed.
+    const waited = this.deps.wait(SWITCH_WAIT_MS).then(() => false);
+    const stored = await Promise.race([closing, waited]);
     if (generation !== this.generation) return;
+    if (handoff && !stored) {
+      // Mapping the older stored place would lose this one: play goes on
+      // from here in the language that was playing.
+      this.picked = handoff.language;
+      this.resumeMs = handoff.positionMs;
+      this.set({ status: "error", error: LANGUAGE_SWITCH_FAILED });
+      return;
+    }
     try {
       const session = await this.deps.open(target.editionId, this.picked);
       if (generation !== this.generation) {
@@ -779,15 +803,16 @@ export class Player {
    * @param meter - The listened time of the stretch that ended.
    * @param body - The close report.
    * @param keepalive - True while the page is going away.
-   * @returns Settles when the close was answered or failed.
+   * @returns Settles when the close was answered or failed: true when
+   *   the server took it.
    */
   private end(
     session: PlaybackSession,
     meter: Meter,
     body: PlaybackReport,
     keepalive: boolean,
-  ): Promise<void> {
-    const closing: Promise<void> = this.finish(session, meter, body, keepalive).finally(() => {
+  ): Promise<boolean> {
+    const closing: Promise<boolean> = this.finish(session, meter, body, keepalive).finally(() => {
       this.closing.delete(closing);
     });
     this.closing.add(closing);
@@ -804,13 +829,14 @@ export class Player {
    * @param meter - The listened time of the stretch that ended.
    * @param body - The close report; its listened time is filled in here.
    * @param keepalive - True while the page is going away, which cannot wait.
+   * @returns True when the server took the close.
    */
   private async finish(
     session: PlaybackSession,
     meter: Meter,
     body: PlaybackReport,
     keepalive: boolean,
-  ): Promise<void> {
+  ): Promise<boolean> {
     let urgent = keepalive;
     if (!keepalive && meter.pending.size > 0) {
       // The page may go away during the wait; then this close cannot wait
@@ -829,8 +855,10 @@ export class Player {
     body.listened_ms = Math.round(Math.max(0, meter.listened - meter.reserved));
     try {
       await this.deps.close(session.session_id, body, urgent);
+      return true;
     } catch {
       // The last periodic report stands.
+      return false;
     }
   }
 
@@ -1153,8 +1181,9 @@ export class Player {
    * only: the next book does not wait on closes of books before the last.
    *
    * @param keepalive - True while the page is going away.
+   * @returns True when nothing was loaded or the server took the close.
    */
-  private async unload(keepalive = false): Promise<void> {
+  private async unload(keepalive = false): Promise<boolean> {
     const session = this.session;
     this.generation += 1;
     this.claims += 1;
@@ -1165,7 +1194,7 @@ export class Player {
     this.resumeMs = null;
     if (!session) {
       if (this.state.status !== "idle") this.set(idle(this.state.speed));
-      return;
+      return true;
     }
     this.tick();
     const body = this.reportBody();
@@ -1178,6 +1207,6 @@ export class Player {
     this.meter = emptyMeter();
     this.tickedAt = null;
     this.pendingSeekMs = null;
-    await this.end(session, meter, body, keepalive);
+    return this.end(session, meter, body, keepalive);
   }
 }

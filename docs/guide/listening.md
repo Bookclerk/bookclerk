@@ -37,7 +37,9 @@ book has, else the book's own language.
 When you pick another language, playback goes on from the same point of
 the same chapter. If the two languages' chapters don't line up, the new
 language starts from the beginning and the view says so; your place in
-the other language stays saved until you listen in the new one.
+the other language stays saved until you listen in the new one. If
+Bookclerk can't save your place when you switch, the language doesn't
+change and the view says so; press play to go on where you were.
 
 ## Hear a sample
 

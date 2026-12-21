@@ -1004,6 +1004,29 @@ async fn a_position_keeps_the_language_it_was_measured_in_under_every_profile() 
             "{name}"
         );
 
+        // Spanish only looked at (opened paused, closed without listening)
+        // does not take the English place over, even if it was moved.
+        let peek = open_in(&store, user, &edition, "es", Some(ms(0))).await;
+        store
+            .sync_playback_session(
+                &peek,
+                Some(&work),
+                &PlaybackSync {
+                    listened: ms(0),
+                    ..report(30_000)
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let kept = store
+            .playback_progress(user, &edition)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept.position, ms(600_000), "{name}");
+        assert_eq!(kept.language.as_deref(), Some("en"), "{name}");
+
         // Spanish starts where the English place maps to; the stored
         // position stays English until Spanish reports.
         let spanish = open_in(&store, user, &edition, "es", Some(ms(540_000))).await;

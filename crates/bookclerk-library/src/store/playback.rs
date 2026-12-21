@@ -1137,6 +1137,11 @@ impl LibraryStore {
         }
         let now = now_str();
         let open_session = SESSION_MOVED;
+        // A position kept in another language stays until this session has
+        // been listened to: a language the listener only looked at (opened
+        // paused, then left) does not take the place over.
+        let listened_in_language = "(COALESCE(language, '') IN ('', ?) \
+             OR EXISTS (SELECT 1 FROM playback_sessions WHERE id = ? AND listened_ms > 0))";
         // Whether the report finishes the edition is decided by the
         // progress update from the row as it finds it: the runtime is the
         // report's, else the row's (which an overlapping report may just
@@ -1174,6 +1179,8 @@ impl LibraryStore {
             batch::text(&session.edition_id),
             batch::text(&session.id),
             batch::text(&now),
+            batch::text(language),
+            batch::text(&session.id),
         ]);
         let mut statements = vec![
             // The person may have forgotten their progress while the
@@ -1227,7 +1234,8 @@ impl LibraryStore {
                      position_changed_at = CASE WHEN position_ms = ? \
                      THEN position_changed_at ELSE ? END, \
                      updated_at = ? \
-                     WHERE user_id = ? AND edition_id = ? AND {open_session}"
+                     WHERE user_id = ? AND edition_id = ? AND {open_session} \
+                     AND {listened_in_language}"
                 ),
                 progress_binds,
             ),
