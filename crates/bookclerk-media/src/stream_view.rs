@@ -53,8 +53,8 @@ const MDAT_HEADER_BYTES: u64 = 16;
 /// [`MediaError::Io`] when `source` fails, and an MP4 error when the
 /// file's first box is not `ftyp`, a box header is malformed, the file
 /// has more than [`MAX_TOP_LEVEL_BOXES`] top-level boxes before its
-/// `moov`, holds no `moov`, or the two boxes are over
-/// [`MAX_STREAM_VIEW_INPUT_BYTES`].
+/// `moov`, holds no `moov`, or the two boxes are over the 64 MiB the
+/// worker reads for a stream view.
 pub async fn header_boxes<S: RangeSource>(size: u64, source: &S) -> Result<Vec<u8>> {
     let mut ftyp: Option<Vec<u8>> = None;
     let mut at = 0u64;
