@@ -34,6 +34,16 @@
 //! here, by the same code a copy download uses
 //! ([`crate::node_api::copies::serve_file`]).
 //!
+//! **Languages.** A copy whose files hold a stream per language (an MP4
+//! kept with every audio track) plays one language at a time
+//! ([`crate::playback_languages`]): the manifest names the languages, a
+//! session records the one it plays, and each of its tracks is served as
+//! the single-stream view of that language's stream
+//! ([`crate::stream_views`]). The listener's position records the
+//! language it was measured in; a session in another language starts at
+//! the same point of the same chapter, or at the start when the two
+//! languages' chapters cannot be matched.
+//!
 //! The session cookie is the credential on every route, the stream route
 //! included, so an `<audio>` element on the app's own origin plays with no
 //! token in a URL.
@@ -61,6 +71,7 @@ use crate::http_error::ErrorMessage;
 use crate::library_works::{caller_scope, caller_user_id, read_failed, require_in_scope};
 use crate::node_api::copies::serve_file;
 use crate::node_api::uploads::{owner_destinations, OwnerDestination};
+use crate::playback_languages::{chapters_in, map_by_chapter, CopyLanguages};
 
 /// Seconds after its last report that a session still streams. A player
 /// reports every few seconds while it plays; one silent for a day opens a
@@ -305,6 +316,11 @@ pub(crate) struct ProgressJson {
     /// When the progress last changed (RFC 3339).
     #[schema(example = "2026-11-19T09:02:41+00:00")]
     updated_at: String,
+    /// The language of the recording the position was measured in, when
+    /// the edition's files hold a stream per language (`en`); null
+    /// otherwise.
+    #[schema(example = json!(null))]
+    language: Option<String>,
 }
 
 /// The wire form of a progress row.
@@ -318,6 +334,7 @@ fn progress_json(progress: PlaybackProgress, work_id: Option<String>) -> Progres
         started_at: progress.started_at.to_rfc3339(),
         finished_at: progress.finished_at.map(|at| at.to_rfc3339()),
         updated_at: progress.updated_at.to_rfc3339(),
+        language: progress.language,
     }
 }
 
@@ -423,9 +440,100 @@ pub struct PlaybackManifestJson {
     progress: Option<ProgressJson>,
     /// The caller's bookmarks, in timeline order.
     bookmarks: Vec<BookmarkJson>,
-    /// The chapters the edition plays, in pre-order, each ending where the
-    /// next starts and the last at `duration_ms`; empty when it has none.
+    /// The chapters the edition plays in `language`, in pre-order, each
+    /// ending where the next starts and the last at `duration_ms`; empty
+    /// when it has none in that language.
     chapters: Vec<bookclerk_library::ChapterSpan>,
+    /// The languages the caller can choose between (normalized codes,
+    /// `en`), the files' default first: only when this node's copy holds
+    /// a stream per language; empty otherwise, and a player shows no
+    /// choice.
+    #[schema(example = json!(["en", "es"]))]
+    languages: Vec<String>,
+    /// The language a session would play and `duration_ms` and `chapters`
+    /// describe: the `language` asked for, else the one the caller's
+    /// position is in, else the edition's own, else the files' default.
+    /// Null when `languages` is empty.
+    #[schema(example = "en")]
+    language: Option<String>,
+}
+
+/// Query string of `GET /api/library/editions/{id}/playback`.
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+#[doc(hidden)]
+pub struct ManifestQuery {
+    /// The language to describe, one of the manifest's `languages`; one
+    /// the copy does not hold reads as left out.
+    #[param(example = "es")]
+    language: Option<String>,
+}
+
+/// The duration and chapters a copy plays in `language`.
+///
+/// # Arguments
+///
+/// * `copy` - The copy's destination and keys; `None` when this node has
+///   none.
+/// * `languages` - What the copy holds.
+/// * `language` - The language chosen; `None` for a copy without a choice.
+/// * `stored` - The listener's progress, whose reported runtime stands
+///   when it was measured in `language`.
+///
+/// # Errors
+///
+/// Returns the read error.
+async fn timeline(
+    library: &LibraryStore,
+    edition: &PlaybackEdition,
+    copy: Option<(&str, &[String])>,
+    languages: &CopyLanguages,
+    language: Option<&str>,
+    stored: Option<&PlaybackProgress>,
+) -> Result<(Option<PlaybackMs>, Vec<bookclerk_library::ChapterSpan>), LibraryError> {
+    let reported = stored
+        .filter(|progress| language.is_none() || progress.language.as_deref() == language)
+        .and_then(|progress| progress.duration);
+    let duration = reported
+        .or_else(|| {
+            language
+                .and_then(|language| languages.duration_ms(Some(language)))
+                .and_then(PlaybackMs::new)
+        })
+        .or(edition.runtime);
+    let chapters = chapters_in(
+        library,
+        &edition.edition_id,
+        copy,
+        &languages.chapter_language(language, edition),
+    )
+    .await?
+    .map(|resolved| {
+        let end = duration.map(PlaybackMs::get).or(resolved.runtime_ms);
+        resolved.list.spans(end)
+    })
+    .unwrap_or_default();
+    Ok((duration, chapters))
+}
+
+/// A `language` query or body value as a normalized code: 2 or 3
+/// lowercase ASCII letters.
+///
+/// # Errors
+///
+/// A 400 for anything else.
+fn language_param(language: Option<String>) -> Result<Option<String>, PlaybackError> {
+    match language {
+        Some(code)
+            if !(2..=3).contains(&code.len()) || !code.bytes().all(|b| b.is_ascii_lowercase()) =>
+        {
+            Err(refuse(
+                StatusCode::BAD_REQUEST,
+                "language must be 2 or 3 lowercase letters",
+            ))
+        }
+        other => Ok(other),
+    }
 }
 
 /// Reads whether and what the caller may play of an edition, with their
@@ -433,9 +541,10 @@ pub struct PlaybackManifestJson {
 #[utoipa::path(
     get,
     path = "/api/library/editions/{id}/playback",
-    params(("id" = String, Path, description = "Edition id (an `id` in a work's `editions`).")),
+    params(("id" = String, Path, description = "Edition id (an `id` in a work's `editions`)."), ManifestQuery),
     responses(
         (status = 200, description = "What the caller may play, and where they are.", body = PlaybackManifestJson),
+        (status = 400, description = "The language is not 2 or 3 lowercase letters.", body = ErrorMessage, example = json!({"error": "language must be 2 or 3 lowercase letters"})),
         (status = 401, description = "The session ended.", body = ErrorMessage, example = json!({"error": "sign in again"})),
         (status = 403, description = "The session has no library user.", body = ErrorMessage, example = json!({"error": "this session has no library user to keep listening state for"})),
         (status = 404, description = "No such edition.", body = ErrorMessage, example = json!({"error": "edition 5d2c8e1a-7b3f-4a6e-9c0d-1e2f3a4b5c6d not found"})),
@@ -446,8 +555,10 @@ pub(crate) async fn get_edition_playback(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
+    Query(query): Query<ManifestQuery>,
 ) -> Result<Json<PlaybackManifestJson>, PlaybackError> {
     const ROUTE: &str = "GET /api/library/editions/{id}/playback";
+    let asked = language_param(query.language)?;
     let user_id = listener(&state, &headers).await?;
     let library = state.library_snapshot().await;
     let edition = edition_in_scope(&state, &library, &headers, &id, ROUTE).await?;
@@ -481,26 +592,37 @@ pub(crate) async fn get_edition_playback(
         .list_bookmarks(user_id, &edition.edition_id)
         .await
         .map_err(|err| read_failed(ROUTE, &err))?;
-    let duration = progress
+    let copy = copy
         .as_ref()
-        .and_then(|progress| progress.duration)
-        .or(edition.runtime);
-    let chapters = match &copy {
+        .map(|(destination, keys)| (destination.as_str(), keys.as_slice()));
+    let languages = match copy {
         Some((destination, keys)) => {
-            library
-                .chapters_for_copy(&edition.edition_id, destination, keys)
+            CopyLanguages::read(&library, &edition.edition_id, destination, keys)
                 .await
+                .map_err(|err| read_failed(ROUTE, &err))?
         }
-        None => library.edition_chapters(&edition.edition_id).await,
-    }
-    .map_err(|err| read_failed(ROUTE, &err))?
-    .map(|resolved| {
-        let end = duration.map(PlaybackMs::get).or(resolved.runtime_ms);
-        resolved.list.spans(end)
-    })
-    .unwrap_or_default();
+        None => CopyLanguages::default(),
+    };
+    let language = languages.choose(
+        asked.as_deref(),
+        progress.as_ref().and_then(|p| p.language.as_deref()),
+        &[],
+        edition.language.as_deref(),
+    );
+    let (duration, chapters) = timeline(
+        &library,
+        &edition,
+        copy,
+        &languages,
+        language.as_deref(),
+        progress.as_ref(),
+    )
+    .await
+    .map_err(|err| read_failed(ROUTE, &err))?;
     Ok(Json(PlaybackManifestJson {
         chapters,
+        languages: languages.languages().to_vec(),
+        language,
         playable: !tracks.is_empty(),
         duration_ms: duration.map(PlaybackMs::get),
         tracks,
@@ -538,6 +660,37 @@ pub struct SessionJson {
     /// and the player opens a new one.
     #[schema(example = 86_400)]
     idle_secs: i64,
+    /// The language the session plays, one of `languages`; null when the
+    /// files hold one stream each. Read the manifest with this `language`
+    /// for the chapters it plays.
+    #[schema(example = "es")]
+    language: Option<String>,
+    /// The languages a new session could play instead (see the
+    /// manifest); empty when there is no choice.
+    #[schema(example = json!(["en", "es"]))]
+    languages: Vec<String>,
+    /// Set when the caller's position was measured in another language:
+    /// where it was, and whether `position_ms` is that place mapped by
+    /// chapter or the start of the recording.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    moved_from: Option<LanguageMoveJson>,
+}
+
+/// Where a session's listener was in another language.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[doc(hidden)]
+pub struct LanguageMoveJson {
+    /// The language the stored position was measured in.
+    #[schema(example = "en")]
+    language: String,
+    /// The stored position, on that language's timeline.
+    #[schema(example = 754_000)]
+    position_ms: u64,
+    /// True when `position_ms` of the session is the same point of the
+    /// same chapter; false when the two languages' chapters could not be
+    /// matched and the session starts at the beginning.
+    #[schema(example = true)]
+    mapped: bool,
 }
 
 /// Opens a play session for the caller.
@@ -547,7 +700,7 @@ pub struct SessionJson {
     request_body = OpenSessionBody,
     responses(
         (status = 200, description = "The session, its tracks and where to start.", body = SessionJson),
-        (status = 400, description = "The edition id is empty or over 128 bytes.", body = ErrorMessage, example = json!({"error": "edition_id must be 1 to 128 bytes"})),
+        (status = 400, description = "The edition id is empty or over 128 bytes, the language is not 2 or 3 lowercase letters, or `preferred_languages` holds more than 8 tags or one over 35 bytes.", body = ErrorMessage, example = json!({"error": "edition_id must be 1 to 128 bytes"})),
         (status = 413, description = "The body is over 4096 bytes.", body = ErrorMessage, example = json!({"error": "the body is at most 4096 bytes"})),
         (status = 401, description = "The session ended.", body = ErrorMessage, example = json!({"error": "sign in again"})),
         (status = 403, description = "The session has no library user.", body = ErrorMessage, example = json!({"error": "this session has no library user to keep listening state for"})),
@@ -591,6 +744,50 @@ pub(crate) async fn post_session(
         // Start where the store says the patron stopped.
         crate::personal_sync::sync_before_play(&state, user_id, work_id).await;
     }
+    let keys: Vec<String> = tracks.iter().map(|track| track.key.clone()).collect();
+    let copy = Some((destination.id.as_str(), keys.as_slice()));
+    let languages = CopyLanguages::read(&library, &edition.edition_id, &destination.id, &keys)
+        .await
+        .map_err(|err| read_failed(ROUTE, &err))?;
+    let stored = library
+        .playback_progress(user_id, &edition.edition_id)
+        .await
+        .map_err(|err| read_failed(ROUTE, &err))?;
+    let language = languages.choose(
+        open.language.as_deref(),
+        stored.as_ref().and_then(|p| p.language.as_deref()),
+        &open.preferred_languages,
+        edition.language.as_deref(),
+    );
+    // A position measured in another language starts this one at the
+    // same point of the same chapter, or at the start.
+    let moved_from = match (&stored, &language) {
+        (Some(stored), Some(language))
+            if !stored.is_finished
+                && stored
+                    .language
+                    .as_deref()
+                    .is_some_and(|was| was != language) =>
+        {
+            let was = stored.language.clone().unwrap_or_default();
+            let (_, from) = timeline(
+                &library,
+                &edition,
+                copy,
+                &languages,
+                Some(&was),
+                Some(stored),
+            )
+            .await
+            .map_err(|err| read_failed(ROUTE, &err))?;
+            let (_, to) = timeline(&library, &edition, copy, &languages, Some(language), None)
+                .await
+                .map_err(|err| read_failed(ROUTE, &err))?;
+            let mapped = map_by_chapter(stored.position, &from, &to);
+            Some((was, stored.position, mapped))
+        }
+        _ => None,
+    };
     let session = library
         .open_playback_session(NewPlaybackSession {
             user_id,
@@ -600,6 +797,10 @@ pub(crate) async fn post_session(
             files_digest: &digest,
             client_kind: open.player,
             client_name: &open.player_name,
+            language: language.as_deref(),
+            start: moved_from
+                .as_ref()
+                .map(|(_, _, mapped)| mapped.unwrap_or(PlaybackMs::ZERO)),
         })
         .await
         .map_err(|err| write_failed(ROUTE, &err))?;
@@ -618,9 +819,18 @@ pub(crate) async fn post_session(
             .await;
     }
     crate::live::poke(bookclerk_control_plane::LiveTopic::Playback);
-    tracing::info!(session_id = %session.id, edition_id = %edition.edition_id, "opened a play session");
-    let duration = progress
-        .and_then(|progress| progress.duration)
+    tracing::info!(session_id = %session.id, edition_id = %edition.edition_id, language = ?session.language, "opened a play session");
+    let reported = progress
+        .as_ref()
+        .filter(|progress| language.is_none() || progress.language == language)
+        .and_then(|progress| progress.duration);
+    let duration = reported
+        .or_else(|| {
+            language
+                .as_deref()
+                .and_then(|language| languages.duration_ms(Some(language)))
+                .and_then(PlaybackMs::new)
+        })
         .or(edition.runtime);
     Ok(Json(SessionJson {
         tracks: tracks_json(tracks, Some(&session.id)),
@@ -630,6 +840,13 @@ pub(crate) async fn post_session(
         position_ms: session.start_position.get(),
         duration_ms: duration.map(PlaybackMs::get),
         idle_secs: STREAM_IDLE_SECS,
+        language,
+        languages: languages.languages().to_vec(),
+        moved_from: moved_from.map(|(language, position, mapped)| LanguageMoveJson {
+            language,
+            position_ms: position.get(),
+            mapped: mapped.is_some(),
+        }),
     }))
 }
 
@@ -881,13 +1098,67 @@ pub(crate) async fn get_session_track(
         .into_iter()
         .find(|destination| destination.id == session.destination)
         .ok_or_else(unavailable)?;
+    let content_type = track_content_type(track);
+    let keys: Vec<String> = tracks.iter().map(|track| track.key.clone()).collect();
+    let languages = CopyLanguages::read(&library, &session.edition_id, &session.destination, &keys)
+        .await
+        .map_err(|err| read_failed(ROUTE, &err))?;
+    let view = languages
+        .stream_for(path.index, session.language.as_deref())
+        .filter(|_| content_type == "audio/mp4");
+    if let Some(stream) = view {
+        let key = crate::stream_views::ViewKey {
+            destination: &session.destination,
+            key: &track.key,
+            files_digest: &session.files_digest,
+            track: stream.track_ref,
+        };
+        return Ok(serve_stream(&files_dir, &destination, key, headers, content_type).await);
+    }
     Ok(serve_file(
         destination.backend.as_ref(),
         &track.key,
         headers.get(header::RANGE),
-        track_content_type(track),
+        content_type,
     )
     .await)
+}
+
+/// Serves the single-stream view `key` names of a track. When the view
+/// cannot be built (no media worker, a file the worker refuses), the whole
+/// file is served instead, which plays its default stream.
+pub(crate) async fn serve_stream(
+    files_dir: &std::path::Path,
+    destination: &OwnerDestination,
+    key: crate::stream_views::ViewKey<'_>,
+    headers: &HeaderMap,
+    content_type: HeaderValue,
+) -> Response {
+    use crate::stream_views::{serve_view, stored_size, view_of};
+    let backend = destination.backend.as_ref();
+    let size = match stored_size(backend, key.key).await {
+        Ok(size) => size,
+        Err(err) => {
+            tracing::warn!(error = %err, "could not size a stored file");
+            return refuse(StatusCode::SERVICE_UNAVAILABLE, "unavailable").into_response();
+        }
+    };
+    match view_of(files_dir, backend, key, size).await {
+        Ok(view) => {
+            serve_view(
+                backend,
+                key.key,
+                &view,
+                headers.get(header::RANGE),
+                content_type,
+            )
+            .await
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, track = key.track, "no stream view; serving the whole file");
+            serve_file(backend, key.key, headers.get(header::RANGE), content_type).await
+        }
+    }
 }
 
 /// Query string of `GET /api/playback/progress`.

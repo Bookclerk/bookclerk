@@ -2848,6 +2848,10 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // `position_changed_at` is when the position was last written, or the
     // store's own change time for a position the store sync pulled (its
     // last-writer-wins order); `NULL` until a position is written.
+    // `language` is the language of the recording the position was
+    // measured on (normalized, `en`), `''` when the files have one stream
+    // or none was chosen: a file with a stream per language has a
+    // timeline per language.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS playback_progress (
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -2859,6 +2863,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         finished_at TEXT,
         updated_at TEXT NOT NULL,
         position_changed_at TEXT,
+        language TEXT NOT NULL DEFAULT '',
         PRIMARY KEY (user_id, edition_id)
     )",
     ),
@@ -2870,7 +2875,9 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // stream the edition's files from `destination` on `serving_node_id`:
     // every stream request checks the person's right to the edition again
     // and that the files are still the ones `files_digest` was made from.
-    // Closed sessions stay as listening history.
+    // Closed sessions stay as listening history. `language` is the
+    // language the session plays (normalized, `en`) when its files hold a
+    // stream per language, else `''`.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS playback_sessions (
         id TEXT PRIMARY KEY NOT NULL,
@@ -2886,7 +2893,8 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         listened_ms INTEGER NOT NULL DEFAULT 0,
         started_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
-        closed_at TEXT
+        closed_at TEXT,
+        language TEXT NOT NULL DEFAULT ''
     )",
     ),
     MigrationOp::Schema(

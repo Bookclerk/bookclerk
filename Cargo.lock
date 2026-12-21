@@ -2777,6 +2777,7 @@ dependencies = [
  "bookclerk-keystore",
  "bookclerk-library",
  "bookclerk-media",
+ "bookclerk-mp4",
  "bookclerk-node-client",
  "bookclerk-node-proto",
  "bookclerk-observability",

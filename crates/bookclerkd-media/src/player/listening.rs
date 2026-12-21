@@ -468,6 +468,14 @@ pub(crate) async fn post_play(
     };
     // Start where the store says the patron stopped.
     crate::personal_sync::sync_before_play(&state, patron.user_id(), &item.work_id).await;
+    let app = app_language(
+        &patron,
+        &item.edition_id,
+        planned.destination(),
+        planned.keys(),
+        ROUTE,
+    )
+    .await?;
     let session = patron
         .library
         .open_playback_session(NewPlaybackSession {
@@ -478,6 +486,8 @@ pub(crate) async fn post_play(
             files_digest: &planned.digest,
             client_kind: PlayerKind::App,
             client_name: name,
+            language: app.language.as_deref(),
+            start: None,
         })
         .await
         .map_err(|err| PlayerError::failed(ROUTE, &err))?;
@@ -509,6 +519,75 @@ pub(crate) async fn post_play(
     )))
 }
 
+/// The language a player app plays of an item, and what its copy holds.
+pub(crate) struct AppLanguage {
+    /// What the copy's files hold.
+    pub(crate) languages: crate::playback_languages::CopyLanguages,
+    /// The language played: the one the patron's position is in, else
+    /// the edition's own, else the files' default; `None` when the copy
+    /// offers no choice.
+    pub(crate) language: Option<String>,
+    /// The chapter timeline that language plays on.
+    pub(crate) chapter_language: bookclerk_library::ChapterLanguage,
+}
+
+/// The language a player app plays of `planned`: apps have no language
+/// picker, so they hear the language the patron last listened in (on the
+/// web player, say), else the edition's own.
+///
+/// # Errors
+///
+/// A 500 when the library cannot be read.
+pub(crate) async fn app_language(
+    patron: &Patron,
+    edition_id: &str,
+    destination: &str,
+    keys: &[String],
+    route: &str,
+) -> PlayerResult<AppLanguage> {
+    let failed = |err: bookclerk_library::LibraryError| PlayerError::failed(route, &err);
+    let languages = crate::playback_languages::CopyLanguages::read(
+        &patron.library,
+        edition_id,
+        destination,
+        keys,
+    )
+    .await
+    .map_err(failed)?;
+    if languages.languages().is_empty() {
+        return Ok(AppLanguage {
+            languages,
+            language: None,
+            chapter_language: bookclerk_library::ChapterLanguage::Edition,
+        });
+    }
+    let progress = patron
+        .library
+        .playback_progress(patron.user_id(), edition_id)
+        .await
+        .map_err(failed)?;
+    let Some(edition) = patron
+        .library
+        .playback_edition(edition_id)
+        .await
+        .map_err(failed)?
+    else {
+        return Err(PlayerError::not_found());
+    };
+    let language = languages.choose(
+        None,
+        progress.as_ref().and_then(|p| p.language.as_deref()),
+        &[],
+        edition.language.as_deref(),
+    );
+    let chapter_language = languages.chapter_language(language.as_deref(), &edition);
+    Ok(AppLanguage {
+        languages,
+        language,
+        chapter_language,
+    })
+}
+
 /// Streams one audio file of an item, checked afresh on every request.
 ///
 /// # Errors
@@ -521,6 +600,7 @@ async fn stream(
     id: &str,
     ino: &str,
     headers: &HeaderMap,
+    whole: bool,
     route: &str,
 ) -> PlayerResult<(Response, String)> {
     let index = parse_file_ino(ino).ok_or_else(PlayerError::not_found)?;
@@ -541,11 +621,32 @@ async fn stream(
         .next()
         .unwrap_or(track.key.as_str())
         .to_owned();
+    let content_type = track_content_type(track);
+    if !whole && content_type == "audio/mp4" {
+        // A file with a stream per language plays the patron's language
+        // as a file of its own; a download keeps every stream.
+        let keys: Vec<String> = tracks.iter().map(|t| t.key.clone()).collect();
+        let app = app_language(patron, &item.edition_id, &destination.id, &keys, route).await?;
+        let digest = plan.digest(&destination.id).unwrap_or_default();
+        if let Some(stream) = app.languages.stream_for(index, app.language.as_deref()) {
+            let files_dir = state.config.read().await.paths().files_dir.clone();
+            let key = crate::stream_views::ViewKey {
+                destination: &destination.id,
+                key: &track.key,
+                files_digest: digest,
+                track: stream.track_ref,
+            };
+            let response =
+                crate::playback::serve_stream(&files_dir, destination, key, headers, content_type)
+                    .await;
+            return Ok((response, filename));
+        }
+    }
     let response = serve_file(
         destination.backend.as_ref(),
         &track.key,
         headers.get(header::RANGE),
-        track_content_type(track),
+        content_type,
     )
     .await;
     Ok((response, filename))
@@ -576,7 +677,7 @@ pub(crate) async fn get_item_file(
     headers: HeaderMap,
 ) -> PlayerResult<Response> {
     const ROUTE: &str = "GET /player/api/items/{id}/file/{ino}";
-    stream(&state, &patron, &id, &ino, &headers, ROUTE)
+    stream(&state, &patron, &id, &ino, &headers, false, ROUTE)
         .await
         .map(|(response, _)| response)
 }
@@ -610,7 +711,8 @@ pub(crate) async fn get_item_file_download(
     if !may_save_offline(&patron, ROUTE).await? {
         return Err(PlayerError::new(StatusCode::FORBIDDEN, DOWNLOADS_OFF));
     }
-    let (mut response, filename) = stream(&state, &patron, &id, &ino, &headers, ROUTE).await?;
+    let (mut response, filename) =
+        stream(&state, &patron, &id, &ino, &headers, true, ROUTE).await?;
     if response.status().is_success() {
         let safe: String = filename
             .chars()

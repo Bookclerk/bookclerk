@@ -30,6 +30,7 @@ pub mod intake;
 pub mod library_chapters;
 pub mod library_evidence;
 pub mod playback;
+pub mod playback_languages;
 pub mod player;
 pub mod routes;
 pub mod samples;
