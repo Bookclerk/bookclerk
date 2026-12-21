@@ -19,6 +19,7 @@
 //! (`fuzz/fuzz_targets/mp4_stream_view.rs`).
 
 use crate::error::{Mp4Error, Result};
+use crate::remux::{one_enabled_track_in_one_group, patch_duration};
 
 /// Most child boxes read from one parent; a real `moov` has a handful.
 const MAX_CHILDREN: usize = 4096;
@@ -343,7 +344,9 @@ fn boxed(kind: &[u8; 4], body: &[u8]) -> Result<Vec<u8>> {
 /// The view: its header, then the range of the stored file to append.
 /// The movie header, the file's tags and the one track are kept; every
 /// other track (other streams and chapter text tracks) is left out, and
-/// so is the kept track's `tref`, which names them.
+/// so is the kept track's `tref`, which names them. The kept track is
+/// enabled (a remux leaves every alternate but one disabled) and the
+/// movie header's duration becomes the track's own.
 ///
 /// # Errors
 ///
@@ -387,6 +390,11 @@ pub fn stream_view(ftyp: &[u8], moov: &[u8], track: u32) -> Result<StreamView> {
         found.ok_or_else(|| Mp4Error::container("no audio track with that id"))?;
     let source_len = source_end - source_start;
     let mut new_moov = boxed(b"moov", &kept.concat())?;
+    // The kept stream may be an alternate the remux disabled, and the movie
+    // lasts as long as the longest stream: a view of one stream enables it
+    // and lasts as long as it does.
+    one_enabled_track_in_one_group(&mut new_moov, false)?;
+    movie_lasts_as_long_as_its_track(&mut new_moov)?;
     let mdat_header: Vec<u8> = match u32::try_from(source_len + 8) {
         Ok(size) => [&size.to_be_bytes()[..], b"mdat"].concat(),
         Err(_) => [
@@ -404,6 +412,39 @@ pub fn stream_view(ftyp: &[u8], moov: &[u8], track: u32) -> Result<StreamView> {
         source_start,
         source_len,
     })
+}
+
+/// Gives the view's `mvhd` the duration of its one track, from the
+/// track's `tkhd` (already in the movie timescale).
+///
+/// # Errors
+///
+/// [`Mp4Error::Container`] when `moov` has no `mvhd`, `trak` or `tkhd`, or
+/// the `tkhd` is too short for its duration.
+fn movie_lasts_as_long_as_its_track(moov: &mut [u8]) -> Result<()> {
+    let moov_box = whole_box(moov, b"moov")?;
+    let mvhd = need(moov, &moov_box, b"mvhd")?;
+    let tkhd = need(moov, &need(moov, &moov_box, b"trak")?, b"tkhd")?;
+    // Version and flags 4, then two times (32 or 64-bit), the track id and
+    // a reserved word, then the duration (32 or 64-bit).
+    let version = *moov
+        .get(tkhd.body)
+        .ok_or_else(|| Mp4Error::container("tkhd too short"))?;
+    let duration = if version == 1 {
+        let at = tkhd.body + 4 + 16 + 8;
+        if at + 8 > tkhd.end {
+            return Err(Mp4Error::container("tkhd too short"));
+        }
+        u64_at(moov, at)?
+    } else {
+        let at = tkhd.body + 4 + 8 + 8;
+        if at + 4 > tkhd.end {
+            return Err(Mp4Error::container("tkhd too short"));
+        }
+        u64::from(u32_at(moov, at)?)
+    };
+    patch_duration(moov, mvhd.start, mvhd.end, duration);
+    Ok(())
 }
 
 /// Moves every chunk offset of the one track in `moov` from the stored

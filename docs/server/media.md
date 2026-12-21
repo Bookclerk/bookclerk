@@ -413,7 +413,8 @@ one language, the `stream_view` job builds the header of a file holding
 that language's audio track alone: the host reads the stored file's
 `ftyp` and `moov` boxes (at most 64 MiB, found by walking the top-level
 box headers with ranged reads, never the audio) into a scratch file, and
-the worker rebuilds the `moov` around the one track. The host keeps the
+the worker rebuilds the `moov` around the one track, enabled and with
+the movie's duration set to the track's own. The host keeps the
 header under `cache/stream-views/` and serves it followed by the byte
 range of the stored file that holds the track's samples (see
 [Books in several languages](playback.md#books-in-several-languages)).

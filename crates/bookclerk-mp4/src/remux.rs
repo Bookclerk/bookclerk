@@ -812,7 +812,7 @@ fn keep_audio_tracks(moov: &[u8], type_rels: &[usize]) -> Result<(Vec<u8>, Vec<u
 /// # Errors
 ///
 /// A `moov` that does not parse.
-fn one_enabled_track_in_one_group(moov: &mut [u8], group: bool) -> Result<()> {
+pub(crate) fn one_enabled_track_in_one_group(moov: &mut [u8], group: bool) -> Result<()> {
     /// The `tkhd` fields this needs: where they are.
     struct Header {
         /// Offset of the flags byte holding `track_enabled` (bit 0).
@@ -1020,7 +1020,7 @@ fn encode_co64(offsets: &[u64]) -> Vec<u8> {
 /// `start..end`, honoring its version-0 (32-bit) or version-1 (64-bit) layout.
 /// A version-0 box gets the duration capped at `u32::MAX`; a box too short to
 /// hold the field is left alone.
-fn patch_duration(moov: &mut [u8], start: usize, end: usize, duration: u64) {
+pub(crate) fn patch_duration(moov: &mut [u8], start: usize, end: usize, duration: u64) {
     if start + 12 > end {
         return;
     }

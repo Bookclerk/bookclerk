@@ -97,3 +97,58 @@ fn each_streams_view_plays_its_own_samples() {
         .expect("a third id");
     assert!(stream_view(&ftyp, &moov, text).is_err());
 }
+
+/// Where each `kind` box starts in `bytes` (its size field), found by its
+/// type; fixture boxes hold no payload bytes that spell a box type.
+fn boxes_of(bytes: &[u8], kind: &[u8; 4]) -> Vec<usize> {
+    bytes
+        .windows(4)
+        .enumerate()
+        .filter(|(_, window)| window == kind)
+        .map(|(at, _)| at - 4)
+        .collect()
+}
+
+/// The 32-bit field `at` bytes into `bytes`.
+fn u32_at(bytes: &[u8], at: usize) -> u32 {
+    u32::from_be_bytes(bytes[at..at + 4].try_into().expect("four bytes"))
+}
+
+#[test]
+fn a_view_enables_its_stream_and_lasts_as_long_as_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    // English is shorter than Spanish, so the movie lasts as long as Spanish.
+    let english = ProgressiveFixture::with_generated_samples(24);
+    let spanish: Vec<Vec<u8>> = (0..30u8).map(|i| vec![0xE0 ^ i; 40]).collect();
+    let stored = dir.path().join("book.m4b");
+    english
+        .with_more_audio(spanish)
+        .write(&stored)
+        .expect("write fixture");
+    let file = read(&stored);
+    let parsed = parse_mp4(&stored).expect("parse");
+    let first = parsed.audio.track_id.expect("first id");
+    let second = parsed.more_audio[0].track_id.expect("second id");
+    let (ftyp, mut moov) = ftyp_and_moov(&file);
+    // As the remux leaves an alternate: every track but one disabled.
+    for tkhd in boxes_of(&moov, b"tkhd") {
+        if u32_at(&moov, tkhd + 20) != first {
+            moov[tkhd + 11] &= !0x01;
+        }
+    }
+    // mvhd duration: header 8, version and flags 4, two times, timescale.
+    let movie = |bytes: &[u8]| u32_at(bytes, boxes_of(bytes, b"mvhd")[0] + 24);
+    // tkhd duration: header 8, version and flags 4, two times, id, reserved.
+    let track = |bytes: &[u8]| u32_at(bytes, boxes_of(bytes, b"tkhd")[0] + 28);
+    let longest = movie(&moov);
+
+    for (id, shorter) in [(first, true), (second, false)] {
+        let view = stream_view(&ftyp, &moov, id).expect("view");
+        let header = &view.header;
+        assert_eq!(boxes_of(header, b"tkhd").len(), 1);
+        let tkhd = boxes_of(header, b"tkhd")[0];
+        assert_eq!(header[tkhd + 11] & 0x01, 1, "track {id} enabled");
+        assert_eq!(movie(header), track(header), "track {id} duration");
+        assert_eq!(movie(header) < longest, shorter, "track {id}");
+    }
+}
