@@ -9,14 +9,21 @@
 //! ```
 //!
 //! A blob or index is a string, `null`, or `{"b64": "<base64>"}` for an
-//! `ArrayBuffer`. Doubles are JSON numbers. The parsed points must pass
+//! `ArrayBuffer`. Doubles are JSON numbers. The body, each point and each
+//! `{"b64": ...}` value must be JSON objects: serde's derived struct
+//! readers also take an array in field order, which `MapOnly` refuses.
+//! The parsed points must pass
 //! [`check_data_points`], so a body the route accepts is one the host
 //! binding accepts.
 
 use base64::Engine as _;
 use bookclerk_plugin_abi::metrics_datasets::{check_data_points, MAX_DATA_POINTS_PER_INVOCATION};
 use bookclerk_plugin_abi::{DataPoint, DataPointValue, LimitExceeded, PluginError};
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{Deserializer, MapAccess, Visitor};
 use serde::Deserialize;
+use std::fmt;
+use std::marker::PhantomData;
 
 /// Largest `/metrics/write` request body. A write at every limit is about
 /// 8 MiB of JSON; the SDKs split writes into bodies of at most
@@ -26,17 +33,51 @@ pub const MAX_METRICS_WRITE_BODY_BYTES: u32 = 4 * 1024 * 1024;
 /// The body size the SDKs aim for when they split a write.
 pub const METRICS_WRITE_CHUNK_BYTES: u32 = 1024 * 1024;
 
+/// A struct read only from a JSON object.
+///
+/// Derived `Deserialize` for a struct also accepts a sequence of its fields
+/// in declaration order, so `[[]]` would read as `{"points": []}`. This
+/// wrapper asks for a map and hands it to the derived reader, which keeps
+/// its unknown-field and duplicate-field refusals.
+#[derive(Debug)]
+struct MapOnly<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for MapOnly<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        /// Visits a map and nothing else.
+        struct MapVisitor<T>(PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for MapVisitor<T> {
+            type Value = MapOnly<T>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                T::deserialize(MapAccessDeserializer::new(map)).map(MapOnly)
+            }
+        }
+
+        deserializer.deserialize_map(MapVisitor(PhantomData))
+    }
+}
+
+/// The `{"b64": ...}` form of a blob or index.
+#[derive(Debug, Deserialize)]
+struct WireBytes {
+    /// Standard base64 with padding.
+    b64: String,
+}
+
 /// One blob or index as JSON carries it.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum WireValue {
     /// A string.
     Text(String),
-    /// Bytes, base64.
-    Bytes {
-        /// Standard base64 with padding.
-        b64: String,
-    },
+    /// Bytes, base64, from an object only.
+    Bytes(MapOnly<WireBytes>),
 }
 
 /// One point as JSON carries it.
@@ -59,7 +100,7 @@ struct WirePoint {
 #[serde(deny_unknown_fields)]
 struct WireWrite {
     /// The points, in write order.
-    points: Vec<WirePoint>,
+    points: Vec<MapOnly<WirePoint>>,
 }
 
 /// One wire value as a data point value.
@@ -67,12 +108,14 @@ fn value(wire: Option<WireValue>) -> Result<DataPointValue, PluginError> {
     match wire {
         None => Ok(DataPointValue::Null),
         Some(WireValue::Text(text)) => Ok(DataPointValue::Text(text)),
-        Some(WireValue::Bytes { b64 }) => base64::engine::general_purpose::STANDARD
-            .decode(b64.as_bytes())
-            .map(DataPointValue::Bytes)
-            .map_err(|err| {
-                PluginError::invalid_params(format!("malformed data point bytes: {err}"))
-            }),
+        Some(WireValue::Bytes(MapOnly(WireBytes { b64 }))) => {
+            base64::engine::general_purpose::STANDARD
+                .decode(b64.as_bytes())
+                .map(DataPointValue::Bytes)
+                .map_err(|err| {
+                    PluginError::invalid_params(format!("malformed data point bytes: {err}"))
+                })
+        }
     }
 }
 
@@ -92,7 +135,7 @@ fn value(wire: Option<WireValue>) -> Result<DataPointValue, PluginError> {
 /// `invalid_params` for a body that is not the JSON above or a point past
 /// a limit; `limit_exceeded` for more points than one invocation writes.
 pub fn parse_data_points(body: &[u8]) -> Result<Vec<DataPoint>, PluginError> {
-    let wire: WireWrite = serde_json::from_slice(body)
+    let MapOnly(wire): MapOnly<WireWrite> = serde_json::from_slice(body)
         .map_err(|err| PluginError::invalid_params(format!("malformed data points: {err}")))?;
     let cap = usize::try_from(MAX_DATA_POINTS_PER_INVOCATION).unwrap_or(usize::MAX);
     if wire.points.len() > cap {
@@ -105,7 +148,7 @@ pub fn parse_data_points(body: &[u8]) -> Result<Vec<DataPoint>, PluginError> {
     let points = wire
         .points
         .into_iter()
-        .map(|point| {
+        .map(|MapOnly(point)| {
             Ok(DataPoint {
                 blobs: point
                     .blobs
@@ -157,6 +200,9 @@ mod tests {
             br#"{"points":[{"extra":1}]}"#,
             br#"{"points":[{"indexes":["a","b"]}]}"#,
             br#"[]"#,
+            br#"[[]]"#,
+            br#"{"points":[[[],[],[]]]}"#,
+            br#"{"points":[{"blobs":[["q80="]]}]}"#,
         ] {
             assert!(
                 parse_data_points(body).is_err(),
