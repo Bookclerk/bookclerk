@@ -13237,9 +13237,10 @@ mod tests {
             source_store: None,
         };
         assert!(output_can_use(&req, &probe("audio/ogg")));
-        assert!(!output_can_use(&req, &probe("audio/x-matroska")));
-        req.options.format = bookclerk_config::OutputFormat::None;
         assert!(output_can_use(&req, &probe("audio/x-matroska")));
+        assert!(!output_can_use(&req, &probe("video/quicktime")));
+        req.options.format = bookclerk_config::OutputFormat::None;
+        assert!(output_can_use(&req, &probe("video/quicktime")));
     }
 
     #[tokio::test]
