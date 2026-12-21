@@ -95,17 +95,19 @@ and plays one language at a time:
   default stream.
 - A position records the language it was measured in (`language` in a
   progress row); one recorded before languages were kept was measured on
-  the default stream. When that stream names no language either, the
+  the default stream, and opening a session in a language labels it with
+  that stream's language. When that stream names no language either, the
   position's timeline is unknown: a session in a chosen language starts
-  at the beginning, and `moved_from.language` is null. A session in another language starts at the same
+  at the beginning, and `moved_from.language` is null. A session in
+  another language starts at the same
   point of the same chapter (the same fraction of the way through it)
   when both languages have chapter lists of the same length; otherwise it
   starts at the beginning. Either way the answer's `moved_from` says
   where the caller was, and whether `position_ms` is that place
-  (`mapped`). A position in another language is replaced only by a
-  report of a session that has been listened to (`listened_ms` above
-  zero): a session opened in a language and closed unheard leaves the
-  stored place as it was. A report that states no running time keeps the
+  (`mapped`). A position in another language, or in none, is replaced
+  only by a report of a session that has been listened to (`listened_ms`
+  above zero) or when it is at the start: a session opened in a language
+  and closed unheard leaves the stored place as it was. A report that states no running time keeps the
   stored one only when it was measured in the same language.
 - Chapters are kept per language. A store's, a provider's and an
   Administrator's chapters belong to the edition's own language. A

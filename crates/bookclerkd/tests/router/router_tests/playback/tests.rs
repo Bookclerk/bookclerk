@@ -1376,6 +1376,7 @@ async fn each_language_of_a_file_plays_on_its_own() {
             client_kind: bookclerk_library::PlayerKind::Web,
             client_name: "Before languages",
             language: None,
+            default_language: None,
             start: None,
         })
         .await
@@ -1436,13 +1437,48 @@ async fn each_language_of_a_file_plays_on_its_own() {
         )
         .await
         .unwrap());
+    // The Spanish open said the unlabelled place was the default
+    // stream's (English); the Spanish session went unheard, so it stays.
     let stored = world
         .store
         .playback_progress(world.riley_id, &id)
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(stored.language, None, "the Spanish session went unheard");
+    assert_eq!(stored.language.as_deref(), Some("en"));
+    assert_eq!(stored.position, ms(75_000));
+    let legacy = world
+        .store
+        .open_playback_session(bookclerk_library::NewPlaybackSession {
+            user_id: world.riley_id,
+            edition_id: &id,
+            serving_node_id: "node-before-languages",
+            destination: "local",
+            files_digest: "digest",
+            client_kind: bookclerk_library::PlayerKind::Web,
+            client_name: "Before languages",
+            language: None,
+            default_language: None,
+            start: None,
+        })
+        .await
+        .unwrap();
+    let change = world
+        .store
+        .sync_playback_session(
+            &legacy,
+            None,
+            &bookclerk_library::PlaybackSync {
+                position: ms(75_000),
+                listened: ms(1_000),
+                duration: None,
+                close: true,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(change.progress.language, None);
     let answer = post(
         &world,
         "/api/playback/sessions",

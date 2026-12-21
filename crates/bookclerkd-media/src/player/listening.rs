@@ -514,6 +514,7 @@ pub(crate) async fn post_play(
             client_kind: PlayerKind::App,
             client_name: name,
             language: planned.app.language.as_deref(),
+            default_language: planned.app.languages.default_language(),
             start,
         })
         .await

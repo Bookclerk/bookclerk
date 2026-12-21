@@ -842,6 +842,7 @@ pub(crate) async fn post_session(
             client_kind: open.player,
             client_name: &open.player_name,
             language: language.as_deref(),
+            default_language: languages.default_language(),
             start: moved_from
                 .as_ref()
                 .map(|(_, _, mapped)| mapped.unwrap_or(PlaybackMs::ZERO)),

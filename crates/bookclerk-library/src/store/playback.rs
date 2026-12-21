@@ -295,6 +295,12 @@ pub struct NewPlaybackSession<'a> {
     /// hold a stream per language; `None` otherwise. Its reports record
     /// it as the language of the person's position.
     pub language: Option<&'a str>,
+    /// The language of the stream a player that picks none hears (the
+    /// first file's default stream), when `language` is set and that
+    /// stream names one. A stored position with no language was measured
+    /// on that stream, so the open labels such a position with it: a
+    /// session in another language then cannot take it over unheard.
+    pub default_language: Option<&'a str>,
     /// Where to start instead of the stored position: the stored position
     /// mapped from another language's timeline, or the start when it
     /// could not be. `None` starts from the stored position, or from the
@@ -960,6 +966,24 @@ impl LibraryStore {
                     batch::text(&now),
                 ],
             ),
+        ];
+        // A place stored before positions named their language was
+        // measured on the default stream: say so, so that the guard in
+        // `sync_playback_session` keeps it from a language only looked at.
+        // Only for a session that plays a language: a file with one stream
+        // records none and goes on matching an unlabelled place.
+        if let (Some(_), Some(default)) = (new.language, new.default_language) {
+            statements.push(batch::exec(
+                "UPDATE playback_progress SET language = ? \
+                 WHERE user_id = ? AND edition_id = ? AND COALESCE(language, '') = ''",
+                vec![
+                    batch::text(default),
+                    batch::int(new.user_id),
+                    batch::text(new.edition_id),
+                ],
+            ));
+        }
+        statements.extend([
             // The start is decided from the row as this statement finds
             // it, not from an earlier read, so a report landing just
             // before the batch is where the session starts: a finished
@@ -1043,7 +1067,7 @@ impl LibraryStore {
                 },
             ),
             bump(LiveTopic::Playback),
-        ];
+        ]);
         statements.extend(person_change(
             new.user_id,
             PersonKind::Progress,
@@ -1137,10 +1161,13 @@ impl LibraryStore {
         }
         let now = now_str();
         let open_session = SESSION_MOVED;
-        // A position kept in another language stays until this session has
-        // been listened to: a language the listener only looked at (opened
-        // paused, then left) does not take the place over.
-        let listened_in_language = "(COALESCE(language, '') IN ('', ?) \
+        // A position kept in another language, or in none (measured on a
+        // stream that names no language, or stored before positions named
+        // theirs and not labelled by an open since), stays until this
+        // session has been listened to: a language the listener only
+        // looked at (opened paused, then left) does not take the place
+        // over. A place at the start has nothing to lose.
+        let listened_in_language = "(COALESCE(language, '') = ? OR position_ms = 0 \
              OR EXISTS (SELECT 1 FROM playback_sessions WHERE id = ? AND listened_ms > 0))";
         // Whether the report finishes the edition is decided by the
         // progress update from the row as it finds it: the runtime is the
