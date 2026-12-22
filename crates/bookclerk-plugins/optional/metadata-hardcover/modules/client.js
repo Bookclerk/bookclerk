@@ -6,7 +6,7 @@
  * `plugin.toml` declares.
  */
 import { GRAPHQL_URL, ProviderFailure, authorization, groupsFromPlacement, hardcoverId, planEditions, planLookup, planSearch, recordsFromLookup, recordsFromSearch, retryAfterMs, userAgent, } from "./hardcover.js";
-import { booksFromMatch, datesMutation, entriesFor, mutationAnswers, outcomesOf, planMatch, planShelf, planWrites, rowMutation, shelfFromBody, } from "./personal.js";
+import { booksFromMatch, booksToReread, datesMutation, datesOnReads, entriesFor, mutationAnswers, outcomesOf, planMatch, planShelf, planWrites, rowMutation, shelfFromBody, } from "./personal.js";
 /** Longest a request may take before it is abandoned, in milliseconds (Hardcover stops queries at 30 s). */
 export const REQUEST_TIMEOUT_MS = 32_000;
 /**
@@ -214,9 +214,15 @@ export async function writePersonal(options, changes, today) {
         if (id !== undefined)
             rowIds.set(step.bookId, id);
     });
-    const datesRequest = datesMutation(steps, rowIds);
+    // Hardcover may open a read of its own when a book changes shelf: dates
+    // then go on that one, so one reading never shows twice.
+    const unread = booksToReread(steps);
+    const dated = unread.length === 0
+        ? steps
+        : datesOnReads(steps, shelfFromBody(await post(options, planShelf(unread))));
+    const datesRequest = datesMutation(dated, rowIds);
     const dates = datesRequest === undefined
         ? new Map()
         : mutationAnswers(await post(options, datesRequest), "d", steps.length);
-    return [...refused, ...outcomesOf(steps, rows, dates, datesRequest !== undefined)];
+    return [...refused, ...outcomesOf(dated, rows, dates, datesRequest !== undefined)];
 }

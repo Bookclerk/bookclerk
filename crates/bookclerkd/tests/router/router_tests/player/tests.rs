@@ -1161,6 +1161,38 @@ async fn offline_sessions_batches_and_downloads() {
     )
     .await;
     assert_eq!(local.status, StatusCode::OK, "{:?}", local.json());
+    // A minute heard offline puts the book on the reading shelf, on the day
+    // it was played.
+    let work = world
+        .store
+        .work_of_edition(&world.item)
+        .await
+        .unwrap()
+        .unwrap();
+    let riley = world
+        .store
+        .list_users()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|user| user.login_name.as_deref() == Some(RILEY))
+        .unwrap();
+    let shelved = world
+        .store
+        .user_title_state(riley.id, &work)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        shelved.reading_status,
+        Some(bookclerk_library::models::ReadingShelf::Reading)
+    );
+    let day = chrono::DateTime::from_timestamp_millis(1_763_600_000_000)
+        .unwrap()
+        .with_timezone(&chrono::Local)
+        .format("%Y-%m-%d")
+        .to_string();
+    assert_eq!(shelved.started_on, Some(day));
     let all = send(
         &world,
         Method::POST,

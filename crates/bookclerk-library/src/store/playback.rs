@@ -6,7 +6,10 @@
 //! recording's timeline, so two recordings of one book each keep their
 //! own. Reaching the end of any of them also sets the work's finished
 //! flag (`user_title_state.is_finished`) in the same batch, which is what
-//! the library page and Discover read.
+//! the library page and Discover read. Listening also moves the work
+//! through the person's shelves: a minute heard in one session puts it on
+//! *reading* with the day they started, and finishing puts it on *read*
+//! with the day they finished.
 //!
 //! A play session is one stretch of listening on one player. Its row is
 //! also the leave to stream the edition's files
@@ -25,9 +28,11 @@ use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder};
 
 use super::person_records::{person_change, person_change_if};
 use super::personal_merge::CopyTimelineCut;
+use super::user_title_state::local_day;
 use super::{now_str, parse_dt, parse_dt_opt, LibraryStore};
 use crate::entities::{bookmarks, editions, expressions, playback_progress, playback_sessions};
 use crate::error::{LibraryError, Result};
+use crate::models::ReadingShelf;
 use crate::store_support::{batch, bump, bump_if_any, read_paged, LiveTopic};
 use bookclerk_node_proto::PersonKind;
 
@@ -49,6 +54,11 @@ pub const MAX_PLAYER_NAME_BYTES: usize = 64;
 /// How close to the end, in milliseconds, counts as finished for a
 /// recording longer than a minute.
 const FINISHED_TAIL_MS: u64 = 30_000;
+
+/// How long someone listens in one session, in milliseconds, before the
+/// work counts as being read: long enough that opening a book to look at
+/// it moves no shelf.
+pub const READING_AFTER_MS: u64 = 60_000;
 
 /// A length of time on a recording's timeline, in milliseconds: a
 /// position, a duration or time listened. At most [`MAX_PLAYBACK_MS`].
@@ -430,6 +440,16 @@ pub fn truncated(text: &str, max: usize) -> &str {
 const SESSION_MOVED: &str =
     "EXISTS (SELECT 1 FROM playback_sessions WHERE id = ? AND updated_at = ?)";
 
+/// [`READING_AFTER_MS`] as a length.
+const READING_AFTER: PlaybackMs = PlaybackMs(READING_AFTER_MS);
+
+/// The condition, for a statement later in a sync's batch, that the
+/// batch's own session update took the session past [`READING_AFTER_MS`]
+/// of listening. Binds the session id, the batch's timestamp, the mark,
+/// the time the report added and the mark again.
+const HEARD_ENOUGH_HERE: &str = "EXISTS (SELECT 1 FROM playback_sessions \
+     WHERE id = ? AND updated_at = ? AND listened_ms >= ? AND listened_ms - ? < ?)";
+
 /// The statements that store one person's position in one edition,
 /// without the change markers a local write adds (see
 /// [`progress_statements`]).
@@ -733,7 +753,13 @@ pub(crate) fn progress_statements(
         ),
     ];
     if let Some(work_id) = work_id {
-        statements.extend(work_finished(user_id, work_id, edition_id, now));
+        statements.extend(work_finished(
+            user_id,
+            work_id,
+            edition_id,
+            now,
+            FinishedBy::Edit,
+        ));
         statements.extend(finish_is_taste_evidence(user_id, edition_id, now));
     }
     let probe = statements.len();
@@ -797,11 +823,97 @@ pub(crate) fn bookmark_delete_statements(user_id: i64, id: &str) -> Vec<TypedDbS
     ]
 }
 
+/// The two statements that put a work on the reading shelf for one person
+/// who listened to it, with `started_on` as the day they started:
+/// `UPDATE`, then `INSERT OR IGNORE` guarded on the work existing.
+///
+/// Only a work on no shelf, *want to read* or *did not finish* moves. A
+/// finished work, or one on *read*, stays: playing it again is not a first
+/// reading. A start day already there is kept.
+///
+/// # Arguments
+///
+/// * `user_id` - The person.
+/// * `work_id` - The work.
+/// * `started_on` - The day they started, `YYYY-MM-DD`.
+/// * `now` - The batch's timestamp.
+/// * `condition` - An SQL condition both statements also need.
+/// * `params` - The condition's binds.
+fn work_reading(
+    user_id: i64,
+    work_id: &str,
+    started_on: &str,
+    now: &str,
+    condition: &str,
+    params: &[DbValue],
+) -> [TypedDbStatement; 2] {
+    let reading = ReadingShelf::Reading.as_str();
+    let mut update = vec![
+        batch::text(reading),
+        batch::text(now),
+        batch::text(now),
+        batch::text(started_on),
+        batch::text(now),
+        batch::int(user_id),
+        batch::text(work_id),
+        batch::text(ReadingShelf::WantToRead.as_str()),
+        batch::text(ReadingShelf::DidNotFinish.as_str()),
+    ];
+    update.extend(params.iter().cloned());
+    let mut insert = vec![
+        batch::int(user_id),
+        batch::text(work_id),
+        batch::text(reading),
+        batch::text(now),
+        batch::text(started_on),
+        batch::text(now),
+        batch::text(now),
+        batch::text(work_id),
+    ];
+    insert.extend(params.iter().cloned());
+    [
+        batch::exec(
+            &format!(
+                "UPDATE user_title_state SET reading_status = ?, reading_status_changed_at = ?, \
+                 reading_dates_changed_at = CASE WHEN started_on IS NULL \
+                 THEN ? ELSE reading_dates_changed_at END, \
+                 started_on = COALESCE(started_on, ?), updated_at = ? \
+                 WHERE user_id = ? AND work_id = ? AND is_finished = 0 \
+                 AND (reading_status IS NULL OR reading_status = ? OR reading_status = ?) \
+                 AND {condition}"
+            ),
+            update,
+        ),
+        batch::exec(
+            &format!(
+                "INSERT OR IGNORE INTO user_title_state \
+                 (user_id, work_id, is_finished, reading_status, reading_status_changed_at, \
+                 started_on, reading_dates_changed_at, updated_at) \
+                 SELECT ?, ?, 0, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM works WHERE id = ?) \
+                 AND {condition}"
+            ),
+            insert,
+        ),
+    ]
+}
+
+/// What finished an edition, which decides whether the day is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FinishedBy {
+    /// A play session reached the end: the person finished it today.
+    Listening,
+    /// Progress was set outright, such as Mark finished: today is the day
+    /// only for a work on the reading shelf. One marked without having
+    /// been listened to here may have been read years ago.
+    Edit,
+}
+
 /// The two statements that set a work's finished flag for one person and
 /// put it on the read shelf, as finishing it in the editor does, keeping
 /// their ratings and tags: `UPDATE`, then `INSERT OR IGNORE` guarded on
 /// the work existing. The shelf's change time moves only when the shelf
-/// does.
+/// does. The day they finished is today when `by` says it is known and no
+/// day is there yet.
 ///
 /// Both run only when the same batch finished the edition: its progress
 /// update stamped `finished_at` with the batch's timestamp
@@ -815,11 +927,13 @@ pub(crate) fn bookmark_delete_statements(user_id: i64, id: &str) -> Vec<TypedDbS
 /// * `work_id` - The work.
 /// * `edition_id` - The edition whose progress row decides.
 /// * `now` - The batch's timestamp.
+/// * `by` - What finished it.
 fn work_finished(
     user_id: i64,
     work_id: &str,
     edition_id: &str,
     now: &str,
+    by: FinishedBy,
 ) -> [TypedDbStatement; 2] {
     let mark = || {
         vec![
@@ -828,9 +942,18 @@ fn work_finished(
             batch::text(now),
         ]
     };
-    let read = crate::models::ReadingShelf::Read.as_str();
+    let read = ReadingShelf::Read.as_str();
+    let reading = ReadingShelf::Reading.as_str();
+    let today = local_day(parse_dt(now));
+    let listened = by == FinishedBy::Listening;
     let mut update = vec![
         batch::text(now),
+        batch::int(i64::from(listened)),
+        batch::text(reading),
+        batch::text(now),
+        batch::int(i64::from(listened)),
+        batch::text(reading),
+        batch::text(&today),
         batch::text(read),
         batch::text(now),
         batch::text(read),
@@ -845,14 +968,22 @@ fn work_finished(
         batch::text(now),
         batch::text(read),
         batch::text(now),
+        batch::text_opt(listened.then_some(today.as_str())),
+        batch::text_opt(listened.then_some(now)),
         batch::text(now),
         batch::text(work_id),
     ];
     insert.extend(mark());
     [
         batch::exec(
+            // Every `SET` expression reads the row as it was before this
+            // statement.
             &format!(
                 "UPDATE user_title_state SET is_finished = 1, finished_changed_at = ?, \
+                 reading_dates_changed_at = CASE WHEN finished_on IS NULL \
+                 AND (? = 1 OR reading_status = ?) THEN ? ELSE reading_dates_changed_at END, \
+                 finished_on = CASE WHEN finished_on IS NULL \
+                 AND (? = 1 OR reading_status = ?) THEN ? ELSE finished_on END, \
                  reading_status_changed_at = CASE WHEN reading_status = ? \
                  THEN reading_status_changed_at ELSE ? END, reading_status = ?, \
                  updated_at = ? WHERE user_id = ? AND work_id = ? AND {FINISHED_HERE}"
@@ -863,8 +994,8 @@ fn work_finished(
             &format!(
                 "INSERT OR IGNORE INTO user_title_state \
                  (user_id, work_id, is_finished, finished_changed_at, reading_status, \
-                 reading_status_changed_at, updated_at) \
-                 SELECT ?, ?, 1, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM works WHERE id = ?) \
+                 reading_status_changed_at, finished_on, reading_dates_changed_at, updated_at) \
+                 SELECT ?, ?, 1, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM works WHERE id = ?) \
                  AND {FINISHED_HERE}"
             ),
             insert,
@@ -1537,6 +1668,17 @@ impl LibraryStore {
             return Ok(None);
         }
         let now = now_str();
+        // Only the report that takes the session past the mark moves the
+        // shelf, so a shelf the person picks while listening stays. The
+        // batch decides it again from the row ([`HEARD_ENOUGH_HERE`]).
+        let may_start = work_id.is_some()
+            && session.listened < READING_AFTER
+            && session.listened.get().saturating_add(sync.listened.get()) >= READING_AFTER_MS;
+        let started_on = if may_start {
+            Some(self.listening_since(session).await?)
+        } else {
+            None
+        };
         let open_session = SESSION_MOVED;
         // A position kept in another language, or in none (measured on a
         // stream that names no language, or stored before positions named
@@ -1651,11 +1793,30 @@ impl LibraryStore {
             ),
         ];
         if let Some(work_id) = work_id {
+            // Before the finish, so a session that starts and finishes a
+            // book leaves it on read with both days.
+            if let Some(started_on) = started_on.as_deref() {
+                statements.extend(work_reading(
+                    session.user_id,
+                    work_id,
+                    started_on,
+                    &now,
+                    HEARD_ENOUGH_HERE,
+                    &[
+                        batch::text(&session.id),
+                        batch::text(&now),
+                        batch::int(READING_AFTER.stored()),
+                        batch::int(sync.listened.stored()),
+                        batch::int(READING_AFTER.stored()),
+                    ],
+                ));
+            }
             statements.extend(work_finished(
                 session.user_id,
                 work_id,
                 &session.edition_id,
                 &now,
+                FinishedBy::Listening,
             ));
             statements.extend(finish_is_taste_evidence(
                 session.user_id,
@@ -1729,6 +1890,82 @@ impl LibraryStore {
             progress,
             became_finished,
         }))
+    }
+
+    /// The day the person started listening to the edition `session` plays:
+    /// that of their first session with [`READING_AFTER_MS`] heard, else
+    /// this session's. A book they were part way through before shelves
+    /// followed listening keeps its real start.
+    ///
+    /// # Errors
+    ///
+    /// Returns the read error.
+    async fn listening_since(&self, session: &PlaybackSession) -> Result<String> {
+        use playback_sessions::Column as S;
+        let first = playback_sessions::Entity::find()
+            .filter(S::UserId.eq(session.user_id))
+            .filter(S::EditionId.eq(&session.edition_id))
+            .filter(S::ListenedMs.gte(READING_AFTER.stored()))
+            .order_by_asc(S::StartedAt)
+            .order_by_asc(S::Id)
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?
+            .map(|row| parse_dt(&row.started_at));
+        Ok(local_day(first.map_or(session.started_at, |at| {
+            at.min(session.started_at)
+        })))
+    }
+
+    /// Records that someone listened to a work in a session the library
+    /// did not see, such as one an app played offline: with
+    /// [`READING_AFTER_MS`] heard, the work goes on their reading shelf as
+    /// [`Self::sync_playback_session`] puts it there. Call it before the
+    /// session's position is stored, so one that also finished the work
+    /// leaves it on read.
+    ///
+    /// # Arguments
+    ///
+    /// * `user_id` - The listener.
+    /// * `work_id` - The work.
+    /// * `listened` - Time heard in the session.
+    /// * `at` - When it was played; a time ahead of this server's clock
+    ///   counts as now.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn record_offline_listening(
+        &self,
+        user_id: i64,
+        work_id: &str,
+        listened: PlaybackMs,
+        at: DateTime<Utc>,
+    ) -> Result<()> {
+        if listened < READING_AFTER {
+            return Ok(());
+        }
+        let now = now_str();
+        let started_on = local_day(at.min(parse_dt(&now)));
+        let mut statements =
+            work_reading(user_id, work_id, &started_on, &now, "1 = 1", &[]).to_vec();
+        statements.extend(person_change_if(
+            user_id,
+            PersonKind::TitleState,
+            work_id,
+            &now,
+            "EXISTS (SELECT 1 FROM user_title_state \
+             WHERE user_id = ? AND work_id = ? AND updated_at = ?)",
+            &[
+                batch::int(user_id),
+                batch::text(work_id),
+                batch::text(&now),
+            ],
+        ));
+        let operation_id = format!("playback-offline-{}", uuid::Uuid::new_v4());
+        self.execute_host_batch(batch::request(&operation_id, statements))
+            .await?;
+        Ok(())
     }
 
     /// Publishes a playback host event, after the write it describes.

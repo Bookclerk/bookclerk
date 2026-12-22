@@ -1151,6 +1151,21 @@ async fn apply_local(
         duration: local.duration_ms.map(timeline).transpose()?,
         finished: None,
     };
+    let played_at = local
+        .updated_at_ms
+        .filter(|at| *at > 0)
+        .and_then(chrono::DateTime::from_timestamp_millis)
+        .unwrap_or_else(chrono::Utc::now);
+    patron
+        .library
+        .record_offline_listening(
+            patron.user_id(),
+            &item.work_id,
+            timeline(local.listened_ms)?,
+            played_at,
+        )
+        .await
+        .map_err(|err| PlayerError::failed(route, &err))?;
     let change = store_progress(
         state,
         &patron.library,

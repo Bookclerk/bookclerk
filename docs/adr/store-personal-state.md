@@ -189,6 +189,22 @@ Constraints:
     read.
     A store that writes shelves but keeps no finished mark gets a finished
     work without a shelf as read.
+
+    Listening moves the shelf as well (amended 2026-12-22). A minute heard
+    in one play session, here or offline in an app, puts a work that is on
+    no shelf, *want to read* or *did not finish* on *reading* with the day
+    the patron started; reaching the end puts it on *read* with the day they
+    finished. Only the report that passes the minute moves the shelf, so
+    one the patron picks while listening stays until the next session. A
+    work on *read* stays there when it is played again, and a day already
+    there is kept. Listening in a store's own app counts the same way: a
+    position or finished mark that changed on the store since the last sync
+    moves the shelf and dates it by the store's change time, unless that
+    store keeps shelves or days itself. The first sync of an account puts
+    nothing on *reading* and dates nothing, since it brings in every place
+    the patron ever stopped at; a title's first place after that counts when
+    it is at most 30 days old, and listening older than a shelf the patron
+    picked here does not undo it.
 11. **Stores matched by identifiers.** A reading tracker such as
     Hardcover keeps a patron's shelves without selling them, so its
     accounts hold no titles. It declares

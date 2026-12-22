@@ -237,6 +237,7 @@ test("personal state writes add a book on a shelf with its dates", async () => {
   const answers: unknown[] = [
     { data: { me: [{ user_books: [] }] } },
     { data: { r0: { id: 71, error: null } } },
+    { data: { me: [{ user_books: [{ id: 71, book_id: 7, status_id: 3 }] }] } },
     { data: { d0: { id: 710, error: null } } },
   ];
   reply = () => new Response(JSON.stringify(answers.shift()));
@@ -261,7 +262,7 @@ test("personal state writes add a book on a shelf with its dates", async () => {
     });
     assert.deepEqual(result.outcomes, [{ productId: "w1", status: "applied" }]);
   }
-  const [, rows, dates] = seen.map((s) => s.body) as { variables: Record<string, unknown> }[];
+  const [, rows, , dates] = seen.map((s) => s.body) as { variables: Record<string, unknown> }[];
   assert.deepEqual(rows?.variables["o0"], { status_id: 3, book_id: 7 });
   assert.deepEqual(dates?.variables, {
     d0: { started_at: "2026-01-01", finished_at: "2026-02-03" },

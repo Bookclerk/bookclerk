@@ -20,7 +20,9 @@ calls and the rules behind them. The decisions are in the
 | `bookmarks`         | Marked place         | Position and a note                                                                      |
 
 All three belong to one library user and are removed with the user.
-Finishing an edition also marks its work finished for that person.
+Finishing an edition also marks its work finished for that person, and
+listening moves the work through their shelves (see
+[Rules worth knowing](#rules-worth-knowing)).
 Progress imported from other servers stays in `listening_progress`.
 
 ## Routes
@@ -157,6 +159,15 @@ download from `/player` keeps every stream.
   runtime, or its last 30 seconds for a recording over a minute. A report
   without a runtime uses the one already stored for the same audio,
   including one another report stored a moment before.
+- **Shelves follow listening.** The report that takes a session past one
+  minute of listening puts the work on *reading* and records the day the
+  person started, when it was on no shelf, *want to read* or *did not
+  finish*. Reaching the end puts it on *read* and records the day they
+  finished. A finished work, or one on *read*, stays there when it is
+  played again, and a day already recorded is kept. Setting progress
+  outright moves no book to *reading*, and marking a book finished that way
+  records a day only when it was on *reading*. Days are in the server's
+  time zone (`TZ` on Linux, macOS and in containers).
 - **A session stops streaming** when it is closed, when it has not
   reported for 24 hours, when the caller may no longer see the edition,
   or when the edition's files change. Stream requests to a session that

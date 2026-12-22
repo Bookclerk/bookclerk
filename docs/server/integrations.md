@@ -335,6 +335,13 @@ account lists no books. An account linked before shelf sync existed
 lacks the permission to read and change shelves: its sync fails as
 signed out until the patron connects it again on **Accounts**.
 
+The patron does not have to move a book by hand. A minute of listening
+puts it on *Currently reading* with its start day, and finishing puts it on
+*Read* with its finish day, on Hardcover as in Bookclerk
+([the rules](playback.md#rules-worth-knowing)). Listening in another
+store's app counts as well, once that store's sync brings the new place
+in.
+
 Hardcover keeps a rating, review and dates only for a book on a shelf,
 and no review headline. So a finished book with no shelf goes on *Read*,
 a rating for a book on no shelf stays in Bookclerk, taking a book off
