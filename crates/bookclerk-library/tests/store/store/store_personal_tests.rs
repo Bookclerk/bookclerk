@@ -1063,6 +1063,93 @@ async fn positions_follow_the_cut_of_the_copy_played_under_every_profile() {
     }
 }
 
+/// A position written for another copy, by an edit or by a report without
+/// a runtime, neither keeps the replaced copy's runtime nor finishes the
+/// edition by it, under every database profile.
+#[tokio::test]
+async fn another_copys_runtime_never_finishes_the_edition_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (kit, user, work) = library(profile, "B0SYNC0RUN").await;
+        let store = kit.store();
+        let edition = only_title(store, user, name).await.edition_id;
+        let (trimmed, whole) = (cut_of(60_000, 60_000), cut_of(0, 0));
+        store_copy(store, &edition, "a", "A/a.m4b", Some(trimmed)).await;
+        store_copy(store, &edition, "b", "A/b.m4b", Some(whole)).await;
+        store_copy(store, &edition, "c", "A/c.m4b", None).await;
+        let set = |destination: &'static str, position: u64, duration: Option<u64>| {
+            let edit = crate::PlaybackProgressEdit {
+                position: PlaybackMs::new(position),
+                duration: duration.and_then(PlaybackMs::new),
+                finished: None,
+            };
+            let (edition, work) = (edition.clone(), work.clone());
+            async move {
+                let change = store
+                    .set_playback_progress_on(user, &edition, Some(&work), &edit, destination)
+                    .await
+                    .unwrap_or_else(|err| panic!("{name}: {err}"));
+                assert!(!change.became_finished, "{name}: {destination}");
+                assert!(!change.progress.is_finished, "{name}: {destination}");
+                change.progress.duration.map(PlaybackMs::get)
+            }
+        };
+
+        // The trimmed copy ends at 3 480 000, the whole one at 3 600 000.
+        let short = Some(3_480_000);
+        assert_eq!(set("a", 600_000, short).await, short, "{name}");
+        assert_eq!(set("a", 700_000, None).await, short, "{name}: same copy");
+        assert_eq!(set("b", 3_470_000, None).await, None, "{name}");
+        let long = Some(3_600_000);
+        assert_eq!(set("b", 3_470_000, long).await, long, "{name}: its own");
+
+        // A copy whose cut is unknown is no known copy's either, and keeps
+        // a runtime reported for it.
+        assert_eq!(set("a", 600_000, short).await, short, "{name}");
+        assert_eq!(set("c", 3_470_000, None).await, None, "{name}");
+        assert_eq!(set("c", 600_000, long).await, long, "{name}");
+        assert_eq!(set("c", 700_000, None).await, long, "{name}");
+
+        // A session still playing the whole copy, reporting after the place
+        // moved to the trimmed one.
+        let session = store
+            .open_playback_session(super::super::playback::NewPlaybackSession {
+                user_id: user,
+                edition_id: &edition,
+                serving_node_id: "node-1",
+                destination: "b",
+                files_digest: "digest",
+                client_kind: crate::PlayerKind::Web,
+                client_name: "Web",
+                language: None,
+                default_language: None,
+                start: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(session.cut, Some(whole), "{name}");
+        assert_eq!(set("a", 600_000, short).await, short, "{name}");
+        let change = store
+            .sync_playback_session(
+                &session,
+                Some(&work),
+                &super::super::playback::PlaybackSync {
+                    position: PlaybackMs::new(3_470_000).unwrap(),
+                    listened: PlaybackMs::new(1_000).unwrap(),
+                    duration: None,
+                    close: false,
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!change.became_finished, "{name}");
+        assert_eq!(change.progress.position.get(), 3_470_000, "{name}");
+        assert_eq!(change.progress.duration, None, "{name}");
+        assert_eq!(kit.refused_begins(), 0, "{name}");
+    }
+}
+
 /// A position in the outro a new copy cuts lands on that copy's end, and
 /// one measured on a copy whose cut is unknown takes no other copy's cut,
 /// under every database profile.

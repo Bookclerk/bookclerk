@@ -604,7 +604,8 @@ fn other_cut_condition(
 /// store's change time for a position the store sync pulled), else `now`.
 /// `cut` says which copy it was measured on. An edit without a position, or
 /// with the row's own position on a copy whose cut is unknown, leaves the
-/// row's cut.
+/// row's cut. A position that moves the row to another cut drops the
+/// row's runtime, which was the other copy's, unless the edit has its own.
 pub(crate) fn progress_statements(
     user_id: i64,
     edition_id: &str,
@@ -614,9 +615,26 @@ pub(crate) fn progress_statements(
     position_at: Option<&str>,
     cut: PositionCut,
 ) -> ProgressStatements {
+    let duration = match (edit.position, cut) {
+        (None, _) | (_, PositionCut::AsStored) => {
+            SqlOperand::bound_or(edit.duration, "duration_ms")
+        }
+        (Some(_), PositionCut::Of(Some(cut))) => {
+            SqlOperand::runtime_or(edit.duration, on_cut_sql(Some(cut)))
+        }
+        // The row's own position keeps the row's cut, so its runtime too.
+        (Some(position), PositionCut::Of(None)) => {
+            let (condition, mut binds) = on_cut_sql(None);
+            binds.push(batch::int(position.stored()));
+            SqlOperand::runtime_or(
+                edit.duration,
+                (format!("{condition} OR position_ms = ?"), binds),
+            )
+        }
+    };
     let (reaches, reaches_binds) = reaches_end_sql(
         &SqlOperand::bound_or(edit.position, "position_ms"),
-        &SqlOperand::bound_or(edit.duration, "duration_ms"),
+        &duration,
     );
     let finished_sql =
         format!("COALESCE(?, CASE WHEN is_finished = 1 OR {reaches} THEN 1 ELSE 0 END)");
@@ -625,7 +643,9 @@ pub(crate) fn progress_statements(
         binds.extend(reaches_binds.iter().cloned());
         binds
     };
-    let mut update_binds = vec![ms_opt(edit.position), ms_opt(edit.duration)];
+    let duration_sql = &duration.sql;
+    let mut update_binds = vec![ms_opt(edit.position)];
+    update_binds.extend(duration.binds.iter().cloned());
     update_binds.extend(finished_binds());
     update_binds.extend(finished_binds());
     update_binds.extend([
@@ -683,7 +703,7 @@ pub(crate) fn progress_statements(
             // unfinished-to-finished transition.
             &format!(
                 "UPDATE playback_progress SET position_ms = COALESCE(?, position_ms), \
-                 duration_ms = COALESCE(?, duration_ms), \
+                 duration_ms = {duration_sql}, \
                  is_finished = {finished_sql}, \
                  finished_at = CASE WHEN is_finished = 0 AND {finished_sql} = 1 \
                  THEN ? ELSE finished_at END, \
@@ -889,6 +909,33 @@ impl SqlOperand {
             binds: vec![ms_opt(value)],
         }
     }
+
+    /// `COALESCE(?, …)`: the bound runtime, or the row's when `same`, a
+    /// condition with its binds, says that it was measured on the audio the
+    /// write is about. Another copy's runtime says nothing about where this
+    /// one ends.
+    fn runtime_or(value: Option<PlaybackMs>, same: (String, Vec<DbValue>)) -> Self {
+        let (condition, condition_binds) = same;
+        let mut binds = vec![ms_opt(value)];
+        binds.extend(condition_binds);
+        Self {
+            sql: format!("COALESCE(?, CASE WHEN {condition} THEN duration_ms END)"),
+            binds,
+        }
+    }
+}
+
+/// The `playback_progress` condition, with its binds, that a row was
+/// measured on a copy with `cut`: the same known cut, or unknown for both.
+fn on_cut_sql(cut: Option<CopyTimelineCut>) -> (String, Vec<DbValue>) {
+    if cut.is_none() {
+        return ("lead_in_cut_ms IS NULL".to_owned(), Vec::new());
+    }
+    let (lead_in, tail) = CopyTimelineCut::to_stored(cut);
+    (
+        "lead_in_cut_ms = ? AND tail_cut_ms = ?".to_owned(),
+        vec![batch::int_opt(lead_in), batch::int_opt(tail)],
+    )
 }
 
 /// [`reaches_end`] written in SQL-v1, for a statement to decide from the
@@ -1466,27 +1513,30 @@ impl LibraryStore {
         // report's, else the row's (which an overlapping report may just
         // have stored), and only an unfinished row is finished.
         // The row's runtime stands in only when it was measured in the
-        // session's language: another recording's length says nothing
-        // about this one's end.
+        // session's language and on a copy cut like the session's: another
+        // recording's or copy's length says nothing about this one's end.
         let language = session.language.as_deref().unwrap_or_default();
-        let stored_duration = "CASE WHEN language = ? THEN duration_ms END";
+        let (on_cut, on_cut_binds) = on_cut_sql(session.cut);
+        let mut same_audio_binds = vec![batch::text(language)];
+        same_audio_binds.extend(on_cut_binds);
+        let duration = SqlOperand::runtime_or(
+            sync.duration,
+            (format!("language = ? AND {on_cut}"), same_audio_binds),
+        );
         let (reaches, reaches_binds) = reaches_end_sql(
             &SqlOperand {
                 sql: "?".into(),
                 binds: vec![batch::int(sync.position.stored())],
             },
-            &SqlOperand {
-                sql: format!("COALESCE(?, {stored_duration})"),
-                binds: vec![ms_opt(sync.duration), batch::text(language)],
-            },
+            &duration,
         );
         let finishes = format!("is_finished = 0 AND {reaches}");
+        let duration_sql = &duration.sql;
         let mut progress_binds = vec![
             batch::int(sync.position.stored()),
             batch::text(language),
-            ms_opt(sync.duration),
-            batch::text(language),
         ];
+        progress_binds.extend(duration.binds.iter().cloned());
         progress_binds.extend(reaches_binds.iter().cloned());
         progress_binds.extend(reaches_binds.iter().cloned());
         let (lead_in_cut, tail_cut) = CopyTimelineCut::to_stored(session.cut);
@@ -1550,7 +1600,7 @@ impl LibraryStore {
             batch::exec(
                 &format!(
                     "UPDATE playback_progress SET position_ms = ?, language = ?, \
-                     duration_ms = COALESCE(?, {stored_duration}), \
+                     duration_ms = {duration_sql}, \
                      is_finished = CASE WHEN {finishes} THEN 1 ELSE is_finished END, \
                      finished_at = CASE WHEN {finishes} THEN ? ELSE finished_at END, \
                      position_changed_at = CASE WHEN position_ms = ? \
