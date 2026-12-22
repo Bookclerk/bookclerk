@@ -192,6 +192,8 @@ fn content_type_of(path: &Path) -> Option<String> {
         "opus" => "audio/opus",
         "wav" => "audio/wav",
         "wma" => "audio/x-ms-wma",
+        "mka" | "mkv" => "audio/x-matroska",
+        "webm" => "audio/webm",
         "jpg" | "jpeg" => "image/jpeg",
         "png" => "image/png",
         "webp" => "image/webp",

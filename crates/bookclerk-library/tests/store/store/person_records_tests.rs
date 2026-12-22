@@ -5,6 +5,7 @@ use super::*;
 use crate::models::UserRole;
 use crate::store::FollowChoice;
 use crate::test_support::{sqlite::memory, Profile};
+use sea_orm::{ConnectionTrait as _, EntityTrait as _};
 
 /// A library where a new member holds the title `asin`, ten hours long;
 /// answers the store, the member, the title's edition and its work.
@@ -341,7 +342,6 @@ fn series_listing(
 
 /// The id of the only series in `store`.
 async fn only_series(store: &LibraryStore) -> String {
-    use sea_orm::EntityTrait as _;
     crate::entities::series::Entity::find()
         .one(store.db())
         .await
@@ -516,6 +516,7 @@ async fn a_pass_pages_past_records_that_wait_for_their_book() {
                 position_ms: 7_000,
                 duration_ms: Some(36_000_000),
                 finished: false,
+                language: None,
             }),
         },
     };
@@ -588,6 +589,7 @@ async fn an_unknown_book_waits_and_a_catalog_id_is_matched_first() {
                 position_ms: 9_000,
                 duration_ms: Some(36_000_000),
                 finished: false,
+                language: None,
             }),
         },
     };
@@ -688,7 +690,7 @@ async fn a_write_during_a_pass_keeps_its_marker() {
     assert_eq!(page.records.len(), 1, "{page:?}");
     match &page.records[0].record {
         PersonState::Progress { state, .. } => {
-            assert_eq!(state.map(|s| s.position_ms), Some(2_000));
+            assert_eq!(state.as_ref().map(|s| s.position_ms), Some(2_000));
         }
         other => panic!("not progress: {other:?}"),
     }
@@ -728,6 +730,7 @@ async fn a_local_write_and_a_received_record_settle_by_time() {
                 position_ms,
                 duration_ms: Some(36_000_000),
                 finished: false,
+                language: None,
             }),
         },
     };
@@ -882,6 +885,10 @@ async fn outgoing_pages_stay_within_a_frame() {
                     rating_performance: None,
                     rating_story: None,
                     tags: tags.clone(),
+                    reading_status: None,
+                    started_on: None,
+                    finished_on: None,
+                    changed_at_ms: bookclerk_node_proto::TitleChangeTimes::default(),
                 }),
             },
         })
@@ -973,7 +980,7 @@ async fn a_position_waits_while_the_edition_length_is_unknown() {
     // edition's runtime.
     match &page.records[0].record {
         PersonState::Progress { state, .. } => {
-            assert_eq!(state.and_then(|s| s.duration_ms), Some(36_000_000));
+            assert_eq!(state.as_ref().and_then(|s| s.duration_ms), Some(36_000_000));
         }
         other => panic!("not progress: {other:?}"),
     }
@@ -1980,5 +1987,464 @@ async fn a_follow_notice_crosses_and_waits_for_its_book_under_every_profile() {
             lib.notified_works(l_user, &asked).await.unwrap().is_empty(),
             "{name}"
         );
+    }
+}
+
+/// One library of a linked pair: its store, the person, the title's
+/// edition and its work.
+type Side = (LibraryStore, i64, String, String);
+
+/// Two linked libraries that both hold the title `asin`: the branch
+/// (linked as `library:lib-l`), then the library (as `node:n1`).
+async fn linked(profile: Profile, asin: &str) -> (Side, Side) {
+    let branch = library(profile, asin).await;
+    let lib = library(profile, asin).await;
+    branch
+        .0
+        .bind_person_link("library:lib-l", branch.1)
+        .await
+        .unwrap();
+    lib.0.bind_person_link("node:n1", lib.1).await.unwrap();
+    (branch, lib)
+}
+
+/// Wall-clock milliseconds, for passes that keep real change times.
+fn wall_ms() -> u64 {
+    u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap()
+}
+
+/// Turns the branch's local writes into records, delivers them to the
+/// library and writes them there; answers the records sent.
+async fn cross(branch: &Side, lib: &Side) -> Vec<PersonRecord> {
+    branch
+        .0
+        .materialize_person_changes("lib-b", wall_ms())
+        .await
+        .unwrap();
+    let page = branch
+        .0
+        .person_outbox_page("library:lib-l", 0)
+        .await
+        .unwrap();
+    branch
+        .0
+        .person_outbox_page("library:lib-l", page.next)
+        .await
+        .unwrap();
+    assert_eq!(
+        bookclerk_node_proto::person_records_problem(&page.records, wall_ms()),
+        None
+    );
+    lib.0
+        .materialize_person_changes("lib-l", wall_ms())
+        .await
+        .unwrap();
+    lib.0
+        .receive_person_records("node:n1", lib.1, &page.records)
+        .await
+        .unwrap();
+    lib.0.apply_pending_person_records(None).await.unwrap();
+    page.records
+}
+
+/// What the library would send back to the branch.
+async fn echo(lib: &Side) -> Vec<PersonRecord> {
+    lib.0
+        .materialize_person_changes("lib-l", wall_ms())
+        .await
+        .unwrap();
+    lib.0
+        .person_outbox_page("node:n1", 0)
+        .await
+        .unwrap()
+        .records
+}
+
+/// The stored title-state row, with its change times.
+async fn state_row(side: &Side) -> crate::entities::user_title_state::Model {
+    crate::entities::user_title_state::Entity::find_by_id((side.1, side.3.clone()))
+        .one(side.0.db())
+        .await
+        .unwrap()
+        .expect("title state")
+}
+
+/// A stored time in unix milliseconds.
+fn stored_ms(text: Option<&str>) -> Option<i64> {
+    text.map(|t| {
+        chrono::DateTime::parse_from_rfc3339(t)
+            .unwrap()
+            .timestamp_millis()
+    })
+}
+
+#[tokio::test]
+async fn reading_status_and_days_cross_with_their_change_times_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (branch, lib) = linked(profile, "B0PERSON40").await;
+        branch
+            .0
+            .edit_user_title_state(
+                branch.1,
+                &branch.3,
+                &UserStateEdit {
+                    reading_status: FieldEdit::Set(crate::models::ReadingShelf::Reading),
+                    started_on: FieldEdit::Set("2026-02-28".into()),
+                    ..UserStateEdit::default()
+                },
+            )
+            .await
+            .unwrap();
+        let sent = cross(&branch, &lib).await;
+        assert_eq!(sent.len(), 1, "{name}: {sent:?}");
+
+        let (from, to) = (state_row(&branch).await, state_row(&lib).await);
+        assert_eq!(to.reading_status.as_deref(), Some("reading"), "{name}");
+        assert_eq!(to.started_on.as_deref(), Some("2026-02-28"), "{name}");
+        assert_eq!(to.finished_on, None, "{name}");
+        // The sender's change times, not the time the record arrived; a
+        // field nobody set stays undated.
+        assert_eq!(
+            stored_ms(to.reading_status_changed_at.as_deref()),
+            stored_ms(from.reading_status_changed_at.as_deref()),
+            "{name}"
+        );
+        assert_eq!(
+            stored_ms(to.reading_dates_changed_at.as_deref()),
+            stored_ms(from.reading_dates_changed_at.as_deref()),
+            "{name}"
+        );
+        assert_eq!(to.finished_changed_at, None, "{name}");
+        assert_eq!(to.ratings_changed_at, None, "{name}");
+        assert!(echo(&lib).await.is_empty(), "{name}");
+
+        // Taking the work off its shelf crosses as a cleared state.
+        branch
+            .0
+            .edit_user_title_state(
+                branch.1,
+                &branch.3,
+                &UserStateEdit {
+                    reading_status: FieldEdit::Clear,
+                    started_on: FieldEdit::Clear,
+                    ..UserStateEdit::default()
+                },
+            )
+            .await
+            .unwrap();
+        let sent = cross(&branch, &lib).await;
+        assert!(sent.iter().all(|r| r.record.is_tombstone()), "{name}");
+        let cleared = state_row(&lib).await;
+        assert_eq!(cleared.reading_status, None, "{name}");
+        assert_eq!(cleared.started_on, None, "{name}");
+        assert!(cleared.reading_status_changed_at.is_some(), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_review_and_its_removal_cross_under_every_profile() {
+    use crate::Review;
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (branch, lib) = linked(profile, "B0PERSON41").await;
+        let review = Review {
+            title: Some("Loved it".into()),
+            text: "First line.\n\nSecond\u{b}line.".into(),
+        };
+        branch
+            .0
+            .write_user_review(branch.1, &branch.3, Some(&review), Some(true))
+            .await
+            .unwrap();
+        let sent = cross(&branch, &lib).await;
+        assert_eq!(sent.len(), 1, "{name}: {sent:?}");
+        let copied = lib
+            .0
+            .user_review(lib.1, &lib.3)
+            .await
+            .unwrap()
+            .expect("review");
+        assert_eq!(copied.review.title.as_deref(), Some("Loved it"), "{name}");
+        assert_eq!(copied.review.text, "First line.\n\nSecond line.", "{name}");
+        assert!(copied.post_to_store, "{name}");
+        assert!(echo(&lib).await.is_empty(), "{name}");
+
+        // The choice about posting crosses on its own, and an edit made
+        // with the title state crosses too.
+        branch
+            .0
+            .edit_title_state_and_review(
+                branch.1,
+                &branch.3,
+                &UserStateEdit {
+                    rating_overall: FieldEdit::Set(4.5),
+                    ..UserStateEdit::default()
+                },
+                Some((Some(&review), Some(false))),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cross(&branch, &lib).await.len(), 2, "{name}");
+        let kept = lib.0.user_review(lib.1, &lib.3).await.unwrap().unwrap();
+        assert!(!kept.post_to_store, "{name}");
+
+        branch
+            .0
+            .write_user_review(branch.1, &branch.3, None, None)
+            .await
+            .unwrap();
+        let sent = cross(&branch, &lib).await;
+        assert!(
+            sent.iter().any(|r| r.record.is_tombstone()),
+            "{name}: {sent:?}"
+        );
+        assert!(
+            lib.0.user_review(lib.1, &lib.3).await.unwrap().is_none(),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_review_from_before_the_link_crosses_and_leaves_with_it() {
+    let branch = library(Profile::FirstParty, "B0PERSON42").await;
+    let lib = library(Profile::FirstParty, "B0PERSON42").await;
+    let review = crate::Review {
+        title: None,
+        text: "Written before the link.".into(),
+    };
+    branch
+        .0
+        .write_user_review(branch.1, &branch.3, Some(&review), None)
+        .await
+        .unwrap();
+    branch
+        .0
+        .bind_person_link("library:lib-l", branch.1)
+        .await
+        .unwrap();
+    lib.0.bind_person_link("node:n1", lib.1).await.unwrap();
+    cross(&branch, &lib).await;
+    assert!(lib.0.user_review(lib.1, &lib.3).await.unwrap().is_some());
+    lib.0.forget_person_link("node:n1").await.unwrap();
+    assert!(lib.0.user_review(lib.1, &lib.3).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_position_carries_its_language_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (branch, lib) = linked(profile, "B0PERSON43").await;
+        let place = |position, duration| PlaybackProgressEdit {
+            position: Some(ms(position)),
+            duration,
+            finished: Some(false),
+        };
+        // The library was on another language's timeline.
+        lib.0
+            .set_playback_progress(lib.1, &lib.2, None, &place(5_000, Some(ms(36_000_000))))
+            .await
+            .unwrap();
+        lib.0
+            .materialize_person_changes("lib-l", wall_ms())
+            .await
+            .unwrap();
+        set_language(&lib, "de").await;
+        set_language_of_a_new_place(&branch, &place(120_000, Some(ms(36_000_000))), "fr").await;
+        cross(&branch, &lib).await;
+        let copied = lib
+            .0
+            .playback_progress(lib.1, &lib.2)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(copied.position.get(), 120_000, "{name}");
+        assert_eq!(copied.language.as_deref(), Some("fr"), "{name}");
+        // A position measured on no named language replaces the language.
+        set_language_of_a_new_place(&branch, &place(180_000, Some(ms(36_000_000))), "").await;
+        cross(&branch, &lib).await;
+        let copied = lib
+            .0
+            .playback_progress(lib.1, &lib.2)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(copied.position.get(), 180_000, "{name}");
+        assert_eq!(copied.language, None, "{name}");
+    }
+}
+
+/// Labels the stored position with `language`, as a play session does.
+async fn set_language(side: &Side, language: &str) {
+    side.0
+        .db()
+        .execute_unprepared(&format!(
+            "UPDATE playback_progress SET language = '{language}' \
+             WHERE user_id = {} AND edition_id = '{}'",
+            side.1, side.2
+        ))
+        .await
+        .unwrap();
+}
+
+/// Stores a new place measured in `language`.
+async fn set_language_of_a_new_place(side: &Side, edit: &PlaybackProgressEdit, language: &str) {
+    side.0
+        .set_playback_progress(side.1, &side.2, None, edit)
+        .await
+        .unwrap();
+    set_language(side, language).await;
+}
+
+#[tokio::test]
+async fn a_waiting_finish_does_not_undo_a_newer_reading_status() {
+    use crate::models::ReadingShelf;
+    let (branch, lib) = linked(Profile::FirstParty, "B0PERSON44").await;
+    branch
+        .0
+        .set_playback_progress(
+            branch.1,
+            &branch.2,
+            Some(&branch.3),
+            &PlaybackProgressEdit {
+                position: Some(ms(36_000_000)),
+                duration: Some(ms(36_000_000)),
+                finished: Some(true),
+            },
+        )
+        .await
+        .unwrap();
+    branch
+        .0
+        .materialize_person_changes("lib-b", wall_ms())
+        .await
+        .unwrap();
+    let finish = branch
+        .0
+        .person_outbox_page("library:lib-l", 0)
+        .await
+        .unwrap()
+        .records;
+    let (progress, _): (Vec<_>, Vec<_>) = finish
+        .into_iter()
+        .partition(|r| r.record.kind() == PersonKind::Progress);
+    // Changed since: the person put the book down for good.
+    branch
+        .0
+        .edit_user_title_state(
+            branch.1,
+            &branch.3,
+            &UserStateEdit {
+                is_finished: Some(false),
+                reading_status: FieldEdit::Set(ReadingShelf::DidNotFinish),
+                ..UserStateEdit::default()
+            },
+        )
+        .await
+        .unwrap();
+    let state: Vec<_> = {
+        branch
+            .0
+            .materialize_person_changes("lib-b", wall_ms())
+            .await
+            .unwrap();
+        branch
+            .0
+            .person_outbox_page("library:lib-l", 0)
+            .await
+            .unwrap()
+            .records
+            .into_iter()
+            .filter(|r| r.record.kind() == PersonKind::TitleState)
+            .collect()
+    };
+    // The newer title state lands first, the older position after it.
+    for records in [state, progress] {
+        lib.0
+            .receive_person_records("node:n1", lib.1, &records)
+            .await
+            .unwrap();
+        assert_eq!(lib.0.apply_pending_person_records(None).await.unwrap(), 1);
+    }
+    assert!(lib
+        .0
+        .playback_progress(lib.1, &lib.2)
+        .await
+        .unwrap()
+        .is_some_and(|p| p.is_finished));
+    let row = state_row(&lib).await;
+    assert_eq!(row.is_finished, 0);
+    assert_eq!(row.reading_status.as_deref(), Some("did_not_finish"));
+}
+
+#[tokio::test]
+async fn a_review_pulled_from_a_store_crosses_and_so_does_its_removal() {
+    use super::super::personal_merge::PersonalPull;
+    let (branch, lib) = linked(Profile::FirstParty, "B0PERSON45").await;
+    for review in [
+        Some(crate::Review {
+            title: None,
+            text: "Written at the store.".into(),
+        }),
+        None,
+    ] {
+        let titles = branch
+            .0
+            .personal_sync_titles("audible", "riley-acct", branch.1, None)
+            .await
+            .unwrap();
+        let pull = PersonalPull {
+            review: Some(review.clone()),
+            ..PersonalPull::default()
+        };
+        let written = branch
+            .0
+            .apply_personal_pull(branch.1, &titles[0], &pull)
+            .await
+            .unwrap();
+        assert!(written.review, "{review:?}");
+        assert_eq!(cross(&branch, &lib).await.len(), 1, "{review:?}");
+        let copied = lib.0.user_review(lib.1, &lib.3).await.unwrap();
+        assert_eq!(copied.map(|r| r.review), review);
+    }
+}
+
+#[tokio::test]
+async fn a_place_in_another_language_does_not_claim_the_catalog_runtime() {
+    let (branch, _) = linked(Profile::FirstParty, "B0PERSON46").await;
+    branch
+        .0
+        .db()
+        .execute_unprepared("UPDATE expressions SET language = 'en'")
+        .await
+        .unwrap();
+    let place = PlaybackProgressEdit {
+        position: Some(ms(120_000)),
+        duration: None,
+        finished: Some(false),
+    };
+    for (language, runtime) in [("en", Some(36_000_000)), ("fr", None)] {
+        set_language_of_a_new_place(&branch, &place, language).await;
+        branch
+            .0
+            .materialize_person_changes("lib-b", wall_ms())
+            .await
+            .unwrap();
+        let sent = branch
+            .0
+            .person_outbox_page("library:lib-l", 0)
+            .await
+            .unwrap()
+            .records;
+        match &sent[0].record {
+            PersonState::Progress {
+                state: Some(state), ..
+            } => {
+                assert_eq!(state.language.as_deref(), Some(language));
+                assert_eq!(state.duration_ms, runtime, "{language}");
+            }
+            other => panic!("not progress: {other:?}"),
+        }
     }
 }

@@ -61,7 +61,9 @@ other way round.
 - When a store won't take a change, such as clearing a rating on Audible,
   Bookclerk keeps yours.
 - A review stays in Bookclerk unless you tick **Also post on** the store
-  when you save it, because reviews on a store are public.
+  when you save it, because reviews on a store are public. If your account
+  is linked to another library, your review and that tick go there too, and
+  that library may post it to the store account you connected there.
 - Changes reach the store about a minute after your first change, or a
   few seconds after you close the player, and come back from the store
   after each scan and as you start a book, so it plays from where you

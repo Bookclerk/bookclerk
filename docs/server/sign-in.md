@@ -382,8 +382,9 @@ library never sends work on it.
    the library holds no copy of, gets `error` with code `not_found`; the
    two are not told apart. `unavailable` means try again later.
 5. The clerk keeps the card's person's own state in step with the
-   library (listening, bookmarks, finishes, ratings, tags, follows, works
-   left out, wishes and books held; see
+   library (listening, bookmarks, finishes, reading status and dates,
+   ratings, reviews, tags, follows, works left out, wishes and books held;
+   see
    [State that follows the person](../adr/person-state.md)).
    `{"v":1,"type":"person.push","clerk":"…","records":[…]}` sends the
    records that changed on the clerk, up to 60 KiB of them; the library
@@ -457,8 +458,9 @@ instead of `library:member`:
    branch.
 2. The library's `/clerk/approve` signs the patron in there and asks
    "Link your account on *branch* to *library*?". It says what syncs
-   (listening, bookmarks, finished books, ratings, tags, follows, wishes,
-   left-out works, which books the person's store accounts hold, and
+   (listening, bookmarks, finished books, reading status and dates,
+   ratings, reviews, tags, follows, wishes, left-out works, which books the
+   person's store accounts hold, and
    Discover picks), that whoever runs each server can
    read them, that the link can't show or copy books or change anything
    else, and how to unlink.

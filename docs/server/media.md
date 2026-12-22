@@ -55,6 +55,7 @@ It reads these files:
 | ADTS (`.aac`) | AAC |
 | FLAC | FLAC |
 | Ogg (`.opus`, `.ogg`, `.oga`) | Opus, Vorbis |
+| Matroska (`.mka`, `.mkv`), WebM (`.webm`) | AAC, ALAC, FLAC, MP3, Opus, Vorbis |
 | WAV, AIFF, CAF | PCM, IMA ADPCM |
 | ASF (`.wma`), release builds | WMA 1, WMA 2, WMA 9 Pro, WMA 9 Lossless |
 | Raw Dolby (`.ac3`, `.eac3`), release builds | AC-3, E-AC-3 |
@@ -65,6 +66,8 @@ xHE-AAC (USAC). An HE-AAC book is reported and converted at the rate it
 plays at, not the half rate an MP4 header states for it. Opus decodes
 through libopus at 48 kHz, mono or stereo; a surround Opus stream (more
 than one stream in the file) fails to open. AC-4 isn't read by any build.
+A Matroska or WebM file with several audio tracks decodes its default
+track, as a player without a track picker would.
 
 The rows marked release builds decode through FFmpeg's decoders. Every
 release archive and the Docker image carry them; a plain `cargo build`
@@ -81,7 +84,8 @@ The worker writes AAC-LC M4B, MP3 and Ogg Opus. With
 `dOps`), FLAC (`fLaC` with `dfLa`), ALAC, E-AC-3 or AC-4 audio copied
 unchanged from the source, with the Opus pre-skip as an edit list (see
 [Keeping unusual audio in M4B](output.md#keeping-unusual-audio-in-m4b)).
-It writes tags, covers
+It reads Matroska and WebM but doesn't write tags into them: a delivery
+in one is stored with the tags it came with. It writes tags, covers
 and chapters into MP4 and MP3 files, and into FLAC, Ogg Opus and Ogg
 Vorbis files as Vorbis comments: `TITLE`, `ALBUM`, `ARTIST`,
 `ALBUMARTIST`, `COMPOSER` (the narrator), `DATE`, `GENRE`, `PUBLISHER`,
@@ -97,7 +101,8 @@ cover and chapters, so adding them later never moves the audio.
 When an output re-encodes or repackages audio, the acquire takes another
 store's copy from a library only if the worker reads its kind of file and
 the tag reader names its codec. That means AAC or ALAC in MP4, MP3,
-FLAC, Opus or Vorbis in Ogg, and in release builds E-AC-3 in MP4. WAV,
+FLAC, Opus or Vorbis in Ogg, those codecs in Matroska or WebM, and in
+release builds E-AC-3 in MP4. WAV,
 AIFF, CAF, ADTS, WMA, raw AC-3 and AMR files decode, but a copy in one of
 them isn't taken, because its codec isn't recorded.
 The lists the acquire checks are in `bookclerk_media::capabilities`. The
@@ -107,7 +112,7 @@ daemon serves the same report at `GET /api/status/media`, and
 ```sh
 $ bookclerk media capabilities
 decodes: aac, alac, flac, mp3, opus, vorbis
-reads:   audio/mp4, audio/mpeg, audio/flac, audio/aac, audio/wav, audio/aiff, audio/x-caf, audio/ogg, audio/opus
+reads:   audio/mp4, audio/mpeg, audio/flac, audio/aac, audio/wav, audio/aiff, audio/x-caf, audio/ogg, audio/opus, audio/x-matroska, audio/webm
 encodes: m4b, mp3, opus (advanced)
 ```
 
@@ -159,8 +164,8 @@ to see the time on your hardware.
 ### Embedded tags
 
 Files already on storage carry their own metadata: MP4 `ilst` items and
-chapter tracks, ID3 tags in MP3s, and Vorbis comments in FLAC and Ogg
-files.
+chapter tracks, ID3 tags in MP3s, Vorbis comments in FLAC and Ogg
+files, and Matroska and WebM tags, chapters and attachments.
 Anyone who can put a file on storage controls those bytes, so they are
 read by one long-lived `bookclerk-media-worker tags` process, never by the
 daemon. For each file it reports:
@@ -169,12 +174,14 @@ daemon. For each file it reports:
   such as `com.pilabor.tone:AUDIBLE_ASIN` and `TXXX:ASIN`, and so on), as
   the file holds them;
 - the chapters, from the QuickTime chapter track, Nero `chpl`, ID3 `CHAP`
-  frames or Vorbis `CHAPTERnnn` comments;
+  frames, Vorbis `CHAPTERnnn` comments or a Matroska chapter edition (the
+  default one, skipping hidden and ordered editions, each chapter titled
+  in the language of the stream that hears it);
 - the running time, and whether the container states it or it was
   estimated;
 - the audio encoding (AAC, ALAC, FLAC, MP3, Opus, Vorbis, E-AC-3 or
-  AC-4), from the audio track's sample description in an MP4 file or the
-  first packet of an Ogg stream;
+  AC-4), from the audio track's sample description in an MP4 file, the
+  first packet of an Ogg stream or a Matroska track's codec id;
 - where the cover picture lies in the file, its format and its SHA-256,
   without the picture itself;
 - a SHA-256 digest of the metadata region (versioned), which changes when
@@ -184,7 +191,8 @@ The worker opens no file. It asks the daemon for the byte ranges it needs,
 and the daemon fetches them from wherever the file lives, so a file on S3
 is read with ranged `GET`s, just like a local one. Only box and frame
 headers and the metadata region are fetched, never the audio: the sample
-tables of a long book's audio track are skipped by size. Files are read in
+tables of a long book's audio track are skipped by size, and a Matroska
+file's tags and cover after its audio are found through its seek index. Files are read in
 pages, up to 16 at once, and don't wait for a job slot.
 
 Like the cover process, the tag process is confined to no path and no
@@ -196,8 +204,8 @@ fetched bytes at once, stops the process when a round takes longer than
 the reader's limits before using it. A file the reader can't parse fails
 alone. With `media.isolation = "off"` tags are read in the daemon.
 
-The reader lives in `bookclerk-tags` and is fuzzed by the `tags_read` and
-`tags_wire` targets (see [Fuzzing](../contributing/fuzzing.md)).
+The reader lives in `bookclerk-tags` and is fuzzed by the `tags_read`,
+`tags_matroska` and `tags_wire` targets (see [Fuzzing](../contributing/fuzzing.md)).
 
 ### Audio for the desktop player
 
@@ -294,31 +302,32 @@ file's row in the database (`edition_files`):
 
 | Value | Meaning |
 | --- | --- |
-| Media type | `audio/mp4`, `audio/mpeg` or `audio/flac`, from the container the reader found, not from the file name |
+| Media type | `audio/mp4`, `audio/mpeg`, `audio/flac`, `audio/ogg`, `audio/x-matroska` or `audio/webm`, from the container the reader found, not from the file name |
 | Bitrate | The file's size over its running time, in kbps: an average that includes the cover and tags. Empty when the running time is unknown |
 | Lossless | Whether the audio track's encoding is lossless (FLAC, or ALAC in an MP4 file) |
 | Source store | The store the copy was downloaded from, such as `audible` or `libro` |
 | Copy | Which of the library's copies the file belongs to, by format and quality (`mp3` and `64k-mono`); see [Keeping several copies](output.md#keeping-several-copies) |
 
 A file can hold more than one audio stream: an MP4 can carry a track per
-language, a commentary or a second quality, and an Ogg file can multiplex
-several Opus or Vorbis streams. MP3 and FLAC hold one. Each stream gets a
+language, a commentary or a second quality, an Ogg file can multiplex
+several Opus or Vorbis streams, and a Matroska or WebM file can hold
+any number of audio tracks. MP3 and FLAC hold one. Each stream gets a
 row of its own (`edition_file_streams`), in the order the container lists
 them (see the [audio streams ADR](../adr/audio-streams.md)):
 
 | Value | Meaning |
 | --- | --- |
-| Track | The container's own id for the stream: the MP4 track id, the Ogg serial number, 0 for MP3 and FLAC |
-| Language | The language the stream reads in, as a primary code such as `en` or `es` (from `mdhd` or `elng` in MP4, the `LANGUAGE` comment in Ogg). Empty when the file says none or "undetermined" |
-| Name | The stream's own title, when the MP4 track names one (`udta/name`) |
-| Role | `main` (a reading of the book), `dub`, `commentary`, `description` (audio description) or `other`, from the MP4 track's MPEG-DASH role (`udta/kind`); `main` when the file names none |
-| Default | The one stream a player without a track picker plays: the enabled MP4 track, else the first stream |
+| Track | The container's own id for the stream: the MP4 track id, the Ogg serial number, the Matroska track number, 0 for MP3 and FLAC |
+| Language | The language the stream reads in, as a primary code such as `en` or `es` (from `mdhd` or `elng` in MP4, the `LANGUAGE` comment in Ogg, `LanguageBCP47` or `Language` in Matroska). Empty when the file says none or "undetermined" |
+| Name | The stream's own title, when the MP4 track (`udta/name`) or the Matroska track (`Name`) names one |
+| Role | `main` (a reading of the book), `dub`, `commentary`, `description` (audio description) or `other`, from the MP4 track's MPEG-DASH role (`udta/kind`) or the Matroska track's flags (commentary, visual impaired, and a track not flagged original beside one that is, a dub); `main` when the file names none |
+| Default | The one stream a player without a track picker plays: the enabled MP4 track, the first enabled Matroska track flagged default, else the first stream |
 | Alternate group | MP4 tracks in one group are alternatives of each other |
 | Codec | The audio encoding: `aac`, `alac`, `flac`, `mp3`, `opus`, `vorbis`, `eac3` or `ac4` |
 | AAC profile | For AAC, the profile the decoder configuration names: `lc`, `he`, `he_v2` or `xhe`. HE-AAC that is signalled only inside the audio frames reads as `lc` |
 | Channels and sample rate | As the stream's headers state them; for HE-AAC, the rate after band replication |
-| Bitrate | The stream's own average bitrate in kbps, when the MP4 track states one (`btrt` or the decoder configuration's average). Empty otherwise |
-| Duration | The running time a player sees, in milliseconds: for a file's only stream, an MP4's movie duration (which edit lists shape), an Opus stream's samples past its pre-skip, an MP3's frame count; for each of several streams, its own (an MP4 track's duration after edits, an Ogg stream's last granule). Empty when the stream states none, never 0 |
+| Bitrate | The stream's own average bitrate in kbps, when the MP4 track states one (`btrt` or the decoder configuration's average) or the Matroska track has a `BPS` statistics tag. Empty otherwise |
+| Duration | The running time a player sees, in milliseconds: for a file's only stream, an MP4's movie duration (which edit lists shape), an Opus stream's samples past its pre-skip, an MP3's frame count; for each of several streams, its own (an MP4 track's duration after edits, an Ogg stream's last granule, a Matroska track's `DURATION` statistics tag). Empty when the stream states none, never 0 |
 | Expression | The reading of the book the stream is (`expression_id`); see [A file in several languages](#a-file-in-several-languages). Empty for a commentary, a description or another extra |
 
 Nothing is decoded to find these values. A node stores them for every

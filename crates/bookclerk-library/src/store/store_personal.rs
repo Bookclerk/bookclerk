@@ -175,7 +175,7 @@ fn unix_ms(at: chrono::DateTime<chrono::Utc>) -> u64 {
 
 /// A store's change time `ms` (unix milliseconds) as the RFC 3339 text a
 /// field's change time is stored as; `now` when the store gave none.
-fn store_time(ms: u64, now: &str) -> String {
+pub(crate) fn store_time(ms: u64, now: &str) -> String {
     i64::try_from(ms)
         .ok()
         .filter(|ms| *ms > 0)
@@ -1281,14 +1281,18 @@ impl LibraryStore {
             let now = now_str();
             // A pulled review keeps the patron's choice about posting.
             let changed_at = store_time(pull.changed_at.review, &now);
-            let statements = review_statements(
+            // The marker goes first: once a removal ran, the row the guard
+            // reads is gone.
+            let mut statements: Vec<_> =
+                person_change(user_id, PersonKind::Review, &title.work_id, &now).into();
+            statements.extend(review_statements(
                 user_id,
                 &title.work_id,
                 review.as_ref(),
                 None,
                 &now,
                 &changed_at,
-            );
+            ));
             let key = RowKey {
                 table: "user_reviews",
                 column: "work_id",
@@ -1363,10 +1367,13 @@ impl LibraryStore {
         let reply = self
             .execute_host_batch(batch::request(&operation_id, guarded))
             .await?;
-        // A pulled review removal leaves no row: it wrote when the row it
-        // read is gone and no other write put one back.
+        // A pulled review removal leaves no row: it wrote when its delete,
+        // the statement before the probe, took the row that was read.
+        let removed = probe
+            .checked_sub(1)
+            .is_some_and(|last| batch::rows_affected(&reply, last) > 0);
         let wrote = !batch::rows(&reply, probe).is_empty()
-            || (table == "user_reviews" && stamp.is_some() && batch::rows_affected(&reply, 0) > 0);
+            || (table == "user_reviews" && stamp.is_some() && removed);
         Ok(wrote.then_some(reply))
     }
 
@@ -1548,6 +1555,12 @@ impl LibraryStore {
                 &now,
                 &now,
             ));
+            statements.extend(person_change(
+                user_id,
+                PersonKind::Review,
+                work_id,
+                &now,
+            ));
         }
         let operation_id = format!("user-title-state-{}", uuid::Uuid::new_v4());
         let reply = self
@@ -1585,7 +1598,9 @@ impl LibraryStore {
         post_to_store: Option<bool>,
     ) -> Result<()> {
         let now = now_str();
-        let statements = review_statements(user_id, work_id, review, post_to_store, &now, &now);
+        let mut statements =
+            review_statements(user_id, work_id, review, post_to_store, &now, &now);
+        statements.extend(person_change(user_id, PersonKind::Review, work_id, &now));
         let operation_id = format!("user-review-{}", uuid::Uuid::new_v4());
         self.execute_host_batch(batch::request(&operation_id, statements))
             .await?;
@@ -1606,7 +1621,7 @@ impl LibraryStore {
 /// * `now` - The write time to store (`updated_at`).
 /// * `changed_at` - When the text changed: `now`, or the store's change
 ///   time for a review the store sync pulled.
-fn review_statements(
+pub(crate) fn review_statements(
     user_id: i64,
     work_id: &str,
     review: Option<&Review>,

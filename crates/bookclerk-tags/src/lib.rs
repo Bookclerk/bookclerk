@@ -25,6 +25,7 @@ mod cache;
 pub mod fixtures;
 mod flac;
 mod id3v2;
+mod matroska;
 mod mp4;
 mod mpeg;
 mod ogg;
@@ -101,7 +102,7 @@ impl ByteSpan {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TagError {
     /// The file is not a container the reader understands.
-    #[error("not an MP4, MP3, FLAC or Ogg Opus/Vorbis file")]
+    #[error("not an MP4, MP3, FLAC, Ogg Opus/Vorbis, Matroska or WebM file")]
     Unsupported,
     /// The container is malformed: a structure runs past its parent or the
     /// file, or a required box is missing.

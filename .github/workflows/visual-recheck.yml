@@ -10,7 +10,9 @@
 # changes the checks see, merged into the new main commit. The baselines bot
 # (visual-baselines.yml) then proposes any difference on the pull request,
 # where approving it once lets the pull request land
-# (docs/contributing/ui/visual-testing.md#rechecks-after-main-moves).
+# (docs/contributing/ui/visual-testing.md#rechecks-after-main-moves). A pull
+# request that pins another Playwright release is left out: the image below is
+# main's and lacks that release's browsers.
 #
 # Trust: `targets` runs main's code only and uploads `recheck-targets` before
 # any job that runs pull request code starts; artifact names can't be reused

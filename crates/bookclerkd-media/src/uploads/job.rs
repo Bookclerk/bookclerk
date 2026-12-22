@@ -580,7 +580,7 @@ impl Run<'_> {
         // waits for the bytes and no other write can complete these rows.
         let writer = AcquireWriter::for_run();
         for destination in destinations {
-            let files = self.plan_files(group, destination, &context);
+            let files = self.plan_files(group, &read, destination, &context);
             for file in &files {
                 let owner = FileOwner::Edition(edition_id.clone());
                 let recorded = self
@@ -885,10 +885,13 @@ impl Run<'_> {
 
     /// The keys `group`'s files take on `destination`: the first audio file
     /// under the edition's naming, the rest as numbered parts, and extras
-    /// beside them under their own names.
+    /// beside them under their own names. An audio file is stored as the
+    /// media type of the container the tag reader found in it (a WebM file
+    /// named `.mka` is WebM), else as its extension says.
     fn plan_files(
         &self,
         group: &BookGroup,
+        read: &[ReadAudio],
         destination: &OwnerDestination,
         context: &NamingContext,
     ) -> Vec<PlannedFile> {
@@ -928,7 +931,11 @@ impl Run<'_> {
                 member_no: candidate.member_no,
                 key,
                 role: FileKind::Audio.role(index == 0),
-                content_type: content_type(&ext),
+                content_type: read
+                    .iter()
+                    .find(|audio| audio.member_no == candidate.member_no)
+                    .and_then(|audio| audio.tags.as_ref())
+                    .map_or_else(|| content_type(&ext), |tags| tags.container.content_type()),
             });
         }
         for (candidate, kind) in &group.extras {
@@ -1054,6 +1061,8 @@ fn content_type(ext: &str) -> &'static str {
         "flac" => "audio/flac",
         "ogg" | "oga" | "opus" => "audio/ogg",
         "wav" => "audio/wav",
+        "mka" | "mkv" => "audio/x-matroska",
+        "webm" => "audio/webm",
         "epub" => "application/epub+zip",
         "pdf" => "application/pdf",
         "jpg" | "jpeg" => "image/jpeg",

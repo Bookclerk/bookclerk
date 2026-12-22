@@ -17,9 +17,9 @@
 //!   the same write that stores it, so a forward exists only for a record
 //!   that was taken.
 //! - `person_changes`: local writes not yet turned into records. Each
-//!   write to a person's progress, bookmarks, title state, follows or taste
-//!   exclusions adds one in its own batch (when the person has a link); the
-//!   exchange turns them into records ([`LibraryStore::materialize_person_changes`])
+//!   write to a person's progress, bookmarks, title state, reviews, follows
+//!   or taste exclusions adds one in its own batch (when the person has a
+//!   link); the exchange turns them into records ([`LibraryStore::materialize_person_changes`])
 //!   before it sends.
 //! - `entity_catalog_ids`: the global catalog id of a local work, edition,
 //!   series or contributor, once the catalog assigned one. Records name
@@ -38,9 +38,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bookclerk_node_proto::{
-    BookmarkState, EntityIdentifier, EntityKind, EntityRef, FollowState, Hlc, ItemRef,
+    is_language_code, BookmarkState, EntityIdentifier, EntityKind, EntityRef, FollowState, Hlc, ItemRef,
     LookupIdentifier, LookupScheme, PersonKind, PersonRecord, PersonState, Present, ProgressState,
-    TitleState, MAX_BOOKMARK_TITLE_BYTES, MAX_PERSON_BATCH_BYTES, MAX_PERSON_RECORDS,
+    MAX_BOOKMARK_TITLE_BYTES, MAX_PERSON_BATCH_BYTES, MAX_PERSON_RECORDS,
     MAX_RATING_TENTHS, MAX_REF_IDENTIFIERS,
 };
 use bookclerk_plugin_abi::{DbValue, TypedDbStatement};
@@ -48,7 +48,7 @@ use sea_orm::{QueryResult, Value};
 use serde::{Deserialize, Serialize};
 
 use super::playback::{PlaybackMs, PlaybackProgressEdit, MAX_BOOKMARKS_PER_EDITION};
-use super::user_title_state::{FieldEdit, UserStateEdit};
+use super::user_title_state::FieldEdit;
 use super::{now_str, DiscoverSubject, FollowKind, LibraryStore, TasteWorkId};
 use crate::error::{LibraryError, Result};
 use crate::store_support::{batch, bump, LiveTopic};
@@ -110,7 +110,8 @@ const APPLY_SKIPPED: i64 = 2;
 /// * `user_id` - The person.
 /// * `kind` - What changed.
 /// * `local_ref` - The local row: an edition id (progress), a bookmark id,
-///   a work id (title state, exclusion) or `<kind>:<entity id>` (follow).
+///   a work id (title state, review, exclusion) or `<kind>:<entity id>`
+///   (follow).
 /// * `now` - The write's time.
 pub fn person_change(
     user_id: i64,
@@ -210,6 +211,7 @@ fn seed_changes(user_id: i64, now: &str) -> Vec<TypedDbStatement> {
         by_user(PersonKind::Progress, "edition_id", "playback_progress"),
         by_user(PersonKind::Bookmark, "id", "bookmarks"),
         by_user(PersonKind::TitleState, "work_id", "user_title_state"),
+        by_user(PersonKind::Review, "work_id", "user_reviews"),
         batch::exec(
             "INSERT OR IGNORE INTO person_changes (user_id, kind, local_ref, changed_at, token) \
              SELECT ?, ?, entity_kind || ':' || entity_id, ?, ? FROM patron_follows \
@@ -405,17 +407,14 @@ fn same_state(a: &PersonState, b: &PersonState) -> bool {
         }
         (PersonState::TitleState { state: x, .. }, PersonState::TitleState { state: y, .. }) => {
             match (x, y) {
-                (Some(x), Some(y)) => {
-                    let mut xt = x.tags.clone();
-                    let mut yt = y.tags.clone();
-                    xt.sort();
-                    yt.sort();
-                    x.finished == y.finished
-                        && x.rating_overall == y.rating_overall
-                        && x.rating_performance == y.rating_performance
-                        && x.rating_story == y.rating_story
-                        && xt == yt
-                }
+                (Some(x), Some(y)) => title_state::same_title_state(x, y),
+                (None, None) => true,
+                _ => false,
+            }
+        }
+        (PersonState::Review { state: x, .. }, PersonState::Review { state: y, .. }) => {
+            match (x, y) {
+                (Some(x), Some(y)) => title_state::same_review(x, y),
                 (None, None) => true,
                 _ => false,
             }
@@ -451,6 +450,10 @@ fn tombstone_of(state: &PersonState) -> PersonState {
             state: None,
         },
         PersonState::TitleState { work, .. } => PersonState::TitleState {
+            work: work.clone(),
+            state: None,
+        },
+        PersonState::Review { work, .. } => PersonState::Review {
             work: work.clone(),
             state: None,
         },
@@ -933,11 +936,18 @@ impl LibraryStore {
                 let progress = self.playback_progress(user_id, local_ref).await?;
                 // A position the player saved without a duration is
                 // measured on the edition's runtime, so the receiver can
-                // check that it fits its own recording.
+                // check that it fits its own recording. The catalog states
+                // the runtime of the edition's own language, which says
+                // nothing about a stream in another one.
                 let runtime = match &progress {
                     Some(p) if p.duration.is_none() => self
                         .playback_edition(local_ref)
                         .await?
+                        .filter(|edition| {
+                            p.language.is_none()
+                                || edition.language.is_none()
+                                || p.language == edition.language
+                        })
                         .and_then(|edition| edition.runtime)
                         .map(|runtime| runtime.get()),
                     _ => None,
@@ -948,6 +958,7 @@ impl LibraryStore {
                         position_ms: p.position.get(),
                         duration_ms: p.duration.map(PlaybackMs::get).or(runtime),
                         finished: p.is_finished,
+                        language: p.language.filter(|code| is_language_code(code)),
                     }),
                 }
             }
@@ -969,28 +980,14 @@ impl LibraryStore {
                 // named.
                 _ => return Ok(held.map(|held| tombstone_of(&held.state))),
             },
-            PersonKind::TitleState => {
-                let row = self.user_title_state(user_id, local_ref).await?;
-                let state = row.and_then(|row| {
-                    let state = TitleState {
-                        finished: row.is_finished,
-                        rating_overall: tenths(row.rating_overall),
-                        rating_performance: tenths(row.rating_performance),
-                        rating_story: tenths(row.rating_story),
-                        tags: tag_list(row.tags.as_deref()),
-                    };
-                    let empty = !state.finished
-                        && state.rating_overall.is_none()
-                        && state.rating_performance.is_none()
-                        && state.rating_story.is_none()
-                        && state.tags.is_empty();
-                    (!empty).then_some(state)
-                });
-                PersonState::TitleState {
-                    work: self.work_ref(local_ref).await?,
-                    state,
-                }
-            }
+            PersonKind::TitleState => PersonState::TitleState {
+                work: self.work_ref(local_ref).await?,
+                state: self.title_state_record(user_id, local_ref).await?,
+            },
+            PersonKind::Review => PersonState::Review {
+                work: self.work_ref(local_ref).await?,
+                state: self.review_record(user_id, local_ref).await?,
+            },
             PersonKind::Follow => {
                 let Some((kind_text, entity_id)) = local_ref.split_once(':') else {
                     return Ok(None);
@@ -1161,7 +1158,7 @@ impl LibraryStore {
                         "a person's row cannot cross a link"
                     );
                 }
-                if let (true, None, Some(current)) = (changed, refused, current) {
+                if let (true, None, Some(mut current)) = (changed, refused, current) {
                     if let Some(record_key) = current.key() {
                         // Later than the record the row was last written
                         // from (the write follows it), but not forced past
@@ -1170,6 +1167,9 @@ impl LibraryStore {
                         // keeps it and it lands on the row next.
                         let base = held.iter().find(|held| held.applied == APPLY_DONE);
                         let hlc = Hlc::next(base.map(|n| &n.hlc), written_ms, origin);
+                        // A clock set back since a field changed would date
+                        // the field after the record, which is refused.
+                        current.cap_change_times(hlc.ms);
                         statements.extend(record_write(
                             user_id,
                             &record_key,
@@ -1463,7 +1463,13 @@ impl LibraryStore {
             }
             let fence = apply_fence(user, kind, &record.record_key, &version, &target);
             let write = self
-                .imported_write(user, &record.state, &target, edition.as_deref())
+                .imported_write(
+                    user,
+                    &record.state,
+                    Some(&record.hlc),
+                    &target,
+                    edition.as_deref(),
+                )
                 .await?;
             let mut statements = write
                 .statements
@@ -1761,7 +1767,9 @@ impl LibraryStore {
                     Resolved::NotCarried
                 })
             }
-            PersonState::TitleState { work, .. } | PersonState::Exclusion { work, .. } => {
+            PersonState::TitleState { work, .. }
+            | PersonState::Review { work, .. }
+            | PersonState::Exclusion { work, .. } => {
                 self.resolve_work(work).await?.map(Resolved::Here)
             }
             PersonState::Follow { entity, .. } => self
@@ -1800,6 +1808,9 @@ impl LibraryStore {
     /// [`batch::guarded`]): they read what they need first, and a write
     /// since that read makes the guard fail.
     ///
+    /// `version` is the record's version, `None` for a removal made here;
+    /// its time dates the fields the record gives no change time for.
+    ///
     /// # Errors
     ///
     /// Returns the database error.
@@ -1807,10 +1818,12 @@ impl LibraryStore {
         &self,
         user_id: i64,
         state: &PersonState,
+        version: Option<&Hlc>,
         target: &str,
         edition: Option<&str>,
     ) -> Result<ImportedWrite> {
         let now = now_str();
+        let written = super::store_personal::store_time(version.map_or(0, |v| v.ms), &now);
         let done = |statements: Vec<TypedDbStatement>| ImportedWrite {
             statements,
             landed: ("1 = 1".to_string(), Vec::new()),
@@ -1819,10 +1832,24 @@ impl LibraryStore {
         Ok(match state {
             PersonState::Progress { state, .. } => match state {
                 Some(progress) => {
-                    let work_id = self
+                    let mut work_id = self
                         .playback_edition(target)
                         .await?
                         .and_then(|edition| edition.work_id);
+                    // A finish also marks the work finished and read, unless
+                    // the work's title state is already at least as new: a
+                    // position that waited must not undo a later change of
+                    // the finished mark or the reading status.
+                    if let (Some(work), Some(version)) = (&work_id, version) {
+                        let settled = self
+                            .records_for_target(user_id, PersonKind::TitleState, work)
+                            .await?
+                            .iter()
+                            .any(|held| held.applied == APPLY_DONE && held.hlc >= *version);
+                        if settled {
+                            work_id = None;
+                        }
+                    }
                     let edit = PlaybackProgressEdit {
                         position: PlaybackMs::new(progress.position_ms),
                         duration: progress.duration_ms.and_then(PlaybackMs::new),
@@ -1836,8 +1863,14 @@ impl LibraryStore {
                         &now,
                         None,
                     );
+                    let mut statements = built.statements;
+                    statements.push(super::playback::progress_language_statement(
+                        user_id,
+                        target,
+                        progress.language.as_deref(),
+                    ));
                     ImportedWrite {
-                        statements: built.statements,
+                        statements,
                         landed: ("1 = 1".to_string(), Vec::new()),
                         after: match work_id {
                             Some(work_id) => AfterWrite::Browse {
@@ -1864,32 +1897,9 @@ impl LibraryStore {
                 (None, _) => done(super::playback::bookmark_delete_statements(user_id, target)),
             },
             PersonState::TitleState { state, .. } => {
-                let edit = match state {
-                    Some(state) => UserStateEdit {
-                        is_finished: Some(state.finished),
-                        rating_overall: stars(state.rating_overall),
-                        rating_performance: stars(state.rating_performance),
-                        rating_story: stars(state.rating_story),
-                        tags: if state.tags.is_empty() {
-                            FieldEdit::Clear
-                        } else {
-                            FieldEdit::Set(state.tags.join(" "))
-                        },
-                        // Reading status and dates do not cross linked
-                        // libraries yet; the local values stay.
-                        ..UserStateEdit::default()
-                    },
-                    None => UserStateEdit {
-                        is_finished: Some(false),
-                        rating_overall: FieldEdit::Clear,
-                        rating_performance: FieldEdit::Clear,
-                        rating_story: FieldEdit::Clear,
-                        tags: FieldEdit::Clear,
-                        ..UserStateEdit::default()
-                    },
-                };
-                let (statements, browse) =
-                    super::user_title_state::title_state_edit_statements(user_id, target, &edit);
+                let (statements, browse) = self
+                    .imported_title_state(user_id, target, state.as_ref(), &written, &now)
+                    .await?;
                 ImportedWrite {
                     statements,
                     landed: ("1 = 1".to_string(), Vec::new()),
@@ -1902,6 +1912,13 @@ impl LibraryStore {
                     },
                 }
             }
+            PersonState::Review { state, .. } => done(title_state::imported_review(
+                user_id,
+                target,
+                state.as_ref(),
+                &written,
+                &now,
+            )),
             PersonState::Follow { state, .. } => {
                 let parsed = target
                     .split_once(':')
@@ -2132,7 +2149,7 @@ impl LibraryStore {
                     params,
                 );
                 let write = self
-                    .imported_write(user, &tombstone_of(&state), target, None)
+                    .imported_write(user, &tombstone_of(&state), None, target, None)
                     .await?;
                 for statement in write.statements {
                     statements.push(batch::guarded(statement, fence.0, &fence.1)?);
@@ -2848,4 +2865,5 @@ pub use linked_cards::{
 mod held;
 mod linked_cards;
 mod notified;
+mod title_state;
 mod wishes;

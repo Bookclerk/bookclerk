@@ -48,6 +48,8 @@ pub fn extension_from_content_type(content_type: &str) -> Option<&'static str> {
         "audio/flac" | "audio/x-flac" => return Some(".flac"),
         "audio/ogg" | "application/ogg" | "audio/vorbis" => return Some(".ogg"),
         "audio/aac" | "audio/x-aac" => return Some(".aac"),
+        "audio/x-matroska" | "audio/matroska" => return Some(".mka"),
+        "audio/webm" => return Some(".webm"),
         _ => {}
     }
     if let Some(exts) = mime_guess::get_mime_extensions_str(&ct) {

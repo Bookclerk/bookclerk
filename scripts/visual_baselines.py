@@ -922,6 +922,42 @@ def parse_approval(raw: bytes, bot_login: str) -> Approval | None:
 #: queued pull requests never takes more than a few runners at a time.
 MAX_RECHECK_TARGETS = 20
 
+#: Largest ``.tool-versions`` accepted (it holds a few short lines).
+MAX_PINS_BYTES = 64 * 1024
+
+#: An exact release, as ``.tool-versions`` pins Playwright.
+PLAYWRIGHT_VERSION = re.compile(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}", re.ASCII)
+
+
+def playwright_pin(raw: bytes) -> str:
+    """Reads the Playwright version a ``.tool-versions`` file pins.
+
+    Only the ``playwright`` line counts, so a pull request that adds or bumps
+    another tool still reads.
+
+    # Arguments
+    * ``raw``: the file's bytes, as a pull request may have written them.
+
+    # Returns
+    The version, ``<major>.<minor>.<patch>``.
+
+    # Errors
+    ``VisualBaselinesError`` when the file is larger than ``MAX_PINS_BYTES``
+    or has other than one line that starts with ``playwright`` and a space,
+    or that line's rest is not an exact version.
+    """
+    if len(raw) > MAX_PINS_BYTES:
+        raise VisualBaselinesError("tool pins too large")
+    name = b"playwright "
+    found = [line[len(name) :] for line in raw.split(b"\n") if line.startswith(name)]
+    if len(found) != 1:
+        raise VisualBaselinesError("tool pins need exactly one playwright line")
+    version = found[0].decode("ascii", "replace")
+    if PLAYWRIGHT_VERSION.fullmatch(version) is None:
+        raise VisualBaselinesError("playwright pin is not an exact version")
+    return version
+
+
 #: Largest pull request number accepted, GitHub's 32-bit id range.
 MAX_PULL_NUMBER = 2**31 - 1
 

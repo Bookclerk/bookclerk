@@ -15,7 +15,11 @@
   links to the expression it reads, a book's page and search list the
   languages the library holds it in, chapters are kept per language, and
   a player plays one language at a time through a single-stream view
-  with a language picker. Step 5 is planned
+  with a language picker. Step 5's first half is built: the tag reader
+  reads every audio track of a Matroska or WebM file, with its chapters,
+  tags and attached cover, and the media worker decodes Matroska and
+  WebM. Stream summaries in branch offers and language-aware format
+  requests are planned
 - **Date:** 2026-12-17
 - **Related:** [Library data model](library-data-model.md),
   [Edition chapters](edition-chapters.md),

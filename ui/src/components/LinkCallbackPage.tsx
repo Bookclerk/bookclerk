@@ -123,8 +123,8 @@ export function LinkCallbackPage({ onOpenAccount }: LinkCallbackPageProps) {
       title={`Linked to ${phase.library}`}
       lead={
         <>
-          Your listening positions, ratings, taste and follows now stay in step with your account on{" "}
-          <strong>{phase.library}</strong>, within a minute of a change on either side.
+          Your listening positions, ratings, reviews, taste and follows now stay in step with your
+          account on <strong>{phase.library}</strong>, within a minute of a change on either side.
         </>
       }
     >
