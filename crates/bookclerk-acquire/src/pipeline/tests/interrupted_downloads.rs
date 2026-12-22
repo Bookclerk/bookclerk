@@ -55,7 +55,7 @@ async fn an_ended_jobs_download_is_resumed_by_the_titles_next_acquire() {
         Some("acquire-0f8fad5b-d9cb-469f-a165-70867728950e".into()),
         Some(1_000),
     );
-    resume::take_over_ended_downloads(&store, &other, &work_dir)
+    resume::take_over_ended_downloads(&store, &other)
         .await
         .unwrap();
     assert!(left.exists(), "a job still to run keeps its folder");
@@ -64,7 +64,7 @@ async fn an_ended_jobs_download_is_resumed_by_the_titles_next_acquire() {
     end_job(&store, &first).await;
     let second = job_id(&store).await;
     let second_req = dummy_req(cache, Some(second.clone()), Some(1_000));
-    prepare_work_dir(&store, &second_req, &work_dir)
+    resume::take_over_ended_downloads(&store, &second_req)
         .await
         .unwrap();
     assert!(!left.exists());
@@ -74,7 +74,7 @@ async fn an_ended_jobs_download_is_resumed_by_the_titles_next_acquire() {
 
     // With a folder of its own, a job leaves the ended one's behind.
     leave_partial(&first_req, 10).await;
-    prepare_work_dir(&store, &second_req, &work_dir)
+    resume::take_over_ended_downloads(&store, &second_req)
         .await
         .unwrap();
     assert!(!left.exists());
@@ -105,4 +105,36 @@ async fn ended_downloads_of_other_titles_go_when_scratch_is_short() {
         .await
         .expect("the abandoned download gives way");
     assert!(!left.exists());
+}
+
+/// An acquire of the companion PDF alone removes its own resume folder at
+/// the end, so it leaves an ended job's audio download where the title's
+/// next audio acquire finds it.
+#[tokio::test]
+async fn a_pdf_only_acquire_leaves_the_ended_audio_download() {
+    let store = test_store().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("cache");
+    let ended = job_id(&store).await;
+    let ended_req = dummy_req(&cache, Some(ended.clone()), Some(1_000));
+    let left = leave_partial(&ended_req, 30).await;
+    end_job(&store, &ended).await;
+
+    let mut pdf = dummy_req(&cache, Some(job_id(&store).await), Some(1_000));
+    pdf.options.download_pdf = true;
+    let puts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let destinations = counting_destinations(&tmp.path().join("dest"), puts);
+    acquire_pdf_only(
+        &store,
+        &destinations,
+        &pdf,
+        &QuotaBurstSource {
+            chunk: 600,
+            chunks: 4,
+        },
+    )
+    .await
+    .expect_err("the fetch passes the quota");
+    assert!(!resume_dir_for(&pdf).exists());
+    assert_eq!(dir_size(&left).await, 30, "the audio download stays");
 }

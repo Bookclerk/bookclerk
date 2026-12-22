@@ -1206,8 +1206,8 @@ const RESUME_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 /// One folder per job and title: a job's retries, also after a restart,
 /// resume what its earlier attempts drained, and two running acquires of
 /// one title (another job, another payload) never share, so neither removes
-/// or rewrites the other's files. Once its job has ended, the title's next
-/// acquire takes the folder over ([`resume::take_over_ended_downloads`]).
+/// or rewrites the other's files. Once its job has ended, the next acquire
+/// of the title's audio takes the folder over ([`resume::take_over_ended_downloads`]).
 fn resume_dir_for(req: &AcquireRequest) -> PathBuf {
     resume_dir_of(&req.cache_dir, status_key(req), req.job_id.as_deref())
 }
@@ -1414,9 +1414,9 @@ const INITIAL_TEMP_RESERVE_BYTES: u64 = 256 * 1024 * 1024;
 /// Enforces the job temp quota, creates `work_dir`, and reserves it on the job.
 ///
 /// Resume folders no attempt has touched for [`RESUME_MAX_AGE`] are removed
-/// first, and what an ended job left of this title is taken over
-/// ([`resume::take_over_ended_downloads`]), so abandoned downloads cannot
-/// hold the quota and refuse every later acquire. This title's own resume
+/// first, and those of ended jobs when scratch is short
+/// ([`resume::free_ended_downloads`]), so abandoned downloads cannot hold
+/// the quota and refuse every later acquire. This acquire's own resume
 /// folder does not count here: its fetch takes those bytes back
 /// ([`fetch_title_enforcing_quota`]), so a retry that holds the whole quota
 /// can still continue.
@@ -1432,7 +1432,7 @@ async fn prepare_work_dir(
         RESUME_MAX_AGE,
     )
     .await;
-    resume::take_over_ended_downloads(library, req, work_dir).await?;
+    resume::free_ended_downloads(library, req, work_dir).await?;
     let quota = req.temp_quota_bytes.unwrap_or(u64::MAX);
     if let Some(job_id) = req.job_id.as_deref() {
         // Left by an attempt that ended without cleaning up: the folder
@@ -2451,6 +2451,7 @@ async fn run_source_pipeline(
     source: &dyn ContentSource,
 ) -> Result<AcquireResult> {
     let work_dir = req.cache_dir.join("acquire").join(status_key(req));
+    resume::take_over_ended_downloads(library, req).await?;
     prepare_work_dir(library, req, &work_dir).await?;
 
     let offer = offered_copy(library, req).await;
