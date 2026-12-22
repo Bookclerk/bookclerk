@@ -788,7 +788,8 @@ async fn impersonating_a_disabled_user_without_an_identity_is_refused() {
 #[tokio::test]
 async fn an_unreadable_session_user_is_retry_later_not_a_member() {
     use sea_orm::ConnectionTrait;
-    let (_state, _app, library) = phase2_harness("op-token-user-read").await;
+    let (_state, app, library) = phase2_harness("op-token-user-read").await;
+    let cookie = portal_cookie_for(&library, "test", "member-ext").await;
     let mut identity = library
         .get_portal_identity("test", "member-ext")
         .await
@@ -823,6 +824,54 @@ async fn an_unreadable_session_user_is_retry_later_not_a_member() {
             .await
             .map(|_| ()),
         Err(CallerRefusal::SessionCheckUnavailable)
+    );
+    // A browser on its way to single sign-on gets a page, not JSON.
+    let (status, headers, body) = answer(
+        &app,
+        "GET",
+        "/api/auth/oidc/elevate?provider=p",
+        &[(header::COOKIE, &cookie), (header::ACCEPT, "text/html")],
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(headers.contains_key(header::RETRY_AFTER));
+    let kind = headers[header::CONTENT_TYPE].to_str().unwrap();
+    assert!(kind.starts_with("text/html"), "{kind}");
+}
+
+/// An elevated Owner's sign-out goes through while their operator session
+/// cannot be checked: refused, the browser would keep a cookie that works
+/// again later.
+#[tokio::test]
+async fn sign_out_clears_an_operator_cookie_it_cannot_check() {
+    use sea_orm::ConnectionTrait;
+    let (state, app, library) = phase2_harness("op-token-slow-logout").await;
+    let cookie = super::operator_session_cookie(&state).await;
+    library
+        .db()
+        .execute_unprepared("DROP TABLE operator_sessions")
+        .await
+        .unwrap();
+    let origin = (header::ORIGIN, "http://127.0.0.1:8787");
+    let host = (header::HOST, "127.0.0.1:8787");
+    let (status, headers, body) = answer(
+        &app,
+        "POST",
+        "/api/auth/logout",
+        &[(header::COOKIE, &cookie), origin, host],
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let name = cookie.split_once('=').unwrap().0;
+    assert!(
+        headers
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .any(|value| value.starts_with(&format!("{name}=;")) && value.contains("Max-Age=0")),
+        "{headers:?}"
     );
 }
 

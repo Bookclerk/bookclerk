@@ -695,6 +695,9 @@ identities) answer the same way.
 > carries a cookie that cannot be checked: the token alone is enough, so
 > the request does not wait on the session.
 
+Signing out is not held back by an operator session that cannot be checked:
+the cookies are cleared either way.
+
 A `401` says which sign-in the route accepts: operator-only routes ask for
 the operator token, the others ask you to sign in.
 

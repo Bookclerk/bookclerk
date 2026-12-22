@@ -82,6 +82,25 @@ describe("session changes across tabs", () => {
     expect(heard).not.toHaveBeenCalled();
   });
 
+  it("are announced once, on the page load that follows single sign-on", async () => {
+    const stored = new Map<string, string>();
+    vi.stubGlobal("sessionStorage", {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => stored.set(key, value),
+      removeItem: (key: string) => stored.delete(key),
+    });
+    const heard: string[] = [];
+    const other = await tab();
+    other.sync.onSessionChange((change) => heard.push(change));
+    const leaving = await tab();
+    leaving.sync.announceOnReturn("elevation");
+    expect(heard).toEqual([]);
+    const back = await tab();
+    back.sync.announceReturn();
+    back.sync.announceReturn();
+    expect(heard).toEqual(["elevation"]);
+  });
+
   it("ignores messages it does not know", async () => {
     const { sync } = await tab();
     const heard = vi.fn();

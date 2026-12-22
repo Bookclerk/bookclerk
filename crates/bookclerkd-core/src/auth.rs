@@ -808,12 +808,23 @@ pub async fn require_operator_or_portal_auth(
     next: Next,
 ) -> Result<Response, CallerRefusal> {
     let auth = state.auth_snapshot().await;
-    let (allowed, check_portal) =
-        if !auth.enabled || authorize_operator(&state, &auth, req.headers()).await? {
-            (true, false)
-        } else {
-            (false, true)
-        };
+    let (allowed, check_portal) = if !auth.enabled {
+        (true, false)
+    } else {
+        match authorize_operator(&state, &auth, req.headers()).await {
+            Ok(true) => (true, false),
+            Ok(false) => (false, true),
+            // Signing out only ends the sessions the request carries and
+            // clears their cookies. Refused, the browser would keep an
+            // operator cookie that works once the library answers again.
+            Err(CallerRefusal::SessionCheckUnavailable)
+                if req.method() == Method::POST && req.uri().path() == "/api/auth/logout" =>
+            {
+                (true, false)
+            }
+            Err(refusal) => return Err(refusal),
+        }
+    };
     if allowed {
         return Ok(next.run(req).await);
     }

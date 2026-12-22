@@ -58,6 +58,40 @@ export function announceSessionChange(change: SessionChange): void {
   }
 }
 
+/** `sessionStorage` key of the change a trip to another site may make. */
+const PENDING = "bookclerk.session.pending";
+
+/**
+ * Remembers that this tab is leaving for a single sign-on page, whose answer
+ * comes back as a full page load. That load announces the change with
+ * {@link announceReturn}.
+ *
+ * @param change - What the trip changes when it succeeds.
+ */
+export function announceOnReturn(change: SessionChange): void {
+  try {
+    sessionStorage.setItem(PENDING, change);
+  } catch {
+    // Without storage the other tabs notice on their next request.
+  }
+}
+
+/**
+ * Announces the change remembered by {@link announceOnReturn}, once. A trip
+ * that was given up is announced too: the other tabs then only ask again
+ * who they are.
+ */
+export function announceReturn(): void {
+  let change: string | null = null;
+  try {
+    change = sessionStorage.getItem(PENDING);
+    sessionStorage.removeItem(PENDING);
+  } catch {
+    return;
+  }
+  if (change === "identity" || change === "elevation") announceSessionChange(change);
+}
+
 /**
  * Listens for session changes made in other tabs.
  *

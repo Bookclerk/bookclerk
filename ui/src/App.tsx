@@ -45,7 +45,7 @@ import {
 import { EntityNavContext } from "@/lib/entityNav";
 import { canListenAs } from "@/lib/desktop";
 import { showObservabilityNav, showStatusNav } from "@/lib/nav";
-import { announceSessionChange, onSessionChange } from "@/lib/sessionSync";
+import { announceReturn, announceSessionChange, onSessionChange } from "@/lib/sessionSync";
 import { setPricesVisible } from "@/lib/pricesVisible";
 import { warmPageImages } from "@/lib/pageImageWarm";
 import type { SettingsTab } from "@/components/SettingsPage";
@@ -209,6 +209,7 @@ export default function App() {
       try {
         const me = await authMeUntilAnswered(() => cancelled);
         if (cancelled || me === null) return;
+        announceReturn();
         if (me.authenticated && joinPage() != null) {
           if (keepsAddressAcrossSignIn(joinPage())) takeApproveReturn();
           setSession(me);
@@ -248,17 +249,24 @@ export default function App() {
   // tab's pages belong to someone who is no longer signed in, so they are
   // taken down at once (with whatever they still had in flight) and the
   // library is asked again who this is. An elevation keeps the person, so
-  // the pages stay and only the session is read again.
-  // A check still running is asked again too: it may have read the session
-  // from before the change.
+  // the pages stay and only the session is read again. A check still
+  // running may have read the session from before the change, so it is
+  // started over.
   useEffect(() => {
     if (auth === "anon") return;
     let cancelled = false;
     const stop = onSessionChange((change) => {
       if (change === "elevation") {
+        if (auth === "loading") {
+          setSessionCheck((n) => n + 1);
+          return;
+        }
         void authMe()
           .then((me) => {
-            if (!cancelled && me.authenticated) setSession(me);
+            if (cancelled) return;
+            setSession(me.authenticated ? me : null);
+            // Ending an elevation can leave nobody signed in.
+            if (!me.authenticated) setAuth("anon");
           })
           .catch(() => {
             /* the next request notices */

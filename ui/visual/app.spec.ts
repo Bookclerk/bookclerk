@@ -1639,35 +1639,44 @@ for (const p of PAGES) {
   }
 }
 
-test("a sign-out in one tab takes the other tabs to the sign-in page", async ({
-  page,
-  context,
-}, testInfo) => {
-  // The phone's header keeps Sign out inside its menu.
-  const signedIn = testInfo.project.name === "phone" ? "Open menu" : "Sign out";
-  const other = await context.newPage();
-  let signedOut = false;
-  for (const tab of [page, other]) {
-    await serveSamples(tab, "owner");
-    await tab.route("**/api/auth/me", async (route) => {
-      if (!signedOut) return route.fallback();
-      const me = answer("signed-out", "GET", "/api/auth/me", null);
-      await route.fulfill({ status: me?.status ?? 200, json: me?.json });
-    });
-    await tab.route("**/api/portal/logout", async (route) => {
+for (const change of ["a sign-out", "an ended elevation"] as const) {
+  test(`${change} that leaves nobody signed in takes the other tabs to the sign-in page`, async ({
+    page,
+    context,
+  }, testInfo) => {
+    // The phone's header keeps Sign out inside its menu.
+    const signedIn = testInfo.project.name === "phone" ? "Open menu" : "Sign out";
+    const other = await context.newPage();
+    let signedOut = false;
+    for (const tab of [page, other]) {
+      await serveSamples(tab, "owner");
+      await tab.route("**/api/auth/me", async (route) => {
+        if (!signedOut) return route.fallback();
+        const me = answer("signed-out", "GET", "/api/auth/me", null);
+        await route.fulfill({ status: me?.status ?? 200, json: me?.json });
+      });
+      await tab.route("**/api/portal/logout", async (route) => {
+        signedOut = true;
+        await route.fulfill({ json: { ok: true } });
+      });
+      await tab.goto(APP_ORIGIN + "/wishlist");
+      await expect(tab.getByRole("button", { name: signedIn })).toBeVisible();
+    }
+    if (change === "an ended elevation") {
+      // What `endElevation` sends once the library has ended it.
       signedOut = true;
-      await route.fulfill({ json: { ok: true } });
-    });
-    await tab.goto(APP_ORIGIN + "/wishlist");
-    await expect(tab.getByRole("button", { name: signedIn })).toBeVisible();
-  }
-  await page.getByRole("button", { name: signedIn }).click();
-  if (signedIn !== "Sign out") await page.getByRole("button", { name: "Sign out" }).click();
-  for (const tab of [page, other]) {
-    await expect(tab.getByRole("button", { name: signedIn })).toHaveCount(0);
-    await expect(tab.getByLabel("Password", { exact: true })).toBeVisible();
-  }
-});
+      await page.evaluate(() => new BroadcastChannel("bookclerk.session").postMessage("elevation"));
+    } else {
+      await page.getByRole("button", { name: signedIn }).click();
+    }
+    if (change === "a sign-out" && signedIn !== "Sign out")
+      await page.getByRole("button", { name: "Sign out" }).click();
+    for (const tab of [page, other]) {
+      await expect(tab.getByRole("button", { name: signedIn })).toHaveCount(0);
+      await expect(tab.getByLabel("Password", { exact: true })).toBeVisible();
+    }
+  });
+}
 
 test("an Owner retries a failed linked read and reconciles even on a healthy socket", async ({
   page,
