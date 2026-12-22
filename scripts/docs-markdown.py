@@ -672,9 +672,14 @@ def build_rust_json(target_dir: Path, libraries: Iterable[str]) -> Path:
         target_dir: Cargo target directory for this build.
         libraries: rustdoc names of the crates documented.
 
+    ``$CI_CARGO_MESSAGE_FORMAT`` (set by ``scripts/cargo_cache.py run``), when
+    set, is passed as ``--message-format``, so the units this build uses are
+    recorded for the dependency cache.
+
     Returns:
         The directory holding one ``<crate>.json`` per crate.
     """
+    message_format = os.environ.get("CI_CARGO_MESSAGE_FORMAT")
     run(
         [
             "cargo",
@@ -685,6 +690,7 @@ def build_rust_json(target_dir: Path, libraries: Iterable[str]) -> Path:
             "--all-features",
             "--target-dir",
             str(target_dir),
+            *([f"--message-format={message_format}"] if message_format else []),
         ],
         cwd=ROOT,
         env={

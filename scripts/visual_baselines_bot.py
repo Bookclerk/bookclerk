@@ -72,6 +72,12 @@ import visual_baselines as vb
 #: The lock file's path in this repository.
 LOCK_PATH = "ui/visual/baselines.lock"
 
+#: This checkout, the default branch's.
+ROOT = Path(__file__).resolve().parents[1]
+
+#: The tool pins' path in this repository, the Playwright release among them.
+PINS_PATH = ".tool-versions"
+
 #: The folder of the ``ui-visual`` artifact that holds the recorded set.
 ARTIFACT_SET = "baselines"
 
@@ -306,6 +312,38 @@ def is_approved(send: Transport, baselines: str, commit: str) -> bool:
     return isinstance(target, dict) and target.get("sha") == commit
 
 
+def file_at(send: Transport, repository: str, path: str, sha: str, what: str) -> bytes:
+    """Reads a file of ``repository`` at ``sha`` (a commit or ref).
+
+    # Arguments
+    * ``send``: reads the repository.
+    * ``repository``: ``owner/name``.
+    * ``path``: the file.
+    * ``sha``: the commit or ref.
+    * ``what``: names the file in errors.
+
+    # Returns
+    The file's bytes, not checked further.
+
+    # Errors
+    ``NotFound`` when the ref or the file is missing; ``BotError`` when it
+    cannot be fetched otherwise; ``VisualBaselinesError`` when GitHub's
+    answer holds no file contents.
+    """
+    status, raw = send("GET", f"repos/{repository}/contents/{path}?ref={sha}", None)
+    if status == 404:
+        raise NotFound(f"no {what} at {sha}")
+    if status != 200:
+        raise BotError(f"{what} contents: HTTP {status}")
+    content = vb._json_object(raw, f"{what} contents").get("content")
+    if not isinstance(content, str):
+        raise vb.VisualBaselinesError(f"{what} contents have no content")
+    try:
+        return base64.b64decode(content, validate=False)
+    except ValueError as err:
+        raise vb.VisualBaselinesError(f"{what} contents are not base64") from err
+
+
 def head_lock(send: Transport, repository: str, sha: str) -> dict[str, str]:
     """Reads the lock at ``sha`` (a commit or ref) of this repository.
 
@@ -314,22 +352,7 @@ def head_lock(send: Transport, repository: str, sha: str) -> dict[str, str]:
     cannot be fetched otherwise; ``VisualBaselinesError`` when it
     is malformed.
     """
-    status, raw = send(
-        "GET", f"repos/{repository}/contents/{LOCK_PATH}?ref={sha}", None
-    )
-    if status == 404:
-        raise NotFound(f"no lock at {sha}")
-    if status != 200:
-        raise BotError(f"lock contents: HTTP {status}")
-    obj = vb._json_object(raw, "lock contents")
-    content = obj.get("content")
-    if not isinstance(content, str):
-        raise vb.VisualBaselinesError("lock contents have no content")
-    try:
-        data = base64.b64decode(content, validate=False)
-    except ValueError as err:
-        raise vb.VisualBaselinesError("lock contents are not base64") from err
-    return vb.parse_lock(data)
+    return vb.parse_lock(file_at(send, repository, LOCK_PATH, sha, "lock"))
 
 
 def bot_comments(
@@ -879,6 +902,39 @@ def fresh_merge(
     return None
 
 
+def other_playwright(send: Transport, repository: str, merge: str) -> str | None:
+    """Says why merge commit ``merge`` can't be rechecked in this run's image.
+
+    The recheck runs in the Playwright image the default branch pins, which
+    holds only that release's browsers. A pull request that bumps the pin
+    needs another image, so every one of its screenshots would fail.
+
+    # Arguments
+    * ``send``: reads this repository.
+    * ``repository``: ``owner/name``.
+    * ``merge``: the merge commit; its ``.tool-versions`` is the pull
+      request's to write.
+
+    # Returns
+    ``None`` when ``merge`` pins the Playwright release this checkout pins,
+    else the reason to leave it out.
+
+    # Errors
+    ``BotError`` when the file cannot be fetched, and
+    ``VisualBaselinesError`` when this checkout's own pin does not read.
+    """
+    ours = vb.playwright_pin((ROOT / PINS_PATH).read_bytes())
+    try:
+        theirs = vb.playwright_pin(
+            file_at(send, repository, PINS_PATH, merge, "tool pins")
+        )
+    except (NotFound, vb.VisualBaselinesError) as err:
+        return f"no readable Playwright pin ({err})"
+    if theirs != ours:
+        return f"pins Playwright {theirs}, not this image's {ours}"
+    return None
+
+
 def recheck_targets(
     env: dict[str, str],
     send: Transport,
@@ -893,6 +949,8 @@ def recheck_targets(
     (they head for the merge queue without another CI run) and whose
     changes the visual checks see, each with its merge commit into
     ``BASE_SHA``; at most ``vb.MAX_RECHECK_TARGETS``, lowest numbers first.
+    One that moves the Playwright pin is left out (``other_playwright``): its
+    own CI and the merge queue compare it in the image it pins.
 
     # Arguments
     * ``env``: ``GITHUB_REPOSITORY``, ``DEFAULT_BRANCH``, ``BASE_SHA`` and
@@ -951,6 +1009,11 @@ def recheck_targets(
         if merge is None:
             notes.append(f"#{number}: no merge commit with {base[:12]}")
             continue
+        if files is None or PINS_PATH in paths:
+            reason = other_playwright(send, repository, merge)
+            if reason is not None:
+                notes.append(f"#{number}: {reason}")
+                continue
         targets.append(vb.RecheckTarget(number, head, merge))
     return targets, notes
 

@@ -12,6 +12,18 @@ on:
 permissions:
   contents: read
 
+env:
+  # CI's compiler environment, all of it: every CARGO*, RUST* and C toolchain
+  # variable is in the cache key, so with any other this workflow would
+  # never find CI's `debug` cache (docs/contributing/ci.md#caches).
+  CARGO_TERM_COLOR: always
+  CARGO_TERM_QUIET: "false"
+  CARGO_INCREMENTAL: "0"
+  RUSTFLAGS: "-D warnings"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  RUST_BACKTRACE: "1"
+  RUST_LIB_BACKTRACE: "0"
+
 jobs:
   proptest:
     name: proptest (256 cases)
@@ -37,11 +49,11 @@ jobs:
       - name: Install capnproto
         uses: ./.github/actions/install-capnproto
 
+      # Restore only: CI saves this cache on main.
       - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        uses: ./.github/actions/cargo-cache
         with:
-          env-vars: RUSTFLAGS
-          cache-on-failure: true
+          name: debug
 
       - name: Parser / TEXT / pack properties
         env:
@@ -96,11 +108,11 @@ jobs:
       - name: Install capnproto
         uses: ./.github/actions/install-capnproto
 
+      # Restore only: CI saves this cache on main.
       - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        uses: ./.github/actions/cargo-cache
         with:
-          env-vars: RUSTFLAGS
-          cache-on-failure: true
+          name: debug
 
       - name: Grammar-aware sqlite vs postgres (normalized DbValue / DbErrorClass)
         env:
