@@ -113,10 +113,16 @@ network, so the bundle is pinned too: `pyodide_bundle` in
 - A Python plugin refuses to start, naming the missing path, when the bundle
   is not there.
 
-A pin bump keeps the current bundle. When a new workerd release wants another
-one, the staged Python plugin checks fail and the plugin's error names the
-bundle URL workerd asked for. Download that file, put its name and sha256
-under `pyodide_bundle`, and run `python3 scripts/sync-workerd-pin.py --write`.
+Each workerd release names its own bundle, so a pin bump moves both.
+`scripts/bump-workerd-pin.py` reads `build/python_metadata.bzl` from the
+release's source tree and takes the bundle with the same Pyodide version and
+date as the pinned one, together with its sha256.
+
+When the release lists no such bundle, the bump stops with an error. Choose
+the bundle by hand then: put its name and sha256 under `pyodide_bundle` and
+run `python3 scripts/sync-workerd-pin.py --write`. A Python plugin that needs
+another bundle than the pinned one fails to start, and its error names the
+bundle URL workerd asked for.
 
 ### Plugin author tools (`check` / `fmt` / `sync-embed` / `package` / `smoke`)
 
