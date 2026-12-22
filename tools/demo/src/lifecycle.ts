@@ -254,6 +254,38 @@ export async function signInVisitor(
 }
 
 /**
+ * Makes sure the session kept for the visitor's browser still works, and
+ * signs the Owner in again with {@link VISITOR_PASSWORD} when it has ended:
+ * a visitor whose elevation runs out while they impersonate a user is left
+ * with no session, and the demo refuses bookclerkd's sign-in page.
+ *
+ * @param call - Container request function.
+ * @param portalSession - The session kept so far.
+ * @returns That session unless bookclerkd says it has ended, and otherwise a
+ *   new one (or the old one when signing in fails).
+ */
+export async function liveVisitorSession(
+  call: ContainerCall,
+  portalSession: string,
+): Promise<string> {
+  const me = await call("/api/auth/me", {
+    headers: { Cookie: `${PORTAL_COOKIE}=${portalSession}` },
+  });
+  await me.body?.cancel();
+  if (me.status !== 401) return portalSession;
+  const signedIn = await call("/api/auth/password", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ login: VISITOR_LOGIN, password: VISITOR_PASSWORD }),
+  });
+  await signedIn.body?.cancel();
+  const fresh = portalSessionFrom(signedIn.headers.getSetCookie());
+  if (signedIn.status === 200 && fresh !== null) return fresh;
+  console.error(`demo visitor could not be signed in again: ${signedIn.status}`);
+  return portalSession;
+}
+
+/**
  * Redeems a claim ticket for a portal session.
  *
  * @param call - Container request function.

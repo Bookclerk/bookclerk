@@ -192,6 +192,8 @@ patron, never the operator by default:
 - **Elevation and impersonation** work as on the web: an Owner elevates
   with their password, and impersonates from the elevated session. Neither
   changes the kept session.
+- **When the elevation runs out** while impersonating, the window goes back
+  to the patron's own session.
 - **Signing out** ends the kept session and deletes it, also while
   impersonating.
 

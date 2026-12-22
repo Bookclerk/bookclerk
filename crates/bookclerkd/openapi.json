@@ -15345,7 +15345,7 @@
         },
         "responses": {
           "200": {
-            "description": "The session now acts as the user. The portal session cookie is set to one of theirs, and the portal session the request carried has ended.",
+            "description": "The session now acts as the user. The portal session cookie is set to one of theirs, which ends no later than the operator session, and the portal session the request carried has ended.",
             "content": {
               "application/json": {
                 "schema": {
@@ -67035,7 +67035,8 @@
         "type": "object",
         "description": "Target user shown while an operator session is impersonating.",
         "required": [
-          "user_id"
+          "user_id",
+          "expires_in_secs"
         ],
         "properties": {
           "user_id": {
@@ -67051,6 +67052,13 @@
             ],
             "description": "Display name of the impersonated user when the row exists.",
             "example": "Sam"
+          },
+          "expires_in_secs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds until the operator session behind the impersonation ends, and\nthe impersonation with it. The browser is then signed out.",
+            "example": 840,
+            "minimum": 0
           }
         }
       },
