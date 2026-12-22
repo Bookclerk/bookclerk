@@ -191,10 +191,10 @@ export interface TasteRadarChartProps {
 
 /**
  * The radar itself: one wedge for each axis of a person's taste (their
- * books and wishes, grouped by meaning). The dashed outline is how much of
- * the taste each axis holds and the filled shape how much of the book it
- * holds, measured the same way and drawn on one scale, so the two compare
- * directly: the book reaches past the outline where it is more of that
+ * books and wishes, grouped by meaning). The grey shape is how much of
+ * the taste each axis holds and the teal shape how much of the book it
+ * holds (deeper where the two overlap), measured the same way and drawn on one scale, so the two compare
+ * directly: the book reaches past the grey where it is more of that
  * part than the taste is. A spoke that is a genre of the book no part of
  * the taste carries holds a full part of the book, so a mismatch shows.
  * Pointing at a wedge, focusing it or tapping it shows that axis's tile:
@@ -207,6 +207,7 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
   const [hovered, setHovered] = useState<number | null>(null);
   const [pinned, setPinned] = useState<number | null>(null);
   const tileId = useId();
+  const tasteClip = useId();
   if (axes.length < 3) return null;
   const strongest = axes.reduce((best, axis, i) => (axis.score > axes[best]!.score ? i : best), 0);
   const shownIndex = hovered ?? pinned ?? strongest;
@@ -214,7 +215,7 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
   const step = 1 / axes.length;
   // The book and the taste on one scale, out to the largest share either
   // reaches: a book that is more of a part than the taste is reaches past
-  // its outline.
+  // the taste's shape.
   const top = Math.max(1, ...axes.map((axis) => Math.max(axis.book_share, axis.share)));
   const shape = axes.map((axis, i) => point(i * step, reach(axis.book_share, top)));
   const weights = axes.map((axis, i) => point(i * step, reach(axis.share, top)));
@@ -248,17 +249,29 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
             />
           );
         })}
+        <defs>
+          <clipPath id={tasteClip}>
+            <polygon points={polygon(weights)} />
+          </clipPath>
+        </defs>
         <polygon
           points={polygon(weights)}
-          className="fill-none stroke-ink/50"
+          className="fill-ink/15 stroke-ink/50"
           strokeWidth={1.5}
-          strokeDasharray="4 3"
           strokeLinejoin="round"
+          aria-hidden="true"
+        />
+        <polygon points={polygon(shape)} className="fill-teal/30" aria-hidden="true" />
+        {/* Where the book and the taste cover the same ground, a step deeper. */}
+        <polygon
+          points={polygon(shape)}
+          clipPath={`url(#${tasteClip})`}
+          className="fill-teal/45"
           aria-hidden="true"
         />
         <polygon
           points={polygon(shape)}
-          className="fill-teal/25 stroke-teal"
+          className="fill-none stroke-teal"
           strokeWidth={2}
           strokeLinejoin="round"
           aria-hidden="true"
@@ -389,23 +402,23 @@ function Legend() {
     <ul className="space-y-0.5 text-xs text-ink/70">
       <li className="flex items-center gap-2">
         <svg width="18" height="8" aria-hidden="true">
-          <rect x="1" y="1" width="16" height="6" className="fill-teal/25 stroke-teal" />
+          <rect x="1" y="1" width="16" height="6" className="fill-teal/30 stroke-teal" />
         </svg>
         How much of this book falls in each part
       </li>
       <li className="flex items-center gap-2">
         <svg width="18" height="8" aria-hidden="true">
-          <line
-            x1="1"
-            y1="4"
-            x2="17"
-            y2="4"
-            className="stroke-ink/50"
-            strokeWidth={1.5}
-            strokeDasharray="4 3"
-          />
+          <rect x="1" y="1" width="16" height="6" className="fill-ink/15 stroke-ink/50" />
         </svg>
         How much of your taste falls in each part
+      </li>
+      <li className="flex items-center gap-2">
+        <svg width="18" height="8" aria-hidden="true">
+          <rect x="1" y="1" width="16" height="6" className="fill-ink/15" />
+          <rect x="1" y="1" width="16" height="6" className="fill-teal/30" />
+          <rect x="1" y="1" width="16" height="6" className="fill-teal/45" />
+        </svg>
+        Where they overlap
       </li>
     </ul>
   );

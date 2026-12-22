@@ -119,9 +119,9 @@ Open a book on Discover, the wishlist or the library and its details show
 taste. Bookclerk groups the books you finish, rate and own with the books
 you wish for by what they are about, and names each group by what its
 books share: a genre, a series, or a phrase from their descriptions. The
-filled shape shows how much of the book falls in each group, and the
-dashed outline how much of your taste does, on the same scale. Where the
-book reaches past the outline it is more of that group than your taste
+teal shape shows how much of the book falls in each group, and the grey
+shape how much of your taste does, on the same scale; where they overlap
+the teal is deeper. Where the book reaches past the grey it is more of that group than your taste
 is. A book unlike all of your groups draws small, and one with nothing
 in common sits at the centre. The gap between the two shapes is not a
 score.

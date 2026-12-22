@@ -1,6 +1,7 @@
 /**
  * Stories for {@link TasteRadarChart}: six, four and three axes, each with
- * the book's fit filled and the taste's weights dashed.
+ * the book's fit filled teal and the taste's weights filled grey, deeper
+ * where they overlap.
  */
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import type { TasteAxisProvenance, TasteRadarAxis } from "@/lib/api";
