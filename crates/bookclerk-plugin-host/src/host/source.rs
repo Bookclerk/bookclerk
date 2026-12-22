@@ -3011,6 +3011,47 @@ mod tests {
         }
     }
 
+    /// A store's stop keeps its kind: a rate limit with its wait, a refused
+    /// sign-in, or another failure; a reply without a code did not stop.
+    #[test]
+    fn a_write_stop_keeps_its_kind() {
+        use bookclerk_plugin_abi::PluginErrorCode;
+        use bookclerk_source::SourceError;
+
+        let stopped = |code: &str, message: Option<&str>, wait: Option<u64>| {
+            write_stop(&bookclerk_plugin_abi::WritePersonalStateResult {
+                stop_code: Some(code.into()),
+                stop_message: message.map(Into::into),
+                stop_retry_after_ms: wait,
+                ..Default::default()
+            })
+        };
+        let limited = PluginErrorCode::RateLimited.as_str();
+        assert!(matches!(
+            stopped(limited, None, Some(7_000)),
+            Some(SourceError::RateLimited(Some(wait))) if wait.as_secs() == 7
+        ));
+        for no_wait in [None, Some(0)] {
+            assert!(matches!(
+                stopped(limited, None, no_wait),
+                Some(SourceError::RateLimited(None))
+            ));
+        }
+        assert!(matches!(
+            stopped(PluginErrorCode::Unauthorized.as_str(), Some("signed out"), None),
+            Some(SourceError::Auth(reason)) if reason == "signed out"
+        ));
+        let other = stopped("unavailable", Some(""), None).expect("a stop");
+        assert!(
+            other
+                .to_string()
+                .contains("stopped taking changes (unavailable)"),
+            "{other}"
+        );
+        assert!(stopped("", Some("ignored"), None).is_none());
+        assert!(write_stop(&Default::default()).is_none());
+    }
+
     /// Count of the store's events of `event_type`.
     async fn events(store: &bookclerk_library::LibraryStore, event_type: &str) -> usize {
         store
