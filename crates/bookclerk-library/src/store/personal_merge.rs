@@ -96,6 +96,50 @@ pub fn merge_field<T: PartialEq + Clone>(
     }
 }
 
+/// Merges one field of which the store may have refused Bookclerk's value.
+///
+/// While the refused value is still Bookclerk's, `agreed` is what the store
+/// held when it refused, so any other value there is a newer change and
+/// wins, with or without a change time. Otherwise this is [`merge_field`].
+///
+/// # Arguments
+///
+/// * `local`, `remote` - As [`merge_field`].
+/// * `agreed` - The agreed value, when the field ever synced.
+/// * `refused` - The value the store refused, when a refusal stands.
+///
+/// # Returns
+///
+/// The action for this field.
+fn merge_refused<T: PartialEq + Clone>(
+    local: &Observed<T>,
+    remote: Option<&Observed<T>>,
+    agreed: Option<&Agreed<T>>,
+    refused: Option<&Agreed<T>>,
+) -> Merge<T> {
+    if let (Some(remote), Some(refused)) = (remote, refused) {
+        let held = agreed.and_then(|a| a.value.as_ref());
+        if refused.value == local.value
+            && remote.value != local.value
+            && remote.value.as_ref() != held
+        {
+            return Merge::Pull(remote.value.clone());
+        }
+    }
+    merge_field(local, remote, agreed.map(|a| &a.value))
+}
+
+/// The store's value as the agreed one, for a field about to be pushed: a
+/// refusal then tells a later change on the store from the value it kept.
+/// What was agreed before stays when the store did not report the field.
+fn reported<T: Clone>(remote: Option<&Observed<T>>, agreed: Option<&Agreed<T>>) -> Option<Agreed<T>> {
+    remote
+        .map(|r| Agreed {
+            value: r.value.clone(),
+        })
+        .or_else(|| agreed.cloned())
+}
+
 /// Clamps a store's change time to `now_ms`, so a store clock running ahead
 /// cannot win every later merge.
 ///
@@ -129,6 +173,32 @@ pub fn timelines_match(store_runtime_ms: Option<u64>, edition_runtime_ms: Option
     match (store_runtime_ms, edition_runtime_ms) {
         (Some(store), Some(edition)) if store > 0 && edition > 0 => {
             store.abs_diff(edition).saturating_mul(100) <= store.max(edition)
+        }
+        _ => false,
+    }
+}
+
+/// How far a catalog runtime may be off the recording: stores list whole
+/// minutes.
+const CATALOG_RUNTIME_SLACK_MS: u64 = 60_000;
+
+/// Whether a copy runs as long as the store's catalog says its product
+/// does: within 1 percent, or within a minute for a short recording, since
+/// a catalog runtime is rounded to minutes.
+///
+/// # Arguments
+///
+/// * `catalog_ms` - The runtime the store's catalog lists.
+/// * `copy_ms` - The copy's runtime with its cut added back.
+///
+/// # Returns
+///
+/// `true` when the copy can be the product's recording.
+fn catalog_runtime_matches(catalog_ms: Option<u64>, copy_ms: Option<u64>) -> bool {
+    match (catalog_ms, copy_ms) {
+        (Some(catalog), Some(copy)) if catalog > 0 && copy > 0 => {
+            timelines_match(catalog_ms, copy_ms)
+                || catalog.abs_diff(copy) <= CATALOG_RUNTIME_SLACK_MS
         }
         _ => false,
     }
@@ -566,6 +636,126 @@ pub struct PersonalBaseline {
     /// identifiers: the last one it reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store_ref: Option<String>,
+    /// The Bookclerk values the store refused. They are not agreed: the
+    /// field keeps its old agreed value, and the refused one is only not
+    /// sent again until the patron changes it.
+    #[serde(default, skip_serializing_if = "RefusedValues::is_empty")]
+    pub refused: RefusedValues,
+}
+
+impl PersonalBaseline {
+    /// Notes that the store refused a push: each of its fields keeps the
+    /// value last agreed on, and the value sent is not sent again until it
+    /// changes.
+    ///
+    /// # Arguments
+    ///
+    /// * `sent` - The baseline the push would have settled at
+    ///   ([`TitlePlan::pushed`]).
+    /// * `fields` - The fields the push carried.
+    /// * `off_shelf` - The title was on no shelf at the store
+    ///   ([`TitlePlan::off_shelf`]).
+    pub fn refuse(&mut self, sent: &Self, fields: &PersonalFields, off_shelf: bool) {
+        if fields.position {
+            self.refused.position.clone_from(&sent.position);
+        }
+        if fields.finished {
+            self.refused.finished.clone_from(&sent.finished);
+        }
+        if fields.ratings {
+            self.refused.ratings.clone_from(&sent.ratings);
+        }
+        if fields.review {
+            self.refused.review.clone_from(&sent.review);
+        }
+        if fields.reading_status {
+            self.refused.status.clone_from(&sent.status);
+        }
+        if fields.reading_dates {
+            self.refused.dates.clone_from(&sent.dates);
+        }
+        if fields.ratings || fields.review || fields.reading_dates {
+            self.refused.off_shelf = off_shelf;
+        }
+    }
+
+    /// Notes that the store took a push: each of its fields is agreed at
+    /// the value sent, and no refusal of it stands.
+    ///
+    /// # Arguments
+    ///
+    /// * `sent` - The baseline the push settles at ([`TitlePlan::pushed`]).
+    /// * `fields` - The fields the push carried.
+    pub fn accept(&mut self, sent: &Self, fields: &PersonalFields) {
+        if fields.position {
+            self.position.clone_from(&sent.position);
+            self.refused.position = None;
+        }
+        if fields.finished {
+            self.finished.clone_from(&sent.finished);
+            self.refused.finished = None;
+        }
+        if fields.ratings {
+            self.ratings.clone_from(&sent.ratings);
+            self.refused.ratings = None;
+        }
+        if fields.review {
+            self.review.clone_from(&sent.review);
+            self.refused.review = None;
+        }
+        if fields.reading_status {
+            self.status.clone_from(&sent.status);
+            self.refused.status = None;
+        }
+        if fields.reading_dates {
+            self.dates.clone_from(&sent.dates);
+            self.refused.dates = None;
+        }
+        self.refused.settle_off_shelf();
+    }
+}
+
+/// The last value of each field a store refused, in the form the baseline
+/// keeps it ([`PersonalBaseline::refused`]); absent for a field with no
+/// refusal standing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefusedValues {
+    /// The refused listening position, milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<Agreed<u64>>,
+    /// The refused finished mark.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished: Option<Agreed<bool>>,
+    /// The refused ratings, in the store's steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ratings: Option<Agreed<Ratings>>,
+    /// The refused review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<Agreed<Review>>,
+    /// The refused reading status.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<Agreed<ReadingShelf>>,
+    /// The refused reading dates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dates: Option<Agreed<ReadingDates>>,
+    /// The title was on no shelf at the store when it refused the ratings,
+    /// review or dates, which may be why: they go out again once it is on
+    /// one. False when none of the three is refused.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub off_shelf: bool,
+}
+
+impl RefusedValues {
+    /// Drops [`Self::off_shelf`] when no refusal it speaks of stands.
+    pub fn settle_off_shelf(&mut self) {
+        self.off_shelf &= self.ratings.is_some() || self.review.is_some() || self.dates.is_some();
+    }
+
+    /// True when no refusal stands.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Bookclerk's side of one title for one patron.
@@ -589,6 +779,11 @@ pub struct LocalPersonal {
     /// The runtime of the patron's copy of the edition, milliseconds, when
     /// known.
     pub runtime_ms: Option<u64>,
+    /// The runtime the store's catalog lists for the product, milliseconds,
+    /// rounded to minutes: what a position is checked against when the
+    /// store reports none of its own. `None` when it is not known, or when
+    /// [`Self::runtime_ms`] was itself taken from it and so proves nothing.
+    pub store_runtime_ms: Option<u64>,
     /// How much of the store's timeline the copy leaves out; positions are
     /// shifted by it between the two timelines.
     pub cut: CopyTimelineCut,
@@ -663,6 +858,335 @@ pub struct TitlePlan {
     /// The baseline once the store applied the push: [`Self::baseline`]
     /// with the pushed fields at the values sent.
     pub pushed: PersonalBaseline,
+    /// True when the store reports the title on no shelf, or keeps none.
+    pub off_shelf: bool,
+}
+
+/// The store's side of one title's work-level fields, as an entry reports
+/// them; `None` for a field the store did not report or does not read.
+/// Change times are clamped to the host's clock.
+#[derive(Debug, Default)]
+struct StoreSide {
+    /// `Some(true)` when finished on the store.
+    finished: Option<Observed<bool>>,
+    /// The ratings, in the store's steps.
+    ratings: Option<Observed<Ratings>>,
+    /// The review; a store with none reports nothing, so it never clears
+    /// Bookclerk's.
+    review: Option<Observed<Review>>,
+    /// The reading status.
+    status: Option<Observed<ReadingShelf>>,
+    /// The reading dates.
+    dates: Option<Observed<ReadingDates>>,
+}
+
+impl StoreSide {
+    /// Reads the fields the store declares from `remote`.
+    ///
+    /// # Arguments
+    ///
+    /// * `remote` - The store's entry, when it reported the title.
+    /// * `base` - The last agreed values, to recognize the agreed review
+    ///   from a store that keeps no headline.
+    /// * `terms` - The fields the store reads, and its scale.
+    /// * `now_ms` - The host's time, to clamp store change times.
+    fn of(
+        remote: Option<&PersonalStateEntry>,
+        base: &PersonalBaseline,
+        terms: &StoreTerms,
+        now_ms: u64,
+    ) -> Self {
+        let Some(r) = remote else {
+            return Self::default();
+        };
+        let reads = &terms.reads;
+        let at = |t: Option<u64>| clamp_store_time(t.unwrap_or(0), now_ms);
+        let finished = match r.finished {
+            FinishedState::Finished => Some(Some(true)),
+            FinishedState::Unfinished => Some(None),
+            FinishedState::Unknown => None,
+        }
+        .filter(|_| reads.finished)
+        .map(|value| Observed {
+            value,
+            changed_at_ms: at(r.finished_changed_at_unix_ms),
+        });
+        let rated = r.ratings_changed_at_unix_ms.is_some()
+            || r.rating_overall.is_some()
+            || r.rating_performance.is_some()
+            || r.rating_story.is_some()
+            || r.rating_steps.is_some();
+        let ratings = (reads.ratings && rated).then(|| Observed {
+            value: Scale::of(&terms.scale).ratings_of(r).into_value(),
+            changed_at_ms: at(r.ratings_changed_at_unix_ms),
+        });
+        let status = shelf_of(r.reading_status)
+            .filter(|_| reads.reading_status)
+            .map(|value| Observed {
+                value,
+                changed_at_ms: at(r.reading_status_changed_at_unix_ms),
+            });
+        // Reported when the store gave either day or a change time.
+        let days = ReadingDates {
+            started_on: r.started_on.clone().filter(|d| !d.is_empty()),
+            finished_on: r.finished_on.clone().filter(|d| !d.is_empty()),
+        }
+        .into_value();
+        let dated = r.reading_dates_changed_at_unix_ms.is_some() || days.is_some();
+        let dates = (reads.reading_dates && dated).then(|| Observed {
+            value: days,
+            changed_at_ms: at(r.reading_dates_changed_at_unix_ms),
+        });
+        Self {
+            finished,
+            ratings,
+            review: reads
+                .review
+                .then(|| store_review(r, base, now_ms))
+                .flatten(),
+            status,
+            dates,
+        }
+    }
+}
+
+/// The review an entry carries, `None` when it has none. Its text is
+/// trimmed the way Bookclerk stores a review, so the same review compares
+/// equal on both sides and in the baseline.
+///
+/// A store that keeps no headline answers the text alone: either the text
+/// without it (Hardcover) or the headline as the first paragraph, above a
+/// blank line (Chirp). Either way the same review as the agreed one is that
+/// review, headline and all, so the headline sent with it is not read as
+/// removed or as an edit.
+fn store_review(
+    r: &PersonalStateEntry,
+    base: &PersonalBaseline,
+    now_ms: u64,
+) -> Option<Observed<Review>> {
+    let trimmed = |t: &Option<String>| {
+        t.as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned)
+    };
+    let mut review = Review {
+        title: trimmed(&r.review_title),
+        text: trimmed(&r.review_text)?,
+    };
+    if let Some(Agreed {
+        value: Some(agreed),
+    }) = base.review.as_ref()
+    {
+        if review.title.is_none() && is_headless_form(&review.text, agreed) {
+            review.clone_from(agreed);
+        }
+    }
+    Some(Observed {
+        value: Some(review),
+        changed_at_ms: clamp_store_time(r.review_changed_at_unix_ms.unwrap_or(0), now_ms),
+    })
+}
+
+/// One product of a work, with what [`plan_work_titles`] merges for it.
+#[derive(Debug, Clone, Copy)]
+pub struct TitleSides<'a> {
+    /// The store's product id of the title.
+    pub product_id: &'a str,
+    /// Bookclerk's side; the work-level fields are the same for every
+    /// product of the work.
+    pub local: &'a LocalPersonal,
+    /// The store's entry, when it reported the title.
+    pub remote: Option<&'a PersonalStateEntry>,
+    /// The last agreed values, before the first sync `None`.
+    pub baseline: Option<&'a PersonalBaseline>,
+    /// The fields the store reads and writes, and its scale.
+    pub terms: &'a StoreTerms,
+}
+
+/// Merges the products one account holds of one work.
+///
+/// The finished flag, shelf, ratings, review and reading dates belong to
+/// the work, so when several products report a change the newest store
+/// change wins once for the work (the first product on a tie), and the
+/// others get it as a push rather than pulling their own older value over
+/// it. The finished flag and the shelf move together and are won together.
+/// A listening position stays each product's own.
+///
+/// # Arguments
+///
+/// * `titles` - The work's products, in sync order.
+/// * `now_ms` - The host's time, to clamp store change times.
+///
+/// # Returns
+///
+/// One plan per product, in order. The work's pull is on the first one
+/// alone; when part of it is not written here, no product's push or
+/// baseline of that part may settle.
+#[must_use]
+pub fn plan_work_titles(titles: &[TitleSides<'_>], now_ms: u64) -> Vec<TitlePlan> {
+    let plan = |t: &TitleSides<'_>| {
+        plan_title_on(
+            t.product_id,
+            t.local,
+            t.remote,
+            t.baseline,
+            t.terms,
+            now_ms,
+        )
+    };
+    let mut plans: Vec<TitlePlan> = titles.iter().map(plan).collect();
+    if titles.len() < 2 {
+        return plans;
+    }
+    let won = newest_work_pull(plans.iter().map(|p| &p.pull));
+    if won.is_empty() {
+        return plans;
+    }
+    // Bookclerk now holds the winning values: merge every product against
+    // them. What a product reported counts as agreed for those fields, so
+    // the winner is settled and every other one is sent the winner.
+    for (title, plan) in titles.iter().zip(&mut plans) {
+        let base = title.baseline.cloned().unwrap_or_default();
+        let theirs = StoreSide::of(title.remote, &base, title.terms, now_ms);
+        let settled = settle_pulled(&base, &theirs, &won);
+        let local = with_pulled(title.local, &won, now_ms);
+        let position = (plan.pull.position, plan.pull.changed_at.position);
+        *plan = plan_title_on(
+            title.product_id,
+            &local,
+            title.remote,
+            Some(&settled),
+            title.terms,
+            now_ms,
+        );
+        plan.pull = PersonalPull {
+            position: position.0,
+            changed_at: PulledTimes {
+                position: position.1,
+                ..PulledTimes::default()
+            },
+            ..PersonalPull::default()
+        };
+    }
+    if let Some(first) = plans.first_mut() {
+        first.pull = PersonalPull {
+            position: first.pull.position,
+            changed_at: PulledTimes {
+                position: first.pull.changed_at.position,
+                ..won.changed_at
+            },
+            ..won
+        };
+    }
+    plans
+}
+
+/// The newest work-level value of each field among several products'
+/// pulls, the first one on a tie; the position is left out.
+fn newest_work_pull<'a>(pulls: impl Iterator<Item = &'a PersonalPull>) -> PersonalPull {
+    let mut won = PersonalPull::default();
+    for pull in pulls {
+        let at = &pull.changed_at;
+        // The finished flag and the shelf move together.
+        let moves = pull.finished.is_some() || pull.status.is_some();
+        let held = won.finished.is_some() || won.status.is_some();
+        if moves
+            && (!held
+                || at.finished.max(at.status) > won.changed_at.finished.max(won.changed_at.status))
+        {
+            won.finished = pull.finished;
+            won.status = pull.status;
+            won.changed_at.finished = at.finished;
+            won.changed_at.status = at.status;
+        }
+        if pull.ratings.is_some() && (won.ratings.is_none() || at.ratings > won.changed_at.ratings)
+        {
+            won.ratings.clone_from(&pull.ratings);
+            won.changed_at.ratings = at.ratings;
+        }
+        if pull.review.is_some() && (won.review.is_none() || at.review > won.changed_at.review) {
+            won.review.clone_from(&pull.review);
+            won.changed_at.review = at.review;
+        }
+        if pull.dates.is_some() && (won.dates.is_none() || at.dates > won.changed_at.dates) {
+            won.dates.clone_from(&pull.dates);
+            won.changed_at.dates = at.dates;
+        }
+    }
+    won
+}
+
+/// `base` with what the store reported for each field `won` pulls taken as
+/// agreed; a field the product did not report keeps its old value.
+fn settle_pulled(
+    base: &PersonalBaseline,
+    theirs: &StoreSide,
+    won: &PersonalPull,
+) -> PersonalBaseline {
+    /// The reported value as an agreed one.
+    fn agreed<T: Clone>(side: &Observed<T>) -> Agreed<T> {
+        Agreed {
+            value: side.value.clone(),
+        }
+    }
+    let mut out = base.clone();
+    if won.finished.is_some() || won.status.is_some() {
+        if let Some(side) = theirs.finished.as_ref() {
+            out.finished = Some(agreed(side));
+        }
+        if let Some(side) = theirs.status.as_ref() {
+            out.status = Some(agreed(side));
+        }
+    }
+    if let Some(side) = theirs.ratings.as_ref().filter(|_| won.ratings.is_some()) {
+        out.ratings = Some(agreed(side));
+    }
+    if let Some(side) = theirs.review.as_ref().filter(|_| won.review.is_some()) {
+        out.review = Some(agreed(side));
+    }
+    if let Some(side) = theirs.dates.as_ref().filter(|_| won.dates.is_some()) {
+        out.dates = Some(agreed(side));
+    }
+    out
+}
+
+/// `local` as it is once `won` is written: the pulled values, dated as the
+/// store dated them (`now_ms` where it did not).
+fn with_pulled(local: &LocalPersonal, won: &PersonalPull, now_ms: u64) -> LocalPersonal {
+    let at = |ms: u64| if ms == 0 { now_ms } else { ms };
+    let mut out = local.clone();
+    if let Some(finished) = won.finished {
+        out.finished = Observed {
+            value: finished.then_some(true),
+            changed_at_ms: at(won.changed_at.finished),
+        };
+    }
+    if let Some(status) = won.status {
+        out.status = Observed {
+            value: status,
+            changed_at_ms: at(won.changed_at.status),
+        };
+    }
+    if let Some(ratings) = won.ratings.as_ref() {
+        out.ratings = Observed {
+            value: ratings.clone(),
+            changed_at_ms: at(won.changed_at.ratings),
+        };
+    }
+    if let Some(review) = won.review.as_ref() {
+        out.review = Observed {
+            value: review.clone(),
+            changed_at_ms: at(won.changed_at.review),
+        };
+    }
+    if let Some(dates) = won.dates.as_ref() {
+        out.dates = Observed {
+            value: dates.clone(),
+            changed_at_ms: at(won.changed_at.dates),
+        };
+    }
+    out
 }
 
 /// Merges one title on a whole-star store that rates performance and story
@@ -708,11 +1232,16 @@ pub fn plan_title(
 /// A field the store does not declare for reading is merged as not
 /// reported, and a push of a field it does not declare for writing is
 /// dropped. A position syncs only between timelines that match
-/// (`timelines_match`), and only when the store reported one: Bookclerk
-/// never pushes a position the store has not confirmed is the same
-/// recording. A review is pushed only when the patron ticked "Also post on
-/// the store", and a store that reports no position or no review never
-/// clears Bookclerk's.
+/// (`timelines_match`). When the store answered for the title and holds no
+/// position, Bookclerk's goes out once its copy runs as long as the store says the
+/// product does: the runtime the store reported, or else its catalog's
+/// (`catalog_runtime_matches`). A review is pushed only when the patron
+/// ticked "Also post on the store", and a store that reports no position or
+/// no review never clears Bookclerk's.
+///
+/// A value the store refused ([`PersonalBaseline::refused`]) is not sent
+/// again while it is still Bookclerk's; the refusal is dropped once the
+/// field agrees, is pulled, or changes here.
 ///
 /// Ratings merge on the store's scale: Bookclerk's half stars are rounded
 /// to the store's step first, so a store value replaces Bookclerk's only
@@ -751,6 +1280,7 @@ pub fn plan_title_on(
         push: None,
         baseline: base.clone(),
         pushed: PersonalBaseline::default(),
+        off_shelf: true,
     };
     // The store's own reference, as last reported.
     if let Some(store_ref) = remote
@@ -763,6 +1293,9 @@ pub fn plan_title_on(
     // merge is done, so settling a push keeps what this run pulled.
     let mut sent = PersonalBaseline::default();
     let at = |t: Option<u64>| clamp_store_time(t.unwrap_or(0), now_ms);
+    let theirs = StoreSide::of(remote, &base, terms, now_ms);
+    // A refusal stands only while the field still wants to send that value.
+    let refused = std::mem::take(&mut plan.baseline.refused);
     let mut entry = PersonalStateEntry {
         product_id: product_id.to_owned(),
         store_ref: plan.baseline.store_ref.clone(),
@@ -792,93 +1325,98 @@ pub fn plan_title_on(
             changed_at_ms: at(r.position_changed_at_unix_ms),
         })
     });
-    if let Some(remote_position) = remote_position.as_ref() {
-        let merged = merge_field(
+    // A store that answered for the title and holds no position for it has
+    // never heard it played (or does not tell that from the start):
+    // Bookclerk's position goes out when the copy runs as long as the store
+    // says the product does, but nothing is pulled. A title the store left
+    // out may have a position nobody saw, and one it agreed a position for
+    // was started over there, which some stores show like never played.
+    let unplayed_there = reads.position
+        && base.position.as_ref().is_none_or(|a| a.value.is_none())
+        && remote.is_some_and(|r| {
+            r.position_ms.unwrap_or(0) == 0 && r.position_changed_at_unix_ms.unwrap_or(0) == 0
+        });
+    let copy_as_store = local.runtime_ms.map(|runtime| cut.store_runtime(runtime));
+    let same_length = match store_runtime.filter(|ms| *ms > 0) {
+        Some(reported) => timelines_match(Some(reported), copy_as_store),
+        None => catalog_runtime_matches(local.store_runtime_ms, copy_as_store),
+    };
+    let merged = if remote_position.is_some()
+        || (unplayed_there && same_length && local.position.value.is_some())
+    {
+        merge_refused(
             &local.position,
-            Some(remote_position),
-            base.position.as_ref().map(|a| &a.value),
-        );
-        match merged {
-            Merge::Agreed(v) => plan.baseline.position = Some(Agreed { value: v }),
-            Merge::Pull(v) => {
-                // `None` is the start: the store restarted the book.
-                plan.pull.position = Some(v.unwrap_or(0));
-                plan.pull.changed_at.position = remote_position.changed_at_ms;
-                plan.baseline.position = Some(Agreed { value: v });
-            }
-            Merge::Push(Some(v)) if writes.position => {
-                fields.position = true;
-                entry.position_ms = Some(cut.to_store(v, store_runtime));
-                entry.position_changed_at_unix_ms = Some(local.position.changed_at_ms);
-                entry.runtime_ms = local.runtime_ms.map(|runtime| cut.store_runtime(runtime));
-                sent.position = Some(Agreed { value: Some(v) });
-            }
-            // The patron went back to the start (Start over, or a seek to
-            // zero) after the last sync: send a zero with its change time,
-            // which the store reads as a restart. With no change time there
-            // is no progress row here at all, and nothing to send.
-            Merge::Push(None) if writes.position && local.position.changed_at_ms > 0 => {
-                fields.position = true;
-                entry.position_ms = Some(0);
-                entry.position_changed_at_unix_ms = Some(local.position.changed_at_ms);
-                entry.runtime_ms = local.runtime_ms.map(|runtime| cut.store_runtime(runtime));
-                sent.position = Some(Agreed { value: None });
-            }
-            Merge::Push(_) | Merge::Nothing => {}
+            remote_position.as_ref(),
+            base.position.as_ref(),
+            refused.position.as_ref(),
+        )
+    } else {
+        // Not merged this run, so a refusal still stands.
+        plan.baseline.refused.position.clone_from(&refused.position);
+        Merge::Nothing
+    };
+    match merged {
+        Merge::Agreed(v) => plan.baseline.position = Some(Agreed { value: v }),
+        Merge::Pull(v) => {
+            // `None` is the start: the store restarted the book.
+            plan.pull.position = Some(v.unwrap_or(0));
+            plan.pull.changed_at.position = remote_position.as_ref().map_or(0, |r| r.changed_at_ms);
+            plan.baseline.position = Some(Agreed { value: v });
         }
+        // The patron going back to the start (Start over, or a seek to
+        // zero) after the last sync sends a zero with its change time,
+        // which the store reads as a restart. With no change time there is
+        // no progress row here at all, and nothing to send.
+        Merge::Push(v) if writes.position && (v.is_some() || local.position.changed_at_ms > 0) => {
+            plan.baseline.position = reported(remote_position.as_ref(), base.position.as_ref());
+            let value = Some(Agreed { value: v });
+            if refused.position == value {
+                plan.baseline.refused.position = value;
+            } else {
+                fields.position = true;
+                let runtime = store_runtime.filter(|ms| *ms > 0).or(copy_as_store);
+                entry.position_ms = Some(v.map_or(0, |v| cut.to_store(v, runtime)));
+                entry.position_changed_at_unix_ms = Some(local.position.changed_at_ms);
+                entry.runtime_ms = copy_as_store;
+                sent.position = value;
+            }
+        }
+        Merge::Push(_) | Merge::Nothing => {}
     }
 
     // Finished.
-    let remote_finished = remote.filter(|_| reads.finished).and_then(|r| {
-        let value = match r.finished {
-            FinishedState::Finished => Some(true),
-            FinishedState::Unfinished => None,
-            FinishedState::Unknown => return None,
-        };
-        Some(Observed {
-            value,
-            changed_at_ms: at(r.finished_changed_at_unix_ms),
-        })
-    });
-    match merge_field(
+    match merge_refused(
         &local.finished,
-        remote_finished.as_ref(),
-        base.finished.as_ref().map(|a| &a.value),
+        theirs.finished.as_ref(),
+        base.finished.as_ref(),
+        refused.finished.as_ref(),
     ) {
         Merge::Agreed(v) => plan.baseline.finished = Some(Agreed { value: v }),
         Merge::Pull(v) => {
             plan.pull.finished = Some(v.is_some());
-            plan.pull.changed_at.finished = remote_finished.as_ref().map_or(0, |r| r.changed_at_ms);
+            plan.pull.changed_at.finished = theirs.finished.as_ref().map_or(0, |r| r.changed_at_ms);
             plan.baseline.finished = Some(Agreed { value: v });
         }
         Merge::Push(v) if writes.finished => {
-            fields.finished = true;
-            entry.finished = if v.is_some() {
-                FinishedState::Finished
+            plan.baseline.finished = reported(theirs.finished.as_ref(), base.finished.as_ref());
+            let value = Some(Agreed { value: v });
+            if refused.finished == value {
+                plan.baseline.refused.finished = value;
             } else {
-                FinishedState::Unfinished
-            };
-            entry.finished_changed_at_unix_ms = Some(local.finished.changed_at_ms);
-            sent.finished = Some(Agreed { value: v });
+                fields.finished = true;
+                entry.finished = if v.is_some() {
+                    FinishedState::Finished
+                } else {
+                    FinishedState::Unfinished
+                };
+                entry.finished_changed_at_unix_ms = Some(local.finished.changed_at_ms);
+                sent.finished = value;
+            }
         }
         Merge::Push(_) | Merge::Nothing => {}
     }
 
     // Ratings, merged in the store's steps.
-    let remote_ratings = remote.filter(|_| reads.ratings).and_then(|r| {
-        let reported = r.ratings_changed_at_unix_ms.is_some()
-            || r.rating_overall.is_some()
-            || r.rating_performance.is_some()
-            || r.rating_story.is_some()
-            || r.rating_steps.is_some();
-        if !reported {
-            return None;
-        }
-        Some(Observed {
-            value: scale.ratings_of(r).into_value(),
-            changed_at_ms: at(r.ratings_changed_at_unix_ms),
-        })
-    });
     let mut local_ratings = Observed {
         value: scale.ratings_to_store(local.ratings.value.as_ref()),
         changed_at_ms: local.ratings.changed_at_ms,
@@ -894,10 +1432,11 @@ pub fn plan_title_on(
             local_ratings.value.clone_from(agreed);
         }
     }
-    match merge_field(
+    match merge_refused(
         &local_ratings,
-        remote_ratings.as_ref(),
-        base.ratings.as_ref().map(|a| &a.value),
+        theirs.ratings.as_ref(),
+        base.ratings.as_ref(),
+        refused.ratings.as_ref(),
     ) {
         Merge::Agreed(v) => plan.baseline.ratings = Some(Agreed { value: v }),
         Merge::Pull(v) => {
@@ -913,10 +1452,11 @@ pub fn plan_title_on(
                 .into_value();
             }
             plan.pull.ratings = Some(pulled);
-            plan.pull.changed_at.ratings = remote_ratings.as_ref().map_or(0, |r| r.changed_at_ms);
+            plan.pull.changed_at.ratings = theirs.ratings.as_ref().map_or(0, |r| r.changed_at_ms);
             plan.baseline.ratings = Some(Agreed { value: v });
         }
         Merge::Push(v) if writes.ratings => {
+            plan.baseline.ratings = reported(theirs.ratings.as_ref(), base.ratings.as_ref());
             fields.ratings = true;
             scale.write(v.as_ref(), &mut entry);
             entry.ratings_changed_at_unix_ms = Some(local.ratings.changed_at_ms);
@@ -925,58 +1465,23 @@ pub fn plan_title_on(
         Merge::Push(_) | Merge::Nothing => {}
     }
 
-    // Review: a store with none never clears Bookclerk's. The store's text
-    // is trimmed the way Bookclerk stores a review, so the same review
-    // compares equal on both sides and in the baseline.
-    let remote_review = remote.filter(|_| reads.review).and_then(|r| {
-        let text = r
-            .review_text
-            .as_deref()
-            .map(str::trim)
-            .filter(|t| !t.is_empty())?
-            .to_owned();
-        Some(Observed {
-            value: Some(Review {
-                title: r
-                    .review_title
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|t| !t.is_empty())
-                    .map(str::to_owned),
-                text,
-            }),
-            changed_at_ms: at(r.review_changed_at_unix_ms),
-        })
-    });
-    // A store that keeps no headline answers the text alone: either the
-    // text without it (Hardcover) or the headline as the first paragraph,
-    // above a blank line (Chirp). Either way the same review as the agreed
-    // one is that review, headline and all, so the headline sent with it is
-    // not read as removed or as an edit.
-    let remote_review = remote_review.map(|mut seen| {
-        if let (Some(theirs), Some(Agreed { value: Some(agreed) })) =
-            (seen.value.as_mut(), base.review.as_ref())
-        {
-            if theirs.title.is_none() && is_headless_form(&theirs.text, agreed) {
-                theirs.clone_from(agreed);
-            }
-        }
-        seen
-    });
-    match merge_field(
+    // Review.
+    match merge_refused(
         &local.review,
-        remote_review.as_ref(),
-        base.review.as_ref().map(|a| &a.value),
+        theirs.review.as_ref(),
+        base.review.as_ref(),
+        refused.review.as_ref(),
     ) {
         Merge::Agreed(v) => plan.baseline.review = Some(Agreed { value: v }),
         Merge::Pull(v) => {
             plan.pull.review = Some(v.clone());
-            plan.pull.changed_at.review = remote_review.as_ref().map_or(0, |r| r.changed_at_ms);
+            plan.pull.changed_at.review = theirs.review.as_ref().map_or(0, |r| r.changed_at_ms);
             plan.baseline.review = Some(Agreed { value: v });
         }
         // A review is never removed from the store, and posted only when
         // the patron ticked it.
         Merge::Push(Some(v)) if writes.review && local.post_review => {
+            plan.baseline.review = reported(theirs.review.as_ref(), base.review.as_ref());
             fields.review = true;
             entry.review_title = v.title.clone();
             entry.review_text = Some(v.text.clone());
@@ -987,12 +1492,6 @@ pub fn plan_title_on(
     }
 
     // Reading status.
-    let remote_status = remote.filter(|_| reads.reading_status).and_then(|r| {
-        Some(Observed {
-            value: shelf_of(r.reading_status)?,
-            changed_at_ms: at(r.reading_status_changed_at_unix_ms),
-        })
-    });
     // A store that keeps shelves but no finished mark learns a finished
     // work without a shelf as read, rather than as unshelved.
     let local_status = if local.status.value.is_none()
@@ -1007,15 +1506,16 @@ pub fn plan_title_on(
     } else {
         local.status.clone()
     };
-    match merge_field(
+    match merge_refused(
         &local_status,
-        remote_status.as_ref(),
-        base.status.as_ref().map(|a| &a.value),
+        theirs.status.as_ref(),
+        base.status.as_ref(),
+        refused.status.as_ref(),
     ) {
         Merge::Agreed(v) => plan.baseline.status = Some(Agreed { value: v }),
         Merge::Pull(v) => {
             plan.pull.status = Some(v);
-            plan.pull.changed_at.status = remote_status.as_ref().map_or(0, |r| r.changed_at_ms);
+            plan.pull.changed_at.status = theirs.status.as_ref().map_or(0, |r| r.changed_at_ms);
             plan.baseline.status = Some(Agreed { value: v });
             // The shelf and the finished flag move together, as they do when
             // the patron edits them: a pulled read finishes the work, and any
@@ -1026,7 +1526,8 @@ pub fn plan_title_on(
                 if local.finished.value.unwrap_or(false) != finished {
                     plan.pull.finished = Some(finished);
                     plan.pull.changed_at.finished = plan.pull.changed_at.status;
-                    if remote_finished
+                    if theirs
+                        .finished
                         .as_ref()
                         .is_some_and(|r| r.value.is_some() == finished)
                     {
@@ -1038,10 +1539,16 @@ pub fn plan_title_on(
             }
         }
         Merge::Push(v) if writes.reading_status => {
-            fields.reading_status = true;
-            entry.reading_status = status_of(v);
-            entry.reading_status_changed_at_unix_ms = Some(local_status.changed_at_ms);
-            sent.status = Some(Agreed { value: v });
+            plan.baseline.status = reported(theirs.status.as_ref(), base.status.as_ref());
+            let value = Some(Agreed { value: v });
+            if refused.status == value {
+                plan.baseline.refused.status = value;
+            } else {
+                fields.reading_status = true;
+                entry.reading_status = status_of(v);
+                entry.reading_status_changed_at_unix_ms = Some(local_status.changed_at_ms);
+                sent.status = value;
+            }
         }
         Merge::Push(_) | Merge::Nothing => {}
     }
@@ -1067,31 +1574,20 @@ pub fn plan_title_on(
 
     // Reading dates: reported when the store gave either day or a change
     // time; a push carries both days, an absent one cleared.
-    let remote_dates = remote.filter(|_| reads.reading_dates).and_then(|r| {
-        let dates = ReadingDates {
-            started_on: r.started_on.clone().filter(|d| !d.is_empty()),
-            finished_on: r.finished_on.clone().filter(|d| !d.is_empty()),
-        };
-        let reported = r.reading_dates_changed_at_unix_ms.is_some()
-            || dates.started_on.is_some()
-            || dates.finished_on.is_some();
-        reported.then(|| Observed {
-            value: dates.into_value(),
-            changed_at_ms: at(r.reading_dates_changed_at_unix_ms),
-        })
-    });
-    match merge_field(
+    match merge_refused(
         &local.dates,
-        remote_dates.as_ref(),
-        base.dates.as_ref().map(|a| &a.value),
+        theirs.dates.as_ref(),
+        base.dates.as_ref(),
+        refused.dates.as_ref(),
     ) {
         Merge::Agreed(v) => plan.baseline.dates = Some(Agreed { value: v }),
         Merge::Pull(v) => {
             plan.pull.dates = Some(v.clone());
-            plan.pull.changed_at.dates = remote_dates.as_ref().map_or(0, |r| r.changed_at_ms);
+            plan.pull.changed_at.dates = theirs.dates.as_ref().map_or(0, |r| r.changed_at_ms);
             plan.baseline.dates = Some(Agreed { value: v });
         }
         Merge::Push(v) if writes.reading_dates => {
+            plan.baseline.dates = reported(theirs.dates.as_ref(), base.dates.as_ref());
             fields.reading_dates = true;
             let dates = v.clone().unwrap_or_default();
             entry.started_on = dates.started_on;
@@ -1145,6 +1641,40 @@ pub fn plan_title_on(
         }
     }
 
+    // A title that was on no shelf when the store refused a rating, a
+    // review or dates, and is on one now or put on one by this push, may
+    // have been refused for that: those refusals are over, and the values
+    // go out again.
+    plan.off_shelf = theirs.status.as_ref().is_none_or(|s| s.value.is_none());
+    let shelved_since = refused.off_shelf && !plan.off_shelf;
+    if !shelving && !shelved_since {
+        if fields.ratings && refused.ratings == sent.ratings {
+            fields.ratings = false;
+            entry.rating_overall = None;
+            entry.rating_performance = None;
+            entry.rating_story = None;
+            entry.rating_steps = None;
+            entry.ratings_changed_at_unix_ms = None;
+            plan.baseline.refused.ratings = sent.ratings.take();
+        }
+        if fields.review && refused.review == sent.review {
+            fields.review = false;
+            entry.review_title = None;
+            entry.review_text = None;
+            entry.review_changed_at_unix_ms = None;
+            plan.baseline.refused.review = sent.review.take();
+        }
+        if fields.reading_dates && refused.dates == sent.dates {
+            fields.reading_dates = false;
+            entry.started_on = None;
+            entry.finished_on = None;
+            entry.reading_dates_changed_at_unix_ms = None;
+            plan.baseline.refused.dates = sent.dates.take();
+        }
+    }
+    plan.baseline.refused.off_shelf = plan.off_shelf;
+    plan.baseline.refused.settle_off_shelf();
+
     if bookclerk_plugin_abi::any_personal_field(&fields) {
         plan.push = Some(PersonalStateChange { fields, entry });
     }
@@ -1156,6 +1686,7 @@ pub fn plan_title_on(
         status: sent.status.or_else(|| plan.baseline.status.clone()),
         dates: sent.dates.or_else(|| plan.baseline.dates.clone()),
         store_ref: plan.baseline.store_ref.clone(),
+        refused: plan.baseline.refused.clone(),
     };
     plan
 }
@@ -1325,6 +1856,7 @@ mod tests {
             dates: seen(None, 0),
             post_review: false,
             runtime_ms: Some(36_000_000),
+            store_runtime_ms: None,
             cut: CopyTimelineCut::default(),
         }
     }
@@ -1508,6 +2040,212 @@ mod tests {
         let plan = plan_title("B01", &local(), Some(&remote), None, ALL, ALL, 1_000);
         assert_eq!(plan.pull.position, None);
         assert!(plan.baseline.position.is_none());
+    }
+
+    /// A refused value stays Bookclerk's, is not sent again while it is
+    /// unchanged, and a store change after it still merges by time.
+    #[test]
+    fn a_refused_value_is_held_until_it_changes() {
+        let mut mine = local();
+        mine.ratings = seen(Some(rated(4)), 500);
+        let mut remote = store("B01");
+        remote.rating_overall = Some(4);
+        remote.ratings_changed_at_unix_ms = Some(100);
+        let base = PersonalBaseline {
+            ratings: Some(Agreed {
+                value: Some(rated(4)),
+            }),
+            ..PersonalBaseline::default()
+        };
+        let plan = |mine: &LocalPersonal, remote: &PersonalStateEntry, base: &PersonalBaseline| {
+            plan_title("B01", mine, Some(remote), Some(base), ALL, ALL, 1_000)
+        };
+        let first = plan(&mine, &remote, &base);
+        let push = first.push.clone().expect("two stars go out");
+        let mut held = first.baseline.clone();
+        held.refuse(&first.pushed, &push.fields, first.off_shelf);
+        assert_eq!(held.ratings, base.ratings, "nothing was agreed");
+        // The baseline keeps the refusal through storage.
+        let held: PersonalBaseline =
+            serde_json::from_str(&serde_json::to_string(&held).unwrap()).unwrap();
+
+        let again = plan(&mine, &remote, &held);
+        assert!(again.push.is_none() && again.pull.is_empty());
+        assert_eq!(again.baseline, held, "the refusal still stands");
+
+        mine.ratings = seen(Some(rated(6)), 600);
+        let changed = plan(&mine, &remote, &held);
+        assert!(changed.push.is_some_and(|p| p.fields.ratings));
+        assert!(changed.baseline.refused.is_empty());
+
+        mine.ratings = seen(Some(rated(4)), 500);
+        remote.rating_overall = Some(5);
+        remote.ratings_changed_at_unix_ms = Some(900);
+        let theirs = plan(&mine, &remote, &held);
+        assert_eq!(theirs.pull.ratings, Some(Some(rated(10))));
+        // Without a change time too: it is not what the store kept.
+        remote.ratings_changed_at_unix_ms = None;
+        let untimed = plan(&mine, &remote, &held);
+        assert_eq!(untimed.pull.ratings, Some(Some(rated(10))));
+        assert!(theirs.baseline.refused.is_empty());
+    }
+
+    /// Ratings of `halves` half stars overall.
+    fn rated(halves: u32) -> Ratings {
+        Ratings {
+            overall: Some(halves),
+            performance: None,
+            story: None,
+        }
+    }
+
+    /// A rating refused for want of a shelf goes out once the title is on
+    /// one at the store.
+    #[test]
+    fn a_shelf_ends_the_refusal_of_a_rating() {
+        let mut mine = local();
+        mine.ratings = seen(Some(rated(8)), 500);
+        let mut remote = store("w1");
+        remote.reading_status = ReadingStatus::None;
+        let base = PersonalBaseline {
+            status: Some(Agreed { value: None }),
+            refused: RefusedValues {
+                ratings: Some(Agreed {
+                    value: Some(rated(4)),
+                }),
+                off_shelf: true,
+                ..RefusedValues::default()
+            },
+            ..PersonalBaseline::default()
+        };
+        let still = plan_title("w1", &mine, Some(&remote), Some(&base), ALL, ALL, 1_000);
+        assert!(still.push.is_none());
+        remote.reading_status = ReadingStatus::Reading;
+        let shelved = plan_title("w1", &mine, Some(&remote), Some(&base), ALL, ALL, 1_000);
+        let push = shelved.push.clone().expect("the rating goes out");
+        assert!(push.fields.ratings);
+        // Refused again on a shelf, it was not the shelf: no loop, even
+        // while the two sides disagree about which shelf.
+        let mut held = shelved.baseline.clone();
+        held.refuse(&shelved.pushed, &push.fields, shelved.off_shelf);
+        let again = plan_title("w1", &mine, Some(&remote), Some(&held), ALL, ALL, 1_000);
+        assert!(again.push.is_none_or(|p| !p.fields.ratings));
+        assert_eq!(again.baseline.refused.ratings, held.refused.ratings);
+    }
+
+    /// A store without a position for the title gets Bookclerk's when the
+    /// copy runs as long as the store says, by its own runtime or else its
+    /// catalog's.
+    #[test]
+    fn a_first_position_needs_a_matching_runtime() {
+        let mut mine = local();
+        mine.position = seen(Some(600_000), 500);
+        let sent = |mine: &LocalPersonal, remote: Option<&PersonalStateEntry>| {
+            let plan = plan_title("B01", mine, remote, None, ALL, ALL, 1_000);
+            assert!(plan.pull.position.is_none());
+            plan.push.map(|p| (p.fields.position, p.entry.runtime_ms))
+        };
+        let unplayed = store("B01");
+        assert_eq!(sent(&mine, Some(&unplayed)), None, "no runtime to check");
+        mine.store_runtime_ms = Some(36_000_000);
+        let out = Some((true, Some(36_000_000)));
+        assert_eq!(sent(&mine, Some(&unplayed)), out);
+        assert_eq!(sent(&mine, None), None, "the store left the title out");
+        // A place both sides agreed on is gone there: started over.
+        let agreed = PersonalBaseline {
+            position: Some(Agreed {
+                value: Some(500_000),
+            }),
+            ..PersonalBaseline::default()
+        };
+        let plan = plan_title("B01", &mine, Some(&unplayed), Some(&agreed), ALL, ALL, 1_000);
+        assert!(plan.push.is_none() && plan.baseline == agreed);
+        // A position the store holds but the plugin could not place.
+        let mut unplaced = store("B01");
+        unplaced.position_changed_at_unix_ms = Some(1);
+        assert_eq!(sent(&mine, Some(&unplaced)), None);
+        // The runtime the store reports counts before its catalog's.
+        let mut other = store("B01");
+        other.runtime_ms = Some(20_000_000);
+        assert_eq!(sent(&mine, Some(&other)), None);
+        // A short recording may be a minute off a catalog of whole minutes.
+        mine.runtime_ms = Some(290_000);
+        mine.store_runtime_ms = Some(240_000);
+        assert!(sent(&mine, Some(&unplayed)).is_some());
+        mine.store_runtime_ms = Some(180_000);
+        assert_eq!(sent(&mine, Some(&unplayed)), None);
+        // The end of a trimmed copy is the store's end, cut outro and all.
+        mine.cut = CopyTimelineCut {
+            lead_in_ms: 2_000,
+            tail_ms: 3_000,
+        };
+        mine.position = seen(mine.runtime_ms, 500);
+        mine.store_runtime_ms = Some(300_000);
+        let end = plan_title("B01", &mine, Some(&unplayed), None, ALL, ALL, 1_000);
+        assert_eq!(end.push.expect("a push").entry.position_ms, Some(295_000));
+        // At the start here too: nothing to tell.
+        let mut idle = local();
+        idle.store_runtime_ms = Some(36_000_000);
+        assert_eq!(sent(&idle, Some(&unplayed)), None);
+    }
+
+    /// The products of one work take the store's newest value of each
+    /// field; the finished flag and the shelf come from one product.
+    #[test]
+    fn products_of_one_work_take_the_newest_store_value() {
+        let terms = StoreTerms {
+            reads: ALL,
+            writes: ALL,
+            scale: RatingScale {
+                kind: RatingScaleKind::WholeStars,
+                steps: 0,
+                dimensions: true,
+            },
+        };
+        let mine = local();
+        let mut old = store("A");
+        old.rating_overall = Some(2);
+        old.ratings_changed_at_unix_ms = Some(100);
+        old.finished = FinishedState::Finished;
+        old.finished_changed_at_unix_ms = Some(300);
+        old.position_ms = Some(600_000);
+        old.position_changed_at_unix_ms = Some(50);
+        old.runtime_ms = Some(36_000_000);
+        let mut new = store("B");
+        new.rating_overall = Some(5);
+        new.ratings_changed_at_unix_ms = Some(200);
+        new.finished = FinishedState::Unfinished;
+        let sides = [&old, &new].map(|remote| TitleSides {
+            product_id: &remote.product_id,
+            local: &mine,
+            remote: Some(remote),
+            baseline: None,
+            terms: &terms,
+        });
+        let plans = plan_work_titles(&sides, 1_000);
+        let first = &plans[0];
+        assert_eq!(first.pull.ratings, Some(Some(rated(10))));
+        assert_eq!(first.pull.changed_at.ratings, 200);
+        assert_eq!(first.pull.finished, Some(true));
+        assert_eq!(first.pull.status, Some(Some(ReadingShelf::Read)));
+        assert_eq!(first.pull.position, Some(600_000), "positions stay apart");
+        assert!(plans[1].pull.is_empty(), "the work is written once");
+        let to_old = first.push.as_ref().expect("the older rating is replaced");
+        assert_eq!(to_old.entry.rating_overall, Some(5));
+        assert!(to_old.fields.ratings && !to_old.fields.finished);
+        let to_new = plans[1].push.as_ref().expect("the finish is sent");
+        assert!(to_new.fields.finished && !to_new.fields.ratings);
+        assert_eq!(
+            first.baseline.ratings,
+            Some(Agreed {
+                value: Some(Ratings {
+                    overall: Some(2),
+                    performance: None,
+                    story: None,
+                }),
+            }),
+            "until the store takes the push, its own value is the agreed one"
+        );
     }
 
     /// Bookclerk changes push only declared fields.

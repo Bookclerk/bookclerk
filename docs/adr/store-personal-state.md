@@ -9,7 +9,12 @@
   in with the app's streams. Amended 2026-12-16 with rating scales,
   reading status and dates, and stores matched by identifiers (decisions
   9 to 11); the Hardcover plugin is the first store matched by
-  identifiers.
+  identifiers. Amended 2026-12-22: a refused value stays here instead of
+  giving way to the store's (decision 4), a first position goes out to a
+  title the store holds none for and the products of one work merge
+  together (decision 3), a store can stop a batch part-way
+  (decision 12), and a book's sync waits for the branch that keeps the
+  sign-in (decision 7).
 - **Date:** 2026-12-16
 - **Related:** [State that follows the person](person-state.md),
   [Library catalog network](library-catalog-network.md),
@@ -66,9 +71,21 @@ Constraints:
    the second. A store that
    reports no position or review never clears Bookclerk's; a position of
    zero with a change time is a restart and moves the patron to the
-   start. A position syncs only when
-   the store reports both position and runtime and the two timelines
-   agree within 1%, so a different recording never moves the patron.
+   start. A position syncs only when the two timelines agree within 1%,
+   so a different recording never moves the patron. The store's timeline
+   is the runtime it reports with the title's state, or, for a title it
+   answered for without a position, the runtime its catalog listed at the
+   scan (within 1%, or a minute, since stores list whole minutes), which
+   is compared only with a runtime measured on the copy, never with the
+   listed one handed back. So a
+   book the patron never opened in the store's app gets Bookclerk's
+   position, but only when the read answered for the title: one the store
+   left out, or whose position the plugin could not place, is never sent
+   one, nor is one whose agreed position is gone there (started over).
+   Several products of the account can be one work (two editions, or a
+   title bought twice). They merge as one: the newest value any of them
+   holds is written here once, and the products holding an older one are
+   sent it in the same run.
    A stored copy may leave out part of the store's timeline (Audible's
    brand intro and outro, when trimming is on): the store fetch reports
    what it cut (`PlainFetch.leadInCutMs` and `tailCutMs`), the acquire
@@ -82,10 +99,16 @@ Constraints:
    A pulled value is written only over the row the merge read: when the
    patron changes it while the store is being read, the patron's change
    stays and that field merges again on the next run.
-4. **A refused write still becomes the baseline.** The host records the
-   value it pushed, so on the next pull the store's own value differs
-   from the baseline and comes back to Bookclerk. A patron's edit is
-   never retried forever and never silently lost.
+4. **A refused write keeps the patron's value.** The host records which
+   value the store refused beside what the store held then. The patron
+   keeps the value in Bookclerk, and it is not sent again until it
+   changes; once the store holds anything else, that newer change is
+   pulled. The store answers one outcome per title, so a refused change of
+   several fields is sent again a field at a time: what the store takes is
+   agreed, and only what it refuses is held. Ratings, a review and dates
+   refused for a title with no shelf (decision 11) are sent once the title
+   gets one. A patron's edit is never retried forever and never silently
+   lost.
 5. **Only an account linked to exactly one patron syncs.** An account
    shared by several patrons is skipped. When the linked patron changes,
    the baselines and sync token are dropped and the next sync starts
@@ -106,7 +129,10 @@ Constraints:
    the review's consent before it writes. The sync runs on a
    node whose registry holds the storefront; elsewhere the next scan
    carries it. Pending syncs live in memory, so a restart loses them and
-   the next scan catches up.
+   the next scan catches up. When another branch keeps the account's
+   sign-in and it has expired, the host asks that branch to refresh it
+   and runs the book's sync again after 2, 5 and 20 minutes; the first
+   run that finds a fresh sign-in ends the wait.
 8. **The patron can turn it off.** Each account has a switch on the
    Accounts page, in the web API and in the CLI (`library
    set-personal-sync`); a switched-off account is neither read nor
@@ -176,6 +202,13 @@ Constraints:
     an account syncs after its scans, which list nothing, and for one
     work after the patron edits it (`personal_sync_accounts_for` includes
     every account syncing for the patron).
+12. **A store can stop a batch part-way.** A store that throttles or
+    refuses the sign-in after it saved some changes answers the outcomes
+    it has with a stop: `stopCode`, `stopMessage` and
+    `stopRetryAfterMs`. The host settles the answered changes first, so
+    they are never sent twice. On `rate_limited` it waits as asked and
+    sends the unanswered and failed ones again; any other stop ends the
+    run with that error, exactly as if the call had failed with it.
 
 ## Consequences
 
@@ -185,12 +218,14 @@ Constraints:
   across linked libraries, as person state carries ratings, is a later
   change.
 - Accounts whose sign-in is kept by another branch (single-keeper
-  credentials) record an error instead of syncing until the keeper runs
-  the sync.
+  credentials) record an error while the sign-in is expired. A book's own
+  sync tries again once the keeper refreshed it; the sync of the whole
+  account after a scan waits for the next scan.
 - Delta reads by sync token are in the ABI, but the host reads by product
   id for now; the token is stored for when it reads deltas.
 - A store that cannot clear a rating keeps its rating when the patron
-  clears one in Bookclerk; the next pull brings it back.
+  clears one in Bookclerk. The two then differ until either side changes
+  the rating.
 - Reading status and dates do not cross linked libraries yet; person
   state carries the finished flag and ratings only.
 - A title on a reading tracker's shelf that is not in the library does

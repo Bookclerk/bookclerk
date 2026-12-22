@@ -9719,10 +9719,25 @@ class WritePersonalStateResult(TypedDict):
         refreshedCredentials: New credentials when the guest refreshed the sign-in
             during the call; empty otherwise. At most `maxRefreshedCredentialBytes`.
             Omitted when absent (wire zero value).
+        stopCode: Why the store took no more changes part-way through the batch, as a
+            `PluginErrorCode` wire string: `rate_limited` when it asked to slow down,
+            `unauthorized` when it refused the sign-in. Empty when every change was
+            tried. The outcomes still count; the host sends the changes that are neither
+            applied nor refused again, after `stopRetryAfterMs` for `rate_limited`, and
+            ends the sync for any other code. When nothing was saved, fail the call with
+            the error instead. Omitted when absent (wire zero value).
+        stopMessage: Human-readable reason for `stopCode`; never a credential. Omitted
+            when absent (wire zero value).
+        stopRetryAfterMs: How long the store asked to be left alone, in milliseconds,
+            with a `stopCode` of `rate_limited`; 0 when it did not say. Omitted when
+            absent (wire zero value).
     """
 
     outcomes: list[PersonalWriteOutcome]
     refreshedCredentials: NotRequired[bytes]
+    stopCode: NotRequired[str]
+    stopMessage: NotRequired[str]
+    stopRetryAfterMs: NotRequired[int]
 
 
 class WritePersonalStateReplyOk(TypedDict):

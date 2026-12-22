@@ -594,7 +594,7 @@ test("a rate limit or a refused token during a write stops the call", async () =
   );
 });
 
-test("a rate limit after a saved change keeps the saved outcome and fails the rest", async () => {
+test("a rate limit after a saved change keeps the saved outcome and says why it stopped", async () => {
   let calls = 0;
   fake = writeFake({ "100": FULL_UA, "200": FULL_UA, "300": FULL_UA }, () => {
     calls += 1;
@@ -610,12 +610,11 @@ test("a rate limit after a saved change keeps the saved outcome and fails the re
   );
   assert.deepEqual(
     result.outcomes.map((o) => [o.productId, o.status, o.code]),
-    [
-      ["100", "applied", undefined],
-      ["200", "failed", "rate_limited"],
-      ["300", "failed", "rate_limited"],
-    ],
+    [["100", "applied", undefined]],
   );
+  assert.equal(result.stopCode, "rate_limited");
+  assert.equal(result.stopRetryAfterMs, 5_000);
+  assert.ok(result.stopMessage);
   assert.equal(calls, 2, "nothing is sent after the rate limit");
 });
 

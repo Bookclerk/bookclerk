@@ -8186,6 +8186,12 @@ def _write_write_personal_state_result(s: _CapnpStruct, v: Any, caps: _CapTable)
         _personal_write_outcome_codec.write(item, elem, caps)
     if v.get("refreshedCredentials") is not None:
         s.set_data(1, v["refreshedCredentials"])
+    if v.get("stopCode") is not None:
+        s.set_text(2, v["stopCode"])
+    if v.get("stopMessage") is not None:
+        s.set_text(3, v["stopMessage"])
+    if v.get("stopRetryAfterMs") is not None:
+        s.set_u64(0, v["stopRetryAfterMs"])
 
 
 def _read_write_personal_state_result(s: _StructReader, caps: _CapTable) -> Any:
@@ -8195,18 +8201,27 @@ def _read_write_personal_state_result(s: _StructReader, caps: _CapTable) -> Any:
     refreshed_credentials = s.get_data(1)
     if not (len(refreshed_credentials) == 0):
         out["refreshedCredentials"] = refreshed_credentials
+    stop_code = s.get_text(2)
+    if not (stop_code == ""):
+        out["stopCode"] = stop_code
+    stop_message = s.get_text(3)
+    if not (stop_message == ""):
+        out["stopMessage"] = stop_message
+    stop_retry_after_ms = s.get_u64(0)
+    if not (stop_retry_after_ms == 0):
+        out["stopRetryAfterMs"] = stop_retry_after_ms
     return out
 
 
-_write_personal_state_result_codec = _Codec(0, 2, _write_write_personal_state_result, _read_write_personal_state_result)
-"""Wire codec for ``WritePersonalStateResult`` (0 data words, 2 pointers)."""
+_write_personal_state_result_codec = _Codec(1, 4, _write_write_personal_state_result, _read_write_personal_state_result)
+"""Wire codec for ``WritePersonalStateResult`` (1 data words, 4 pointers)."""
 
 
 def _write_write_personal_state_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     kind = v["kind"]
     if kind == "ok":
         s.set_u16(0, 0)
-        _write_personal_state_result_codec.write(s.init_struct(0, 0, 2), v["value"], caps)
+        _write_personal_state_result_codec.write(s.init_struct(0, 1, 4), v["value"], caps)
     elif kind == "err":
         s.set_u16(0, 1)
         _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
@@ -8217,7 +8232,7 @@ def _write_write_personal_state_reply(s: _CapnpStruct, v: Any, caps: _CapTable) 
 def _read_write_personal_state_reply(s: _StructReader, caps: _CapTable) -> Any:
     disc = s.get_u16(0)
     if disc == 0:
-        return {"kind": "ok", "value": _write_personal_state_result_codec.read(s.get_struct(0, 0, 2), caps)}
+        return {"kind": "ok", "value": _write_personal_state_result_codec.read(s.get_struct(0, 1, 4), caps)}
     elif disc == 1:
         return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
     raise ValueError(f"unknown WritePersonalStateReply union member: {disc}")

@@ -18,6 +18,11 @@ pub enum SourceError {
     /// Authentication or credential failure (operator-facing message).
     #[error("{0}")]
     Auth(String),
+    /// The sign-in has expired and another install keeps it: that install
+    /// was asked to refresh it, so the same call may work in a few minutes
+    /// (operator-facing message).
+    #[error("{0}")]
+    SignInKeptElsewhere(String),
     /// Upstream store HTTP / protocol failure (operator-facing message).
     #[error("{0}")]
     Api(String),
@@ -46,7 +51,7 @@ impl From<SourceError> for bookclerk_plugin_abi::PluginError {
     fn from(err: SourceError) -> Self {
         match err {
             SourceError::RateLimited(wait) => Self::rate_limited(err.to_string(), wait),
-            SourceError::Auth(message) => {
+            SourceError::Auth(message) | SourceError::SignInKeptElsewhere(message) => {
                 Self::new(bookclerk_plugin_abi::PluginErrorCode::Unauthorized, message)
             }
             SourceError::NoAccounts(_)

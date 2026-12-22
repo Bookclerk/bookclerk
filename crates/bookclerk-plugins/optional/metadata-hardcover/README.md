@@ -35,7 +35,8 @@ product ids:
   latest read's dates in one more, and answers one outcome per change.
   The host sends no change for a title it has no book id for. A rating,
   review or dates for a book on no shelf are refused (`not_shelved`),
-  unless a finish day puts it on *Read*.
+  unless a finish day puts it on *Read*; they stay in Bookclerk and are
+  sent once the book is on a shelf.
 - One Hardcover book answers for one title: a second library work that
   finds the same book stays unmatched.
 - Reviews are written to and read from `review_markdown`; Hardcover keeps

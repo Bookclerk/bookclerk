@@ -19,8 +19,9 @@
 //!   something other than a list or null) is refused;
 //! - the positions are exactly the first entry per ASIN (ten ASCII letters
 //!   or digits after trimming, upper-cased) whose `last_position_heard`
-//!   has status `exists` in any case and a whole `position_ms` from 0 to
-//!   `MAX_PERSONAL_TIMELINE_MS`, in reply order;
+//!   has status `exists` in any case, in reply order, with a whole
+//!   `position_ms` from 0 to `MAX_PERSONAL_TIMELINE_MS` or else marked as
+//!   not reading;
 //! - each finished mark names a qualifying ASIN once with a boolean the
 //!   reply gave that ASIN, and the continuation is the reply's own
 //!   non-empty visible-ASCII `continuation_token` of at most
@@ -67,8 +68,8 @@ fn expected_list<'a>(reply: &'a Value, key: &str) -> Option<Vec<&'a Value>> {
 }
 
 /// The positions the reply must yield.
-fn expected_positions(entries: &[&Value]) -> Vec<(String, u64)> {
-    let mut out: Vec<(String, u64)> = Vec::new();
+fn expected_positions(entries: &[&Value]) -> Vec<(String, Option<u64>)> {
+    let mut out: Vec<(String, Option<u64>)> = Vec::new();
     for entry in entries {
         let Some(asin) = entry_asin(entry) else {
             continue;
@@ -80,10 +81,11 @@ fn expected_positions(entries: &[&Value]) -> Vec<(String, u64)> {
             .get("status")
             .and_then(Value::as_str)
             .is_some_and(|s| s.eq_ignore_ascii_case("exists"));
-        let Some(ms) = heard.get("position_ms").and_then(Value::as_u64) else {
-            continue;
+        let ms = match heard.get("position_ms").and_then(Value::as_u64) {
+            Some(ms) if ms <= MAX_PERSONAL_TIMELINE_MS => Some(ms),
+            _ => None,
         };
-        if exists && ms <= MAX_PERSONAL_TIMELINE_MS && !out.iter().any(|(a, _)| *a == asin) {
+        if exists && !out.iter().any(|(a, _)| *a == asin) {
             out.push((asin, ms));
         }
     }
@@ -120,7 +122,7 @@ pub fn check(data: &[u8]) {
         (Err(PersonalReplyError::NotJson), _, None) => {}
         (Err(PersonalReplyError::MissingList(_)), None, Some(_)) => {}
         (Ok(got), Some(entries), Some(_)) => {
-            let got: Vec<(String, u64)> = got
+            let got: Vec<(String, Option<u64>)> = got
                 .iter()
                 .map(|p| (p.asin.clone(), p.position_ms))
                 .collect();
@@ -280,7 +282,7 @@ pub fn check(data: &[u8]) {
         seen_ids.push(p.asin.clone());
         entries.push(PersonalStateEntry {
             product_id: p.asin.clone(),
-            position_ms: Some(p.position_ms),
+            position_ms: p.position_ms,
             position_changed_at_unix_ms: Some(p.changed_at_ms),
             ..PersonalStateEntry::default()
         });

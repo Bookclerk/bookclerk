@@ -287,9 +287,9 @@ pub use store::{
     overrides::{ConflictCursor, PinOutcome, ResolutionConflict, MAX_CONFLICT_PAGE},
     pacing::{AccountPaceState, DownloadId, DownloadStarter},
     personal_merge::{
-        plan_title, plan_title_on, Agreed, CopyTimelineCut, LocalPersonal, Observed,
-        PersonalBaseline, PersonalPull, PulledTimes, Ratings, ReadingDates, Review, Scale,
-        StoreTerms, TitlePlan,
+        plan_title, plan_title_on, plan_work_titles, Agreed, CopyTimelineCut, LocalPersonal,
+        Observed, PersonalBaseline, PersonalPull, PulledTimes, Ratings, ReadingDates,
+        RefusedValues, Review, Scale, StoreTerms, TitlePlan, TitleSides,
     },
     personal_request::{
         parse_personal_sync_request, parse_review_request, parse_work_state_ratings,

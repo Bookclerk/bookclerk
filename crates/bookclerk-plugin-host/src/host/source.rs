@@ -554,8 +554,9 @@ async fn keep_refreshed_credentials(
 
 /// Asks the branch that keeps `account_id` for this library to refresh its
 /// sign-in now, after a guest of `plugin` refused the expired sign-in it was
-/// told not to refresh (`refresh_kept_elsewhere`), and returns the sign-in
-/// error the call fails with. A failed request is logged: the keeper still
+/// told not to refresh (`refresh_kept_elsewhere`), and returns the error the
+/// call fails with ([`bookclerk_source::SourceError::SignInKeptElsewhere`]
+/// when a branch was asked). A failed request is logged: the keeper still
 /// refreshes ahead of expiry on its own.
 async fn ask_keeper_to_refresh(
     plugin: &str,
@@ -563,11 +564,17 @@ async fn ask_keeper_to_refresh(
     account_id: &str,
 ) -> bookclerk_source::SourceError {
     match scope.request_keeper_refresh(account_id).await {
-        Ok(true) => tracing::info!(
-            plugin,
-            account_id,
-            "the sign-in a branch keeps has expired; asked that branch to refresh it"
-        ),
+        Ok(true) => {
+            tracing::info!(
+                plugin,
+                account_id,
+                "the sign-in a branch keeps has expired; asked that branch to refresh it"
+            );
+            return bookclerk_source::SourceError::SignInKeptElsewhere(format!(
+                "the sign-in for account `{account_id}` has expired and is kept by a branch; \
+                 that branch was asked to refresh it"
+            ));
+        }
         Ok(false) => tracing::warn!(
             plugin,
             account_id,
@@ -581,9 +588,45 @@ async fn ask_keeper_to_refresh(
         ),
     }
     bookclerk_source::SourceError::Auth(format!(
-        "the sign-in for account `{account_id}` has expired and is kept by a branch; \
-         that branch was asked to refresh it"
+        "the sign-in for account `{account_id}` has expired and is kept by a branch, \
+         which could not be asked to refresh it"
     ))
+}
+
+/// What a store's stop part-way through a write means to the sync.
+///
+/// # Arguments
+///
+/// * `result` - The validated reply.
+///
+/// # Returns
+///
+/// The error for its `stopCode`: a rate limit with its wait, a refused
+/// sign-in, or another store failure; `None` when the store tried every
+/// change.
+fn write_stop(
+    result: &bookclerk_plugin_abi::WritePersonalStateResult,
+) -> Option<bookclerk_source::SourceError> {
+    let code = result.stop_code.as_deref().filter(|c| !c.is_empty())?;
+    let reason = result
+        .stop_message
+        .clone()
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| format!("the store stopped taking changes ({code})"));
+    Some(
+        if code == bookclerk_plugin_abi::PluginErrorCode::RateLimited.as_str() {
+            bookclerk_source::SourceError::RateLimited(
+                result
+                    .stop_retry_after_ms
+                    .filter(|ms| *ms > 0)
+                    .map(std::time::Duration::from_millis),
+            )
+        } else if code == bookclerk_plugin_abi::PluginErrorCode::Unauthorized.as_str() {
+            bookclerk_source::SourceError::Auth(reason)
+        } else {
+            bookclerk_source::SourceError::api(reason)
+        },
+    )
 }
 
 /// Credentials handed with a host job, zeroized on drop and never shown by
@@ -1468,7 +1511,7 @@ impl ContentSource for ExternalSource {
         scope: &SourceScope,
         account_id: &str,
         changes: &[bookclerk_plugin_abi::PersonalStateChange],
-    ) -> bookclerk_source::Result<Vec<bookclerk_plugin_abi::PersonalWriteOutcome>> {
+    ) -> bookclerk_source::Result<bookclerk_source::PersonalWriteReply> {
         let writes = &self.personal_state.writes;
         // Only declared fields cross; a change left with none is dropped.
         let changes: Vec<_> = changes
@@ -1486,7 +1529,7 @@ impl ContentSource for ExternalSource {
             .filter(|change| bookclerk_plugin_abi::any_personal_field(&change.fields))
             .collect();
         if changes.is_empty() {
-            return Ok(Vec::new());
+            return Ok(bookclerk_source::PersonalWriteReply::default());
         }
         if changes.len() > bookclerk_plugin_abi::MAX_PERSONAL_STATE_BATCH {
             return Err(bookclerk_source::SourceError::api(format!(
@@ -1501,12 +1544,13 @@ impl ContentSource for ExternalSource {
         };
         let sent_credentials = credentials.clone();
         let sent: Vec<String> = changes.iter().map(|c| c.entry.product_id.clone()).collect();
+        let refresh_kept_elsewhere = self.refresh_kept_elsewhere(scope, account_id).await?;
         let params = bookclerk_plugin_sdk::WritePersonalStateParams {
             account_id: account_id.to_string(),
             credential: bookclerk_plugin_sdk::AccountCredential {
                 account_id: account_id.to_string(),
                 credentials,
-                refresh_kept_elsewhere: self.refresh_kept_elsewhere(scope, account_id).await?,
+                refresh_kept_elsewhere,
             },
             changes,
         };
@@ -1545,7 +1589,18 @@ impl ContentSource for ExternalSource {
                     .await?;
             }
         }
-        Ok(result.outcomes)
+        let stop = match write_stop(&result) {
+            // The saved changes still count; the rest waits for the branch
+            // that keeps the sign-in, as when the whole call is refused.
+            Some(bookclerk_source::SourceError::Auth(_)) if refresh_kept_elsewhere => {
+                Some(self.ask_keeper_to_refresh(scope, account_id).await)
+            }
+            stop => stop,
+        };
+        Ok(bookclerk_source::PersonalWriteReply {
+            outcomes: result.outcomes,
+            stop,
+        })
     }
 
     async fn quality_offers(
@@ -3296,7 +3351,7 @@ mod tests {
         // the call as a sign-in error, and the keeping branch is asked.
         let err = ask_keeper_to_refresh("echo", &scope, "a1").await;
         assert!(
-            matches!(err, bookclerk_source::SourceError::Auth(_)),
+            matches!(err, bookclerk_source::SourceError::SignInKeptElsewhere(_)),
             "{err}"
         );
         let wanted = bookclerk_control_plane::refreshes_wanted_from(&store, "branch")

@@ -529,22 +529,23 @@ pub trait ContentSource: Send + Sync {
     }
 
     /// Saves `changes` as `account_id`'s holder's own state on the store
-    /// (`writePersonalState`), one outcome per change, validated.
+    /// (`writePersonalState`): one outcome per change, validated, and why
+    /// the store stopped when it stopped part-way.
     ///
     /// Default: no outcomes (the store writes no personal state).
     ///
     /// # Errors
     ///
     /// As [`Self::read_personal_state`]; an error applies to the whole
-    /// batch.
+    /// batch, so the store saved none of it.
     async fn write_personal_state(
         &self,
         scope: &SourceScope,
         account_id: &str,
         changes: &[bookclerk_plugin_abi::PersonalStateChange],
-    ) -> Result<Vec<bookclerk_plugin_abi::PersonalWriteOutcome>> {
+    ) -> Result<crate::PersonalWriteReply> {
         let _ = (scope, account_id, changes);
-        Ok(Vec::new())
+        Ok(crate::PersonalWriteReply::default())
     }
 
     /// Current deals / promos for discovery shelves.

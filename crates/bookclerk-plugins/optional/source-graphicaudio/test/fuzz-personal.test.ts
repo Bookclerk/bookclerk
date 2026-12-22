@@ -30,7 +30,7 @@ import { test } from "node:test";
 
 import type { PersonalFields } from "@bookclerk/plugin-sdk/workerd";
 
-const { entryFor, parseBookmark } = await import("../src/personal.ts");
+const { bookmarkUnread, entryFor, parseBookmark } = await import("../src/personal.ts");
 
 /** PRNG seed for this run. */
 const SEED = Number(process.env["FUZZ_SEED"] ?? 0x6a01);
@@ -158,6 +158,8 @@ function check(bytes: Uint8Array): void {
   const position = oracleWhole(answer["bookmark"]);
   const usable = position !== undefined && position >= 0 && position <= MAX_TIMELINE;
   assert.equal(mark !== undefined, usable, "bookmark read wrongly");
+  const held = answer["bookmark"] !== undefined && answer["bookmark"] !== null;
+  assert.equal(bookmarkUnread(answer, mark), held && !usable, "an unread bookmark");
   if (mark === undefined) return;
   assert.equal(mark.positionMs, position);
   const stamp = oracleWhole(answer["timestamp"]);

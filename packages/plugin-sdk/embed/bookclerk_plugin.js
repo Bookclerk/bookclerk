@@ -9145,8 +9145,8 @@ var PersonalWriteOutcomeCodec = {
   }
 };
 var WritePersonalStateResultCodec = {
-  dataWords: 0,
-  pointerCount: 2,
+  dataWords: 1,
+  pointerCount: 4,
   write(s, v, caps) {
     {
       const list = v.outcomes ?? [];
@@ -9158,6 +9158,15 @@ var WritePersonalStateResultCodec = {
     if (v.refreshedCredentials !== void 0) {
       s.setData(1, v.refreshedCredentials ?? EMPTY_BYTES);
     }
+    if (v.stopCode !== void 0) {
+      s.setText(2, v.stopCode ?? "");
+    }
+    if (v.stopMessage !== void 0) {
+      s.setText(3, v.stopMessage ?? "");
+    }
+    if (v.stopRetryAfterMs !== void 0) {
+      s.setUint64(0, BigInt(v.stopRetryAfterMs ?? 0));
+    }
   },
   read(s, caps) {
     const out = {
@@ -9166,6 +9175,18 @@ var WritePersonalStateResultCodec = {
     const refreshedCredentialsValue = s.getData(1);
     if (!(refreshedCredentialsValue.length === 0)) {
       out.refreshedCredentials = refreshedCredentialsValue;
+    }
+    const stopCodeValue = s.getText(2);
+    if (!(stopCodeValue === "")) {
+      out.stopCode = stopCodeValue;
+    }
+    const stopMessageValue = s.getText(3);
+    if (!(stopMessageValue === "")) {
+      out.stopMessage = stopMessageValue;
+    }
+    const stopRetryAfterMsValue = Number(s.getUint64(0));
+    if (!(stopRetryAfterMsValue === 0)) {
+      out.stopRetryAfterMs = stopRetryAfterMsValue;
     }
     return out;
   }
@@ -9178,7 +9199,7 @@ var WritePersonalStateReplyCodec = {
       case "ok":
         s.setUint16(0, 0);
         if (v.value != null) {
-          WritePersonalStateResultCodec.write(s.initStruct(0, 0, 2), v.value, caps);
+          WritePersonalStateResultCodec.write(s.initStruct(0, 1, 4), v.value, caps);
         }
         break;
       case "err":
@@ -9195,7 +9216,7 @@ var WritePersonalStateReplyCodec = {
     const disc = s.getUint16(0);
     switch (disc) {
       case 0:
-        return { kind: "ok", value: WritePersonalStateResultCodec.read(s.getStruct(0, 0, 2), caps) };
+        return { kind: "ok", value: WritePersonalStateResultCodec.read(s.getStruct(0, 1, 4), caps) };
       case 1:
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:
@@ -19622,7 +19643,9 @@ var StorefrontEntrypoint = class extends NamedEntrypoint {
    * (all titles changed since `syncToken` when it is empty). A store whose
    * `catalog.personalMatch` is `"identifiers"` finds each of `params.titles`
    * by its identifiers or `storeRef` and answers with the title's
-   * `productId` and its own `storeRef`. The host merges the answer with
+   * `productId` and its own `storeRef`. An entry without a position says
+   * the store has none and may get Bookclerk's, so leave a title that could
+   * not be looked up out. The host merges the answer with
    * Bookclerk's state; the default rejects as unsupported.
    *
    * @param _params - Account, credentials, product ids, sync token, cursor and fields.
@@ -19636,12 +19659,17 @@ var StorefrontEntrypoint = class extends NamedEntrypoint {
    * only the fields its `fields` names (a subset of what `describe()`
    * declares in `catalog.personalWrites`). Answer one outcome per product
    * id: `applied`, `refused` (the store does not allow it, such as clearing
-   * a rating; the host then takes the store's value back) or `failed`
-   * (retried later). The host posts a review only when the patron asked
-   * for it. The default rejects as unsupported.
+   * a rating; the host keeps the patron's value and does not send it again
+   * until it changes) or `failed` (retried later). When the store asks to
+   * slow down or refuses the sign-in part-way, answer the outcomes so far
+   * with `stopCode` (`rate_limited` or `unauthorized`) and the store's wait
+   * in `stopRetryAfterMs`: the host waits and sends the rest again. With no
+   * outcome yet, reject with that error instead. The host posts a review
+   * only when the patron asked for it. The default rejects as unsupported.
    *
    * @param _params - Account, credentials and the changes.
-   * @returns One outcome per change.
+   * @returns One outcome per change tried, and why the store stopped when it
+   *   did part-way.
    */
   writePersonalState(_params) {
     return Promise.reject(unsupported("writePersonalState"));

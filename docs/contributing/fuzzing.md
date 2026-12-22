@@ -776,7 +776,8 @@ The others check:
   sent, timelines within 1,000 hours, ratings within five stars, a review
   title within 256 bytes with no control character and a review text within
   8 KiB with only line breaks and tabs as control characters, outcome texts
-  within 1,024 bytes, cursor and sync token within the scan cursor cap, a
+  within 1,024 bytes, a write's stop code and message within the same bound
+  and no stop message or wait without a code, cursor and sync token within the scan cursor cap, a
   next cursor that is empty or not the one sent, and refreshed credentials within
   their cap. An accepted reply round-trips through the codec. The shared
   oracle is `fuzz/oracles/personal_state_reply.rs`, replayed from
@@ -3394,7 +3395,8 @@ parsed JSON tree or spliced page fragments) against an independent oracle, in `n
 
   The entry is finished exactly when `finished` is true. Its position is
   the earlier tracks plus the seconds (at most the track), only for a
-  track the book has and never 0.
+  track the book has and never 0. A place on a track the book lacks is a
+  change time with no runtime and no position.
 
   The taken ISBNs are exactly the positive whole numbers and
   1-to-13-digit strings of `updated_isbns`. A second test places random
@@ -3410,7 +3412,9 @@ parsed JSON tree or spliced page fragments) against an independent oracle, in `n
   milliseconds up to 1,000 hours, sent as a JSON number or as a string of
   up to 16 digits (the live API sends strings). Its time is `timestamp`
   seconds when that is a positive whole number (either form) up to the
-  year 9999, else none. The entry carries the position only above 0.
+  year 9999, else none. The entry carries the position only above 0. A
+  `bookmark` that is present, not null and does not read is told apart
+  from none, so the title is left out.
 
   Readers `parseBookmark` and `entryFor` in
   `source-graphicaudio/src/personal.ts`; corpus

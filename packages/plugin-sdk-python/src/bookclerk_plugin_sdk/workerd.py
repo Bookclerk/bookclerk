@@ -3442,7 +3442,9 @@ class StorefrontEntrypoint(NamedEntrypoint):
         are asked). A store whose ``catalog.personalMatch`` is
         ``"identifiers"`` finds each of ``titles`` by its identifiers or
         ``storeRef`` and answers with the title's ``productId`` and its own
-        ``storeRef``. The host merges the answer with Bookclerk's state; the
+        ``storeRef``. An entry without a position says the store has none and
+        may get Bookclerk's, so leave a title that could not be looked up
+        out. The host merges the answer with Bookclerk's state; the
         default raises unsupported (``ReadPersonalStateParams`` →
         ``ReadPersonalStateResult``).
         """
@@ -3456,9 +3458,15 @@ class StorefrontEntrypoint(NamedEntrypoint):
         For each change, write only the fields its ``fields`` names (a
         subset of ``catalog.personalWrites``), and answer one outcome per
         product id: ``applied``, ``refused`` (the store does not allow it,
-        such as clearing a rating; the host then takes the store's value
-        back) or ``failed`` (retried later). The host posts a review only
-        when the patron asked for it. The default raises unsupported
+        such as clearing a rating; the host keeps the patron's value and
+        does not send it again until it changes) or ``failed`` (retried
+        later). When the store asks to slow down or refuses the sign-in
+        part-way, answer the outcomes so far with ``stopCode``
+        (``rate_limited`` or ``unauthorized``) and the store's wait in
+        ``stopRetryAfterMs``: the host waits and sends the rest again.
+        With no outcome yet, raise that error instead. The host posts a
+        review only when the patron asked for it. The default raises
+        unsupported
         (``WritePersonalStateParams`` → ``WritePersonalStateResult``).
         """
         raise _unsupported("writePersonalState")

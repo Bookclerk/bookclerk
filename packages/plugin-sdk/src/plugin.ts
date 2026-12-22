@@ -3308,7 +3308,9 @@ export class StorefrontEntrypoint<
    * (all titles changed since `syncToken` when it is empty). A store whose
    * `catalog.personalMatch` is `"identifiers"` finds each of `params.titles`
    * by its identifiers or `storeRef` and answers with the title's
-   * `productId` and its own `storeRef`. The host merges the answer with
+   * `productId` and its own `storeRef`. An entry without a position says
+   * the store has none and may get Bookclerk's, so leave a title that could
+   * not be looked up out. The host merges the answer with
    * Bookclerk's state; the default rejects as unsupported.
    *
    * @param _params - Account, credentials, product ids, sync token, cursor and fields.
@@ -3322,12 +3324,17 @@ export class StorefrontEntrypoint<
    * only the fields its `fields` names (a subset of what `describe()`
    * declares in `catalog.personalWrites`). Answer one outcome per product
    * id: `applied`, `refused` (the store does not allow it, such as clearing
-   * a rating; the host then takes the store's value back) or `failed`
-   * (retried later). The host posts a review only when the patron asked
-   * for it. The default rejects as unsupported.
+   * a rating; the host keeps the patron's value and does not send it again
+   * until it changes) or `failed` (retried later). When the store asks to
+   * slow down or refuses the sign-in part-way, answer the outcomes so far
+   * with `stopCode` (`rate_limited` or `unauthorized`) and the store's wait
+   * in `stopRetryAfterMs`: the host waits and sends the rest again. With no
+   * outcome yet, reject with that error instead. The host posts a review
+   * only when the patron asked for it. The default rejects as unsupported.
    *
    * @param _params - Account, credentials and the changes.
-   * @returns One outcome per change.
+   * @returns One outcome per change tried, and why the store stopped when it
+   *   did part-way.
    */
   writePersonalState(_params: WritePersonalStateParams): Promise<WritePersonalStateResult> {
     return Promise.reject(unsupported("writePersonalState"));

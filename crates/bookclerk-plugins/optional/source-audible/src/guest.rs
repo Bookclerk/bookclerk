@@ -343,10 +343,22 @@ pub(crate) fn client_for(auth: Authenticator, refresh_kept_elsewhere: bool) -> R
             "the access token has expired".into(),
         ));
     }
-    Client::builder(auth)
-        .forbid_token_refresh(refresh_kept_elsewhere)
-        .build()
-        .map_err(AudibleError::from)
+    let builder = Client::builder(auth).forbid_token_refresh(refresh_kept_elsewhere);
+    #[cfg(test)]
+    let builder = match TEST_BASE.try_with(url::Url::clone) {
+        Ok(base) => builder
+            .api_base_override(base.clone())
+            .auth_base_override(base),
+        Err(_) => builder,
+    };
+    builder.build().map_err(AudibleError::from)
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    /// Where [`client_for`] sends a test's Audible calls instead of the
+    /// store, so the guest entrypoints run whole against a stand-in.
+    pub(crate) static TEST_BASE: url::Url;
 }
 
 /// Turns one library page into a store page: a middle page carries the
