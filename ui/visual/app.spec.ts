@@ -1840,6 +1840,13 @@ for (const path of ["/join/approve", "/clerk/approve", "/apps/approve"]) {
     await page.goto(`${APP_ORIGIN}${path}?client_id=c&state=s1&code_challenge=c1`);
     await page.getByRole("button", { name: /Sign out/ }).click();
     await expect(page.getByRole("alert")).toContainText("you may still be signed in");
+
+    // A session that ended meanwhile is no failure: someone else can sign in.
+    await page.unroute("**/api/auth/logout");
+    await page.route("**/api/auth/logout", (route) => route.fulfill({ status: 401, body: "" }));
+    await page.route("**/api/portal/logout", (route) => route.fulfill({ json: { ok: true } }));
+    await page.getByRole("button", { name: /Sign out/ }).click();
+    await expect(page.getByLabel("Password", { exact: true })).toBeVisible();
   });
 }
 

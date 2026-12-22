@@ -11,7 +11,7 @@ import {
   endElevate,
   fetchPreferences,
   leaveIdentity,
-  logout,
+  signOut,
   stopImpersonate,
   type AppView,
   type AuthRole,
@@ -512,7 +512,7 @@ export default function App() {
         <JoinApprovePage
           onSignOut={async () => {
             // A failure reaches the page, which says so and stays signed in.
-            await logout();
+            await signOut();
             onLogout();
           }}
         />
@@ -526,7 +526,7 @@ export default function App() {
         <ClerkApprovePage
           onSignOut={async () => {
             // A failure reaches the page, which says so and stays signed in.
-            await logout();
+            await signOut();
             onLogout();
           }}
         />
@@ -540,7 +540,7 @@ export default function App() {
         <PlayerApprovePage
           onSignOut={async () => {
             // A failure reaches the page, which says so and stays signed in.
-            await logout();
+            await signOut();
             onLogout();
           }}
         />
