@@ -548,6 +548,33 @@ pub trait ContentSource: Send + Sync {
         Ok(crate::PersonalWriteReply::default())
     }
 
+    /// One page of the titles `account_id`'s holder wants to read
+    /// (`listWantedTitles`), validated.
+    ///
+    /// # Arguments
+    ///
+    /// * `scope` - The storefront's scope over the library.
+    /// * `account_id` - The store account.
+    /// * `cursor` - Cursor from the previous page; empty for the first.
+    ///
+    /// # Returns
+    ///
+    /// The page, or `None` when the store lists none or the account has no
+    /// sign-in here. Default: `None`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::read_personal_state`].
+    async fn list_wanted_titles(
+        &self,
+        scope: &SourceScope,
+        account_id: &str,
+        cursor: &str,
+    ) -> Result<Option<bookclerk_plugin_abi::WantedTitles>> {
+        let _ = (scope, account_id, cursor);
+        Ok(None)
+    }
+
     /// Current deals / promos for discovery shelves.
     ///
     /// Default: empty.

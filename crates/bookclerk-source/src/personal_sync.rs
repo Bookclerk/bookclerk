@@ -2,7 +2,9 @@
 //! (`docs/adr/store-personal-state.md`): reads the linked patron's titles
 //! here, asks the store for its side, merges field by field against the
 //! last agreed baseline, writes what the store won, sends what Bookclerk
-//! won, and records the new baselines.
+//! won, and records the new baselines. For a store that lists the titles
+//! its patron wants to read, a sync of the whole account then puts the ones
+//! the library lacks on that patron's wishlist.
 //!
 //! It runs on the node that runs the account's storefront, after a scan of
 //! the account and from the daemon's `personal_sync` job.
@@ -15,7 +17,7 @@ use std::time::Duration;
 use bookclerk_library::{
     plan_work_titles, LibraryStore, PersonalBaseline, PersonalPull, PersonalSyncRun,
     PersonalSyncTarget, PersonalTitle, PulledFields, SourceScope, StoreTerms, TitlePlan,
-    TitleSides,
+    TitleSides, WantedTitleOutcome,
 };
 use bookclerk_plugin_abi::{
     any_personal_field, PersonalFields, PersonalMatch, PersonalStateChange, PersonalStateEntry,
@@ -27,6 +29,11 @@ use crate::{ContentSource, PersonalStateQuery, PersonalStateSupport, Result, Sou
 /// Most pages one read of one batch of titles follows, so a store whose
 /// cursors never end cannot hold the sync.
 const MAX_READ_PAGES: usize = 20;
+
+/// Most pages of a want-to-read list one sync follows (at most
+/// [`bookclerk_plugin_abi::MAX_WANTED_TITLES`] titles each); what lies
+/// beyond is not read.
+const MAX_WANTED_PAGES: usize = 200;
 
 /// What one sync run of one account did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -44,6 +51,9 @@ pub struct PersonalSyncSummary {
     pub refused: usize,
     /// Titles whose write failed (retried on the next run).
     pub failed: usize,
+    /// Titles of the store's want-to-read list put on the patron's
+    /// wishlist.
+    pub wished: usize,
     /// Why nothing ran, when nothing did.
     pub skipped: Option<&'static str>,
 }
@@ -453,7 +463,99 @@ async fn sync_account(
     // A run with failed writes has not pushed everything: the account
     // shows the failure, and its last push time stays where it was.
     run.pushed = summary.failed == 0;
+    if work_id.is_none() && support.wanted_titles {
+        let wished = wish_for_wanted(library, source, scope, account_id, user_id, &mut summary);
+        if !wished.await? {
+            return Ok(skipped(SWITCHED_OFF));
+        }
+    }
     Ok(summary)
+}
+
+/// Puts the titles on the store's want-to-read list that the library lacks
+/// on the patron's wishlist.
+///
+/// Each entry is considered once while it stays on the list, so a wish the
+/// patron removes does not come back. An entry that left the list is
+/// forgotten once the whole list was read; its wish stays.
+///
+/// # Arguments
+///
+/// * `library`, `source`, `scope`, `account_id` - As
+///   [`sync_personal_state`].
+/// * `user_id` - The patron the run started for.
+/// * `summary` - Counts the wishes made.
+///
+/// # Returns
+///
+/// `false` when the account's sync was switched off (or its patron
+/// changed) before the list was read.
+///
+/// # Errors
+///
+/// Returns the store's error or the database error. Wishes made before it
+/// stay.
+async fn wish_for_wanted(
+    library: &LibraryStore,
+    source: &dyn ContentSource,
+    scope: &SourceScope,
+    account_id: &str,
+    user_id: i64,
+    summary: &mut PersonalSyncSummary,
+) -> Result<bool> {
+    let plugin_key = source.plugin_key();
+    let mut seen = library
+        .seen_wanted_titles(plugin_key, account_id)
+        .await
+        .map_err(library_error)?;
+    let mut gone = seen.clone();
+    let mut cursor = String::new();
+    for _ in 0..MAX_WANTED_PAGES {
+        let Some(page) = paced(|| source.list_wanted_titles(scope, account_id, &cursor)).await?
+        else {
+            return Ok(true);
+        };
+        if !still_on(library, plugin_key, account_id, user_id).await? {
+            return Ok(false);
+        }
+        for title in &page.titles {
+            gone.remove(&title.store_ref);
+            if seen.contains(&title.store_ref) {
+                continue;
+            }
+            match library.wish_for_wanted_title(user_id, title).await {
+                Ok(WantedTitleOutcome::Wished) => summary.wished += 1,
+                Ok(WantedTitleOutcome::Held | WantedTitleOutcome::AlreadyWished) => {}
+                // Not recorded: the patron may get an identity later.
+                Ok(WantedTitleOutcome::NoIdentity) => return Ok(true),
+                // A title no listing can carry never will be one.
+                Err(bookclerk_library::LibraryError::Invalid(reason)) => {
+                    tracing::debug!(source = %source.id(), reason, "a wanted title names no work");
+                }
+                Err(err) => return Err(library_error(err)),
+            }
+            library
+                .record_wanted_title(plugin_key, account_id, &title.store_ref)
+                .await
+                .map_err(library_error)?;
+            seen.insert(title.store_ref.clone());
+        }
+        if page.next_cursor.is_empty() {
+            let gone: Vec<String> = gone.into_iter().collect();
+            library
+                .forget_wanted_titles(plugin_key, account_id, &gone)
+                .await
+                .map_err(library_error)?;
+            return Ok(true);
+        }
+        cursor = page.next_cursor;
+    }
+    tracing::warn!(
+        source = %source.id(),
+        pages = MAX_WANTED_PAGES,
+        "the store's want-to-read list is longer than one sync reads; the rest is left out"
+    );
+    Ok(true)
 }
 
 /// True when `change` still carries a field to save.

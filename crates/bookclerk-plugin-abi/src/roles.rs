@@ -10,13 +10,13 @@ use crate::generated::{
     CliInvokeParams, CliInvokeResult, CliSchema, DatabaseAdapterConfig, DeprovisionRequest,
     DownloadResult, EntityListing, EventAckParams, EventPollParams, ExpandCandidatesParams,
     ExternalUser, FeedList, FeedPage, FetchTitleParams, IngressHealth, Invocation,
-    ListContributorParams, ListDealsParams, ListSeriesParams, ListeningProgress,
-    LoginCompleteParams, LoginParams, LoginResult, LoginStartResult, MediaDownloadParams,
-    MetadataChapters, MetadataChaptersParams, MetadataEditions, MetadataEditionsParams,
-    MetadataFileParseParams, MetadataFileParsed, MetadataFileRenderParams, MetadataFileRendered,
-    MetadataLookupParams, MetadataPassages, MetadataPassagesParams, MetadataRecord,
-    MetadataSearchParams, NotifyRaiseParams, NotifyRaised, NotifySendParams, NotifySent,
-    NotifyValidateParams, NotifyValidated, ObservabilityBatch, ObservabilityHotReply,
+    ListContributorParams, ListDealsParams, ListSeriesParams, ListWantedTitlesParams,
+    ListeningProgress, LoginCompleteParams, LoginParams, LoginResult, LoginStartResult,
+    MediaDownloadParams, MetadataChapters, MetadataChaptersParams, MetadataEditions,
+    MetadataEditionsParams, MetadataFileParseParams, MetadataFileParsed, MetadataFileRenderParams,
+    MetadataFileRendered, MetadataLookupParams, MetadataPassages, MetadataPassagesParams,
+    MetadataRecord, MetadataSearchParams, NotifyRaiseParams, NotifyRaised, NotifySendParams,
+    NotifySent, NotifyValidateParams, NotifyValidated, ObservabilityBatch, ObservabilityHotReply,
     ObservabilityHotRequest, ObservabilityOutcome, ObservabilityQuery, ObservabilityRows,
     OriginHeader, PluginEvent, ProvisionRequest, Provisioned, PublishOk, PurchaseHint,
     PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams, QualityOffersParams,
@@ -24,7 +24,7 @@ use crate::generated::{
     RefreshCredentialsParams, RefreshCredentialsResult, RevokeAccountParams, ScanLibraryParams,
     ScanPage, ScanParams, SearchCatalogParams, SignInRequest, SignInResponse, SocketClosed,
     SocketConnectRequest, SocketFrame, SocketInfo, SocketMessage, SocketMessageOk, SourceAccount,
-    WebhookAckRequest, WebhookDelivered, WebhookPullPage, WebhookPullRequest,
+    WantedTitles, WebhookAckRequest, WebhookDelivered, WebhookPullPage, WebhookPullRequest,
     WritePersonalStateParams, WritePersonalStateResult,
 };
 use crate::rpc_types::{
@@ -1027,6 +1027,19 @@ pub trait ContentSource {
         _params: WritePersonalStateParams,
     ) -> Result<WritePersonalStateResult> {
         Err(PluginError::unsupported("writePersonalState"))
+    }
+
+    /// One page of the titles the account holder wants to read. The host
+    /// puts the ones the library does not hold on that patron's wishlist,
+    /// and asks only when the guest declares
+    /// `CatalogCapabilities.wanted_titles`. Every page must be of one list:
+    /// a title missing from all of them reads as no longer wanted.
+    ///
+    /// # Errors
+    ///
+    /// The default answers `unsupported`.
+    async fn list_wanted_titles(&self, _params: ListWantedTitlesParams) -> Result<WantedTitles> {
+        Err(PluginError::unsupported("listWantedTitles"))
     }
 
     /// The audio quality `params.account_id` would download for each title

@@ -31,13 +31,13 @@ pub(super) struct WishLanded {
 }
 
 impl LibraryStore {
-    /// The person's open wish for `work_id`, as a record's state: the
-    /// work's title and authors; `None` when they have none.
+    /// Whether `user_id` has a wish for `work_id` that is not cancelled, on
+    /// any of their identities.
     ///
     /// # Errors
     ///
     /// Returns the database error.
-    pub(super) async fn open_wish(&self, user_id: i64, work_id: &str) -> Result<Option<WishState>> {
+    pub(crate) async fn has_open_wish(&self, user_id: i64, work_id: &str) -> Result<bool> {
         let open = bookclerk_db_exec::query_canonical(
             self.db(),
             OPEN_WISH,
@@ -45,7 +45,17 @@ impl LibraryStore {
         )
         .await
         .map_err(orm)?;
-        if open.is_empty() {
+        Ok(!open.is_empty())
+    }
+
+    /// The person's open wish for `work_id`, as a record's state: the
+    /// work's title and authors; `None` when they have none.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub(super) async fn open_wish(&self, user_id: i64, work_id: &str) -> Result<Option<WishState>> {
+        if !self.has_open_wish(user_id, work_id).await? {
             return Ok(None);
         }
         let titles = bookclerk_db_exec::query_canonical(

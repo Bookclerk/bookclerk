@@ -3613,6 +3613,21 @@ class ContentSource(Protocol):
         """
         ...
 
+    async def list_wanted_titles(self, params: ListWantedTitlesParams) -> WantedTitlesReply:
+        """List the titles the account holder wants to read, a page at a time: the
+        host puts the ones the library does not hold on that patron's wishlist
+        (`docs/adr/store-personal-state.md`). Asked only of a store that
+        declares `CatalogCapabilities.wantedTitles`; the SDK default answers
+        `unsupported`.
+
+        Args:
+            params: Account, credential, page.
+
+        Returns:
+            ``WantedTitlesReply``
+        """
+        ...
+
 
 class RemoteLibrary(Protocol):
     """`remoteLibrary` entrypoint: long-running remote-library lifecycle (start /
@@ -4136,6 +4151,9 @@ class CatalogCapabilities(TypedDict):
         ratingScale: The scale the store rates on. The host keeps a patron's own rating
             in half stars and converts at the boundary (`docs/adr/store-personal-
             state.md`). The default is whole stars.
+        wantedTitles: True when `listWantedTitles` answers: the store keeps a list of
+            titles the account holder wants to read. The host asks only stores that
+            declare it.
     """
 
     detailByIsbn: bool
@@ -4151,6 +4169,7 @@ class CatalogCapabilities(TypedDict):
     personalWrites: PersonalFields
     personalMatch: PersonalMatch
     ratingScale: RatingScale
+    wantedTitles: bool
 
 
 class RatingScale(TypedDict):
@@ -9707,6 +9726,104 @@ ReadPersonalStateReply = Union[
 """Result union of `ContentSource.readPersonalState`."""
 
 
+class ListWantedTitlesParams(TypedDict):
+    """Params of `ContentSource.listWantedTitles`.
+
+    Attributes:
+        accountId: Account whose holder's list is read; always one of the plugin's
+            connected accounts.
+        credential: Host-loaded credential blob for `accountId`.
+        cursor: Opaque position from the previous reply's `nextCursor`; empty on the
+            first page. At most `maxScanCursorBytes`.
+    """
+
+    accountId: str
+    credential: AccountCredential
+    cursor: str
+
+
+class WantedTitle(TypedDict):
+    """One title the account holder wants to read, with what the host needs to
+    find it in the library or to wish for it.
+
+    Attributes:
+        storeRef: The store's own reference for the title (for example its book id), the
+            same on every read and unique in the list. At most
+            `maxPersonalStoreRefBytes`.
+        title: The title's name, never blank; at most `maxWantedTitleBytes`.
+        authors: The authors' names, first author first; at most `maxWantedTitleAuthors`
+            of `maxWantedTitleAuthorBytes` each.
+        identifiers: Identifiers of the work itself and of its audiobook editions, the
+            best first; at most `maxPersonalTitleIdentifiers`. A wish names the first
+            ISBN and the first ASIN.
+        otherIdentifiers: Identifiers of the work's other editions (print, ebook), used
+            only to find the work in the library; at most `maxPersonalTitleIdentifiers`.
+        coverUrl: An `https` URL of the cover, when known; at most
+            `maxWantedTitleBytes`. Omitted when absent (wire zero value).
+    """
+
+    storeRef: str
+    title: str
+    authors: list[str]
+    identifiers: list[Identifier]
+    otherIdentifiers: list[Identifier]
+    coverUrl: NotRequired[str]
+
+
+class WantedTitles(TypedDict):
+    """Success payload of `ContentSource.listWantedTitles`.
+
+    Attributes:
+        titles: The page's titles, at most `maxWantedTitles`. Leave out a title that is
+            no longer wanted; the whole list, over all pages, is what the account holder
+            wants now.
+        nextCursor: Opaque cursor for the next page; empty on the last page. At most
+            `maxScanCursorBytes`.
+        refreshedCredentials: New credentials when the guest refreshed the sign-in
+            during the call; empty otherwise. At most `maxRefreshedCredentialBytes`.
+            Omitted when absent (wire zero value).
+    """
+
+    titles: list[WantedTitle]
+    nextCursor: str
+    refreshedCredentials: NotRequired[bytes]
+
+
+class WantedTitlesReplyOk(TypedDict):
+    """``WantedTitlesReply`` member ``ok``.
+
+    Success: titles and paging.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: Success: titles and paging.
+    """
+
+    kind: Literal["ok"]
+    value: WantedTitles
+
+
+class WantedTitlesReplyErr(TypedDict):
+    """``WantedTitlesReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+WantedTitlesReply = Union[
+    WantedTitlesReplyOk,
+    WantedTitlesReplyErr,
+]
+"""Result union of `ContentSource.listWantedTitles`."""
+
+
 class PersonalStateChange(TypedDict):
     """One title's change in `ContentSource.writePersonalState`.
 
@@ -12388,6 +12505,12 @@ __all__ = [
     "ReadPersonalStateReplyOk",
     "ReadPersonalStateReplyErr",
     "ReadPersonalStateReply",
+    "ListWantedTitlesParams",
+    "WantedTitle",
+    "WantedTitles",
+    "WantedTitlesReplyOk",
+    "WantedTitlesReplyErr",
+    "WantedTitlesReply",
     "PersonalStateChange",
     "WritePersonalStateParams",
     "PersonalWriteOutcome",

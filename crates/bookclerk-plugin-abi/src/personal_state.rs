@@ -453,7 +453,7 @@ fn check_credentials(credentials: Option<&[u8]>) -> Result<(), PersonalStateRepl
 
 /// Reader limits for a message of `bytes`: a traversal budget derived from
 /// its size, so a crafted message cannot make decoding loop.
-fn reader_options(bytes: &[u8]) -> capnp::message::ReaderOptions {
+pub(crate) fn reader_options(bytes: &[u8]) -> capnp::message::ReaderOptions {
     let words = (bytes.len() / 8).saturating_add(16);
     let mut opts = capnp::message::ReaderOptions::new();
     opts.traversal_limit_in_words(Some(words));

@@ -53,9 +53,10 @@ use crate::entities::{
     recovery_notices, recovery_policy, remote_plugin_consents, resolution_conflicts,
     resolution_overrides, saved_filters, security_audit_events, series, series_entries,
     series_identifiers, store_listings, store_personal_baseline, store_personal_sync,
-    title_request_sources, title_requests, user_invites, user_preferences, user_reviews,
-    user_title_state, user_work_tags, users, webauthn_challenges, webauthn_credentials,
-    window_book_parts, window_books, work_identifiers, work_tags, work_text_parts, works,
+    store_wanted_titles, title_request_sources, title_requests, user_invites, user_preferences,
+    user_reviews, user_title_state, user_work_tags, users, webauthn_challenges,
+    webauthn_credentials, window_book_parts, window_books, work_identifiers, work_tags,
+    work_text_parts, works,
 };
 use crate::error::{LibraryError, Result};
 use crate::store::LibraryStore;
@@ -344,6 +345,7 @@ macro_rules! copied_entities {
         $each!(user_reviews);
         $each!(store_personal_sync);
         $each!(store_personal_baseline);
+        $each!(store_wanted_titles);
         $each!(patron_follows);
         $each!(person_links);
         $each!(person_records);

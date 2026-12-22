@@ -865,3 +865,162 @@ async fn a_recorded_cut_shapes_the_copys_timeline_under_every_profile() {
             .unwrap_or_else(|err| panic!("{name}: {err}"));
     }
 }
+
+/// A want-to-read title with `ids`, by one author.
+fn wanted(
+    store_ref: &str,
+    title: &str,
+    ids: &[(bookclerk_plugin_abi::IdentifierScheme, &str)],
+) -> bookclerk_plugin_abi::WantedTitle {
+    bookclerk_plugin_abi::WantedTitle {
+        store_ref: store_ref.into(),
+        title: title.into(),
+        authors: vec!["Jess Marlow".into(), "Alex Reed".into()],
+        identifiers: ids
+            .iter()
+            .map(|(scheme, value)| bookclerk_plugin_abi::Identifier {
+                scheme: *scheme,
+                value: (*value).into(),
+                marketplace: None,
+            })
+            .collect(),
+        cover_url: Some("https://covers.example.com/1.jpg".into()),
+        ..bookclerk_plugin_abi::WantedTitle::default()
+    }
+}
+
+/// A want-to-read title the library lacks becomes one wish of the linked
+/// patron with its store lookups queued; one the library holds, or the
+/// patron already wishes for, makes none.
+#[tokio::test]
+async fn a_wanted_title_becomes_one_wish_under_every_profile() {
+    use bookclerk_library::WantedTitleOutcome as Outcome;
+    use bookclerk_plugin_abi::IdentifierScheme as Scheme;
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (kit, user, held) = library(profile, "B0SYNCW001").await;
+        let store = kit.store();
+        let wish = |title: bookclerk_plugin_abi::WantedTitle| async move {
+            store
+                .wish_for_wanted_title(user, &title)
+                .await
+                .unwrap_or_else(|err| panic!("{name}: {err}"))
+        };
+
+        let by_asin = wanted("1", "Another Spelling", &[(Scheme::Asin, "b0syncw001")]);
+        assert_eq!(wish(by_asin).await, Outcome::Held, "{name}");
+        // Another carrier's identifier names the held work too.
+        let mut by_print = wanted("2", "Another Spelling", &[]);
+        by_print.other_identifiers = wanted("", "", &[(Scheme::Asin, "B0SYNCW001")]).identifiers;
+        assert_eq!(wish(by_print).await, Outcome::Held, "{name}");
+
+        let new = wanted(
+            "3",
+            "A New Book",
+            &[
+                (Scheme::HardcoverBook, "4711"),
+                (Scheme::Isbn, "9780306406157"),
+                (Scheme::Asin, "B0SYNCW002"),
+            ],
+        );
+        assert_eq!(wish(new.clone()).await, Outcome::Wished, "{name}");
+        assert_eq!(wish(new).await, Outcome::AlreadyWished, "{name}");
+        // The store's work id names the wished work under any title, and
+        // the title and authors name it without an identifier.
+        let renamed = wanted("4", "Renamed", &[(Scheme::HardcoverBook, "4711")]);
+        assert_eq!(wish(renamed).await, Outcome::AlreadyWished, "{name}");
+        let unnamed = wanted("5", "A New Book", &[]);
+        assert_eq!(wish(unnamed).await, Outcome::AlreadyWished, "{name}");
+
+        let identity = store
+            .first_portal_identity_for_user(user)
+            .await
+            .unwrap()
+            .unwrap();
+        let wishes = store.list_wishlist(Some(identity.id)).await.unwrap();
+        assert_eq!(wishes.len(), 1, "{name}");
+        assert_eq!(wishes[0].title, "A New Book", "{name}");
+        assert_eq!(
+            wishes[0].cover_url.as_deref(),
+            Some("https://covers.example.com/1.jpg"),
+            "{name}"
+        );
+        assert_ne!(wishes[0].work_id, held, "{name}");
+        let intake = store.catalog_intake_page(10).await.unwrap();
+        assert_eq!(intake.len(), 1, "{name}");
+        assert_eq!(intake[0].subject, wishes[0].uuid, "{name}");
+        let body: serde_json::Value = serde_json::from_str(&intake[0].payload).unwrap();
+        assert_eq!(body["body"]["asin"], "B0SYNCW002", "{name}");
+        assert_eq!(body["body"]["authors"], "Jess Marlow, Alex Reed", "{name}");
+    }
+}
+
+/// Considered want-to-read entries are kept per account, page past a
+/// backend's row cap, are forgotten by reference, and start over for a new
+/// patron.
+#[tokio::test]
+async fn seen_wanted_titles_follow_the_account_and_its_patron_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (kit, user, _) = library(profile, "B0SYNCW011").await;
+        let store = kit.store();
+        store
+            .personal_sync_target("audible", "riley-acct")
+            .await
+            .unwrap();
+        for store_ref in ["10", "11", "12", "11"] {
+            store
+                .record_wanted_title("audible", "riley-acct", store_ref)
+                .await
+                .unwrap_or_else(|err| panic!("{name}: {err}"));
+        }
+        // An account that is gone records nothing.
+        store
+            .record_wanted_title("audible", "no-such-account", "10")
+            .await
+            .unwrap();
+        let seen = |account: &'static str| async move {
+            store
+                .seen_wanted_titles("audible", account)
+                .await
+                .unwrap_or_else(|err| panic!("{name}: {err}"))
+                .into_iter()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(seen("riley-acct").await, ["10", "11", "12"], "{name}");
+        assert!(seen("no-such-account").await.is_empty(), "{name}");
+        store
+            .forget_wanted_titles("audible", "riley-acct", &["10".into(), "12".into()])
+            .await
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        assert_eq!(seen("riley-acct").await, ["11"], "{name}");
+
+        let other = store
+            .create_user(UserRole::Member, Some("Sam"), None)
+            .await
+            .unwrap()
+            .id;
+        let from = store
+            .first_portal_identity_for_user(user)
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .unlink_account(from.id, "audible", "riley-acct")
+            .await
+            .unwrap();
+        let to = store
+            .ensure_local_portal_identity(other, Some("Sam"))
+            .await
+            .unwrap();
+        store
+            .link_account(to.id, "audible", "riley-acct", "audible")
+            .await
+            .unwrap();
+        store
+            .personal_sync_target("audible", "riley-acct")
+            .await
+            .unwrap();
+        assert!(seen("riley-acct").await.is_empty(), "{name}");
+    }
+}

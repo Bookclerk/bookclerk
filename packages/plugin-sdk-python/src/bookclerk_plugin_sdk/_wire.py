@@ -2271,6 +2271,7 @@ def _write_catalog_capabilities(s: _CapnpStruct, v: Any, caps: _CapTable) -> Non
     s.set_u16(1, _ord(A.PERSONAL_MATCHS, v["personalMatch"], "PersonalMatch"))
     if v.get("ratingScale") is not None:
         _rating_scale_codec.write(s.init_struct(2, 1, 0), v["ratingScale"], caps)
+    s.set_bool(9, v["wantedTitles"])
 
 
 def _read_catalog_capabilities(s: _StructReader, caps: _CapTable) -> Any:
@@ -2288,6 +2289,7 @@ def _read_catalog_capabilities(s: _StructReader, caps: _CapTable) -> Any:
         "personalWrites": _personal_fields_codec.read(s.get_struct(1, 1, 0), caps),
         "personalMatch": _from_ord(A.PERSONAL_MATCHS, s.get_u16(1), "PersonalMatch"),
         "ratingScale": _rating_scale_codec.read(s.get_struct(2, 1, 0), caps),
+        "wantedTitles": s.get_bool(9),
     }
 
 
@@ -8137,6 +8139,106 @@ _read_personal_state_reply_codec = _Codec(1, 1, _write_read_personal_state_reply
 """Wire codec for ``ReadPersonalStateReply`` (1 data words, 1 pointers)."""
 
 
+def _write_list_wanted_titles_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["accountId"])
+    if v.get("credential") is not None:
+        _account_credential_codec.write(s.init_struct(1, 1, 2), v["credential"], caps)
+    s.set_text(2, v["cursor"])
+
+
+def _read_list_wanted_titles_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "accountId": s.get_text(0),
+        "credential": _account_credential_codec.read(s.get_struct(1, 1, 2), caps),
+        "cursor": s.get_text(2),
+    }
+
+
+_list_wanted_titles_params_codec = _Codec(0, 3, _write_list_wanted_titles_params, _read_list_wanted_titles_params)
+"""Wire codec for ``ListWantedTitlesParams`` (0 data words, 3 pointers)."""
+
+
+def _write_wanted_title(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["storeRef"])
+    s.set_text(1, v["title"])
+    s.set_text_list(2, v["authors"])
+    items = s.init_struct_list(3, len(v["identifiers"]), 1, 2)
+    for item, elem in zip(items, v["identifiers"], strict=True):
+        _identifier_codec.write(item, elem, caps)
+    items = s.init_struct_list(4, len(v["otherIdentifiers"]), 1, 2)
+    for item, elem in zip(items, v["otherIdentifiers"], strict=True):
+        _identifier_codec.write(item, elem, caps)
+    if v.get("coverUrl") is not None:
+        s.set_text(5, v["coverUrl"])
+
+
+def _read_wanted_title(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "storeRef": s.get_text(0),
+        "title": s.get_text(1),
+        "authors": s.get_text_list(2),
+        "identifiers": [_identifier_codec.read(item, caps) for item in s.get_struct_list(3, 1, 2)],
+        "otherIdentifiers": [_identifier_codec.read(item, caps) for item in s.get_struct_list(4, 1, 2)],
+    }
+    cover_url = s.get_text(5)
+    if not (cover_url == ""):
+        out["coverUrl"] = cover_url
+    return out
+
+
+_wanted_title_codec = _Codec(0, 6, _write_wanted_title, _read_wanted_title)
+"""Wire codec for ``WantedTitle`` (0 data words, 6 pointers)."""
+
+
+def _write_wanted_titles(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    items = s.init_struct_list(0, len(v["titles"]), 0, 6)
+    for item, elem in zip(items, v["titles"], strict=True):
+        _wanted_title_codec.write(item, elem, caps)
+    s.set_text(1, v["nextCursor"])
+    if v.get("refreshedCredentials") is not None:
+        s.set_data(2, v["refreshedCredentials"])
+
+
+def _read_wanted_titles(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "titles": [_wanted_title_codec.read(item, caps) for item in s.get_struct_list(0, 0, 6)],
+        "nextCursor": s.get_text(1),
+    }
+    refreshed_credentials = s.get_data(2)
+    if not (len(refreshed_credentials) == 0):
+        out["refreshedCredentials"] = refreshed_credentials
+    return out
+
+
+_wanted_titles_codec = _Codec(0, 3, _write_wanted_titles, _read_wanted_titles)
+"""Wire codec for ``WantedTitles`` (0 data words, 3 pointers)."""
+
+
+def _write_wanted_titles_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _wanted_titles_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown WantedTitlesReply union member: {kind}")
+
+
+def _read_wanted_titles_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _wanted_titles_codec.read(s.get_struct(0, 0, 3), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown WantedTitlesReply union member: {disc}")
+
+
+_wanted_titles_reply_codec = _Codec(1, 1, _write_wanted_titles_reply, _read_wanted_titles_reply)
+"""Wire codec for ``WantedTitlesReply`` (1 data words, 1 pointers)."""
+
+
 def _write_personal_state_change(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("fields") is not None:
         _personal_fields_codec.write(s.init_struct(0, 1, 0), v["fields"], caps)
@@ -12066,6 +12168,36 @@ def _read_content_source_write_personal_state_results(s: _StructReader, caps: _C
 
 _content_source_write_personal_state_results_codec = _Codec(0, 1, _write_content_source_write_personal_state_results, _read_content_source_write_personal_state_results)
 """Wire codec for ``ContentSourceWritePersonalStateResults`` (0 data words, 1 pointers)."""
+
+
+def _write_content_source_list_wanted_titles_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("params") is not None:
+        _list_wanted_titles_params_codec.write(s.init_struct(0, 0, 3), v["params"], caps)
+
+
+def _read_content_source_list_wanted_titles_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "params": _list_wanted_titles_params_codec.read(s.get_struct(0, 0, 3), caps),
+    }
+
+
+_content_source_list_wanted_titles_params_codec = _Codec(0, 1, _write_content_source_list_wanted_titles_params, _read_content_source_list_wanted_titles_params)
+"""Wire codec for ``ContentSourceListWantedTitlesParams`` (0 data words, 1 pointers)."""
+
+
+def _write_content_source_list_wanted_titles_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _wanted_titles_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_content_source_list_wanted_titles_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _wanted_titles_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_content_source_list_wanted_titles_results_codec = _Codec(0, 1, _write_content_source_list_wanted_titles_results, _read_content_source_list_wanted_titles_results)
+"""Wire codec for ``ContentSourceListWantedTitlesResults`` (0 data words, 1 pointers)."""
 
 
 def _write_remote_library_health_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:

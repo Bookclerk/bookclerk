@@ -8,7 +8,8 @@
  * (`fuzz/relay_session/`, `fuzz/callback_target/`, `fuzz/pickup_message/`,
  * `fuzz/token_reply/`, `fuzz/credentials/` and `fuzz/me_response/`), and in
  * the personal-state corpora (`fuzz/match_response/`,
- * `fuzz/shelf_response/` and `fuzz/mutation_response/`), is
+ * `fuzz/shelf_response/`, `fuzz/wanted_rows/`, `fuzz/wanted_books/` and
+ * `fuzz/mutation_response/`), is
  * replayed, then seeded mutations of the seeds
  * (edits to the parsed JSON tree and to its text) are checked against an
  * independent oracle: what a record or group may contain, read from the
@@ -52,6 +53,13 @@ import {
   planMatch,
   shelfFromBody,
 } from "../src/personal.ts";
+import {
+  MAX_WANTED_IDENTIFIERS,
+  MAX_WANTED_TITLE,
+  WANTED_PAGE,
+  wantedRowsFromBody,
+  wantedTitlesFromBody,
+} from "../src/wanted.ts";
 import {
   ISSUER,
   RELAY_ORIGIN,
@@ -191,6 +199,9 @@ const KEYS: readonly string[] = [
   "user_book_reads",
   "started_at",
   "finished_at",
+  "books",
+  "audio",
+  "other",
   "r0",
   "r1",
   "r2",
@@ -910,6 +921,77 @@ function checkShelf(body: unknown): void {
   }
 }
 
+/** The cursor the fuzzed shelf page was asked with. */
+const WANTED_CURSOR = "69";
+
+/**
+ * Checks a want-to-read page: only books the rows name, each once, and a
+ * next page exactly after a full one, further on than the last.
+ *
+ * @param body - Parsed body.
+ */
+function checkWantedRows(body: unknown): void {
+  const page = attempt((b) => wantedRowsFromBody(b, WANTED_CURSOR), body);
+  if (refusedShelf(body)) assert.equal(page, undefined);
+  if (page === undefined) return;
+  assert.ok(page.books.length <= WANTED_PAGE);
+  assert.equal(new Set(page.books).size, page.books.length);
+  for (const book of page.books) assert.match(book, ID);
+  const data = (body as { data: { me: unknown } }).data;
+  const me = (Array.isArray(data.me) ? data.me[0] : data.me) as { user_books: unknown[] };
+  assert.equal(page.nextCursor !== "", me.user_books.length >= WANTED_PAGE);
+  if (page.nextCursor !== "") {
+    assert.match(page.nextCursor, ID);
+    assert.ok(Number(page.nextCursor) > Number(WANTED_CURSOR));
+  }
+}
+
+/**
+ * Checks the titles of a want-to-read page against the ABI's rules for a
+ * wanted title: the host refuses a whole page that breaks one.
+ *
+ * @param body - Parsed body.
+ */
+function checkWantedBooks(body: unknown): void {
+  const asked = ["7", "8", "9"];
+  const titles = attempt((b) => wantedTitlesFromBody(b, asked), body);
+  const answer = body as { data?: { books?: unknown }; errors?: unknown } | null;
+  const errors = answer?.errors;
+  if (!Array.isArray(answer?.data?.books) || (Array.isArray(errors) && errors.length > 0)) {
+    assert.equal(titles, undefined);
+  }
+  if (titles === undefined) return;
+  const bytes = (value: string): number => new TextEncoder().encode(value).byteLength;
+  const checkLine = (value: string, max: number): void => {
+    assert.ok(value.trim() !== "" && bytes(value) <= max && wellFormed(value));
+    assert.ok(!/[\u0000-\u001F\u007F-\u009F]/.test(value), "a control character");
+  };
+  const refs = titles.map((title) => title.storeRef);
+  assert.deepEqual(
+    refs,
+    asked.filter((book) => refs.includes(book)),
+    "not in shelf order, each once",
+  );
+  for (const title of titles) {
+    checkLine(title.title, MAX_WANTED_TITLE);
+    assert.ok(title.authors.length <= MAX_CREDITS);
+    for (const name of title.authors) checkLine(name, 256);
+    assert.deepEqual(title.identifiers[0], { scheme: "hardcoverBook", value: title.storeRef });
+    for (const ids of [title.identifiers, title.otherIdentifiers]) {
+      assert.ok(ids.length <= MAX_WANTED_IDENTIFIERS);
+      for (const id of ids) {
+        const shape =
+          id.scheme === "isbn" ? /^\d{13}$/ : id.scheme === "asin" ? /^[A-Z0-9]{10}$/ : ID;
+        assert.match(id.value, shape);
+      }
+    }
+    if (title.coverUrl !== undefined) {
+      assert.match(title.coverUrl, /^https:\/\/[^\s/]/);
+      assert.ok(bytes(title.coverUrl) <= 2048);
+    }
+  }
+}
+
 /**
  * Checks a mutation answer: answers only for the steps sent, ids are
  * Hardcover ids, errors are short and printable.
@@ -939,3 +1021,5 @@ fuzz("me_response", checkMe, 0x99);
 fuzz("match_response", checkMatch, 0xaa);
 fuzz("shelf_response", checkShelf, 0xbb);
 fuzz("mutation_response", checkMutation, 0xcc);
+fuzz("wanted_rows", checkWantedRows, 0xdd);
+fuzz("wanted_books", checkWantedBooks, 0xee);

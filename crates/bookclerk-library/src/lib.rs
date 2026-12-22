@@ -339,6 +339,7 @@ pub use store::{
     },
     usage::{next_usage_day, usage_day},
     user_title_state::{FieldEdit, UserStateEdit},
+    wanted_titles::WantedTitleOutcome,
     wish_satisfied,
     work_split::{
         parse_work_split_request, SplitOutcome, WorkSplitBody, WorkSplitRequest,

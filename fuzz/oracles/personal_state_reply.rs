@@ -2,27 +2,30 @@
 //! `bookclerk-plugin-abi` corpus replay test
 //! (`docs/adr/untrusted-input-fuzzing.md`).
 //!
-//! The input is one `ContentSource.readPersonalState` or
-//! `writePersonalState` reply a storefront guest could return, framed with
-//! the request it answers. Byte 0 picks the reply: even is a read, odd a
-//! write. Byte 1 is how many product ids the host asked for or sent (`p0`,
+//! The input is one `ContentSource.readPersonalState`, `writePersonalState`
+//! or `listWantedTitles` reply a storefront guest could return, framed with
+//! the request it answers. Byte 0 picks the reply: exactly 2 is a page of
+//! wanted titles, any other even value a read, odd a write. A page of wanted
+//! titles is framed by its cursor alone (its length in byte 1, then its
+//! bytes). For the other two, byte 1 is how many product ids the host asked for or sent (`p0`,
 //! `p1`, …); for a read, byte 2 is the length of the cursor it sent, then
 //! that many cursor bytes (read as Latin-1 text). The rest is the unpacked
 //! message. The invariants:
 //!
 //! - decoding and validation never panic;
-//! - [`validate_read_personal_state`] and [`validate_write_personal_state`]
-//!   accept the reply exactly when the independent restatement below finds
+//! - [`validate_read_personal_state`], [`validate_write_personal_state`] and
+//!   [`validate_wanted_titles`] accept the reply exactly when the independent restatement below finds
 //!   every rule kept;
 //! - an accepted reply re-encodes, decodes back equal, and is accepted again.
 
 use bookclerk_plugin_abi::{
-    decode_read_personal_state_bytes, decode_write_personal_state_bytes,
-    encode_read_personal_state_bytes, encode_write_personal_state_bytes,
-    validate_read_personal_state, validate_write_personal_state, PersonalStateEntry,
-    ReadPersonalStateResult, WritePersonalStateResult, MAX_PERSONAL_STATE_BATCH,
-    MAX_REFRESHED_CREDENTIAL_BYTES, MAX_REVIEW_TEXT_BYTES, MAX_REVIEW_TITLE_BYTES,
-    MAX_SCAN_CURSOR_BYTES,
+    decode_read_personal_state_bytes, decode_wanted_titles_bytes,
+    decode_write_personal_state_bytes, encode_read_personal_state_bytes,
+    encode_wanted_titles_bytes, encode_write_personal_state_bytes, validate_read_personal_state,
+    validate_wanted_titles, validate_write_personal_state, Identifier, PersonalStateEntry,
+    ReadPersonalStateResult, WantedTitle, WantedTitles, WritePersonalStateResult,
+    MAX_PERSONAL_STATE_BATCH, MAX_REFRESHED_CREDENTIAL_BYTES, MAX_REVIEW_TEXT_BYTES,
+    MAX_REVIEW_TITLE_BYTES, MAX_SCAN_CURSOR_BYTES,
 };
 
 /// Largest input worth decoding; real replies at every cap are far smaller.
@@ -39,6 +42,9 @@ const TIMELINE_MS: u64 = 3_600_000_000;
 
 /// The top of the largest rating scale (points out of 100), restated.
 const RATING_STEPS: u32 = 100;
+
+/// Longest identifier value or marketplace, restated.
+const IDENTIFIER_BYTES: usize = 64;
 
 /// Longest store reference, restated.
 const STORE_REF_BYTES: usize = 256;
@@ -164,9 +170,93 @@ fn write_kept(result: &WritePersonalStateResult, sent: &[String]) -> bool {
         && credentials_kept(result.refreshed_credentials.as_ref())
 }
 
+/// Whether `text` says something on one line within `max` bytes, restated:
+/// some character is neither white space nor a control character.
+fn line_kept(text: &str, max: usize) -> bool {
+    text.len() <= max && !has_control(text, &[]) && text.split_whitespace().next().is_some()
+}
+
+/// Whether an identifier's value and marketplace fit, restated: without the
+/// white space around it, a value of 1 to `IDENTIFIER_BYTES` bytes, and a
+/// marketplace of at most as many, neither with a control character.
+fn identifier_kept(id: &Identifier) -> bool {
+    let value = id.value.trim_matches(|c: char| c.is_whitespace());
+    let fits = |text: &str| text.len() <= IDENTIFIER_BYTES && !has_control(text, &[]);
+    !value.is_empty() && fits(value) && id.marketplace.as_deref().is_none_or(fits)
+}
+
+/// One wanted title's rules restated.
+fn wanted_title_kept(title: &WantedTitle) -> bool {
+    let cover_ok = title.cover_url.as_deref().is_none_or(|url| {
+        url.len() <= 2048
+            && !has_control(url, &[])
+            && url.split_whitespace().count() == 1
+            && url.trim() == url
+            && url.split_once("//").is_some_and(|(scheme, rest)| {
+                scheme == "https:" && rest.split('/').next().is_some_and(|h| !h.is_empty())
+            })
+    });
+    line_kept(&title.store_ref, STORE_REF_BYTES)
+        && line_kept(&title.title, 2048)
+        && title.authors.len() <= 16
+        && title.authors.iter().all(|name| line_kept(name, 256))
+        && [&title.identifiers, &title.other_identifiers]
+            .into_iter()
+            .all(|ids| ids.len() <= 16 && ids.iter().all(identifier_kept))
+        && cover_ok
+}
+
+/// The rules of a page of wanted titles restated.
+fn wanted_kept(page: &WantedTitles, cursor: &str) -> bool {
+    let refs: std::collections::BTreeSet<&str> =
+        page.titles.iter().map(|t| t.store_ref.as_str()).collect();
+    page.titles.len() <= 50
+        && page.titles.iter().all(wanted_title_kept)
+        && refs.len() == page.titles.len()
+        && page.next_cursor.len() <= MAX_SCAN_CURSOR_BYTES as usize
+        && (page.next_cursor.is_empty() || page.next_cursor != cursor)
+        && credentials_kept(page.refreshed_credentials.as_ref())
+}
+
+/// Runs the invariants on one page of wanted titles and its cursor frame.
+fn check_wanted(framed: &[u8]) {
+    let Some((cursor, message)) = framed_cursor(framed) else {
+        return;
+    };
+    let Ok(page) = decode_wanted_titles_bytes(message) else {
+        return;
+    };
+    let verdict = validate_wanted_titles(&page, &cursor);
+    assert_eq!(
+        verdict.is_ok(),
+        wanted_kept(&page, &cursor),
+        "wanted-title validation disagrees with the oracle: {verdict:?}"
+    );
+    if verdict.is_ok() {
+        let bytes = encode_wanted_titles_bytes(&page)
+            .unwrap_or_else(|err| panic!("an accepted page must encode: {err}"));
+        let again = decode_wanted_titles_bytes(&bytes)
+            .unwrap_or_else(|err| panic!("an encoded page must decode: {err}"));
+        assert_eq!(again, page, "an accepted page round-trips");
+        assert!(validate_wanted_titles(&again, &cursor).is_ok());
+    }
+}
+
+/// Splits a cursor frame (one length byte, then the cursor as Latin-1
+/// text) from the message after it; `None` for an empty input.
+fn framed_cursor(framed: &[u8]) -> Option<(String, &[u8])> {
+    let (len, rest) = framed.split_first()?;
+    let (cursor, message) = rest.split_at(usize::from(*len).min(rest.len()));
+    Some((cursor.iter().map(|b| char::from(*b)).collect(), message))
+}
+
 /// Runs every invariant on one input; panics on a violation.
 pub fn check(data: &[u8]) {
     if data.len() > MAX_INPUT_BYTES {
+        return;
+    }
+    if let [2, framed @ ..] = data {
+        check_wanted(framed);
         return;
     }
     let [selector, count, rest @ ..] = data else {
@@ -193,12 +283,9 @@ pub fn check(data: &[u8]) {
         }
         return;
     }
-    let [cursor_len, rest @ ..] = rest else {
+    let Some((cursor, message)) = framed_cursor(rest) else {
         return;
     };
-    let cursor_len = usize::from(*cursor_len).min(rest.len());
-    let (cursor, message) = rest.split_at(cursor_len);
-    let cursor: String = cursor.iter().map(|b| char::from(*b)).collect();
     let Ok(result) = decode_read_personal_state_bytes(message) else {
         return;
     };

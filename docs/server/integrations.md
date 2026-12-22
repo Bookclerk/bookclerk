@@ -328,8 +328,10 @@ rating in half stars, the review, and the days they started and finished
 a book. Hardcover holds no books for the account, so Bookclerk finds each
 of the patron's own books on Hardcover by its Hardcover, ISBN and ASIN
 identifiers and remembers the Hardcover book it matched. A book Hardcover
-cannot match is left alone, and a book on the patron's Hardcover shelves
-that is not in the library does not come in. Connecting the account turns
+cannot match is left alone. A book on the patron's *Want to read* shelf
+that is not in the library goes on
+[their wishlist](stores.md#want-to-read-books-on-the-wishlist); books on
+the other shelves that are not in the library do not come in. Connecting the account turns
 on its scan, which is what starts each sync; a scan of a Hardcover
 account lists no books. An account linked before shelf sync existed
 lacks the permission to read and change shelves: its sync fails as

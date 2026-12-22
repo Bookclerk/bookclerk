@@ -57,14 +57,19 @@ pub struct PersonalStateSupport {
     pub matching: bookclerk_plugin_abi::PersonalMatch,
     /// The scale the store rates on.
     pub rating_scale: bookclerk_plugin_abi::RatingScale,
+    /// Whether the store lists the titles the account holder wants to read
+    /// (`CatalogCapabilities.wantedTitles`).
+    pub wanted_titles: bool,
 }
 
 impl PersonalStateSupport {
-    /// Whether the store reads or writes any field at all.
+    /// Whether the store syncs anything at all: it reads or writes a field,
+    /// or lists the titles the account holder wants.
     #[must_use]
     pub fn any(&self) -> bool {
         bookclerk_plugin_abi::any_personal_field(&self.reads)
             || bookclerk_plugin_abi::any_personal_field(&self.writes)
+            || self.wanted_titles
     }
 }
 

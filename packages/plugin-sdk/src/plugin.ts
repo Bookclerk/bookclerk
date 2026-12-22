@@ -213,6 +213,8 @@ import type {
   ReadPersonalStateResult,
   WritePersonalStateParams,
   WritePersonalStateResult,
+  ListWantedTitlesParams,
+  WantedTitles,
   QualityOffersResult,
   RefreshCredentialsParams,
   RefreshCredentialsResult,
@@ -2963,6 +2965,7 @@ const STOREFRONT_METHODS = Object.freeze([
   "readFeed",
   "readPersonalState",
   "writePersonalState",
+  "listWantedTitles",
   "diagnose",
   "health",
 ]);
@@ -3338,6 +3341,20 @@ export class StorefrontEntrypoint<
    */
   writePersonalState(_params: WritePersonalStateParams): Promise<WritePersonalStateResult> {
     return Promise.reject(unsupported("writePersonalState"));
+  }
+  /**
+   * One page of the titles the account holder wants to read, for a store
+   * whose `describe()` declares `catalog.wantedTitles`. The host puts the
+   * ones the library does not hold on that patron's wishlist. All pages
+   * together are the whole list: a title missing from every page reads as
+   * no longer wanted, so throw rather than leave out titles that could not
+   * be read. The default rejects as unsupported.
+   *
+   * @param _params - Account, credentials and the page's cursor.
+   * @returns The page's titles with their identifiers, and the next cursor.
+   */
+  listWantedTitles(_params: ListWantedTitlesParams): Promise<WantedTitles> {
+    return Promise.reject(unsupported("listWantedTitles"));
   }
   /**
    * Refresh one account's sign-in now when its access token expires within

@@ -282,6 +282,7 @@ export default class BestsellersPlugin extends BookclerkEntrypoint {
                     readingDates: false,
                 },
                 personalMatch: "products",
+                wantedTitles: false,
                 ratingScale: { kind: "wholeStars", steps: 0, dimensions: false },
             },
         });

@@ -327,8 +327,8 @@ const REVOKE_ACCOUNT_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 /// session before its own [`REVOKE_ACCOUNT_TIMEOUT`] starts.
 const REVOKE_ACCOUNT_QUEUE_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Longest a guest may spend on one `readPersonalState` or
-/// `writePersonalState` call. The calls run on the account's storefront
+/// Longest a guest may spend on one `readPersonalState`, `writePersonalState`
+/// or `listWantedTitles` call. The calls run on the account's storefront
 /// session, which takes one storefront call at a time, so a guest that
 /// never answers would otherwise hold every later call on the session.
 const PERSONAL_STATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
@@ -722,6 +722,7 @@ impl ExternalSource {
             reads: describe.catalog.personal_reads.clone(),
             writes: describe.catalog.personal_writes.clone(),
             matching: describe.catalog.personal_match,
+            wanted_titles: describe.catalog.wanted_titles,
             rating_scale: describe.catalog.rating_scale.clone(),
         };
         let acquire_pace = plugin.manifest.acquire.as_ref().map_or_else(
@@ -1497,6 +1498,66 @@ impl ContentSource for ExternalSource {
             &query.cursor,
         )
         .map_err(|err| bookclerk_source::SourceError::api(err.to_string()))?;
+        if let Some(refreshed) = result.refreshed_credentials.take() {
+            if !sent_credentials.is_empty() && !refreshed.is_empty() {
+                self.keep_refreshed(Some(scope), account_id, &sent_credentials, refreshed)
+                    .await?;
+            }
+        }
+        Ok(Some(result))
+    }
+
+    async fn list_wanted_titles(
+        &self,
+        scope: &SourceScope,
+        account_id: &str,
+        cursor: &str,
+    ) -> bookclerk_source::Result<Option<bookclerk_plugin_abi::WantedTitles>> {
+        if !self.personal_state.wanted_titles {
+            return Ok(None);
+        }
+        let Some(credentials) = self.account_credential_bytes(scope, account_id).await? else {
+            return Ok(None);
+        };
+        let sent_credentials = credentials.clone();
+        let params = bookclerk_plugin_sdk::ListWantedTitlesParams {
+            account_id: account_id.to_string(),
+            credential: bookclerk_plugin_sdk::AccountCredential {
+                account_id: account_id.to_string(),
+                credentials,
+                refresh_kept_elsewhere: self.refresh_kept_elsewhere(scope, account_id).await?,
+            },
+            cursor: cursor.to_string(),
+        };
+        let mut result = match self
+            .session
+            // The deadline runs on the vat side, as for a personal-state
+            // read.
+            .storefront(move |src| async move {
+                tokio::time::timeout(PERSONAL_STATE_TIMEOUT, src.list_wanted_titles(params))
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(bookclerk_plugin_sdk::PluginError::deadline_exceeded(
+                            format!(
+                                "listWantedTitles took longer than {} s",
+                                PERSONAL_STATE_TIMEOUT.as_secs()
+                            ),
+                        ))
+                    })
+            })
+            .await
+        {
+            Ok(result) => result,
+            Err(crate::PluginError::RateLimited { retry_after, .. }) => {
+                return Err(bookclerk_source::SourceError::RateLimited(retry_after));
+            }
+            Err(crate::PluginError::RefreshKeptElsewhere(_)) => {
+                return Err(self.ask_keeper_to_refresh(scope, account_id).await);
+            }
+            Err(err) => return Err(bookclerk_source::SourceError::api(err.to_string())),
+        };
+        bookclerk_plugin_abi::validate_wanted_titles(&result, cursor)
+            .map_err(|err| bookclerk_source::SourceError::api(err.to_string()))?;
         if let Some(refreshed) = result.refreshed_credentials.take() {
             if !sent_credentials.is_empty() && !refreshed.is_empty() {
                 self.keep_refreshed(Some(scope), account_id, &sent_credentials, refreshed)

@@ -1514,6 +1514,12 @@ library holds as works, expressions and editions:
   sides last agreed on, and the store's own reference for a store matched
   by identifiers (JSON), which the three-way merge compares each side against. Dropped
   when the account's linked patron changes; removed with its account.
+- `store_wanted_titles`: per store account, the store's own reference for
+  each entry of its want-to-read list that was already
+  [considered for the patron's wishlist](stores.md#want-to-read-books-on-the-wishlist),
+  so a wish the patron removes does not come back while the book stays on
+  the list. An entry goes when the book leaves the list, when the
+  account's linked patron changes, and with its account.
 - `user_work_tags`: one user's tags on a work, one row per tag, written
   in the same batch as `user_title_state.tags` so the library page can
   filter by a tag.

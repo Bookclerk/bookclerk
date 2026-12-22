@@ -200,7 +200,8 @@ impl LibraryStore {
     ///
     /// The sync row is created (enabled) on first use. When the linked
     /// patron is not the one the baselines were recorded for, the baselines
-    /// are dropped, so the new patron's first sync starts over.
+    /// and the seen want-to-read entries are dropped, so the new patron's
+    /// first sync starts over.
     ///
     /// # Arguments
     ///
@@ -231,6 +232,10 @@ impl LibraryStore {
             let statements = vec![
                 batch::exec(
                     "DELETE FROM store_personal_baseline WHERE plugin_key = ? AND account_id = ?",
+                    vec![batch::text(plugin_key), batch::text(account_id)],
+                ),
+                batch::exec(
+                    "DELETE FROM store_wanted_titles WHERE plugin_key = ? AND account_id = ?",
                     vec![batch::text(plugin_key), batch::text(account_id)],
                 ),
                 batch::exec(

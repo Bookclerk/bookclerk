@@ -13,8 +13,9 @@
   giving way to the store's (decision 4), a first position goes out to a
   title the store holds none for and the products of one work merge
   together (decision 3), a store can stop a batch part-way
-  (decision 12), and a book's sync waits for the branch that keeps the
-  sign-in (decision 7).
+  (decision 12), a book's sync waits for the branch that keeps the
+  sign-in (decision 7), and a store's want-to-read list fills the
+  patron's wishlist (decision 13).
 - **Date:** 2026-12-16
 - **Related:** [State that follows the person](person-state.md),
   [Library catalog network](library-catalog-network.md),
@@ -209,6 +210,26 @@ Constraints:
     they are never sent twice. On `rate_limited` it waits as asked and
     sends the unanswered and failed ones again; any other stop ends the
     run with that error, exactly as if the call had failed with it.
+13. **A want-to-read list fills the wishlist.** A store that keeps one
+    declares `CatalogCapabilities.wantedTitles` and answers
+    `ContentSource.listWantedTitles`: the list a page at a time, each title
+    with its name, authors, cover and identifiers, those of its other
+    carriers apart. After a sync of the whole account the host wishes, for
+    the linked patron, for every title the library does not hold and they
+    do not already wish for. It is on for every account that syncs, with no
+    setting of its own.
+    - A title is found by its identifiers, in any carrier. One they do not
+      place is a new wish, placed by the library's own work identity (the
+      same title and authors) exactly as a wish made by hand is; from then
+      on it is an ordinary wish.
+    - Each entry of the list is considered once while it stays there
+      (`store_wanted_titles`), so a wish the patron removes does not come
+      back. Taking a title off the list and putting it back asks for it
+      again. Entries are forgotten only after a whole read of the list, so
+      a store that fails part-way changes nothing.
+    - It goes one way. A title that leaves the list keeps its wish, and a
+      wish made here is not put on the store's list: the two mean different
+      things (a book to read, and one the library should get).
 
 ## Consequences
 
@@ -229,9 +250,11 @@ Constraints:
 - Reading status and dates cross linked libraries with their change
   times, as the finished flag and ratings do, so each library's sync
   orders them the same way.
-- A title on a reading tracker's shelf that is not in the library does
-  not come in (for example to the wishlist); only titles the host asks
-  about sync.
+- A title on a reading tracker's shelf that is not in the library comes in
+  only from the want-to-read list, as a wish. Its other shelves sync only
+  the titles the host asks about.
+- A long want-to-read list lands on the wishlist the first time the
+  account syncs, and each new wish is looked up in the stores.
 - A store with one change time per title (Hardcover dates a whole row)
   reports it for every field, so when both sides changed different
   fields the store's newer row wins only for the fields it changed since
