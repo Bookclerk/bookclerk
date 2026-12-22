@@ -17,17 +17,18 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::pin::Pin;
+use std::rc::Rc;
 
 use async_trait::async_trait;
 use bookclerk_plugin_abi::{
     serve_plugin_stdio, Bindings, ByteRange, CatalogDetailParams, CatalogHit, CliCommandSpec,
     CliInvokeParams, CliInvokeResult, CliSchema, ContentSource, CopyResult, Destination,
-    Entrypoint, Entrypoints, HealthOk, Invocation, JobController, JobOutcome, JobRunner,
-    ListOptions, ListPage, LoginParams, LoginResult, ObjectInfo, ObjectMetadata, PluginCli,
-    PluginDescribe, PluginError, PluginErrorCode, PluginWorker, PurchaseHint, PurchaseHintParams,
-    PutResult, ReadResult, Result, RevokeAccountParams, ScalarLimits, SearchCatalogParams,
-    SourceAccount, WriteOptions, FEATURE_SCALAR_LIMITS, FEATURE_STREAMS, MAX_STREAM_WINDOW_BYTES,
-    PRODUCT_API_VERSION,
+    Entrypoint, Entrypoints, FetchTitleParams, HealthOk, Invocation, JobController, JobOutcome,
+    JobRunner, ListOptions, ListPage, LoginParams, LoginResult, ObjectInfo, ObjectMetadata,
+    PlainFetch, PluginCli, PluginDescribe, PluginError, PluginErrorCode, PluginWorker,
+    PurchaseHint, PurchaseHintParams, PutResult, ReadResult, Result, RevokeAccountParams,
+    ScalarLimits, SearchCatalogParams, SourceAccount, WriteOptions, FEATURE_SCALAR_LIMITS,
+    FEATURE_STREAMS, MAX_STREAM_WINDOW_BYTES, PRODUCT_API_VERSION,
 };
 use bookclerk_plugin_manifest::PluginManifest;
 use serde::Deserialize;
@@ -73,13 +74,19 @@ impl PluginWorker for FixtureRoot {
     }
 
     async fn open(&self, _invocation: Invocation, bindings: Bindings) -> Result<Entrypoints> {
+        let objects = Objects::default();
         let storage = installed_manifest()?
             .has_entrypoint(Entrypoint::Storage)
-            .then(|| Box::new(FixtureStorage::default()) as Box<dyn Destination>);
+            .then(|| {
+                Box::new(FixtureStorage {
+                    objects: Rc::clone(&objects),
+                }) as Box<dyn Destination>
+            });
         Ok(Entrypoints {
             storage,
             storefront: Some(Box::new(FixtureStorefront {
                 env: granted_env(&bindings),
+                objects,
             })),
             cli: Some(Box::new(FixtureCli)),
             job_runner: Some(Box::new(FixtureJobs)),
@@ -102,10 +109,12 @@ fn granted_env(bindings: &Bindings) -> String {
     names.join(",")
 }
 
+/// The stored objects, which the storefront sees too.
+type Objects = Rc<RefCell<BTreeMap<String, Vec<u8>>>>;
+
 /// A destination kept in memory for as long as the guest runs.
-#[derive(Default)]
 struct FixtureStorage {
-    objects: RefCell<BTreeMap<String, Vec<u8>>>,
+    objects: Objects,
 }
 
 impl FixtureStorage {
@@ -186,10 +195,20 @@ impl Destination for FixtureStorage {
 
 struct FixtureStorefront {
     env: String,
+    objects: Objects,
 }
 
 #[async_trait(?Send)]
 impl ContentSource for FixtureStorefront {
+    /// Answers only once an object named after the title is stored, so a host
+    /// that holds storage calls back during a fetch never gets the answer.
+    async fn fetch_title(&self, params: FetchTitleParams) -> Result<PlainFetch> {
+        while !self.objects.borrow().contains_key(&params.title_id) {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        Err(PluginError::not_found("stored meanwhile"))
+    }
+
     async fn health(&self) -> Result<HealthOk> {
         Ok(HealthOk {
             ok: true,

@@ -601,6 +601,23 @@ fn validate_key(key: &str) -> Result<()> {
 
 #[async_trait]
 impl StorageBackend for LocalFsBackend {
+    /// Probes many keys. A key that goes through a symbolic link reads as
+    /// missing, as it does in a listing, rather than failing the batch: the
+    /// change feed and stored copies can name a file that has since become a
+    /// link.
+    async fn head_many(&self, keys: &[String]) -> Result<Vec<Option<ObjectProbe>>> {
+        let mut probes = Vec::with_capacity(keys.len());
+        for key in keys {
+            validate_key(key)?;
+            probes.push(match refuse_links(&self.root, &self.full_key(key), key) {
+                Err(StorageError::InvalidKey(_)) => None,
+                Err(err) => return Err(err),
+                Ok(()) => self.head(key).await?,
+            });
+        }
+        Ok(probes)
+    }
+
     fn name(&self) -> &'static str {
         "local"
     }
@@ -1596,6 +1613,12 @@ mod tests {
                     .unwrap_err(),
             );
             refused(backend.delete(key).await.unwrap_err());
+            // A batch probe reads it as missing and still answers the rest.
+            let probes = backend
+                .head_many(&[key.to_string(), "bucket/own.txt".to_string()])
+                .await
+                .unwrap();
+            assert!(probes[0].is_none() && probes[1].is_some(), "{key}");
             refused(backend.copy(key, "bucket/copy").await.unwrap_err());
             refused(
                 backend

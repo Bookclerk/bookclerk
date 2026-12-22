@@ -173,7 +173,10 @@ supports_suspend = true
   than the operator's, because a guest that receives integration
   deliveries never runs as the operator. Its `[sockets]`, when declared,
   are that guest's too. A plugin that declares both `storefront` and
-  `storage` also runs as one guest, spawned for its storefront.
+  `storage` also runs as one guest, spawned for its storefront. It must
+  answer storage calls while a `fetchTitle` is running, and remove the files
+  that a stopped `fetchTitle` left in its `TMPDIR`: the host can't tell them
+  from those of its storage calls.
 - Unknown capability keys are parse errors, not silent defaults. A typo in
   a security-relevant field must not read as "whatever we would have
   picked".

@@ -3038,6 +3038,40 @@ async fn a_storefront_with_storage_serves_both_registries_from_one_guest() {
         .unwrap();
     assert!(deployed[0].backend.exists("a/b.m4b").await.unwrap());
 
+    // A download does not hold storage calls back: this one ends only once
+    // the object it waits for is stored.
+    let fetching = runtime.sources.read().await.get(&id).expect("source");
+    let scope =
+        bookclerk_library::SourceScope::new(store.clone(), "native_fixture", "native_fixture");
+    let opts = bookclerk_source::FetchOptions {
+        download: bookclerk_source::DownloadOptions::default(),
+        cache_dir: files.join("cache"),
+        files_dir: files.to_path_buf(),
+        max_cache_bytes: None,
+        cancel: None,
+        resume_dir: None,
+    };
+    let fetch = fetching.fetch_title(&scope, "acct", "during-the-fetch", &opts);
+    let put = async {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        deployed[0]
+            .backend
+            .put(
+                "during-the-fetch",
+                bytes::Bytes::from_static(b"audio"),
+                bookclerk_storage::ObjectMeta::default(),
+            )
+            .await
+            .unwrap();
+    };
+    let (fetched, ()) = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        tokio::join!(fetch, put)
+    })
+    .await
+    .expect("the upload does not wait for the download");
+    let refused = fetched.map(drop).unwrap_err().to_string();
+    assert!(refused.contains("stored meanwhile"), "{refused}");
+
     // A later version without storage leaves no destination behind, and one
     // without the storefront leaves no source behind.
     let request = DeploymentSpawn {
