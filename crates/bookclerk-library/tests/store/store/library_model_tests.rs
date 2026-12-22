@@ -713,11 +713,11 @@ async fn only_a_live_editions_file_holds_a_name_in(store: LibraryStore) {
     record("A/Live.m4b", held.clone()).await;
     record("A/Gone.m4b", FileOwner::Edition("removed-edition".into())).await;
     assert!(store
-        .name_held_by_another_owner("A/Live", &mine)
+        .name_held_by_another_owner("A/Live", None, &mine)
         .await
         .unwrap());
     assert!(!store
-        .name_held_by_another_owner("A/Live", &held)
+        .name_held_by_another_owner("A/Live", None, &held)
         .await
         .unwrap());
     // A sidecar and a part file hold the name too; a longer name, a file
@@ -729,17 +729,38 @@ async fn only_a_live_editions_file_holds_a_name_in(store: LibraryStore) {
     record("A/50_50.m4b", held.clone()).await;
     for name in ["A/Cue", "A/Parts", "A/50_50"] {
         assert!(
-            store.name_held_by_another_owner(name, &mine).await.unwrap(),
+            store
+                .name_held_by_another_owner(name, None, &mine)
+                .await
+                .unwrap(),
             "{name}"
         );
     }
     for stale in ["A/Gone", "A/Liv", "A/Deep", "A/50%50", "A/50%", "A/5_"] {
         assert!(
             !store
-                .name_held_by_another_owner(stale, &mine)
+                .name_held_by_another_owner(stale, None, &mine)
                 .await
                 .unwrap(),
             "{stale}"
+        );
+    }
+    // A name that carries the asked call number holds every spelling a
+    // case-blind volume keeps as one file, and no other name.
+    record("7kmd2x0q/Live À.m4b", held.clone()).await;
+    for (name, number, taken) in [
+        ("7kmd2x0q/live à", Some("7kmd2x0q"), true),
+        ("7KMD2X0Q/LIVE A\u{300}", Some("7kmd2x0q"), true),
+        ("7kmd2x0q/liv", Some("7kmd2x0q"), false),
+        ("7kmd2x0q/live à", None, false),
+    ] {
+        assert_eq!(
+            store
+                .name_held_by_another_owner(name, number, &mine)
+                .await
+                .unwrap(),
+            taken,
+            "{name}"
         );
     }
     // An acquire's record refuses a live edition's key and takes over

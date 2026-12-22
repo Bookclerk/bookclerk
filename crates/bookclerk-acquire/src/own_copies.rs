@@ -16,7 +16,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use bookclerk_control_plane::{stored_copy_files, StoredCopyFile};
-use bookclerk_library::{FileProbe, FileRole, LibraryStore};
+use bookclerk_library::{CopyTimelineCut, FileProbe, FileRole, LibraryStore};
 use bookclerk_storage::StorageBackend;
 
 use crate::library_copies::{
@@ -49,6 +49,19 @@ pub(crate) struct OwnCopies {
     /// What the destinations being filled want beside the audio: only a
     /// holder that still stores all of it is offered.
     wants: Companions,
+    /// What happens when no holder stores all of `wants`.
+    unmet: Unmet,
+}
+
+/// What [`OwnCopies`] offers when no holder stores everything wanted
+/// beside the audio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unmet {
+    /// Nothing: the store is asked for the title instead.
+    AskStore,
+    /// The holder with the most of it: the store cannot be asked, and a
+    /// recorded companion whose file is gone is left out.
+    TakeWhatThereIs,
 }
 
 /// The files beside the audio that a destination filled from a stored
@@ -88,6 +101,7 @@ impl OwnCopies {
             main_key,
             holders,
             wants: Companions::default(),
+            unmet: Unmet::AskStore,
         }
     }
 
@@ -100,13 +114,24 @@ impl OwnCopies {
         self.wants = wants;
         self
     }
+
+    /// The same source for a run that cannot ask the store: with no holder
+    /// that stores everything wanted, the one with the most of it is
+    /// offered, since the audio is worth having without the rest.
+    #[must_use]
+    pub(crate) fn or_what_there_is(mut self) -> Self {
+        self.unmet = Unmet::TakeWhatThereIs;
+        self
+    }
 }
 
 #[async_trait::async_trait]
 impl LibraryCopies for OwnCopies {
     async fn copy_of(&self, listing: LibraryCopyListing<'_>) -> Option<Box<dyn LibraryCopy>> {
+        // The holder with the most of what is wanted, and how much that is.
+        let mut best: Option<(usize, OwnCopy)> = None;
         for holder in &self.holders {
-            let files = match stored_copy_files(
+            let mut files = match stored_copy_files(
                 &self.library,
                 &self.edition_id,
                 &holder.id,
@@ -142,6 +167,24 @@ impl LibraryCopies for OwnCopies {
                     continue;
                 }
             };
+            let mut sizes = sizes;
+            if self.unmet == Unmet::TakeWhatThereIs {
+                let mut kept = Vec::with_capacity(sizes.len());
+                let mut sized = sizes.into_iter();
+                files.retain(|file| {
+                    let size = sized.next().flatten();
+                    let keep = size.is_some()
+                        || matches!(
+                            file.role,
+                            FileRole::Audio | FileRole::Part | FileRole::Chapter
+                        );
+                    if keep {
+                        kept.push(size);
+                    }
+                    keep
+                });
+                sizes = kept;
+            }
             let mut listed = Vec::with_capacity(files.len());
             for (file, size) in files.iter().zip(sizes) {
                 // A recorded file that is gone makes the copy incomplete.
@@ -159,6 +202,19 @@ impl LibraryCopies for OwnCopies {
             if listed.is_empty() {
                 continue;
             }
+            // The filled destinations' copy leaves out what this one does.
+            let primary = files.first().map_or("", |file| file.key.as_str());
+            let timeline_cut = match self.library.file_cut(&holder.id, primary).await {
+                Ok(cut) => cut,
+                Err(err) => {
+                    tracing::warn!(
+                        destination = %holder.id,
+                        error = %err,
+                        "could not read what the stored copy cut from the store's timeline"
+                    );
+                    continue;
+                }
+            };
             // An empty record or cover is not taken from a copy, so it
             // does not count as one.
             let with_record = listed
@@ -173,6 +229,7 @@ impl LibraryCopies for OwnCopies {
                 // store; where its audio really came from stays on its
                 // probe ([`LibraryCopy::probe`]).
                 store: listing.store.to_owned(),
+                timeline_cut,
                 recorded_store: files.first().and_then(|file| file.source_store.clone()),
                 listed,
                 files,
@@ -183,6 +240,14 @@ impl LibraryCopies for OwnCopies {
             if self.wants.met_by(with_record, with_cover) {
                 return Some(Box::new(copy));
             }
+            let has = usize::from(self.wants.record && with_record)
+                + usize::from(self.wants.cover && with_cover);
+            if best.as_ref().is_none_or(|(most, _)| has > *most) {
+                best = Some((has, copy));
+            }
+        }
+        if self.unmet == Unmet::TakeWhatThereIs {
+            return best.map(|(_, copy)| Box::new(copy) as Box<dyn LibraryCopy>);
         }
         // A holder whose recorded record or cover is gone was passed over
         // as incomplete, and one without them is not taken: a copy without
@@ -283,6 +348,8 @@ struct OwnCopy {
     store: String,
     /// The store its audio was downloaded from, when recorded.
     recorded_store: Option<String>,
+    /// How much of the store's timeline it leaves out, when recorded.
+    timeline_cut: Option<CopyTimelineCut>,
     /// The files as the pipeline lists them.
     listed: Vec<LibraryCopyFile>,
     /// The same files with their keys and probe.
@@ -318,6 +385,10 @@ impl LibraryCopy for OwnCopy {
 
     fn stored_here(&self) -> bool {
         true
+    }
+
+    fn timeline_cut(&self) -> Option<CopyTimelineCut> {
+        self.timeline_cut
     }
 
     async fn fetch_file(&self, index: usize, dest: &Path) -> Result<(), LibraryCopyError> {
