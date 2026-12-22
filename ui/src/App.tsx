@@ -265,8 +265,11 @@ export default function App() {
           .then((me) => {
             if (cancelled) return;
             setSession(me.authenticated ? me : null);
-            // Ending an elevation can leave nobody signed in.
-            if (!me.authenticated) setAuth("anon");
+            if (me.authenticated) return;
+            // Ending an elevation can leave nobody signed in: what this tab
+            // was playing or had looked up ends too.
+            setAuth("anon");
+            void leaveIdentity();
           })
           .catch(() => {
             /* the next request notices */
