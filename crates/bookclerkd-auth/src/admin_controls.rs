@@ -2,7 +2,7 @@
 //! what an Administrator may do, per Administrator and as the library's
 //! default (see `docs/adr/owner-and-operator.md`).
 //!
-//! The switches live in `bookclerk_library::control_plane`; each guarded
+//! The switches live in `bookclerk_control_plane`; each guarded
 //! route checks its switch (`crate::auth::require_admin_control`).
 
 use std::sync::Arc;
@@ -10,7 +10,7 @@ use std::sync::Arc;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     assigned_admin_controls, change_admin_control_overrides, change_default_admin_controls,
     default_admin_controls, verify_library_owner, AdminControl, AdminControlOverrides,
     AdminControls, AssignedAdminControls, ConfigActor, DefaultSwitchChanges, OverrideSwitchChanges,

@@ -167,12 +167,16 @@ jobs:
       - name: Install capnproto
         uses: ./.github/actions/install-capnproto
 
+      # Its own cache: only this workflow builds the plugin's examples in
+      # release (docs/contributing/ci.md#caches).
       - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: cargo-cache
+        uses: ./.github/actions/cargo-cache
         with:
-          shared-key: model-packs
-          cache-on-failure: true
-          save-if: ${{ github.event_name != 'pull_request' && matrix.model == 'bekko-a8m' }}
+          name: model-packs
+          plan-files: .github/workflows/model-packs.yml
+          build-only: "false"
+          save: ${{ github.event_name != 'pull_request' && matrix.model == 'bekko-a8m' }}
 
       # A pack is a function of the pins and the build recipe. When main
       # has already built this exact recipe, checked it and found it to be
@@ -186,9 +190,6 @@ jobs:
       # pass; a restored pack is still measured by `pin` against the
       # reviewed digests and run through `check`, so a cache entry can skip
       # work but cannot change what is checked or published.
-      #
-      # After the cargo cache on purpose: on a partial match that action
-      # cleans `target/`, which would delete anything restored before it.
       - name: Restore a pack main already built from this recipe
         id: pack
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -198,10 +199,12 @@ jobs:
             target/model-packs/out/${{ matrix.model }}.oci-manifest.json
           key: model-pack-v1-${{ matrix.model }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/model-packs/models.json', 'scripts/model_packs.py', 'scripts/model-packs/requirements.txt', 'scripts/model-packs/build-spm-to-fb.sh', 'scripts/vendor-sentencepiece-lite.sh', 'third_party/sentencepiece-lite/**') }}
 
-      - name: Cache the tokenizer converter
+      # Saved right after its build, not at the job's end: saving the cargo
+      # cache prunes `target/` first.
+      - name: Restore the tokenizer converter
         if: steps.pack.outputs.cache-hit != 'true'
         id: converter
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/model-packs/tools
           key: spm-to-fb-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/model-packs/build-spm-to-fb.sh', 'scripts/vendor-sentencepiece-lite.sh') }}
@@ -210,18 +213,24 @@ jobs:
         if: steps.pack.outputs.cache-hit != 'true' && steps.converter.outputs.cache-hit != 'true'
         run: scripts/model-packs/build-spm-to-fb.sh target/model-packs/tools
 
+      - name: Save the tokenizer converter
+        if: steps.pack.outputs.cache-hit != 'true' && steps.converter.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/model-packs/tools
+          key: ${{ steps.converter.outputs.cache-primary-key }}
+
       - name: Build the plugin's examples and fetch ONNX Runtime
         run: |
           set -euo pipefail
-          cargo build --release --locked -p bookclerk-plugin-ai-embedder --example embed --example tokens
-          cargo ensure-onnxruntime
+          python3 scripts/cargo_cache.py run -- cargo build --release --locked -p bookclerk-plugin-ai-embedder --example embed --example tokens
+          python3 scripts/cargo_cache.py run -- cargo ensure-onnxruntime
 
       # The upstream files are pinned by revision, size and SHA-256, so they
       # are cached under a key made of those pins and are downloaded only
       # when a pin changes or the cache has been evicted. A restored copy is
       # not trusted: `fetch` measures every file and downloads any that is
-      # not the pinned one, and `build` measures them again. Restored after
-      # the cargo cache on purpose (see the pack above).
+      # not the pinned one, and `build` measures them again.
       - name: Key the upstream files
         id: upstream
         env:
@@ -302,6 +311,15 @@ jobs:
           retention-days: 1
           compression-level: 0
           if-no-files-found: error
+
+      # Last: prune the dependency cache to what this job's builds reported,
+      # then save it (docs/contributing/ci.md#caches).
+      - name: Save the cargo cache
+        if: steps.cargo-cache.outputs.save == 'true'
+        uses: ./.github/actions/cargo-cache-save
+        with:
+          key: ${{ steps.cargo-cache.outputs.key }}
+          paths: ${{ steps.cargo-cache.outputs.paths }}
 
   publish:
     name: publish ${{ matrix.model }}
@@ -428,3 +446,6 @@ jobs:
           subject-name: ${{ steps.digest.outputs.name }}
           subject-digest: ${{ steps.digest.outputs.digest }}
           push-to-registry: true
+          # As in images-publish.yml: no storage record, which its API
+          # refuses for these packages with a warning.
+          create-storage-record: false

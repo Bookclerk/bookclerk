@@ -4,7 +4,8 @@
 //! for byte ranges ([`Poll::Need`]), the caller supplies them
 //! ([`TagReader::supply`]), and once it has the bytes that hold the tags it
 //! answers with a [`TagRecord`]: text entries, chapters, the running time,
-//! where the cover picture lies, and a digest of the metadata region. The
+//! where the cover picture lies, every audio stream with its language and
+//! encoding, and a digest of the metadata region. The
 //! same code serves a local file, an S3 object read by ranged `GET`, the
 //! fuzzer and the unit tests, and only the metadata region (plus a few box
 //! headers) is ever fetched.
@@ -24,6 +25,7 @@ mod cache;
 pub mod fixtures;
 mod flac;
 mod id3v2;
+mod matroska;
 mod mp4;
 mod mpeg;
 mod ogg;
@@ -36,9 +38,11 @@ use serde::{Deserialize, Serialize};
 
 pub use reader::{read_all, Poll, TagReader};
 pub use record::{
-    AacProfile, AudioCodec, AudioFormat, Chapter, ChapterSource, Container, Duration,
-    DurationPrecision, EmbeddedCover, PictureFormat, RecordError, RegionDigest, Sha256Digest,
-    TagEntry, TagField, TagRecord, MAX_CHANNELS, MAX_DURATION_MS, MAX_SAMPLE_RATE_HZ,
+    is_language_tag, AacProfile, AudioCodec, AudioFormat, AudioStream, Chapter, ChapterSource,
+    Container, Duration, DurationPrecision, EmbeddedCover, PictureFormat, RecordError,
+    RegionDigest, Sha256Digest, StreamRole, TagEntry, TagField, TagRecord, MAX_CHANNELS,
+    MAX_DURATION_MS, MAX_LANGUAGE_BYTES, MAX_SAMPLE_RATE_HZ, MAX_STREAMS, MAX_STREAM_BITRATE_KBPS,
+    MAX_STREAM_NAME_BYTES,
 };
 
 /// Version of the region digest this reader computes ([`RegionDigest::version`]).
@@ -98,7 +102,7 @@ impl ByteSpan {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TagError {
     /// The file is not a container the reader understands.
-    #[error("not an MP4, MP3, FLAC or Ogg Opus/Vorbis file")]
+    #[error("not an MP4, MP3, FLAC, Ogg Opus/Vorbis, Matroska or WebM file")]
     Unsupported,
     /// The container is malformed: a structure runs past its parent or the
     /// file, or a required box is missing.

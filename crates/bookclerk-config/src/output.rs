@@ -112,6 +112,12 @@ pub struct OutputConfig {
     /// ([`Self::format`] with [`Self::lame`]), at most
     /// [`crate::MAX_EXTRA_COPIES`]. Empty (the default) keeps one copy.
     pub copies: Vec<crate::OutputCopy>,
+    /// The languages kept from a delivery with an audio stream per
+    /// language: a copy that holds one stream (MP3, Opus) is written once
+    /// per language here that the delivery carries, at most
+    /// [`crate::MAX_OUTPUT_LANGUAGES`]. Empty (the default) keeps every
+    /// language.
+    pub languages: Vec<crate::OutputLanguage>,
     /// Prefer Widevine/CENC (also enables Adrm→Widevine fallback; auto-provisions L3 CDM).
     pub widevine: bool,
     /// Prefer xHE-AAC on the Widevine path when offered.
@@ -203,6 +209,7 @@ impl Default for OutputConfig {
         Self {
             format: OutputFormat::default(),
             copies: Vec::new(),
+            languages: Vec::new(),
             widevine: false,
             xhe_aac: false,
             widevine_cdm: None,

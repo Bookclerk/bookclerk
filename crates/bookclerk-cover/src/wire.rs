@@ -7,7 +7,7 @@
 //! | Frame | Body |
 //! | --- | --- |
 //! | Request | `id: u64`, then the cover bytes (at most [`MAX_INPUT_BYTES`]) |
-//! | Reply, ok | `id: u64`, `0u8`, `width: u32`, `height: u32`, then for each [`CoverSize`] in order a `u32` length and that many JPEG bytes |
+//! | Reply, ok | `id: u64`, `0u8`, `width: u32`, `height: u32`, `fingerprint: u64` ([`crate::CoverFingerprint`]), `source_width: u32`, `source_height: u32`, then for each [`CoverSize`] in order a `u32` length and that many JPEG bytes |
 //! | Reply, error | `id: u64`, `1u8`, then a UTF-8 message of at most [`MAX_ERROR_BYTES`] |
 //!
 //! All integers are big-endian. The host reads replies from a process that
@@ -169,6 +169,9 @@ pub fn encode_reply(reply: &Reply) -> Result<Vec<u8>, WireError> {
             body.push(TAG_OK);
             body.extend_from_slice(&set.width.to_be_bytes());
             body.extend_from_slice(&set.height.to_be_bytes());
+            body.extend_from_slice(&set.fingerprint.bits().to_be_bytes());
+            body.extend_from_slice(&set.source_width.to_be_bytes());
+            body.extend_from_slice(&set.source_height.to_be_bytes());
             for size in CoverSize::ALL {
                 let image = set.get(size);
                 let len = u32::try_from(image.len()).map_err(|_| WireError::TooLarge)?;
@@ -207,6 +210,12 @@ pub fn decode_reply(body: &[u8]) -> Result<Reply, WireError> {
             if width == 0 || height == 0 {
                 return Err(WireError::NotJpeg);
             }
+            let fingerprint = crate::CoverFingerprint::from_bits(reader.u64()?);
+            let source_width = reader.u32()?;
+            let source_height = reader.u32()?;
+            if source_width == 0 || source_height == 0 {
+                return Err(WireError::NotJpeg);
+            }
             let mut images = Vec::with_capacity(CoverSize::ALL.len());
             for _ in CoverSize::ALL {
                 let len = usize::try_from(reader.u32()?).map_err(|_| WireError::TooLarge)?;
@@ -230,6 +239,9 @@ pub fn decode_reply(body: &[u8]) -> Result<Reply, WireError> {
                 set: CoverSet {
                     width,
                     height,
+                    fingerprint,
+                    source_width,
+                    source_height,
                     thumb,
                     card,
                     full,
@@ -303,6 +315,9 @@ mod tests {
         CoverSet {
             width: 10,
             height: 20,
+            fingerprint: crate::CoverFingerprint::from_bits(0x5a5a_0f0f_3c3c_9696),
+            source_width: 30,
+            source_height: 60,
             thumb: JPEG.to_vec(),
             card: [JPEG, &[9]].concat(),
             full: [JPEG, &[8, 8]].concat(),
@@ -375,12 +390,16 @@ mod tests {
         trailing.push(0);
         assert_eq!(decode_reply(&trailing), Err(WireError::Trailing));
         let mut not_jpeg = good.clone();
-        // First image byte follows id, tag, width, height and its length.
-        not_jpeg[8 + 1 + 4 + 4 + 4] = 0;
+        // First image byte follows id, tag, width, height, fingerprint,
+        // source width, source height and its length.
+        not_jpeg[8 + 1 + 4 + 4 + 8 + 4 + 4 + 4] = 0;
         assert_eq!(decode_reply(&not_jpeg), Err(WireError::NotJpeg));
-        let mut zero = good;
+        let mut zero = good.clone();
         zero[9..13].copy_from_slice(&0u32.to_be_bytes());
         assert_eq!(decode_reply(&zero), Err(WireError::NotJpeg));
+        let mut zero_source = good;
+        zero_source[25..29].copy_from_slice(&0u32.to_be_bytes());
+        assert_eq!(decode_reply(&zero_source), Err(WireError::NotJpeg));
         let mut tag = 1u64.to_be_bytes().to_vec();
         tag.push(2);
         assert_eq!(decode_reply(&tag), Err(WireError::UnknownTag(2)));

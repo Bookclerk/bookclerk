@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tracing::Instrument as _;
 
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     acquire_lease, load_or_create_node_identity, sweep_job_requirements, RequirementsSweepReport,
     REQUIREMENTS_GRACE, REQUIREMENTS_SWEEP_LEASE, REQUIREMENTS_SWEEP_LEASE_TTL,
 };
@@ -174,7 +174,7 @@ mod tests {
     use std::time::Duration;
 
     use bookclerk_config::Config;
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         acquire_lease, bootstrap_control_plane, create_plugin_instance, ensure_plugin_deployment,
         load_deployment_for_node, release_lease, replace_plugin_deployment, ConfigActor,
         DesiredState, REQUIREMENTS_SWEEP_LEASE,
@@ -185,7 +185,7 @@ mod tests {
     /// pinned instance was retired as unsettled without failing it.
     #[tokio::test]
     async fn only_the_lease_holder_sweeps_and_a_retired_pin_waits() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let files = tempfile::tempdir().unwrap();
         let files_path = files.path();
         std::fs::write(files_path.join("config.toml"), "").unwrap();
@@ -294,7 +294,7 @@ mod tests {
     #[tokio::test]
     async fn holder_without_the_local_plugin_keeps_local_requirements() {
         const LOCAL: &str = "platform:bookclerk/bookclerk-plugin-destination-local";
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let files = tempfile::tempdir().unwrap();
         let files_path = files.path();
         std::fs::write(files_path.join("config.toml"), "").unwrap();

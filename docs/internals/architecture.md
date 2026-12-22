@@ -95,11 +95,14 @@ or PostgreSQL 16+
 | Branch-node protocol | `bookclerk-node-proto` (node socket frames, handshake signatures, key checks) |
 | Branch-node client | `bookclerk-node-client` (enrollment, pinned owner socket, claimed work, write-back, wakes, resume) |
 | Library DB | `bookclerk-library` (SeaORM plugins + rusqlite store) |
+| Library schema | `bookclerk-library-schema` (host schema and migrations, entities, the canonical SQL plans and named atomic operations, the backup format; works on a bare connection, below the store, which re-exports it at the old `bookclerk_library` paths) |
+| Control plane | `bookclerk-control-plane` (identity, enrollment, branches and links, deployments, configuration and the planners above the store; depends on `bookclerk-library`, never the reverse) |
 | Search | `bookclerk-search` |
 | Discovery / recommendations | `bookclerk-discover` (via registered `ContentSource` catalog APIs) |
 | Storage backends | `bookclerk-storage` (local); the `s3`, `r2` and `b2` plugins are TypeScript workerd guests on the SDK's storage helpers, so no build links an AWS SDK |
 | TLS provider and HTTP client | `bookclerk-tls` (one rustls provider, aws-lc-rs; see [tls.md](tls.md)) |
 | OS keychain | `bookclerk-keystore` (the item that holds the library key on a keychain install; see [Master key store](../adr/master-key-store.md)) |
+| Keys and sealing | `bookclerk-secrets` (`master.key` and the process DEK, `sealed-v1` sealing and the unseal cache, password and token hashing, recovery codes, the database credential; no database: the `encrypted_secrets` table and the operator token stay in `bookclerk-library`, which re-exports these modules at their old paths) |
 | Public Audible catalog | `bookclerk-audible-catalog` (unauthenticated search, genres, ratings and reviews; linked by the Audible guest and `bookclerk-enrich`) |
 | Catalog enrichment | `bookclerk-enrich` (matches other stores' titles to an ASIN; re-exports `bookclerk-audible-catalog`) |
 | Integrations framework + portal | `bookclerk-integrations` (traits / registry / portal; ABS lives in its plugin) |
@@ -125,15 +128,34 @@ bookclerkd-core < bookclerkd-auth < bookclerkd-works < bookclerkd-media
 | `bookclerkd-auth` | Sign-in and sessions (operator and portal login, elevation, user admin), OIDC as provider and relying party, passkeys, TOTP and recovery codes, account recovery and password reset, profiles, account mail, unsubscribe, master-key recovery, local wake, admin controls, notification settings and the `notify_send` job |
 | `bookclerkd-works` | Works and the library pages, the library index and search, entity pages, collections and tags, follows, edition lookup, catalog fill and Discover (its jobs and events, the taste radar, My Taste, embeddings, reranking, wish intake) |
 | `bookclerkd-media` | Playback, the player, samples, uploads, intake, chapters and file probes, and the node's output destinations and the streaming of a stored file that they and the node routes read through |
-| `bookclerkd-node` | The node API and the relay ingress |
-| `bookclerkd-link` | Library links, clerk links and the branch and download requests |
+| `bookclerkd-node` | The node API (enrollment, the node and clerk sockets, offers and copies, uploads, the host's answers to work frames, the node API's TLS listener) and the relay ingress |
+| `bookclerkd-link` | Library links (joining, consent, the catalog and person syncs, interlibrary requests, the window mode, copies taken from a library), clerk links and the branch and download requests |
 | `bookclerkd` | The router, the job dispatcher, the workers and schedulers, configuration, observability and the binary |
 
-`bookclerkd-auth` holds its modules; the other feature crates start empty
-and fill as their modules move down. Moved
-code keeps its paths: `bookclerkd-core` names its modules after the daemon
+Moved code keeps its paths: `bookclerkd-core` names its modules after the daemon
 modules they came from, and the daemon module re-exports them
 (`pub use bookclerkd_core::jobs::*;`), so callers still write `crate::jobs::admit`.
+
+Each crate registers its own routes. Its `routes::route_groups` returns its
+handlers grouped by who may call them (an `Access` such as `OperatorOrUser`),
+and the daemon's `api::route_groups` collects its own groups and every feature
+crate's in one list.
+
+Two consumers read that list. `api::router` wraps each group in the auth layer
+its access names (`api::guarded`), and the OpenAPI builder reads the same
+groups, plus the node API's and a few other public routes, through
+`api::documented_groups`, so the document and the router cannot disagree about
+a route's access.
+
+The composition order is fixed (by access, then core, auth, works, media, link,
+node) because the document lists paths in registration order. The groups that
+single modules register (OIDC, passkeys, TOTP, recovery, the player and the
+like, each crate's `routes::module_route_groups`) come last.
+
+The `router` test target's `route_access` test compares every route's access
+with a committed snapshot (`crates/bookclerkd/tests/router/route_access.txt`),
+so a route that moves to a looser group shows up as a reviewed diff;
+`UPDATE_ROUTE_ACCESS=1` rewrites it.
 
 Where core code must start something only the daemon can do, it calls
 through `bookclerkd_core::hooks::DaemonHooks`, which the daemon installs on
@@ -142,16 +164,77 @@ offered branch copy, and starting stored-copy jobs. A state without the hooks
 fails these softly (an error, a refused take, or a warning).
 
 Tests travel with their code. A test that drives the router stays in
-`bookclerkd` under `src/router_tests/<area>/`, since only the daemon builds the
-router; shared test state comes from `bookclerkd_core::test_support` (and, for
-the signed-in harness and the mail notifier fixture,
-`bookclerkd_auth::test_support`) behind each crate's `test-support` feature.
-A feature crate whose code a router test must pause mid-request does the
-same: `bookclerkd_works::test_support` holds the library works page's pause
-point. In a test build the daemon names a moved module through its test folder
-(`crate::auth` is `router_tests::auth`, which re-exports
-`bookclerkd_auth::auth` and adds its `tests`), so tests elsewhere in the
-daemon keep their paths.
+`bookclerkd`, since only the daemon builds the router, but outside the
+daemon's unit tests: the `router` test target (`crates/bookclerkd/tests/router`)
+holds them under `router_tests/<area>/`, so that no single compiler process
+builds the daemon and all of its tests at once. Shared test state comes from
+`bookclerkd_core::test_support` (and, for the signed-in harness and the mail
+notifier fixture, `bookclerkd_auth::test_support`) behind each crate's
+`test-support` feature. A feature crate whose code a router test must pause
+mid-request does the same: `bookclerkd_works::test_support` holds the library
+works page's pause point, and `bookclerkd_link::test_support` the linked
+window's pause point and the switch that lets tests join without database
+guests. Code that a test build changes (such as the catalog sync's small test
+page size) checks `cfg(any(test, feature = "test-support"))`, so the router
+tests see the same behavior they did when the code lived in the daemon.
+
+The test target links `bookclerkd` with its own `test-support` feature, which
+keeps the OpenAPI contract check on the router, and reaches the daemon's
+`api`, `jobs` and the other modules it needs through `pub` modules hidden from
+the docs. Its crate root names every module by the path the daemon's files
+use: a module with router tests through its test folder (`crate::auth` is
+`router_tests::auth`, which re-exports `bookclerkd_auth::auth` and adds its
+`tests`), every other module from its crate. The unit tests of the daemon's
+own `api` and `config_authority` modules, which build the router too, run
+there the same way (`crate::api` re-exports `bookclerkd::api` and adds its
+`tests`), so the daemon's items they reach are `pub` only with
+`test-support`.
+
+The daemon has no other test target: each one would link another
+daemon-sized binary. The check that the production log setup keeps
+WebSocket frame payloads out of every sink (`websocket_trace_logs`) needs a
+process in which no other test has installed a `log` logger, so it runs
+there too and starts the test binary again to run its body alone.
+
+`bookclerk-library` keeps most of its store and schema tests out of its own
+unit-test build, so that compile stays small: they run as two integration-test
+targets of the same crate, `tests/store` (the store's tests) and
+`tests/schema` (host schema, migrations, configuration documents, backups and
+the SQL plan). Each target mirrors the crate's module tree. Its crate root
+re-exports the library (`pub use bookclerk_library::*;`), and a small file per
+module re-exports that module and declares its tests beside it, so a moved
+test file keeps its name, its `use super::*` and its test path
+(`store::tests::...`). The targets depend on the library with its
+`test-support` feature, which turns the crate-private modules these tests
+reach into hidden public ones (the `test_visible_mod!` list in `lib.rs`) and
+turns on the test hooks they set, gated like the daemon's on
+`cfg(any(test, feature = "test-support"))`. A test that needs a private field
+or a type no module path reaches stays in the library's unit tests.
+
+The schema layer lives one crate lower, in `bookclerk-library-schema`:
+migrations, host schema, entities, the SQL plans, named atomic operations,
+backups and the record types and statement builders they need (live-topic
+bumps, lease rows, the plugin database registry). It depends on the ABI and
+the database executor only and never names the store; `bookclerk-library`
+depends on it and re-exports each module and item at its old path, so
+dependents keep writing `bookclerk_library::migrations` and so on. Its
+`test-support` feature follows the library's. Schema tests that need the
+store or its domain types (the schema check-constraint tests, the
+column-read tests) run in the library's `tests/schema` target; the rest stay
+in the schema crate.
+
+The database test kits follow the same line. `bookclerk-db-testkit` (the
+binding database, the adapter conformance suite, fixtures and the capability
+profiles) and `bookclerk-db-guest` depend on the schema crate, and the sqlite
+plugin's `host-helpers` feature (`open_memory`) only applies the host schema,
+so none of them rebuild when the store changes. Anything that needs a
+`LibraryStore` (the profile store `TestDatabase`, and the in-process sqlite
+store openers `sqlite::open_store` / `open_store_memory`) is in
+`bookclerk-db-testkit-store`, above the library. Shipped binaries and
+helpers never link a database plugin crate or a test kit:
+`scripts/check-plugin-architecture.sh` and
+`scripts/check-db-plugin-isolation.py` fail if one appears in their normal or
+build graph.
 
 ## Files directory layout
 

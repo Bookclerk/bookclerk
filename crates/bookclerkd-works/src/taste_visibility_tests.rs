@@ -3,8 +3,8 @@
 //! profile only when every work in it is one the patron may see.
 
 use axum::http::header;
+use bookclerk_control_plane::{set_patron_scope, PatronScope, RuleEffect, ScopeField};
 use bookclerk_discover::{AxisDraft, Evidence, ProfileMember, SeedCoverage, SemanticProfile};
-use bookclerk_library::control_plane::{set_patron_scope, PatronScope, RuleEffect, ScopeField};
 use bookclerk_library::{UserRole, VectorSpace};
 
 use super::*;
@@ -105,7 +105,7 @@ async fn work_id(library: &LibraryStore, title: &str) -> String {
 /// `None` returns them to seeing everything.
 async fn hide_genre(library: &LibraryStore, patron: &Patron, genre: Option<&str>) {
     let scope = genre.map(|genre| PatronScope {
-        rules: vec![bookclerk_library::control_plane::ScopeRule {
+        rules: vec![bookclerk_control_plane::ScopeRule {
             field: ScopeField::Genre,
             value: genre.into(),
             effect: RuleEffect::Exclude,
@@ -266,8 +266,13 @@ async fn shows_nothing(
         serde_json::to_string(&taste).unwrap(),
         serde_json::to_string(&radar).unwrap()
     );
-    for secret in secrets {
-        assert!(!said.contains(secret), "{secret} leaked: {said}");
+    // The failure message names only the position, never the value or the
+    // payload, so a leak is not copied into the test log.
+    for (position, secret) in secrets.iter().enumerate() {
+        assert!(
+            !said.contains(secret),
+            "hidden name {position} leaked into the taste page or the radar"
+        );
     }
 }
 

@@ -17,15 +17,15 @@ use anyhow::{anyhow, bail};
 use bookclerk_acquire::{storage_key_with_contexts, NamingContext};
 use bookclerk_archive::{ArchiveFormat, EntryPath, Limits, RefusalReason, StopReason, SNIFF_BYTES};
 use bookclerk_config::Config;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     add_expanded_members, batch_members, finish_batch, load_batch, load_or_create_node_identity,
     patron_holding_id, record_ingest_acquired, set_member_outcomes, start_batch, ExpandedEntry,
     IngestBatch, IngestBatchId, IngestMember, IngestSource, IngestState, MemberOutcome,
     OutcomeUpdate,
 };
 use bookclerk_library::{
-    call_number, copy_source_id, AcquireStatus, AcquireWriter, AudioStream, ChapterClaimWrite,
-    ChapterSource, FileOwner, FileProbe, JobPayload, JobTrigger, LibraryStore, RecordedFile,
+    call_number, copy_source_id, AcquireStatus, AcquireWriter, AudioStream, FileOwner, FileProbe,
+    JobPayload, JobTrigger, LibraryStore, RecordedFile,
 };
 use bookclerk_resolve::{Entitlement, Holder, HoldingDraft, LinkReason, Listing};
 use bookclerk_storage::{ByteRange, ObjectMeta};
@@ -33,7 +33,6 @@ use chrono::Utc;
 use serde::Serialize;
 use tracing::warn;
 
-use super::chapters::{file_chapters, FilePart};
 use super::identify::{self, BookGroup, Candidate, FileKind};
 use super::intake_copy::{self, CopyFailure};
 use super::staging;
@@ -41,6 +40,10 @@ use crate::api::AppState;
 use crate::job_handler::JobExecCtx;
 use crate::jobs::AdmitJob;
 use crate::node_api::uploads::{owner_destinations, OwnerDestination};
+use bookclerk_acquire::file_evidence::{
+    check_evidence, default_language, embedded_cover_print, facts_of, file_chapter_claims,
+    file_chapters, stream_chapters, Expected, FilePart,
+};
 
 /// What one run did, as the job's result text.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
@@ -577,7 +580,7 @@ impl Run<'_> {
         // waits for the bytes and no other write can complete these rows.
         let writer = AcquireWriter::for_run();
         for destination in destinations {
-            let files = self.plan_files(group, destination, &context);
+            let files = self.plan_files(group, &read, destination, &context);
             for file in &files {
                 let owner = FileOwner::Edition(edition_id.clone());
                 let recorded = self
@@ -587,6 +590,7 @@ impl Run<'_> {
                         &file.key,
                         &owner,
                         file.role,
+                        None,
                         None,
                         &writer,
                     )
@@ -638,6 +642,9 @@ impl Run<'_> {
             if primary.is_none() {
                 primary = files.first().map(|file| file.key.clone());
             }
+        }
+        if primary.is_some() {
+            self.check_files(&edition_id, &read).await;
         }
         let Some(primary) = primary else {
             return Ok(all(
@@ -707,10 +714,95 @@ impl Run<'_> {
         Ok(read)
     }
 
+    /// Checks what `group`'s files say against what the library knows of
+    /// the edition (`docs/adr/audio-streams.md`, decision 5): their
+    /// running time, stream languages and embedded cover. The embedded
+    /// cover is fingerprinted and recorded as the batch's cover claim. A
+    /// mismatch flags the edition for review; the upload goes on either
+    /// way, and a failure is logged.
+    async fn check_files(&self, edition_id: &str, read: &[ReadAudio]) {
+        let parts: Vec<FilePart<'_>> = read
+            .iter()
+            .map(|audio| FilePart {
+                path: &audio.path,
+                tags: audio.tags.as_ref(),
+            })
+            .collect();
+        let (facts, _) = facts_of(&parts);
+        let staged: Vec<PathBuf> = read
+            .iter()
+            .map(|audio| self.staged(audio.member_no))
+            .collect();
+        let paths: Vec<&Path> = staged.iter().map(PathBuf::as_path).collect();
+        let records: Vec<Option<bookclerk_media::TagRecord>> =
+            read.iter().map(|audio| audio.tags.clone()).collect();
+        let source_id = format!("upload-{}", self.batch.id);
+        let cover =
+            embedded_cover_print(&bookclerk_media::pool(), self.library, &paths, &records).await;
+        if let Some((sha, _)) = &cover {
+            if let Err(err) = self
+                .library
+                .record_embedded_cover(edition_id, &source_id, sha)
+                .await
+            {
+                warn!(batch = %self.batch.id, edition = %edition_id, error = %err, "could not record an upload's embedded cover");
+            }
+        }
+        let known = match self.library.edition_expectation(edition_id).await {
+            Ok(known) => known.unwrap_or_default(),
+            Err(err) => {
+                warn!(batch = %self.batch.id, edition = %edition_id, error = %err, "could not read the edition to check an upload");
+                return;
+            }
+        };
+        let listed_cover = match (&cover, known.cover_url.as_deref()) {
+            (Some(_), Some(url)) => {
+                use sha2::Digest as _;
+                let key = hex::encode(sha2::Sha256::digest(url.trim().as_bytes()));
+                self.library
+                    .cover_fingerprint_for_url(&key)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|(_, print)| print.fingerprint)
+            }
+            _ => None,
+        };
+        let expected = Expected {
+            runtimes_ms: known.runtime_ms.into_iter().collect(),
+            chapter_lists: Vec::new(),
+            language: known.language,
+            cover_distance: cover
+                .as_ref()
+                .zip(listed_cover)
+                .map(|((_, embedded), listed)| (embedded ^ listed).count_ones()),
+        };
+        let findings = check_evidence(&facts, &expected);
+        if findings.verdict == bookclerk_library::EvidenceVerdict::Mismatch {
+            let reasons: Vec<&str> = findings.reasons.iter().map(|r| r.as_str()).collect();
+            warn!(
+                batch = %self.batch.id,
+                edition = %edition_id,
+                reasons = %reasons.join(","),
+                "an uploaded book's files disagree with its edition; it is flagged for review"
+            );
+        }
+        let source = bookclerk_library::EvidenceSource::Upload(self.batch.id.to_string());
+        if let Err(err) = self
+            .library
+            .record_evidence_check(edition_id, &source, findings.verdict, &findings.reasons)
+            .await
+        {
+            warn!(batch = %self.batch.id, edition = %edition_id, error = %err, "could not record an upload's check");
+        }
+    }
+
     /// Records what the tag reader found in the copy just written to
     /// `destination`: each audio file's probe and stream, then the chapters
-    /// the files carry as the copy's [`ChapterSource::File`] claim
-    /// (`docs/adr/edition-chapters.md`). A probe is stored only while
+    /// the files carry as the copy's
+    /// [`ChapterSource::File`](bookclerk_library::ChapterSource::File)
+    /// claims, one per language a stream of a single file has its own
+    /// list in (`docs/adr/edition-chapters.md`). A probe is stored only while
     /// `writer`, the write that recorded the files, still holds the row.
     /// Best effort: the files are stored either way, so a failure is logged
     /// and the upload goes on.
@@ -739,25 +831,12 @@ impl Run<'_> {
                 lossless: probed.lossless,
                 source_store: None,
             };
-            let stream = AudioStream {
-                codec: probed.codec,
-                format: probed.format,
-                duration_ms: probed.duration_ms,
-            };
+            let streams = AudioStream::all_from_tags(&probed.streams, probed.duration_ms);
             let id = destination.id.as_str();
-            let described = match self
+            let described = self
                 .library
-                .set_written_file_probe(id, &file.key, &owner, writer, &probe)
-                .await
-            {
-                Ok(true) => self
-                    .library
-                    .set_edition_file_stream(id, &file.key, &owner, &stream)
-                    .await
-                    .map(|_| ()),
-                Ok(false) => Ok(()),
-                Err(err) => Err(err),
-            };
+                .set_written_file_probe(id, &file.key, &owner, writer, &probe, &streams)
+                .await;
             if let Err(err) = described {
                 warn!(batch = %self.batch.id, destination = %destination.id, key = %file.key, error = %err, "could not store an uploaded file's probe");
             }
@@ -769,27 +848,50 @@ impl Run<'_> {
                 tags: audio.tags.as_ref(),
             })
             .collect();
-        let Some((list, runtime_ms)) = file_chapters(&parts) else {
+        let wide = file_chapters(&parts);
+        // A book in parts has one timeline per part, so only one file's
+        // streams can be placed.
+        let (streams, default_language) = match read {
+            [only] => only.tags.as_ref().map_or((Vec::new(), None), |tags| {
+                (stream_chapters(tags), default_language(tags))
+            }),
+            _ => (Vec::new(), None),
+        };
+        if wide.is_none() && streams.is_empty() {
             return;
+        }
+        let listed_language = match self.library.playback_edition(edition_id).await {
+            Ok(edition) => edition.and_then(|edition| edition.language),
+            Err(err) => {
+                // Without it the streams cannot be told apart from the
+                // edition's own reading; recording none beats misfiling them.
+                warn!(batch = %self.batch.id, error = %err, "could not read an upload's edition language; its chapters are not recorded");
+                return;
+            }
         };
-        let claim = ChapterClaimWrite {
-            source: ChapterSource::File {
-                copy: copy_source_id(destination.id.as_str(), &keys),
-            },
-            list,
-            runtime_ms,
-        };
-        if let Err(err) = self.library.record_chapter_claim(edition_id, &claim).await {
-            warn!(batch = %self.batch.id, destination = %destination.id, error = %err, "could not record an upload's chapters");
+        let claims = file_chapter_claims(
+            &copy_source_id(destination.id.as_str(), &keys),
+            wide.as_ref(),
+            &streams,
+            listed_language.as_deref(),
+            default_language.as_deref(),
+        );
+        for claim in claims.iter().filter(|claim| !claim.list.is_empty()) {
+            if let Err(err) = self.library.record_chapter_claim(edition_id, claim).await {
+                warn!(batch = %self.batch.id, destination = %destination.id, error = %err, "could not record an upload's chapters");
+            }
         }
     }
 
     /// The keys `group`'s files take on `destination`: the first audio file
     /// under the edition's naming, the rest as numbered parts, and extras
-    /// beside them under their own names.
+    /// beside them under their own names. An audio file is stored as the
+    /// media type of the container the tag reader found in it (a WebM file
+    /// named `.mka` is WebM), else as its extension says.
     fn plan_files(
         &self,
         group: &BookGroup,
+        read: &[ReadAudio],
         destination: &OwnerDestination,
         context: &NamingContext,
     ) -> Vec<PlannedFile> {
@@ -829,7 +931,11 @@ impl Run<'_> {
                 member_no: candidate.member_no,
                 key,
                 role: FileKind::Audio.role(index == 0),
-                content_type: content_type(&ext),
+                content_type: read
+                    .iter()
+                    .find(|audio| audio.member_no == candidate.member_no)
+                    .and_then(|audio| audio.tags.as_ref())
+                    .map_or_else(|| content_type(&ext), |tags| tags.container.content_type()),
             });
         }
         for (candidate, kind) in &group.extras {
@@ -955,6 +1061,8 @@ fn content_type(ext: &str) -> &'static str {
         "flac" => "audio/flac",
         "ogg" | "oga" | "opus" => "audio/ogg",
         "wav" => "audio/wav",
+        "mka" | "mkv" => "audio/x-matroska",
+        "webm" => "audio/webm",
         "epub" => "application/epub+zip",
         "pdf" => "application/pdf",
         "jpg" | "jpeg" => "image/jpeg",

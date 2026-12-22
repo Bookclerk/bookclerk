@@ -6,7 +6,7 @@ import { AppNav, type AppNavProps } from "@/components/AppNav";
 import { BookclerkLogo } from "@/components/BookclerkLogo";
 import { NotificationBell } from "@/components/NotificationBell";
 import { usePreferences } from "@/components/usePreferences";
-import type { AppView } from "@/lib/api";
+import { SIGN_OUT_FAILED, type AppView } from "@/lib/api";
 import { navLinksForRole } from "@/lib/nav";
 import { Button } from "@/components/ui/button";
 import { pathForView } from "@/lib/routes";
@@ -29,6 +29,7 @@ export function AppTopBar({
   actions?: ReactNode;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [signOutFailed, setSignOutFailed] = useState(false);
   const menuId = useId();
   const { openPreferences, preferencesOpen } = usePreferences();
   const links = navLinksForRole(nav.role, nav.administersNodes);
@@ -60,6 +61,16 @@ export function AppTopBar({
   // Moving to another view closes the menu.
   const viewChanged = useKeyChanged(nav.view);
   if (viewChanged && menuOpen) setMenuOpen(false);
+
+  /** Signs out, and says so when the browser may still be signed in. */
+  async function trySignOut() {
+    setSignOutFailed(false);
+    try {
+      await onSignOut();
+    } catch {
+      setSignOutFailed(true);
+    }
+  }
 
   function closeMenu() {
     setMenuOpen(false);
@@ -160,7 +171,7 @@ export function AppTopBar({
             >
               <Settings2 className="h-4 w-4" />
             </Button>
-            <Button variant="ghost" onClick={() => void onSignOut()} aria-label="Sign out">
+            <Button variant="ghost" onClick={() => void trySignOut()} aria-label="Sign out">
               <LogOut className="h-4 w-4" />
             </Button>
           </div>
@@ -176,6 +187,12 @@ export function AppTopBar({
           </Button>
         </div>
       </div>
+
+      {signOutFailed ? (
+        <p className="mt-2 text-sm font-medium text-brick-text" role="alert">
+          {SIGN_OUT_FAILED}
+        </p>
+      ) : null}
 
       {menuOpen
         ? createPortal(
@@ -240,7 +257,7 @@ export function AppTopBar({
                     className="flex w-full items-center gap-2 rounded-md px-3 py-2.5 text-left text-sm text-ink/70 transition-colors hover:bg-ink/5 hover:text-ink"
                     onClick={() => {
                       closeMenu();
-                      void onSignOut();
+                      void trySignOut();
                     }}
                   >
                     <LogOut className="h-4 w-4 shrink-0" />

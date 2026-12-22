@@ -336,14 +336,13 @@ pub fn validated_bucket_targets(
                 "bucket target for `{binding}`, which is not an approved bucket binding"
             )));
         }
-        let destination =
-            bookclerk_library::control_plane::PluginInstanceId::parse(&target.destination)
-                .map_err(|_| {
-                    PluginError::message(format!(
-                        "bucket target for `{binding}` must name a storage destination by its \
+        let destination = bookclerk_control_plane::PluginInstanceId::parse(&target.destination)
+            .map_err(|_| {
+                PluginError::message(format!(
+                    "bucket target for `{binding}` must name a storage destination by its \
                          instance id"
-                    ))
-                })?;
+                ))
+            })?;
         let prefix = bookclerk_plugin_abi::bucket::BucketPrefix::parse(target.prefix.trim())
             .map_err(|err| {
                 PluginError::message(format!("bucket target for `{binding}`: {}", err.message))

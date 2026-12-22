@@ -354,7 +354,7 @@ pub struct AcquireMode {
 /// The content source of a [`AcquireMode::copies_only`] run: it answers
 /// every store call with an error, so the run can only copy what the
 /// library already stores, whichever node runs the title's store.
-struct NoStoreFetch {
+pub struct NoStoreFetch {
     /// The plugin key of the title being copied, for logs.
     plugin_key: String,
 }
@@ -540,10 +540,15 @@ fn copies_only_destinations(destinations: &mut bookclerk_acquire::AcquireDestina
 /// gets it from a later run, as after a local acquire. `taking_for` says
 /// whose offer it is ([`TakeFor`]).
 ///
+/// The room the staged files hold in the scratch quota moves with them into
+/// the acquire. An acquire that is not done `TAKE_DEADLINE` after it
+/// started is ended, so one that hangs holds neither the work lock nor that
+/// room for good.
+///
 /// # Errors
 ///
 /// Returns why the copy was not taken.
-pub(crate) async fn take_offered_copy(
+pub async fn take_offered_copy(
     state: &AppState,
     library: &bookclerk_library::LibraryStore,
     upload_id: &str,
@@ -551,6 +556,45 @@ pub(crate) async fn take_offered_copy(
     taking_for: TakeFor<'_>,
     copies: Arc<dyn bookclerk_acquire::LibraryCopies>,
     offered_pdf: bool,
+) -> Result<bookclerk_acquire::AcquireResult, TakeRefused> {
+    take_offered_copy_within(
+        state,
+        library,
+        upload_id,
+        holding_id,
+        taking_for,
+        copies,
+        offered_pdf,
+        TAKE_DEADLINE,
+    )
+    .await
+}
+
+/// How long the acquire of a branch's offered copy may run before it is
+/// ended.
+///
+/// The files are here already, so the acquire only packages them and writes
+/// them to the destinations. The longest books to a slow object store take
+/// a few hours; past this it hangs (a destination that accepts a connection
+/// and never answers, say).
+const TAKE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
+
+/// [`take_offered_copy`] with the deadline `deadline`.
+///
+/// # Errors
+///
+/// As [`take_offered_copy`].
+#[allow(clippy::too_many_arguments)] // The take's inputs and the deadline tests shorten.
+#[doc(hidden)]
+pub async fn take_offered_copy_within(
+    state: &AppState,
+    library: &bookclerk_library::LibraryStore,
+    upload_id: &str,
+    holding_id: &str,
+    taking_for: TakeFor<'_>,
+    copies: Arc<dyn bookclerk_acquire::LibraryCopies>,
+    offered_pdf: bool,
+    deadline: std::time::Duration,
 ) -> Result<bookclerk_acquire::AcquireResult, TakeRefused> {
     let _guard = state.work_lock.lock().await;
     let cfg = state.config.read().await.clone();
@@ -576,7 +620,7 @@ pub(crate) async fn take_offered_copy(
     if title.status == bookclerk_library::AcquireStatus::Acquired {
         return Err(TakeRefused::EditionAcquired);
     }
-    let Some(session) = bookclerk_library::control_plane::load_upload(library, upload_id)
+    let Some(session) = bookclerk_control_plane::load_upload(library, upload_id)
         .await
         .map_err(|err| fail("could not read the offer's upload", &err))?
         .filter(|session| session.state == "open")
@@ -594,7 +638,7 @@ pub(crate) async fn take_offered_copy(
     }
     // The fence checked at the commit may have lapsed while this take
     // waited: nothing is written under a lost fence.
-    let live = bookclerk_library::control_plane::upload_fence_live(library, &session)
+    let live = bookclerk_control_plane::upload_fence_live(library, &session)
         .await
         .map_err(|err| fail("could not check the offer's fence", &err))?;
     if !live {
@@ -628,12 +672,10 @@ pub(crate) async fn take_offered_copy(
         .iter()
         .map(|dest| dest.id.as_str().to_string())
         .collect();
-    let filters = bookclerk_library::control_plane::destination_filters(
-        library,
-        ids.iter().map(String::as_str),
-    )
-    .await
-    .map_err(|err| fail("could not read the destination filters", &err))?;
+    let filters =
+        bookclerk_control_plane::destination_filters(library, ids.iter().map(String::as_str))
+            .await
+            .map_err(|err| fail("could not read the destination filters", &err))?;
     destinations.set_filters(&filters);
     if !offered_pdf {
         for item in &mut destinations.items {
@@ -647,12 +689,38 @@ pub(crate) async fn take_offered_copy(
     // Checked again after the reads above, just before the acquire writes.
     // A fence lost after this check leaves the copy written, as one lost
     // mid-acquire does: the library keeps it and the commit answers lost.
-    let live = bookclerk_library::control_plane::upload_fence_live(library, &session)
+    let live = bookclerk_control_plane::upload_fence_live(library, &session)
         .await
         .map_err(|err| fail("could not check the offer's fence", &err))?;
     if !live {
         return Err(TakeRefused::FenceLost);
     }
+    // Who owns the acquire's scratch reservations.
+    let owner = match &taking_for {
+        TakeFor::Job(job_id) => (*job_id).to_string(),
+        TakeFor::Catalog(_) => upload_id.to_string(),
+    };
+    let cache_dir = cfg.download_cache_dir();
+    let staged = session
+        .files
+        .iter()
+        .fold(0u64, |total, file| total.saturating_add(file.size));
+    // From here on the files belong to the acquire, which moves them into
+    // its work directory.
+    bookclerk_acquire::move_scratch(
+        library,
+        (
+            upload_id,
+            &crate::node_api::offers::staging_dir(&paths.files_dir, upload_id),
+        ),
+        (
+            &owner,
+            &bookclerk_acquire::acquire_work_dir(&cache_dir, &title.holding_id),
+        ),
+        staged,
+    )
+    .await
+    .map_err(|err| fail("could not move the offer's scratch room", &err))?;
     let req = AcquireRequest {
         asin: title.product_id.clone(),
         holding_id: Some(title.holding_id.clone()),
@@ -665,14 +733,11 @@ pub(crate) async fn take_offered_copy(
         series_index: title.series_index.clone(),
         options,
         files_dir: paths.files_dir.clone(),
-        cache_dir: cfg.download_cache_dir(),
+        cache_dir: cache_dir.clone(),
         force: false,
         write_destinations: None,
         placement: Some(placement),
-        job_id: match &taking_for {
-            TakeFor::Job(job_id) => Some((*job_id).to_string()),
-            TakeFor::Catalog(_) => None,
-        },
+        job_id: Some(owner.clone()),
         temp_quota_bytes: Some(cfg.jobs.temp_quota_bytes),
         cancel: None,
         call_number: None,
@@ -684,19 +749,40 @@ pub(crate) async fn take_offered_copy(
             TakeFor::Job(_) => None,
             TakeFor::Catalog(writer) => Some(writer),
         },
+        // The offer was made for the edition the title sells now.
+        edition: Some(title.edition_id.clone()),
     };
     let source = NoStoreFetch {
         plugin_key: title.plugin_key.clone(),
     };
     // Boxed: the acquire future is large (see `pipeline.rs`).
-    let acquired = Box::pin(acquire_book_indexed(
-        library,
-        &destinations,
-        req,
-        None,
-        &source,
-    ))
+    let acquired = tokio::time::timeout(
+        deadline,
+        Box::pin(acquire_book_indexed(
+            library,
+            &destinations,
+            req,
+            None,
+            &source,
+        )),
+    )
     .await;
+    // Nothing of an offered copy is resumed: the branch sends it again.
+    bookclerk_acquire::clear_acquire_scratch(library, &cache_dir, &title.holding_id, Some(&owner))
+        .await;
+    let acquired: anyhow::Result<_> = match acquired {
+        Ok(acquired) => acquired.map_err(Into::into),
+        Err(_) => {
+            let message = format!(
+                "the acquire of a branch's copy was ended after {} minutes",
+                deadline.as_secs() / 60
+            );
+            // The acquire's own failure record never ran: the title would
+            // stay downloading.
+            fail_unfinished_take(library, &title, &message).await;
+            Err(anyhow::anyhow!(message))
+        }
+    };
     match acquired {
         Ok(result) => Ok(result),
         Err(err) => {
@@ -704,22 +790,73 @@ pub(crate) async fn take_offered_copy(
             // title acquired took it: the branch must not upload it again.
             // A title that cannot be read back may have been written: that
             // is never answered as not taken, so the branch does not upload
-            // over it.
+            // over it. A title whose listing sells another edition now was
+            // not written: the acquire was of the one it sold before.
             let written = library
                 .title_of_holding(holding_id)
                 .await
                 .map_or(true, |after| {
                     after.is_some_and(|after| {
-                        after.status == bookclerk_library::AcquireStatus::Acquired
+                        after.edition_id == title.edition_id
+                            && after.status == bookclerk_library::AcquireStatus::Acquired
                     })
                 });
             if written {
                 warn!(holding_id, error = %err, "the acquire failed after it took the offered copy");
                 Err(TakeRefused::Failed)
+            } else if no_room_now(&err, cfg.jobs.temp_quota_bytes) {
+                warn!(holding_id, error = %err, "other work holds the scratch room an offered copy needs; it can be taken later");
+                Err(TakeRefused::NoRoom)
             } else {
                 Err(fail("the acquire failed", &err))
             }
         }
+    }
+}
+
+/// True when `err` ended an acquire for scratch room that other work holds
+/// now, of a `quota` that would hold what it asked for by itself.
+fn no_room_now(err: &anyhow::Error, quota: u64) -> bool {
+    err.downcast_ref::<bookclerk_acquire::AcquireError>()
+        .and_then(bookclerk_acquire::AcquireError::scratch_denied)
+        .is_some_and(|denied| match denied {
+            bookclerk_source::ScratchDenied::Full { needed, .. } => *needed <= quota,
+            bookclerk_source::ScratchDenied::Unknown(_) => false,
+        })
+}
+
+/// Records `title` (as the take read it) as failed with `message` after its
+/// take was ended from outside, unless the take had already acquired it or
+/// its listing sells another edition now. A failure is logged: the title
+/// then stays downloading until the next startup reconciles it.
+async fn fail_unfinished_take(
+    library: &bookclerk_library::LibraryStore,
+    title: &bookclerk_library::AcquireTitle,
+    message: &str,
+) {
+    let holding_id = title.holding_id.as_str();
+    let recorded = async {
+        let settled = library
+            .title_of_holding(holding_id)
+            .await?
+            .is_none_or(|now| {
+                now.edition_id != title.edition_id
+                    || now.status == bookclerk_library::AcquireStatus::Acquired
+            });
+        if settled {
+            return Ok(());
+        }
+        library
+            .write_title_acquire_status(
+                title,
+                bookclerk_library::AcquireStatus::Error,
+                None,
+                Some(message),
+            )
+            .await
+    };
+    if let Err(err) = recorded.await {
+        warn!(holding_id, error = %err, "could not record an ended take as failed");
     }
 }
 
@@ -802,7 +939,7 @@ pub async fn run_acquire(
     // Local listing can build an entire inventory even with a page limit
     // of one. For a named job, probe an exact key instead.
     let (mut destinations, unreachable) = if let Some(id) = title {
-        let titles = library.acquire_titles_named(account, id).await?;
+        let titles = library.acquire_job_titles(account, id).await?;
         let Some(first) = titles.first() else {
             return Ok("nothing to acquire".into());
         };
@@ -858,7 +995,7 @@ pub async fn run_acquire(
     let lacking = if mode.force || mode.pdf_only {
         None
     } else {
-        let filters = bookclerk_library::control_plane::destination_filters(
+        let filters = bookclerk_control_plane::destination_filters(
             &library,
             destination_ids.iter().map(String::as_str),
         )
@@ -968,10 +1105,11 @@ pub async fn run_acquire(
                 anyhow::bail!("cancelled after {idx}/{total} titles (lease fence lost)");
             }
         }
-        // A title whose store ended the account's access is visited only to
-        // give a stored copy to a destination that lacks one: the store is
-        // never asked, whatever `output.multi_destination` says.
-        let stored_only = mode.copies_only || !book.downloadable();
+        // A title whose store ended the account's access, or that a branch
+        // shares and no account holds, is visited only to give a stored copy
+        // to a destination that lacks one: the store is never asked,
+        // whatever `output.multi_destination` says.
+        let stored_only = mode.copies_only || !book.downloadable() || book.held_by_branch();
         let content_source: Arc<dyn bookclerk_source::ContentSource> = if stored_only {
             Arc::new(NoStoreFetch {
                 plugin_key: book.plugin_key.clone(),
@@ -1048,7 +1186,7 @@ pub async fn run_acquire(
         // and the set stays fixed through this title's retries. A stored
         // filter that cannot be read fails the job rather than writing where
         // it said not to.
-        let filters = bookclerk_library::control_plane::destination_filters(
+        let filters = bookclerk_control_plane::destination_filters(
             &library,
             destination_ids.iter().map(String::as_str),
         )
@@ -1086,7 +1224,15 @@ pub async fn run_acquire(
             metadata: metadata.clone(),
             library_copies: library_copies.clone(),
             destination_keys: bookclerk_acquire::DestinationKeys::default(),
-            record_as: None,
+            // Another copy of a branch's delivery stays known as that.
+            record_as: if book.held_by_branch() {
+                library.delivery_writer(&book.edition_id).await?
+            } else {
+                None
+            },
+            // The one the title sells when its turn comes: the list was read
+            // before the run's first download.
+            edition: None,
         };
         let mut attempts = 0u32;
         loop {
@@ -1378,7 +1524,7 @@ pub async fn run_convert(
         .iter()
         .map(|dest| dest.id.as_str().to_string())
         .collect();
-    let filters = bookclerk_library::control_plane::destination_filters(
+    let filters = bookclerk_control_plane::destination_filters(
         &library,
         destination_ids.iter().map(String::as_str),
     )
@@ -1464,6 +1610,7 @@ async fn convert_titles(
             library_copies: bookclerk_acquire::LibraryCopySource::default(),
             destination_keys: bookclerk_acquire::DestinationKeys::default(),
             record_as: None,
+            edition: None,
         };
         match bookclerk_acquire::convert_copy(&library, destinations, req, copy).await {
             Ok(result) if result.matched_existing => {
@@ -1781,8 +1928,9 @@ fn acquire_mode_includes(
 ) -> bool {
     // A holding whose store ended the account's access is never downloaded,
     // even when forced; an acquired copy of it may still be given to a
-    // destination that lacks one (the run's `lacking` revisit).
-    if !title.downloadable() {
+    // destination that lacks one (the run's `lacking` revisit). So is one
+    // only a branch holds.
+    if !title.downloadable() || title.held_by_branch() {
         false
     } else if mode.pdf_only {
         mode.force || title.pdf_status != AcquireStatus::Acquired
@@ -1834,7 +1982,7 @@ async fn without_missing_copies(
 /// that pass `wanted`, in title order.
 ///
 /// One title is a lookup by its ids
-/// ([`bookclerk_library::LibraryStore::acquire_titles_named`]); otherwise
+/// ([`bookclerk_library::LibraryStore::acquire_job_titles`]); otherwise
 /// the holdings are read in keyset pages
 /// ([`bookclerk_library::LibraryStore::acquire_titles_page`]) and only the
 /// titles `wanted` keeps are held, so no read loads the whole library at
@@ -1852,7 +2000,7 @@ async fn acquire_candidates(
 ) -> bookclerk_library::Result<Vec<AcquireTitle>> {
     let mut targets = Vec::new();
     if let Some(title) = title {
-        let titles = library.acquire_titles_named(account, title).await?;
+        let titles = library.acquire_job_titles(account, title).await?;
         targets = select_candidates(library, titles, &wanted, lacking).await?;
     } else {
         let mut after = None;
@@ -2016,8 +2164,7 @@ async fn record_unreachable_copies(
     }
     let mut filters = std::collections::BTreeMap::new();
     for (id, _) in unreachable {
-        let one =
-            bookclerk_library::control_plane::destination_filters(library, [id.as_str()]).await?;
+        let one = bookclerk_control_plane::destination_filters(library, [id.as_str()]).await?;
         filters.extend(one);
     }
     let copies = library
@@ -2059,6 +2206,7 @@ mod tests {
             TakeRefused::UnknownTitle,
             TakeRefused::NoDestination,
             TakeRefused::NotTaken,
+            TakeRefused::NoRoom,
             TakeRefused::Failed,
             TakeRefused::EditionAcquired,
             TakeRefused::FenceLost,
@@ -2071,12 +2219,38 @@ mod tests {
                 "unknown_title",
                 "no_destination",
                 "copy_not_taken",
+                "staging_full",
                 "take_failed",
                 "edition_acquired",
                 "fence_lost",
                 "edition_changed",
             ]
         );
+    }
+
+    /// Only room that other work holds is worth waiting for: a copy that
+    /// needs more than the whole quota never fits.
+    #[test]
+    fn a_take_waits_only_for_room_others_hold() {
+        use bookclerk_acquire::AcquireError;
+        use bookclerk_source::ScratchDenied;
+        let ended = |denied: ScratchDenied| {
+            anyhow::Error::from(AcquireError::Other(
+                anyhow::Error::new(denied).context("packaging"),
+            ))
+        };
+        let full = |needed| ScratchDenied::Full { limit: 10, needed };
+        assert!(no_room_now(&ended(full(100)), 100));
+        assert!(!no_room_now(&ended(full(101)), 100));
+        assert!(!no_room_now(
+            &ended(ScratchDenied::Unknown("offline".into())),
+            100
+        ));
+        assert!(!no_room_now(&anyhow::anyhow!("failed"), 100));
+        assert!(!no_room_now(
+            &AcquireError::NoDestinationAccepts.into(),
+            100
+        ));
     }
 
     /// A paced run sorts pending audio first, missing PDFs of acquired
@@ -2101,7 +2275,7 @@ mod tests {
     #[tokio::test]
     async fn no_installed_provider_is_preferred() {
         let files = tempfile::tempdir().unwrap();
-        let (state, _library) = crate::node_api::tests::test_state(&files).await;
+        let (state, _library) = crate::test_support::test_state(&files).await;
         assert!(metadata_provider_keys(&state).await.is_empty());
         // A second admission within the window reuses that discovery.
         assert!(cached_provider_keys(std::time::Instant::now()).is_some());
@@ -2528,7 +2702,7 @@ mod tests {
             download: bookclerk_source::DownloadOptions::default(),
             cache_dir: tmp.path().join("cache"),
             files_dir: tmp.path().join("files"),
-            max_cache_bytes: None,
+            budget: None,
             cancel: None,
             resume_dir: None,
         };
@@ -2673,6 +2847,7 @@ mod tests {
             library_copies: bookclerk_acquire::LibraryCopySource::default(),
             destination_keys: bookclerk_acquire::DestinationKeys::default(),
             record_as: None,
+            edition: None,
         };
         let no_store = NoStoreFetch {
             plugin_key: "audible".into(),
@@ -2777,12 +2952,110 @@ mod tests {
         assert_eq!(copies[0].destination, "local");
     }
 
+    /// A title only a branch holds: its due copy retry is queued under the
+    /// branch's holding, and the run makes the missing copy from the one the
+    /// library stores, recorded as that branch's delivery too, without
+    /// asking a store (#1641).
+    #[tokio::test]
+    async fn a_branch_held_titles_missing_copy_is_retried() {
+        let store = test_store().await;
+        let book = book_with(
+            &store,
+            AcquireStatus::Acquired,
+            Some("A/Test.m4b"),
+            AcquireStatus::NotAcquired,
+            None,
+            "book",
+        )
+        .await;
+        // The account's holding becomes a branch's node holding.
+        use sea_orm::ConnectionTrait as _;
+        for sql in [
+            "INSERT INTO nodes (node_id, library_id, created_at, incarnation, \
+               heartbeat_at, software_version, schema_state, compatible) VALUES \
+               ('branch-1', 'c1', '2026-01-01T00:00:00Z', 'i', \
+                '2026-01-01T00:00:00Z', 'v', 's', 1)"
+                .to_string(),
+            format!(
+                "UPDATE holdings SET holder = 'node:branch-1', holder_kind = 'node', \
+                   plugin_key = NULL, account_id = NULL, node_id = 'branch-1', \
+                   share_ref = 'audible:B00TEST' WHERE id = '{}'",
+                book.holding_id
+            ),
+        ] {
+            store.db().execute_unprepared(&sql).await.unwrap();
+        }
+        let owner = bookclerk_library::FileOwner::Edition(book.edition_id.clone());
+        let delivery = bookclerk_library::AcquireWriter::for_offer("offer-1");
+        store
+            .record_run_edition_file(
+                "local",
+                "A/Test.m4b",
+                &owner,
+                bookclerk_library::FileRole::Audio,
+                None,
+                None,
+                &delivery,
+            )
+            .await
+            .unwrap();
+        store
+            .set_copy_stored(&book.edition_id, "local", "A/Test.m4b")
+            .await
+            .unwrap();
+        assert_eq!(
+            store.delivery_writer(&book.edition_id).await.unwrap(),
+            Some(delivery)
+        );
+        let titles = store
+            .acquire_job_titles(None, &book.holding_id)
+            .await
+            .unwrap();
+        assert_eq!(titles.len(), 1, "a queued retry finds the title");
+        assert!(titles[0].held_by_branch());
+        assert!(
+            !acquire_mode_includes(&titles[0], AcquireMode::default(), true, true),
+            "never downloaded"
+        );
+        assert!(store
+            .acquire_job_titles(Some("user-1"), &book.holding_id)
+            .await
+            .unwrap()
+            .is_empty());
+        let tmp = tempfile::tempdir().unwrap();
+        let destinations = two_destinations(tmp.path());
+        assert!(
+            revisited(&store, &titles[0], &destinations, chrono::Utc::now()).await,
+            "the second destination lacks the copy"
+        );
+        let retried: Vec<_> = store
+            .stored_titles_of_edition(&book.edition_id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|title| title.holding_id)
+            .collect();
+        assert_eq!(retried, std::slice::from_ref(&book.holding_id));
+        // An acquire of this library's own among the files leaves the next
+        // copy its own too.
+        store
+            .record_edition_file(
+                "second",
+                "A/Test.m4b",
+                &owner,
+                bookclerk_library::FileRole::Audio,
+            )
+            .await
+            .unwrap();
+        assert_eq!(store.delivery_writer(&book.edition_id).await.unwrap(), None);
+    }
+
     /// A due copy retry queues one acquire naming a title of its edition;
     /// a retry that is not due yet queues nothing.
     #[tokio::test]
     async fn a_due_copy_retry_queues_an_acquire_for_its_edition() {
         let files = tempfile::tempdir().unwrap();
-        let (state, store) = crate::node_api::tests::test_state(&files).await;
+        let (state, store) = crate::test_support::test_state(&files).await;
         let book = book_with(
             &store,
             AcquireStatus::Acquired,
@@ -3143,7 +3416,7 @@ mod tests {
     /// counts as node-bound.
     #[tokio::test]
     async fn acquire_routes_to_local_outputs_from_the_instance_list() {
-        use bookclerk_library::control_plane::{
+        use bookclerk_control_plane::{
             create_plugin_instance, ensure_plugin_deployment, resolve_job_requirements,
             ConfigActor, DesiredState,
         };

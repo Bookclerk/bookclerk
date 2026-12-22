@@ -1,0 +1,2123 @@
+//! Branches of branches on the library side: titles a branch shares land
+//! as its owner's, deduplicated by provenance, store and product id; a
+//! stale fence, a branch that stopped sharing, left or is no longer
+//! trusted records nothing; titles the library already holds for that
+//! user are not echoed back; a full pass withdraws what it no longer
+//! names; and catalog offers commit only under the live fence.
+
+use bookclerk_node_proto::{
+    CatalogFile, CatalogMetadata, CatalogRef, CatalogTitle, CopyRole, OfferedFile, CATALOG_ITEM,
+};
+use sea_orm::{ActiveModelTrait, ActiveValue::Set};
+
+use super::*;
+use crate::entities::{node_credentials, nodes};
+use crate::master_key::master_key_test_lock_async;
+use crate::models::UserRole;
+use crate::store::{FileRole, LibraryStore, NewBook};
+use crate::*;
+
+const PLUGIN: &str = "path:file:///tmp/store#store";
+const BRANCH: &str = "branch-b";
+
+async fn store_in(dir: &std::path::Path) -> LibraryStore {
+    let db = bookclerk_plugin_database_sqlite::open(&dir.join("library.db"))
+        .await
+        .expect("open sqlite file");
+    crate::apply_host_schema(&db).await.expect("schema");
+    crate::configure_master_key(dir).expect("master key");
+    LibraryStore::from_connection(db)
+}
+
+async fn add_node(store: &LibraryStore, node_id: &str, kind: &str, owner: Option<i64>) {
+    let now = chrono::Utc::now().to_rfc3339();
+    nodes::ActiveModel {
+        node_id: Set(node_id.into()),
+        library_id: Set("library".into()),
+        created_at: Set(now.clone()),
+        incarnation: Set("test".into()),
+        heartbeat_at: Set(now.clone()),
+        software_version: Set("1.0.0".into()),
+        schema_state: Set("current".into()),
+        compatible: Set(1),
+        target: Set(String::new()),
+        labels_json: Set("[]".into()),
+        kind: Set(kind.into()),
+        owner_user_id: Set(owner),
+        ..Default::default()
+    }
+    .insert(store.db())
+    .await
+    .unwrap();
+    if kind == "branch" {
+        node_credentials::ActiveModel {
+            node_id: Set(node_id.into()),
+            sign_public_key: Set(vec![1; 32]),
+            box_public_key: Set(vec![2; 32]),
+            link_id: Set(format!("link-{node_id}")),
+            enrolled_at: Set(now),
+            revoked_at: Set(None),
+            last_connected_at: Set(None),
+        }
+        .insert(store.db())
+        .await
+        .unwrap();
+    }
+}
+
+/// An owner library with a member who owns the branch node.
+async fn world(dir: &std::path::Path) -> (LibraryStore, i64) {
+    let store = store_in(dir).await;
+    let member = store
+        .create_user(UserRole::Member, Some("Riley"), None)
+        .await
+        .unwrap();
+    add_node(&store, BRANCH, "branch", Some(member.id)).await;
+    (store, member.id)
+}
+
+fn title(product: &str, size: u64) -> CatalogTitle {
+    let key = format!("Author/{product}/{product}.m4b");
+    CatalogTitle {
+        store: "audible".into(),
+        product_id: product.into(),
+        marketplace: "us".into(),
+        metadata: CatalogMetadata {
+            title: format!("Title {product}"),
+            authors: Some("Author".into()),
+            ..CatalogMetadata::default()
+        },
+        primary_key: key.clone(),
+        pdf_key: None,
+        files: vec![CatalogFile {
+            key,
+            size,
+            content_type: Some("audio/mp4".into()),
+            version: None,
+        }],
+    }
+}
+
+fn reference(product: &str) -> CatalogRef {
+    CatalogRef {
+        store: "audible".into(),
+        product_id: product.into(),
+        marketplace: "us".into(),
+    }
+}
+
+/// The manifest digest `branch`'s holding of `reference` shares here, as
+/// the branch would send it with its offer (empty when none).
+async fn shared_digest(store: &LibraryStore, branch: &str, reference: &CatalogRef) -> String {
+    find_holdings()
+        .filter(holdings::Column::HolderKind.eq("node"))
+        .filter(holdings::Column::NodeId.eq(branch))
+        .filter(holdings::Column::ShareRef.eq(share_ref(reference)))
+        .one(store.db())
+        .await
+        .unwrap()
+        .and_then(|row| row.share_digest)
+        .unwrap_or_default()
+}
+
+async fn open(store: &LibraryStore, share: bool, include: bool) -> CatalogSessionOpened {
+    match begin_catalog(store, BRANCH, share, include).await.unwrap() {
+        CatalogBegin::Opened(opened) => opened,
+        other => panic!("expected a session: {other:?}"),
+    }
+}
+
+async fn accepted(
+    store: &LibraryStore,
+    fence: i64,
+    cursor: &str,
+    done: bool,
+    titles: &[CatalogTitle],
+) -> (u64, u64, Vec<CatalogRef>) {
+    match accept_catalog_batch(store, BRANCH, fence, cursor, done, titles)
+        .await
+        .unwrap()
+    {
+        CatalogAccept::Accepted {
+            upserted,
+            skipped,
+            wanted,
+        } => (upserted, skipped, wanted),
+        other => panic!("expected the batch accepted: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn shared_titles_land_as_the_branch_owners_and_deduplicate() {
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, member) = world(dir.path()).await;
+
+    let session = open(&store, true, true).await;
+    assert_eq!(session.fence, 1);
+    assert_eq!(session.cursor, "");
+    let (upserted, skipped, wanted) = accepted(
+        &store,
+        session.fence,
+        "c1",
+        false,
+        &[title("p1", 10), title("p2", 20)],
+    )
+    .await;
+    assert_eq!((upserted, skipped), (2, 0));
+    assert_eq!(wanted, vec![reference("p1"), reference("p2")]);
+
+    // The same titles again: still one row each.
+    accepted(&store, session.fence, "c2", false, &[title("p1", 10)]).await;
+    let rows = list_branch_titles(&store, Some(BRANCH), 100).await.unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in &rows {
+        assert_eq!(row.owner_user_id, Some(member), "attributed to the owner");
+        assert_eq!(row.provenance, format!("node:{BRANCH}"));
+        assert!(!row.delivered);
+    }
+
+    // Reopening resumes after the cursor and asks again for the files.
+    let again = open(&store, true, true).await;
+    assert_eq!(again.fence, 2);
+    assert_eq!(again.cursor, "c2");
+    let mut wanted = again.wanted.clone();
+    wanted.sort();
+    assert_eq!(wanted, vec![reference("p1"), reference("p2")]);
+    // A batch under the old fence is lost and writes nothing.
+    assert_eq!(
+        accept_catalog_batch(&store, BRANCH, 1, "c3", false, &[title("p3", 1)])
+            .await
+            .unwrap(),
+        CatalogAccept::Lost
+    );
+    assert_eq!(
+        list_branch_titles(&store, Some(BRANCH), 100)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+/// One product sold in two marketplaces is two titles: both are recorded
+/// and asked for, each under its own reference, and an offer names the
+/// one it delivers.
+#[tokio::test]
+async fn a_second_marketplace_copy_of_a_product_is_its_own_title() {
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _member) = world(dir.path()).await;
+    let session = open(&store, true, true).await;
+    let mut uk = title("p1", 11);
+    uk.marketplace = "uk".into();
+    uk.primary_key = "Author/p1 (uk)/p1.m4b".into();
+    uk.files[0].key = uk.primary_key.clone();
+    let uk_ref = CatalogRef {
+        marketplace: "uk".into(),
+        ..reference("p1")
+    };
+    let (upserted, skipped, wanted) = accepted(
+        &store,
+        session.fence,
+        "c1",
+        false,
+        &[title("p1", 10), uk.clone()],
+    )
+    .await;
+    assert_eq!((upserted, skipped), (2, 0));
+    let mut wanted = wanted;
+    wanted.sort();
+    assert_eq!(wanted, vec![uk_ref.clone(), reference("p1")]);
+    assert_eq!(
+        list_branch_titles(&store, Some(BRANCH), 100)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    let again = open(&store, true, true).await;
+    let mut wanted = again.wanted.clone();
+    wanted.sort();
+    assert_eq!(wanted, vec![uk_ref.clone(), reference("p1")]);
+    // The offer of the UK copy names the UK title.
+    assert!(matches!(
+        grant_catalog_offer(
+            &store,
+            BRANCH,
+            again.fence,
+            "shared-node",
+            &uk_ref,
+            &shared_digest(&store, BRANCH, &uk_ref).await,
+            &local_files(&[uk.primary_key.as_str()]),
+        )
+        .await
+        .unwrap(),
+        UploadGrant::Granted { .. }
+    ));
+}
+
+/// A share reference names the marketplace only when there is one, and
+/// a product id holding `:` or `@` reads back whole.
+#[test]
+fn share_refs_round_trip() {
+    for reference in [
+        reference("p1"),
+        CatalogRef {
+            marketplace: String::new(),
+            ..reference("p1")
+        },
+        CatalogRef {
+            product_id: "urn:isbn:978@1".into(),
+            ..reference("p1")
+        },
+    ] {
+        assert_eq!(split_share_ref(&share_ref(&reference)), reference);
+    }
+    assert_eq!(
+        share_ref(&CatalogRef {
+            marketplace: String::new(),
+            ..reference("p1")
+        }),
+        "audible:p1",
+        "a title without a marketplace keeps the earlier form"
+    );
+    assert_eq!(share_ref(&reference("p1")), "audible@us:p1");
+}
+
+/// A limited listing is a prefix of the full listing (by holding id).
+#[tokio::test]
+async fn branch_title_limits_are_prefixes_of_the_full_listing() {
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _member) = world(dir.path()).await;
+    let session = open(&store, true, true).await;
+    accepted(
+        &store,
+        session.fence,
+        "c1",
+        false,
+        &[title("p3", 30), title("p1", 10), title("p2", 20)],
+    )
+    .await;
+    let products = |rows: Vec<BranchTitle>| -> Vec<String> {
+        rows.into_iter().map(|row| row.product_id).collect()
+    };
+    let full = products(list_branch_titles(&store, Some(BRANCH), 100).await.unwrap());
+    let mut sorted = full.clone();
+    sorted.sort();
+    assert_eq!(sorted, ["p1", "p2", "p3"]);
+    for limit in 1..=4u64 {
+        let page = products(
+            list_branch_titles(&store, Some(BRANCH), limit)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(page, full[..usize::try_from(limit).unwrap().min(3)]);
+    }
+}
+
+#[tokio::test]
+async fn only_a_trusted_branch_may_share() {
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, member) = world(dir.path()).await;
+    add_node(&store, "shared_branch", "shared", Some(member)).await;
+    for node in ["shared_branch", "nobody"] {
+        assert_eq!(
+            begin_catalog(&store, node, true, true).await.unwrap(),
+            CatalogBegin::Refused("not_a_branch"),
+            "{node}"
+        );
+    }
+    let session = open(&store, true, true).await;
+    // A malformed title refuses the whole batch.
+    let mut bad = title("p2", 1);
+    bad.primary_key = "elsewhere.m4b".into();
+    assert_eq!(
+        accept_catalog_batch(
+            &store,
+            BRANCH,
+            session.fence,
+            "c",
+            false,
+            &[title("p1", 1), bad]
+        )
+        .await
+        .unwrap(),
+        CatalogAccept::Refused("invalid_manifest")
+    );
+    assert_eq!(
+        accept_catalog_batch(
+            &store,
+            BRANCH,
+            session.fence,
+            "c",
+            false,
+            &[title("p1", 1), title("p1", 1)]
+        )
+        .await
+        .unwrap(),
+        CatalogAccept::Refused("duplicate_title")
+    );
+    assert!(list_branch_titles(&store, None, 10)
+        .await
+        .unwrap()
+        .is_empty());
+    // A disabled owner makes the fence useless.
+    store
+        .set_user_status(member, crate::models::UserStatus::Disabled)
+        .await
+        .unwrap();
+    assert_eq!(
+        accept_catalog_batch(&store, BRANCH, session.fence, "c", false, &[title("p1", 1)])
+            .await
+            .unwrap(),
+        CatalogAccept::Lost
+    );
+}
+
+/// Records `product` as a book of this library on an account `member`
+/// owns, so a branch of theirs naming it is not echoed back.
+async fn hold_for(store: &LibraryStore, member: i64, product: &str) {
+    store
+        .upsert_account(PLUGIN, "riley-acct", "us", None, true, "audible")
+        .await
+        .unwrap();
+    let identity = store
+        .ensure_local_portal_identity(member, None)
+        .await
+        .unwrap();
+    store
+        .link_account(identity.id, PLUGIN, "riley-acct", "test")
+        .await
+        .unwrap();
+    store
+        .scope(PLUGIN, "audible")
+        .upsert_book(&NewBook {
+            product_id: product.into(),
+            plugin_key: PLUGIN.into(),
+            source: "audible".into(),
+            account_id: "riley-acct".into(),
+            asin: None,
+            isbn: None,
+            marketplace: "us".into(),
+            title: product.into(),
+            authors: None,
+            narrators: None,
+            series: None,
+            series_index: None,
+            series_asin: None,
+            purchased_at: None,
+            publisher: None,
+            length_minutes: None,
+            is_abridged: false,
+            content_kind: "book".into(),
+            categories: None,
+            subtitle: None,
+            published_at: None,
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_title_the_library_holds_for_that_user_is_not_echoed_back() {
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, member) = world(dir.path()).await;
+    hold_for(&store, member, "mine").await;
+    let session = open(&store, true, true).await;
+    let (upserted, skipped, wanted) = accepted(
+        &store,
+        session.fence,
+        "c",
+        false,
+        &[title("mine", 1), title("theirs", 1)],
+    )
+    .await;
+    assert_eq!((upserted, skipped), (1, 1));
+    assert_eq!(wanted, vec![reference("theirs")]);
+    let rows = list_branch_titles(&store, None, 10).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].product_id, "theirs");
+}
+
+/// A title a full pass skips because the library now holds it for the
+/// branch's owner is still one the branch names: its holding is not
+/// withdrawn as if the branch had dropped it.
+#[tokio::test]
+async fn a_full_pass_does_not_withdraw_a_title_it_skips_as_held_here() {
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, member) = world(dir.path()).await;
+    let first = open(&store, true, true).await;
+    accepted(
+        &store,
+        first.fence,
+        "c",
+        true,
+        &[title("held", 1), title("gone", 1)],
+    )
+    .await;
+    hold_for(&store, member, "held").await;
+    // A new pass from the start names "held" again (skipped as held
+    // here) but no longer "gone".
+    let second = open(&store, true, false).await;
+    assert_eq!(second.cursor, "");
+    let (upserted, skipped, _) =
+        accepted(&store, second.fence, "c", true, &[title("held", 1)]).await;
+    assert_eq!((upserted, skipped), (0, 1));
+    let rows = list_branch_titles(&store, None, 10).await.unwrap();
+    let products: Vec<&str> = rows.iter().map(|row| row.product_id.as_str()).collect();
+    assert_eq!(products, ["held"], "only the title no longer named went");
+}
+
+#[tokio::test]
+async fn stopping_sharing_or_leaving_removes_the_branchs_holdings() {
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _member) = world(dir.path()).await;
+    let session = open(&store, true, true).await;
+    accepted(&store, session.fence, "c", false, &[title("p1", 1)]).await;
+
+    let stopped = open(&store, false, true).await;
+    assert!(stopped.wanted.is_empty());
+    assert!(list_branch_titles(&store, None, 10)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(removed_events(&store).await, 1);
+    // While sharing is off, nothing new is recorded.
+    assert_eq!(
+        accept_catalog_batch(&store, BRANCH, stopped.fence, "c", false, &[title("p2", 1)])
+            .await
+            .unwrap(),
+        CatalogAccept::Lost
+    );
+
+    // Sharing again restores the title the branch names again.
+    let resumed = open(&store, true, true).await;
+    assert_eq!(resumed.cursor, "", "a settings change restarts the pass");
+    accepted(&store, resumed.fence, "c", false, &[title("p1", 1)]).await;
+    assert_eq!(
+        branch_title_counts(&store, BRANCH).await.unwrap(),
+        BranchTitleCounts {
+            shared: 1,
+            delivered: 0,
+            detached: 0,
+        }
+    );
+
+    // Leaving removes everything it shared.
+    assert!(super::super::record_node_left(&store, BRANCH)
+        .await
+        .unwrap());
+    assert!(list_branch_titles(&store, None, 10)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(removed_events(&store).await, 2);
+    // A retried leave finds the credential revoked and redoes only the
+    // idempotent cleanup; an unknown node is still answered false.
+    assert!(!super::super::record_node_left(&store, BRANCH)
+        .await
+        .unwrap());
+    assert!(!super::super::record_node_left(&store, "no-such-node")
+        .await
+        .unwrap());
+    assert_eq!(
+        begin_catalog(&store, BRANCH, true, true).await.unwrap(),
+        CatalogBegin::Refused("not_a_branch")
+    );
+    // No files arrived, so nothing was left behind to forget.
+    assert_eq!(
+        remove_detached_branch_titles(&store, Some(BRANCH))
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+/// `holding_removed` events published so far.
+async fn removed_events(store: &LibraryStore) -> usize {
+    crate::entities::domain_events::Entity::find()
+        .filter(crate::entities::domain_events::Column::EventType.eq(crate::store::HOLDING_REMOVED))
+        .count(store.db())
+        .await
+        .unwrap()
+        .try_into()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_full_pass_withdraws_what_it_no_longer_names() {
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _member) = world(dir.path()).await;
+    let first = open(&store, true, true).await;
+    accepted(
+        &store,
+        first.fence,
+        "c",
+        true,
+        &[title("own", 1), title("from-below", 1)],
+    )
+    .await;
+    // "Include books from my own branches" turned off: a new pass from
+    // the start names only the branch's own title.
+    let second = open(&store, true, false).await;
+    assert_eq!(second.cursor, "");
+    accepted(&store, second.fence, "c", true, &[title("own", 1)]).await;
+    let rows = list_branch_titles(&store, None, 10).await.unwrap();
+    let products: Vec<&str> = rows.iter().map(|row| row.product_id.as_str()).collect();
+    assert_eq!(products, ["own"]);
+    assert_eq!(removed_events(&store).await, 1);
+}
+
+/// A batch of `p1` and `p2`, read and checked under `fence` but not yet
+/// written.
+async fn prepared_batch(store: &LibraryStore, fence: i64) -> PreparedCatalogBatch {
+    match prepare_catalog_batch(
+        store,
+        BRANCH,
+        fence,
+        "b",
+        true,
+        &[title("p1", 1), title("p2", 1)],
+    )
+    .await
+    .unwrap()
+    {
+        Ok(prepared) => prepared,
+        Err(other) => panic!("expected a prepared batch: {other:?}"),
+    }
+}
+
+/// A batch read under a live fence whose branch stops sharing or leaves
+/// before it is written records nothing: the branch holds nothing here
+/// afterwards, and the cursor does not move.
+#[tokio::test]
+async fn a_batch_overtaken_by_a_detach_records_nothing() {
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _member) = world(dir.path()).await;
+    let session = open(&store, true, true).await;
+    accepted(&store, session.fence, "a", false, &[title("p1", 1)]).await;
+
+    // Sharing turned off between the read and the write.
+    let prepared = prepared_batch(&store, session.fence).await;
+    open(&store, false, true).await;
+    assert_eq!(
+        apply_catalog_batch(&store, BRANCH, session.fence, prepared)
+            .await
+            .unwrap(),
+        CatalogAccept::Lost
+    );
+    assert!(list_branch_titles(&store, None, 10)
+        .await
+        .unwrap()
+        .is_empty());
+
+    // The branch left between the read and the write.
+    let resumed = open(&store, true, true).await;
+    accepted(&store, resumed.fence, "a", false, &[title("p1", 1)]).await;
+    let prepared = prepared_batch(&store, resumed.fence).await;
+    assert!(super::super::record_node_left(&store, BRANCH)
+        .await
+        .unwrap());
+    assert_eq!(
+        apply_catalog_batch(&store, BRANCH, resumed.fence, prepared)
+            .await
+            .unwrap(),
+        CatalogAccept::Lost
+    );
+    assert!(list_branch_titles(&store, None, 10)
+        .await
+        .unwrap()
+        .is_empty());
+    let node = nodes::Entity::find_by_id(BRANCH.to_string())
+        .one(store.db())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(node.catalog_cursor, "a", "the cursor did not move");
+    assert!(
+        node.catalog_pass_started_at.is_some(),
+        "the pass did not end"
+    );
+}
+
+/// Sessions resume after a completed pass, but a day after it the library
+/// asks for a full pass again, so titles a branch no longer has are
+/// withdrawn; a pass still under way is never restarted.
+#[tokio::test]
+async fn a_full_pass_is_asked_for_again_a_day_later() {
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _member) = world(dir.path()).await;
+    let first = open(&store, true, true).await;
+    accepted(&store, first.fence, "a", false, &[title("gone", 1)]).await;
+    // Under way: a reconnect resumes it.
+    assert_eq!(open(&store, true, true).await.cursor, "a");
+    let resumed = open(&store, true, true).await;
+    accepted(&store, resumed.fence, "b", true, &[]).await;
+    assert_eq!(open(&store, true, true).await.cursor, "b");
+
+    let long_ago = (chrono::Utc::now() - FULL_CATALOG_PASS_EVERY - chrono::Duration::minutes(1))
+        .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+    nodes::Entity::update_many()
+        .col_expr(
+            nodes::Column::CatalogFullPassAt,
+            sea_orm::sea_query::Expr::value(long_ago),
+        )
+        .filter(nodes::Column::NodeId.eq(BRANCH))
+        .exec(store.db())
+        .await
+        .unwrap();
+    let full = open(&store, true, true).await;
+    assert_eq!(full.cursor, "", "a day later the pass starts over");
+    accepted(&store, full.fence, "c", true, &[]).await;
+    assert!(list_branch_titles(&store, None, 10)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(open(&store, true, true).await.cursor, "c");
+}
+
+#[tokio::test]
+async fn a_catalog_offer_commits_only_under_the_live_fence() {
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _member) = world(dir.path()).await;
+    let session = open(&store, true, true).await;
+    accepted(&store, session.fence, "c", false, &[title("p1", 3)]).await;
+    let key = "Author/p1/p1.m4b";
+    let digest = shared_digest(&store, BRANCH, &reference("p1")).await;
+    let grant = |files: Vec<OfferedFile>, fence: i64| {
+        let store = store.clone();
+        let digest = digest.clone();
+        async move {
+            grant_catalog_offer(
+                &store,
+                BRANCH,
+                fence,
+                "shared-node",
+                &reference("p1"),
+                &digest,
+                &files,
+            )
+            .await
+            .unwrap()
+        }
+    };
+    // Files read as another manifest than the one shared wait until the
+    // branch lists the title again.
+    assert!(matches!(
+        grant_catalog_offer(
+            &store,
+            BRANCH,
+            session.fence,
+            "shared-node",
+            &reference("p1"),
+            "another-manifest",
+            &local_files(&[key]),
+        )
+        .await
+        .unwrap(),
+        UploadGrant::Refused("manifest_changed")
+    ));
+    assert!(matches!(
+        grant(Vec::new(), session.fence).await,
+        UploadGrant::Refused("invalid_files")
+    ));
+    assert!(matches!(
+        grant(local_files(&[key]), session.fence + 1).await,
+        UploadGrant::Lost
+    ));
+    assert!(matches!(
+        grant_catalog_offer(
+            &store,
+            BRANCH,
+            session.fence,
+            "shared-node",
+            &reference("nope"),
+            &digest,
+            &local_files(&[key]),
+        )
+        .await
+        .unwrap(),
+        UploadGrant::Refused("unknown_title")
+    ));
+    let UploadGrant::Granted {
+        upload_id, token, ..
+    } = grant(local_files(&[key]), session.fence).await
+    else {
+        panic!("expected a grant");
+    };
+    let upload = authorize_upload(&store, &upload_id, &token, false)
+        .await
+        .unwrap()
+        .expect("the token opens the upload");
+    assert!(upload.is_catalog());
+    assert_eq!(upload.job_id, CATALOG_ITEM);
+    assert!(upload_fence_live(&store, &upload).await.unwrap());
+    assert!(record_upload_file(&store, &upload_id, 0).await.unwrap());
+    take_offer(&store, &upload_id, &[key]).await;
+    assert_eq!(
+        commit_copy_offer(&store, &upload_id).await.unwrap(),
+        UploadCommit::Committed
+    );
+    let rows = list_branch_titles(&store, None, 10).await.unwrap();
+    assert!(rows[0].delivered, "the files arrived");
+    let edition = store
+        .edition_of_holding(&rows[0].uuid)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(pending_deliveries(&store, BRANCH, 10)
+        .await
+        .unwrap()
+        .is_empty());
+
+    // A second offer whose fence moves on before the commit is lost.
+    accepted(&store, session.fence, "c", false, &[title("p1", 5)]).await;
+    let UploadGrant::Granted { upload_id, .. } = grant_catalog_offer(
+        &store,
+        BRANCH,
+        session.fence,
+        "shared-node",
+        &reference("p1"),
+        &shared_digest(&store, BRANCH, &reference("p1")).await,
+        &local_files(&[key]),
+    )
+    .await
+    .unwrap() else {
+        panic!("expected a grant");
+    };
+    assert!(record_upload_file(&store, &upload_id, 0).await.unwrap());
+    let reopened = open(&store, true, true).await;
+    assert_eq!(reopened.wanted, vec![reference("p1")]);
+    assert_eq!(
+        commit_copy_offer(&store, &upload_id).await.unwrap(),
+        UploadCommit::Lost
+    );
+    assert!(!list_branch_titles(&store, None, 10).await.unwrap()[0].delivered);
+
+    // Once the branch stops sharing, the files it delivered are entries
+    // the owner may forget; the files themselves stay.
+    open(&store, false, true).await;
+    assert_eq!(
+        branch_title_counts(&store, BRANCH).await.unwrap(),
+        BranchTitleCounts {
+            shared: 0,
+            delivered: 0,
+            detached: 1,
+        }
+    );
+    assert_eq!(
+        store
+            .edition_acquisition(&edition)
+            .await
+            .unwrap()
+            .map(|row| row.status),
+        Some(crate::models::AcquireStatus::Acquired)
+    );
+    assert_eq!(
+        remove_detached_branch_titles(&store, None).await.unwrap(),
+        1
+    );
+    assert_eq!(
+        branch_title_counts(&store, BRANCH).await.unwrap().detached,
+        0
+    );
+    // With no file on record, the edition is no longer acquired here: a
+    // branch sharing it again is asked for its files.
+    assert_eq!(store.edition_acquisition(&edition).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn ancestry_lists_this_library_then_every_parent_and_refuses_cycles() {
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(dir.path()).await;
+    assert!(library_ancestry(&store).await.unwrap().is_empty());
+    assert_eq!(join_cycle(&store, &["x".into()]).await.unwrap(), None);
+    super::super::align_library_root(&store, dir.path(), None)
+        .await
+        .unwrap();
+    let own = super::super::load_library_row(&store)
+        .await
+        .unwrap()
+        .unwrap()
+        .library_id;
+    assert_eq!(library_ancestry(&store).await.unwrap(), vec![own.clone()]);
+    record_library_link(
+        &store,
+        &NewLibraryLink {
+            parent_library_id: "parent".into(),
+            owner_origin: "https://parent.example".into(),
+            remote_node_id: "node-1".into(),
+            spki_pin: None,
+        },
+        &LibraryLinkKeys::generate(),
+    )
+    .await
+    .unwrap();
+    set_library_link_ancestry(&store, "parent", &["parent".into(), "root".into()])
+        .await
+        .unwrap();
+    assert!(
+        set_library_link_ancestry(&store, "parent", &["not ok".into()])
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        library_ancestry(&store).await.unwrap(),
+        vec![own.clone(), "parent".to_string(), "root".to_string()]
+    );
+    assert_eq!(
+        join_cycle(&store, &["c".into(), own.clone(), "root".into()])
+            .await
+            .unwrap(),
+        Some(own.clone())
+    );
+    assert_eq!(join_cycle(&store, &["root".into()]).await.unwrap(), None);
+    // The settings default on and are kept.
+    let link = load_library_link(&store, "parent").await.unwrap().unwrap();
+    assert!(link.share_books && link.include_branches);
+    assert!(set_library_link_sharing(&store, "parent", false, true)
+        .await
+        .unwrap());
+    let link = load_library_link(&store, "parent").await.unwrap().unwrap();
+    assert!(!link.share_books && link.include_branches);
+    // Settings → Library writes every setting at once, keeping the ones it
+    // leaves out.
+    let settings = LibraryLinkSettings {
+        share_books: true,
+        include_branches: false,
+        list_members_books: Some(false),
+        work_for_members: Some(true),
+        keep_member_copies: None,
+        keep_copies: Some(false),
+    };
+    assert!(set_library_link_settings(&store, "parent", settings)
+        .await
+        .unwrap());
+    let link = load_library_link(&store, "parent").await.unwrap().unwrap();
+    assert!(link.share_books && !link.include_branches && !link.list_members_books);
+    assert!(link.work_for_members && !link.keep_member_copies);
+    assert!(!link.keep_copies, "keep copies is written with the rest");
+    assert!(!set_library_link_settings(&store, "elsewhere", settings)
+        .await
+        .unwrap());
+    // A left link no longer counts.
+    leave_library_link(&store, "parent", None).await.unwrap();
+    assert_eq!(library_ancestry(&store).await.unwrap(), vec![own]);
+}
+
+/// A join that would leave this library more ancestors than an ancestry
+/// can name is refused, not cut short: the farthest ancestor would drop
+/// out of what this library reports, and a loop through it could form.
+#[tokio::test]
+async fn a_join_past_the_ancestry_limit_is_refused() {
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(dir.path()).await;
+    let chain = |len: usize| -> Vec<String> { (0..len).map(|at| format!("lib{at}")).collect() };
+    let limit = bookclerk_node_proto::MAX_ANCESTRY;
+    // Without a library identity yet, the one this install gets counts.
+    assert!(!join_overflows_ancestry(&store, &chain(limit - 1))
+        .await
+        .unwrap());
+    assert!(join_overflows_ancestry(&store, &chain(limit))
+        .await
+        .unwrap());
+    super::super::align_library_root(&store, dir.path(), None)
+        .await
+        .unwrap();
+    assert!(!join_overflows_ancestry(&store, &chain(limit - 1))
+        .await
+        .unwrap());
+    // A parent at the limit (perhaps already cut there) leaves no room.
+    assert!(join_overflows_ancestry(&store, &chain(limit))
+        .await
+        .unwrap());
+    // Another parent's ancestry counts too; one already named does not.
+    record_library_link(
+        &store,
+        &NewLibraryLink {
+            parent_library_id: "other".into(),
+            owner_origin: "https://other.example".into(),
+            remote_node_id: "node-1".into(),
+            spki_pin: None,
+        },
+        &LibraryLinkKeys::generate(),
+    )
+    .await
+    .unwrap();
+    set_library_link_ancestry(&store, "other", &["other".into(), "lib0".into()])
+        .await
+        .unwrap();
+    assert!(join_overflows_ancestry(&store, &chain(limit - 1))
+        .await
+        .unwrap());
+    assert!(!join_overflows_ancestry(&store, &chain(limit - 2))
+        .await
+        .unwrap());
+}
+
+/// A shared title of `product` whose primary audio is `primary`, with
+/// `extra` keys declared beside it, each one byte.
+fn title_with(product: &str, primary: &str, extra: &[&str]) -> CatalogTitle {
+    CatalogTitle {
+        primary_key: primary.into(),
+        files: std::iter::once(primary)
+            .chain(extra.iter().copied())
+            .map(|key| CatalogFile {
+                key: key.into(),
+                size: 1,
+                content_type: None,
+                version: None,
+            })
+            .collect(),
+        ..title(product, 1)
+    }
+}
+
+/// The offered files of `keys`, each one byte: the first is the primary
+/// audio, a later audio file a part in order, a PDF, image or other file
+/// its companion.
+fn local_files(keys: &[&str]) -> Vec<OfferedFile> {
+    let mut track = 1u32;
+    keys.iter()
+        .enumerate()
+        .map(|(index, key)| {
+            let ext = key.rsplit_once('.').map_or("", |(_, ext)| ext);
+            let (role, number) = match ext {
+                _ if index == 0 => (CopyRole::Audio, Some(1)),
+                "m4b" | "m4a" | "mp3" => {
+                    track += 1;
+                    (CopyRole::Part, Some(track))
+                }
+                "pdf" => (CopyRole::Pdf, None),
+                "jpg" | "png" => (CopyRole::Cover, None),
+                _ => (CopyRole::Sidecar, None),
+            };
+            OfferedFile {
+                name: (*key).into(),
+                role,
+                size: 1,
+                sha256: "ab".repeat(32),
+                content_type: None,
+                probe: None,
+                track: number,
+            }
+        })
+        .collect()
+}
+
+/// Grants [`BRANCH`]'s offer of `product` with `keys`.
+async fn grant_local(
+    store: &LibraryStore,
+    fence: i64,
+    product: &str,
+    keys: &[&str],
+) -> UploadGrant {
+    grant_branch_local(store, BRANCH, fence, product, keys).await
+}
+
+/// Grants `branch`'s offer of `product` with `keys`.
+async fn grant_branch_local(
+    store: &LibraryStore,
+    branch: &str,
+    fence: i64,
+    product: &str,
+    keys: &[&str],
+) -> UploadGrant {
+    grant_catalog_offer(
+        store,
+        branch,
+        fence,
+        "shared-node",
+        &reference(product),
+        &shared_digest(store, branch, &reference(product)).await,
+        &local_files(keys),
+    )
+    .await
+    .unwrap()
+}
+
+/// Takes offer `upload_id` as the library's acquire would: records each of
+/// `keys` on `local` as written by the offer and marks its title acquired
+/// with the first as its audio.
+async fn take_offer(store: &LibraryStore, upload_id: &str, keys: &[&str]) {
+    let session = load_upload(store, upload_id).await.unwrap().unwrap();
+    let owner = store
+        .file_owner_of_holding(&session.holding_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let writer = crate::store::AcquireWriter::for_offer(upload_id);
+    for key in keys {
+        store
+            .record_run_edition_file(
+                "local",
+                key,
+                &owner,
+                FileRole::for_key(key, keys.first().copied()),
+                None,
+                None,
+                &writer,
+            )
+            .await
+            .unwrap();
+    }
+    store
+        .set_holding_acquire_status(
+            &session.holding_id,
+            crate::models::AcquireStatus::Acquired,
+            keys.first().copied(),
+            None,
+        )
+        .await
+        .unwrap();
+}
+
+/// Grants, receives, takes and commits `branch`'s offer of `product` with
+/// `keys`: the title is delivered.
+async fn deliver_local(
+    store: &LibraryStore,
+    branch: &str,
+    fence: i64,
+    product: &str,
+    keys: &[&str],
+) {
+    let UploadGrant::Granted { upload_id, .. } =
+        grant_branch_local(store, branch, fence, product, keys).await
+    else {
+        panic!("expected {product} granted");
+    };
+    for index in 0..keys.len() {
+        assert!(record_upload_file(store, &upload_id, index).await.unwrap());
+    }
+    take_offer(store, &upload_id, keys).await;
+    assert_eq!(
+        commit_copy_offer(store, &upload_id).await.unwrap(),
+        UploadCommit::Committed
+    );
+}
+
+/// Opens `branch`'s catalog session and records `titles` as shared by it.
+async fn open_branch(store: &LibraryStore, branch: &str, titles: &[CatalogTitle]) -> i64 {
+    let opened = match begin_catalog(store, branch, true, true).await.unwrap() {
+        CatalogBegin::Opened(opened) => opened,
+        other => panic!("expected a session: {other:?}"),
+    };
+    match accept_catalog_batch(store, branch, opened.fence, "c", false, titles)
+        .await
+        .unwrap()
+    {
+        CatalogAccept::Accepted { .. } => {}
+        other => panic!("expected the batch accepted: {other:?}"),
+    }
+    opened.fence
+}
+
+/// An open catalog offer is left to its branch while its token lasts,
+/// though its fence never runs out; once the token expired (the branch
+/// stopped renewing it), the receiving node sweeps it and its staging.
+#[tokio::test]
+async fn an_abandoned_catalog_offer_is_swept_once_its_token_expired() {
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _member) = world(dir.path()).await;
+    let session = open(&store, true, true).await;
+    accepted(&store, session.fence, "c", false, &[title("p1", 1)]).await;
+    let UploadGrant::Granted { upload_id, .. } =
+        grant_local(&store, session.fence, "p1", &["Author/p1/p1.m4b"]).await
+    else {
+        panic!("expected a grant");
+    };
+    assert!(record_upload_file(&store, &upload_id, 0).await.unwrap());
+    let swept = |store: &LibraryStore| {
+        let store = store.clone();
+        async move {
+            uploads_to_sweep(&store, "shared-node")
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|session| session.upload_id)
+                .collect::<Vec<_>>()
+        }
+    };
+    assert!(swept(&store).await.is_empty(), "its token still lasts");
+    crate::entities::node_upload_sessions::Entity::update_many()
+        .col_expr(
+            crate::entities::node_upload_sessions::Column::ExpiresAt,
+            sea_orm::sea_query::Expr::value("2000-01-01T00:00:00Z"),
+        )
+        .filter(crate::entities::node_upload_sessions::Column::UploadId.eq(upload_id.as_str()))
+        .exec(store.db())
+        .await
+        .unwrap();
+    assert_eq!(swept(&store).await, vec![upload_id]);
+}
+
+/// A catalog commit overtaken by an identical commit that landed first
+/// answers committed, not lost.
+#[tokio::test]
+async fn a_duplicate_catalog_commit_answers_committed() {
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _member) = world(dir.path()).await;
+    let session = open(&store, true, true).await;
+    accepted(&store, session.fence, "c", false, &[title("p1", 1)]).await;
+    let UploadGrant::Granted { upload_id, .. } =
+        grant_local(&store, session.fence, "p1", &["Author/p1/p1.m4b"]).await
+    else {
+        panic!("expected a grant");
+    };
+    assert!(record_upload_file(&store, &upload_id, 0).await.unwrap());
+    take_offer(&store, &upload_id, &["Author/p1/p1.m4b"]).await;
+    // Read while still open, as a racing commit would have read it.
+    let stale = load_upload(&store, &upload_id).await.unwrap().unwrap();
+    assert_eq!(
+        commit_copy_offer(&store, &upload_id).await.unwrap(),
+        UploadCommit::Committed
+    );
+    assert_eq!(
+        commit_catalog_offer(&store, &stale).await.unwrap(),
+        UploadCommit::Committed
+    );
+}
+
+/// A title whose listing was refiled under another edition between the
+/// take and the commit is refused rather than recorded as delivered: the
+/// files taken belong to the edition sold when the offer was granted.
+#[tokio::test]
+async fn a_catalog_commit_after_the_edition_changed_is_refused() {
+    use sea_orm::ConnectionTrait;
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _member) = world(dir.path()).await;
+    let session = open(&store, true, true).await;
+    accepted(&store, session.fence, "c", false, &[title("p1", 1)]).await;
+    let UploadGrant::Granted { upload_id, .. } =
+        grant_local(&store, session.fence, "p1", &["Author/p1/p1.m4b"]).await
+    else {
+        panic!("expected a grant");
+    };
+    assert!(record_upload_file(&store, &upload_id, 0).await.unwrap());
+    take_offer(&store, &upload_id, &["Author/p1/p1.m4b"]).await;
+    let open = load_upload(&store, &upload_id).await.unwrap().unwrap();
+    let Some(crate::FileOwner::Edition(edition)) =
+        store.file_owner_of_holding(&open.holding_id).await.unwrap()
+    else {
+        panic!("the holding sells an edition");
+    };
+    // The listing is filed under a second edition of the same expression.
+    store
+        .db()
+        .execute_unprepared(&format!(
+            "INSERT INTO editions (id, expression_id, media_kind, title, created_at, \
+             updated_at) SELECT 'moved-edition', expression_id, media_kind, title, \
+             created_at, updated_at FROM editions WHERE id = '{edition}'"
+        ))
+        .await
+        .unwrap();
+    store
+        .db()
+        .execute_unprepared(&format!(
+            "UPDATE store_listings SET edition_id = 'moved-edition' \
+             WHERE edition_id = '{edition}'"
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        commit_copy_offer(&store, &upload_id).await.unwrap(),
+        UploadCommit::Refused("edition_changed")
+    );
+    let holding = crate::entities::holdings::Entity::find_by_id(open.holding_id.clone())
+        .one(store.db())
+        .await
+        .unwrap()
+        .expect("the holding stays");
+    assert_eq!(holding.delivered_digest, None, "nothing recorded delivered");
+}
+
+/// Records `product` as a node holding of [`BRANCH`] straight through the
+/// library model, with its share state written as a catalog batch would
+/// (`shared`), its files delivered or not; answers the holding id.
+async fn insert_node_holding(
+    store: &LibraryStore,
+    product: &str,
+    shared: bool,
+    delivered: bool,
+) -> String {
+    use sea_orm::ConnectionTrait;
+    store
+        .db()
+        .execute_unprepared(&format!(
+            "INSERT OR IGNORE INTO nodes (node_id, library_id, created_at, incarnation, \
+             heartbeat_at, software_version, schema_state, compatible, kind, share_books) \
+             VALUES ('{BRANCH}', 'c', '2026-01-01T00:00:00Z', 'i', '2026-01-01T00:00:00Z', \
+             'v', 's', 1, 'branch', 1)"
+        ))
+        .await
+        .unwrap();
+    store
+        .db()
+        .execute_unprepared(&format!(
+            "INSERT OR IGNORE INTO node_credentials (node_id, sign_public_key, \
+             box_public_key, link_id, enrolled_at) VALUES ('{BRANCH}', x'00', x'00', \
+             'link-{BRANCH}', '2026-01-01T00:00:00Z')"
+        ))
+        .await
+        .unwrap();
+    let shared_title = title(product, 1);
+    let listing = listing_from_catalog_title(&shared_title, "audible").unwrap();
+    let plan = store
+        .record_listing(
+            &listing,
+            &bookclerk_resolve::HoldingDraft {
+                holder: bookclerk_resolve::Holder::Node(BRANCH.into()),
+                entitlement: bookclerk_resolve::Entitlement::Purchase,
+                access: Some(bookclerk_resolve::HoldingAccess::Available),
+                purchased_at: None,
+            },
+        )
+        .await
+        .unwrap();
+    let holding = crate::entities::holdings::Entity::find()
+        .filter(crate::entities::holdings::Column::ListingId.eq(&plan.listing.id))
+        .one(store.db())
+        .await
+        .unwrap()
+        .expect("the node holds it");
+    if shared {
+        let digest = shared_title.manifest_digest();
+        crate::entities::holdings::Entity::update_many()
+            .col_expr(
+                crate::entities::holdings::Column::ShareRef,
+                sea_orm::sea_query::Expr::value(format!("audible:{product}")),
+            )
+            .col_expr(
+                crate::entities::holdings::Column::ShareTitle,
+                sea_orm::sea_query::Expr::value(serde_json::to_string(&shared_title).unwrap()),
+            )
+            .col_expr(
+                crate::entities::holdings::Column::ShareDigest,
+                sea_orm::sea_query::Expr::value(digest.clone()),
+            )
+            .col_expr(
+                crate::entities::holdings::Column::DeliveredDigest,
+                sea_orm::sea_query::Expr::value(delivered.then_some(digest)),
+            )
+            .filter(crate::entities::holdings::Column::Id.eq(&holding.id))
+            .exec(store.db())
+            .await
+            .unwrap();
+    }
+    holding.id
+}
+
+/// The keyset walk names every shared title once, columns bound by name,
+/// marks which may be passed on, and leaves out a holding with no share
+/// state; the single-title read returns only a forwardable one. Checked
+/// under every database profile.
+#[tokio::test]
+async fn forwardable_keys_page_by_id_and_bind_columns_by_name() {
+    for profile in crate::test_support::Profile::ALL {
+        let name = profile.name();
+        let store = crate::test_support::sqlite::memory(profile)
+            .await
+            .into_store();
+        let t1 = insert_node_holding(&store, "t1", true, true).await;
+        let t2 = insert_node_holding(&store, "t2", true, false).await;
+        let t3 = insert_node_holding(&store, "t3", false, false).await;
+        insert_node_holding(&store, "t4", true, true).await;
+
+        let mut walked = Vec::new();
+        let mut after: Option<String> = None;
+        loop {
+            let page = forwardable_branch_title_keys_page(&store, after.as_deref(), 1)
+                .await
+                .unwrap();
+            let Some(last) = page.last() else { break };
+            after = Some(last.id.clone());
+            walked.extend(page);
+        }
+        let ids: Vec<&str> = walked.iter().map(|k| k.id.as_str()).collect();
+        let mut sorted = ids.clone();
+        sorted.sort_unstable();
+        assert_eq!(ids, sorted, "{name}: by holding id");
+        let mut seen: Vec<(&str, &str, bool)> = walked
+            .iter()
+            .map(|k| {
+                (
+                    k.reference.store.as_str(),
+                    k.reference.product_id.as_str(),
+                    k.delivered,
+                )
+            })
+            .collect();
+        seen.sort_unstable();
+        assert_eq!(
+            seen,
+            vec![
+                ("audible", "t1", true),
+                ("audible", "t2", false),
+                ("audible", "t4", true),
+            ],
+            "{name}"
+        );
+        assert!(walked.iter().all(|k| !k.updated_at.is_empty()), "{name}");
+
+        let one = forwardable_branch_title(&store, &t1).await.unwrap();
+        assert_eq!(
+            one.map(|row| row.title.product_id),
+            Some("t1".into()),
+            "{name}"
+        );
+        for gone in [t2.as_str(), t3.as_str(), "missing"] {
+            assert!(
+                forwardable_branch_title(&store, gone)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "{name}: {gone}"
+            );
+        }
+    }
+}
+
+/// A title a branch shares again after a pause is held under a new id; its
+/// earlier delivery stays its own, so it is asked for and delivered again.
+/// The files it left behind are kept while another holder here still
+/// holds their edition.
+#[tokio::test]
+async fn a_title_shared_again_is_delivered_again_and_its_files_kept_while_held() {
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _member) = world(dir.path()).await;
+    // An account of the store the branch names, so its book of `p1` is
+    // the same listing as the shared title.
+    store
+        .upsert_account(PLUGIN, "same-store", "us", None, true, "audible")
+        .await
+        .unwrap();
+    let key = "Author/p1/p1.m4b";
+    let fence = open_branch(&store, BRANCH, &[title_with("p1", key, &[])]).await;
+    deliver_local(&store, BRANCH, fence, "p1", &[key]).await;
+    let first = list_branch_titles(&store, None, 1).await.unwrap()[0]
+        .uuid
+        .clone();
+
+    open(&store, false, true).await;
+    assert_eq!(
+        branch_title_counts(&store, BRANCH).await.unwrap().detached,
+        1
+    );
+
+    let resumed = open(&store, true, true).await;
+    let (_, _, wanted) = accepted(
+        &store,
+        resumed.fence,
+        "c",
+        false,
+        &[title_with("p1", key, &[])],
+    )
+    .await;
+    assert_eq!(
+        wanted,
+        vec![reference("p1")],
+        "its own delivery is no other's"
+    );
+    let rows = list_branch_titles(&store, None, 10).await.unwrap();
+    assert_ne!(rows[0].uuid, first, "held again under a new id");
+    deliver_local(&store, BRANCH, resumed.fence, "p1", &[key]).await;
+    assert!(list_branch_titles(&store, None, 10).await.unwrap()[0].delivered);
+
+    // An account here holds the same edition: when the branch stops
+    // sharing again, the delivered files stay that edition's.
+    store
+        .scope(PLUGIN, "audible")
+        .upsert_book(&NewBook {
+            plugin_key: PLUGIN.into(),
+            ..NewBook::minimal("p1", "same-store", "us", "Title p1")
+        })
+        .await
+        .unwrap();
+    open(&store, false, true).await;
+    assert_eq!(
+        branch_title_counts(&store, BRANCH).await.unwrap().detached,
+        0
+    );
+    assert_eq!(
+        remove_detached_branch_titles(&store, None).await.unwrap(),
+        0
+    );
+    assert!(store.edition_file("local", key).await.unwrap().is_some());
+}
+
+/// A title that resolves to another listing (here its store's listings
+/// are filed under a plugin connected since) replaces the branch's
+/// earlier holding of it.
+#[tokio::test]
+async fn a_title_on_a_new_listing_replaces_its_earlier_holding() {
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _member) = world(dir.path()).await;
+    let session = open(&store, true, true).await;
+    accepted(&store, session.fence, "c", false, &[title("p1", 1)]).await;
+    // A store account connected here now files the store's listings under
+    // its plugin: the same title resolves to a listing of that plugin.
+    store
+        .upsert_account(PLUGIN, "store-acct", "us", None, true, "audible")
+        .await
+        .unwrap();
+    let moved = title("p1", 1);
+    accepted(&store, session.fence, "d", false, &[moved]).await;
+    let rows = list_branch_titles(&store, None, 10).await.unwrap();
+    assert_eq!(rows.len(), 1, "one holding per shared title");
+    assert_eq!(removed_events(&store).await, 1);
+}
+
+/// A batch read under one fence and written after a newer connection
+/// opened (and the branch still shares) leaves the holding its link
+/// created without share state: it is not listed, and a later session's
+/// start removes it once no batch can still be writing it. A recent one is
+/// kept, since a newer connection's batch may be about to write it.
+#[tokio::test]
+async fn a_batch_overtaken_by_a_newer_connection_leaves_no_title_behind() {
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _member) = world(dir.path()).await;
+    let session = open(&store, true, true).await;
+    accepted(&store, session.fence, "a", false, &[title("p1", 1)]).await;
+
+    // `p1` is shared already; `p2` is linked by this batch only.
+    let prepared = prepared_batch(&store, session.fence).await;
+    open(&store, true, true).await;
+    assert_eq!(
+        apply_catalog_batch(&store, BRANCH, session.fence, prepared)
+            .await
+            .unwrap(),
+        CatalogAccept::Lost
+    );
+    let listed = || async {
+        list_branch_titles(&store, None, 10)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.product_id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed().await, ["p1"]);
+    let held = || async {
+        holdings::Entity::find()
+            .filter(holdings::Column::NodeId.eq(BRANCH))
+            .count(store.db())
+            .await
+            .unwrap()
+    };
+    // A session starting now keeps the recent unshared holding.
+    open(&store, true, true).await;
+    assert_eq!(held().await, 2);
+
+    // Once older than the grace period, the next session removes it.
+    let old = (chrono::Utc::now() - UNSHARED_GRACE - chrono::Duration::minutes(1)).to_rfc3339();
+    holdings::Entity::update_many()
+        .col_expr(
+            holdings::Column::CreatedAt,
+            sea_orm::sea_query::Expr::value(old),
+        )
+        .filter(holdings::Column::ShareDigest.is_null())
+        .exec(store.db())
+        .await
+        .unwrap();
+    open(&store, true, true).await;
+    assert_eq!(held().await, 1, "p2's holding is gone");
+    assert_eq!(listed().await, ["p1"]);
+    assert_eq!(removed_events(&store).await, 1);
+}
+
+/// A replaced holding is removed only while the replacing batch's fence is
+/// still the node's: a newer connection may have taken it up again.
+#[tokio::test]
+async fn a_replaced_holding_stays_once_a_newer_connection_opened() {
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _member) = world(dir.path()).await;
+    let session = open(&store, true, true).await;
+    accepted(&store, session.fence, "a", false, &[title("p1", 1)]).await;
+    let id = list_branch_titles(&store, None, 1).await.unwrap()[0]
+        .uuid
+        .clone();
+    open(&store, true, true).await;
+    store
+        .remove_node_holdings(
+            BRANCH,
+            NodeHoldingSelection::Replaced {
+                ids: std::slice::from_ref(&id),
+                fence: session.fence,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(list_branch_titles(&store, None, 10).await.unwrap().len(), 1);
+    assert_eq!(removed_events(&store).await, 0);
+}
+
+/// A shared title larger than one cell the smallest database profile may
+/// return (but within one request) is still listed, asked for, delivered, passed on and removed:
+/// its stored title is read in pieces.
+#[tokio::test]
+async fn a_large_shared_title_works_under_every_profile() {
+    let _lock = master_key_test_lock_async().await;
+    for profile in crate::test_support::Profile::ALL {
+        let name = profile.name();
+        let dir = tempfile::tempdir().unwrap();
+        crate::configure_master_key(dir.path()).expect("master key");
+        let store = crate::test_support::sqlite::memory(profile)
+            .await
+            .into_store();
+        let member = store
+            .create_user(UserRole::Member, Some("Riley"), None)
+            .await
+            .unwrap();
+        add_node(&store, BRANCH, "branch", Some(member.id)).await;
+        let key = "Author/p1/p1.m4b";
+        let mut big = title_with("p1", key, &[]);
+        big.metadata.title = "Ä long title ".repeat(60);
+        big.metadata.subtitle = Some("é".repeat(300));
+        // Past the smallest profile's cell, within its request.
+        let size = serde_json::to_string(&big).unwrap().len();
+        assert!((1500..2500).contains(&size), "{name}: {size}");
+        let opened = match begin_catalog(&store, BRANCH, true, true).await.unwrap() {
+            CatalogBegin::Opened(opened) => opened,
+            other => panic!("{name}: expected a session: {other:?}"),
+        };
+        let (_, _, wanted) =
+            accepted(&store, opened.fence, "c", false, std::slice::from_ref(&big)).await;
+        assert_eq!(wanted, vec![reference("p1")], "{name}");
+        let rows = list_branch_titles(&store, None, 10).await.unwrap();
+        assert_eq!(rows[0].title, big.metadata.title, "{name}");
+        let reopened = match begin_catalog(&store, BRANCH, true, true).await.unwrap() {
+            CatalogBegin::Opened(opened) => opened,
+            other => panic!("{name}: expected a session: {other:?}"),
+        };
+        assert_eq!(reopened.wanted, vec![reference("p1")], "{name}");
+        deliver_local(&store, BRANCH, reopened.fence, "p1", &[key]).await;
+        let forwarded = forwardable_branch_title(&store, &rows[0].uuid)
+            .await
+            .unwrap()
+            .expect("delivered, so passed on");
+        assert_eq!(forwarded.title, big, "{name}");
+        // The catalog fill's reads of holdings leave the shared title out,
+        // so a branch's large one fits every profile there too.
+        let epoch = chrono::DateTime::<chrono::Utc>::UNIX_EPOCH;
+        let (works, _) = store.works_held_since(epoch, None, 10).await.unwrap();
+        assert_eq!(works.len(), 1, "{name}");
+        let (paged, _) = store.held_works_page(None, 10).await.unwrap();
+        assert_eq!(paged, works, "{name}");
+        store
+            .want_store_entities_for_works(&works, chrono::Utc::now())
+            .await
+            .unwrap();
+        open(&store, false, true).await;
+        assert!(
+            list_branch_titles(&store, None, 10)
+                .await
+                .unwrap()
+                .is_empty(),
+            "{name}"
+        );
+    }
+}
+
+/// The detached count and Remove answer in one aggregate, so they work
+/// under every database profile however many editions were left behind.
+#[tokio::test]
+async fn left_behind_counts_and_removal_work_under_every_profile() {
+    let _lock = master_key_test_lock_async().await;
+    for profile in crate::test_support::Profile::ALL {
+        let name = profile.name();
+        let dir = tempfile::tempdir().unwrap();
+        crate::configure_master_key(dir.path()).expect("master key");
+        let store = crate::test_support::sqlite::memory(profile)
+            .await
+            .into_store();
+        let member = store
+            .create_user(UserRole::Member, Some("Riley"), None)
+            .await
+            .unwrap();
+        add_node(&store, BRANCH, "branch", Some(member.id)).await;
+        let titles = [
+            title_with("p1", "Author/p1/p1.m4b", &[]),
+            title_with("p2", "Author/p2/p2.m4b", &[]),
+        ];
+        let fence = open_branch(&store, BRANCH, &titles).await;
+        deliver_local(&store, BRANCH, fence, "p1", &["Author/p1/p1.m4b"]).await;
+        deliver_local(&store, BRANCH, fence, "p2", &["Author/p2/p2.m4b"]).await;
+        let counts = branch_title_counts(&store, BRANCH).await.unwrap();
+        assert_eq!((counts.shared, counts.delivered), (2, 2), "{name}");
+
+        open(&store, false, true).await;
+        assert_eq!(
+            branch_title_counts(&store, BRANCH).await.unwrap().detached,
+            2,
+            "{name}"
+        );
+        assert_eq!(
+            remove_detached_branch_titles(&store, None).await.unwrap(),
+            2,
+            "{name}"
+        );
+        assert_eq!(
+            branch_title_counts(&store, BRANCH).await.unwrap().detached,
+            0,
+            "{name}"
+        );
+    }
+}
+
+/// The stop-sharing cleanup is guarded on the connection that stopped
+/// sharing: a newer connection that shares again keeps what it links.
+#[tokio::test]
+async fn a_stop_sharing_cleanup_keeps_a_newer_sharing_sessions_titles() {
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _member) = world(dir.path()).await;
+    let stale = open(&store, true, true).await;
+    let session = open(&store, true, true).await;
+    accepted(&store, session.fence, "a", false, &[title("p1", 1)]).await;
+    store
+        .remove_node_holdings(BRANCH, NodeHoldingSelection::AllUnderFence(stale.fence))
+        .await
+        .unwrap();
+    assert_eq!(list_branch_titles(&store, None, 10).await.unwrap().len(), 1);
+    assert_eq!(removed_events(&store).await, 0);
+    store
+        .remove_node_holdings(BRANCH, NodeHoldingSelection::AllUnderFence(session.fence))
+        .await
+        .unwrap();
+    assert!(list_branch_titles(&store, None, 10)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+/// Twenty titles moved to new listings in one batch replace their earlier
+/// holdings under every database profile: the replaced read is chunked and
+/// paged to the backend's limits, and the replaced holdings' share state is
+/// retired in a few statements, so the batch stays within the minimum
+/// profile's statement count.
+#[tokio::test]
+async fn replaced_holdings_are_found_under_every_profile() {
+    let _lock = master_key_test_lock_async().await;
+    for profile in crate::test_support::Profile::ALL {
+        let name = profile.name();
+        let dir = tempfile::tempdir().unwrap();
+        crate::configure_master_key(dir.path()).expect("master key");
+        let store = crate::test_support::sqlite::memory(profile)
+            .await
+            .into_store();
+        let member = store
+            .create_user(UserRole::Member, Some("Riley"), None)
+            .await
+            .unwrap();
+        add_node(&store, BRANCH, "branch", Some(member.id)).await;
+        let opened = match begin_catalog(&store, BRANCH, true, true).await.unwrap() {
+            CatalogBegin::Opened(opened) => opened,
+            other => panic!("{name}: expected a session: {other:?}"),
+        };
+        let us: Vec<CatalogTitle> = (0..20).map(|n| title(&format!("p{n}"), 1)).collect();
+        accepted(&store, opened.fence, "a", false, &us).await;
+        // A store account connected since files the store's listings under
+        // its plugin: every title resolves to a new listing.
+        store
+            .upsert_account(PLUGIN, "store-acct", "us", None, true, "audible")
+            .await
+            .unwrap();
+        accepted(&store, opened.fence, "b", false, &us).await;
+        let held = holdings::Entity::find()
+            .filter(holdings::Column::NodeId.eq(BRANCH))
+            .count(store.db())
+            .await
+            .unwrap();
+        assert_eq!(held, 20, "{name}: one holding per title");
+        assert_eq!(removed_events(&store).await, 20, "{name}");
+    }
+}
+
+/// Two shared titles of one edition are delivered once: the branch's
+/// delivery for one title it still shares counts as the edition's audio
+/// for the other.
+#[tokio::test]
+async fn a_branchs_two_listings_of_one_edition_are_delivered_once() {
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _member) = world(dir.path()).await;
+    let fence = open_branch(
+        &store,
+        BRANCH,
+        &[
+            title_with("p1", "Author/p1/p1.m4b", &[]),
+            title_with("p2", "Author/p2/p2.m4b", &[]),
+        ],
+    )
+    .await;
+    deliver_local(&store, BRANCH, fence, "p1", &["Author/p1/p1.m4b"]).await;
+    let listing = |product: &str| {
+        let store = store.clone();
+        let product = product.to_string();
+        async move {
+            store_listings::Entity::find()
+                .filter(store_listings::Column::ProductId.eq(product))
+                .one(store.db())
+                .await
+                .unwrap()
+                .unwrap()
+        }
+    };
+    let p1 = listing("p1").await;
+    let p2 = listing("p2").await;
+    store_listings::Entity::update_many()
+        .col_expr(
+            store_listings::Column::EditionId,
+            sea_orm::sea_query::Expr::value(p1.edition_id.clone()),
+        )
+        .filter(store_listings::Column::Id.eq(p2.id.clone()))
+        .exec(store.db())
+        .await
+        .unwrap();
+    assert!(
+        pending_deliveries(&store, BRANCH, 10)
+            .await
+            .unwrap()
+            .is_empty(),
+        "p2's edition already has p1's audio"
+    );
+}
+
+/// A branch whose title was suppressed by another branch's delivery of the
+/// same edition is delivered by the files that branch left behind once it
+/// stops sharing, when they are exactly its manifest (#942), so the title
+/// can still be passed on. Files that are not its manifest are not adopted.
+#[tokio::test]
+async fn a_deduplicated_title_is_delivered_by_files_its_writer_left() {
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, member) = world(dir.path()).await;
+    add_node(&store, "branch-c", "branch", Some(member)).await;
+    add_node(&store, "branch-d", "branch", Some(member)).await;
+    let key = "Author/p1/p1.m4b";
+    let fence = open_branch(&store, BRANCH, &[title_with("p1", key, &[])]).await;
+    deliver_local(&store, BRANCH, fence, "p1", &[key]).await;
+    open_branch(&store, "branch-c", &[title_with("p1", key, &[])]).await;
+    open_branch(&store, "branch-d", &[title_with("p1", "Other/p1.m4b", &[])]).await;
+    let delivered = |node: &'static str| {
+        let store = store.clone();
+        async move {
+            list_branch_titles(&store, None, 10)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|row| row.node_id == node)
+                .unwrap()
+                .delivered
+        }
+    };
+    // While the writer delivers, the others are suppressed and adopt
+    // nothing.
+    assert!(pending_deliveries(&store, "branch-c", 10)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(!delivered("branch-c").await);
+    assert!(forwardable_branch_titles_delivered(&store).await == 1);
+
+    // The writer stops sharing; its files stay for the edition.
+    open(&store, false, true).await;
+    assert!(pending_deliveries(&store, "branch-c", 10)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(
+        delivered("branch-c").await,
+        "the same manifest adopts the files"
+    );
+    assert!(pending_deliveries(&store, "branch-d", 10)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(!delivered("branch-d").await, "another manifest does not");
+    assert!(forwardable_branch_titles_delivered(&store).await == 1);
+}
+
+/// Files are adopted only when the branch that wrote them left them
+/// behind: not while its holding is still held under a changed manifest,
+/// and never when the edition's audio was written by an acquire.
+#[tokio::test]
+async fn files_still_held_or_acquired_are_not_adopted() {
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, member) = world(dir.path()).await;
+    add_node(&store, "branch-c", "branch", Some(member)).await;
+    let key = "Author/p1/p1.m4b";
+    let fence = open_branch(&store, BRANCH, &[title_with("p1", key, &[])]).await;
+    deliver_local(&store, BRANCH, fence, "p1", &[key]).await;
+    open_branch(&store, "branch-c", &[title_with("p1", key, &[])]).await;
+    let delivered = || {
+        let store = store.clone();
+        async move {
+            list_branch_titles(&store, None, 10)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|row| row.node_id == "branch-c")
+                .unwrap()
+                .delivered
+        }
+    };
+
+    // The writer still shares the title, under a manifest it has not
+    // delivered yet: its files are not left behind.
+    holdings::Entity::update_many()
+        .col_expr(
+            holdings::Column::ShareDigest,
+            sea_orm::sea_query::Expr::value("changed"),
+        )
+        .filter(holdings::Column::NodeId.eq(BRANCH))
+        .exec(store.db())
+        .await
+        .unwrap();
+    assert!(pending_deliveries(&store, "branch-c", 10)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(!delivered().await, "a held writer's files are not adopted");
+
+    // The writer leaves, but the edition's audio is an acquire's.
+    open(&store, false, true).await;
+    edition_files::Entity::update_many()
+        .col_expr(
+            edition_files::Column::Writer,
+            sea_orm::sea_query::Expr::value(crate::store::ACQUIRE_WRITER),
+        )
+        .filter(edition_files::Column::StorageKey.eq(key))
+        .exec(store.db())
+        .await
+        .unwrap();
+    assert!(pending_deliveries(&store, "branch-c", 10)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(!delivered().await, "an acquire's files are not adopted");
+}
+
+/// How many branch holdings may be passed on now.
+async fn forwardable_branch_titles_delivered(store: &LibraryStore) -> usize {
+    forwardable_branch_title_keys_page(store, None, 100)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|key| key.delivered)
+        .count()
+}
+
+/// An open offer of another branch claims nothing until the library's
+/// acquire takes it: the edition is still asked of every branch sharing
+/// it, and the first take wins.
+#[tokio::test]
+async fn an_open_offer_does_not_suppress_another_branchs_delivery() {
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, member) = world(dir.path()).await;
+    add_node(&store, "branch-c", "branch", Some(member)).await;
+    let key = "Author/p1/p1.m4b";
+    let fence = open_branch(&store, BRANCH, &[title_with("p1", key, &[])]).await;
+    let UploadGrant::Granted { .. } = grant_branch_local(&store, BRANCH, fence, "p1", &[key]).await
+    else {
+        panic!("expected a grant");
+    };
+    open_branch(&store, "branch-c", &[title_with("p1", "Other/p1.m4b", &[])]).await;
+    assert_eq!(
+        pending_deliveries(&store, "branch-c", 10).await.unwrap(),
+        vec![reference("p1")]
+    );
+}
+
+/// The batch that replaces a title's holding also stops sharing the old
+/// one, so it is never chosen for the title again even when its removal
+/// after the batch is skipped.
+#[tokio::test]
+async fn a_replaced_holding_stops_being_shared_in_the_replacing_batch() {
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _member) = world(dir.path()).await;
+    let session = open(&store, true, true).await;
+    accepted(&store, session.fence, "a", false, &[title("p1", 1)]).await;
+    // A store account connected here now files the store's listings under
+    // its plugin: the same title resolves to a listing of that plugin.
+    store
+        .upsert_account(PLUGIN, "store-acct", "us", None, true, "audible")
+        .await
+        .unwrap();
+    let moved = title("p1", 1);
+    let prepared = match prepare_catalog_batch(&store, BRANCH, session.fence, "b", false, &[moved])
+        .await
+        .unwrap()
+    {
+        Ok(prepared) => prepared,
+        Err(other) => panic!("expected a prepared batch: {other:?}"),
+    };
+    assert_eq!(prepared.replaced.len(), 1);
+    // Only the batch is written; the removal after it never runs.
+    let reply = batch::execute_host_batch(
+        &store,
+        batch::request(&prepared.operation_id, prepared.statements),
+    )
+    .await
+    .unwrap();
+    assert_eq!(batch::rows_affected(&reply, 0), 1);
+    let shared = holdings::Entity::find()
+        .filter(holdings::Column::NodeId.eq(BRANCH))
+        .filter(holdings::Column::ShareDigest.is_not_null())
+        .count(store.db())
+        .await
+        .unwrap();
+    assert_eq!(shared, 1, "only the replacing holding is shared");
+    assert_eq!(list_branch_titles(&store, None, 10).await.unwrap().len(), 1);
+}
+
+/// A full batch from a branch (one statement per title, more than the
+/// host minimum's 40) is recorded whole under every database profile:
+/// every batch the library sends fits the profile's `maxStatements`, and
+/// the cursor moves only with the last one.
+#[tokio::test]
+async fn a_full_catalog_batch_fits_every_profiles_statement_limit() {
+    let _lock = master_key_test_lock_async().await;
+    for profile in crate::test_support::Profile::ALL {
+        let name = profile.name();
+        let dir = tempfile::tempdir().unwrap();
+        crate::configure_master_key(dir.path()).expect("master key");
+        let kit = crate::test_support::sqlite::memory(profile).await;
+        let store = kit.store();
+        let member = store
+            .create_user(UserRole::Member, Some("Riley"), None)
+            .await
+            .unwrap();
+        add_node(store, BRANCH, "branch", Some(member.id)).await;
+        let session = open(store, true, true).await;
+        let titles: Vec<CatalogTitle> = (0..MAX_CATALOG_BATCH_TITLES)
+            .map(|n| title(&format!("p{n:03}"), 1))
+            .collect();
+        let before = kit.batch_sizes().len();
+        let (upserted, skipped, _) = accepted(store, session.fence, "c1", false, &titles).await;
+        assert_eq!(
+            (upserted, skipped),
+            (u64::try_from(MAX_CATALOG_BATCH_TITLES).unwrap(), 0),
+            "{name}"
+        );
+        let max = usize::try_from(kit.capabilities().max_statements).unwrap();
+        let sizes = kit.batch_sizes();
+        assert!(
+            sizes[before..].iter().all(|size| *size <= max),
+            "{name}: batches {:?} over {max}",
+            &sizes[before..]
+        );
+        let shared = holdings::Entity::find()
+            .filter(holdings::Column::NodeId.eq(BRANCH))
+            .filter(holdings::Column::ShareDigest.is_not_null())
+            .count(store.db())
+            .await
+            .unwrap();
+        assert_eq!(
+            shared,
+            u64::try_from(MAX_CATALOG_BATCH_TITLES).unwrap(),
+            "{name}"
+        );
+        assert_eq!(open(store, true, true).await.cursor, "c1", "{name}");
+    }
+}
+
+/// A batch written in parts whose gate fails before the last part moves
+/// no cursor: the parts already written stand, the batch is lost, and the
+/// branch sends those titles again.
+#[tokio::test]
+async fn a_split_catalog_batch_moves_no_cursor_when_its_gate_fails() {
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    crate::configure_master_key(dir.path()).expect("master key");
+    let kit = crate::test_support::sqlite::memory(crate::test_support::Profile::Minimum).await;
+    let store = kit.store();
+    let member = store
+        .create_user(UserRole::Member, Some("Riley"), None)
+        .await
+        .unwrap();
+    add_node(store, BRANCH, "branch", Some(member.id)).await;
+    let session = open(store, true, true).await;
+    let titles: Vec<CatalogTitle> = (0..MAX_CATALOG_BATCH_TITLES)
+        .map(|n| title(&format!("p{n:03}"), 1))
+        .collect();
+    let prepared = match prepare_catalog_batch(store, BRANCH, session.fence, "c1", false, &titles)
+        .await
+        .unwrap()
+    {
+        Ok(prepared) => prepared,
+        Err(other) => panic!("expected a prepared batch: {other:?}"),
+    };
+    // A newer connection raises the fence before the batch is written.
+    open(store, true, true).await;
+    assert_eq!(
+        apply_catalog_batch(store, BRANCH, session.fence, prepared)
+            .await
+            .unwrap(),
+        CatalogAccept::Lost
+    );
+    assert_eq!(open(store, true, true).await.cursor, "");
+}
+
+/// Two references in one batch whose listings collapse onto one holding
+/// (two store ids filed under one plugin) record the first and skip the
+/// second, rather than letting the second overwrite the first's share
+/// state (#1373). The same reference twice is recorded once.
+#[tokio::test]
+async fn two_references_to_one_holding_in_a_batch_keep_the_first() {
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _member) = world(dir.path()).await;
+    for (account, source) in [("a1", "audible"), ("a2", "audible-alias")] {
+        store
+            .upsert_account(PLUGIN, account, "us", None, false, source)
+            .await
+            .unwrap();
+    }
+    let alias = CatalogTitle {
+        store: "audible-alias".into(),
+        ..title("p1", 10)
+    };
+    let session = open(&store, true, true).await;
+    let (upserted, skipped, wanted) = accepted(
+        &store,
+        session.fence,
+        "c1",
+        false,
+        &[title("p1", 10), alias],
+    )
+    .await;
+    assert_eq!((upserted, skipped), (1, 1));
+    assert_eq!(wanted, vec![reference("p1")]);
+    let shared: Vec<Option<String>> = crate::entities::holdings::Entity::find()
+        .filter(crate::entities::holdings::Column::NodeId.eq(BRANCH))
+        .all(store.db())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|holding| holding.share_ref)
+        .collect();
+    assert_eq!(shared, vec![Some("audible@us:p1".to_string())]);
+}

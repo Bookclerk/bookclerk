@@ -13,7 +13,7 @@ use tokio::io::AsyncWriteExt;
 use super::{
     cleanup_work_dir, placed_destinations, prepare_work_dir, record_copies, remaining_for_new_file,
     resolve_title, status_key, store_copies, stored_copies, AcquireRequest, AcquireResult,
-    CopyOutcome, CopyResult, CopyTarget,
+    CopyOutcome, CopyResult, CopyTarget, CopyWhen,
 };
 use crate::destinations::AcquireDestinations;
 use crate::error::{AcquireError, Result};
@@ -171,6 +171,7 @@ pub async fn convert_copy(
     guarded.sort();
     guarded.dedup();
     let guard = crate::record::AcquireRun::converting(guarded);
+    let language = crate::record::CopyLanguage::default();
     let recorded = recording_copy_destinations(
         library,
         &target,
@@ -178,6 +179,7 @@ pub async fn convert_copy(
         &req.source,
         req.library_copies.stored_from(),
         copy,
+        &language,
         &guard,
     );
     req.options = recorded.primary_destination().options.clone();
@@ -206,6 +208,8 @@ pub async fn convert_copy(
         let targets = [CopyTarget {
             copy: copy.clone(),
             destinations: recorded,
+            when: CopyWhen::Always,
+            language,
         }];
         store_copies(library, &targets, &req, &work_dir, fetch, None).await
     }
@@ -321,6 +325,9 @@ async fn download_source(
         chapter_kind: bookclerk_source::ChapterKind::Unknown,
         pdf_url: None,
         store_records: Default::default(),
+        // A copy already in a library: its cut is the edition's own,
+        // recorded when the store's audio was stored.
+        timeline_cut: None,
     };
     let single = files.len() == 1;
     for (index, file) in files.iter().enumerate() {

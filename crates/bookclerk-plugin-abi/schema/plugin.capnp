@@ -55,6 +55,19 @@ const maxCheckpointBytes :UInt32 = 65536;
 const maxScanPageBooks :UInt32 = 500;
 # Maximum bytes of a scan cursor or sync token.
 const maxScanCursorBytes :UInt32 = 4096;
+# Maximum store product ids in one `ContentSource.readPersonalState` call,
+# changes in one `writePersonalState` call, and entries or outcomes in one
+# reply to either.
+const maxPersonalStateBatch :UInt32 = 50;
+# Maximum bytes of a patron's review title (`PersonalStateEntry.reviewTitle`).
+const maxReviewTitleBytes :UInt32 = 256;
+# Maximum bytes of a patron's review text (`PersonalStateEntry.reviewText`).
+const maxReviewTextBytes :UInt32 = 8192;
+# Maximum identifiers on one `PersonalTitleRef`.
+const maxPersonalTitleIdentifiers :UInt32 = 16;
+# Maximum bytes of a store's own reference for a title
+# (`PersonalStateEntry.storeRef`, `PersonalTitleRef.storeRef`).
+const maxPersonalStoreRefBytes :UInt32 = 256;
 # Maximum bytes of refreshed credentials a storefront hands back
 # (`ScanPage.refreshedCredentials`, `PlainFetch.refreshedCredentials`,
 # `QualityOffersResult.refreshedCredentials`,
@@ -163,6 +176,9 @@ const maxObservabilityHotSkipKeys :UInt32 = 16;
 const maxObservabilityQueryExtraTables :UInt32 = 96;
 # Most `ObservabilityQuery.skipKeys` (32 stores' `skipKeys`).
 const maxObservabilityQuerySkipKeys :UInt32 = 512;
+# Most `ObservabilityQuery.pagedOutKeys` (32 stores' `pagedOutFiles`), and
+# so most `ObservabilityRows.omittedKeys`.
+const maxObservabilityQueryPagedOutKeys :UInt32 = 512;
 # Most blobs one `DataPoint` carries (Workers Analytics Engine's limit).
 const maxDataPointBlobs :UInt32 = 20;
 # Most doubles one `DataPoint` carries (Workers Analytics Engine's limit).
@@ -190,7 +206,9 @@ const maxDatasetSeries :UInt32 = 1000;
 const observabilityExtraRowsRefused :Text = "extraRows";
 # The `ObservabilityHotRows.skipKeys` prefix that names files a replica
 # writes after it answered: `after:<writer as 16 hex digits>-<sequence>`
-# skips that writer's unmerged files with this sequence or a later one.
+# skips that writer's files with this sequence or a later one. In
+# `ObservabilityPagedOutFiles.keys` it names the same files as the ones the
+# replica wrote its rows to.
 const observabilityHotRowsAfter :Text = "after:";
 # The event name of every log record in a `dataPoints` batch: one record
 # is one custom data point, its time the point's, its attributes
@@ -764,6 +782,11 @@ struct PluginDescribe {
 # means "absent". SDK projections surface it as optional (`?` / `NotRequired`
 # / `Option`) and codecs map the zero value both ways.
 annotation optional @0xc4d1e2f3a5b60718 (field) :Void;
+
+# Marks a `UInt64` field whose values pass 2^53, the largest whole number a
+# JavaScript `number` holds exactly. The TypeScript SDK surfaces it as
+# `bigint`; the Rust and Python integers are exact already.
+annotation exact @0xd8a3f0b6c2917e45 (field) :Void;
 
 # Bookclerk-as-IdP relying-party template. Plugins declare callback path and
 # client id; the host materializes `oidc_clients` rows and remains the AS.
@@ -2099,6 +2122,21 @@ interface ContentSource {
   readFeed @21 (
       params :ReadFeedParams  # Feed id, region, cursor and page size.
   ) -> (result :FeedPageReply);
+  # One account holder's own state on the store for some titles: listening
+  # position, finished flag, ratings and review. Asked only of a store that
+  # declares `CatalogCapabilities.personalReads`; the SDK default answers
+  # `unsupported`. It must not download, license or change anything.
+  readPersonalState @22 (
+      params :ReadPersonalStateParams  # Account, credential, titles or delta token.
+  ) -> (result :ReadPersonalStateReply);
+  # Save one account holder's own state on the store: the host sends only
+  # fields it merged as newer than the store's (`docs/adr/store-personal-state.md`).
+  # Asked only of a store that declares `CatalogCapabilities.personalWrites`,
+  # and only for the fields declared there; the SDK default answers
+  # `unsupported`.
+  writePersonalState @23 (
+      params :WritePersonalStateParams  # Account, credential, changes.
+  ) -> (result :WritePersonalStateReply);
 }
 
 # `remoteLibrary` entrypoint: long-running remote-library lifecycle (start /
@@ -2496,6 +2534,92 @@ struct CatalogCapabilities {
   # lists of books (bestsellers, deals, editors' picks) that the host shows
   # as Discover shelves. The host asks only stores that declare it.
   feeds @8 :Bool;
+  # The parts of a patron's own state on this store (listening position,
+  # finished flag, ratings, review) that `readPersonalState` answers. All
+  # false (the default) means the host never asks.
+  personalReads @9 :PersonalFields;
+  # The parts of a patron's own state `writePersonalState` saves on the
+  # store. All false (the default) means the host never sends changes.
+  personalWrites @10 :PersonalFields;
+  # How the host names the titles it asks about: by the product ids the
+  # account's scan listed (the default), or, for a store that keeps a
+  # patron's shelves without selling them, by the identifiers of the
+  # patron's titles in the library (`ReadPersonalStateParams.titles`).
+  personalMatch @11 :PersonalMatch;
+  # The scale the store rates on. The host keeps a patron's own rating in
+  # half stars and converts at the boundary
+  # (`docs/adr/store-personal-state.md`). The default is whole stars.
+  ratingScale @12 :RatingScale;
+}
+
+# How `readPersonalState` and `writePersonalState` name titles.
+enum PersonalMatch {
+  # By the store product ids the account's scan listed.
+  products @0;
+  # By the identifiers of the patron's titles in the library: the store
+  # holds no products for the account (a reading tracker such as
+  # Hardcover) and finds each title by ISBN, ASIN or its own id.
+  identifiers @1;
+}
+
+# What kind of scale a store rates titles on.
+enum RatingScaleKind {
+  # Whole stars: `PersonalStateEntry.ratingSteps` 1 to 5, or the three
+  # whole-star ratings when `RatingScale.dimensions` is set.
+  wholeStars @0;
+  # Half stars: `PersonalStateEntry.ratingSteps` 1 to 10 is 0.5 to 5 stars.
+  halfStars @1;
+  # Points: `ratingSteps` 1 to `RatingScale.steps` (2 to 100).
+  points @2;
+  # Thumbs: `ratingSteps` 1 is a thumb down and `RatingScale.steps` (2 or
+  # 3) a thumb up; 2 of 3 is neutral.
+  thumbs @3;
+}
+
+# The scale a store rates titles on.
+struct RatingScale {
+  # The kind of scale.
+  kind @0 :RatingScaleKind;
+  # The scale's top step for `points` (2 to 100) and `thumbs` (2 or 3);
+  # ignored for stars.
+  steps @1 :UInt32;
+  # True when the store rates the performance and the story apart from
+  # the overall rating (`PersonalStateEntry.ratingPerformance` and
+  # `ratingStory`, whole stars; Audible). Only a `wholeStars` scale may
+  # declare it. False (the default) means the store keeps one overall
+  # rating, and the host keeps Bookclerk's performance and story ratings
+  # whatever the store answers.
+  dimensions @2 :Bool;
+}
+
+# Where the account holder is with a title on a store that tracks reading.
+enum ReadingStatus {
+  # The store did not say, or the field was not asked for.
+  unknown @0;
+  # The title is on no shelf (never shelved, or taken off).
+  none @1;
+  # Wants to read it.
+  wantToRead @2;
+  # Reading or listening now.
+  reading @3;
+  # Read it.
+  read @4;
+  # Stopped without finishing.
+  didNotFinish @5;
+}
+
+# One title the host asks a store about by its identifiers
+# (`PersonalMatch.identifiers`).
+struct PersonalTitleRef {
+  # The host's key for the title (its work id); entries answer with it as
+  # `PersonalStateEntry.productId`.
+  productId @0 :Text;
+  # The title's identifiers in the library (ISBN, ASIN, the store's own
+  # schemes); at most `maxPersonalTitleIdentifiers`.
+  identifiers @1 :List(Identifier);
+  # The store's own reference for the title, as an earlier entry's
+  # `storeRef` gave it; empty before the store first matched it.
+  storeRef @2 :Text;
 }
 
 # Portal Accounts connect mode for storefronts.
@@ -2726,14 +2850,14 @@ struct LoginParams {
   # Unused: hosts leave it empty since browser sign-in moved to `signIn`,
   # and guests ignore it. Kept so the ordinals stay append-only.
   callbackPublicBase @8 :Text $optional;
-  # When true, use external / paste-redirect OAuth instead of a local
-  # callback server.
+  # When true, the operator pastes the store's redirect URL back instead of
+  # the host serving the sign-in.
   external @9 :Bool;
   # Pre-supplied OAuth redirect URL (paste flow).
   responseUrl @10 :Text $optional;
   # Prefer QR output when the guest supports it.
   showQr @11 :Bool;
-  # Seconds to wait for OAuth callback capture; guest default when 0.
+  # Seconds a browser sign-in may take to complete; guest default when 0.
   timeoutSecs @12 :UInt64 $optional;
   # Store-specific knobs as `application/json`; guests may ignore unknowns.
   extra @13 :ExtensibleConfig;
@@ -2979,6 +3103,10 @@ enum IdentifierScheme {
   openLibraryEdition @2;
   # OpenLibrary work id (`OL…W`); names the work, not an edition.
   openLibraryWork @3;
+  # Hardcover book id (decimal); names the work, not an edition.
+  hardcoverBook @4;
+  # Hardcover edition id (decimal); strong.
+  hardcoverEdition @5;
 }
 
 # One external identifier a storefront or metadata provider reports.
@@ -5809,9 +5937,9 @@ struct ObservabilityBatch {
   temporality @6 :MetricsTemporality;
   # Time of the batch's oldest record (a log's time, a span's start, a
   # data point's time), in nanoseconds since the Unix epoch.
-  firstTimeUnixNano @7 :UInt64;
+  firstTimeUnixNano @7 :UInt64 $exact;
   # Time of the batch's newest record, in nanoseconds since the Unix epoch.
-  lastTimeUnixNano @8 :UInt64;
+  lastTimeUnixNano @8 :UInt64 $exact;
 }
 
 # Some records of a batch were refused for good (OTLP partial success).
@@ -5867,10 +5995,10 @@ struct ObservabilityQuery {
   sql @0 :Text;
   # Oldest record time the query reads, in nanoseconds since the Unix
   # epoch; the store skips files wholly older.
-  startTimeUnixNano @1 :UInt64;
+  startTimeUnixNano @1 :UInt64 $exact;
   # Record time the query reads up to (exclusive), in nanoseconds since the
   # Unix epoch; the store skips files wholly newer.
-  endTimeUnixNano @2 :UInt64;
+  endTimeUnixNano @2 :UInt64 $exact;
   # Most rows to answer, 1 to `maxObservabilityQueryRows`.
   maxRows @3 :UInt32;
   # Rows other nodes' stores hold in memory (`hotRows` answers), read as
@@ -5880,6 +6008,13 @@ struct ObservabilityQuery {
   # (other stores' page-outs in flight); at most
   # `maxObservabilityQuerySkipKeys`.
   skipKeys @5 :List(Text);
+  # Files other nodes' stores wrote for this query instead of handing their
+  # rows over (`ObservabilityHotReply.pagedOutFiles`), spelled as there; at
+  # most `maxObservabilityQueryPagedOutKeys`. The store reads them after
+  # everything else and leaves out those that pass what one query may read,
+  # naming them in `ObservabilityRows.omittedKeys`, rather than refuse the
+  # query as it does for any other file.
+  pagedOutKeys @6 :List(Text);
 }
 
 # What `ObservabilityDestination.hotRows` asks a local store for.
@@ -5887,10 +6022,10 @@ struct ObservabilityHotRequest {
   # Table names (`logs`, `spans`, `metrics`) whose rows to hand over.
   tables @0 :List(Text);
   # Oldest record time wanted, in nanoseconds since the Unix epoch.
-  startTimeUnixNano @1 :UInt64;
+  startTimeUnixNano @1 :UInt64 $exact;
   # Record time wanted up to (exclusive), in nanoseconds since the Unix
   # epoch; 0 for no end.
-  endTimeUnixNano @2 :UInt64;
+  endTimeUnixNano @2 :UInt64 $exact;
   # Most bytes the answer may carry, Parquet and `skipKeys` together, at
   # most `maxObservabilityHotRowsBytes`.
   maxBytes @3 :UInt32;
@@ -5922,12 +6057,26 @@ struct ObservabilityHotReply {
     # The rows in memory.
     rows @0 :ObservabilityHotRows;
     # The rows did not fit `maxBytes`, so the store wrote them to its
-    # files, where the asking store reads them.
+    # files, where the asking store reads them like any other file. A store
+    # that can name those files answers `pagedOutFiles` instead.
     pagedOut @1 :Void;
     # Why the store could not answer (`unsupported` for a destination that
     # is not a store).
     err @2 :PluginError;
+    # As `pagedOut`, with the files named, so the asking store can leave
+    # them out when they pass what its query may read.
+    pagedOutFiles @3 :ObservabilityPagedOutFiles;
   }
+}
+
+# The files a store wrote its rows to for one query.
+struct ObservabilityPagedOutFiles {
+  # Their keys, at most `maxObservabilityHotSkipKeys`, each 1 to 1,024
+  # visible ASCII bytes (no space, quote or backslash), and together at
+  # most `maxBytes`. An `observabilityHotRowsAfter` mark names every file
+  # its writer wrote from a sequence number on. A file merged since is
+  # named by what named the files it covers.
+  keys @0 :List(Text);
 }
 
 # The rows a query answered.
@@ -5941,6 +6090,10 @@ struct ObservabilityRows {
   # Whether rows were left out (more matched than `maxRows`, or the rows
   # did not fit `maxObservabilityQueryReplyBytes`).
   truncated @2 :Bool;
+  # The entries of `ObservabilityQuery.pagedOutKeys` whose files the store
+  # left out, wholly or in part, because the query would have read too
+  # much; the host names the nodes that wrote them partial.
+  omittedKeys @3 :List(Text);
 }
 
 # What a query answered.
@@ -5951,6 +6104,224 @@ struct ObservabilityQueryReply {
     # Why the query was refused or failed (`invalid_params` for SQL the
     # store does not run, `unsupported` for a destination that is not a
     # store).
+    err @1 :PluginError;
+  }
+}
+
+# Which parts of an account holder's own state a call or capability covers.
+struct PersonalFields {
+  # Listening position and runtime.
+  position @0 :Bool;
+  # Finished flag.
+  finished @1 :Bool;
+  # Overall, performance and story star ratings.
+  ratings @2 :Bool;
+  # Review title and text.
+  review @3 :Bool;
+  # Reading status (want to read, reading, read, did not finish).
+  readingStatus @4 :Bool;
+  # The dates the account holder started and finished the title.
+  readingDates @5 :Bool;
+}
+
+# Whether the account holder marked a title finished on the store.
+enum FinishedState {
+  # The store did not say, or the field was not asked for.
+  unknown @0;
+  # Not finished (never finished, or marked unfinished again).
+  unfinished @1;
+  # Finished.
+  finished @2;
+}
+
+# Params of `ContentSource.readPersonalState`.
+struct ReadPersonalStateParams {
+  # Account whose holder's state is read; always one of the plugin's
+  # connected accounts.
+  accountId @0 :Text;
+  # Host-loaded credential blob for `accountId`.
+  credential @1 :AccountCredential;
+  # Store product ids, as the account's scan listed them; at most
+  # `maxPersonalStateBatch`. Empty asks for every title whose state changed
+  # since `syncToken` (all titles with any state when `syncToken` is empty).
+  productIds @2 :List(Text);
+  # Opaque token from the previous reply's `syncToken`; empty for a full
+  # read. Ignored when `productIds` is not empty.
+  syncToken @3 :Text;
+  # Opaque position from the previous reply's `nextCursor`; empty on the
+  # first page. At most `maxScanCursorBytes`.
+  cursor @4 :Text;
+  # The fields the host wants; the guest may leave the rest unknown.
+  fields @5 :PersonalFields;
+  # For a store matched by identifiers (`PersonalMatch.identifiers`): the
+  # titles in `productIds`, in the same order, with their identifiers.
+  # Empty for a store matched by product id.
+  titles @6 :List(PersonalTitleRef);
+}
+
+# One title's own state for the account holder on the store. Every change
+# time is unix milliseconds (UTC) when the store said when the value last
+# changed, and 0 when it did not (the host then treats a changed value as
+# changed when it read it).
+struct PersonalStateEntry {
+  # Store product id, as the account's scan listed it.
+  productId @0 :Text;
+  # Listening position in milliseconds from the start; 0 with
+  # `positionChangedAtUnixMs` 0 means unknown.
+  positionMs @1 :UInt64 $optional;
+  # When the position last changed.
+  positionChangedAtUnixMs @2 :UInt64 $optional;
+  # The recording's runtime in milliseconds when known, so the host can
+  # check the position belongs to the same timeline.
+  runtimeMs @3 :UInt64 $optional;
+  # Finished flag.
+  finished @4 :FinishedState;
+  # When the finished flag last changed.
+  finishedChangedAtUnixMs @5 :UInt64 $optional;
+  # Overall rating, 1 to 5 whole stars, for a store whose scale declares
+  # `RatingScale.dimensions` (any other store uses `ratingSteps`); 0 means
+  # unrated.
+  ratingOverall @6 :UInt32 $optional;
+  # Performance (narration) rating, 1 to 5, only with
+  # `RatingScale.dimensions`; 0 means unrated.
+  ratingPerformance @7 :UInt32 $optional;
+  # Story rating, 1 to 5, only with `RatingScale.dimensions`; 0 means
+  # unrated.
+  ratingStory @8 :UInt32 $optional;
+  # When any rating last changed. Three ratings of 0 with this 0 read as
+  # not reported (the host keeps its own); send it with a cleared rating.
+  ratingsChangedAtUnixMs @9 :UInt64 $optional;
+  # Review headline; at most `maxReviewTitleBytes`. Plain text.
+  reviewTitle @10 :Text $optional;
+  # Review body; at most `maxReviewTextBytes`. Plain text, never HTML.
+  reviewText @11 :Text $optional;
+  # When the review last changed.
+  reviewChangedAtUnixMs @12 :UInt64 $optional;
+  # Overall rating in the store's declared `RatingScale` steps, for every
+  # store whose scale does not declare `dimensions`, whole stars included
+  # (a store that declares it uses `ratingOverall`, `ratingPerformance` and
+  # `ratingStory`); 0 means unrated. Shares `ratingsChangedAtUnixMs`.
+  ratingSteps @13 :UInt32 $optional;
+  # Reading status.
+  readingStatus @14 :ReadingStatus;
+  # When the reading status last changed.
+  readingStatusChangedAtUnixMs @15 :UInt64 $optional;
+  # The day the account holder started the title, `YYYY-MM-DD`; absent
+  # when not set.
+  startedOn @16 :Text $optional;
+  # The day the account holder finished the title, `YYYY-MM-DD`; absent
+  # when not set.
+  finishedOn @17 :Text $optional;
+  # When either date last changed.
+  readingDatesChangedAtUnixMs @18 :UInt64 $optional;
+  # The store's own reference for the title (for example its book id), for
+  # a store matched by identifiers: the host sends it back in
+  # `PersonalTitleRef.storeRef`. At most `maxPersonalStoreRefBytes`.
+  storeRef @19 :Text $optional;
+}
+
+# Success payload of `ContentSource.readPersonalState`.
+struct ReadPersonalStateResult {
+  # One entry per title with state; at most `maxPersonalStateBatch`. A title
+  # asked for by id with no state on the store may be left out.
+  entries @0 :List(PersonalStateEntry);
+  # Opaque cursor for the next page; empty on the last page. At most
+  # `maxScanCursorBytes`.
+  nextCursor @1 :Text;
+  # Opaque token for the next delta read, returned on the last page of a
+  # delta or full read; empty when the store has none. At most
+  # `maxScanCursorBytes`.
+  syncToken @2 :Text;
+  # New credentials when the guest refreshed the sign-in during the call;
+  # empty otherwise. At most `maxRefreshedCredentialBytes`.
+  refreshedCredentials @3 :Data $optional;
+}
+
+# Result union of `ContentSource.readPersonalState`.
+struct ReadPersonalStateReply {
+  union {
+    # Success: entries and paging.
+    ok @0 :ReadPersonalStateResult;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# One title's change in `ContentSource.writePersonalState`.
+struct PersonalStateChange {
+  # The fields to save; the others in `entry` are ignored. Only fields the
+  # store declares in `CatalogCapabilities.personalWrites`.
+  fields @0 :PersonalFields;
+  # The values to save; `entry.productId` names the title. A rating of 0
+  # clears that rating; an empty review clears the review; a position of 0
+  # with a change time is a restart (the patron started the book over).
+  entry @1 :PersonalStateEntry;
+}
+
+# Params of `ContentSource.writePersonalState`.
+struct WritePersonalStateParams {
+  # Account whose holder's state is saved.
+  accountId @0 :Text;
+  # Host-loaded credential blob for `accountId`.
+  credential @1 :AccountCredential;
+  # The changes; at most `maxPersonalStateBatch`, one per product id.
+  changes @2 :List(PersonalStateChange);
+}
+
+# What happened to one change of `ContentSource.writePersonalState`.
+enum PersonalWriteStatus {
+  # The store did not answer for this change; the host retries it later.
+  unknown @0;
+  # The store saved every field of the change.
+  applied @1;
+  # The store refused the change (see `PersonalWriteOutcome.code`); the
+  # host does not resend it until the value changes again.
+  refused @2;
+  # The store failed for a reason that may pass (throttled, unavailable);
+  # the host retries it later.
+  failed @3;
+}
+
+# The outcome of one change of `ContentSource.writePersonalState`.
+struct PersonalWriteOutcome {
+  # Store product id of the change.
+  productId @0 :Text;
+  # What happened.
+  status @1 :PersonalWriteStatus;
+  # `PluginErrorCode` wire string when refused or failed; empty when applied.
+  code @2 :Text $optional;
+  # Human-readable reason; never a credential or the review text.
+  message @3 :Text $optional;
+}
+
+# Success payload of `ContentSource.writePersonalState`.
+struct WritePersonalStateResult {
+  # One outcome per change, in any order; a change left out is `unknown`.
+  outcomes @0 :List(PersonalWriteOutcome);
+  # New credentials when the guest refreshed the sign-in during the call;
+  # empty otherwise. At most `maxRefreshedCredentialBytes`.
+  refreshedCredentials @1 :Data $optional;
+  # Why the store took no more changes part-way through the batch, as a
+  # `PluginErrorCode` wire string: `rate_limited` when it asked to slow
+  # down, `unauthorized` when it refused the sign-in. Empty when every
+  # change was tried. The outcomes still count; the host sends the changes
+  # that are neither applied nor refused again, after `stopRetryAfterMs` for
+  # `rate_limited`, and ends the sync for any other code. When nothing was
+  # saved, fail the call with the error instead.
+  stopCode @2 :Text $optional;
+  # Human-readable reason for `stopCode`; never a credential.
+  stopMessage @3 :Text $optional;
+  # How long the store asked to be left alone, in milliseconds, with a
+  # `stopCode` of `rate_limited`; 0 when it did not say.
+  stopRetryAfterMs @4 :UInt64 $optional;
+}
+
+# Result union of `ContentSource.writePersonalState`.
+struct WritePersonalStateReply {
+  union {
+    # Success: per-change outcomes.
+    ok @0 :WritePersonalStateResult;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
     err @1 :PluginError;
   }
 }
@@ -6018,6 +6389,14 @@ struct PlainFetch {
   # What `chapters` marks. The host ranks literary chapters above track
   # boundaries when it decides an edition's chapters.
   chapterKind @5 :ChapterKind;
+  # Milliseconds of the store's own timeline cut from the start of these
+  # files (a brand intro the guest trimmed); 0 when nothing was cut. The
+  # host adds it to a position on the files before it sends the position
+  # to the store, and takes it off a position the store reports.
+  leadInCutMs @6 :UInt64 $optional;
+  # Milliseconds of the store's own timeline cut from the end of these
+  # files (a brand outro the guest trimmed); 0 when nothing was cut.
+  tailCutMs @7 :UInt64 $optional;
 }
 
 # Result union of `ContentSource.fetchTitle`.

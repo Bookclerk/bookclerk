@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { JoinShell } from "@/components/JoinShell";
 import { Button } from "@/components/ui/button";
+import { SIGN_OUT_FAILED } from "@/lib/api";
 import { Input } from "@/components/ui/input";
 import {
   answerBranchConsent,
@@ -111,11 +112,24 @@ export function JoinApprovePage({ onSignOut }: JoinApprovePageProps) {
     }
   }
 
+  /** Signs out with every control disabled, so Allow can't race it. */
+  async function signOut() {
+    setBusy(true);
+    setError(null);
+    try {
+      await onSignOut();
+    } catch {
+      setError(SIGN_OUT_FAILED);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   if (!view) {
     return (
       <JoinShell title="Join a library" lead={error ?? "Loading the request…"}>
         {error ? (
-          <Button type="button" variant="ghost" onClick={() => void onSignOut()}>
+          <Button type="button" variant="ghost" onClick={() => void signOut()}>
             Sign in with another account
           </Button>
         ) : null}
@@ -222,11 +236,12 @@ export function JoinApprovePage({ onSignOut }: JoinApprovePageProps) {
             </li>
             <li>The branch keeps its own database; this library's database and keys stay here.</li>
             <li>
-              Your finished books, ratings, tags, follows, wishes, books you left out of your taste
-              and the books on your linked store accounts are kept in step between this library and
-              the branch, and each side's Discover picks show on the other, until it leaves.
-              Listening progress and bookmarks carry over for the same edition when both sides know
-              its length and it matches. Whoever runs each server can read them there.
+              Your finished books, reading status and dates, ratings, reviews, tags, follows,
+              wishes, books you left out of your taste and the books on your linked store accounts
+              are kept in step between this library and the branch, and each side's Discover picks
+              show on the other, until it leaves. Listening progress and bookmarks carry over for
+              the same edition when both sides know its length and it matches. Whoever runs each
+              server can read them there.
             </li>
           </ul>
           {connections.length > 0 ? (
@@ -319,7 +334,7 @@ export function JoinApprovePage({ onSignOut }: JoinApprovePageProps) {
         >
           Deny
         </Button>
-        <Button type="button" variant="ghost" disabled={busy} onClick={() => void onSignOut()}>
+        <Button type="button" variant="ghost" disabled={busy} onClick={() => void signOut()}>
           Not you? Sign out
         </Button>
       </div>

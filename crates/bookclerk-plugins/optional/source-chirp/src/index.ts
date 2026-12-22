@@ -4,7 +4,8 @@
  * Exports the `storefront` entrypoint `plugin.toml` declares: sign-in with
  * email and password, paged library scans (hash deltas in the `SCAN_STATE`
  * database), streamed title downloads, and the public catalog (search,
- * detail, Discover candidates, batched purchase lookups and deal feeds). This
+ * detail, Discover candidates, batched purchase lookups and deal feeds) and
+ * the account holder's own listening state, rating and review. This
  * module only reads the instance's settings and hands each call to its
  * module.
  */
@@ -34,10 +35,14 @@ import {
   type PurchaseHintParams,
   type PurchaseHintsParams,
   type ReadFeedParams,
+  type ReadPersonalStateParams,
+  type ReadPersonalStateResult,
   type ScanPage,
   type ScanParams,
   type SearchCatalogParams,
   type StreamedFetch,
+  type WritePersonalStateParams,
+  type WritePersonalStateResult,
 } from "@bookclerk/plugin-sdk/workerd";
 import type { Env } from "../bookclerk-configuration.js";
 
@@ -53,6 +58,7 @@ import {
 } from "./catalog.ts";
 import { ChirpClient, graphqlUrl } from "./client.ts";
 import { fetchTitle, login, scan } from "./library.ts";
+import { PERSONAL_FIELDS, readPersonalState, writePersonalState } from "./personal.ts";
 
 /** `storefront` entrypoint: one line per storefront method. */
 export class Storefront extends StorefrontEntrypoint<Env> {
@@ -154,6 +160,24 @@ export class Storefront extends StorefrontEntrypoint<Env> {
   override readFeed(params: ReadFeedParams): Promise<FeedPage> {
     return readFeed(this.#catalog(), params);
   }
+  /**
+   * The account holder's position, finished mark, rating and review.
+   *
+   * @param params - The account and titles.
+   * @returns The entries.
+   */
+  override readPersonalState(params: ReadPersonalStateParams): Promise<ReadPersonalStateResult> {
+    return readPersonalState(this.#url, params);
+  }
+  /**
+   * Saves the account holder's position, finished mark, rating and review.
+   *
+   * @param params - The account and changes.
+   * @returns One outcome per change.
+   */
+  override writePersonalState(params: WritePersonalStateParams): Promise<WritePersonalStateResult> {
+    return writePersonalState(this.#url, params);
+  }
 }
 
 /** Identity the host merges over `plugin.toml`, and the scan state schema. */
@@ -192,6 +216,12 @@ export default class ChirpPlugin extends BookclerkEntrypoint<Env> {
         relatedListing: true,
         // Its top deals and free titles, each a Discover shelf.
         feeds: true,
+        // Position, finished, one overall rating and a review with no
+        // headline, both ways.
+        personalReads: PERSONAL_FIELDS,
+        personalWrites: PERSONAL_FIELDS,
+        personalMatch: "products",
+        ratingScale: { kind: "wholeStars", steps: 0, dimensions: false },
       },
     });
   }

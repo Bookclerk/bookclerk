@@ -287,6 +287,43 @@ class Storefront extends StorefrontEntrypoint {
       ],
     };
   }
+  async readPersonalState(params) {
+    calls.storefront.push(["readPersonalState", params.accountId, params.productIds]);
+    if (params.productIds.includes("missing")) {
+      return {};
+    }
+    return {
+      entries: [
+        {
+          productId: params.productIds[0],
+          positionMs: 61000,
+          positionChangedAtUnixMs: 1765000000000,
+          runtimeMs: 36000000,
+          finished: "unfinished",
+          ratingOverall: 4,
+          ratingPerformance: 5,
+          ratingStory: 0,
+          ratingsChangedAtUnixMs: 1765000000000,
+          reviewText: "Lovely narration.",
+        },
+      ],
+      nextCursor: "",
+      syncToken: "t2",
+    };
+  }
+  async writePersonalState(params) {
+    calls.storefront.push([
+      "writePersonalState",
+      params.accountId,
+      params.changes.map((c) => c.entry.productId),
+    ]);
+    return {
+      outcomes: params.changes.map((c) => ({
+        productId: c.entry.productId,
+        status: c.fields.ratings ? "refused" : "applied",
+      })),
+    };
+  }
   async readFeed(params) {
     calls.storefront.push(["readFeed", params.feedId, params.cursor]);
     if (params.feedId === "missing") {
@@ -730,16 +767,24 @@ class ObservabilityDestination extends ObservabilityDestinationEntrypoint {
   }
 
   async query(request) {
+    calls.observabilityQuery = request;
     if (request.sql === "refuse") throw new PluginError("invalid_params", "only SELECT");
     return {
       columns: ["sql", "max"],
       rows: request.sql === "text" ? "[[1,2]]" : [[request.sql, request.maxRows]],
       truncated: request.maxRows < 2,
+      ...(request.sql === "omit" ? { omittedKeys: request.pagedOutKeys } : {}),
     };
   }
 
   async hotRows(request) {
+    calls.observabilityHotRows = request;
     const [table] = request.tables;
+    if (table === "files") {
+      return { kind: "pagedOutFiles", value: { keys: ["after:0000000000000001-3"] } };
+    }
+    if (table === "badFiles") return { kind: "pagedOutFiles", value: { keys: [7] } };
+    if (table === "noFiles") return { kind: "pagedOutFiles" };
     if (table === "logs") {
       return {
         kind: "rows",
@@ -1406,6 +1451,68 @@ function decodeReply(reply, resultsCodec, caps) {
   calls.feedsMissing = false;
   assert.equal(noFeeds.kind, "err");
   assert.equal(noFeeds.value.code, "internal");
+}
+
+{
+  // Personal state: entries and outcomes pass through; a reply without its
+  // list is refused rather than read as "nothing".
+  const read = decodeReply(
+    await invoke(
+      "ContentSource",
+      "readPersonalState",
+      W.ContentSourceReadPersonalStateParamsCodec,
+      {
+        params: {
+          accountId: "a1",
+          productIds: ["B001"],
+          syncToken: "t1",
+          cursor: "",
+          fields: { position: true, finished: true, ratings: true, review: true },
+        },
+      },
+    ),
+    W.ContentSourceReadPersonalStateResultsCodec,
+  );
+  assert.equal(read.kind, "ok");
+  assert.deepEqual(calls.storefront.at(-1), ["readPersonalState", "a1", ["B001"]]);
+  assert.equal(read.value.entries[0].productId, "B001");
+  assert.equal(read.value.entries[0].positionMs, 61000);
+  assert.equal(read.value.entries[0].finished, "unfinished");
+  assert.equal(read.value.entries[0].ratingOverall, 4);
+  assert.equal(read.value.entries[0].reviewText, "Lovely narration.");
+  assert.equal(read.value.syncToken, "t2");
+  const readMissing = decodeReply(
+    await invoke(
+      "ContentSource",
+      "readPersonalState",
+      W.ContentSourceReadPersonalStateParamsCodec,
+      { params: { accountId: "a1", productIds: ["missing"] } },
+    ),
+    W.ContentSourceReadPersonalStateResultsCodec,
+  );
+  assert.equal(readMissing.kind, "err");
+  assert.equal(readMissing.value.code, "internal");
+  const wrote = decodeReply(
+    await invoke(
+      "ContentSource",
+      "writePersonalState",
+      W.ContentSourceWritePersonalStateParamsCodec,
+      {
+        params: {
+          accountId: "a1",
+          changes: [
+            { fields: { position: true }, entry: { productId: "B001", positionMs: 1000 } },
+            { fields: { ratings: true }, entry: { productId: "B002", ratingOverall: 0 } },
+          ],
+        },
+      },
+    ),
+    W.ContentSourceWritePersonalStateResultsCodec,
+  );
+  assert.equal(wrote.kind, "ok");
+  assert.deepEqual(calls.storefront.at(-1), ["writePersonalState", "a1", ["B001", "B002"]]);
+  assert.equal(wrote.value.outcomes[0].status, "applied");
+  assert.equal(wrote.value.outcomes[1].status, "refused");
 }
 
 {
@@ -2919,8 +3026,8 @@ const jobParams = (commandType) => ({
     body: new TextEncoder().encode(text),
     recordCount: 3,
     attempt: 1,
-    firstTimeUnixNano: 1,
-    lastTimeUnixNano: 2,
+    firstTimeUnixNano: 1_796_810_400_000_000_001n,
+    lastTimeUnixNano: 18_446_744_073_709_551_615n,
   });
   const send = async (text) =>
     decodeReply(
@@ -2931,6 +3038,12 @@ const jobParams = (commandType) => ({
     );
   assert.deepEqual(await send("{}"), { kind: "ok", value: { kind: "ok" } });
   assert.equal(calls.observabilityLogs.recordCount, 3);
+  assert.equal(
+    calls.observabilityLogs.firstTimeUnixNano,
+    1_796_810_400_000_000_001n,
+    "nanoseconds past 2^53 keep every digit",
+  );
+  assert.equal(calls.observabilityLogs.lastTimeUnixNano, 18_446_744_073_709_551_615n);
   assert.equal(new TextDecoder().decode(calls.observabilityLogs.body), "{}");
   assert.deepEqual(await send("partial"), {
     kind: "ok",
@@ -2982,7 +3095,13 @@ const jobParams = (commandType) => ({
         "query",
         W.ObservabilityDestinationQueryParamsCodec,
         {
-          request: { sql, startTimeUnixNano: 0, endTimeUnixNano: 10, maxRows },
+          request: {
+            sql,
+            startTimeUnixNano: 1_796_810_400_000_000_003n,
+            endTimeUnixNano: 1_796_810_400_000_000_005n,
+            maxRows,
+            pagedOutKeys: ["after:0000000000000002-7"],
+          },
         },
       ),
       W.ObservabilityDestinationQueryResultsCodec,
@@ -2992,6 +3111,11 @@ const jobParams = (commandType) => ({
   assert.deepEqual(rows.value.columns, ["sql", "max"]);
   assert.equal(new TextDecoder().decode(rows.value.rows), '[["SELECT 1",1]]');
   assert.equal(rows.value.truncated, true);
+  assert.deepEqual(rows.value.omittedKeys, []);
+  assert.equal(calls.observabilityQuery.startTimeUnixNano, 1_796_810_400_000_000_003n);
+  assert.equal(calls.observabilityQuery.endTimeUnixNano, 1_796_810_400_000_000_005n);
+  const omit = await query("omit", 5);
+  assert.deepEqual(omit.value.omittedKeys, ["after:0000000000000002-7"]);
   const text = await query("text", 5);
   assert.equal(new TextDecoder().decode(text.value.rows), "[[1,2]]");
   assert.equal(text.value.truncated, false);
@@ -3008,8 +3132,8 @@ const jobParams = (commandType) => ({
         {
           request: {
             tables: [table],
-            startTimeUnixNano: 0,
-            endTimeUnixNano: 10,
+            startTimeUnixNano: 1_796_810_400_000_000_007n,
+            endTimeUnixNano: 0n,
             maxBytes: 40960,
           },
         },
@@ -3025,7 +3149,18 @@ const jobParams = (commandType) => ({
     "the Parquet bytes survive /invoke",
   );
   assert.deepEqual(held.value.skipKeys, ["after:0000000000000001-3"]);
+  assert.equal(calls.observabilityHotRows.startTimeUnixNano, 1_796_810_400_000_000_007n);
+  assert.equal(calls.observabilityHotRows.endTimeUnixNano, 0n);
   assert.equal((await hot("spans")).kind, "pagedOut");
+  assert.deepEqual(await hot("files"), {
+    kind: "pagedOutFiles",
+    value: { keys: ["after:0000000000000001-3"] },
+  });
+  for (const table of ["badFiles", "noFiles"]) {
+    const bad = await hot(table);
+    assert.equal(bad.kind, "err", table);
+    assert.equal(bad.value.code, "internal", table);
+  }
   // The author's own error keeps its code and message.
   const failed = await hot("metrics");
   assert.equal(failed.kind, "err");

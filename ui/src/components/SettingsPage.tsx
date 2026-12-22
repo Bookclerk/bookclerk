@@ -1228,7 +1228,7 @@ export function SettingsPage({
   }
 
   async function onSignOut() {
-    await signOut(role);
+    await signOut();
     onLogout();
   }
 
@@ -1592,7 +1592,10 @@ export function SettingsPage({
               session={session ?? null}
               onSessionChange={onSessionChange}
               onDeleted={async () => {
-                await onSignOut();
+                // The account and its sessions are gone, so a sign-out that
+                // fails here is not a failed deletion.
+                await signOut().catch(() => undefined);
+                onLogout();
               }}
               sessions={sessions}
               sessionsBusy={sessionsBusy}

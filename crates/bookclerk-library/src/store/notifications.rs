@@ -20,7 +20,6 @@ use chrono::{DateTime, Duration, Utc};
 use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
 use super::LibraryStore;
-use crate::control_plane::{batch, bump_if_any, LiveTopic};
 use crate::entities::{
     account_links, jobs, notifications, notify_deliveries, notify_destinations, notify_inbox,
     notify_inbox_routes, notify_patron_offers, notify_patron_prefs, notify_patron_targets,
@@ -37,6 +36,7 @@ use crate::notifications::{
     IN_APP_DESTINATION, MAX_DESTINATION_LABEL_BYTES, MAX_ROUTES_PER_TYPE,
     NOTIFICATION_RETENTION_DAYS, PAUSE_AFTER_FAILURES,
 };
+use crate::store_support::{batch, bump_if_any, LiveTopic};
 
 /// Queue limits a `notify_send` admission uses (the daemon's `[jobs]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -240,6 +240,19 @@ struct RouteTargets {
     /// Whether an "In app" route puts it in every active Owner's and
     /// Administrator's inbox.
     staff_inbox: bool,
+    /// The patron whose choice picked the destinations: each delivery is
+    /// then written only while that choice still picks its destination.
+    chosen_by: Option<i64>,
+}
+
+/// A follow's check time to move once a notification names what the check
+/// found ([`LibraryStore::route_follow_notification`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FollowSeen {
+    /// The follow checked.
+    pub row: super::follows::FollowRow,
+    /// The time titles are seen up to.
+    pub at: DateTime<Utc>,
 }
 
 /// How one listing read is sized under the database's result-row cap.
@@ -319,6 +332,41 @@ impl LibraryStore {
         new: &NewNotification,
         limits: NotifyQueueLimits,
     ) -> Result<Routed> {
+        self.route_with(new, Vec::new(), limits).await
+    }
+
+    /// [`Self::route_notification`] for the new titles of a follow: the
+    /// follow's check time moves in the batch that stores the notification,
+    /// so a failed write leaves both undone and a retry never names the
+    /// titles twice.
+    ///
+    /// # Arguments
+    ///
+    /// * `new` - The notification, already rendered.
+    /// * `seen` - The follow and the time it is checked up to.
+    /// * `limits` - The queue limits the send jobs are admitted under.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::route_notification`]; the check time has then not moved.
+    pub async fn route_follow_notification(
+        &self,
+        new: &NewNotification,
+        seen: &FollowSeen,
+        limits: NotifyQueueLimits,
+    ) -> Result<Routed> {
+        let moved = super::follows::follow_seen_statement(&seen.row, seen.at);
+        self.route_with(new, vec![moved], limits).await
+    }
+
+    /// [`Self::route_notification`], with `also` written in the batch that
+    /// stores the notification.
+    async fn route_with(
+        &self,
+        new: &NewNotification,
+        also: Vec<TypedDbStatement>,
+        limits: NotifyQueueLimits,
+    ) -> Result<Routed> {
         let id = uuid::Uuid::new_v4().to_string();
         new.check(&id)
             .map_err(|err| LibraryError::Invalid(format!("notification: {err}")))?;
@@ -326,7 +374,8 @@ impl LibraryStore {
             self.require_user(patron).await?;
         }
         let targets = self.route_targets(new).await?;
-        self.store_notification(id, new, &targets, limits).await
+        self.store_notification(id, new, &targets, also, limits)
+            .await
     }
 
     /// Stores `new` with one delivery to destination `destination_id`
@@ -356,17 +405,27 @@ impl LibraryStore {
         let targets = RouteTargets {
             destinations: vec![target],
             staff_inbox: false,
+            chosen_by: None,
         };
-        self.store_notification(id, new, &targets, limits).await
+        self.store_notification(id, new, &targets, Vec::new(), limits)
+            .await
     }
 
-    /// Writes notification `id`, its inbox rows and one delivery per target
-    /// in one batch, then enqueues the send jobs.
+    /// Writes notification `id`, its inbox rows, one delivery per target
+    /// and the statements of `also` in one batch, then enqueues the send
+    /// jobs.
+    ///
+    /// When the patron's choice picked the targets, the batch takes the
+    /// lock every choice write takes and writes each delivery only while
+    /// the choice still picks it, so an address the patron turned off while
+    /// this was routed gets nothing. The choice that replaced it is then
+    /// followed ([`Self::follow_changed_choice`]).
     async fn store_notification(
         &self,
         id: String,
         new: &NewNotification,
         targets: &RouteTargets,
+        also: Vec<TypedDbStatement>,
         limits: NotifyQueueLimits,
     ) -> Result<Routed> {
         let now = super::now_str();
@@ -386,7 +445,11 @@ impl LibraryStore {
             ("alert_key", new.alert_key.as_deref().unwrap_or_default()),
             ("source", new.source.as_str()),
         ])?;
-        let mut statements = vec![batch::exec(
+        let mut statements = Vec::new();
+        if let Some(patron) = targets.chosen_by {
+            statements.push(lock_patron_choices(patron));
+        }
+        statements.push(batch::exec(
             "INSERT INTO notifications (id, notification_type, audience, severity, title, \
              body_text, link_path, fields_json, group_key, alert_action, alert_key, source, \
              user_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -406,7 +469,8 @@ impl LibraryStore {
                 batch::int_opt(new.patron),
                 batch::text(&now),
             ],
-        )];
+        ));
+        statements.extend(also);
         let inboxed = match (new.audience, new.patron) {
             (NotificationAudience::Patron, Some(patron)) => {
                 statements.push(batch::exec(
@@ -441,43 +505,24 @@ impl LibraryStore {
                 ),
             ));
         }
-        // Each delivery is written only while its destination still exists
-        // and is active: a patron removing or pausing one address while
-        // this notification is routed drops that delivery alone, not the
-        // inbox entry and the other deliveries (#1276). Only the rows
-        // written are enqueued.
-        let mut planned = Vec::with_capacity(targets.destinations.len());
-        for target in &targets.destinations {
-            let delivery = PendingDelivery {
-                id: uuid::Uuid::new_v4().to_string(),
-                plugin_instance_id: target.plugin_instance_id.clone(),
-            };
-            planned.push((statements.len(), delivery.clone()));
-            statements.push(batch::exec(
-                "INSERT INTO notify_deliveries (id, notification_id, destination_id, \
-                 plugin_instance_id, state, attempts, created_at, updated_at) \
-                 SELECT ?, ?, ?, ?, 'pending', 0, ?, ? \
-                 WHERE EXISTS (SELECT 1 FROM notify_destinations \
-                   WHERE id = ? AND paused_at IS NULL)",
-                vec![
-                    batch::text(&delivery.id),
-                    batch::text(&id),
-                    batch::text(&target.id),
-                    batch::text(&delivery.plugin_instance_id),
-                    batch::text(&now),
-                    batch::text(&now),
-                    batch::text(&target.id),
-                ],
-            ));
-        }
+        let planned = plan_deliveries(&mut statements, &id, new, targets, &now);
         let reply = self
             .execute_host_batch(batch::request(&format!("notify-route-{id}"), statements))
             .await?;
-        let deliveries: Vec<PendingDelivery> = planned
-            .into_iter()
-            .filter(|(index, _)| batch::rows_affected(&reply, *index) == 1)
-            .map(|(_, delivery)| delivery)
-            .collect();
+        let wanted = planned.len();
+        let mut deliveries = written_deliveries(planned, &reply);
+        if targets.chosen_by.is_some() && deliveries.len() < wanted {
+            // The notification is stored, so a failure here must not make
+            // the caller send it again: it is in the inbox.
+            match self.follow_changed_choice(&id, new).await {
+                Ok(more) => deliveries.extend(more),
+                Err(err) => tracing::warn!(
+                    notification = %id,
+                    error = %err,
+                    "a changed notification choice could not be followed"
+                ),
+            }
+        }
         for delivery in &deliveries {
             if let Err(err) = self.enqueue_notify_send(delivery, limits).await {
                 tracing::warn!(
@@ -492,6 +537,60 @@ impl LibraryStore {
             deliveries,
             inboxed,
         })
+    }
+
+    /// Writes the deliveries of the stored notification `id` that its
+    /// patron's choice picks now and that it does not have yet: the choice
+    /// it was routed by changed before the notification was stored, so the
+    /// new one applies whole. Tries again while the choice keeps changing,
+    /// up to three times.
+    ///
+    /// # Errors
+    ///
+    /// An error when a read or a batch fails.
+    async fn follow_changed_choice(
+        &self,
+        id: &str,
+        new: &NewNotification,
+    ) -> Result<Vec<PendingDelivery>> {
+        let mut deliveries = Vec::new();
+        for attempt in 0..3 {
+            let mut targets = self.route_targets(new).await?;
+            let reached: BTreeSet<String> = crate::store::keyset::read_keyset(
+                self,
+                notify_deliveries::Entity::find()
+                    .filter(notify_deliveries::Column::NotificationId.eq(id)),
+                &[notify_deliveries::Column::Id],
+            )
+            .await?
+            .into_iter()
+            .map(|row| row.destination_id)
+            .collect();
+            targets.destinations.retain(|d| !reached.contains(&d.id));
+            let Some(patron) = targets
+                .chosen_by
+                .filter(|_| !targets.destinations.is_empty())
+            else {
+                break;
+            };
+            let mut statements = vec![lock_patron_choices(patron)];
+            let planned =
+                plan_deliveries(&mut statements, id, new, &targets, &super::now_str());
+            let reply = self
+                .execute_host_batch(batch::request(
+                    &format!("notify-reroute-{id}-{attempt}"),
+                    statements,
+                ))
+                .await?;
+            let wanted = planned.len();
+            let written = written_deliveries(planned, &reply);
+            let whole = written.len() == wanted;
+            deliveries.extend(written);
+            if whole {
+                break;
+            }
+        }
+        Ok(deliveries)
     }
 
     /// Refuses a notification whose stored cells would not read back:
@@ -779,6 +878,9 @@ impl LibraryStore {
         Ok(RouteTargets {
             destinations: out.into_values().collect(),
             staff_inbox,
+            chosen_by: new
+                .patron
+                .filter(|_| new.audience == NotificationAudience::Patron),
         })
     }
 
@@ -1263,8 +1365,8 @@ impl LibraryStore {
                 ],
             ));
         }
-        statements.push(crate::control_plane::bump_if_stamped(
-            crate::control_plane::LiveTopic::Jobs,
+        statements.push(crate::store_support::bump_if_stamped(
+            crate::store_support::LiveTopic::Jobs,
             &now,
         )?);
         let reply = self
@@ -2669,8 +2771,100 @@ impl LibraryStore {
     }
 }
 
+/// Adds one delivery insert per target of `targets` to `statements`.
+///
+/// Each delivery is written only while its destination still exists and is
+/// active: a patron removing or pausing one address while the notification
+/// is routed drops that delivery alone, not the inbox entry and the other
+/// deliveries (#1276). When the patron's choice picked the targets, it must
+/// still pick the destination too (as [`LibraryStore::route_targets`] reads
+/// it): the type is on and the address chosen, or there is no choice and
+/// its notifier is offered on by default.
+///
+/// # Arguments
+///
+/// * `statements` - The batch so far.
+/// * `id` - The notification.
+/// * `new` - The notification's content, for its type.
+/// * `targets` - The destinations picked, and whose choice picked them.
+/// * `now` - The rows' time.
+///
+/// # Returns
+///
+/// Each delivery planned, with its statement's index in the batch; only
+/// the rows written are to be enqueued ([`written_deliveries`]).
+fn plan_deliveries(
+    statements: &mut Vec<TypedDbStatement>,
+    id: &str,
+    new: &NewNotification,
+    targets: &RouteTargets,
+    now: &str,
+) -> Vec<(usize, PendingDelivery)> {
+    let mut planned = Vec::with_capacity(targets.destinations.len());
+    for target in &targets.destinations {
+        let delivery = PendingDelivery {
+            id: uuid::Uuid::new_v4().to_string(),
+            plugin_instance_id: target.plugin_instance_id.clone(),
+        };
+        let mut binds = vec![
+            batch::text(&delivery.id),
+            batch::text(id),
+            batch::text(&target.id),
+            batch::text(&delivery.plugin_instance_id),
+            batch::text(now),
+            batch::text(now),
+            batch::text(&target.id),
+        ];
+        let still_chosen = match targets.chosen_by {
+            Some(patron) => {
+                binds.extend([
+                    batch::int(patron),
+                    batch::int(patron),
+                    batch::text(&target.id),
+                    batch::text(&new.notification_type),
+                    batch::text(&delivery.plugin_instance_id),
+                ]);
+                " AND EXISTS (SELECT 1 FROM notify_patron_offers o \
+                   LEFT JOIN notify_patron_prefs p \
+                     ON p.user_id = ? AND p.notification_type = o.notification_type \
+                   LEFT JOIN notify_patron_targets t \
+                     ON t.user_id = ? AND t.notification_type = o.notification_type \
+                       AND t.destination_id = ? \
+                   WHERE o.notification_type = ? AND o.plugin_instance_id = ? \
+                     AND ((p.enabled IS NULL AND o.default_on = 1) \
+                       OR (p.enabled = 1 AND t.destination_id IS NOT NULL)))"
+            }
+            None => "",
+        };
+        planned.push((statements.len(), delivery));
+        statements.push(batch::exec(
+            &format!(
+                "INSERT INTO notify_deliveries (id, notification_id, destination_id, \
+                 plugin_instance_id, state, attempts, created_at, updated_at) \
+                 SELECT ?, ?, ?, ?, 'pending', 0, ?, ? \
+                 WHERE EXISTS (SELECT 1 FROM notify_destinations \
+                   WHERE id = ? AND paused_at IS NULL){still_chosen}"
+            ),
+            binds,
+        ));
+    }
+    planned
+}
+
+/// The planned deliveries whose rows `reply` says were written.
+fn written_deliveries(
+    planned: Vec<(usize, PendingDelivery)>,
+    reply: &bookclerk_plugin_abi::ExecuteReply,
+) -> Vec<PendingDelivery> {
+    planned
+        .into_iter()
+        .filter(|(index, _)| batch::rows_affected(reply, *index) == 1)
+        .map(|(_, delivery)| delivery)
+        .collect()
+}
+
 /// The first statement of every batch that writes a patron's notification
-/// choices: it takes the patron's `users` row lock, so on PostgreSQL (READ
+/// choices or routes a notification by them: it takes the patron's `users` row lock, so on PostgreSQL (READ
 /// COMMITTED) two such batches for one patron run one after the other.
 ///
 /// Without it, two one-click unsubscribes that both find no saved choice

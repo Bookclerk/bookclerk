@@ -24,8 +24,9 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use bookclerk_mp4::{
     brand_durations_from_chapter_info, brand_trim_range, parse_mp4,
-    rebase_chapters_after_brand_trim, remux_progressive, runtime_length_ms_from_chapter_info,
-    track_duration_ms, BrandDurations, CopySamples, RemuxOptions, TrimRange,
+    rebase_chapters_after_brand_trim, remux_progressive_in_place,
+    runtime_length_ms_from_chapter_info, track_duration_ms, BrandDurations, CopySamples,
+    RemuxOptions, TrimRange,
 };
 use bookclerk_plugin_sdk::{
     scan_page, FetchOptions, FetchScratch, FetchedFileRole, FetchedStream, LoginParams,
@@ -321,7 +322,7 @@ where
 /// A plugin error for an Audible failure, as the host reports it: an
 /// expired sign-in this call may not refresh is
 /// [`PluginError::refresh_kept_elsewhere`], so the host asks its keeper.
-fn internal(err: AudibleError) -> PluginError {
+pub(crate) fn internal(err: AudibleError) -> PluginError {
     if err.is_refresh_kept_elsewhere() {
         PluginError::refresh_kept_elsewhere(err.to_string())
     } else {
@@ -337,16 +338,28 @@ fn internal(err: AudibleError) -> PluginError {
 ///
 /// Returns [`AudibleError::RefreshKeptElsewhere`] for an expired token the
 /// call may not refresh, or the client build error.
-fn client_for(auth: Authenticator, refresh_kept_elsewhere: bool) -> Result<Client> {
+pub(crate) fn client_for(auth: Authenticator, refresh_kept_elsewhere: bool) -> Result<Client> {
     if refresh_kept_elsewhere && auth.access_token_expired() {
         return Err(AudibleError::RefreshKeptElsewhere(
             "the access token has expired".into(),
         ));
     }
-    Client::builder(auth)
-        .forbid_token_refresh(refresh_kept_elsewhere)
-        .build()
-        .map_err(AudibleError::from)
+    let builder = Client::builder(auth).forbid_token_refresh(refresh_kept_elsewhere);
+    #[cfg(test)]
+    let builder = match TEST_BASE.try_with(url::Url::clone) {
+        Ok(base) => builder
+            .api_base_override(base.clone())
+            .auth_base_override(base),
+        Err(_) => builder,
+    };
+    builder.build().map_err(AudibleError::from)
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    /// Where [`client_for`] sends a test's Audible calls instead of the
+    /// store, so the guest entrypoints run whole against a stand-in.
+    pub(crate) static TEST_BASE: url::Url;
 }
 
 /// Turns one library page into a store page: a middle page carries the
@@ -770,7 +783,7 @@ pub async fn guest_fetch_title(
             None => false,
         };
         if !trimmed {
-            tokio::fs::copy(&from, &m4b_path).await?;
+            tokio::fs::rename(&from, &m4b_path).await?;
         }
         m4b_path
     } else {
@@ -781,13 +794,8 @@ pub async fn guest_fetch_title(
         .as_ref()
         .map(flatten_chapters)
         .unwrap_or_default();
-    let chapters = chapters_on_the_audio(chapters, cut.filter(|_| trimmed));
-    // The encrypted (or untrimmed) download is not handed back; drop it so
-    // the scratch folder holds one copy of the title.
-    if downloaded.path != plain_path {
-        let _ = tokio::fs::remove_file(&downloaded.path).await;
-    }
-
+    let applied = cut.filter(|_| trimmed);
+    let chapters = chapters_on_the_audio(chapters, applied);
     let mut files = vec![FetchedStream {
         content_type: Some("audio/mp4".into()),
         ..stream(scratch, "whole", FetchedFileRole::Whole, &plain_path)?
@@ -806,6 +814,10 @@ pub async fn guest_fetch_title(
         chapter_kind: bookclerk_plugin_sdk::ChapterKind::Chapters,
         pdf_url: downloaded.pdf_url,
         refreshed_credentials: refreshed.hand_back(credentials),
+        // Audible's positions count from the untrimmed start, so the host
+        // shifts a synced position by what was cut.
+        lead_in_cut_ms: applied.map_or(0, |cut| cut.brand.intro_ms),
+        tail_cut_ms: applied.map_or(0, |cut| cut.brand.outro_ms),
     })
 }
 
@@ -960,14 +972,16 @@ fn json_file(
     })
 }
 
-/// Copies a clear (not encrypted) MP4 download from `from` to `to` without
-/// Audible's brand intro and outro.
+/// Turns a clear (not encrypted) MP4 download at `from` into `to` without
+/// Audible's brand intro and outro, inside its own file, so scratch holds one
+/// copy of the title.
 ///
 /// # Returns
 ///
-/// `true` when `to` now holds the trimmed audio; `false` when `from` is not
-/// an MP4 file (a clear MP3 keeps its branding, as nothing here can cut
-/// MPEG audio without re-encoding it), so the caller copies it as is.
+/// `true` when `to` now holds the trimmed audio and `from` is gone; `false`
+/// when `from` is not an MP4 file (a clear MP3 keeps its branding, as nothing
+/// here can cut MPEG audio without re-encoding it), so the caller hands it
+/// back as is.
 ///
 /// # Errors
 ///
@@ -984,10 +998,13 @@ async fn trim_clear_mp4(from: &Path, to: &Path, range: TrimRange, title_id: &str
             );
             return Ok(false);
         }
-        remux_progressive(
+        remux_progressive_in_place(
             &from,
             &to,
-            &RemuxOptions { trim: Some(range) },
+            &RemuxOptions {
+                trim: Some(range),
+                track: None,
+            },
             &mut CopySamples,
         )
         .map(|()| true)
@@ -1099,13 +1116,13 @@ pub fn credentials_json_from_auth(auth: &Authenticator, widevine: Option<&[u8]>)
 /// access token, exchanged cookies), to hand to the host as the account's
 /// refreshed credentials. Empty while nothing was refreshed.
 #[derive(Clone, Default)]
-struct RefreshCapture(Arc<Mutex<Option<Value>>>);
+pub(crate) struct RefreshCapture(Arc<Mutex<Option<Value>>>);
 
 impl RefreshCapture {
     /// [`Self::credentials`] for a reply: refreshed credentials that do not
     /// encode are logged and left out rather than failing a call whose work
     /// already succeeded (the stored credentials still sign in).
-    fn hand_back(&self, original: &Value) -> Option<Vec<u8>> {
+    pub(crate) fn hand_back(&self, original: &Value) -> Option<Vec<u8>> {
         self.credentials(original).unwrap_or_else(|err| {
             tracing::warn!(error = %err, "could not hand back refreshed credentials");
             None
@@ -1155,7 +1172,7 @@ impl RefreshCapture {
 /// # Errors
 ///
 /// Returns an error when the credentials do not decode.
-fn capturing_authenticator(creds: &Value) -> Result<(Authenticator, RefreshCapture)> {
+pub(crate) fn capturing_authenticator(creds: &Value) -> Result<(Authenticator, RefreshCapture)> {
     let mut auth = authenticator_from_credentials(creds)?;
     let capture = RefreshCapture::default();
     let base = auth.export_value();

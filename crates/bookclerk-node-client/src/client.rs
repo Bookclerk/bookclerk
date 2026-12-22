@@ -65,7 +65,7 @@ use std::time::{Duration, Instant};
 use tracing::Instrument as _;
 
 use base64::Engine as _;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     LibraryLink, LibraryLinkKeys, NodeHeartbeat, NodeSampler, NODE_HEARTBEAT_INTERVAL,
 };
 use bookclerk_node_proto::{
@@ -108,7 +108,7 @@ pub const AWAITING_HOST_CONSENT: &str = "awaiting_host_consent";
 pub const KIND_NOT_RUN_HERE: &str = "kind_not_run_here";
 
 /// Largest artifact fetched from the owner (the library blob cap).
-pub const MAX_ARTIFACT_BYTES: usize = bookclerk_library::control_plane::MAX_ARTIFACT_BLOB_BYTES;
+pub const MAX_ARTIFACT_BYTES: usize = bookclerk_control_plane::MAX_ARTIFACT_BLOB_BYTES;
 
 /// Reason of the `release` a host sends for a job the owner granted to a
 /// claim that had already timed out here: nothing runs it, so the lease is
@@ -1650,6 +1650,10 @@ impl HostClientHandle {
     /// named by its store listing, for this node's owner, and opens the
     /// sealed token (bound to this node and the copy).
     ///
+    /// `languages` are the languages this install keeps, best first: a
+    /// library that wrote the copy once per language lists the first of
+    /// them it holds.
+    ///
     /// # Returns
     ///
     /// `None` when the library answers `not_found`: the person cannot take
@@ -1665,6 +1669,7 @@ impl HostClientHandle {
         store: &str,
         marketplace: &str,
         product_id: &str,
+        languages: &[String],
     ) -> Result<Option<crate::GrantedCopy>, OwnerCallError> {
         let shared = &self.shared;
         let conn = shared
@@ -1676,6 +1681,7 @@ impl HostClientHandle {
                 store: store.to_string(),
                 marketplace: marketplace.to_string(),
                 product_id: product_id.to_string(),
+                languages: languages.to_vec(),
             })
             .await
             .map_err(|Unavailable| OwnerCallError::Unavailable)?;

@@ -299,7 +299,7 @@ struct ObjectBody(PaceBody);
 impl<'de> Deserialize<'de> for ObjectBody {
     /// Reads the body from a JSON object only.
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        crate::control_plane::from_object(deserializer, "a JSON object").map(Self)
+        crate::store_support::json::from_object(deserializer, "a JSON object").map(Self)
     }
 }
 

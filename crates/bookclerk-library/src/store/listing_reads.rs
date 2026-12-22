@@ -48,7 +48,7 @@ fn listing_key(key: &resolve::ListingKey) -> ListingKey {
 }
 
 /// The stored form of an edition identifier key.
-pub(super) fn edition_identifier_key(key: &resolve::IdentifierKey) -> EditionIdentifierKey {
+pub fn edition_identifier_key(key: &resolve::IdentifierKey) -> EditionIdentifierKey {
     (
         key.scheme.as_str().to_string(),
         key.value.clone(),
@@ -57,7 +57,7 @@ pub(super) fn edition_identifier_key(key: &resolve::IdentifierKey) -> EditionIde
 }
 
 /// The stored form of a work identifier key.
-pub(super) fn work_identifier_key(key: &resolve::IdentifierKey) -> WorkIdentifierKey {
+pub fn work_identifier_key(key: &resolve::IdentifierKey) -> WorkIdentifierKey {
     (key.scheme.as_str().to_string(), key.value.clone())
 }
 
@@ -66,7 +66,7 @@ pub(super) fn work_identifier_key(key: &resolve::IdentifierKey) -> WorkIdentifie
 /// Every map or set records the keys that were read, whether or not a row
 /// matched, so an absent row is known to be absent rather than unread.
 #[derive(Debug, Default)]
-pub(crate) struct ListingPool {
+pub struct ListingPool {
     /// Listings by key; `None` when the key matched no row.
     listings: BTreeMap<ListingKey, Option<store_listings::Model>>,
     /// Listing ids whose `pin_edition` overrides were read.
@@ -134,7 +134,7 @@ impl ListingPool {
     /// # Errors
     ///
     /// Returns [`LibraryError::Orm`] when a read fails.
-    pub(crate) async fn load(
+    pub async fn load(
         store: &LibraryStore,
         listings: &[&resolve::Listing],
         holder: &resolve::Holder,
@@ -379,7 +379,7 @@ fn split_covered<K: Clone>(keys: &[K], covered: impl Fn(&K) -> bool) -> (Vec<&K>
 /// resolved are left to the link write's own guards, as between any two
 /// snapshots.
 #[derive(Debug, Default)]
-pub(crate) struct ListingPage {
+pub struct ListingPage {
     /// The rows read ahead for the page.
     pool: ListingPool,
     /// The edition ids the page's listings derive
@@ -440,7 +440,7 @@ impl ListingPage {
     /// True when no listing the page wrote shares a key with `listing`: its
     /// own or its parent's listing key, an edition or work identifier, or
     /// its work match key.
-    pub(crate) fn keys_unwritten(&self, listing: &resolve::Listing) -> bool {
+    pub fn keys_unwritten(&self, listing: &resolve::Listing) -> bool {
         let match_key = listing.work_match_key();
         !(self.written_listings.contains(&listing_key(&listing.key))
             || listing
@@ -461,7 +461,7 @@ impl ListingPage {
 
     /// True when `snapshot` holds no work, expression or edition a listing
     /// the page wrote touched.
-    pub(crate) fn rows_unwritten(&self, snapshot: &resolve::Snapshot) -> bool {
+    pub fn rows_unwritten(&self, snapshot: &resolve::Snapshot) -> bool {
         !(snapshot.works.iter().any(|w| self.touched.contains(&w.id))
             || snapshot
                 .expressions
@@ -475,7 +475,7 @@ impl ListingPage {
 
     /// Whether an edition is stored under the derived id `edition_id`, when
     /// the page knows: it read the id, or wrote an edition under it.
-    pub(crate) fn derived_edition_stored(&self, edition_id: &str) -> Option<bool> {
+    pub fn derived_edition_stored(&self, edition_id: &str) -> Option<bool> {
         if self.touched.contains(edition_id) {
             return Some(true);
         }
@@ -483,7 +483,7 @@ impl ListingPage {
     }
 
     /// Records that `listing` was written as `plan`, made from `snapshot`.
-    pub(crate) fn note_written(
+    pub fn note_written(
         &mut self,
         listing: &resolve::Listing,
         snapshot: &resolve::Snapshot,
@@ -534,11 +534,11 @@ impl ListingPage {
 /// Answers the reads of one listing snapshot: from `pool` where it covers
 /// them, from the database otherwise.
 #[derive(Clone, Copy)]
-pub(crate) struct SnapshotReader<'a> {
+pub struct SnapshotReader<'a> {
     /// The store whose connection the uncovered reads use.
-    pub(crate) store: &'a LibraryStore,
+    pub store: &'a LibraryStore,
     /// Rows read ahead for the page, if any.
-    pub(crate) pool: Option<&'a ListingPool>,
+    pub pool: Option<&'a ListingPool>,
 }
 
 impl SnapshotReader<'_> {

@@ -51,16 +51,20 @@ export interface PlayerDeps {
    * `GET .../playback`.
    *
    * @param editionId - The edition to read.
+   * @param language - The language whose chapters to read; left out, the
+   *   one a session would play.
    * @returns Its manifest, with the listener's bookmarks.
    */
-  manifest(editionId: string): Promise<PlaybackManifest>;
+  manifest(editionId: string, language?: string | null): Promise<PlaybackManifest>;
   /**
    * `POST /api/playback/sessions`.
    *
    * @param editionId - The edition to play.
+   * @param language - The language the listener picked; left out, the
+   *   server chooses.
    * @returns The opened session, with its tracks and starting position.
    */
-  open(editionId: string): Promise<PlaybackSession>;
+  open(editionId: string, language?: string | null): Promise<PlaybackSession>;
   /**
    * `POST .../sync`.
    *
@@ -169,6 +173,16 @@ export interface PlayerState {
   bookmarks: Bookmark[];
   /** The loaded edition's chapters, in pre-order; empty when it has none. */
   chapters: ChapterSpan[];
+  /** The language the session plays; `null` when the files hold one stream each. */
+  language: string | null;
+  /** The languages the listener can switch to; empty when there is no choice. */
+  languages: string[];
+  /**
+   * Set when the session started in another language than the listener's
+   * place and could not carry it over: the language the place was in, or
+   * `""` when that language is unknown.
+   */
+  movedFrom: string | null;
   /** True once the listener reached the end in this sitting. */
   finished: boolean;
   /** What went wrong, in words for the listener. */
@@ -193,6 +207,24 @@ export const CLOSE_WAIT_MS = 2000;
  */
 export const SWITCH_WAIT_MS = 5000;
 
+/**
+ * What the listener reads when a change of language could not store the
+ * place it left, so the book stayed in its language.
+ */
+export const LANGUAGE_SWITCH_FAILED =
+  "Your place could not be saved, so the language did not change. Press play to go on.";
+
+/**
+ * What the player showed of the language a change of language leaves:
+ * shown again, as it was, when the change cannot store the place. The
+ * bookmarks are not part of it: the same book keeps them through the
+ * change, edits made meanwhile included.
+ */
+type Handoff = Pick<
+  PlayerState,
+  "language" | "languages" | "positionMs" | "durationMs" | "chapters"
+>;
+
 /** Milliseconds one skip button moves. */
 export const SKIP_MS = 30_000;
 
@@ -212,6 +244,9 @@ function idle(speed: number): PlayerState {
     sleepAt: null,
     bookmarks: [],
     chapters: [],
+    language: null,
+    languages: [],
+    movedFrom: null,
     finished: false,
     error: null,
   };
@@ -317,7 +352,7 @@ export class Player {
   /** The replacement of a failed session under way; `null` with none. */
   private recovery: Promise<void> | null = null;
   /** Closes not yet answered, so a later stop can wait for them too. */
-  private readonly closing = new Set<Promise<void>>();
+  private readonly closing = new Set<Promise<boolean>>();
   /**
    * One function per close still waiting for reports; calling it sends that
    * close at once, as a `keepalive` request.
@@ -336,6 +371,17 @@ export class Player {
   private retired = false;
   /** {@link PlayerDeps.now} at the last automatic new session for a stream failure. */
   private retriedAt: number | null = null;
+  /**
+   * The language the listener picked for the loaded book; `null` lets the
+   * server choose. A new book starts without one.
+   */
+  private picked: string | null = null;
+  /**
+   * A change of language still waiting for its close: what it left, and
+   * whether the close stored the place. A play of the same book waits for
+   * it too, so no session opens on the place stored before it.
+   */
+  private handoff: { editionId: string; from: Handoff; closing: Promise<boolean> } | null = null;
 
   /**
    * @param deps - Routes and browser facilities.
@@ -416,7 +462,44 @@ export class Player {
     }
     // A book given up after a failure goes on from where the listener was.
     const again = this.state.target?.editionId === target.editionId;
-    await this.begin(target, again ? this.resumeMs : null);
+    if (!again) this.picked = null;
+    // The same book still changing language, or given up because the
+    // change failed, keeps its sleep timer; another book clears it.
+    const keepSleep =
+      again && (this.handoff !== null || this.state.error === LANGUAGE_SWITCH_FAILED);
+    await this.begin(
+      target,
+      again ? this.resumeMs : null,
+      true,
+      keepSleep ? this.state.sleepAt : null,
+    );
+  }
+
+  /**
+   * Plays the loaded book in another of its languages: the session closes
+   * with the place, and a new one in `language` starts at the same point
+   * of the same chapter (or at the start when the server cannot match
+   * them). A paused book stays paused.
+   *
+   * @param language - One of {@link PlayerState.languages}.
+   */
+  async setLanguage(language: string): Promise<void> {
+    const target = this.state.target;
+    if (this.retired || !target || !this.session) return;
+    if (language === this.state.language || !this.state.languages.includes(language)) return;
+    const playing = this.state.status === "playing";
+    const { language: was, languages, positionMs, durationMs, chapters } = this.state;
+    const handoff: Handoff = {
+      language: was,
+      languages,
+      positionMs,
+      durationMs,
+      chapters,
+    };
+    this.claims += 1;
+    this.picked = language;
+    // The same book goes on, so its sleep timer does too.
+    await this.begin(target, null, playing, this.state.sleepAt, handoff);
   }
 
   /**
@@ -426,22 +509,63 @@ export class Player {
    * @param target - What to play.
    * @param startMs - Where to start; `null` for where the server says the
    *   listener left it.
+   * @param play - False to load the book paused.
+   * @param sleepAt - The sleep timer to keep; `null` clears it.
+   * @param handoff - For a change of language, what is being left. The
+   *   server maps the place it stored, so the new session opens only once
+   *   the close has stored this one; when the close fails, the book stays
+   *   in the language it was in, at this place. A later play of the same
+   *   book while that close is pending waits for it the same way.
    */
-  private async begin(target: PlayTarget, startMs: number | null = null): Promise<void> {
+  private async begin(
+    target: PlayTarget,
+    startMs: number | null = null,
+    play = true,
+    sleepAt: number | null = null,
+    handoff: Handoff | null = null,
+  ): Promise<void> {
     // Everything that decides which request is the latest happens before
     // the first await, so a slow close of the book before cannot let an
     // earlier request overtake a later one.
+    // Read before the unload below resets the state to idle.
+    const shown = this.state.bookmarks;
     const closing = this.unload();
+    const pending = handoff
+      ? { editionId: target.editionId, from: handoff, closing }
+      : this.handoff?.editionId === target.editionId
+        ? this.handoff
+        : null;
+    this.handoff = pending;
+    if (pending && handoff) {
+      void closing.then(() => {
+        if (this.handoff === pending) this.handoff = null;
+      });
+    }
     const generation = (this.generation += 1);
     this.retriedAt = null;
-    this.wantPlay = true;
-    this.set({ ...idle(this.state.speed), status: "loading", target });
+    this.wantPlay = play;
+    // A change of language keeps the book's bookmarks on show, so one
+    // added or removed while the close is out is not lost if it fails.
+    const bookmarks = pending ? shown : [];
+    this.set({ ...idle(this.state.speed), status: "loading", target, sleepAt, bookmarks });
     // The close goes first so the server sees the books in order, but one
     // that does not answer must not keep the next book from starting.
-    await Promise.race([closing, this.deps.wait(SWITCH_WAIT_MS)]);
+    // A change of language waits for its close as long as another book
+    // would, and a close that has not answered by then counts as failed.
+    const waited = this.deps.wait(SWITCH_WAIT_MS).then(() => false);
+    const stored = await Promise.race([pending ? pending.closing : closing, waited]);
     if (generation !== this.generation) return;
+    if (pending && !stored) {
+      // Mapping the older stored place would lose this one: play goes on
+      // from here in the language that was playing, shown as it was.
+      if (this.handoff === pending) this.handoff = null;
+      this.picked = pending.from.language;
+      this.resumeMs = pending.from.positionMs;
+      this.set({ ...pending.from, status: "error", error: LANGUAGE_SWITCH_FAILED });
+      return;
+    }
     try {
-      const session = await this.deps.open(target.editionId);
+      const session = await this.deps.open(target.editionId, this.picked);
       if (generation !== this.generation) {
         void this.deps
           .close(session.session_id, { position_ms: session.position_ms }, false)
@@ -476,7 +600,7 @@ export class Player {
       // cannot add bookmarks faster than they are read for long.
       for (;;) {
         const edits = this.bookmarkEdits;
-        const manifest = await this.deps.manifest(editionId);
+        const manifest = await this.deps.manifest(editionId, this.session?.language ?? null);
         if (generation !== this.generation) return;
         if (edits === this.bookmarkEdits) {
           this.set({ bookmarks: manifest.bookmarks, chapters: manifest.chapters });
@@ -537,10 +661,14 @@ export class Player {
     const total = paths.length > 1 ? durations.reduce((sum, ms) => sum + ms, 0) : null;
     // A listener who pressed pause while the session opened gets a book
     // that is loaded and waiting, not one that starts anyway.
+    const moved = session.moved_from;
     this.set({
       positionMs,
       durationMs: total ?? session.duration_ms,
       status: !this.wantPlay && this.state.status === "loading" ? "paused" : this.state.status,
+      language: session.language ?? null,
+      languages: session.languages ?? [],
+      movedFrom: moved && !moved.mapped ? (moved.language ?? "") : null,
     });
     this.load(locate(durations, positionMs).index, positionMs);
   }
@@ -727,15 +855,16 @@ export class Player {
    * @param meter - The listened time of the stretch that ended.
    * @param body - The close report.
    * @param keepalive - True while the page is going away.
-   * @returns Settles when the close was answered or failed.
+   * @returns Settles when the close was answered or failed: true when
+   *   the server took it.
    */
   private end(
     session: PlaybackSession,
     meter: Meter,
     body: PlaybackReport,
     keepalive: boolean,
-  ): Promise<void> {
-    const closing: Promise<void> = this.finish(session, meter, body, keepalive).finally(() => {
+  ): Promise<boolean> {
+    const closing: Promise<boolean> = this.finish(session, meter, body, keepalive).finally(() => {
       this.closing.delete(closing);
     });
     this.closing.add(closing);
@@ -752,13 +881,14 @@ export class Player {
    * @param meter - The listened time of the stretch that ended.
    * @param body - The close report; its listened time is filled in here.
    * @param keepalive - True while the page is going away, which cannot wait.
+   * @returns True when the server took the close.
    */
   private async finish(
     session: PlaybackSession,
     meter: Meter,
     body: PlaybackReport,
     keepalive: boolean,
-  ): Promise<void> {
+  ): Promise<boolean> {
     let urgent = keepalive;
     if (!keepalive && meter.pending.size > 0) {
       // The page may go away during the wait; then this close cannot wait
@@ -777,8 +907,10 @@ export class Player {
     body.listened_ms = Math.round(Math.max(0, meter.listened - meter.reserved));
     try {
       await this.deps.close(session.session_id, body, urgent);
+      return true;
     } catch {
       // The last periodic report stands.
+      return false;
     }
   }
 
@@ -806,7 +938,8 @@ export class Player {
     // Decided before the await, so a pause pressed meanwhile still holds.
     this.wantPlay = this.wantPlay || this.state.status === "playing";
     try {
-      const session = await this.deps.open(target.editionId);
+      // The replacement plays the language the failed session played.
+      const session = await this.deps.open(target.editionId, this.state.language ?? this.picked);
       if (generation !== this.generation) {
         void this.deps
           .close(session.session_id, { position_ms: session.position_ms }, false)
@@ -1100,8 +1233,9 @@ export class Player {
    * only: the next book does not wait on closes of books before the last.
    *
    * @param keepalive - True while the page is going away.
+   * @returns True when nothing was loaded or the server took the close.
    */
-  private async unload(keepalive = false): Promise<void> {
+  private async unload(keepalive = false): Promise<boolean> {
     const session = this.session;
     this.generation += 1;
     this.claims += 1;
@@ -1112,7 +1246,7 @@ export class Player {
     this.resumeMs = null;
     if (!session) {
       if (this.state.status !== "idle") this.set(idle(this.state.speed));
-      return;
+      return true;
     }
     this.tick();
     const body = this.reportBody();
@@ -1125,6 +1259,6 @@ export class Player {
     this.meter = emptyMeter();
     this.tickedAt = null;
     this.pendingSeekMs = null;
-    await this.end(session, meter, body, keepalive);
+    return this.end(session, meter, body, keepalive);
   }
 }

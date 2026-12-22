@@ -1,0 +1,54 @@
+[package]
+name = "bookclerk-control-plane"
+description = "Database-backed control plane: node identity, enrollment, deployments, branches and typed configuration"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bookclerk-archive.workspace = true
+bookclerk-config.workspace = true
+bookclerk-db-exec.workspace = true
+bookclerk-intake.workspace = true
+bookclerk-library.workspace = true
+bookclerk-naming.workspace = true
+bookclerk-node-proto.workspace = true
+bookclerk-observability.workspace = true
+bookclerk-plugin-abi = { workspace = true, features = ["host"] }
+bookclerk-plugin-manifest.workspace = true
+bookclerk-resolve.workspace = true
+bookclerk-sandbox.workspace = true
+bookclerk-storefront.workspace = true
+base64.workspace = true
+chrono.workspace = true
+hex.workspace = true
+rand.workspace = true
+sea-orm.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+utoipa.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+bookclerk-db-exec = { workspace = true, features = ["test-support"] }
+bookclerk-library = { workspace = true, features = ["test-support"] }
+bookclerk-plugin-database-sqlite = { workspace = true, features = ["host-helpers"] }
+bookclerk-tags.workspace = true
+log = "0.4"
+regex.workspace = true
+rusqlite.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

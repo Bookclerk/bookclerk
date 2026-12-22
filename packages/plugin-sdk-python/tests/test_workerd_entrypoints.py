@@ -323,6 +323,27 @@ class FeedDefaultTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx.exception.code, "unsupported")
 
 
+class PersonalStateDefaultTests(unittest.IsolatedAsyncioTestCase):
+    async def test_listed_and_unsupported_by_default(self) -> None:
+        self.assertIn("readPersonalState", workerd_module.STOREFRONT_METHODS)
+        self.assertIn("writePersonalState", workerd_module.STOREFRONT_METHODS)
+        store = StorefrontEntrypoint.__new__(StorefrontEntrypoint)
+        with self.assertRaises(PluginError) as ctx:
+            await store.readPersonalState(
+                {
+                    "accountId": "a1",
+                    "productIds": ["B001"],
+                    "syncToken": "",
+                    "cursor": "",
+                    "fields": {"position": True},
+                }
+            )
+        self.assertEqual(ctx.exception.code, "unsupported")
+        with self.assertRaises(PluginError) as ctx:
+            await store.writePersonalState({"accountId": "a1", "changes": []})
+        self.assertEqual(ctx.exception.code, "unsupported")
+
+
 class FetchTitleDispatchTests(unittest.IsolatedAsyncioTestCase):
     async def test_fetch_title_outside_bookclerk_methods_is_refused(self) -> None:
         called: list[str] = []

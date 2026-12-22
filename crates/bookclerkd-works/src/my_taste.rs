@@ -536,8 +536,7 @@ pub(crate) async fn rebuild(state: &AppState, subject: &DiscoverSubject) {
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn get_my_taste(
+pub(crate) async fn get_my_taste(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<MyTaste>, Response> {
@@ -564,8 +563,7 @@ pub async fn get_my_taste(
         (status = 500, description = "The library could not be read or written.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn patch_my_taste(
+pub(crate) async fn patch_my_taste(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(body): Json<TasteSettingsBody>,
@@ -604,8 +602,7 @@ pub async fn patch_my_taste(
         (status = 500, description = "The library could not be read or written.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn patch_taste_axis(
+pub(crate) async fn patch_taste_axis(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(axis_id): Path<String>,
@@ -670,8 +667,7 @@ pub async fn patch_taste_axis(
         (status = 500, description = "The library could not be read or written.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn put_taste_exclusion(
+pub(crate) async fn put_taste_exclusion(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(work_id): Path<String>,
@@ -743,8 +739,7 @@ pub async fn put_taste_exclusion(
         (status = 500, description = "The library could not be read or written.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn delete_taste_exclusion(
+pub(crate) async fn delete_taste_exclusion(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(work_id): Path<String>,
@@ -783,8 +778,7 @@ pub async fn delete_taste_exclusion(
         (status = 500, description = "The library could not be read or written.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn reset_taste_choices(
+pub(crate) async fn reset_taste_choices(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<MyTaste>, Response> {

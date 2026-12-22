@@ -91,7 +91,8 @@ pub(crate) struct ChapterClaimJson {
     updated_at: String,
 }
 
-/// Every chapter claim for an edition.
+/// The chapter claims for an edition in its own language; claims for
+/// another language of a multi-language copy are left out.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 #[doc(hidden)]
 pub struct ChapterClaimsJson {
@@ -107,7 +108,7 @@ async fn administrator(
     headers: &HeaderMap,
     fixes: bool,
 ) -> Result<Option<i64>, axum::response::ErrorResponse> {
-    let control = fixes.then_some(bookclerk_library::control_plane::AdminControl::FixCatalog);
+    let control = fixes.then_some(bookclerk_control_plane::AdminControl::FixCatalog);
     crate::auth::library_administrator(state, headers, control)
         .await
         .map_err(|refusal| {
@@ -265,8 +266,7 @@ async fn claim_json(
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn get_edition_chapters(
+pub(crate) async fn get_edition_chapters(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -303,21 +303,23 @@ pub async fn get_edition_chapters(
     Ok(Json(chapters_json(id, found)))
 }
 
-/// Lists every source's chapter claim for an edition, with its chapters.
+/// Lists every source's chapter claim for an edition's own language,
+/// with its chapters; lists a file carries for its other languages play
+/// in those languages and are not managed here.
 #[utoipa::path(
     get,
     path = "/api/library/editions/{id}/chapters/claims",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::ADMINISTRATORS_RULE))),
     params(("id" = String, Path, description = "Edition id.")),
     responses(
-        (status = 200, description = "The claims, most recently changed first.", body = ChapterClaimsJson),
+        (status = 200, description = "The claims on the edition's own language timeline, most recently changed first.", body = ChapterClaimsJson),
         (status = 401, description = "No one is signed in.", body = ErrorMessage, example = json!({"error": "sign in first"})),
         (status = 403, description = "The caller is not an Administrator.", body = ErrorMessage, example = json!({"error": "only an Administrator can change chapters"})),
         (status = 404, description = "No such edition.", body = ErrorMessage, example = json!({"error": "edition 6c1f2e8a-4b3d-4f5e-8a9b-0c1d2e3f4a5b not found"})),
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be changed"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn list_chapter_claims(
+pub(crate) async fn list_chapter_claims(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -333,10 +335,16 @@ pub async fn list_chapter_claims(
     {
         return Err(store_failed(ROUTE, LibraryError::not_found(EntityKind::Edition, &id)).into());
     }
-    let claims = library
+    // The edition's own timeline only: lists a file carries for its other
+    // languages play in those languages, and pins and edits speak for the
+    // edition's language alone.
+    let claims: Vec<_> = library
         .chapter_claims(&id)
         .await
-        .map_err(|err| store_failed(ROUTE, err))?;
+        .map_err(|err| store_failed(ROUTE, err))?
+        .into_iter()
+        .filter(|claim| claim.language == bookclerk_library::ChapterLanguage::Edition)
+        .collect();
     let winner = resolve_chapters(&claims);
     let mut out = Vec::with_capacity(claims.len());
     for claim in &claims {
@@ -354,6 +362,7 @@ pub async fn list_chapter_claims(
 #[utoipa::path(
     put,
     path = "/api/library/editions/{id}/chapters",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::SWITCHED_ADMINISTRATORS_RULE))),
     params(("id" = String, Path, description = "Edition id.")),
     request_body = ChapterEditBody,
     responses(
@@ -367,8 +376,7 @@ pub async fn list_chapter_claims(
         (status = 500, description = "The chapters could not be written.", body = ErrorMessage, example = json!({"error": "the library could not be changed"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn put_edition_chapters(
+pub(crate) async fn put_edition_chapters(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -387,6 +395,8 @@ pub async fn put_edition_chapters(
                 source: ChapterSource::Person { user_id },
                 list,
                 runtime_ms: None,
+                // A person edits the edition's own timeline.
+                language: bookclerk_library::ChapterLanguage::Edition,
             },
         )
         .await
@@ -400,6 +410,7 @@ pub async fn put_edition_chapters(
 #[utoipa::path(
     delete,
     path = "/api/library/editions/{id}/chapters",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::SWITCHED_ADMINISTRATORS_RULE))),
     params(("id" = String, Path, description = "Edition id.")),
     responses(
         (status = 200, description = "The chapters the edition plays now.", body = EditionChaptersJson),
@@ -409,8 +420,7 @@ pub async fn put_edition_chapters(
         (status = 500, description = "The edit could not be removed.", body = ErrorMessage, example = json!({"error": "the library could not be changed"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn delete_edition_chapters(
+pub(crate) async fn delete_edition_chapters(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -432,6 +442,7 @@ pub async fn delete_edition_chapters(
 #[utoipa::path(
     put,
     path = "/api/library/editions/{id}/chapters/pin",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::SWITCHED_ADMINISTRATORS_RULE))),
     params(("id" = String, Path, description = "Edition id.")),
     request_body = ChapterPinBody,
     responses(
@@ -445,8 +456,7 @@ pub async fn delete_edition_chapters(
         (status = 500, description = "The pin could not be written.", body = ErrorMessage, example = json!({"error": "the library could not be changed"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn put_chapter_pin(
+pub(crate) async fn put_chapter_pin(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -475,6 +485,7 @@ pub async fn put_chapter_pin(
 #[utoipa::path(
     delete,
     path = "/api/library/editions/{id}/chapters/pin",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::SWITCHED_ADMINISTRATORS_RULE))),
     params(("id" = String, Path, description = "Edition id.")),
     responses(
         (status = 200, description = "The chapters the edition plays now.", body = EditionChaptersJson),
@@ -484,8 +495,7 @@ pub async fn put_chapter_pin(
         (status = 500, description = "The pin could not be removed.", body = ErrorMessage, example = json!({"error": "the library could not be changed"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn delete_chapter_pin(
+pub(crate) async fn delete_chapter_pin(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -526,6 +536,7 @@ pub struct ChapterAlignJson {
 #[utoipa::path(
     post,
     path = "/api/library/editions/{id}/chapters/realign",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::SWITCHED_ADMINISTRATORS_RULE))),
     params(("id" = String, Path, description = "Edition id.")),
     responses(
         (status = 202, description = "The alignment is queued.", body = ChapterAlignJson),
@@ -537,8 +548,7 @@ pub struct ChapterAlignJson {
         (status = 500, description = "The job could not be queued.", body = ErrorMessage, example = json!({"error": "the library could not be changed"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn post_chapter_realign(
+pub(crate) async fn post_chapter_realign(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,

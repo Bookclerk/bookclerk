@@ -1,7 +1,7 @@
 //! The `WEBHOOKS` binding over a real library store.
 
 use super::*;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     find_webhook, store_webhook_request, WebhookRequest, WebhookStoreOutcome, WebhookUrlToken,
 };
 use bookclerk_plugin_abi::{PluginErrorCode, WebhookHeader};

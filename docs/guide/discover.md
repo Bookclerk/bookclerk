@@ -57,7 +57,8 @@ take a minute; the page shows placeholders and fills in on its own. After
 that, the rows on screen stay where they are while you browse: wishing for
 a book marks its card without moving it, and rows rebuilt in the background
 wait until you press **Refresh** or reload the page (the page says **New
-shelves are ready** when there are some). Rows keep their headings from one
+shelves are ready** when there are some). The one exception is a change to
+what your library lets you see: then the rows are replaced at once. Rows keep their headings from one
 rebuild to the next unless another author, genre or wish clearly takes over.
 **Refresh** shows new rows that are ready, or asks for a rebuild right away
 and shows its rows when it lands.
@@ -172,7 +173,9 @@ even when several stores, or one store under two publishers, sell it.
 
 Search also shows books your library already has. Those say **In your
 library**, or **Another edition in your library** when you have the book in
-another recording or from another store.
+another recording or from another store. The line names the languages you
+have the book in, such as **Another edition in your library (German)**,
+counting a second language that came inside the same audiobook file.
 
 Prices take the stores you have connected into account, so a member price
 counts where you are a member.

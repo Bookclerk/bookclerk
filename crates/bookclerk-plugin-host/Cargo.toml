@@ -23,6 +23,7 @@ bookclerk-db-exec.workspace = true
 bookclerk-sandbox.workspace = true
 bookclerk-integrations.workspace = true
 bookclerk-library.workspace = true
+bookclerk-control-plane.workspace = true
 bookclerk-media.workspace = true
 bookclerk-plugin-manifest.workspace = true
 bookclerk-plugin-catalog.workspace = true
@@ -62,6 +63,7 @@ windows-sys = { version = "0.101", features = [
 
 [dev-dependencies]
 # The model delivery tests download from a registry on loopback.
+bookclerk-db-testkit-store.workspace = true
 bookclerk-plugin-catalog = { workspace = true, features = ["test-support"] }
 bookclerk-archive = { workspace = true, features = ["fixtures"] }
 # The on-demand storage tests drive a live local change feed.

@@ -32,6 +32,19 @@ const DURATION_BOUNDS: [f64; 14] = [
     0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 300.0,
 ];
 
+/// Histogram bucket bounds for store downloads, in seconds: 1 s to 2 h.
+const DOWNLOAD_SECONDS_BOUNDS: [f64; 12] = [
+    1.0, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1200.0, 1800.0, 3600.0, 7200.0,
+];
+
+/// Histogram bucket bounds for store downloads, in bytes: 1 MB to 5 GB.
+const DOWNLOAD_BYTES_BOUNDS: [f64; 11] =
+    [1e6, 5e6, 1e7, 2.5e7, 5e7, 1e8, 2.5e8, 5e8, 1e9, 2.5e9, 5e9];
+
+/// Span of one store download, from the storefront call to the last byte.
+/// Finished ones carry `plugin`, `format` and `bytes`.
+const DOWNLOAD_SPAN: &str = "store.download";
+
 /// A manual reader the provider and this module share.
 #[derive(Debug, Clone)]
 struct SharedReader(Arc<ManualReader>);
@@ -75,6 +88,10 @@ pub struct BuiltInMetrics {
     http_duration: Histogram<f64>,
     /// `bookclerk.job.duration`, seconds.
     job_duration: Histogram<f64>,
+    /// `bookclerk.download.duration`, seconds.
+    download_duration: Histogram<f64>,
+    /// `bookclerk.download.size`, bytes.
+    download_size: Histogram<u64>,
     /// `bookclerk.observability.dropped`.
     dropped: Counter<u64>,
 }
@@ -104,14 +121,15 @@ impl BuiltInMetrics {
             .with_reader(SharedReader(delta.clone()))
             .build();
         let meter = provider.meter(METRICS_SCOPE);
-        let seconds = |name: &'static str, description: &'static str| {
+        let histogram = |name: &'static str, description: &'static str, bounds: &[f64]| {
             meter
                 .f64_histogram(name)
                 .with_unit("s")
                 .with_description(description)
-                .with_boundaries(DURATION_BOUNDS.to_vec())
+                .with_boundaries(bounds.to_vec())
                 .build()
         };
+        let seconds = |name, description| histogram(name, description, &DURATION_BOUNDS);
         Self {
             invocations: meter
                 .u64_counter("bookclerk.invocations")
@@ -123,6 +141,17 @@ impl BuiltInMetrics {
             ),
             http_duration: seconds("http.server.request.duration", "Duration of web requests"),
             job_duration: seconds("bookclerk.job.duration", "Duration of job runs"),
+            download_duration: histogram(
+                "bookclerk.download.duration",
+                "Time each finished store download took",
+                &DOWNLOAD_SECONDS_BOUNDS,
+            ),
+            download_size: meter
+                .u64_histogram("bookclerk.download.size")
+                .with_unit("By")
+                .with_description("Bytes each finished store download brought in")
+                .with_boundaries(DOWNLOAD_BYTES_BOUNDS.to_vec())
+                .build(),
             dropped: meter
                 .u64_counter("bookclerk.observability.dropped")
                 .with_description("Records an observability destination lost")
@@ -133,17 +162,18 @@ impl BuiltInMetrics {
         }
     }
 
-    /// Records a finished span, when it ends a unit of work.
+    /// Records a finished span, when it ends a unit of work or a store
+    /// download.
     pub fn record_span(&self, span: &SpanData) {
+        if span.name == DOWNLOAD_SPAN {
+            self.record_download(span);
+            return;
+        }
         let Some(kind) = InvocationKind::of_span(&span.name) else {
             return;
         };
         let outcome = Outcome::of_span(span);
-        let seconds = span
-            .end_time
-            .duration_since(span.start_time)
-            .unwrap_or_default()
-            .as_secs_f64();
+        let seconds = span_seconds(span);
         let mut dims = vec![
             KeyValue::new("kind", kind.as_str()),
             KeyValue::new("outcome", outcome.as_str()),
@@ -192,6 +222,27 @@ impl BuiltInMetrics {
         }
     }
 
+    /// Records the size and duration of a store download that finished; one
+    /// that failed or was cancelled is not counted.
+    fn record_download(&self, span: &SpanData) {
+        if Outcome::of_span(span) != Outcome::Ok {
+            return;
+        }
+        let (Some(plugin), Some(format), Some(bytes)) = (
+            attribute(span, "plugin"),
+            attribute(span, "format"),
+            attribute(span, "bytes").and_then(|bytes| bytes.parse::<u64>().ok()),
+        ) else {
+            return;
+        };
+        let dims = [
+            KeyValue::new(PLUGIN_ATTRIBUTE, plugin.into_owned()),
+            KeyValue::new("format", format.into_owned()),
+        ];
+        self.download_duration.record(span_seconds(span), &dims);
+        self.download_size.record(bytes, &dims);
+    }
+
     /// Counts records a destination lost.
     pub fn record_dropped(&self, destination: &str, signal: &'static str, records: u64) {
         if records > 0 {
@@ -218,6 +269,14 @@ impl BuiltInMetrics {
         let request = ExportMetricsServiceRequest::from(&metrics);
         (data_points(&request) > 0).then_some(request)
     }
+}
+
+/// How long a finished span took, in seconds.
+fn span_seconds(span: &SpanData) -> f64 {
+    span.end_time
+        .duration_since(span.start_time)
+        .unwrap_or_default()
+        .as_secs_f64()
 }
 
 /// Data points in a metrics export request.
@@ -345,6 +404,57 @@ pub(crate) mod tests {
         let reader = SharedReader(Arc::new(ManualReader::builder().build()));
         assert!(reader.collect(&mut rm).is_err(), "unregistered reader");
         let _ = reader.force_flush();
+    }
+
+    #[test]
+    fn only_finished_downloads_are_measured() {
+        use opentelemetry_proto::tonic::metrics::v1::metric::Data;
+        let metrics = BuiltInMetrics::new();
+        let download = |bytes: opentelemetry::Value, outcome: &'static str| {
+            finished(
+                "store.download",
+                vec![
+                    KeyValue::new("plugin", "libro"),
+                    KeyValue::new("format", "mp3"),
+                    KeyValue::new("bytes", bytes),
+                    KeyValue::new("outcome", outcome),
+                ],
+            )
+        };
+        metrics.record_span(&download(300_i64.into(), "ok"));
+        // An unsigned field may reach the span as text.
+        metrics.record_span(&download("200".into(), "ok"));
+        metrics.record_span(&download(1_i64.into(), "exception"));
+        metrics.record_span(&download(1_i64.into(), "canceled"));
+        metrics.record_span(&finished("store.download", vec![]));
+        let request = metrics.collect(TemporalityKind::Delta).unwrap();
+        let found: Vec<_> = request.resource_metrics[0].scope_metrics[0]
+            .metrics
+            .iter()
+            .map(|metric| {
+                let Some(Data::Histogram(histogram)) = &metric.data else {
+                    panic!("{} is not a histogram", metric.name);
+                };
+                assert_eq!(histogram.data_points.len(), 1, "{}", metric.name);
+                let point = &histogram.data_points[0];
+                let mut keys: Vec<_> = point.attributes.iter().map(|kv| kv.key.as_str()).collect();
+                keys.sort_unstable();
+                assert_eq!(keys, [PLUGIN_ATTRIBUTE, "format"]);
+                (
+                    metric.name.as_str(),
+                    metric.unit.as_str(),
+                    point.count,
+                    point.sum,
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("bookclerk.download.duration", "s", 2, Some(0.5)),
+                ("bookclerk.download.size", "By", 2, Some(500.0)),
+            ]
+        );
     }
 
     #[test]

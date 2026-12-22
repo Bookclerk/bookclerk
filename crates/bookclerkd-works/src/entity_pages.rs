@@ -671,8 +671,7 @@ async fn people_by_count(
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn get_series_page(
+pub(crate) async fn get_series_page(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -862,8 +861,7 @@ pub async fn get_series_page(
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn get_person_page(
+pub(crate) async fn get_person_page(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -1113,8 +1111,7 @@ async fn browse(
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn browse_library_series(
+pub(crate) async fn browse_library_series(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(query): Query<BrowseQuery>,
@@ -1141,8 +1138,7 @@ pub async fn browse_library_series(
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn browse_library_authors(
+pub(crate) async fn browse_library_authors(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(query): Query<BrowseQuery>,
@@ -1169,8 +1165,7 @@ pub async fn browse_library_authors(
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn browse_library_narrators(
+pub(crate) async fn browse_library_narrators(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(query): Query<BrowseQuery>,
@@ -1201,8 +1196,7 @@ pub async fn browse_library_narrators(
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn get_work_entities(
+pub(crate) async fn get_work_entities(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(work_id): AxumPath<String>,

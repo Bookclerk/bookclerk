@@ -2,6 +2,7 @@ import { Pause, Play, RotateCcw, RotateCw } from "lucide-react";
 import { WaveformThrobber } from "@/components/WaveformThrobber";
 import { SKIP_MS, type Player, type PlayerState } from "@/lib/player";
 import { SPEEDS, formatClock, speedLabel } from "@/lib/playerTimeline";
+import { languageName } from "@/lib/recording";
 import { cn } from "@/lib/utils";
 
 /** Sleep timer choices, in minutes. */
@@ -128,6 +129,33 @@ export function SpeedSelect({ player, state }: { player: Player; state: PlayerSt
       {SPEEDS.map((speed) => (
         <option key={speed} value={speed}>
           {speedLabel(speed)}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+/**
+ * The language menu of a book whose files hold a reading per language;
+ * nothing for a book with one. Picking one goes on in that language from
+ * the same point of the same chapter.
+ *
+ * @param props - The player and its state.
+ */
+export function LanguageSelect({ player, state }: { player: Player; state: PlayerState }) {
+  if (state.languages.length < 2) return null;
+  return (
+    <select
+      className={selectClass}
+      value={state.language ?? ""}
+      disabled={state.status === "loading"}
+      onChange={(event) => void player.setLanguage(event.target.value)}
+      aria-label="Language"
+      title="Language"
+    >
+      {state.languages.map((code) => (
+        <option key={code} value={code}>
+          {languageName(code)}
         </option>
       ))}
     </select>

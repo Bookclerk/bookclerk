@@ -25,6 +25,7 @@ bookclerk-config.workspace = true
 bookclerk-enrich.workspace = true
 bookclerk-acquire.workspace = true
 bookclerk-library.workspace = true
+bookclerk-control-plane.workspace = true
 bookclerk-observability.workspace = true
 bookclerk-media.workspace = true
 bookclerk-migrate.workspace = true
@@ -70,6 +71,7 @@ windows-sys = { version = "0.101", features = [
 ] }
 
 [dev-dependencies]
+bookclerk-db-testkit-store.workspace = true
 bookclerk-keystore.workspace = true
 bookclerk-plugin-database-sqlite = { workspace = true, features = ["host-helpers"] }
 bookclerk-plugin-manifest.workspace = true

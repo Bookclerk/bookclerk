@@ -20,7 +20,7 @@
 use std::time::Duration;
 
 use base64::Engine as _;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     branch_person, import_carried_accounts, record_library_link, set_library_link_person,
     CarriedImport, LibraryLink, LibraryLinkKeys, NewLibraryLink,
 };

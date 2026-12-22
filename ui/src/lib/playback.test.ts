@@ -69,6 +69,32 @@ describe("playback routes", () => {
     expect(calls.every((call) => call.init.credentials === "include")).toBe(true);
   });
 
+  it("asks for a language and sends the browser's own", async () => {
+    const calls = stubFetch(200, {});
+    await fetchPlaybackManifest("ed1", "es");
+    const long = "x".repeat(36);
+    await openPlaybackSession("ed1", "Web", "es", [
+      "es-MX",
+      long,
+      "en",
+      "",
+      "a",
+      "b",
+      "c",
+      "d",
+      "e",
+      "f",
+    ]);
+    expect(calls[0].url).toBe("/api/library/editions/ed1/playback?language=es");
+    expect(JSON.parse(String(calls[1].init.body))).toEqual({
+      edition_id: "ed1",
+      player: "web",
+      player_name: "Web",
+      language: "es",
+      preferred_languages: ["es-MX", "en", "a", "b", "c", "d", "e", "f"],
+    });
+  });
+
   it("answers nothing for a delete", async () => {
     const calls = stubFetch(204, null);
     await expect(deletePlaybackProgress("ed1")).resolves.toBeUndefined();

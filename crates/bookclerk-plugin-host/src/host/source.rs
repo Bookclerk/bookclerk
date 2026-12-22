@@ -27,6 +27,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use bookclerk_config::Config;
+use bookclerk_control_plane::SourceScopeKeeper;
 use bookclerk_library::{RefreshKeeping, SourceScope};
 use bookclerk_plugin_sdk::{ExtensibleConfig, PRODUCT_API_VERSION};
 use bookclerk_source::abi::{
@@ -40,9 +41,11 @@ use bookclerk_source::{
     SourcePurchaseHint,
 };
 use serde_json::Value;
+use tracing::Instrument;
 
 use super::fetch_drain::FetchDrain;
 use super::scan_pass::{run_pass, PassIo};
+use super::store_download::StoreDownload;
 use crate::discover::DiscoveredPlugin;
 use crate::jail::plugin_data_dir;
 use crate::protocol::{
@@ -73,8 +76,8 @@ struct FetchStop {
     cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// The guest's scratch directory (its `TMPDIR`).
     dir: PathBuf,
-    /// Most bytes the fetch may add to `dir`, when bounded.
-    max_bytes: Option<u64>,
+    /// What bounds the bytes the fetch adds to `dir`, when bounded.
+    budget: Option<Arc<dyn bookclerk_source::ScratchBudget>>,
 }
 
 impl FetchStop {
@@ -83,7 +86,7 @@ impl FetchStop {
         Self {
             cancel: opts.cancel.clone(),
             dir,
-            max_bytes: opts.max_cache_bytes,
+            budget: opts.budget.clone(),
         }
     }
 
@@ -95,7 +98,7 @@ impl FetchStop {
             // anything the listing missed would look like this fetch's and
             // be removed.
             earlier: dir_paths(&self.dir).await.ok(),
-            start: match self.max_bytes {
+            start: match self.budget {
                 Some(_) => dir_bytes(&self.dir).await,
                 None => 0,
             },
@@ -158,7 +161,8 @@ impl FetchStop {
     /// # Returns
     ///
     /// The error the call ends with: [`bookclerk_plugin_sdk::PluginError::cancelled`]
-    /// or, over budget, [`bookclerk_plugin_sdk::PluginError::limit_exceeded`].
+    /// or, over budget, [`bookclerk_plugin_sdk::PluginError::limit_exceeded`]
+    /// (`unavailable` when the budget cannot be checked).
     async fn until_stopped(&self, start: u64) -> bookclerk_plugin_sdk::PluginError {
         loop {
             tokio::time::sleep(FETCH_STOP_POLL).await;
@@ -169,12 +173,10 @@ impl FetchStop {
             {
                 return bookclerk_plugin_sdk::PluginError::cancelled("the acquire was cancelled");
             }
-            if let Some(max) = self.max_bytes {
+            if let Some(budget) = &self.budget {
                 let used = dir_bytes(&self.dir).await.saturating_sub(start);
-                if used > max {
-                    return bookclerk_plugin_sdk::PluginError::limit_exceeded(
-                        bookclerk_plugin_abi::LimitExceeded::new("acquire scratch", max, used),
-                    );
+                if let Err(why) = budget.cover(used).await {
+                    return super::fetch_drain::denied(why);
                 }
             }
         }
@@ -326,6 +328,12 @@ const REVOKE_ACCOUNT_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 /// session before its own [`REVOKE_ACCOUNT_TIMEOUT`] starts.
 const REVOKE_ACCOUNT_QUEUE_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// Longest a guest may spend on one `readPersonalState` or
+/// `writePersonalState` call. The calls run on the account's storefront
+/// session, which takes one storefront call at a time, so a guest that
+/// never answers would otherwise hold every later call on the session.
+const PERSONAL_STATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// External content source backed by a discovered plugin binary.
 pub struct ExternalSource {
     /// Cap'n Proto session (never given `library.db`); opened once with the
@@ -363,6 +371,8 @@ pub struct ExternalSource {
     related_listing: bool,
     /// Declared `CatalogCapabilities.feeds` from `describe()`.
     feeds: bool,
+    /// Declared `CatalogCapabilities.personalReads` / `personalWrites`.
+    personal_state: bookclerk_source::PersonalStateSupport,
     /// Declared `[acquire]` download pace from the manifest.
     acquire_pace: bookclerk_library::pacing::AcquirePace,
     /// Scoped data directory for this plugin only.
@@ -545,8 +555,9 @@ async fn keep_refreshed_credentials(
 
 /// Asks the branch that keeps `account_id` for this library to refresh its
 /// sign-in now, after a guest of `plugin` refused the expired sign-in it was
-/// told not to refresh (`refresh_kept_elsewhere`), and returns the sign-in
-/// error the call fails with. A failed request is logged: the keeper still
+/// told not to refresh (`refresh_kept_elsewhere`), and returns the error the
+/// call fails with ([`bookclerk_source::SourceError::SignInKeptElsewhere`]
+/// when a branch was asked). A failed request is logged: the keeper still
 /// refreshes ahead of expiry on its own.
 async fn ask_keeper_to_refresh(
     plugin: &str,
@@ -554,11 +565,17 @@ async fn ask_keeper_to_refresh(
     account_id: &str,
 ) -> bookclerk_source::SourceError {
     match scope.request_keeper_refresh(account_id).await {
-        Ok(true) => tracing::info!(
-            plugin,
-            account_id,
-            "the sign-in a branch keeps has expired; asked that branch to refresh it"
-        ),
+        Ok(true) => {
+            tracing::info!(
+                plugin,
+                account_id,
+                "the sign-in a branch keeps has expired; asked that branch to refresh it"
+            );
+            return bookclerk_source::SourceError::SignInKeptElsewhere(format!(
+                "the sign-in for account `{account_id}` has expired and is kept by a branch; \
+                 that branch was asked to refresh it"
+            ));
+        }
         Ok(false) => tracing::warn!(
             plugin,
             account_id,
@@ -572,9 +589,45 @@ async fn ask_keeper_to_refresh(
         ),
     }
     bookclerk_source::SourceError::Auth(format!(
-        "the sign-in for account `{account_id}` has expired and is kept by a branch; \
-         that branch was asked to refresh it"
+        "the sign-in for account `{account_id}` has expired and is kept by a branch, \
+         which could not be asked to refresh it"
     ))
+}
+
+/// What a store's stop part-way through a write means to the sync.
+///
+/// # Arguments
+///
+/// * `result` - The validated reply.
+///
+/// # Returns
+///
+/// The error for its `stopCode`: a rate limit with its wait, a refused
+/// sign-in, or another store failure; `None` when the store tried every
+/// change.
+fn write_stop(
+    result: &bookclerk_plugin_abi::WritePersonalStateResult,
+) -> Option<bookclerk_source::SourceError> {
+    let code = result.stop_code.as_deref().filter(|c| !c.is_empty())?;
+    let reason = result
+        .stop_message
+        .clone()
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| format!("the store stopped taking changes ({code})"));
+    Some(
+        if code == bookclerk_plugin_abi::PluginErrorCode::RateLimited.as_str() {
+            bookclerk_source::SourceError::RateLimited(
+                result
+                    .stop_retry_after_ms
+                    .filter(|ms| *ms > 0)
+                    .map(std::time::Duration::from_millis),
+            )
+        } else if code == bookclerk_plugin_abi::PluginErrorCode::Unauthorized.as_str() {
+            bookclerk_source::SourceError::Auth(reason)
+        } else {
+            bookclerk_source::SourceError::api(reason)
+        },
+    )
 }
 
 /// Credentials handed with a host job, zeroized on drop and never shown by
@@ -666,6 +719,12 @@ impl ExternalSource {
         let contributor_listing = describe.catalog.contributor_listing;
         let related_listing = describe.catalog.related_listing;
         let feeds = describe.catalog.feeds;
+        let personal_state = bookclerk_source::PersonalStateSupport {
+            reads: describe.catalog.personal_reads.clone(),
+            writes: describe.catalog.personal_writes.clone(),
+            matching: describe.catalog.personal_match,
+            rating_scale: describe.catalog.rating_scale.clone(),
+        };
         let acquire_pace = plugin.manifest.acquire.as_ref().map_or_else(
             bookclerk_library::pacing::AcquirePace::default,
             |declared| {
@@ -696,6 +755,7 @@ impl ExternalSource {
             contributor_listing,
             related_listing,
             feeds,
+            personal_state,
             acquire_pace,
             plugin_data_dir,
             source_config,
@@ -1368,6 +1428,182 @@ impl ContentSource for ExternalSource {
         }))
     }
 
+    fn personal_state_support(&self) -> bookclerk_source::PersonalStateSupport {
+        self.personal_state.clone()
+    }
+
+    async fn read_personal_state(
+        &self,
+        scope: &SourceScope,
+        account_id: &str,
+        query: &bookclerk_source::PersonalStateQuery,
+    ) -> bookclerk_source::Result<Option<bookclerk_plugin_abi::ReadPersonalStateResult>> {
+        let reads = &self.personal_state.reads;
+        if !bookclerk_plugin_abi::any_personal_field(reads) {
+            return Ok(None);
+        }
+        if query.product_ids.len() > bookclerk_plugin_abi::MAX_PERSONAL_STATE_BATCH {
+            return Err(bookclerk_source::SourceError::api(format!(
+                "personal state is read for at most {} titles at once",
+                bookclerk_plugin_abi::MAX_PERSONAL_STATE_BATCH
+            )));
+        }
+        let Some(credentials) = self.account_credential_bytes(scope, account_id).await? else {
+            return Ok(None);
+        };
+        let sent_credentials = credentials.clone();
+        let params = bookclerk_plugin_sdk::ReadPersonalStateParams {
+            account_id: account_id.to_string(),
+            credential: bookclerk_plugin_sdk::AccountCredential {
+                account_id: account_id.to_string(),
+                credentials,
+                refresh_kept_elsewhere: self.refresh_kept_elsewhere(scope, account_id).await?,
+            },
+            product_ids: query.product_ids.clone(),
+            sync_token: query.sync_token.clone(),
+            cursor: query.cursor.clone(),
+            fields: query.fields.clone(),
+            titles: query.titles.clone(),
+        };
+        let mut result = match self
+            .session
+            // The deadline runs on the vat side, so a timed-out call also
+            // frees the session for the next storefront call.
+            .storefront(move |src| async move {
+                tokio::time::timeout(PERSONAL_STATE_TIMEOUT, src.read_personal_state(params))
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(bookclerk_plugin_sdk::PluginError::deadline_exceeded(
+                            format!(
+                                "readPersonalState took longer than {} s",
+                                PERSONAL_STATE_TIMEOUT.as_secs()
+                            ),
+                        ))
+                    })
+            })
+            .await
+        {
+            Ok(result) => result,
+            Err(crate::PluginError::RateLimited { retry_after, .. }) => {
+                return Err(bookclerk_source::SourceError::RateLimited(retry_after));
+            }
+            Err(crate::PluginError::RefreshKeptElsewhere(_)) => {
+                return Err(self.ask_keeper_to_refresh(scope, account_id).await);
+            }
+            Err(err) => return Err(bookclerk_source::SourceError::api(err.to_string())),
+        };
+        bookclerk_plugin_abi::validate_read_personal_state(
+            &result,
+            &query.product_ids,
+            &query.cursor,
+        )
+        .map_err(|err| bookclerk_source::SourceError::api(err.to_string()))?;
+        if let Some(refreshed) = result.refreshed_credentials.take() {
+            if !sent_credentials.is_empty() && !refreshed.is_empty() {
+                self.keep_refreshed(Some(scope), account_id, &sent_credentials, refreshed)
+                    .await?;
+            }
+        }
+        Ok(Some(result))
+    }
+
+    async fn write_personal_state(
+        &self,
+        scope: &SourceScope,
+        account_id: &str,
+        changes: &[bookclerk_plugin_abi::PersonalStateChange],
+    ) -> bookclerk_source::Result<bookclerk_source::PersonalWriteReply> {
+        let writes = &self.personal_state.writes;
+        // Only declared fields cross; a change left with none is dropped.
+        let changes: Vec<_> = changes
+            .iter()
+            .cloned()
+            .map(|mut change| {
+                change.fields.position &= writes.position;
+                change.fields.finished &= writes.finished;
+                change.fields.ratings &= writes.ratings;
+                change.fields.review &= writes.review;
+                change.fields.reading_status &= writes.reading_status;
+                change.fields.reading_dates &= writes.reading_dates;
+                change
+            })
+            .filter(|change| bookclerk_plugin_abi::any_personal_field(&change.fields))
+            .collect();
+        if changes.is_empty() {
+            return Ok(bookclerk_source::PersonalWriteReply::default());
+        }
+        if changes.len() > bookclerk_plugin_abi::MAX_PERSONAL_STATE_BATCH {
+            return Err(bookclerk_source::SourceError::api(format!(
+                "personal state is written for at most {} titles at once",
+                bookclerk_plugin_abi::MAX_PERSONAL_STATE_BATCH
+            )));
+        }
+        let Some(credentials) = self.account_credential_bytes(scope, account_id).await? else {
+            return Err(bookclerk_source::SourceError::Auth(format!(
+                "account `{account_id}` has no stored sign-in"
+            )));
+        };
+        let sent_credentials = credentials.clone();
+        let sent: Vec<String> = changes.iter().map(|c| c.entry.product_id.clone()).collect();
+        let refresh_kept_elsewhere = self.refresh_kept_elsewhere(scope, account_id).await?;
+        let params = bookclerk_plugin_sdk::WritePersonalStateParams {
+            account_id: account_id.to_string(),
+            credential: bookclerk_plugin_sdk::AccountCredential {
+                account_id: account_id.to_string(),
+                credentials,
+                refresh_kept_elsewhere,
+            },
+            changes,
+        };
+        let mut result = match self
+            .session
+            // The deadline runs on the vat side, so a timed-out call also
+            // frees the session for the next storefront call.
+            .storefront(move |src| async move {
+                tokio::time::timeout(PERSONAL_STATE_TIMEOUT, src.write_personal_state(params))
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(bookclerk_plugin_sdk::PluginError::deadline_exceeded(
+                            format!(
+                                "writePersonalState took longer than {} s",
+                                PERSONAL_STATE_TIMEOUT.as_secs()
+                            ),
+                        ))
+                    })
+            })
+            .await
+        {
+            Ok(result) => result,
+            Err(crate::PluginError::RateLimited { retry_after, .. }) => {
+                return Err(bookclerk_source::SourceError::RateLimited(retry_after));
+            }
+            Err(crate::PluginError::RefreshKeptElsewhere(_)) => {
+                return Err(self.ask_keeper_to_refresh(scope, account_id).await);
+            }
+            Err(err) => return Err(bookclerk_source::SourceError::api(err.to_string())),
+        };
+        bookclerk_plugin_abi::validate_write_personal_state(&result, &sent)
+            .map_err(|err| bookclerk_source::SourceError::api(err.to_string()))?;
+        if let Some(refreshed) = result.refreshed_credentials.take() {
+            if !sent_credentials.is_empty() && !refreshed.is_empty() {
+                self.keep_refreshed(Some(scope), account_id, &sent_credentials, refreshed)
+                    .await?;
+            }
+        }
+        let stop = match write_stop(&result) {
+            // The saved changes still count; the rest waits for the branch
+            // that keeps the sign-in, as when the whole call is refused.
+            Some(bookclerk_source::SourceError::Auth(_)) if refresh_kept_elsewhere => {
+                Some(self.ask_keeper_to_refresh(scope, account_id).await)
+            }
+            stop => stop,
+        };
+        Ok(bookclerk_source::PersonalWriteReply {
+            outcomes: result.outcomes,
+            stop,
+        })
+    }
+
     async fn quality_offers(
         &self,
         scope: &SourceScope,
@@ -1655,6 +1891,7 @@ impl ContentSource for ExternalSource {
         let session = Arc::clone(&self.session);
         let target = self.refresh_target(Some(scope));
         let plugin = self.id().to_string();
+        let store = self.plugin_key().to_string();
         let keep_account = account_id.to_string();
         let task = bookclerk_config::task::spawn(async move {
             let fetched = session
@@ -1670,12 +1907,15 @@ impl ContentSource for ExternalSource {
                     // separately, after the refreshed credentials are out of the
                     // reply, so a cancel during the drain cannot lose a token
                     // the store rotated during the fetch.
-                    let mut plain = stop.clone().race(src.fetch_title(params)).await?;
+                    // The download is timed from here, on the session's
+                    // turn, to the last file's last byte.
+                    let asked = stop.clone().race(src.fetch_title(params));
+                    let (mut plain, download) = StoreDownload::begin(&store).ask(asked).await?;
                     let refreshed = plain.refreshed_credentials.take();
                     let outcome = match stop
                         .race_cancel(async {
                             Ok::<_, bookclerk_plugin_sdk::PluginError>(
-                                drain_reply(&drain, plain, &resume, &media).await,
+                                drain_reply(&drain, plain, &resume, &media, download).await,
                             )
                         })
                         .await
@@ -2679,6 +2919,8 @@ enum DrainError {
 /// * `plain` - The guest's reply (untrusted).
 /// * `resume` - The resume entries the guest was sent.
 /// * `media` - The plugin's media declaration.
+/// * `download` - The download's timer; it ends with the last file, before
+///   an archive is expanded.
 ///
 /// # Returns
 ///
@@ -2689,13 +2931,35 @@ async fn drain_reply(
     mut plain: bookclerk_plugin_abi::PlainFetch,
     resume: &[bookclerk_plugin_abi::FetchResume],
     media: &bookclerk_plugin_abi::MediaSupport,
+    download: StoreDownload,
 ) -> std::result::Result<SourceFetch, DrainError> {
-    bookclerk_plugin_abi::validate_plain_fetch(&plain, media)
-        .map_err(|err| DrainError::Source(bookclerk_source::SourceError::api(err.to_string())))?;
+    if let Err(err) = bookclerk_plugin_abi::validate_plain_fetch(&plain, media) {
+        let reason = err.to_string();
+        download.fail(&bookclerk_plugin_abi::PluginError::invalid_params(
+            reason.clone(),
+        ));
+        return Err(DrainError::Source(bookclerk_source::SourceError::api(
+            reason,
+        )));
+    }
     // A body that failed with the store's "slow down" reaches the acquire
     // as `RateLimited`, and one whose refresh another node keeps asks that
     // keeper, as when `fetchTitle` itself answers so.
-    let paths = drain.drain(&mut plain.files, resume).await.map_err(|err| {
+    let drained = drain
+        .drain(&mut plain.files, resume)
+        .instrument(download.span())
+        .await;
+    let paths = match drained {
+        Ok(drained) => {
+            download.finish(drained.received, drained.format);
+            Ok(drained.paths)
+        }
+        Err(err) => {
+            download.fail(&err);
+            Err(err)
+        }
+    }
+    .map_err(|err| {
         if err.code == bookclerk_plugin_abi::PluginErrorCode::RateLimited {
             DrainError::Source(bookclerk_source::SourceError::RateLimited(
                 err.retry_after(),
@@ -2732,7 +2996,12 @@ async fn drain_reply(
         super::fetch_archive::expand_archives(
             &mut fetch,
             archives,
-            drain.bytes_left(),
+            |bytes| async move {
+                drain
+                    .room_beside(bytes)
+                    .await
+                    .map_err(|err| err.to_string())
+            },
             |input, output_dir, limits| async move {
                 bookclerk_media::extract_archive(&input, &output_dir, limits)
                     .await
@@ -2776,6 +3045,47 @@ mod tests {
         }
     }
 
+    /// A store's stop keeps its kind: a rate limit with its wait, a refused
+    /// sign-in, or another failure; a reply without a code did not stop.
+    #[test]
+    fn a_write_stop_keeps_its_kind() {
+        use bookclerk_plugin_abi::PluginErrorCode;
+        use bookclerk_source::SourceError;
+
+        let stopped = |code: &str, message: Option<&str>, wait: Option<u64>| {
+            write_stop(&bookclerk_plugin_abi::WritePersonalStateResult {
+                stop_code: Some(code.into()),
+                stop_message: message.map(Into::into),
+                stop_retry_after_ms: wait,
+                ..Default::default()
+            })
+        };
+        let limited = PluginErrorCode::RateLimited.as_str();
+        assert!(matches!(
+            stopped(limited, None, Some(7_000)),
+            Some(SourceError::RateLimited(Some(wait))) if wait.as_secs() == 7
+        ));
+        for no_wait in [None, Some(0)] {
+            assert!(matches!(
+                stopped(limited, None, no_wait),
+                Some(SourceError::RateLimited(None))
+            ));
+        }
+        assert!(matches!(
+            stopped(PluginErrorCode::Unauthorized.as_str(), Some("signed out"), None),
+            Some(SourceError::Auth(reason)) if reason == "signed out"
+        ));
+        let other = stopped("unavailable", Some(""), None).expect("a stop");
+        assert!(
+            other
+                .to_string()
+                .contains("stopped taking changes (unavailable)"),
+            "{other}"
+        );
+        assert!(stopped("", Some("ignored"), None).is_none());
+        assert!(write_stop(&Default::default()).is_none());
+    }
+
     /// Count of the store's events of `event_type`.
     async fn events(store: &bookclerk_library::LibraryStore, event_type: &str) -> usize {
         store
@@ -2809,12 +3119,25 @@ mod tests {
     /// What `drain_reply` makes of a one-part reply whose body fails with
     /// `err`.
     async fn drained_failure(err: bookclerk_plugin_abi::PluginError) -> DrainError {
+        let body = bookclerk_plugin_abi::FetchBody::reader(Box::pin(GuestFailure(Some(err))));
+        match drained_part("part-0001", body).await {
+            Ok(_) => panic!("the failing body fails the fetch"),
+            Err(err) => err,
+        }
+    }
+
+    /// What `drain_reply` makes of a reply with one audio part named `key`
+    /// whose bytes are `body`.
+    async fn drained_part(
+        key: &str,
+        body: bookclerk_plugin_abi::FetchBody,
+    ) -> std::result::Result<SourceFetch, DrainError> {
         let cache = tempfile::tempdir().unwrap();
         let drain = FetchDrain::new(&bookclerk_source::FetchOptions {
             download: bookclerk_source::DownloadOptions::default(),
             cache_dir: cache.path().to_path_buf(),
             files_dir: cache.path().to_path_buf(),
-            max_cache_bytes: None,
+            budget: None,
             cancel: None,
             resume_dir: None,
         });
@@ -2822,9 +3145,9 @@ mod tests {
         let plain = bookclerk_plugin_abi::PlainFetch {
             media_kind: bookclerk_plugin_abi::MediaKind::Audio,
             files: vec![bookclerk_plugin_abi::FetchedStream {
-                key: "part-0001".into(),
+                key: key.into(),
                 role: bookclerk_plugin_abi::FetchedFileRole::Part,
-                body: bookclerk_plugin_abi::FetchBody::reader(Box::pin(GuestFailure(Some(err)))),
+                body,
                 ..Default::default()
             }],
             ..Default::default()
@@ -2834,10 +3157,19 @@ mod tests {
             lists: vec![bookclerk_plugin_abi::MediaKind::Audio],
             fetches: vec![bookclerk_plugin_abi::MediaKind::Audio],
         };
-        match drain_reply(&drain, plain, &[], &media).await {
-            Ok(_) => panic!("the failing body fails the fetch"),
-            Err(err) => err,
-        }
+        drain_reply(&drain, plain, &[], &media, StoreDownload::begin("libro")).await
+    }
+
+    /// A whole reply becomes a fetch, and one that breaks the reply's rules
+    /// (a key that is a path) is refused before any file is drained.
+    #[tokio::test]
+    async fn a_reply_is_checked_then_drained() {
+        let body = || bookclerk_plugin_abi::FetchBody::bytes(b"ID3 audio".to_vec());
+        assert!(drained_part("part-0001", body()).await.is_ok());
+        assert!(matches!(
+            drained_part("../part", body()).await,
+            Err(DrainError::Source(_))
+        ));
     }
 
     /// A body that fails with the store's throttle or with a refresh kept
@@ -2868,7 +3200,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_pass_ledger_keeps_holdings_in_step_with_the_account() {
-        let store = bookclerk_plugin_database_sqlite::open_store_memory()
+        let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         let scope = store.scope("path:file:///plugins/echo", "echo");
@@ -2956,7 +3288,7 @@ mod tests {
     async fn refreshed_credentials_go_where_the_credentials_came_from() {
         let _guard = crate::PROCESS_DEK_TEST_LOCK.lock().await;
         shared_test_master_key();
-        let store = bookclerk_plugin_database_sqlite::open_store_memory()
+        let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         let scope = store.scope("path:file:///plugins/echo", "echo");
@@ -3029,9 +3361,9 @@ mod tests {
         };
         single(br#"{"token":"v4"}"#).await.unwrap();
         assert_eq!(stored(&scope).await, serde_json::json!({"token": "v4"}));
-        bookclerk_library::control_plane::record_accounts_sent_to(
+        bookclerk_control_plane::record_accounts_sent_to(
             &store,
-            &bookclerk_library::control_plane::node_peer("branch"),
+            &bookclerk_control_plane::node_peer("branch"),
             &[bookclerk_node_proto::CarriedAccount {
                 plugin_key: "path:file:///plugins/echo".into(),
                 account_id: "a1".into(),
@@ -3063,7 +3395,7 @@ mod tests {
             account_credential_revisions::ActiveModel {
                 plugin_key: Set("path:file:///plugins/echo".into()),
                 account_id: Set("a1".into()),
-                peer: Set(bookclerk_library::control_plane::node_peer("branch")),
+                peer: Set(bookclerk_control_plane::node_peer("branch")),
                 revision: Set(1),
                 observed: Set(0),
                 refresh_wanted_at: Set(None),
@@ -3116,10 +3448,10 @@ mod tests {
         // the call as a sign-in error, and the keeping branch is asked.
         let err = ask_keeper_to_refresh("echo", &scope, "a1").await;
         assert!(
-            matches!(err, bookclerk_source::SourceError::Auth(_)),
+            matches!(err, bookclerk_source::SourceError::SignInKeptElsewhere(_)),
             "{err}"
         );
-        let wanted = bookclerk_library::control_plane::refreshes_wanted_from(&store, "branch")
+        let wanted = bookclerk_control_plane::refreshes_wanted_from(&store, "branch")
             .await
             .unwrap();
         assert_eq!(wanted.len(), 1);
@@ -3130,7 +3462,7 @@ mod tests {
     async fn scan_credentials_only_from_this_scope() {
         let _guard = crate::PROCESS_DEK_TEST_LOCK.lock().await;
         shared_test_master_key();
-        let store = bookclerk_plugin_database_sqlite::open_store_memory()
+        let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         let echo = store.scope("path:file:///plugins/echo", "echo");
@@ -3165,7 +3497,7 @@ mod tests {
     async fn scan_credentials_skips_scan_disabled_unless_explicit() {
         let _guard = crate::PROCESS_DEK_TEST_LOCK.lock().await;
         shared_test_master_key();
-        let store = bookclerk_plugin_database_sqlite::open_store_memory()
+        let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         let echo = store.scope("path:file:///plugins/echo", "echo");
@@ -3229,11 +3561,14 @@ mod tests {
         std::fs::create_dir(dir.path().join("kept")).unwrap();
         std::fs::write(dir.path().join("kept").join("earlier.bin"), [0u8; 8]).unwrap();
         let cancel = Arc::new(AtomicBool::new(false));
-        let opts = |max| FetchOptions {
+        let opts = |max: Option<u64>| FetchOptions {
             download: bookclerk_source::DownloadOptions::default(),
             cache_dir: PathBuf::from("/unused"),
             files_dir: PathBuf::from("/unused"),
-            max_cache_bytes: max,
+            budget: max.map(|max| {
+                Arc::new(bookclerk_source::FixedScratch(max))
+                    as Arc<dyn bookclerk_source::ScratchBudget>
+            }),
             cancel: Some(Arc::clone(&cancel)),
             resume_dir: None,
         };
@@ -3338,7 +3673,7 @@ mod tests {
             download: bookclerk_source::DownloadOptions::default(),
             cache_dir: PathBuf::from("/unused"),
             files_dir: PathBuf::from("/unused"),
-            max_cache_bytes: None,
+            budget: None,
             cancel: Some(Arc::clone(&cancel)),
             resume_dir: None,
         };

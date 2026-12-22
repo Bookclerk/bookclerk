@@ -619,6 +619,7 @@ function workDetail(id: string) {
         duration_minutes: b.minutes,
         acquire_status: b.status,
         identifiers: [],
+        languages: [{ language: "en", expression_id: `x-${b.id}` }],
         listings: [
           {
             id: `l-${b.id}`,
@@ -721,6 +722,9 @@ function manifest(editionId: string) {
         depth: 0,
       }),
     ),
+    // One reading: no language to choose.
+    language: null,
+    languages: [],
   };
 }
 
@@ -1055,7 +1059,9 @@ function observabilityAnswer(body: unknown): Answer {
           ? ["job", "request", "plugin call"]
           : sql.includes("dropped")
             ? []
-            : ["INFO", "WARN", "ERROR"];
+            : sql.includes("FROM data_points")
+              ? ["libro", "chirp"]
+              : ["INFO", "WARN", "ERROR"];
     const timed = sql.includes("AS added_calls");
     const rows: unknown[][] = [];
     let i = 0;
@@ -1106,6 +1112,17 @@ function observabilityAnswer(body: unknown): Answer {
           "",
           '{"kind":"request","outcome":"ok"}',
         ],
+      ],
+    );
+  }
+  if (sql.startsWith("SELECT DISTINCT dataset"))
+    return reply(["dataset"], [["downloads"], ["plays"]]);
+  if (sql.includes("FROM data_points")) {
+    return reply(
+      ["time", "dataset", "index1", "blob1", "blob2", "double1", "_sample_interval", "plugin"],
+      [
+        [storeTime(4_000), "downloads", "libro", "libro", null, 412_000_000, 1, "libro"],
+        [storeTime(65_000), "downloads", "chirp", "chirp", null, 288_500_000, 4, "chirp"],
       ],
     );
   }
@@ -1505,6 +1522,14 @@ function signedIn(viewer: "owner" | "operator"): Routes {
               downloads_last_day: 3,
               next_automatic_at: "2026-01-15T13:00:00Z",
             },
+            personal_sync: {
+              enabled: true,
+              reads: ["position", "finished", "ratings", "review"],
+              writes: ["position", "finished", "ratings", "review"],
+              pulled_at: "2026-01-15T12:00:00Z",
+              pushed_at: "2026-01-15T12:01:00Z",
+              last_error: null,
+            },
           },
           {
             account_id: "robin@libro",
@@ -1760,6 +1785,8 @@ function signedIn(viewer: "owner" | "operator"): Routes {
           duration_ms: m.duration_ms,
           tracks: m.tracks,
           idle_secs: 300,
+          language: m.language,
+          languages: m.languages,
         },
       };
     },

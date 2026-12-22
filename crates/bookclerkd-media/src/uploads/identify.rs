@@ -47,7 +47,7 @@ impl FileKind {
         };
         match ext.to_ascii_lowercase().as_str() {
             "mp3" | "m4a" | "m4b" | "mp4" | "aac" | "flac" | "ogg" | "oga" | "opus" | "wav"
-            | "wma" | "aiff" | "aif" => Self::Audio,
+            | "wma" | "aiff" | "aif" | "mka" | "mkv" | "webm" => Self::Audio,
             "epub" => Self::Epub,
             "pdf" => Self::Pdf,
             "jpg" | "jpeg" | "png" | "webp" => Self::Image,
@@ -595,8 +595,7 @@ mod tests {
             chapters: Vec::new(),
             chapter_source: None,
             duration: None,
-            codec: None,
-            format: bookclerk_tags::AudioFormat::default(),
+            streams: Vec::new(),
             cover: None,
             region: bookclerk_tags::RegionDigest {
                 version: bookclerk_tags::REGION_HASH_VERSION,

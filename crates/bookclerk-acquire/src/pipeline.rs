@@ -18,7 +18,9 @@ use bookclerk_media::{
     OpusEncodeOptions, PackageM4bRequest,
 };
 use bookclerk_plugin_abi::MetadataChaptersParams;
-use bookclerk_source::{ContentSource, DownloadOptions, FetchOptions, PlainFetch};
+use bookclerk_source::{
+    ContentSource, DownloadOptions, FetchOptions, PlainFetch, ScratchBudget, ScratchDenied,
+};
 use bookclerk_storage::{ObjectMeta, StorageBackend};
 use chrono::Datelike;
 use serde::{Deserialize, Serialize};
@@ -40,6 +42,7 @@ use crate::naming::{
 };
 use crate::reconcile::StorageIndex;
 use crate::record::{recording_copy_destinations, recording_destinations, AcquireRun};
+use crate::scratch::{release_scratch, used_beside, ScratchLease};
 use crate::split::split_audio_by_chapters;
 
 mod convert_copy;
@@ -85,7 +88,8 @@ pub struct AcquireRequest {
     /// none does. `None` writes to every destination given: a host
     /// acquiring for an owner gets destinations the owner already chose.
     pub placement: Option<bookclerk_config::PlacementFacts>,
-    /// Durable daemon job id that owns this acquire's scratch directory.
+    /// Who owns this acquire's scratch reservations: the durable daemon job
+    /// that runs it, or the upload of a branch's catalog offer no job runs.
     pub job_id: Option<String>,
     /// Refuse a new scratch dir when registered temps already exceed this.
     pub temp_quota_bytes: Option<u64>,
@@ -117,6 +121,12 @@ pub struct AcquireRequest {
     /// ([`bookclerk_library::AcquireWriter::for_offer`]), so they stay
     /// known as that branch's delivery. `None` for every other acquire.
     pub record_as: Option<bookclerk_library::AcquireWriter>,
+    /// The edition (`editions.id`) the title sold when the caller read it.
+    /// `None` takes the one it sells when the acquire starts. The files are
+    /// recorded for that edition, and the acquire fails rather than mark
+    /// another one acquired when the title's listing is linked to it in the
+    /// meantime.
+    pub edition: Option<String>,
 }
 
 /// Turns a cover URL a metadata provider named into an image the acquire can
@@ -303,12 +313,19 @@ pub async fn acquire_book_indexed(
     let destinations = placed.as_ref().unwrap_or(destinations);
     let owner = file_owner_of_request(library, &req).await?;
     pin_call_number(&mut req, owner.as_ref());
+    if req.edition.is_some() {
+        // The caller's edition: refused here before anything is fetched
+        // when the listing already sells another.
+        title_of_request(library, &req).await?;
+    } else {
+        req.edition = owner.as_ref().map(|owner| owner.id().to_owned());
+    }
     req.library_copies = req.library_copies.for_one_acquire();
     // Every write of this acquire is recorded under one run, so a failed
     // write releases only this run's record and no copy writes at a key
     // another copy wrote, in this run or an earlier one.
-    let plan = destinations.copy_plan();
-    let guarded = plan.iter().map(|(copy, _)| copy.clone()).collect();
+    let plan = with_stream_safety_net(destinations, destinations.copy_plan());
+    let guarded = plan.iter().map(|(copy, _, _)| copy.clone()).collect();
     let run = match req.record_as.clone() {
         Some(writer) => AcquireRun::guarding_as(writer, guarded),
         None => AcquireRun::guarding(guarded),
@@ -323,17 +340,23 @@ pub async fn acquire_book_indexed(
     );
     let copies: Vec<CopyTarget> = plan
         .into_iter()
-        .map(|(copy, targets)| CopyTarget {
-            destinations: recording_copy_destinations(
-                library,
-                &targets,
-                owner.as_ref(),
-                &req.source,
-                req.library_copies.stored_from(),
-                &copy,
-                &run,
-            ),
-            copy,
+        .map(|(copy, targets, when)| {
+            let language = crate::record::CopyLanguage::default();
+            CopyTarget {
+                when,
+                destinations: recording_copy_destinations(
+                    library,
+                    &targets,
+                    owner.as_ref(),
+                    &req.source,
+                    req.library_copies.stored_from(),
+                    &copy,
+                    &language,
+                    &run,
+                ),
+                copy,
+                language,
+            }
         })
         .collect();
     // The edition the copies are recorded for (its `FileOwner` id).
@@ -364,6 +387,9 @@ enum StoredCopies {
         /// Destinations whose copy is `failed` or `missing`: an acquire leaves them
         /// alone until a forced one tries them again.
         held: Vec<DestinationId>,
+        /// Destinations whose copy is `pending`: an earlier acquire stored
+        /// some of the copies they take and is to retry the rest.
+        pending: Vec<DestinationId>,
         /// True when every destination in the target set holds the
         /// edition or is held.
         complete: bool,
@@ -387,6 +413,15 @@ impl StoredCopies {
         match self {
             Self::Untracked => false,
             Self::Tracked { held, .. } => held.contains(destination),
+        }
+    }
+
+    /// Whether `destination`'s copy is `pending`: an earlier acquire left
+    /// a copy it takes unstored, to be retried.
+    fn is_pending(&self, destination: &DestinationId) -> bool {
+        match self {
+            Self::Untracked => false,
+            Self::Tracked { pending, .. } => pending.contains(destination),
         }
     }
 
@@ -433,6 +468,7 @@ async fn stored_copies(
             edition: edition.to_owned(),
             present: Vec::new(),
             held: Vec::new(),
+            pending: Vec::new(),
             complete: false,
         });
     }
@@ -461,11 +497,22 @@ async fn stored_copies(
         })
         .map(|dest| dest.id.clone())
         .collect();
+    let pending: Vec<DestinationId> = destinations
+        .items
+        .iter()
+        .filter(|dest| {
+            copies.iter().any(|copy| {
+                copy.destination == dest.id.as_str() && copy.state == CopyState::Pending
+            })
+        })
+        .map(|dest| dest.id.clone())
+        .collect();
     let complete = present.len() + held.len() == destinations.items.len();
     Ok(StoredCopies::Tracked {
         edition: edition.to_owned(),
         present,
         held,
+        pending,
         complete,
     })
 }
@@ -548,6 +595,98 @@ struct CopyTarget {
     copy: bookclerk_config::OutputCopy,
     /// The destinations that receive it, with options that package it.
     destinations: AcquireDestinations,
+    /// When the copy is made.
+    when: CopyWhen,
+    /// The language its recorded audio is written in while it is made
+    /// once per language ([`store_copy_per_language`]).
+    language: crate::record::CopyLanguage,
+}
+
+/// When an acquire makes one of its copies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CopyWhen {
+    /// Always: a copy the library asks for (`output.copies`).
+    Always,
+    /// Only when a delivered audio file carries more than one audio
+    /// stream: the `original` copy an acquire keeps as it was delivered
+    /// when the library asks for none, because packaging keeps one stream
+    /// and the others (other languages, a commentary) would be lost
+    /// (`docs/adr/audio-streams.md`).
+    SeveralStreams,
+}
+
+impl CopyWhen {
+    /// True when a copy with this condition is made, given whether a
+    /// delivered file has several audio streams.
+    fn applies(self, several_streams: bool) -> bool {
+        match self {
+            Self::Always => true,
+            Self::SeveralStreams => several_streams,
+        }
+    }
+}
+
+/// The `original` copy, as delivered.
+fn original_copy() -> bookclerk_config::OutputCopy {
+    bookclerk_config::OutputCopy {
+        format: bookclerk_config::CopyFormat::Original,
+        quality: bookclerk_config::CopyQuality::ORIGINAL,
+    }
+}
+
+/// `plan` with the `original` copy added, to be made only when a delivered
+/// file has several audio streams ([`CopyWhen::SeveralStreams`]), unless
+/// the plan already keeps an `original` copy or no destination takes one.
+fn with_stream_safety_net(
+    destinations: &AcquireDestinations,
+    plan: Vec<(bookclerk_config::OutputCopy, AcquireDestinations)>,
+) -> Vec<(bookclerk_config::OutputCopy, AcquireDestinations, CopyWhen)> {
+    let keeps_original = plan
+        .iter()
+        .any(|(copy, _)| copy.format == bookclerk_config::CopyFormat::Original);
+    let mut all: Vec<_> = plan
+        .into_iter()
+        .map(|(copy, targets)| (copy, targets, CopyWhen::Always))
+        .collect();
+    if !all.is_empty() && !keeps_original {
+        let original = original_copy();
+        if let Some(targets) = destinations.added_copy_plan(&original) {
+            all.push((original, targets, CopyWhen::SeveralStreams));
+        }
+    }
+    all
+}
+
+/// True when any audio file of `fetch` carries more than one audio stream,
+/// as the confined tag reader finds them. A file the reader cannot read
+/// counts as one stream.
+async fn delivered_several_streams(req: &AcquireRequest, fetch: &PlainFetch) -> bool {
+    let media = req.library_copies.media();
+    let paths = fetch
+        .parts
+        .iter()
+        .map(|part| part.path.as_path())
+        .chain(fetch.m4b_path.as_deref());
+    for path in paths {
+        let Ok(meta) = tokio::fs::metadata(path).await else {
+            continue;
+        };
+        let Ok(record) = media
+            .read_tags(meta.len(), &bookclerk_media::FileRange::new(path))
+            .await
+        else {
+            continue;
+        };
+        if record.streams.len() > 1 {
+            tracing::warn!(
+                id = %status_key(req),
+                streams = record.streams.len(),
+                "a delivered file has several audio streams; keeping it as the original copy"
+            );
+            return true;
+        }
+    }
+    false
 }
 
 /// The destinations a fill writes (`req.write_destinations`) that keep
@@ -902,6 +1041,14 @@ async fn acquire_book_recorded(
         }
     }
 
+    // A destination still owed a safety-net copy gets it only from the
+    // store's delivery: a library's or this node's stored copy may keep
+    // fewer streams, and would settle the destination without it.
+    let vary = stored_languages_vary(library, stored).await?;
+    if owes_safety_net(copies, &req, stored, vary) {
+        req.library_copies = req.library_copies.store_only();
+    }
+
     if req.force || req.options.overwrite_existing {
         // The existing-media path above has already checked.
         check_edition_paths(library, destinations, &req).await?;
@@ -1006,16 +1153,15 @@ async fn acquire_book_recorded(
             cleaned_up_on_error(
                 library,
                 &req,
-                library
-                    .set_acquire_status(
-                        status_key(&req),
-                        &req.account_id,
-                        AcquireStatus::Acquired,
-                        Some(&primary_key),
-                        None,
-                    )
-                    .await
-                    .map_err(Into::into),
+                record_status(
+                    library,
+                    &req,
+                    AcquireStatus::Acquired,
+                    Some(&primary_key),
+                    None,
+                )
+                .await
+                .map_err(Into::into),
             )
             .await?;
             if rate_limited {
@@ -1051,7 +1197,17 @@ async fn acquire_book_recorded(
         // keeps the folder for the next one.
         remove_resume_dir(&resume_dir_for(&req)).await;
     }
+    release_resume_dir(library, &req).await;
     result
+}
+
+/// Drops the reservation of the title's resume folder at the end of an
+/// attempt. A folder kept for a retry counts at its size on disk until
+/// then.
+async fn release_resume_dir(library: &LibraryStore, req: &AcquireRequest) {
+    if let Some(job_id) = req.job_id.as_deref() {
+        release_scratch(library, job_id, &resume_dir_for(req)).await;
+    }
 }
 
 /// Passes `result` through, first cleaning up the attempt's scratch folder
@@ -1066,13 +1222,14 @@ async fn cleaned_up_on_error<T>(
     if result.is_err() {
         let work_dir = req.cache_dir.join("acquire").join(status_key(req));
         cleanup_work_dir(library, req.job_id.as_deref(), &work_dir).await;
+        release_resume_dir(library, req).await;
     }
     result
 }
 
 /// Folder under the download cache holding one resume folder per title
 /// ([`FetchOptions::resume_dir`]).
-const RESUME_ROOT: &str = "acquire-resume";
+pub(crate) const RESUME_ROOT: &str = "acquire-resume";
 
 /// How long a title's resume folder is kept when no attempt touches it.
 const RESUME_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
@@ -1083,11 +1240,58 @@ const RESUME_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 /// attempts drained, and two acquires of one title (another job, another
 /// payload) never share, so neither removes or rewrites the other's files.
 fn resume_dir_for(req: &AcquireRequest) -> PathBuf {
-    let name = match req.job_id.as_deref().filter(|id| !id.is_empty()) {
-        Some(job) => format!("{}-{job}", status_key(req)),
-        None => status_key(req).to_string(),
+    resume_dir_of(&req.cache_dir, status_key(req), req.job_id.as_deref())
+}
+
+/// The resume folder of the title with scratch key `key` ([`status_key`])
+/// under `cache_dir`, for the job `job_id` if any ([`resume_dir_for`]).
+fn resume_dir_of(cache_dir: &Path, key: &str, job_id: Option<&str>) -> PathBuf {
+    let name = match job_id.filter(|id| !id.is_empty()) {
+        Some(job) => format!("{key}-{job}"),
+        None => key.to_string(),
     };
-    req.cache_dir.join(RESUME_ROOT).join(name)
+    cache_dir.join(RESUME_ROOT).join(name)
+}
+
+/// Whether `path` is a title's resume folder, kept between two attempts at
+/// it, going by where it lies.
+#[must_use]
+pub fn is_resume_dir(path: &Path) -> bool {
+    path.parent()
+        .and_then(Path::file_name)
+        .is_some_and(|parent| parent == RESUME_ROOT)
+}
+
+/// The scratch folder an acquire of the account holding `holding_id` works
+/// in, under the download cache `cache_dir`.
+#[must_use]
+pub fn acquire_work_dir(cache_dir: &Path, holding_id: &str) -> PathBuf {
+    cache_dir.join("acquire").join(holding_id)
+}
+
+/// Removes everything an acquire of the account holding `holding_id` left
+/// in scratch, with its reservations: for a caller that ended the acquire
+/// itself (a deadline), so none of its own cleanup ran.
+///
+/// # Arguments
+///
+/// * `library` - Holds the reservations.
+/// * `cache_dir` - The download cache root.
+/// * `holding_id` - The holding the acquire was for.
+/// * `job_id` - [`AcquireRequest::job_id`] of the acquire.
+pub async fn clear_acquire_scratch(
+    library: &LibraryStore,
+    cache_dir: &Path,
+    holding_id: &str,
+    job_id: Option<&str>,
+) {
+    let work_dir = acquire_work_dir(cache_dir, holding_id);
+    cleanup_work_dir(library, job_id, &work_dir).await;
+    let resume_dir = resume_dir_of(cache_dir, holding_id, job_id);
+    remove_resume_dir(&resume_dir).await;
+    if let Some(job_id) = job_id {
+        release_scratch(library, job_id, &resume_dir).await;
+    }
 }
 
 /// Removes a title's resume folder; a missing folder is fine.
@@ -1156,13 +1360,49 @@ fn status_key(req: &AcquireRequest) -> &str {
         .unwrap_or(&req.asin)
 }
 
-/// Records `req`'s acquire state: under its account holding when known
-/// ([`LibraryStore::set_holding_acquire_status`]), otherwise on the title
-/// its product id names.
+/// The library title `req` acquires, read again: its holding's when known,
+/// otherwise the one its product id names.
 ///
 /// # Errors
 ///
-/// Returns the library's error when the write fails or the title is gone.
+/// Returns [`bookclerk_library::LibraryError::NotFound`] when the title is
+/// gone, [`bookclerk_library::LibraryError::Conflict`] when its listing
+/// now sells another edition than the one being acquired
+/// ([`AcquireRequest::edition`]), whose state this acquire's files say
+/// nothing about, or the library's error when the read fails.
+async fn title_of_request(
+    library: &LibraryStore,
+    req: &AcquireRequest,
+) -> bookclerk_library::Result<bookclerk_library::AcquireTitle> {
+    let title = match req.holding_id.as_deref().filter(|id| !id.is_empty()) {
+        Some(holding) => library.title_of_holding(holding).await?,
+        None => library.held_title(&req.asin, &req.account_id).await?,
+    }
+    .ok_or_else(|| {
+        bookclerk_library::LibraryError::not_found(
+            bookclerk_library::EntityKind::Book,
+            status_key(req),
+        )
+    })?;
+    match req.edition.as_deref() {
+        Some(edition) if edition != title.edition_id => {
+            Err(bookclerk_library::LibraryError::Conflict(format!(
+                "the title's listing was linked to another edition while it was acquired \
+                 (`{}`, no longer `{edition}`)",
+                title.edition_id
+            )))
+        }
+        _ => Ok(title),
+    }
+}
+
+/// Records `req`'s acquire state on the edition being acquired, as the
+/// title [`title_of_request`] reads.
+///
+/// # Errors
+///
+/// Returns the library's error when the write fails, the title is gone or
+/// its listing sells another edition now.
 async fn record_status(
     library: &LibraryStore,
     req: &AcquireRequest,
@@ -1170,24 +1410,10 @@ async fn record_status(
     storage_key: Option<&str>,
     error_message: Option<&str>,
 ) -> bookclerk_library::Result<()> {
-    match req.holding_id.as_deref().filter(|id| !id.is_empty()) {
-        Some(holding) => {
-            library
-                .set_holding_acquire_status(holding, status, storage_key, error_message)
-                .await
-        }
-        None => {
-            library
-                .set_acquire_status(
-                    &req.asin,
-                    &req.account_id,
-                    status,
-                    storage_key,
-                    error_message,
-                )
-                .await
-        }
-    }
+    let title = title_of_request(library, req).await?;
+    library
+        .write_title_acquire_status(&title, status, storage_key, error_message)
+        .await
 }
 
 /// Records `req`'s companion PDF state, keyed as [`record_status`] keys
@@ -1202,18 +1428,15 @@ async fn record_pdf_status(
     status: AcquireStatus,
     pdf_storage_key: Option<&str>,
 ) -> bookclerk_library::Result<()> {
-    match req.holding_id.as_deref().filter(|id| !id.is_empty()) {
-        Some(holding) => {
-            library
-                .set_holding_pdf_status(holding, status, pdf_storage_key)
-                .await
-        }
-        None => {
-            library
-                .set_pdf_status(&req.asin, &req.account_id, status, pdf_storage_key)
-                .await
-        }
-    }
+    let title = title_of_request(library, req).await?;
+    library
+        .write_pdf_status(
+            &title.edition_id,
+            &title.holding_id,
+            status,
+            pdf_storage_key,
+        )
+        .await
 }
 
 /// Initial scratch reservation held until the real directory size is known.
@@ -1239,6 +1462,11 @@ async fn prepare_work_dir(
     )
     .await;
     let quota = req.temp_quota_bytes.unwrap_or(u64::MAX);
+    if let Some(job_id) = req.job_id.as_deref() {
+        // Left by an attempt that ended without cleaning up: the folder
+        // counts at its size on disk until the fetch reserves it again.
+        release_scratch(library, job_id, &resume_dir).await;
+    }
     let own = if quota == u64::MAX {
         0
     } else {
@@ -1255,7 +1483,9 @@ async fn prepare_work_dir(
         )));
     }
     if let Some(job_id) = req.job_id.as_deref() {
-        let reserve = INITIAL_TEMP_RESERVE_BYTES.min(remaining);
+        // A branch's offered copy comes with its room already reserved.
+        let had = reserved_for(library, job_id, work_dir).await?;
+        let reserve = INITIAL_TEMP_RESERVE_BYTES.min(remaining).max(had);
         library
             .reserve_job_temp_path(job_id, &work_dir.to_string_lossy(), reserve, quota)
             .await?;
@@ -1274,34 +1504,54 @@ async fn prepare_work_dir(
     Ok(())
 }
 
-/// Expands the path reservation to the on-disk size, or fails when over quota.
+/// Bytes reserved for the folder `path` of `job_id`; 0 without a
+/// reservation.
+///
+/// # Errors
+///
+/// Returns the library's error when the reservations cannot be read.
+async fn reserved_for(library: &LibraryStore, job_id: &str, path: &Path) -> Result<u64> {
+    let named = path.to_string_lossy();
+    Ok(library
+        .list_job_temp_paths(job_id)
+        .await?
+        .into_iter()
+        .find(|row| row.path == named)
+        .map_or(0, |row| row.reserved_bytes))
+}
+
+/// The share of the scratch quota that `dir`, a folder of `req`'s acquire,
+/// takes as it grows; `None` for an acquire without a quota.
+fn scratch_lease(library: &LibraryStore, req: &AcquireRequest, dir: &Path) -> Option<ScratchLease> {
+    req.temp_quota_bytes
+        .map(|quota| ScratchLease::new(library, &req.cache_dir, req.job_id.as_deref(), dir, quota))
+}
+
+/// The error of an acquire that found no scratch room for `what`; it keeps
+/// `denied`, for a caller that asks why ([`AcquireError::scratch_denied`]).
+fn scratch_error(what: &str, denied: &ScratchDenied) -> AcquireError {
+    AcquireError::Other(anyhow::Error::new(denied.clone()).context(format!("{what}: {denied}")))
+}
+
+/// Sets the work directory's reservation to its size on disk, or fails when
+/// that is over the quota.
 async fn enforce_work_dir_quota(
     library: &LibraryStore,
     req: &AcquireRequest,
     work_dir: &Path,
 ) -> Result<()> {
-    let Some(quota) = req.temp_quota_bytes else {
+    let Some(lease) = scratch_lease(library, req, work_dir) else {
         return Ok(());
     };
-    let used = dir_size(work_dir).await;
-    if let Some(job_id) = req.job_id.as_deref() {
-        library
-            .reserve_job_temp_path(job_id, &work_dir.to_string_lossy(), used.max(1), quota)
-            .await?;
-        return Ok(());
-    }
-    let total = scratch_usage(&req.cache_dir).await;
-    if total > quota {
-        return Err(AcquireError::Other(anyhow::anyhow!(
-            "acquire scratch quota exceeded ({total} > {quota} bytes)"
-        )));
-    }
-    Ok(())
+    lease
+        .reserve(dir_size(work_dir).await)
+        .await
+        .map_err(|denied| scratch_error("the acquire's work directory", &denied))
 }
 
 /// Best-effort size of `{cache}/acquire`, `{cache}/acquire-pdf` and the
 /// fetch resume folders (`{cache}/acquire-resume`).
-async fn scratch_usage(cache_dir: &Path) -> u64 {
+pub(crate) async fn scratch_usage(cache_dir: &Path) -> u64 {
     let mut total = 0u64;
     for name in ["acquire", "acquire-pdf", RESUME_ROOT] {
         total = total.saturating_add(dir_size(&cache_dir.join(name)).await);
@@ -1311,7 +1561,7 @@ async fn scratch_usage(cache_dir: &Path) -> u64 {
 
 /// Recursive directory size; missing paths count as zero, and resume
 /// manifests ([`bookclerk_source::RESUME_MANIFEST`]) are left out.
-async fn dir_size(path: &Path) -> u64 {
+pub(crate) async fn dir_size(path: &Path) -> u64 {
     let mut total = 0u64;
     let mut stack = vec![path.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -1344,8 +1594,9 @@ async fn dir_size(path: &Path) -> u64 {
 /// paths (its reservation on a job, its size on disk without one), because
 /// every caller compares the remainder with `dir_size(work_dir)`: counting
 /// them in both places would fail a work directory over half the quota.
-/// Fetch resume folders count as used on both paths (on disk, since no job
-/// reserves them): they hold a fetch's input until packaging is done.
+/// Fetch resume folders count as used on both paths (at their size on disk
+/// while no job reserves them): they hold a fetch's input until packaging is
+/// done.
 async fn remaining_temp_budget(
     library: &LibraryStore,
     req: &AcquireRequest,
@@ -1380,18 +1631,10 @@ async fn remaining_temp_budget_beside(
         return Ok(u64::MAX);
     };
     if let Some(job_id) = req.job_id.as_deref() {
-        // Resume folders (every acquire's, kept or still filling) hold the
-        // streamed input until packaging is done, in no job's reservation.
-        let held = dir_size(&req.cache_dir.join(RESUME_ROOT)).await;
-        let used = library.reserved_temp_bytes().await?.saturating_add(held);
-        let this = library
-            .list_job_temp_paths(job_id)
+        let others = used_beside(library, &req.cache_dir, job_id, work_dir)
             .await?
-            .into_iter()
-            .find(|row| row.path == work_dir.to_string_lossy())
-            .map(|row| row.reserved_bytes)
-            .unwrap_or(0);
-        let others = used.saturating_sub(this).saturating_sub(own);
+            .others()
+            .saturating_sub(own);
         return Ok(quota.saturating_sub(others));
     }
     let used = scratch_usage(&req.cache_dir).await;
@@ -1423,8 +1666,8 @@ async fn remaining_for_new_file(
 }
 
 /// Whether `work_dir` lies under a directory [`scratch_usage`] counts.
-fn counted_in_scratch(cache_dir: &Path, work_dir: &Path) -> bool {
-    ["acquire", "acquire-pdf"]
+pub(crate) fn counted_in_scratch(cache_dir: &Path, work_dir: &Path) -> bool {
+    ["acquire", "acquire-pdf", RESUME_ROOT]
         .iter()
         .any(|name| work_dir.starts_with(cache_dir.join(name)))
 }
@@ -1432,12 +1675,17 @@ fn counted_in_scratch(cache_dir: &Path, work_dir: &Path) -> bool {
 /// Fetches a title while a watchdog cancels the source if the cache exceeds
 /// quota or the acquire is cancelled ([`AcquireRequest::cancel`]).
 ///
-/// The source gets the remaining budget, a cancel flag and the title's
-/// resume folder ([`FetchOptions`]): a plugin host drains the guest's
-/// streamed files into that folder, charging the bytes against the budget
-/// and stopping on the flag itself, and keeps them there for a retry. What
-/// an earlier attempt left there counts against the budget. The watchdog
-/// here covers a source that writes into `work_dir`.
+/// The source gets a share of the scratch quota ([`ScratchLease`]), a cancel
+/// flag and the title's resume folder ([`FetchOptions`]): a plugin host
+/// drains the guest's streamed files into that folder, reserving the bytes
+/// before they land and stopping on the flag itself, and keeps them there
+/// for a retry. What an earlier attempt left there counts as the fetch's.
+/// Every byte is reserved in the ledger all acquires share, so fetches that
+/// run at the same time cannot pass the quota together. The watchdog here
+/// covers a source that writes into `work_dir`.
+///
+/// Once the fetch is done the folder's reservation becomes its size; it
+/// lasts until the acquire ends.
 ///
 /// # Errors
 ///
@@ -1456,12 +1704,10 @@ async fn fetch_title_enforcing_quota(
         RESUME_MAX_AGE,
     )
     .await;
-    // The fetch's budget covers its own resume folder (what it holds and
+    // The fetch's share covers its own resume folder (what it holds and
     // what the drain adds; a file the guest starts over gives its bytes
-    // back), so those bytes are left out of the used total rather than
-    // counted twice, before the remainder is taken: the budget is the quota
-    // less what everything else uses. That lets a retry with no other
-    // headroom restart a file without ever passing the quota.
+    // back), so a retry with no other headroom can restart a file without
+    // ever passing the quota.
     let own = if req.temp_quota_bytes.is_some() {
         dir_size(&resume_dir).await
     } else {
@@ -1473,7 +1719,18 @@ async fn fetch_title_enforcing_quota(
             "acquire scratch quota exceeded (0 bytes remaining)"
         )));
     }
-    let bounded = remaining != u64::MAX;
+    let work = scratch_lease(library, req, work_dir);
+    let drained = scratch_lease(library, req, &resume_dir);
+    if let Some(work) = &work {
+        // The download goes to the resume folder: give back the room held
+        // for the work directory until now.
+        work.settle().await;
+    }
+    if let Some(drained) = &drained {
+        // What an earlier attempt left is on disk already: reserved at its
+        // size, nothing ahead, whether or not anything more fits.
+        drained.settle().await;
+    }
     let cancelled = || {
         req.cancel
             .as_ref()
@@ -1485,65 +1742,81 @@ async fn fetch_title_enforcing_quota(
         )));
     }
     let cancel = Arc::new(AtomicBool::new(false));
-    let watched = bounded || req.cancel.is_some();
+    let watched = work.is_some() || req.cancel.is_some();
     let opts = FetchOptions {
         download: req.options.clone(),
         cache_dir: work_dir.to_path_buf(),
         files_dir: req.files_dir.clone(),
-        max_cache_bytes: bounded.then_some(remaining),
+        budget: drained
+            .clone()
+            .map(|lease| Arc::new(lease) as Arc<dyn ScratchBudget>),
         cancel: watched.then(|| cancel.clone()),
         resume_dir: Some(resume_dir),
     };
     let scope = bookclerk_source::source_scope(library, source);
     let fetch_fut = source.fetch_title(&scope, &req.account_id, &req.asin, &opts);
-    let fetch = if watched {
-        let watchdog = async {
-            loop {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                if cancelled() || (bounded && dir_size(work_dir).await > remaining) {
-                    cancel.store(true, Ordering::SeqCst);
-                    break;
-                }
-                if cancel.load(Ordering::SeqCst) {
-                    break;
-                }
+    let watchdog = async {
+        loop {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if cancelled() {
+                return AcquireError::Other(anyhow::anyhow!(
+                    "the acquire was cancelled during the fetch"
+                ));
             }
-        };
-        tokio::select! {
-            result = fetch_fut => result?,
-            () = watchdog => {
-                return Err(stopped_fetch(cancelled(), remaining));
+            if let Err(err) = cover_work_dir(work.as_ref(), work_dir, "the fetch").await {
+                return err;
             }
         }
-    } else {
-        fetch_fut.await?
     };
-    if cancelled() || cancel.load(Ordering::SeqCst) || dir_size(work_dir).await > remaining {
-        return Err(stopped_fetch(cancelled(), remaining));
-    }
-    Ok(fetch)
-}
-
-/// The error of a fetch the watchdog stopped: cancelled when the acquire
-/// was, else over its `remaining` scratch budget.
-fn stopped_fetch(cancelled: bool, remaining: u64) -> AcquireError {
-    if cancelled {
-        AcquireError::Other(anyhow::anyhow!(
+    let fetched = tokio::select! {
+        result = fetch_fut => result.map_err(AcquireError::from),
+        err = watchdog, if watched => Err(err),
+    };
+    let fetched = match fetched {
+        Ok(_) if cancelled() => Err(AcquireError::Other(anyhow::anyhow!(
             "the acquire was cancelled during the fetch"
-        ))
-    } else {
-        AcquireError::Other(anyhow::anyhow!(
-            "acquire scratch quota exceeded during fetch ({remaining} byte budget)"
-        ))
+        ))),
+        Ok(fetch) => cover_work_dir(work.as_ref(), work_dir, "the fetch")
+            .await
+            .map(|()| fetch),
+        Err(err) => Err(err),
+    };
+    match (&drained, &fetched) {
+        (Some(drained), Ok(_)) => drained.settle().await,
+        (Some(drained), Err(_)) => {
+            // A drain that is still stopping gets no more room, and what
+            // stays for a retry counts at its size on disk.
+            cancel.store(true, Ordering::SeqCst);
+            drained.close().await;
+        }
+        (None, Ok(_)) => {}
+        (None, Err(_)) => cancel.store(true, Ordering::SeqCst),
     }
+    fetched
 }
 
-/// Runs a temp-producing stage and fails if `work_dir` exceeds the remaining budget.
+/// Reserves what the work directory holds now, for the step `what`.
 ///
-/// A 50 ms watchdog cancels the stage when growth is incremental. A post-check
-/// catches a single write that overshoots the budget before the next poll.
+/// # Errors
 ///
-/// A budget of 0 still runs the stage: a fetch that filled the quota exactly
+/// Returns [`AcquireError::Other`] when it does not fit the scratch quota.
+async fn cover_work_dir(work: Option<&ScratchLease>, work_dir: &Path, what: &str) -> Result<()> {
+    let Some(work) = work else {
+        return Ok(());
+    };
+    work.cover(dir_size(work_dir).await)
+        .await
+        .map_err(|denied| scratch_error(what, &denied))
+}
+
+/// Runs a temp-producing stage and fails if `work_dir` outgrows the scratch
+/// quota.
+///
+/// A 50 ms watchdog reserves what the directory grew by and cancels the
+/// stage when nothing is left. A post-check catches a single write that
+/// overshoots the quota before the next poll.
+///
+/// A stage runs with no room left: a fetch that filled the quota exactly
 /// holds its files in the resume folder, and a stage that stores them
 /// without writing scratch (an Original copy) fits. Any byte it writes into
 /// `work_dir` then fails the stage.
@@ -1556,34 +1829,23 @@ async fn run_stage_enforcing_quota<T, F>(
 where
     F: std::future::Future<Output = Result<T>>,
 {
-    let remaining = remaining_temp_budget(library, req, work_dir).await?;
-    if remaining == u64::MAX {
+    let Some(work) = scratch_lease(library, req, work_dir) else {
         return fut.await;
-    }
-    let result = tokio::select! {
-        result = fut => result,
-        () = quota_watchdog(work_dir, remaining) => {
-            Err(AcquireError::Other(anyhow::anyhow!(
-                "acquire scratch quota exceeded during packaging ({remaining} byte budget)"
-            )))
+    };
+    let watchdog = async {
+        loop {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if let Err(err) = cover_work_dir(Some(&work), work_dir, "packaging").await {
+                return err;
+            }
         }
     };
-    if dir_size(work_dir).await > remaining {
-        return Err(AcquireError::Other(anyhow::anyhow!(
-            "acquire scratch quota exceeded during packaging ({remaining} byte budget)"
-        )));
-    }
+    let result = tokio::select! {
+        result = fut => result,
+        err = watchdog => Err(err),
+    };
+    cover_work_dir(Some(&work), work_dir, "packaging").await?;
     result
-}
-
-/// Polls `work_dir` until it exceeds `remaining` bytes.
-async fn quota_watchdog(work_dir: &Path, remaining: u64) {
-    loop {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        if dir_size(work_dir).await > remaining {
-            break;
-        }
-    }
 }
 
 /// Streams an HTTP body to `path`, aborting once `max_bytes` would be exceeded.
@@ -1877,11 +2139,15 @@ async fn plan_existing_destinations(
                 .is_some_and(|dest| dest.options.download_cover)
         })
     };
+    // A safety-net copy still owed comes only from the store's delivery.
+    let owes_conditional = missing.iter().any(|(id, _)| extra.owes_conditional(id));
     match destinations.multi_destination {
-        MultiDestinationMode::SyncMissing if wants_clips => Ok(ExistingPlan::Fetch {
-            only_ids: Some(missing.into_iter().map(|(k, _)| k).collect()),
-            present,
-        }),
+        MultiDestinationMode::SyncMissing if wants_clips || owes_conditional => {
+            Ok(ExistingPlan::Fetch {
+                only_ids: Some(missing.into_iter().map(|(k, _)| k).collect()),
+                present,
+            })
+        }
         // A copy between destinations moves one file: an edition stored as
         // several audio files (parts) goes through the pipeline from the
         // stored copy instead.
@@ -1948,6 +2214,125 @@ async fn plan_existing_destinations(
     }
 }
 
+/// True when a destination this acquire writes is still owed a copy only
+/// the store's delivery can fill: its copy is pending and it receives a
+/// copy made only for some deliveries (the safety-net `original`), or,
+/// when the title's recorded files hold several languages (`vary`,
+/// [`languages_vary`]), a copy made once per language, the main output's
+/// included. No stored copy, this node's or a library's, is known to keep
+/// every stream of the delivery (an M4B packaged from several parts keeps
+/// each part's first stream), so such a copy is made again from the
+/// store.
+fn owes_safety_net(
+    copies: &[CopyTarget],
+    req: &AcquireRequest,
+    stored: &StoredCopies,
+    vary: bool,
+) -> bool {
+    copies
+        .iter()
+        .filter(|target| {
+            target.when != CopyWhen::Always
+                || (vary && crate::languages::holds_one_stream(target.copy.format))
+        })
+        .flat_map(|target| target.destinations.items.iter())
+        .any(|dest| {
+            stored.is_pending(&dest.id)
+                && req
+                    .write_destinations
+                    .as_deref()
+                    .is_none_or(|only| only.is_empty() || only.contains(&dest.id))
+        })
+}
+
+/// True when `files` (an edition's recorded audio files) show a delivery
+/// of several languages, or cannot show it was one language: a file was
+/// written by a copy made once per language (`copy_language`), streams
+/// are in more than one language, or nothing recorded tells (no MP3 or
+/// Opus copy, which records its language when there were several, nor an
+/// `original` copy, as a packaged M4B may keep only each part's first
+/// stream), or an MP3 or Opus file can't show its language (never probed,
+/// or its stream names none). A copy made once per language may then be missing a language,
+/// and only the store's delivery can make it whole. Streams labelled
+/// `und` name no language.
+fn languages_vary(files: &[bookclerk_library::ProbedAudioFile]) -> bool {
+    if files.is_empty() {
+        return true;
+    }
+    // A copy recorded in a language was made from a delivery of several,
+    // even when the other languages' files were never stored.
+    if files.iter().any(|file| file.copy_language.is_some()) {
+        return true;
+    }
+    let known = |stream: &bookclerk_library::AudioStream| {
+        stream
+            .language
+            .as_deref()
+            .is_some_and(|language| !language.eq_ignore_ascii_case("und"))
+    };
+    let holds_one_stream = |file: &&bookclerk_library::ProbedAudioFile| {
+        file.copy
+            .as_ref()
+            .is_some_and(|copy| crate::languages::holds_one_stream(copy.format))
+    };
+    // An MP3 or Opus file never probed, or whose stream names no language,
+    // can't show what it holds: it may be a convert of a copy that kept
+    // one stream of several.
+    if files
+        .iter()
+        .filter(holds_one_stream)
+        .any(|file| !matches!(file.streams.as_slice(), [stream] if known(stream)))
+    {
+        return true;
+    }
+    let languages: std::collections::BTreeSet<String> = files
+        .iter()
+        .flat_map(|file| file.streams.iter())
+        .filter_map(|stream| stream.language.as_deref())
+        .filter(|language| !language.eq_ignore_ascii_case("und"))
+        .map(str::to_ascii_lowercase)
+        .collect();
+    // One language is shown by a copy that records its language when a
+    // delivery has several (MP3, Opus: none was recorded), or by an
+    // `original` copy that holds what the delivery held. A packaged M4B
+    // alone may keep only each part's first stream. An `original` part
+    // with a stream of no known language beside others may hold another
+    // language; a part of one stream holds one recording.
+    let per_language = files.iter().any(|file| holds_one_stream(&file));
+    let mut originals = files
+        .iter()
+        .filter(|file| {
+            file.copy
+                .as_ref()
+                .is_some_and(|copy| copy.format == bookclerk_config::CopyFormat::Original)
+        })
+        .peekable();
+    let original = originals.peek().is_some()
+        && originals.all(|file| match file.streams.as_slice() {
+            [] => false,
+            [_] => true,
+            streams => streams.iter().all(known),
+        });
+    languages.len() > 1 || !(per_language || original)
+}
+
+/// [`languages_vary`] for the edition of `stored`, read only when some
+/// destination's copy is pending (otherwise `false`: nothing is owed).
+///
+/// # Errors
+///
+/// Returns an error when the recorded files cannot be read.
+async fn stored_languages_vary(library: &LibraryStore, stored: &StoredCopies) -> Result<bool> {
+    match stored {
+        StoredCopies::Tracked {
+            edition, pending, ..
+        } if !pending.is_empty() => {
+            Ok(languages_vary(&library.edition_audio_files(edition).await?))
+        }
+        StoredCopies::Tracked { .. } | StoredCopies::Untracked => Ok(false),
+    }
+}
+
 /// The copies an acquire makes beside the main output's
 /// (`output.copies`), as [`plan_existing_destinations`] checks them.
 struct ExtraCopies<'a> {
@@ -1956,6 +2341,17 @@ struct ExtraCopies<'a> {
     main: Option<&'a CopyTarget>,
     /// Every copy other than the main output's, with its destinations.
     targets: Vec<&'a CopyTarget>,
+    /// The copies made only for some deliveries (the safety-net
+    /// `original` copy of a file with several streams): owed only by a
+    /// destination whose copy is `pending`, since an earlier acquire then
+    /// found the delivery needed one and failed to store it.
+    conditional: Vec<&'a CopyTarget>,
+    /// Destinations whose copy is `pending` ([`StoredCopies::is_pending`]).
+    pending: Vec<DestinationId>,
+    /// True when the title's recorded files hold several languages, or
+    /// none are recorded ([`languages_vary`]); read only when a
+    /// destination is pending.
+    languages_vary: bool,
     /// The edition's recorded audio files, each naming its copy; empty for
     /// an untracked title or one with no other copy.
     recorded: Vec<bookclerk_library::ProbedAudioFile>,
@@ -1979,17 +2375,32 @@ impl<'a> ExtraCopies<'a> {
         let main = copies
             .iter()
             .find(|target| main_copy.as_ref() == Some(&target.copy));
-        let targets: Vec<&CopyTarget> = copies
+        // A copy made only for some deliveries (the safety-net `original`
+        // copy of a file with several streams) is owed only where an
+        // earlier acquire left the destination's copy pending, so its
+        // absence alone sends no destination back to the store.
+        let (targets, conditional): (Vec<&CopyTarget>, Vec<&CopyTarget>) = copies
             .iter()
             .filter(|target| main_copy.as_ref() != Some(&target.copy))
+            .partition(|target| target.when == CopyWhen::Always);
+        let pending: Vec<DestinationId> = copies
+            .iter()
+            .flat_map(|target| target.destinations.items.iter())
+            .filter(|dest| stored.is_pending(&dest.id))
+            .map(|dest| dest.id.clone())
             .collect();
+        let owed = !targets.is_empty() || !pending.is_empty();
         let recorded = match stored.edition() {
-            Some(edition) if !targets.is_empty() => library.edition_audio_files(edition).await?,
+            Some(edition) if owed => library.edition_audio_files(edition).await?,
             Some(_) | None => Vec::new(),
         };
+        let languages_vary = !pending.is_empty() && languages_vary(&recorded);
         Ok(Self {
             main,
             targets,
+            conditional,
+            pending,
+            languages_vary,
             recorded,
         })
     }
@@ -2000,6 +2411,35 @@ impl<'a> ExtraCopies<'a> {
     fn receives_main(&self, id: &DestinationId) -> bool {
         self.main
             .is_some_and(|target| target.destinations.destination(id).is_some())
+    }
+
+    /// True when destination `id` is owed a copy only the store's delivery
+    /// can fill: its copy is pending and it receives a copy made only for
+    /// some deliveries, or one made once per language
+    /// ([`Self::owes_languages`]). Only the delivery can say whether such
+    /// a copy is needed or which languages it takes, so a stored copy of
+    /// the title, which may keep fewer streams, cannot fill it.
+    fn owes_conditional(&self, id: &DestinationId) -> bool {
+        self.owes_languages(id)
+            || (self.pending.contains(id)
+                && self
+                    .conditional
+                    .iter()
+                    .any(|target| target.destinations.destination(id).is_some()))
+    }
+
+    /// True when destination `id`'s copy is pending, the title's recorded
+    /// files hold several languages, and it receives a copy made once per
+    /// language (MP3, Opus), the main output's included: one language's
+    /// file may be stored and the next failed, and one stored file cannot
+    /// tell. A title of one language is filled as any other copy.
+    fn owes_languages(&self, id: &DestinationId) -> bool {
+        self.languages_vary
+            && self.pending.contains(id)
+            && self.main.iter().chain(self.targets.iter()).any(|target| {
+                crate::languages::holds_one_stream(target.copy.format)
+                    && target.destinations.destination(id).is_some()
+            })
     }
 
     /// True when destination `id` receives any of these copies.
@@ -2015,14 +2455,29 @@ impl<'a> ExtraCopies<'a> {
     /// still present, or, for an untracked title or a file recorded before
     /// copies were named, when its planned key is. A destination that
     /// cannot answer lacks it, so the write there fails or succeeds on its
-    /// own.
+    /// own. A copy made once per language (MP3 or Opus) on a destination
+    /// whose copy is pending is missing: one language's file may be stored
+    /// and another's not.
     async fn missing_on(
         &self,
         library: &LibraryStore,
         req: &AcquireRequest,
         dest: &AcquireDestination,
     ) -> bool {
-        for target in &self.targets {
+        let pending = self.pending.contains(&dest.id);
+        if self.owes_languages(&dest.id) {
+            tracing::info!(
+                asin = %req.asin,
+                destination = %dest.id,
+                "a copy made per language may be incomplete; fetching it again"
+            );
+            return true;
+        }
+        let owed = self
+            .targets
+            .iter()
+            .chain(self.conditional.iter().filter(|_| pending));
+        for target in owed {
             let Some(copy_dest) = target.destinations.destination(&dest.id) else {
                 continue;
             };
@@ -2101,7 +2556,7 @@ async fn stored_companions(
     };
     let mut held = Vec::with_capacity(present.len());
     for (id, _) in present {
-        let files = bookclerk_library::control_plane::stored_copy_files(
+        let files = bookclerk_control_plane::stored_copy_files(
             library,
             owner.id(),
             id.as_str(),
@@ -2352,6 +2807,15 @@ fn request_for_destination(
 ) -> AcquireRequest {
     let mut dest_req = req.clone();
     dest_req.options = destination.options.clone();
+    // The stream a copy holds is the copy's, not the destination's.
+    dest_req
+        .options
+        .stream_language
+        .clone_from(&req.options.stream_language);
+    dest_req
+        .options
+        .audio_language
+        .clone_from(&req.options.audio_language);
     dest_req.destination_keys = crate::keys::DestinationKeys::of(destination.backend.as_ref());
     dest_req
 }
@@ -2655,8 +3119,14 @@ async fn run_source_pipeline(
         }
     };
     enforce_work_dir_quota(library, req, &work_dir).await?;
+    // What the store fetch cut from the store's timeline; `None` for a
+    // library's copy, whose edition keeps the cut already recorded.
+    let mut cut = fetch.timeline_cut;
+    // How many copies were stored before the store's audio was used: the
+    // cut is recorded once a copy of the store's audio is stored, even when
+    // a later copy fails.
+    let mut stored_before_store = (!from_copy).then_some(0);
 
-    check_copy_folders(library, copies, req).await?;
     let mut progress = CopiesProgress::default();
     let stored = run_stage_enforcing_quota(library, req, &work_dir, async {
         store_copies_from(
@@ -2677,11 +3147,26 @@ async fn run_source_pipeline(
             // The rest comes from the store, so this acquire asks it (again,
             // when its first download was replaced by the library's copy).
             store_fetches += 1;
-            store_rest_from_store(library, copies, req, source, &work_dir, &mut progress, &err)
-                .await
+            stored_before_store = Some(progress.stored_copies);
+            store_rest_from_store(
+                library,
+                copies,
+                req,
+                source,
+                &work_dir,
+                &mut progress,
+                &err,
+                &mut cut,
+            )
+            .await
         }
         stored => stored,
     };
+    if let (Some(before), Some(cut)) = (stored_before_store, cut) {
+        if progress.stored_copies > before {
+            record_timeline_cut(library, req, cut).await;
+        }
+    }
     if stored.is_ok() {
         remove_copies_scratch(copies, &work_dir).await;
         enforce_work_dir_quota(library, req, &work_dir).await?;
@@ -2708,10 +3193,15 @@ async fn run_source_pipeline(
 /// copy leaves scratch before the store download starts, so the two never
 /// hold the scratch quota together.
 ///
+/// `cut` becomes what the store fetch cut from the store's timeline once
+/// the fetch succeeds, so a copy of it stored before a later copy fails
+/// still records it.
+///
 /// # Errors
 ///
 /// Returns the store fetch's failure, or the first failure storing a copy
 /// from it.
+#[allow(clippy::too_many_arguments)] // One fallback step of `run_source_pipeline`, sharing its state.
 async fn store_rest_from_store(
     library: &LibraryStore,
     copies: &[CopyTarget],
@@ -2720,6 +3210,7 @@ async fn store_rest_from_store(
     work_dir: &Path,
     progress: &mut CopiesProgress,
     err: &bookclerk_media::MediaError,
+    cut: &mut Option<bookclerk_source::TimelineCut>,
 ) -> Result<()> {
     tracing::warn!(
         id = %status_key(req),
@@ -2735,10 +3226,40 @@ async fn store_rest_from_store(
     progress.from_store = true;
     let own = fetch_title_enforcing_quota(library, req, source, work_dir).await?;
     enforce_work_dir_quota(library, req, work_dir).await?;
+    *cut = own.timeline_cut;
     run_stage_enforcing_quota(library, req, work_dir, async {
         store_copies_from(library, copies, req, work_dir, &own, None, progress).await
     })
     .await
+}
+
+/// Records what the store fetch cut from the store's timeline as the
+/// cut of the request's edition, so store personal-state sync can shift
+/// positions between the stored copy and the store
+/// ([`LibraryStore::record_edition_timeline_cut`]). A failure is logged:
+/// the copy is stored either way, and positions then pass unshifted.
+async fn record_timeline_cut(
+    library: &LibraryStore,
+    req: &AcquireRequest,
+    cut: bookclerk_source::TimelineCut,
+) {
+    let Some(title) = resolve_title(library, req).await else {
+        return;
+    };
+    let cut = bookclerk_library::CopyTimelineCut {
+        lead_in_ms: cut.lead_in_ms,
+        tail_ms: cut.tail_ms,
+    };
+    if let Err(err) = library
+        .record_edition_timeline_cut(&title.edition_id, cut)
+        .await
+    {
+        tracing::warn!(
+            edition_id = %title.edition_id,
+            error = %err,
+            "could not record what the store fetch cut from the timeline"
+        );
+    }
 }
 
 /// Name of the directory, inside an acquire's scratch directory, that a
@@ -2755,6 +3276,8 @@ struct CopiesProgress {
     next: usize,
     /// How many copies were stored from a library's audio.
     library_copies: usize,
+    /// How many copies were stored, whatever their audio.
+    stored_copies: usize,
     /// True once the copies are made from the title's own store download
     /// after a library's copy failed packaging ([`store_rest_from_store`]).
     from_store: bool,
@@ -2781,7 +3304,6 @@ async fn store_copies(
     fetch: PlainFetch,
     library_pdf: Option<&Path>,
 ) -> Result<AcquireResult> {
-    check_copy_folders(library, copies, req).await?;
     let mut progress = CopiesProgress::default();
     store_copies_from(
         library,
@@ -2814,9 +3336,35 @@ async fn store_copies_from(
     library_pdf: Option<&Path>,
     progress: &mut CopiesProgress,
 ) -> Result<()> {
-    let several = copies.len() > 1;
+    let several_streams = copies.iter().any(|target| target.when != CopyWhen::Always)
+        && delivered_several_streams(req, fetch).await;
+    // Only the copies this delivery makes are checked for a shared
+    // folder: a safety-net copy it does not make cannot collide.
+    let made: Vec<&CopyTarget> = copies
+        .iter()
+        .filter(|target| target.when.applies(several_streams))
+        .collect();
+    if progress.next == 0 {
+        check_copy_folders(library, &made, req).await?;
+    }
+    let several = made.len() > 1;
+    // What the delivered files say, read once for every copy and before a
+    // language's copy extracts one stream (which drops the chapter track).
+    let delivered = match resolve_title(library, req).await {
+        Some(title) if !req.options.alternate_language => {
+            Some(read_delivery(library, req, &title, fetch).await)
+        }
+        _ => None,
+    };
+    // The delivery as each language's single-stream copies see it, read
+    // once, when the first such copy is made.
+    let mut languages: Option<Option<Vec<crate::languages::LanguageFetch>>> = None;
     while let Some(target) = copies.get(progress.next) {
         let at = progress.next;
+        if !target.when.applies(several_streams) {
+            progress.next += 1;
+            continue;
+        }
         // A copy none of whose destinations is written (a fill of only the
         // destinations that lack the title) is not made.
         if req.write_destinations.as_deref().is_some_and(|only| {
@@ -2863,17 +3411,49 @@ async fn store_copies_from(
             destinations = target.destinations.len(),
             "storing a copy"
         );
-        // Boxed: the packaging future is large, and an acquire already runs
-        // deep in its caller's stack.
-        let stored = Box::pin(store_plain_fetch(
-            library,
-            &target.destinations,
-            &copy_req,
-            &copy_dir,
-            fetch.clone(),
-            library_pdf,
-        ))
-        .await;
+        let by_language = if crate::languages::holds_one_stream(target.copy.format) {
+            if languages.is_none() {
+                languages = Some(language_fetches_for(req, fetch, work_dir).await);
+            }
+            languages.as_ref().and_then(Option::as_deref)
+        } else {
+            None
+        };
+        let stored = match by_language {
+            Some(by_language) => {
+                store_copy_per_language(
+                    library,
+                    target,
+                    &copy_req,
+                    &copy_dir,
+                    by_language,
+                    library_pdf,
+                    delivered.as_ref(),
+                )
+                .await
+            }
+            // Boxed: the packaging future is large, and an acquire already
+            // runs deep in its caller's stack.
+            None => {
+                let fetched = FetchedFiles::of_copy(
+                    at,
+                    copies
+                        .iter()
+                        .map(|target| target.when.applies(several_streams)),
+                );
+                Box::pin(store_plain_fetch(
+                    library,
+                    &target.destinations,
+                    &copy_req,
+                    &copy_dir,
+                    fetch.clone(),
+                    library_pdf,
+                    delivered.as_ref(),
+                    fetched,
+                ))
+                .await
+            }
+        };
         let stored = match stored {
             Ok(stored) => stored,
             // A later copy no destination stored, once an earlier one is:
@@ -2955,12 +3535,102 @@ async fn store_copies_from(
             remove_scratch_dir(&copy_dir, "failed to clean a copy's scratch dir").await;
         }
         fold_copy_result(&mut progress.result, stored);
+        progress.stored_copies += 1;
         if !progress.from_store {
             progress.library_copies += 1;
         }
         progress.next += 1;
     }
     Ok(())
+}
+
+/// The delivery as each language's single-stream copies see it
+/// ([`crate::languages`]), or `None` when they are made from the delivery
+/// as it is: one stream per file, streams this cannot copy apart, or a
+/// stream the remux cannot copy out (one it leaves out of every remux).
+/// The safety-net `original` copy keeps the streams then.
+async fn language_fetches_for(
+    req: &AcquireRequest,
+    fetch: &PlainFetch,
+    work_dir: &Path,
+) -> Option<Vec<crate::languages::LanguageFetch>> {
+    let media = req.library_copies.media();
+    let files = crate::languages::delivered_files(&media, fetch).await?;
+    let plans = crate::languages::plan_languages(&files, &req.options.languages)?;
+    tracing::info!(
+        id = %status_key(req),
+        languages = ?plans.iter().map(|plan| plan.language.as_deref()).collect::<Vec<_>>(),
+        "a delivery has several audio streams; single-stream copies are made per language"
+    );
+    let dir = work_dir.join("streams");
+    match crate::languages::language_fetches(&media, fetch, &plans, &dir).await {
+        Ok(by_language) => Some(by_language),
+        Err(err) => {
+            tracing::warn!(
+                id = %status_key(req),
+                error = %err,
+                "a stream could not be copied out; single-stream copies use the default stream"
+            );
+            remove_scratch_dir(&dir, "failed to clean the streams scratch dir").await;
+            None
+        }
+    }
+}
+
+/// Stores one copy that holds a single stream once per language in
+/// `by_language`, each from that language's delivery, named for it
+/// (`<language>`) and recorded in it (`copy_language`), folding the
+/// results as one copy's.
+///
+/// # Errors
+///
+/// The first language whose copy fails; languages stored before it stay
+/// stored.
+async fn store_copy_per_language(
+    library: &LibraryStore,
+    target: &CopyTarget,
+    copy_req: &AcquireRequest,
+    copy_dir: &Path,
+    by_language: &[crate::languages::LanguageFetch],
+    library_pdf: Option<&Path>,
+    delivered: Option<&crate::file_evidence::Delivered>,
+) -> Result<AcquireResult> {
+    let mut result: Option<AcquireResult> = None;
+    for (at, language) in by_language.iter().enumerate() {
+        let mut one = copy_req.clone();
+        one.options.stream_language.clone_from(&language.language);
+        one.options
+            .audio_language
+            .clone_from(&language.audio_language);
+        // The companion PDF is one file for every language, and the
+        // edition's chapter claims are the first language's.
+        if at > 0 {
+            one.options.download_pdf = false;
+            one.options.alternate_language = true;
+        }
+        let dir = copy_dir.join(format!("language-{at}"));
+        tokio::fs::create_dir_all(&dir).await?;
+        target.language.set(language.language.as_deref());
+        // Boxed: the packaging future is large, and an acquire already
+        // runs deep in its caller's stack.
+        let stored = Box::pin(store_plain_fetch(
+            library,
+            &target.destinations,
+            &one,
+            &dir,
+            language.fetch.clone(),
+            library_pdf,
+            delivered,
+            // Languages may share the delivered file.
+            FetchedFiles::Kept,
+        ))
+        .await;
+        target.language.set(None);
+        let stored = stored?;
+        remove_scratch_dir(&dir, "failed to clean a language's scratch dir").await;
+        fold_copy_result(&mut result, stored);
+    }
+    result.ok_or(AcquireError::NoDestinationAccepts)
 }
 
 /// Removes what an acquire of several copies left in scratch: the work
@@ -3058,7 +3728,7 @@ fn merge_copy_outcomes(outcomes: &mut Vec<CopyOutcome>, more: Vec<CopyOutcome>) 
 /// Returns [`AcquireError::Other`] naming the folder and both copies.
 async fn check_copy_folders(
     library: &LibraryStore,
-    copies: &[CopyTarget],
+    copies: &[&CopyTarget],
     req: &AcquireRequest,
 ) -> Result<()> {
     if copies.len() < 2 {
@@ -3183,15 +3853,15 @@ async fn already_encoded(req: &AcquireRequest, paths: &[&Path], wanted: Encoded)
         else {
             return false;
         };
-        if record.codec != Some(wanted.codec) {
+        if record.codec() != Some(wanted.codec) {
             return false;
         }
-        if wanted.mono && record.format.channels != Some(1) {
+        if wanted.mono && record.format().channels != Some(1) {
             return false;
         }
         if let Some(ceiling) = req.options.max_sample_rate {
             if record
-                .format
+                .format()
                 .sample_rate_hz
                 .is_none_or(|rate| rate > ceiling)
             {
@@ -3251,12 +3921,35 @@ struct OfferedCopy {
     same_store: bool,
 }
 
+/// The languages a library-copy listing asks for, from the install's
+/// `output.languages`: each in the form the library records copy
+/// languages in (`spa` and `es-MX` as `es`,
+/// [`bookclerk_resolve::language::normalize_language`], else its primary
+/// subtag in lower case), once each, best first.
+fn listed_languages(languages: &[bookclerk_config::OutputLanguage]) -> Vec<String> {
+    let mut listed: Vec<String> = Vec::new();
+    for language in languages {
+        let tag = language.as_str();
+        let key = bookclerk_resolve::language::normalize_language(tag).unwrap_or_else(|| {
+            tag.split(['-', '_'])
+                .next()
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+        });
+        if !key.is_empty() && !listed.contains(&key) {
+            listed.push(key);
+        }
+    }
+    listed
+}
+
 /// The copy one of the libraries the request asks
 /// ([`AcquireRequest::library_copies`]) offers of its title, when the
 /// library knows which store the copy came from.
 async fn offered_copy(library: &LibraryStore, req: &AcquireRequest) -> Option<OfferedCopy> {
     let copies = req.library_copies.copies()?;
     let title = resolve_title(library, req).await?;
+    let languages = listed_languages(&req.options.languages);
     let copy = copies
         .copy_of(LibraryCopyListing {
             store: &title.source,
@@ -3264,6 +3957,7 @@ async fn offered_copy(library: &LibraryStore, req: &AcquireRequest) -> Option<Of
             account_id: &title.account_id,
             marketplace: &title.marketplace,
             product_id: &title.product_id,
+            languages: &languages,
         })
         .await?;
     let store = copy
@@ -3299,9 +3993,9 @@ async fn take_library_copy(
     offer: &OfferedCopy,
     cover: CopyCover,
 ) -> Option<LibraryFetch> {
-    // The work directory already holds the store's download when a copy
-    // from another store is compared.
-    let budget = remaining_for_new_file(library, req, work_dir).await.ok()?;
+    // The files are listed with their sizes, so their room is reserved
+    // before any is fetched.
+    let room = scratch_lease(library, req, work_dir);
     let dir = work_dir.join(LIBRARY_COPY_DIR);
     let media = req.library_copies.media();
     let wants = CopyWants {
@@ -3314,18 +4008,19 @@ async fn take_library_copy(
         // taken from a copy.
         metadata: offer.same_store && req.options.save_metadata_json,
     };
-    let taken = match fetch_library_copy(offer.copy.as_ref(), &dir, budget, &media, wants).await {
-        Ok(taken) => taken,
-        Err(err) => {
-            tracing::warn!(
-                id = %status_key(req),
-                error = %err,
-                "the library's copy could not be taken; using the store's download"
-            );
-            remove_library_copy(&dir).await;
-            return None;
-        }
-    };
+    let taken =
+        match fetch_library_copy(offer.copy.as_ref(), &dir, room.as_ref(), &media, wants).await {
+            Ok(taken) => taken,
+            Err(err) => {
+                tracing::warn!(
+                    id = %status_key(req),
+                    error = %err,
+                    "the library's copy could not be taken; using the store's download"
+                );
+                remove_library_copy(&dir).await;
+                return None;
+            }
+        };
     if offer.same_store {
         // A copy from the title's own store is taken without a store
         // download to compare: one whose audio the output must decode but
@@ -3457,7 +4152,7 @@ async fn probe_scratch_audio(
             lossless: probe.lossless,
             source_store: None,
         },
-        record.codec,
+        record.codec(),
     ))
 }
 
@@ -3570,7 +4265,148 @@ async fn remove_library_copy(dir: &Path) {
     }
 }
 
+/// What the files `fetch` delivered say ([`crate::file_evidence::read_delivered`]),
+/// read before any copy rewrites them, under the source id of `title`'s
+/// store product.
+async fn read_delivery(
+    library: &LibraryStore,
+    req: &AcquireRequest,
+    title: &bookclerk_library::AcquireTitle,
+    fetch: &PlainFetch,
+) -> crate::file_evidence::Delivered {
+    let paths: Vec<&Path> = match fetch.m4b_path.as_deref() {
+        Some(m4b) => vec![m4b],
+        None => fetch.parts.iter().map(|part| part.path.as_path()).collect(),
+    };
+    let product = if title.product_id.is_empty() {
+        req.asin.as_str()
+    } else {
+        title.product_id.as_str()
+    };
+    crate::file_evidence::read_delivered(
+        &req.library_copies.media(),
+        library,
+        &paths,
+        fetch.cover_path.as_deref(),
+        crate::file_evidence::delivery_source_id(&title.plugin_key, product),
+    )
+    .await
+}
+
+/// Whether the files an acquire fetched are needed after the copy being
+/// made of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FetchedFiles {
+    /// Another copy is made from them, or was: a destination on the same
+    /// disk may hold them as hard links, which a change in place would
+    /// change too.
+    Kept,
+    /// No other copy is.
+    LastUse,
+}
+
+impl FetchedFiles {
+    /// What copy `at` of a plan may do with the files, where `applies` says
+    /// of each copy whether it is made: one that is may read them even when
+    /// it turns out to have nothing to write.
+    fn of_copy(at: usize, applies: impl Iterator<Item = bool>) -> Self {
+        let mut others = applies.enumerate().filter(|(other, _)| *other != at);
+        if others.any(|(_, applies)| applies) {
+            Self::Kept
+        } else {
+            Self::LastUse
+        }
+    }
+}
+
+/// The file to write tags into, on its way to `output` in `work_dir`:
+/// `audio` itself to be copied there, or `output` when `audio` was moved.
+///
+/// Tags are written into a copy, so that a file whose tags cannot be
+/// written is stored as it was, and a retry finds the download whole. A
+/// copy needs as much room again as the audio, which a long book may not
+/// have left in the scratch quota: `audio` that `may_move` (nothing else
+/// reads it) is then renamed to `output` and tagged in place, along with
+/// its reservation when it lies in the title's resume folder. A failed
+/// write of tags is then a failure of the copy.
+async fn tagging_input(
+    library: &LibraryStore,
+    req: &AcquireRequest,
+    work_dir: &Path,
+    audio: &Path,
+    output: &Path,
+    may_move: bool,
+) -> PathBuf {
+    if !may_move || req.temp_quota_bytes.is_none() {
+        return audio.to_path_buf();
+    }
+    let Ok(size) = tokio::fs::metadata(audio).await.map(|meta| meta.len()) else {
+        return audio.to_path_buf();
+    };
+    // The reservation is the whole work directory's, also for a copy made in
+    // a folder of its own inside it.
+    let root = acquire_work_dir(&req.cache_dir, status_key(req));
+    let work_dir = if work_dir.starts_with(&root) {
+        root.as_path()
+    } else {
+        work_dir
+    };
+    // Room that cannot be read is treated as room there is: the stage's own
+    // check then decides.
+    if remaining_for_new_file(library, req, work_dir)
+        .await
+        .unwrap_or(u64::MAX)
+        >= size
+    {
+        return audio.to_path_buf();
+    }
+    let resume_dir = resume_dir_for(req);
+    let from_resume = audio.starts_with(&resume_dir);
+    // The room follows the file: taken for the work directory before the
+    // file arrives there, given back by the resume folder right away.
+    if let Some(job_id) = req.job_id.as_deref().filter(|_| from_resume) {
+        let left = dir_size(&resume_dir).await.saturating_sub(size);
+        let held = dir_size(work_dir).await.saturating_add(size);
+        let moved = async {
+            library
+                .reserve_job_temp_path(job_id, &work_dir.to_string_lossy(), held, u64::MAX)
+                .await?;
+            library
+                .reserve_job_temp_path(job_id, &resume_dir.to_string_lossy(), left, u64::MAX)
+                .await
+        };
+        if let Err(err) = moved.await {
+            tracing::warn!(id = %status_key(req), error = %err, "could not move a download's scratch reservation");
+            return audio.to_path_buf();
+        }
+    }
+    match tokio::fs::rename(audio, output).await {
+        Ok(()) => {
+            tracing::info!(
+                id = %status_key(req),
+                bytes = size,
+                "scratch is short; writing tags into the downloaded audio itself"
+            );
+            output.to_path_buf()
+        }
+        Err(err) => {
+            tracing::warn!(id = %status_key(req), error = %err, "could not move the audio to tag; copying it");
+            audio.to_path_buf()
+        }
+    }
+}
+
 /// Packages or stores a source `PlainFetch` according to output options and chapter overlay.
+///
+/// `fetched` says whether the delivered files are needed again; when they
+/// are not and scratch is short, their audio may be used up
+/// ([`tagging_input`]).
+///
+/// # Errors
+///
+/// Returns the failure of the packaging, of writing tags into audio that
+/// was used up, or of storing the files.
+#[allow(clippy::too_many_arguments)] // One copy's inputs, each read by a different step.
 async fn store_plain_fetch(
     library: &LibraryStore,
     destinations: &AcquireDestinations,
@@ -3578,17 +4414,45 @@ async fn store_plain_fetch(
     work_dir: &Path,
     plain: PlainFetch,
     library_pdf: Option<&Path>,
+    delivered: Option<&crate::file_evidence::Delivered>,
+    fetched: FetchedFiles,
 ) -> Result<AcquireResult> {
     let want_mp3 = req.options.wants_mp3();
     let want_opus = req.options.wants_opus();
     let multi = plain.parts.len() > 1;
     let audible_overlay_possible = plain_source_has_audible_asin(library, req).await;
     let title = resolve_title(library, req).await;
-    let edition_id = title.as_ref().map(|t| t.edition_id.clone());
+    // A later language's recording may run to other timings: the
+    // edition's chapter claims stay the first language's.
+    let edition_id = title
+        .as_ref()
+        .filter(|_| !req.options.alternate_language)
+        .map(|t| t.edition_id.clone());
+    // What the delivered files say is read before anything rewrites them;
+    // it is checked against the listing only for the edition's language.
+    // A caller making several copies reads the delivery once, before a
+    // language's copy extracts one stream from it (which drops the
+    // chapter track), and hands it in as `delivered`.
+    let delivered = match (edition_id.as_deref(), title.as_ref(), delivered) {
+        (Some(_), _, Some(read)) => Some(read.clone()),
+        (Some(_), Some(title), None) => Some(read_delivery(library, req, title, &plain).await),
+        _ => None,
+    };
     let mut evidence = ChapterEvidence {
-        plugin_key: title.map(|t| t.plugin_key).unwrap_or_default(),
+        plugin_key: title
+            .as_ref()
+            .map(|t| t.plugin_key.clone())
+            .unwrap_or_default(),
         listing: (!plain.chapters.is_empty()).then(|| (plain.chapters.clone(), plain.chapter_kind)),
         runtime_ms: parts_runtime_ms(&plain.parts),
+        delivered,
+        listed_runtime_ms: title
+            .as_ref()
+            .and_then(|t| t.length_minutes)
+            .and_then(|minutes| u64::try_from(minutes).ok())
+            .filter(|minutes| *minutes > 0)
+            .map(|minutes| minutes.saturating_mul(60_000)),
+        listed_language: title.as_ref().and_then(|t| t.language.clone()),
         ..ChapterEvidence::default()
     };
 
@@ -3612,7 +4476,7 @@ async fn store_plain_fetch(
                     req.asin
                 ))
             })?;
-        let path = fixup_passthrough(library, req, work_dir, path, &plain).await;
+        let path = fixup_passthrough(library, req, work_dir, path, &plain, fetched).await?;
         return store_plain_parts(
             library,
             destinations,
@@ -3630,6 +4494,7 @@ async fn store_plain_fetch(
                 chapter_kind: bookclerk_source::ChapterKind::Unknown,
                 pdf_url: plain.pdf_url,
                 store_records: plain.store_records,
+                timeline_cut: plain.timeline_cut,
             },
             library_pdf,
         )
@@ -3837,14 +4702,21 @@ async fn store_plain_fetch(
 
     // Prefer Audible catalog cover when enrichment matched an ASIN.
     let cover_path = catalog.cover_path.clone().or(plain.cover_path.clone());
-    if req.options.fixup_metadata && !will_split {
+    if writes_tags(req) && !will_split {
         let fixed = work_dir.join(format!("{}.fixed.{}", status_key(req), ext));
-        match fixup_audiobook(
+        // Audio this packaging made is its own to move.
+        let delivered_file = plain.m4b_path.as_ref() == Some(&acquired_path)
+            || plain.parts.iter().any(|part| part.path == acquired_path);
+        let may_move = fetched == FetchedFiles::LastUse || !delivered_file;
+        let input = tagging_input(library, req, work_dir, &acquired_path, &fixed, may_move).await;
+        let used_up = input == fixed;
+        match fixup_audiobook(tags_to_write(
+            req,
             build_fixup_request(
                 library,
                 req,
-                acquired_path.clone(),
-                fixed.clone(),
+                input,
+                fixed,
                 cover_path.clone(),
                 chapters,
                 None,
@@ -3852,10 +4724,13 @@ async fn store_plain_fetch(
                 &catalog,
             )
             .await,
-        )
+        ))
         .await
         {
             Ok(outcome) => acquired_path = outcome.output,
+            // The audio was tagged in place: what is left of it is not
+            // known to be whole.
+            Err(err) if used_up => return Err(err.into()),
             Err(err) => {
                 tracing::warn!(
                     id = %status_key(req),
@@ -3904,10 +4779,11 @@ async fn store_plain_fetch(
                 chapter_path = mp3_path;
                 chapter_ext = "mp3".to_string();
             }
-            if req.options.fixup_metadata {
+            if writes_tags(req) {
                 let fixed = chapter_path.with_extension(format!("fixed.{}", ext));
                 let chapter_chapters = vec![(ch.title.clone(), 0u64)];
-                match fixup_audiobook(
+                match fixup_audiobook(tags_to_write(
+                    req,
                     build_fixup_request(
                         library,
                         req,
@@ -3920,7 +4796,7 @@ async fn store_plain_fetch(
                         &catalog,
                     )
                     .await,
-                )
+                ))
                 .await
                 {
                     Ok(outcome) => chapter_path = outcome.output,
@@ -4128,6 +5004,11 @@ async fn store_record_sidecars(
 /// packaging would embed. An Audible chapter overlay is left to the
 /// library's acquire, which looks it up itself.
 ///
+/// # Errors
+///
+/// Returns the fixup's failure when it used the store's file up
+/// ([`tagging_input`]).
+///
 /// [`DownloadOptions::fixup_passthrough`]: bookclerk_source::DownloadOptions::fixup_passthrough
 async fn fixup_passthrough(
     library: &LibraryStore,
@@ -4135,9 +5016,10 @@ async fn fixup_passthrough(
     work_dir: &Path,
     path: PathBuf,
     plain: &PlainFetch,
-) -> PathBuf {
+    fetched: FetchedFiles,
+) -> Result<PathBuf> {
     if !(req.options.fixup_passthrough && req.options.fixup_metadata) {
-        return path;
+        return Ok(path);
     }
     let ext = path
         .extension()
@@ -4145,10 +5027,13 @@ async fn fixup_passthrough(
         .unwrap_or("mp3")
         .to_string();
     let fixed = work_dir.join(format!("{}.delivered.{ext}", status_key(req)));
+    let may_move = fetched == FetchedFiles::LastUse;
+    let input = tagging_input(library, req, work_dir, &path, &fixed, may_move).await;
+    let used_up = input == fixed;
     let request = build_fixup_request(
         library,
         req,
-        path.clone(),
+        input,
         fixed,
         plain.cover_path.clone(),
         plain.chapters.clone(),
@@ -4158,14 +5043,15 @@ async fn fixup_passthrough(
     )
     .await;
     match fixup_audiobook(request).await {
-        Ok(outcome) => outcome.output,
+        Ok(outcome) => Ok(outcome.output),
+        Err(err) if used_up => Err(err.into()),
         Err(err) => {
             tracing::warn!(
                 id = %status_key(req),
                 error = %err,
                 "metadata fixup of the store's audio failed; storing it as delivered"
             );
-            path
+            Ok(path)
         }
     }
 }
@@ -4176,7 +5062,10 @@ async fn fixup_passthrough(
 /// takes the parts reads their chapters from their tags only, so the
 /// chapters must travel in them. Each part is tagged as
 /// [`fixup_passthrough`] tags one file; a part whose fixup fails keeps
-/// its delivered file.
+/// its delivered file. A part of one language's copy
+/// ([`bookclerk_source::DownloadOptions::audio_language`]) is otherwise
+/// tagged with its title and language alone, so the library tells it
+/// from the copy's parts in other languages.
 ///
 /// # Returns
 ///
@@ -4188,7 +5077,10 @@ async fn fixup_passthrough_parts(
     work_dir: &Path,
     plain: &PlainFetch,
 ) -> Vec<PathBuf> {
-    if !(req.options.fixup_passthrough && req.options.fixup_metadata) {
+    // A part of one language's copy says its language even where the
+    // library embeds no other tag in delivered parts.
+    let full = req.options.fixup_passthrough && req.options.fixup_metadata;
+    if !full && req.options.audio_language.is_none() {
         return Vec::new();
     }
     // Chapters that cannot be placed leave each part's own embedded
@@ -4220,6 +5112,11 @@ async fn fixup_passthrough_parts(
             &PlainAudibleCatalog::default(),
         )
         .await;
+        let request = if full {
+            request
+        } else {
+            title_and_language_only(request)
+        };
         match fixup_audiobook(request).await {
             Ok(outcome) => paths.push(outcome.output),
             Err(err) => {
@@ -4998,6 +5895,8 @@ fn content_type_for_ext(ext: &str) -> &'static str {
         "flac" => "audio/flac",
         "aac" => "audio/aac",
         "ogg" | "oga" | "opus" => "audio/ogg",
+        "mka" | "mkv" => "audio/x-matroska",
+        "webm" => "audio/webm",
         "aaxc" | "aax" | "cenc" => "audio/mp4",
         _ => "application/octet-stream",
     }
@@ -5228,8 +6127,83 @@ async fn build_fixup_request(
         asin,
         isbn,
         description: catalog.description.clone(),
-        language: catalog.language.clone(),
+        // A copy of one language's stream says that language, so the
+        // library tells it from the copy's parts when it reads it back.
+        language: req
+            .options
+            .audio_language
+            .clone()
+            .or_else(|| catalog.language.clone()),
         tool: Some(bookclerk_tool_tag()),
+        keep_album: false,
+    }
+}
+
+/// True when a packaged file gets tags written: the library embeds them
+/// (`fixup_metadata`), or the file is one language's copy of a delivery
+/// in several, which must say its language for the library to tell it
+/// from the copy's parts.
+fn writes_tags(req: &AcquireRequest) -> bool {
+    req.options.fixup_metadata || req.options.audio_language.is_some()
+}
+
+/// The tags written to a packaged file: all of `request` where the
+/// library embeds tags, else only its title and language
+/// ([`writes_tags`]).
+fn tags_to_write(req: &AcquireRequest, request: FixupRequest) -> FixupRequest {
+    if req.options.fixup_metadata {
+        return request;
+    }
+    title_and_language_only(request)
+}
+
+/// `request` cut to the file's title, language and tool tag: what a copy
+/// of one language's stream writes so the library can tell it apart,
+/// leaving every other tag the file has alone.
+fn title_and_language_only(request: FixupRequest) -> FixupRequest {
+    let FixupRequest {
+        input,
+        output,
+        title,
+        language,
+        tool,
+        author: _,
+        narrator: _,
+        cover: _,
+        chapters: _,
+        replace_chapters: _,
+        subtitle: _,
+        publisher: _,
+        year: _,
+        genre: _,
+        series: _,
+        series_index: _,
+        asin: _,
+        isbn: _,
+        description: _,
+        keep_album: _,
+    } = request;
+    FixupRequest {
+        input,
+        output,
+        title,
+        author: None,
+        narrator: None,
+        cover: None,
+        chapters: Vec::new(),
+        replace_chapters: false,
+        subtitle: None,
+        publisher: None,
+        year: None,
+        genre: None,
+        series: None,
+        series_index: None,
+        asin: None,
+        isbn: None,
+        description: None,
+        language,
+        tool,
+        keep_album: true,
     }
 }
 
@@ -5431,6 +6405,9 @@ async fn base_naming_ctx(library: &LibraryStore, req: &AcquireRequest) -> Naming
         length_minutes: book.as_ref().and_then(|b| b.length_minutes),
         is_abridged: book.as_ref().is_some_and(|b| b.is_abridged),
         content_kind: book.as_ref().map(|b| b.content_kind.to_string()),
+        // Only a copy written once per language names one; `<language>`
+        // is empty otherwise.
+        language: req.options.stream_language.clone(),
         ..Default::default()
     }
 }
@@ -5486,6 +6463,9 @@ async fn base_folder_naming_ctx(
             Some(id) => Some(id.clone()),
             None => bookclerk_library::call_number(&parent.edition_id),
         },
+        // The language is the copy's, not the parent's: a folder template
+        // that names it keeps each language's files apart.
+        language: episode.language,
         ..Default::default()
     }
 }
@@ -5911,6 +6891,7 @@ async fn acquire_pdf_only_recorded(
     // The fetch drained the audio too; only the PDF was wanted, so nothing
     // there is worth resuming.
     remove_resume_dir(&resume_dir_for(&primary_req)).await;
+    release_resume_dir(library, &primary_req).await;
     result
 }
 
@@ -5981,8 +6962,13 @@ async fn download_and_store_companion_pdf(
         .map_err(|e| AcquireError::Other(anyhow::anyhow!("PDF download failed: {e}")))?
         .error_for_status()
         .map_err(|e| AcquireError::Other(anyhow::anyhow!("PDF download failed: {e}")))?;
-    write_http_body_capped(response, &pdf_path, remaining).await?;
-    enforce_work_dir_quota(library, primary_req, work_dir).await?;
+    run_stage_enforcing_quota(
+        library,
+        primary_req,
+        work_dir,
+        write_http_body_capped(response, &pdf_path, remaining),
+    )
+    .await?;
 
     let asin_str = object_asin_for(library, primary_req).await;
     let mut primary_pdf_key = None;
@@ -6031,9 +7017,18 @@ fn download_http_client() -> reqwest::Client {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use bookclerk_library::{EnqueueJobSpec, EnqueueOutcome, JobKind, JobPayload};
+
+    #[test]
+    fn a_copy_listing_names_languages_as_the_library_records_them() {
+        let languages: Vec<bookclerk_config::OutputLanguage> = ["spa", "es-MX", "pt_br", "EN"]
+            .iter()
+            .map(|tag| bookclerk_config::OutputLanguage::parse(tag).expect("a language"))
+            .collect();
+        assert_eq!(listed_languages(&languages), ["es", "pt", "en"]);
+    }
 
     /// Answers every URL containing `ok` with a fixed JPEG.
     struct FixedCovers;
@@ -6092,7 +7087,7 @@ mod tests {
         assert_eq!(release_year("May 2021"), None);
     }
 
-    pub(super) async fn test_store() -> LibraryStore {
+    pub(crate) async fn test_store() -> LibraryStore {
         LibraryStore::from_connection(
             bookclerk_plugin_database_sqlite::open_memory()
                 .await
@@ -6100,7 +7095,7 @@ mod tests {
         )
     }
 
-    pub(super) async fn job_id(store: &LibraryStore) -> String {
+    pub(crate) async fn job_id(store: &LibraryStore) -> String {
         let created = store
             .enqueue_job(EnqueueJobSpec {
                 kind: JobKind::Acquire,
@@ -6144,6 +7139,7 @@ mod tests {
             library_copies: LibraryCopySource::default(),
             destination_keys: crate::keys::DestinationKeys::default(),
             record_as: None,
+            edition: None,
         }
     }
 
@@ -6246,7 +7242,6 @@ mod tests {
                     vec![0u8; self.chunk],
                 )
                 .await?;
-                opts.enforce_cache_budget()?;
                 tokio::task::yield_now().await;
             }
             Ok(PlainFetch {
@@ -6257,6 +7252,7 @@ mod tests {
                 chapter_kind: bookclerk_source::ChapterKind::Unknown,
                 pdf_url: None,
                 store_records: Default::default(),
+                timeline_cut: Default::default(),
             })
         }
     }
@@ -6321,9 +7317,29 @@ mod tests {
             chunk: 16,
             chunks: 1,
         };
-        fetch_title_enforcing_quota(&store, &req, &source, &work_dir)
+        let err = fetch_title_enforcing_quota(&store, &req, &source, &work_dir)
             .await
-            .expect("the title's own held bytes are the fetch's to spend");
+            .expect_err("30 held bytes and 16 new ones pass the 40 together");
+        assert!(err.to_string().contains("quota"), "unexpected error: {err}");
+        assert!(
+            reserved_for(&store, &id, &resume).await.unwrap() == 0,
+            "a failed fetch keeps no reservation"
+        );
+        tokio::fs::remove_file(work_dir.join("chunk-0"))
+            .await
+            .unwrap();
+        let small = QuotaBurstSource {
+            chunk: 10,
+            chunks: 1,
+        };
+        fetch_title_enforcing_quota(&store, &req, &small, &work_dir)
+            .await
+            .expect("the title's own held bytes are the fetch's to keep");
+        assert_eq!(
+            reserved_for(&store, &id, &resume).await.unwrap(),
+            30,
+            "the download is reserved until the acquire ends"
+        );
         assert!(resume.join("whole").exists(), "a recent folder is kept");
 
         // Another acquire's resume folder counts against this job's fetch.
@@ -6469,6 +7485,62 @@ mod tests {
         .await
         .expect_err("a scratch byte past the exact quota must fail");
         assert!(err.to_string().contains("quota"), "unexpected error: {err}");
+    }
+
+    /// An earlier copy may be a hard link to the download, so only the one
+    /// copy made from it may change it.
+    #[test]
+    fn only_the_sole_copy_of_a_download_may_use_it_up() {
+        for (at, applies, expected) in [
+            (0, vec![true], FetchedFiles::LastUse),
+            (0, vec![true, true], FetchedFiles::Kept),
+            (1, vec![true, true], FetchedFiles::Kept),
+            (1, vec![false, true], FetchedFiles::LastUse),
+        ] {
+            assert_eq!(
+                FetchedFiles::of_copy(at, applies.iter().copied()),
+                expected,
+                "copy {at} of {applies:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn audio_is_moved_to_be_tagged_only_when_a_copy_does_not_fit() {
+        let store = test_store().await;
+        let id = job_id(&store).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path();
+        let work_dir = cache.join("acquire").join("B00TEST");
+        let copy_dir = work_dir.join("copy-1");
+        tokio::fs::create_dir_all(&copy_dir).await.unwrap();
+        let out = copy_dir.join("out.m4b");
+        let resume = resume_dir_for(&dummy_req(cache, Some(id.clone()), None));
+        tokio::fs::create_dir_all(&resume).await.unwrap();
+        let audio = resume.join("audio.m4b");
+        tokio::fs::write(&audio, vec![0u8; 60]).await.unwrap();
+        for (path, bytes) in [(&work_dir, 0), (&resume, 60)] {
+            store
+                .reserve_job_temp_path(&id, &path.to_string_lossy(), bytes, 1000)
+                .await
+                .unwrap();
+        }
+        let input = |quota: Option<u64>, may_move: bool| {
+            let req = dummy_req(cache, Some(id.clone()), quota);
+            let (store, copy_dir, audio, out) = (&store, &copy_dir, &audio, &out);
+            async move { tagging_input(store, &req, copy_dir, audio, out, may_move).await }
+        };
+        assert_eq!(input(Some(120), true).await, audio, "a copy fits");
+        assert_eq!(input(None, true).await, audio, "nothing bounds it");
+        assert_eq!(input(Some(100), false).await, audio, "it is needed again");
+        assert!(audio.exists());
+
+        assert_eq!(input(Some(100), true).await, out);
+        assert!(!audio.exists() && out.exists());
+        // The room moved along, to the whole work directory's reservation.
+        assert_eq!(reserved_for(&store, &id, &work_dir).await.unwrap(), 60);
+        assert_eq!(reserved_for(&store, &id, &resume).await.unwrap(), 0);
+        assert_eq!(input(Some(100), true).await, audio, "it is gone");
     }
 
     #[tokio::test]
@@ -6655,7 +7727,7 @@ mod tests {
             )
             .await
             .unwrap()
-            .format
+            .format()
             .channels
             == Some(1);
         assert_eq!(
@@ -6693,14 +7765,33 @@ mod tests {
             chapter_kind: bookclerk_source::ChapterKind::Unknown,
             pdf_url: None,
             store_records: Default::default(),
+            timeline_cut: Default::default(),
         };
         // A user's `original` copy keeps the store's bytes.
         assert_eq!(
-            fixup_passthrough(&store, &req, tmp.path(), path.clone(), &plain).await,
+            fixup_passthrough(
+                &store,
+                &req,
+                tmp.path(),
+                path.clone(),
+                &plain,
+                FetchedFiles::Kept
+            )
+            .await
+            .unwrap(),
             path
         );
         req.options.fixup_passthrough = true;
-        let fixed = fixup_passthrough(&store, &req, tmp.path(), path.clone(), &plain).await;
+        let fixed = fixup_passthrough(
+            &store,
+            &req,
+            tmp.path(),
+            path.clone(),
+            &plain,
+            FetchedFiles::Kept,
+        )
+        .await
+        .unwrap();
         assert_ne!(fixed, path);
         assert_eq!(fixed.extension().and_then(|e| e.to_str()), Some("mp3"));
         let tags = bookclerk_media::pool()
@@ -6718,7 +7809,16 @@ mod tests {
         // A file the fixup cannot read is stored as delivered.
         let missing = tmp.path().join("missing.mp3");
         assert_eq!(
-            fixup_passthrough(&store, &req, tmp.path(), missing.clone(), &plain).await,
+            fixup_passthrough(
+                &store,
+                &req,
+                tmp.path(),
+                missing.clone(),
+                &plain,
+                FetchedFiles::Kept
+            )
+            .await
+            .unwrap(),
             missing
         );
     }
@@ -6751,6 +7851,7 @@ mod tests {
             chapter_kind: bookclerk_source::ChapterKind::Unknown,
             pdf_url: None,
             store_records: Default::default(),
+            timeline_cut: Default::default(),
         };
         assert!(
             fixup_passthrough_parts(&store, &req, tmp.path(), &plain)
@@ -6800,6 +7901,54 @@ mod tests {
         }
         let tagged = fixup_passthrough_parts(&store, &req, tmp.path(), &unplaced).await;
         assert_eq!(read_first(tagged[0].clone()).await, embedded);
+    }
+
+    /// The parts of one language's copy say their language even where
+    /// delivered parts get no other tag, and keep their own chapters.
+    #[tokio::test]
+    async fn parts_of_one_languages_copy_are_tagged_with_it() {
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let mut parts = Vec::new();
+        for n in 1..=2 {
+            let path = tmp.path().join(format!("part{n}.mp3"));
+            std::fs::write(&path, bookclerk_tags::fixtures::tagged_mp3()).unwrap();
+            parts.push(bookclerk_source::PlainAudioPart {
+                path,
+                title: None,
+                duration_ms: Some(1_000),
+            });
+        }
+        let mut req = dummy_req(tmp.path(), None, None);
+        req.options.format = bookclerk_config::OutputFormat::SplitMp3ByChapter;
+        req.options.fixup_metadata = false;
+        let plain = PlainFetch {
+            parts: parts.clone(),
+            m4b_path: None,
+            cover_path: None,
+            chapters: Vec::new(),
+            chapter_kind: bookclerk_source::ChapterKind::Unknown,
+            pdf_url: None,
+            store_records: Default::default(),
+            timeline_cut: Default::default(),
+        };
+        assert!(fixup_passthrough_parts(&store, &req, tmp.path(), &plain)
+            .await
+            .is_empty());
+        req.options.audio_language = Some("es".into());
+        let tagged = fixup_passthrough_parts(&store, &req, tmp.path(), &plain).await;
+        assert_eq!(tagged.len(), 2);
+        for path in &tagged {
+            let tags = bookclerk_media::pool()
+                .read_tags(
+                    std::fs::metadata(path).unwrap().len(),
+                    &bookclerk_media::FileRange::new(path),
+                )
+                .await
+                .unwrap();
+            assert_eq!(tags.streams[0].language.as_deref(), Some("es"));
+            assert_eq!(tags.chapters.len(), 2, "its own chapters stay");
+        }
     }
 
     #[test]
@@ -6972,6 +8121,11 @@ mod tests {
                 chapter_kind: bookclerk_source::ChapterKind::Tracks,
                 pdf_url: self.pdf_url.clone(),
                 store_records: Default::default(),
+                // As Audible reports a trimmed brand intro and outro.
+                timeline_cut: Some(bookclerk_source::TimelineCut {
+                    lead_in_ms: 4_025,
+                    tail_ms: 5_000,
+                }),
             })
         }
     }
@@ -7557,6 +8711,7 @@ mod tests {
                 chapter_kind: bookclerk_source::ChapterKind::Unknown,
                 pdf_url: Some("https://store.example/twin.pdf".into()),
                 store_records: Default::default(),
+                timeline_cut: Default::default(),
             }
         };
         // What the library says of its copy, and the file it sends.
@@ -7960,7 +9115,7 @@ mod tests {
         let book_uuid;
         let job_id;
         {
-            let store = bookclerk_plugin_database_sqlite::open_store(&db_path)
+            let store = bookclerk_db_testkit_store::sqlite::open_store(&db_path)
                 .await
                 .unwrap();
             store
@@ -8051,7 +9206,7 @@ mod tests {
                 .unwrap());
         }
 
-        let store = bookclerk_plugin_database_sqlite::open_store(&db_path)
+        let store = bookclerk_db_testkit_store::sqlite::open_store(&db_path)
             .await
             .unwrap();
         assert_eq!(store.reclaim_expired_leases().await.unwrap(), 1);
@@ -8302,6 +9457,7 @@ mod tests {
                 chapter_kind: bookclerk_source::ChapterKind::Unknown,
                 pdf_url: self.pdf_url.clone(),
                 store_records,
+                timeline_cut: Default::default(),
             })
         }
     }
@@ -8616,6 +9772,7 @@ mod tests {
                     catalog_record: Some(record),
                     annotations: None,
                 },
+                timeline_cut: Default::default(),
             })
         }
     }
@@ -9853,6 +11010,8 @@ mod tests {
         }
         let ids: Vec<DestinationId> = destinations.items.iter().map(|d| d.id.clone()).collect();
         let copies = vec![CopyTarget {
+            when: CopyWhen::Always,
+            language: crate::record::CopyLanguage::default(),
             copy: output_copy("original:original"),
             destinations,
         }];
@@ -9958,7 +11117,12 @@ mod tests {
         let label = plan[1].1.items[0].options.folder_template.clone().unwrap();
         let mut copies: Vec<CopyTarget> = plan
             .into_iter()
-            .map(|(copy, destinations)| CopyTarget { copy, destinations })
+            .map(|(copy, destinations)| CopyTarget {
+                copy,
+                destinations,
+                when: CopyWhen::Always,
+                language: crate::record::CopyLanguage::default(),
+            })
             .collect();
         copies[0].destinations.items[0].options.folder_template = Some(label);
         let job = job_id(&store).await;
@@ -9972,6 +11136,7 @@ mod tests {
             chapter_kind: bookclerk_source::ChapterKind::Unknown,
             pdf_url: None,
             store_records: Default::default(),
+            timeline_cut: Default::default(),
         };
         let err = store_copies(&store, &copies, &req, tmp.path(), fetch, None)
             .await
@@ -9981,7 +11146,9 @@ mod tests {
         assert_eq!(puts.load(Ordering::SeqCst), 0, "nothing is stored");
 
         copies.truncate(1);
-        check_copy_folders(&store, &copies, &req).await.unwrap();
+        check_copy_folders(&store, &copies.iter().collect::<Vec<_>>(), &req)
+            .await
+            .unwrap();
     }
 
     /// The store's chapters split across its audio parts: each part gets
@@ -10044,17 +11211,23 @@ mod tests {
         let copies: Vec<CopyTarget> = destinations
             .copy_plan()
             .into_iter()
-            .map(|(copy, targets)| CopyTarget {
-                destinations: recording_copy_destinations(
-                    &store,
-                    &targets,
-                    Some(&owner),
-                    "audible",
-                    &crate::library_copies::StoredFrom::default(),
-                    &copy,
-                    &crate::record::AcquireRun::new(),
-                ),
-                copy,
+            .map(|(copy, targets)| {
+                let language = crate::record::CopyLanguage::default();
+                CopyTarget {
+                    when: CopyWhen::Always,
+                    destinations: recording_copy_destinations(
+                        &store,
+                        &targets,
+                        Some(&owner),
+                        "audible",
+                        &crate::library_copies::StoredFrom::default(),
+                        &copy,
+                        &language,
+                        &crate::record::AcquireRun::new(),
+                    ),
+                    copy,
+                    language,
+                }
             })
             .collect();
         assert_eq!(copies.len(), 1);
@@ -10075,6 +11248,7 @@ mod tests {
             chapter_kind: bookclerk_source::ChapterKind::Unknown,
             pdf_url: Some(serve_http_body_loop(b"%PDF-1.4 companion".to_vec(), hits.clone()).await),
             store_records: Default::default(),
+            timeline_cut: Default::default(),
         };
 
         store_copies(&store, &copies, &req, &work_dir, fetch, None)
@@ -10095,6 +11269,611 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(book.pdf_storage_key.as_deref(), Some(pdf.as_str()));
+    }
+
+    /// A plan without an `original` copy gets one, made only when a
+    /// delivered file carries several audio streams; a plan that keeps an
+    /// `original` copy already gets none.
+    #[test]
+    fn the_original_copy_is_planned_only_as_a_safety_net() {
+        let tmp = tempfile::tempdir().unwrap();
+        let puts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut destinations = title_named_destinations(&tmp.path().join("local"), puts);
+        destinations.items[0].options.format = bookclerk_config::OutputFormat::EnrichedM4b;
+        let plan = with_stream_safety_net(&destinations, destinations.copy_plan());
+        assert_eq!(plan.len(), 2);
+        assert_eq!(plan[0].2, CopyWhen::Always);
+        assert_eq!(plan[1].0, original_copy());
+        assert_eq!(plan[1].2, CopyWhen::SeveralStreams);
+        assert!(CopyWhen::Always.applies(false));
+        assert!(!CopyWhen::SeveralStreams.applies(false));
+        assert!(CopyWhen::SeveralStreams.applies(true));
+
+        destinations.items[0].options.copies = vec![output_copy("original:original")];
+        let plan = with_stream_safety_net(&destinations, destinations.copy_plan());
+        assert!(plan.iter().all(|(_, _, when)| *when == CopyWhen::Always));
+        assert!(with_stream_safety_net(&destinations, Vec::new()).is_empty());
+    }
+
+    /// The safety-net copy is owed by a destination only while an earlier
+    /// acquire left its copy pending: a book stored without one is not sent
+    /// back to the store for it, but a failed safety-net copy is retried.
+    #[tokio::test]
+    async fn a_safety_net_copy_is_owed_only_where_a_copy_is_pending() {
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let puts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut destinations = title_named_destinations(&tmp.path().join("local"), puts);
+        destinations.items[0].options.format = bookclerk_config::OutputFormat::EnrichedM4b;
+        let copies: Vec<CopyTarget> =
+            with_stream_safety_net(&destinations, destinations.copy_plan())
+                .into_iter()
+                .map(|(copy, destinations, when)| CopyTarget {
+                    copy,
+                    destinations,
+                    when,
+                    language: crate::record::CopyLanguage::default(),
+                })
+                .collect();
+        let dest = destinations.primary_destination();
+        let mut req = edition_req(tmp.path(), "job".into(), "B00OWED01", "user-1");
+        req.options = dest.options.clone();
+        let tracked = |pending: Vec<DestinationId>| StoredCopies::Tracked {
+            edition: "an-edition".into(),
+            present: Vec::new(),
+            held: Vec::new(),
+            pending,
+            complete: false,
+        };
+        let settled = ExtraCopies::of(&store, &copies, &req, &tracked(Vec::new()))
+            .await
+            .unwrap();
+        assert!(settled.targets.is_empty());
+        assert_eq!(settled.conditional.len(), 1);
+        assert!(!settled.missing_on(&store, &req, dest).await, "never owed");
+        let retried = ExtraCopies::of(&store, &copies, &req, &tracked(vec![dest.id.clone()]))
+            .await
+            .unwrap();
+        assert!(
+            retried.missing_on(&store, &req, dest).await,
+            "a pending destination lacks its original copy"
+        );
+        // Only the store's delivery can fill it, never a stored copy: the
+        // acquire then asks no library for a copy.
+        assert!(!settled.owes_conditional(&dest.id));
+        assert!(retried.owes_conditional(&dest.id));
+        assert!(!owes_safety_net(&copies, &req, &tracked(Vec::new()), true));
+        assert!(owes_safety_net(
+            &copies,
+            &req,
+            &tracked(vec![dest.id.clone()]),
+            true
+        ));
+        // A fill that writes only other destinations owes nothing here.
+        req.write_destinations = Some(vec![DestinationId::new("another").unwrap()]);
+        assert!(!owes_safety_net(
+            &copies,
+            &req,
+            &tracked(vec![dest.id.clone()]),
+            true
+        ));
+    }
+
+    /// A per-language copy on a destination whose copy is pending is owed
+    /// again even when one of its files is stored, since another
+    /// language's file may have failed; a settled one is not.
+    #[tokio::test]
+    async fn a_pending_per_language_copy_is_made_again() {
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let puts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let destinations = title_named_destinations(&tmp.path().join("local"), puts.clone());
+        let dest = destinations.primary_destination();
+        let mut req = edition_req(tmp.path(), "job".into(), "B00LANG001", "user-1");
+        req.options = dest.options.clone();
+        let copies = vec![CopyTarget {
+            copy: output_copy("mp3:64k"),
+            destinations: title_named_destinations(&tmp.path().join("local"), puts),
+            when: CopyWhen::Always,
+            language: crate::record::CopyLanguage::default(),
+        }];
+        let tracked = |pending: Vec<DestinationId>| StoredCopies::Tracked {
+            edition: "an-edition".into(),
+            present: Vec::new(),
+            held: Vec::new(),
+            pending,
+            complete: false,
+        };
+        // The first language's file is stored where the copy's key lies.
+        let copy_req = request_for_destination(&req, dest);
+        let ext = fallback_audio_ext(&copy_req.options);
+        let key = planned_storage_key_for(&store, &copy_req, ext).await;
+        let local = tmp.path().join("local").join(&key);
+        std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+        std::fs::write(&local, b"one language").unwrap();
+        let settled = ExtraCopies::of(&store, &copies, &req, &tracked(Vec::new()))
+            .await
+            .unwrap();
+        assert!(!settled.missing_on(&store, &req, dest).await, "stored");
+        let pending = ExtraCopies::of(&store, &copies, &req, &tracked(vec![dest.id.clone()]))
+            .await
+            .unwrap();
+        assert!(
+            pending.missing_on(&store, &req, dest).await,
+            "a pending per-language copy may lack a language"
+        );
+        // Not even a stored M4B main copy fills it (one packaged from several
+        // parts keeps each part's first stream): only the store's delivery,
+        // and the retry asks no library or stored copy.
+        let main = req.options.copies_to_make().into_iter().next().unwrap();
+        assert!(!crate::languages::holds_one_stream(main.format));
+        let target = |copy: &str| CopyTarget {
+            copy: output_copy(copy),
+            destinations: title_named_destinations(&tmp.path().join("local"), Arc::default()),
+            when: CopyWhen::Always,
+            language: crate::record::CopyLanguage::default(),
+        };
+        assert!(pending.owes_conditional(&dest.id));
+        assert!(!settled.owes_conditional(&dest.id));
+        assert!(owes_safety_net(
+            &copies,
+            &req,
+            &tracked(vec![dest.id.clone()]),
+            true
+        ));
+        assert!(!owes_safety_net(&copies, &req, &tracked(Vec::new()), true));
+        // The same holds for a main output of one language per file (MP3):
+        // its stored first language does not settle a pending destination.
+        let mut mp3_req = req.clone();
+        mp3_req.options.format = bookclerk_config::OutputFormat::SingleMp3;
+        let mp3_main = mp3_req.options.copies_to_make().into_iter().next().unwrap();
+        assert!(crate::languages::holds_one_stream(mp3_main.format));
+        let main_only = vec![CopyTarget {
+            copy: mp3_main,
+            destinations: title_named_destinations(&tmp.path().join("local"), Arc::default()),
+            when: CopyWhen::Always,
+            language: crate::record::CopyLanguage::default(),
+        }];
+        let pending = ExtraCopies::of(
+            &store,
+            &main_only,
+            &mp3_req,
+            &tracked(vec![dest.id.clone()]),
+        )
+        .await
+        .unwrap();
+        assert!(
+            pending.targets.is_empty(),
+            "the main output is no extra copy"
+        );
+        assert!(pending.missing_on(&store, &mp3_req, dest).await);
+        assert!(pending.owes_conditional(&dest.id));
+        let settled = ExtraCopies::of(&store, &main_only, &mp3_req, &tracked(Vec::new()))
+            .await
+            .unwrap();
+        assert!(!settled.owes_conditional(&dest.id));
+        let opus = vec![target("opus:64k")];
+        let settled = ExtraCopies::of(&store, &opus, &mp3_req, &tracked(Vec::new()))
+            .await
+            .unwrap();
+        let pending = ExtraCopies::of(&store, &opus, &mp3_req, &tracked(vec![dest.id.clone()]))
+            .await
+            .unwrap();
+        assert!(!settled.owes_conditional(&dest.id));
+        assert!(pending.owes_conditional(&dest.id));
+        assert!(!owes_safety_net(
+            &opus,
+            &mp3_req,
+            &tracked(Vec::new()),
+            true
+        ));
+        assert!(owes_safety_net(
+            &opus,
+            &mp3_req,
+            &tracked(vec![dest.id.clone()]),
+            true
+        ));
+    }
+
+    /// Only a title recorded with streams in several languages (or with
+    /// nothing recorded) owes its per-language copies to the store.
+    #[test]
+    fn languages_vary_only_across_recorded_languages() {
+        let file = |languages: &[&str]| bookclerk_library::ProbedAudioFile {
+            destination: "local".into(),
+            storage_key: "T.m4b".into(),
+            role: bookclerk_library::FileRole::Audio,
+            copy: None,
+            copy_language: None,
+            probe: None,
+            streams: languages
+                .iter()
+                .map(|language| bookclerk_library::AudioStream {
+                    track_ref: 0,
+                    language: Some((*language).to_owned()),
+                    name: None,
+                    role: bookclerk_tags::StreamRole::Main,
+                    is_default: true,
+                    alt_group: None,
+                    codec: None,
+                    format: bookclerk_tags::AudioFormat::default(),
+                    bitrate_kbps: None,
+                    duration_ms: None,
+                    expression_id: None,
+                })
+                .collect(),
+        };
+        assert!(languages_vary(&[]), "nothing recorded to tell");
+        // A packaged M4B alone may have kept one stream of several.
+        assert!(languages_vary(&[file(&["en"])]));
+        let mut original = file(&["EN", "en"]);
+        original.copy = bookclerk_config::OutputCopy::parse("original:original").ok();
+        assert!(original.copy.is_some());
+        assert!(!languages_vary(&[file(&["en"]), original.clone()]));
+        // An original with a stream of no known language may hold another.
+        original.streams[1].language = Some("und".into());
+        assert!(languages_vary(&[file(&["en"]), original.clone()]));
+        original.streams[1].language = None;
+        assert!(languages_vary(&[file(&["en"]), original.clone()]));
+        // A part of one stream holds one recording, labelled or not; every
+        // part must show it.
+        let mut single = original.clone();
+        single.streams.truncate(1);
+        single.streams[0].language = None;
+        assert!(!languages_vary(&[file(&["en"]), single.clone()]));
+        assert!(languages_vary(&[file(&["en"]), single, original]));
+        assert!(languages_vary(&[file(&["en"]), file(&["es"])]));
+        assert!(languages_vary(&[file(&["en", "es"])]));
+        // An MP3 of a one-language delivery records no language, whatever
+        // it is named; one never probed, or whose stream names no
+        // language, shows nothing.
+        let mut english = file(&["en"]);
+        english.storage_key = "T (en).mp3".into();
+        english.copy = bookclerk_config::OutputCopy::parse("mp3:64k").ok();
+        assert!(!languages_vary(&[file(&["en"]), english.clone()]));
+        let mut untagged = english.clone();
+        untagged.streams[0].language = Some("und".into());
+        assert!(languages_vary(&[file(&["en"]), untagged.clone()]));
+        untagged.streams.clear();
+        assert!(languages_vary(&[file(&["en"]), untagged]));
+        // Only the English MP3 of an English/Spanish delivery was stored.
+        english.copy_language = Some("en".into());
+        assert!(languages_vary(&[file(&["en"]), english]));
+    }
+
+    /// The confined tag reader tells a delivered file with several audio
+    /// streams from one with a single stream.
+    #[tokio::test]
+    async fn a_delivery_with_several_audio_streams_is_noticed() {
+        use bookclerk_tags::fixtures::{multitrack_m4b, FixtureTrack};
+        media_in_process();
+        let tmp = tempfile::tempdir().unwrap();
+        let track = |id, language| FixtureTrack {
+            id,
+            enabled: id == 1,
+            alt_group: 1,
+            language,
+            extended_language: None,
+            name: None,
+            dash_role: None,
+            duration_ms: 60_000,
+            btrt_bits: None,
+        };
+        let several = tmp.path().join("two.m4b");
+        std::fs::write(
+            &several,
+            multitrack_m4b(&[track(1, *b"eng"), track(2, *b"spa")]),
+        )
+        .unwrap();
+        let one = tmp.path().join("one.m4b");
+        real_m4b(&one);
+        let req = edition_req(tmp.path(), "job".into(), "B00STREAM", "user-1");
+        let fetch = |path: &Path| PlainFetch {
+            parts: Vec::new(),
+            m4b_path: Some(path.to_path_buf()),
+            cover_path: None,
+            chapters: Vec::new(),
+            chapter_kind: bookclerk_source::ChapterKind::Unknown,
+            pdf_url: None,
+            store_records: Default::default(),
+            timeline_cut: Default::default(),
+        };
+        assert!(delivered_several_streams(&req, &fetch(&several)).await);
+        assert!(!delivered_several_streams(&req, &fetch(&one)).await);
+        assert!(!delivered_several_streams(&req, &fetch(&tmp.path().join("gone.m4b"))).await);
+    }
+
+    /// The safety-net `original` copy is not made from a delivery with one
+    /// audio stream, and the copy the library asks for is still made in the
+    /// work directory itself, as an acquire of one copy is.
+    #[tokio::test]
+    async fn a_single_stream_delivery_makes_no_safety_net_copy() {
+        media_in_process();
+        let store = test_store().await;
+        let uuid = edition_book(&store, "B00ONESTR", "user-1", "Solo", None).await;
+        let owner = store.file_owner_of_holding(&uuid).await.unwrap().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        tokio::fs::create_dir_all(&cache).await.unwrap();
+        let puts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut destinations = title_named_destinations(&tmp.path().join("local"), puts);
+        destinations.items[0].options.format = bookclerk_config::OutputFormat::EnrichedM4b;
+        let copies: Vec<CopyTarget> =
+            with_stream_safety_net(&destinations, destinations.copy_plan())
+                .into_iter()
+                .map(|(copy, targets, when)| {
+                    let language = crate::record::CopyLanguage::default();
+                    CopyTarget {
+                        when,
+                        destinations: recording_copy_destinations(
+                            &store,
+                            &targets,
+                            Some(&owner),
+                            "audible",
+                            &crate::library_copies::StoredFrom::default(),
+                            &copy,
+                            &language,
+                            &crate::record::AcquireRun::new(),
+                        ),
+                        copy,
+                        language,
+                    }
+                })
+                .collect();
+        assert_eq!(copies.len(), 2);
+        let job = job_id(&store).await;
+        let mut req = edition_req(&cache, job, "B00ONESTR", "user-1");
+        req.options = destinations.primary_destination().options.clone();
+        pin_call_number(&mut req, Some(&owner));
+        let work_dir = cache.join("acquire").join(&uuid);
+        tokio::fs::create_dir_all(&work_dir).await.unwrap();
+        let m4b = work_dir.join("store.m4b");
+        real_m4b(&m4b);
+        let fetch = PlainFetch {
+            parts: Vec::new(),
+            m4b_path: Some(m4b),
+            cover_path: None,
+            chapters: Vec::new(),
+            chapter_kind: bookclerk_source::ChapterKind::Unknown,
+            pdf_url: None,
+            store_records: Default::default(),
+            timeline_cut: Default::default(),
+        };
+        store_copies(&store, &copies, &req, &work_dir, fetch, None)
+            .await
+            .unwrap();
+        assert!(
+            !tmp.path()
+                .join("local")
+                .join(original_copy().label())
+                .exists(),
+            "no safety-net copy of a single-stream delivery"
+        );
+        assert!(!work_dir.join("copy-0").exists(), "one copy, made in place");
+    }
+
+    /// A real AAC M4B with two tracks of silence, the first two seconds in
+    /// English and the second half as long in Spanish.
+    ///
+    /// [`ProgressiveFixture`]: bookclerk_mp4::fixture::ProgressiveFixture
+    fn two_language_m4b(path: &Path) {
+        let one = path.with_extension("one.m4b");
+        bookclerk_media::package_m4b_from_pcm(
+            &vec![0i16; 44_100 * 2 * 2],
+            44_100,
+            2,
+            &one,
+            &[("One".to_string(), 0)],
+        )
+        .unwrap();
+        let parsed = bookclerk_mp4::parse_mp4(&one).unwrap();
+        let bytes = std::fs::read(&one).unwrap();
+        let samples: Vec<Vec<u8>> = parsed
+            .audio
+            .samples
+            .iter()
+            .map(|sample| {
+                let at = usize::try_from(sample.offset).unwrap();
+                bytes[at..at + usize::try_from(sample.size).unwrap()].to_vec()
+            })
+            .collect();
+        bookclerk_mp4::fixture::ProgressiveFixture {
+            timescale: 44_100,
+            sample_duration: 1024,
+            ..bookclerk_mp4::fixture::ProgressiveFixture::with_generated_samples(1)
+        }
+        .with_samples(samples.clone())
+        .with_more_audio(samples[..samples.len() / 2].to_vec())
+        .write(path)
+        .unwrap();
+        // The fixture's first track is "und"; make it English. Its `mdhd`
+        // (version 0) holds the packed code 20 bytes into its body.
+        let mut bytes = std::fs::read(path).unwrap();
+        let mdhd = bytes.windows(4).position(|w| w == b"mdhd").unwrap();
+        bytes[mdhd + 24..mdhd + 26].copy_from_slice(&0x15c7u16.to_be_bytes());
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    /// Every file under `root`, at any depth.
+    fn walk_files(root: &Path) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        let mut dirs = vec![root.to_path_buf()];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else {
+                    found.push(path);
+                }
+            }
+        }
+        found
+    }
+
+    /// Stores an MP3 library's copies of a two-language delivery with
+    /// `languages` kept, and returns the MP3 files written, by name, each
+    /// with its size in bytes, and the names of those the library records
+    /// as another language's recording of the copy rather than a part.
+    async fn mp3_copies_of_two_languages(
+        languages: &str,
+    ) -> (Vec<(String, u64, Option<String>)>, Vec<String>) {
+        media_in_process();
+        let store = test_store().await;
+        let uuid = edition_book(&store, "B00TWOLANG", "user-1", "Duo", None).await;
+        let owner = store.file_owner_of_holding(&uuid).await.unwrap().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        tokio::fs::create_dir_all(&cache).await.unwrap();
+        let puts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut destinations = title_named_destinations(&tmp.path().join("local"), puts);
+        destinations.items[0].options.format = bookclerk_config::OutputFormat::SingleMp3;
+        destinations.items[0].options.languages =
+            bookclerk_config::parse_output_languages(languages).unwrap();
+        let copies: Vec<CopyTarget> =
+            with_stream_safety_net(&destinations, destinations.copy_plan())
+                .into_iter()
+                .map(|(copy, targets, when)| {
+                    let language = crate::record::CopyLanguage::default();
+                    CopyTarget {
+                        when,
+                        destinations: recording_copy_destinations(
+                            &store,
+                            &targets,
+                            Some(&owner),
+                            "audible",
+                            &crate::library_copies::StoredFrom::default(),
+                            &copy,
+                            &language,
+                            &crate::record::AcquireRun::new(),
+                        ),
+                        copy,
+                        language,
+                    }
+                })
+                .collect();
+        let job = job_id(&store).await;
+        let mut req = edition_req(&cache, job, "B00TWOLANG", "user-1");
+        req.options = destinations.primary_destination().options.clone();
+        pin_call_number(&mut req, Some(&owner));
+        let work_dir = cache.join("acquire").join(&uuid);
+        tokio::fs::create_dir_all(&work_dir).await.unwrap();
+        let m4b = work_dir.join("store.m4b");
+        two_language_m4b(&m4b);
+        let fetch = PlainFetch {
+            parts: Vec::new(),
+            m4b_path: Some(m4b),
+            cover_path: None,
+            chapters: Vec::new(),
+            chapter_kind: bookclerk_source::ChapterKind::Unknown,
+            pdf_url: None,
+            store_records: Default::default(),
+            timeline_cut: Default::default(),
+        };
+        store_copies(&store, &copies, &req, &work_dir, fetch, None)
+            .await
+            .unwrap();
+        let mut names: Vec<(String, u64, Option<String>)> = walk_files(&tmp.path().join("local"))
+            .into_iter()
+            .filter(|path| path.extension().is_some_and(|ext| ext == "mp3"))
+            .map(|path| {
+                let bytes = std::fs::read(&path).unwrap();
+                let tagged = bookclerk_tags::read_all(&bytes).unwrap().streams[0]
+                    .language
+                    .clone();
+                (
+                    path.file_name().unwrap().to_string_lossy().into_owned(),
+                    u64::try_from(bytes.len()).unwrap(),
+                    tagged,
+                )
+            })
+            .collect();
+        names.sort();
+        let edition = store.edition_of_holding(&uuid).await.unwrap().unwrap();
+        let mut others: Vec<String> = bookclerk_library::other_language_files(
+            &store.edition_audio_files(&edition).await.unwrap(),
+        )
+        .into_iter()
+        .map(|(_, key)| key.rsplit('/').next().unwrap().to_owned())
+        .collect();
+        others.sort();
+        (names, others)
+    }
+
+    /// A copy in a later language leaves the edition's chapter claims to
+    /// the first language's recording, which playback uses.
+    #[tokio::test]
+    async fn a_later_languages_copy_records_no_edition_chapters() {
+        media_in_process();
+        for alternate in [true, false] {
+            let store = test_store().await;
+            let uuid = edition_book(&store, "B00ALTLANG", "user-1", "Alt", None).await;
+            let tmp = tempfile::tempdir().unwrap();
+            let puts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let destinations = title_named_destinations(&tmp.path().join("local"), puts);
+            let mut req = edition_req(tmp.path(), "job".into(), "B00ALTLANG", "user-1");
+            req.options = destinations.primary_destination().options.clone();
+            req.options.alternate_language = alternate;
+            let work_dir = tmp.path().join("work");
+            tokio::fs::create_dir_all(&work_dir).await.unwrap();
+            let m4b = work_dir.join("store.m4b");
+            real_m4b(&m4b);
+            let fetch = PlainFetch {
+                parts: Vec::new(),
+                m4b_path: Some(m4b),
+                cover_path: None,
+                chapters: vec![("One".into(), 0), ("Two".into(), 500)],
+                chapter_kind: bookclerk_source::ChapterKind::Unknown,
+                pdf_url: None,
+                store_records: Default::default(),
+                timeline_cut: Default::default(),
+            };
+            store_plain_fetch(
+                &store,
+                &destinations,
+                &req,
+                &work_dir,
+                fetch,
+                None,
+                None,
+                FetchedFiles::LastUse,
+            )
+            .await
+            .unwrap();
+            let edition = store.edition_of_holding(&uuid).await.unwrap().unwrap();
+            let claims = store.chapter_claims(&edition).await.unwrap();
+            assert_eq!(claims.is_empty(), alternate, "{claims:?}");
+        }
+    }
+
+    /// An MP3 holds one stream, so a delivery in two languages gets an MP3
+    /// per language, each from its own stream and named for its language;
+    /// with one language kept, the MP3 is that language's alone and its
+    /// name stays as it would be for a delivery of one language.
+    #[tokio::test]
+    async fn each_kept_language_of_a_delivery_gets_its_own_mp3() {
+        let (written, others) = mp3_copies_of_two_languages("").await;
+        assert_eq!(others, ["Twin (es).mp3"], "the second language is no part");
+        let names: Vec<&str> = written.iter().map(|(name, ..)| name.as_str()).collect();
+        assert_eq!(names, ["Twin (en).mp3", "Twin (es).mp3"]);
+        assert_eq!(written[0].2.as_deref(), Some("en"));
+        assert_eq!(written[1].2.as_deref(), Some("es"));
+        assert!(
+            written[1].1 < written[0].1,
+            "Spanish is the shorter track: {written:?}"
+        );
+
+        let (kept, others) = mp3_copies_of_two_languages("spa").await;
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(kept[0].0, "Twin.mp3");
+        assert_eq!(
+            kept[0].2.as_deref(),
+            Some("es"),
+            "a lone kept language is still tagged"
+        );
+        // The Spanish audio, shorter than the English.
+        assert!(kept[0].1 < written[0].1, "{kept:?} {written:?}");
+        assert!(others.is_empty());
     }
 
     /// With companion PDFs on, a destination that takes only an extra copy
@@ -10126,17 +11905,23 @@ mod tests {
         let copies: Vec<CopyTarget> = destinations
             .copy_plan()
             .into_iter()
-            .map(|(copy, targets)| CopyTarget {
-                destinations: recording_copy_destinations(
-                    &store,
-                    &targets,
-                    Some(&owner),
-                    "audible",
-                    &crate::library_copies::StoredFrom::default(),
-                    &copy,
-                    &crate::record::AcquireRun::new(),
-                ),
-                copy,
+            .map(|(copy, targets)| {
+                let language = crate::record::CopyLanguage::default();
+                CopyTarget {
+                    when: CopyWhen::Always,
+                    destinations: recording_copy_destinations(
+                        &store,
+                        &targets,
+                        Some(&owner),
+                        "audible",
+                        &crate::library_copies::StoredFrom::default(),
+                        &copy,
+                        &language,
+                        &crate::record::AcquireRun::new(),
+                    ),
+                    copy,
+                    language,
+                }
             })
             .collect();
         assert_eq!(copies.len(), 2);
@@ -10157,6 +11942,7 @@ mod tests {
             chapter_kind: bookclerk_source::ChapterKind::Unknown,
             pdf_url: Some(serve_http_body_loop(b"%PDF-1.4 companion".to_vec(), hits.clone()).await),
             store_records: Default::default(),
+            timeline_cut: Default::default(),
         };
 
         let result = store_copies(&store, &copies, &req, &work_dir, fetch, None)
@@ -10208,6 +11994,7 @@ mod tests {
             chapter_kind: bookclerk_source::ChapterKind::Unknown,
             pdf_url: Some(url),
             store_records: Default::default(),
+            timeline_cut: Default::default(),
         };
         store_copies(&store, &copies, &req, &work_dir, fetch, None)
             .await
@@ -10235,17 +12022,23 @@ mod tests {
         let copies: Vec<CopyTarget> = destinations
             .copy_plan()
             .into_iter()
-            .map(|(copy, targets)| CopyTarget {
-                destinations: recording_copy_destinations(
-                    &store,
-                    &targets,
-                    Some(&owner),
-                    "audible",
-                    &crate::library_copies::StoredFrom::default(),
-                    &copy,
-                    &run,
-                ),
-                copy,
+            .map(|(copy, targets)| {
+                let language = crate::record::CopyLanguage::default();
+                CopyTarget {
+                    when: CopyWhen::Always,
+                    destinations: recording_copy_destinations(
+                        &store,
+                        &targets,
+                        Some(&owner),
+                        "audible",
+                        &crate::library_copies::StoredFrom::default(),
+                        &copy,
+                        &language,
+                        &run,
+                    ),
+                    copy,
+                    language,
+                }
             })
             .collect();
         assert_eq!(copies.len(), 2);
@@ -10345,17 +12138,23 @@ mod tests {
         let copies: Vec<CopyTarget> = destinations
             .copy_plan()
             .into_iter()
-            .map(|(copy, targets)| CopyTarget {
-                destinations: recording_copy_destinations(
-                    &store,
-                    &targets,
-                    Some(&owner),
-                    "audible",
-                    &crate::library_copies::StoredFrom::default(),
-                    &copy,
-                    &run,
-                ),
-                copy,
+            .map(|(copy, targets)| {
+                let language = crate::record::CopyLanguage::default();
+                CopyTarget {
+                    when: CopyWhen::Always,
+                    destinations: recording_copy_destinations(
+                        &store,
+                        &targets,
+                        Some(&owner),
+                        "audible",
+                        &crate::library_copies::StoredFrom::default(),
+                        &copy,
+                        &language,
+                        &run,
+                    ),
+                    copy,
+                    language,
+                }
             })
             .collect();
         let job = job_id(&store).await;
@@ -10433,17 +12232,23 @@ mod tests {
         let copies: Vec<CopyTarget> = destinations
             .copy_plan()
             .into_iter()
-            .map(|(copy, targets)| CopyTarget {
-                destinations: recording_copy_destinations(
-                    &store,
-                    &targets,
-                    Some(&owner),
-                    "audible",
-                    &crate::library_copies::StoredFrom::default(),
-                    &copy,
-                    &run,
-                ),
-                copy,
+            .map(|(copy, targets)| {
+                let language = crate::record::CopyLanguage::default();
+                CopyTarget {
+                    when: CopyWhen::Always,
+                    destinations: recording_copy_destinations(
+                        &store,
+                        &targets,
+                        Some(&owner),
+                        "audible",
+                        &crate::library_copies::StoredFrom::default(),
+                        &copy,
+                        &language,
+                        &run,
+                    ),
+                    copy,
+                    language,
+                }
             })
             .collect();
         assert_eq!(copies.len(), 2);
@@ -10558,17 +12363,23 @@ mod tests {
         let copies: Vec<CopyTarget> = destinations
             .copy_plan()
             .into_iter()
-            .map(|(copy, targets)| CopyTarget {
-                destinations: recording_copy_destinations(
-                    &store,
-                    &targets,
-                    Some(&owner),
-                    "audible",
-                    &crate::library_copies::StoredFrom::default(),
-                    &copy,
-                    &run,
-                ),
-                copy,
+            .map(|(copy, targets)| {
+                let language = crate::record::CopyLanguage::default();
+                CopyTarget {
+                    when: CopyWhen::Always,
+                    destinations: recording_copy_destinations(
+                        &store,
+                        &targets,
+                        Some(&owner),
+                        "audible",
+                        &crate::library_copies::StoredFrom::default(),
+                        &copy,
+                        &language,
+                        &run,
+                    ),
+                    copy,
+                    language,
+                }
             })
             .collect();
         assert_eq!(copies.len(), 2);
@@ -10718,6 +12529,61 @@ mod tests {
         assert!(bookclerk_library::AcquireWriter::is_acquire(&kept.writer));
     }
 
+    /// A run that writes over a file the edition holds records its
+    /// language only once the write lands: a failed write leaves the file
+    /// in the language its bytes are in.
+    #[tokio::test]
+    async fn a_file_taken_over_keeps_its_language_until_the_write_lands() {
+        let store = test_store().await;
+        let uuid = edition_book(&store, "B00LANGKEY", "user-1", "Keys", None).await;
+        let owner = store.file_owner_of_holding(&uuid).await.unwrap().unwrap();
+        let edition = store.edition_of_holding(&uuid).await.unwrap().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let local = counting_destinations(&tmp.path().join("local"), Arc::default());
+        let copy = output_copy("mp3:64k");
+        let run_in = |language: Option<&str>| {
+            let cell = crate::record::CopyLanguage::default();
+            cell.set(language);
+            recording_copy_destinations(
+                &store,
+                &local,
+                Some(&owner),
+                "audible",
+                &crate::library_copies::StoredFrom::default(),
+                &copy,
+                &cell,
+                &crate::record::AcquireRun::new(),
+            )
+        };
+        let recorded = || async {
+            store.edition_audio_files(&edition).await.unwrap()[0]
+                .copy_language
+                .clone()
+        };
+        let src = tmp.path().join("audio.mp3");
+        std::fs::write(&src, b"audio").unwrap();
+        let key = "Keys/Keys.mp3";
+        let put = |destinations: AcquireDestinations, from: PathBuf| async move {
+            destinations
+                .primary_destination()
+                .backend
+                .put_file(key, &from, ObjectMeta::default())
+                .await
+        };
+        put(run_in(Some("es")), src.clone()).await.unwrap();
+        assert_eq!(recorded().await.as_deref(), Some("es"));
+        // A write that fails leaves the Spanish bytes, and their language.
+        put(run_in(Some("fr")), tmp.path().join("missing.mp3"))
+            .await
+            .unwrap_err();
+        assert_eq!(recorded().await.as_deref(), Some("es"));
+        // One that lands records its own, none included.
+        put(run_in(None), src.clone()).await.unwrap();
+        assert_eq!(recorded().await, None);
+        put(run_in(Some("de")), src).await.unwrap();
+        assert_eq!(recorded().await.as_deref(), Some("de"));
+    }
+
     /// Within one acquire run, a copy never writes at a key another copy
     /// of the run wrote, on the same destination or another: the library
     /// tells a copy's files apart by key. Another run may write it.
@@ -10740,6 +12606,7 @@ mod tests {
                 "audible",
                 &crate::library_copies::StoredFrom::default(),
                 &output_copy(copy),
+                &crate::record::CopyLanguage::default(),
                 run,
             )
         };
@@ -10820,6 +12687,7 @@ mod tests {
                 "audible",
                 &crate::library_copies::StoredFrom::default(),
                 copy,
+                &crate::record::CopyLanguage::default(),
                 run,
             )
         };
@@ -10897,17 +12765,23 @@ mod tests {
         let plan = destinations.copy_plan();
         let copies: Vec<CopyTarget> = plan
             .into_iter()
-            .map(|(copy, targets)| CopyTarget {
-                destinations: recording_copy_destinations(
-                    &store,
-                    &targets,
-                    Some(&owner),
-                    "audible",
-                    &crate::library_copies::StoredFrom::default(),
-                    &copy,
-                    &crate::record::AcquireRun::new(),
-                ),
-                copy,
+            .map(|(copy, targets)| {
+                let language = crate::record::CopyLanguage::default();
+                CopyTarget {
+                    when: CopyWhen::Always,
+                    destinations: recording_copy_destinations(
+                        &store,
+                        &targets,
+                        Some(&owner),
+                        "audible",
+                        &crate::library_copies::StoredFrom::default(),
+                        &copy,
+                        &language,
+                        &crate::record::AcquireRun::new(),
+                    ),
+                    copy,
+                    language,
+                }
             })
             .collect();
         let job = job_id(&store).await;
@@ -10961,6 +12835,7 @@ mod tests {
             chapter_kind: bookclerk_source::ChapterKind::Unknown,
             pdf_url: None,
             store_records: Default::default(),
+            timeline_cut: Default::default(),
         };
 
         let result = store_copies(&store, &copies, &req, &work_dir, fetch, None)
@@ -11044,17 +12919,23 @@ mod tests {
 
         let copies: Vec<CopyTarget> = plan
             .into_iter()
-            .map(|(copy, targets)| CopyTarget {
-                destinations: recording_copy_destinations(
-                    &store,
-                    &targets,
-                    Some(&owner),
-                    "audible",
-                    &crate::library_copies::StoredFrom::default(),
-                    &copy,
-                    &crate::record::AcquireRun::new(),
-                ),
-                copy,
+            .map(|(copy, targets)| {
+                let language = crate::record::CopyLanguage::default();
+                CopyTarget {
+                    when: CopyWhen::Always,
+                    destinations: recording_copy_destinations(
+                        &store,
+                        &targets,
+                        Some(&owner),
+                        "audible",
+                        &crate::library_copies::StoredFrom::default(),
+                        &copy,
+                        &language,
+                        &crate::record::AcquireRun::new(),
+                    ),
+                    copy,
+                    language,
+                }
             })
             .collect();
         let job = job_id(&store).await;
@@ -11108,6 +12989,7 @@ mod tests {
             chapter_kind: bookclerk_source::ChapterKind::Unknown,
             pdf_url: None,
             store_records: Default::default(),
+            timeline_cut: Default::default(),
         };
 
         let result = store_copies(&store, &copies, &req, &work_dir, fetch, None)
@@ -11300,6 +13182,15 @@ mod tests {
         let claims = store.chapter_claims(&edition).await.unwrap();
         assert_eq!(claims.len(), 1);
         assert_eq!(claims[0].quality, bookclerk_library::ClaimQuality::Tracks);
+        // The delivered file was checked against the listing; a file that
+        // says nothing to compare flags nothing.
+        let checks = store.evidence_checks(&edition).await.unwrap();
+        assert_eq!(checks.len(), 1, "{checks:?}");
+        assert!(matches!(
+            checks[0].source,
+            bookclerk_library::EvidenceSource::Delivery(ref id) if id.starts_with("delivery-")
+        ));
+        assert!(!checks[0].needs_review(), "{checks:?}");
     }
 
     /// The copies `store` records for `uuid`'s edition, as
@@ -11659,6 +13550,14 @@ mod tests {
         );
         // The edition records the copy once, under the title that fetched it.
         let edition = edition.unwrap();
+        // And what the store fetch cut from the store's timeline.
+        assert_eq!(
+            store.edition_timeline_cut(&edition).await.unwrap(),
+            Some(bookclerk_library::CopyTimelineCut {
+                lead_in_ms: 4_025,
+                tail_ms: 5_000,
+            })
+        );
         let acquired = store.edition_acquisition(&edition).await.unwrap().unwrap();
         assert_eq!(acquired.status, AcquireStatus::Acquired);
         assert_eq!(
@@ -11764,9 +13663,10 @@ mod tests {
             source_store: None,
         };
         assert!(output_can_use(&req, &probe("audio/ogg")));
-        assert!(!output_can_use(&req, &probe("audio/x-matroska")));
-        req.options.format = bookclerk_config::OutputFormat::None;
         assert!(output_can_use(&req, &probe("audio/x-matroska")));
+        assert!(!output_can_use(&req, &probe("video/quicktime")));
+        req.options.format = bookclerk_config::OutputFormat::None;
+        assert!(output_can_use(&req, &probe("video/quicktime")));
     }
 
     #[tokio::test]
@@ -12345,6 +14245,146 @@ mod tests {
             }
             self.0.fetch_title(scope, account_id, title_id, opts).await
         }
+    }
+
+    /// [`CountingSource`] whose title's listing is linked to another edition
+    /// while it is fetched.
+    struct RelinksWhileFetching {
+        store: CountingSource,
+        library: LibraryStore,
+        listing: String,
+        edition: String,
+    }
+
+    #[async_trait::async_trait]
+    impl ContentSource for RelinksWhileFetching {
+        fn id(&self) -> &str {
+            self.store.id()
+        }
+
+        fn portal_auth_mode(&self) -> bookclerk_source::PortalAuthMode {
+            self.store.portal_auth_mode()
+        }
+
+        fn portal_brand(&self) -> bookclerk_source::SourceBrand {
+            self.store.portal_brand()
+        }
+
+        async fn login(
+            &self,
+            scope: &bookclerk_library::SourceScope,
+            opts: bookclerk_source::LoginOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::SourceAccount> {
+            self.store.login(scope, opts).await
+        }
+
+        async fn list_accounts(
+            &self,
+            scope: &bookclerk_library::SourceScope,
+        ) -> bookclerk_source::Result<Vec<bookclerk_source::SourceAccount>> {
+            self.store.list_accounts(scope).await
+        }
+
+        async fn scan(
+            &self,
+            scope: &bookclerk_library::SourceScope,
+            opts: bookclerk_source::ScanOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::ScanSummary> {
+            self.store.scan(scope, opts).await
+        }
+
+        async fn fetch_title(
+            &self,
+            scope: &bookclerk_library::SourceScope,
+            account_id: &str,
+            title_id: &str,
+            opts: &FetchOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::SourceFetch> {
+            self.library
+                .pin_listing(&self.listing, &self.edition, None)
+                .await
+                .expect("relink");
+            self.store
+                .fetch_title(scope, account_id, title_id, opts)
+                .await
+        }
+    }
+
+    /// The files of a title whose listing was linked to another edition
+    /// while it was fetched mark neither edition acquired (#1644), and a
+    /// caller that read the title before the relink is refused before
+    /// anything is fetched.
+    #[tokio::test]
+    async fn an_acquire_of_a_relinked_title_marks_neither_edition() {
+        let store = test_store().await;
+        store
+            .upsert_account("audible", "user-1", "us", None, true, "audible")
+            .await
+            .unwrap();
+        let mut titles = Vec::new();
+        for (asin, name) in [("B00LEFT", "Left"), ("B00RIGHT", "Right")] {
+            let book = store
+                .upsert_book(&bookclerk_library::NewBook::minimal(
+                    asin, "user-1", "us", name,
+                ))
+                .await
+                .unwrap();
+            titles.push(
+                store
+                    .title_of_holding(&book.holding_id)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+            );
+        }
+        let (left, right) = (&titles[0], &titles[1]);
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        tokio::fs::create_dir_all(&cache).await.unwrap();
+        let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let destinations = counting_destinations_with(
+            &tmp.path().join("dest"),
+            Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            true,
+        );
+        let source = RelinksWhileFetching {
+            store: CountingSource {
+                fetches: fetches.clone(),
+                pdf_url: None,
+            },
+            library: store.clone(),
+            listing: left.listing_id.clone(),
+            edition: right.edition_id.clone(),
+        };
+        let mut req = dummy_req(&cache, None, None);
+        req.asin = "B00LEFT".into();
+        req.holding_id = Some(left.holding_id.clone());
+        req.title = "Left".into();
+        let relinked = |err: &AcquireError| {
+            matches!(
+                err,
+                AcquireError::Library(bookclerk_library::LibraryError::Conflict(_))
+            )
+        };
+        let err = acquire_book(&store, &destinations, req.clone(), &source)
+            .await
+            .expect_err("the title sells another edition now");
+        assert!(relinked(&err), "unexpected error: {err}");
+        for title in [left, right] {
+            let status = store
+                .edition_acquisition(&title.edition_id)
+                .await
+                .unwrap()
+                .map_or(AcquireStatus::NotAcquired, |row| row.status);
+            assert_eq!(status, AcquireStatus::NotAcquired, "{}", title.title);
+        }
+
+        req.edition = Some(left.edition_id.clone());
+        let err = acquire_book(&store, &destinations, req, &source)
+            .await
+            .expect_err("the caller read the title before the relink");
+        assert!(relinked(&err), "unexpected error: {err}");
+        assert_eq!(fetches.load(Ordering::SeqCst), 1);
     }
 
     /// A store that refuses the resumed companion PDF for downloading too

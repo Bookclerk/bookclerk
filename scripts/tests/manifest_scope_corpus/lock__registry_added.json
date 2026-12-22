@@ -1,0 +1,5 @@
+{
+  "path": "Cargo.lock",
+  "base": "version = 4\n\n[[package]]\nname = \"bookclerkd\"\nversion = \"0.1.0\"\ndependencies = [\n \"bookclerk-config\",\n \"serde\",\n]\n\n[[package]]\nname = \"bookclerk-config\"\nversion = \"0.1.0\"\ndependencies = [\n \"serde\",\n]\n\n[[package]]\nname = \"serde\"\nversion = \"1.0.1\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"aa\"\n",
+  "head": "version = 4\n\n[[package]]\nname = \"bookclerkd\"\nversion = \"0.1.0\"\ndependencies = [\n \"bookclerk-config\",\n \"serde\",\n]\n\n[[package]]\nname = \"bookclerk-config\"\nversion = \"0.1.0\"\ndependencies = [\n \"serde\",\n]\n\n[[package]]\nname = \"serde\"\nversion = \"1.0.1\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"aa\"\n\n[[package]]\nname = \"itoa\"\nversion = \"1.0.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"bb\"\n"
+}

@@ -1,10 +1,10 @@
 //! A person's own state that follows them across the libraries their
 //! account is linked to (`docs/adr/person-state.md`).
 //!
-//! Listening progress, bookmarks, finished marks, ratings, tags, follows
-//! and taste exclusions travel as [`PersonRecord`]s over the link the
-//! person is bound on: a branch's link to the library it joined (the
-//! branch Owner on one side, the user who owns the branch's node row on
+//! Listening progress, bookmarks, finished marks, reading status and dates,
+//! ratings, reviews, tags, follows and taste exclusions travel as
+//! [`PersonRecord`]s over the link the person is bound on: a branch's link
+//! to the library it joined (the branch Owner on one side, the user who owns the branch's node row on
 //! the other). Records never name a user, an account or another library's
 //! local ids; the link names the person, and a record names its book by
 //! [`ItemRef`] (the global catalog id first, strong identifiers as the
@@ -66,6 +66,13 @@ pub const MAX_WISH_AUTHOR_BYTES: usize = 256;
 
 /// Longest bookmark id, in bytes.
 pub const MAX_BOOKMARK_ID_BYTES: usize = 64;
+
+/// Longest review headline, in bytes.
+pub const MAX_REVIEW_TITLE_BYTES: usize = 256;
+
+/// Longest review text, in bytes. A page of the clerk socket (60 KiB)
+/// holds one such review even when JSON escapes every byte of it.
+pub const MAX_REVIEW_TEXT_BYTES: usize = 8192;
 
 /// Largest position or runtime carried, in milliseconds (1,000 hours).
 pub const MAX_PERSON_MS: u64 = 1000 * 3600 * 1000;
@@ -382,8 +389,44 @@ impl EntityRef {
     }
 }
 
+/// True for a language as positions name it: a normalized primary code of
+/// two or three lower-case ASCII letters (`en`).
+#[must_use]
+pub fn is_language_code(code: &str) -> bool {
+    matches!(code.len(), 2 | 3) && code.bytes().all(|b| b.is_ascii_lowercase())
+}
+
+/// True for a real calendar day written `YYYY-MM-DD` (years 0001 to 9999).
+#[must_use]
+pub fn is_calendar_day(day: &str) -> bool {
+    let bytes = day.as_bytes();
+    let shaped = bytes.len() == 10
+        && bytes.iter().enumerate().all(|(at, b)| match at {
+            4 | 7 => *b == b'-',
+            _ => b.is_ascii_digit(),
+        });
+    if !shaped {
+        return false;
+    }
+    let number = |range: std::ops::Range<usize>| {
+        day.get(range)
+            .and_then(|digits| digits.parse::<u16>().ok())
+            .unwrap_or(0)
+    };
+    let (year, month, date) = (number(0..4), number(5..7), number(8..10));
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => 0,
+    };
+    year > 0 && (1..=days).contains(&date)
+}
+
 /// How far the person has listened to an edition.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProgressState {
     /// Position on the edition's timeline, in milliseconds.
@@ -394,6 +437,11 @@ pub struct ProgressState {
     /// Whether they reached its end.
     #[serde(default)]
     pub finished: bool,
+    /// The language of the recording the position was measured on
+    /// ([`is_language_code`]), for files that hold a stream per language;
+    /// `None` when the files have one stream or the player chose none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
 }
 
 /// A place the person marked in an edition.
@@ -410,6 +458,70 @@ pub struct BookmarkState {
     /// shorter (beyond the progress tolerance) does not carry the bookmark.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_ms: Option<u64>,
+}
+
+/// Where the person is with a work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadingStatus {
+    /// Wants to read it.
+    WantToRead,
+    /// Reading or listening now.
+    Reading,
+    /// Read it.
+    Read,
+    /// Stopped without finishing.
+    DidNotFinish,
+}
+
+/// When the fields of a [`TitleState`] last changed, in milliseconds since
+/// the Unix epoch, each at most the record's own version time; `None` for a
+/// field with no known change. A receiver keeps them with the fields, so
+/// its store sync orders them against the store's changes as the sender's
+/// would.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TitleChangeTimes {
+    /// The finished flag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished: Option<u64>,
+    /// The ratings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ratings: Option<u64>,
+    /// The reading status.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading_status: Option<u64>,
+    /// The days started and finished.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading_dates: Option<u64>,
+}
+
+impl TitleChangeTimes {
+    /// True when no field has a known change time.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Every field's time.
+    fn all(&self) -> [Option<u64>; 4] {
+        [
+            self.finished,
+            self.ratings,
+            self.reading_status,
+            self.reading_dates,
+        ]
+    }
+
+    /// Every field's time, to change.
+    fn all_mut(&mut self) -> [&mut Option<u64>; 4] {
+        [
+            &mut self.finished,
+            &mut self.ratings,
+            &mut self.reading_status,
+            &mut self.reading_dates,
+        ]
+    }
 }
 
 /// The person's own state for a work.
@@ -431,6 +543,38 @@ pub struct TitleState {
     /// The person's tags, at most [`MAX_PERSON_TAGS`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// Reading status, or `None` when the work is on no shelf.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading_status: Option<ReadingStatus>,
+    /// The day they started it ([`is_calendar_day`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_on: Option<String>,
+    /// The day they finished it ([`is_calendar_day`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_on: Option<String>,
+    /// When the fields last changed.
+    #[serde(default, skip_serializing_if = "TitleChangeTimes::is_empty")]
+    pub changed_at_ms: TitleChangeTimes,
+}
+
+/// The person's own review of a work.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewState {
+    /// The headline, at most [`MAX_REVIEW_TITLE_BYTES`], when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The text, never empty, at most [`MAX_REVIEW_TEXT_BYTES`]; may hold
+    /// line breaks and tabs.
+    pub text: String,
+    /// Whether the person lets the store sync post it on their store
+    /// account.
+    #[serde(default)]
+    pub post_to_store: bool,
+    /// When the text last changed, in milliseconds since the Unix epoch, at
+    /// most the record's own version time; `None` when not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_at_ms: Option<u64>,
 }
 
 /// An open wish for a work: its title and people, so a library that does
@@ -482,13 +626,22 @@ pub enum PersonState {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         state: Option<BookmarkState>,
     },
-    /// Finished flag, ratings and tags for a work (`user_title_state`).
+    /// Finished flag, reading status and dates, ratings and tags for a work
+    /// (`user_title_state`).
     TitleState {
         /// The work.
         work: ItemRef,
         /// The state, or `None` once cleared.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         state: Option<TitleState>,
+    },
+    /// The person's own review of a work (`user_reviews`).
+    Review {
+        /// The work.
+        work: ItemRef,
+        /// The review, or `None` once removed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<ReviewState>,
     },
     /// A series, author or narrator followed (`patron_follows`).
     Follow {
@@ -555,11 +708,13 @@ pub enum PersonKind {
     Held,
     /// [`PersonState::Notified`].
     Notified,
+    /// [`PersonState::Review`].
+    Review,
 }
 
 impl PersonKind {
     /// Every kind.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Progress,
         Self::Bookmark,
         Self::TitleState,
@@ -568,6 +723,7 @@ impl PersonKind {
         Self::Wish,
         Self::Held,
         Self::Notified,
+        Self::Review,
     ];
 
     /// The stored spelling.
@@ -582,6 +738,7 @@ impl PersonKind {
             Self::Wish => "wish",
             Self::Held => "held",
             Self::Notified => "notified",
+            Self::Review => "review",
         }
     }
 
@@ -605,6 +762,7 @@ impl PersonState {
             Self::Wish { .. } => PersonKind::Wish,
             Self::Held { .. } => PersonKind::Held,
             Self::Notified { .. } => PersonKind::Notified,
+            Self::Review { .. } => PersonKind::Review,
         }
     }
 
@@ -620,6 +778,7 @@ impl PersonState {
             Self::Wish { state, .. } => state.is_none(),
             Self::Held { state, .. } => state.is_none(),
             Self::Notified { state, .. } => state.is_none(),
+            Self::Review { state, .. } => state.is_none(),
         }
     }
 
@@ -633,6 +792,7 @@ impl PersonState {
                 edition, bookmark, ..
             } => edition.key().map(|key| format!("{key}#{bookmark}")),
             Self::TitleState { work, .. }
+            | Self::Review { work, .. }
             | Self::Exclusion { work, .. }
             | Self::Wish { work, .. }
             | Self::Held { work, .. }
@@ -642,16 +802,20 @@ impl PersonState {
     }
 
     /// Why a receiver would refuse the record (a reference, position,
-    /// title, rating or tag past its limits), or `None`. A sender checks
-    /// its own records with it, so one bad row cannot stall a link.
+    /// language, title, rating, tag, day or review past its limits), or
+    /// `None`. A sender checks its own records with it, so one bad row cannot stall a link.
     #[must_use]
     pub fn problem(&self) -> Option<&'static str> {
         match self {
             Self::Progress { edition, state } => edition.problem(b'E').or_else(|| {
-                state.and_then(|state| {
+                state.as_ref().and_then(|state| {
                     let in_range = state.position_ms <= MAX_PERSON_MS
                         && state.duration_ms.is_none_or(|d| d <= MAX_PERSON_MS);
-                    (!in_range).then_some("bad_position")
+                    if !in_range {
+                        return Some("bad_position");
+                    }
+                    (!state.language.as_deref().is_none_or(is_language_code))
+                        .then_some("bad_language")
                 })
             }),
             Self::Bookmark {
@@ -706,7 +870,23 @@ impl PersonState {
                             return Some("duplicate_tag");
                         }
                     }
-                    None
+                    let days_ok = [&state.started_on, &state.finished_on]
+                        .into_iter()
+                        .flatten()
+                        .all(|day| is_calendar_day(day));
+                    (!days_ok).then_some("bad_day")
+                })
+            }),
+            Self::Review { work, state } => work.problem(b'W').or_else(|| {
+                state.as_ref().and_then(|state| {
+                    let title_ok = state
+                        .title
+                        .as_deref()
+                        .is_none_or(|title| is_text(title, MAX_REVIEW_TITLE_BYTES, false));
+                    if !title_ok {
+                        return Some("bad_title");
+                    }
+                    (!is_review_text(&state.text)).then_some("bad_review")
                 })
             }),
             Self::Follow { entity, .. } => entity.problem(),
@@ -730,6 +910,63 @@ impl PersonState {
             }),
         }
     }
+
+    /// Every field change time the record's state carries.
+    fn change_times(&self) -> Vec<u64> {
+        match self {
+            Self::TitleState {
+                state: Some(state), ..
+            } => state.changed_at_ms.all().into_iter().flatten().collect(),
+            Self::Review {
+                state: Some(state), ..
+            } => state.changed_at_ms.into_iter().collect(),
+            Self::TitleState { state: None, .. }
+            | Self::Review { state: None, .. }
+            | Self::Progress { .. }
+            | Self::Bookmark { .. }
+            | Self::Follow { .. }
+            | Self::Exclusion { .. }
+            | Self::Held { .. }
+            | Self::Notified { .. }
+            | Self::Wish { .. } => Vec::new(),
+        }
+    }
+
+    /// Lowers every field change time past `max_ms` to it: a record's
+    /// fields cannot have changed after its version, and
+    /// [`person_records_problem`] refuses one that says so.
+    pub fn cap_change_times(&mut self, max_ms: u64) {
+        let cap = |time: &mut Option<u64>| *time = time.map(|at| at.min(max_ms));
+        match self {
+            Self::TitleState {
+                state: Some(state), ..
+            } => state.changed_at_ms.all_mut().into_iter().for_each(cap),
+            Self::Review {
+                state: Some(state), ..
+            } => cap(&mut state.changed_at_ms),
+            Self::TitleState { state: None, .. }
+            | Self::Review { state: None, .. }
+            | Self::Progress { .. }
+            | Self::Bookmark { .. }
+            | Self::Follow { .. }
+            | Self::Exclusion { .. }
+            | Self::Held { .. }
+            | Self::Notified { .. }
+            | Self::Wish { .. } => {}
+        }
+    }
+}
+
+/// True for a review's text: not empty, at most [`MAX_REVIEW_TEXT_BYTES`],
+/// no surrounding whitespace, and no control character but line breaks and
+/// tabs.
+fn is_review_text(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= MAX_REVIEW_TEXT_BYTES
+        && text.trim() == text
+        && !text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
 }
 
 /// True when `text` is at most `max` bytes with no control character and
@@ -754,7 +991,8 @@ pub struct PersonRecord {
 /// Why a batch of records is refused, or `None` when it holds: at most
 /// [`MAX_PERSON_RECORDS`] records, each well formed with a version whose
 /// origin is well formed and whose time leads `now_ms` by at most
-/// [`MAX_HLC_LEAD_MS`], and no person, kind and key named twice.
+/// [`MAX_HLC_LEAD_MS`], no field changed later than its record's version,
+/// and no person, kind and key named twice.
 #[must_use]
 pub fn person_records_problem(records: &[PersonRecord], now_ms: u64) -> Option<&'static str> {
     if records.len() > MAX_PERSON_RECORDS {
@@ -770,6 +1008,14 @@ pub fn person_records_problem(records: &[PersonRecord], now_ms: u64) -> Option<&
         }
         if let Some(problem) = record.record.problem() {
             return Some(problem);
+        }
+        if record
+            .record
+            .change_times()
+            .into_iter()
+            .any(|at| at > record.hlc.ms)
+        {
+            return Some("change_ahead");
         }
         let Some(key) = record.record.key() else {
             return Some("empty_reference");
@@ -889,6 +1135,7 @@ mod tests {
                     position_ms: 10,
                     duration_ms: Some(20),
                     finished: false,
+                    language: None,
                 }),
             },
         };
@@ -917,15 +1164,27 @@ mod tests {
             record: PersonState::TitleState {
                 work: asin("B0001"),
                 state: Some(TitleState {
-                    finished: true,
                     rating_overall: Some(51),
-                    rating_performance: None,
-                    rating_story: None,
-                    tags: Vec::new(),
+                    ..blank_title_state()
                 }),
             },
         };
         assert_eq!(person_records_problem(&[rating], 1), Some("bad_rating"));
+    }
+
+    /// A title state with nothing set.
+    fn blank_title_state() -> TitleState {
+        TitleState {
+            finished: false,
+            rating_overall: None,
+            rating_performance: None,
+            rating_story: None,
+            tags: Vec::new(),
+            reading_status: None,
+            started_on: None,
+            finished_on: None,
+            changed_at_ms: TitleChangeTimes::default(),
+        }
     }
 
     /// One record of `state` at version 1.
@@ -1096,11 +1355,8 @@ mod tests {
             one(PersonState::TitleState {
                 work: asin("B0001"),
                 state: Some(TitleState {
-                    finished: false,
-                    rating_overall: None,
-                    rating_performance: None,
-                    rating_story: None,
                     tags,
+                    ..blank_title_state()
                 }),
             })
         };
@@ -1141,6 +1397,122 @@ mod tests {
             parse_person_records(&huge, 1),
             Err(PersonBatchError::TooLarge)
         );
+    }
+
+    #[test]
+    fn a_position_names_a_normalized_language() {
+        let progress = |language: &str| {
+            one(PersonState::Progress {
+                edition: asin("B0001"),
+                state: Some(ProgressState {
+                    position_ms: 10,
+                    duration_ms: Some(20),
+                    finished: false,
+                    language: Some(language.into()),
+                }),
+            })
+        };
+        for code in ["en", "fil"] {
+            assert_eq!(person_records_problem(&progress(code), 1), None);
+        }
+        for code in ["", "e", "EN", "en-US", "engl", "é"] {
+            assert_eq!(
+                person_records_problem(&progress(code), 1),
+                Some("bad_language"),
+                "{code:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn reading_days_are_real_days_and_changes_never_follow_the_version() {
+        for day in ["2024-02-29", "2000-02-29", "0001-01-01", "9999-12-31"] {
+            assert!(is_calendar_day(day), "{day}");
+        }
+        for day in [
+            "2023-02-29",
+            "1900-02-29",
+            "2026-04-31",
+            "2026-13-01",
+            "2026-00-10",
+            "2026-01-00",
+            "0000-01-01",
+            "2026-1-01",
+            "2026/01/01",
+            "+026-01-01",
+            "",
+        ] {
+            assert!(!is_calendar_day(day), "{day}");
+        }
+        let state = |state: TitleState| PersonState::TitleState {
+            work: asin("B0001"),
+            state: Some(state),
+        };
+        let dated = state(TitleState {
+            started_on: Some("2026-02-30".into()),
+            ..blank_title_state()
+        });
+        assert_eq!(person_records_problem(&one(dated), 1), Some("bad_day"));
+        let mut ahead = state(TitleState {
+            reading_status: Some(ReadingStatus::Reading),
+            changed_at_ms: TitleChangeTimes {
+                finished: Some(1),
+                reading_status: Some(2),
+                ..TitleChangeTimes::default()
+            },
+            ..blank_title_state()
+        });
+        assert_eq!(
+            person_records_problem(&one(ahead.clone()), 1),
+            Some("change_ahead")
+        );
+        ahead.cap_change_times(1);
+        assert_eq!(person_records_problem(&one(ahead), 1), None);
+    }
+
+    #[test]
+    fn a_review_has_plain_bounded_text() {
+        let review = |title: Option<&str>, text: &str| PersonState::Review {
+            work: asin("B0001"),
+            state: Some(ReviewState {
+                title: title.map(str::to_string),
+                text: text.into(),
+                post_to_store: true,
+                changed_at_ms: None,
+            }),
+        };
+        let check = |state: PersonState| person_records_problem(&one(state), 1);
+        assert_eq!(check(review(Some("Loved it"), "Line one\n\n\tTwo")), None);
+        let longest = "x".repeat(MAX_REVIEW_TEXT_BYTES);
+        assert_eq!(check(review(None, &longest)), None);
+        assert_eq!(
+            check(review(None, &format!("{longest}x"))),
+            Some("bad_review")
+        );
+        for text in ["", " padded", "bell\u{7}"] {
+            assert_eq!(check(review(None, text)), Some("bad_review"), "{text:?}");
+        }
+        let long_title = "x".repeat(MAX_REVIEW_TITLE_BYTES + 1);
+        for title in ["", "two\nlines", long_title.as_str()] {
+            assert_eq!(check(review(Some(title), "ok")), Some("bad_title"));
+        }
+        let mut ahead = review(None, "ok");
+        if let PersonState::Review {
+            state: Some(state), ..
+        } = &mut ahead
+        {
+            state.changed_at_ms = Some(9);
+        }
+        assert_eq!(check(ahead.clone()), Some("change_ahead"));
+        ahead.cap_change_times(1);
+        assert_eq!(check(ahead), None);
+        let gone = PersonState::Review {
+            work: asin("B0001"),
+            state: None,
+        };
+        assert!(gone.is_tombstone());
+        assert_eq!(gone.kind(), PersonKind::Review);
+        assert_eq!(check(gone), None);
     }
 
     #[test]

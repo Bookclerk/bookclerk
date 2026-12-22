@@ -11,7 +11,9 @@
  */
 
 import type { DashboardEnv, Env } from "../env.ts";
+import { parseRecords } from "../sealed-meta.ts";
 import {
+  LIST_LIMIT,
   SEALED_ID,
   SEALED_KINDS,
   listSealed,
@@ -120,8 +122,17 @@ export async function sealedFetch(
       sealedReportsPage({
         member,
         repository,
+        now,
+        truncated: rows.length >= LIST_LIMIT,
+        kinds: Object.entries(SEALED_KINDS).map(([kind, k]) => ({
+          kind,
+          label: k.label,
+          lifetime: k.lifetime,
+          advisories: k.tracksAdvisories,
+        })),
         reports: rows.map((r) => ({
           id: r.id,
+          kind: r.kind,
           label: Object.hasOwn(SEALED_KINDS, r.kind)
             ? (SEALED_KINDS[r.kind]?.label ?? r.kind)
             : r.kind,
@@ -132,6 +143,7 @@ export async function sealedFetch(
           size: Number(r.size),
           created_at: Number(r.created_at),
           expires_at: Number(r.expires_at),
+          records: parseRecords(r.records),
         })),
       }),
     );

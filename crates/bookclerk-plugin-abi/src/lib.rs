@@ -114,9 +114,11 @@ pub mod notifications;
 pub mod observability;
 pub mod origin;
 pub mod package_version;
+pub mod personal_state;
 mod plugin_migration;
 pub mod provision;
 pub mod quality_offers;
+mod reply_size;
 mod roles;
 mod rpc;
 mod rpc_types;
@@ -267,7 +269,7 @@ pub use db_rpc::{
 };
 pub use db_stream::{
     decode_execute_stream, encode_execute_stream, encode_execute_stream_error, encode_rows_frames,
-    ExecuteStream, ExecuteStreamBody, ExecuteStreamDecoder, ExecuteStreamFrame,
+    ExecuteFrameMeter, ExecuteStream, ExecuteStreamBody, ExecuteStreamDecoder, ExecuteStreamFrame,
     ExecuteStreamLimits, FINAL_ERR_ALLOWANCE_BYTES, STREAM_FRAME_TARGET_BYTES,
 };
 pub use db_stream_pipe::{
@@ -280,6 +282,8 @@ pub use entity_listing::{
     EntityListingError, ProfileField, MAX_ENTITY_DESCRIPTION_BYTES, MAX_ENTITY_NAME_BYTES,
     MAX_ENTITY_PAGE, MAX_ENTITY_URL_BYTES,
 };
+pub use reply_size::ReplySizeMeter;
+
 pub use features::{
     negotiate_rpc_features, RpcFeature, FEATURE_SCALAR_LIMITS, FEATURE_STORAGE_CHANGES,
     FEATURE_STORAGE_CHECKED_WRITE, FEATURE_STORAGE_CONDITIONAL_WRITE,
@@ -314,11 +318,12 @@ pub use limits::{
     MAX_NOTIFICATION_TITLE_BYTES, MAX_NOTIFIER_ADDRESS_BYTES, MAX_OBSERVABILITY_BATCH_BYTES,
     MAX_OBSERVABILITY_HOT_ROWS_BYTES, MAX_OBSERVABILITY_HOT_SKIP_KEYS,
     MAX_OBSERVABILITY_MESSAGE_BYTES, MAX_OBSERVABILITY_QUERY_COLUMNS,
-    MAX_OBSERVABILITY_QUERY_EXTRA_TABLES, MAX_OBSERVABILITY_QUERY_REPLY_BYTES,
-    MAX_OBSERVABILITY_QUERY_ROWS, MAX_OBSERVABILITY_QUERY_SKIP_KEYS,
-    MAX_OBSERVABILITY_QUERY_SQL_BYTES, MAX_OBSERVABILITY_RETRY_AFTER_MS, MAX_ORIGIN_HEADERS,
-    MAX_ORIGIN_HEADER_BYTES, MAX_ORIGIN_REFUSAL_BODY_BYTES, MAX_ORIGIN_SOCKETS_PER_INSTANCE,
-    MAX_ORIGIN_TARGET_BYTES, MAX_PLUGIN_MIGRATION_OPS, MAX_PLUGIN_MIGRATION_REGISTRATION_BYTES,
+    MAX_OBSERVABILITY_QUERY_EXTRA_TABLES, MAX_OBSERVABILITY_QUERY_PAGED_OUT_KEYS,
+    MAX_OBSERVABILITY_QUERY_REPLY_BYTES, MAX_OBSERVABILITY_QUERY_ROWS,
+    MAX_OBSERVABILITY_QUERY_SKIP_KEYS, MAX_OBSERVABILITY_QUERY_SQL_BYTES,
+    MAX_OBSERVABILITY_RETRY_AFTER_MS, MAX_ORIGIN_HEADERS, MAX_ORIGIN_HEADER_BYTES,
+    MAX_ORIGIN_REFUSAL_BODY_BYTES, MAX_ORIGIN_SOCKETS_PER_INSTANCE, MAX_ORIGIN_TARGET_BYTES,
+    MAX_PLUGIN_MIGRATION_OPS, MAX_PLUGIN_MIGRATION_REGISTRATION_BYTES,
     MAX_PLUGIN_MIGRATION_TOTAL_OPS, MAX_PROVISION_SECRETS, MAX_PROVISION_SECRET_BYTES,
     MAX_PROVISION_SETTINGS_BYTES, MAX_PROVISION_SUMMARY_LINES, MAX_PROVISION_SUMMARY_LINE_BYTES,
     MAX_PROVISION_TOKEN_BYTES, MAX_REFRESHED_CREDENTIAL_BYTES, MAX_SCALAR_BYTES,
@@ -355,6 +360,15 @@ pub use metadata_passages::{
 };
 pub use network_grant::{
     NetworkGrant, SettingGrantState, SettingNetworkGrant, MAX_NETWORK_GRANT_ENTRIES,
+};
+pub use personal_state::{
+    any_personal_field, decode_read_personal_state_bytes, decode_write_personal_state_bytes,
+    encode_read_personal_state_bytes, encode_write_personal_state_bytes,
+    is_valid_personal_product_id, is_valid_reading_day, validate_read_personal_state,
+    validate_write_personal_state, PersonalStateField, PersonalStateReplyError,
+    MAX_PERSONAL_OUTCOME_TEXT_BYTES, MAX_PERSONAL_PRODUCT_ID_BYTES, MAX_PERSONAL_STATE_BATCH,
+    MAX_PERSONAL_STORE_REF_BYTES, MAX_PERSONAL_TIMELINE_MS, MAX_PERSONAL_TITLE_IDENTIFIERS,
+    MAX_RATING_STEPS, MAX_REVIEW_TEXT_BYTES, MAX_REVIEW_TITLE_BYTES, MAX_STAR_RATING,
 };
 pub use quality_offers::{
     decode_quality_offers_bytes, encode_quality_offers_bytes, validate_quality_offers, OfferField,

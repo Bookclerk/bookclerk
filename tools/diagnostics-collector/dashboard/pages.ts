@@ -211,16 +211,38 @@ export type SealedListRow = {
   created_at: number;
   /** When it is deleted, Unix ms. */
   expires_at: number;
+  /** Its kind, a key of `SEALED_KINDS`. */
+  kind: string;
+  /** Advisories it backs, as the cron last read them (fuzz triage only). */
+  records: { ghsa: string; state: string }[];
+};
+
+/** One kind of report, as the list groups them. */
+export type SealedKindSection = {
+  /** Kind name. */
+  kind: string;
+  /** What its reports hold. */
+  label: string;
+  /** When they are deleted, in a sentence. */
+  lifetime: string;
+  /** True to show the advisories each report backs. */
+  advisories: boolean;
 };
 
 /** Query results for the sealed CI reports list. */
 export type SealedReportsData = {
   /** The signed-in maintainer. */
   member: Member;
-  /** `owner/name`, for links to workflow runs. */
+  /** `owner/name`, for links to workflow runs and advisories. */
   repository: string;
+  /** The kinds, in the order the page shows them. */
+  kinds: SealedKindSection[];
   /** Unexpired reports, newest first. */
   reports: SealedListRow[];
+  /** True when the list hit its row limit, so older reports are not shown. */
+  truncated: boolean;
+  /** Unix ms, for "in N days". */
+  now: number;
 };
 
 /** Stack order and color class for known triggers; others draw as "other". */
@@ -271,34 +293,69 @@ ${p.script === false ? "" : html`<script src="${ASSET_URLS["dashboard.js"]}" def
 }
 
 /**
- * The maintainers' list of sealed CI reports: private output of the
- * scheduled fuzzing and OSV advisory workflows, each with its run and a
- * download link (see dashboard/sealed.ts).
+ * When a sealed report is deleted, with the year, and how far off that is.
  *
- * @param d - Rows and the signed-in maintainer.
+ * @param expiresAt - Unix ms.
+ * @param now - Unix ms.
+ * @returns `2027-03-14 (in 88 days)`, `(today)` within a day.
+ */
+export function sealedDeletion(expiresAt: number, now: number): string {
+  if (!Number.isFinite(expiresAt)) return "";
+  const days = Math.floor((expiresAt - now) / 86_400_000);
+  const when = days < 1 ? "today" : days === 1 ? "in 1 day" : `in ${days} days`;
+  return `${isoTime(expiresAt).slice(0, 10)} (${when})`;
+}
+
+/**
+ * The maintainers' list of sealed CI reports: private output of the
+ * scheduled fuzzing and OSV advisory workflows, one panel per kind with
+ * how long its reports are kept, each report with its run, its deletion
+ * date and a download link, and for fuzz triage the advisories it backs
+ * (see dashboard/sealed.ts).
+ *
+ * @param d - Rows, kinds and the signed-in maintainer.
  * @returns The document.
  */
 export function sealedReportsPage(d: SealedReportsData): SafeHtml {
+  const advisoryLink = (r: { ghsa: string; state: string }): SafeHtml =>
+    html`${externalLink(`https://github.com/${d.repository}/security/advisories/${r.ghsa}`, r.ghsa, "quiet mono")} <span class="fine">${r.state}</span>`;
+  const section = (k: SealedKindSection): SafeHtml => {
+    const rows = d.reports.filter((r) => r.kind === k.kind);
+    const cols = k.advisories ? 7 : 6;
+    return html`<section class="panel"><h2>${k.label} <span class="note">${rows.length === 1 ? "1 report" : `${fmtInt(rows.length)} reports`}</span></h2>
+        <p class="fine">${k.lifetime}</p>
+        <div class="tbl stack" tabindex="0"><table><thead><tr><th>Report</th><th>Workflow run</th><th>Branch</th><th class="r">Size</th><th>Uploaded</th><th>Deleted</th>${k.advisories ? html`<th>Advisories</th>` : ""}</tr></thead><tbody>${
+          rows.length
+            ? rows.map(
+                (r) => html`<tr>
+                <td data-label="Report"><a href="/sealed/${r.id}" download><b>Download</b></a> <span class="mono fine">${r.id.slice(0, 8)}</span></td>
+                <td data-label="Workflow run">${externalLink(`https://github.com/${d.repository}/actions/runs/${r.run_id}/attempts/${r.run_attempt}`, `${r.workflow.replace(/^\.github\/workflows\//, "")} #${r.run_id}`, "quiet")}</td>
+                <td class="mono" data-label="Branch">${r.ref.replace(/^refs\/heads\//, "")}</td>
+                <td class="r num" data-label="Size">${fmtInt(r.size)} B</td>
+                <td class="num" data-label="Uploaded">${fmtTime(r.created_at)} UTC</td>
+                <td class="num" data-label="Deleted">${sealedDeletion(r.expires_at, d.now)}</td>${
+                  k.advisories
+                    ? html`<td data-label="Advisories">${
+                        r.records.length
+                          ? r.records.map((x, i) => html`${i ? ", " : ""}${advisoryLink(x)}`)
+                          : html`<span class="fine">not checked yet</span>`
+                      }</td>`
+                    : ""
+                }</tr>`,
+              )
+            : html`<tr><td colspan="${cols}" class="empty">None kept right now.</td></tr>`
+        }</tbody></table></div>
+      </section>`;
+  };
   return layout({
     title: "Sealed reports",
     member: d.member,
     body: html`<div class="wrap">
       <div class="toolbar"><h1>Sealed CI reports</h1></div>
-      <section class="panel"><h2>Private workflow output <span class="note">maintainers only; each download is logged</span></h2>
-        <div class="tbl stack" tabindex="0"><table><thead><tr><th>Report</th><th>Workflow run</th><th>Branch</th><th class="r">Size</th><th>Uploaded</th><th>Deleted</th></tr></thead><tbody>${
-          d.reports.length
-            ? d.reports.map(
-                (r) => html`<tr>
-                <td data-label="Report"><a href="/sealed/${r.id}" download><b>${r.label}</b></a> <span class="mono fine">${r.id.slice(0, 8)}</span></td>
-                <td data-label="Workflow run">${externalLink(`https://github.com/${d.repository}/actions/runs/${r.run_id}/attempts/${r.run_attempt}`, `${r.workflow.replace(/^\.github\/workflows\//, "")} #${r.run_id}`, "quiet")}</td>
-                <td class="mono" data-label="Branch">${r.ref.replace(/^refs\/heads\//, "")}</td>
-                <td class="r num" data-label="Size">${fmtInt(r.size)} B</td>
-                <td class="num" data-label="Uploaded">${fmtTime(r.created_at)} UTC</td>
-                <td class="num" data-label="Deleted">${fmtDay(r.expires_at)}</td></tr>`,
-              )
-            : html`<tr><td colspan="6" class="empty">No sealed reports are kept right now.</td></tr>`
-        }</tbody></table></div>
-      </section></div>`,
+      <p class="fine">Private workflow output, kept only while a maintainer may need it. Maintainers only; each download is logged.${
+        d.truncated ? " Only the newest reports are listed: older ones are kept but not shown." : ""
+      }</p>
+      ${d.kinds.map(section)}</div>`,
   });
 }
 

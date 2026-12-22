@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use bookclerk_config::Config;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     effective_node_labels, list_enrollment_links, list_node_statuses, list_nodes, load_node,
     load_node_runtime, mint_enrollment_link, revoke_enrollment_link, revoke_node_credential,
     set_node_labels, set_node_owner, update_node_runtime, BranchRelationship, ConfigActor,
@@ -196,17 +196,14 @@ async fn invite_origin(config: &Config, store: &bookclerk_library::LibraryStore)
         .map(str::to_owned);
     let ingress = match configured {
         Some(_) => None,
-        None => bookclerk_library::control_plane::ingress_settings(store)
+        None => bookclerk_control_plane::ingress_settings(store)
             .await
             .ok()
             .and_then(|settings| settings.serving_origin().map(str::to_owned)),
     };
     match configured.or(ingress) {
         Some(origin) => (origin.trim_end_matches('/').to_string(), true),
-        None => (
-            format!("http://localhost:{}", config.daemon.listen.ui_port()),
-            false,
-        ),
+        None => (config.daemon.listen.localhost_origin(), false),
     }
 }
 
@@ -694,13 +691,13 @@ mod tests {
     use bookclerk_library::{LibraryStore, UserRole};
 
     use super::{
-        cache_line, heartbeat_lines, invite_spki_pin, parse_ttl, relationship_text, resolve_user,
-        NodeKind,
+        cache_line, heartbeat_lines, invite_origin, invite_spki_pin, parse_ttl, relationship_text,
+        resolve_user, NodeKind,
     };
 
     #[test]
     fn the_cache_line_shows_use_budget_and_last_sweep() {
-        let mut status = bookclerk_library::control_plane::NodeStatus {
+        let mut status = bookclerk_control_plane::NodeStatus {
             node_id: "node-a".into(),
             incarnation: "i".into(),
             started_at: String::new(),
@@ -715,7 +712,7 @@ mod tests {
             cpu_used_millicores: None,
             memory_available_bytes: None,
             files_dir_free_bytes: None,
-            reserved: bookclerk_library::control_plane::GuestReservation::default(),
+            reserved: bookclerk_control_plane::GuestReservation::default(),
             running_guests: 0,
             availability_ppm: 1_000_000,
             online_since_ms: 0,
@@ -804,6 +801,21 @@ mod tests {
         // Other modes carry no pin and need none.
         std::fs::write(&config_path, "").unwrap();
         assert_eq!(invite_spki_pin(&load()).unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn invites_without_an_origin_name_the_loopback_binds_port() {
+        let store = LibraryStore::from_connection(
+            bookclerk_plugin_database_sqlite::open_memory()
+                .await
+                .expect("sqlite memory"),
+        );
+        let mut config = bookclerk_config::Config::default();
+        config.daemon.listen = "192.168.1.5:9000,127.0.0.1:8787".into();
+        assert_eq!(
+            invite_origin(&config, &store).await,
+            ("http://localhost:8787".to_string(), false)
+        );
     }
 
     #[tokio::test]

@@ -90,7 +90,6 @@ import {
   ApiError,
   availableThroughLabel,
   inLibraryLabel,
-  type AuthRole,
   type BranchAvailability,
   type CatalogSearchHit,
   type CatalogSortDir,
@@ -250,17 +249,15 @@ function parseSortKey(raw: string | undefined): CatalogSortKey {
 /**
  * Discover view — recommendation shelves and catalog search.
  *
- * @param props - Logout handler, nav props, and optional session role.
+ * @param props - Logout handler and nav props.
  */
 export function DiscoverPage({
   onLogout,
   nav,
-  role,
   library,
 }: {
   onLogout: () => void;
   nav: AppNavProps;
-  role?: AuthRole;
   /** What the viewer may do with a title the library holds, in its dialog. */
   library?: LibraryActions;
 }) {
@@ -864,7 +861,7 @@ export function DiscoverPage({
   }, []);
 
   async function onSignOut() {
-    await signOut(role);
+    await signOut();
     onLogout();
   }
 
@@ -1378,8 +1375,9 @@ export function DiscoverPage({
 
               {seeAll ? (
                 <ShelfSeeAll
-                  // Refresh that shows newer shelves reloads the open shelf too.
-                  key={`${seeAll}@${feed.computed_at ?? ""}`}
+                  // Refresh that shows newer shelves reloads the open shelf
+                  // too, and so does a change in what the viewer may see.
+                  key={`${seeAll}@${feed.computed_at ?? ""}@${feed.visibility ?? ""}`}
                   shelfId={seeAll}
                   fallbackTitle={feed.shelves.find((s) => s.id === seeAll)?.title}
                   wishlist={wishlist}
@@ -1483,12 +1481,14 @@ function AvailableThrough({
  */
 function InLibrary({
   copy,
+  languages,
   className,
 }: {
   copy: LibraryCopy | null | undefined;
+  languages?: string[];
   className?: string;
 }) {
-  const label = inLibraryLabel(copy);
+  const label = inLibraryLabel(copy, languages);
   if (!label) return null;
   return (
     <p className={cn("flex items-center gap-1 font-medium text-teal-text", className)}>
@@ -1547,7 +1547,11 @@ function ResultRow({
             {secondaryFacts.join(" · ")}
           </p>
         ) : null}
-        <InLibrary copy={title.in_library} className="mt-0.5 text-xs" />
+        <InLibrary
+          copy={title.in_library}
+          languages={title.library_languages}
+          className="mt-0.5 text-xs"
+        />
         <AvailableThrough through={title.available_through} className="mt-0.5 text-xs" />
         {uniqueSources.length > 0 || shownGenres.length > 0 ? (
           <div className="mt-1.5 flex items-center gap-1.5 overflow-hidden">

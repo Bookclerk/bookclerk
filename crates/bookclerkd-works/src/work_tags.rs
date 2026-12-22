@@ -11,7 +11,7 @@ use std::sync::Arc;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use bookclerk_library::control_plane::AdminControl;
+use bookclerk_control_plane::AdminControl;
 use bookclerk_library::{LibraryError, WorkTag, WorkTagsBody};
 use serde::Serialize;
 
@@ -86,6 +86,7 @@ fn store_error(route: &str, err: LibraryError) -> TagError {
 #[utoipa::path(
     get,
     path = "/api/library/works/{id}/tags",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::ADMINISTRATORS_RULE))),
     params(("id" = String, Path, description = "A top-level work id.")),
     responses(
         (status = 200, description = "The work's tags.", body = WorkTagsJson),
@@ -95,8 +96,7 @@ fn store_error(route: &str, err: LibraryError) -> TagError {
         (status = 500, description = "The tags could not be read.", body = ErrorMessage, example = json!({"error": "the library tags could not be read or saved"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn get_work_tags(
+pub(crate) async fn get_work_tags(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -118,6 +118,7 @@ pub async fn get_work_tags(
 #[utoipa::path(
     put,
     path = "/api/library/works/{id}/tags",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::SWITCHED_ADMINISTRATORS_RULE))),
     params(("id" = String, Path, description = "A top-level work id.")),
     request_body = WorkTagsBody,
     responses(
@@ -129,8 +130,7 @@ pub async fn get_work_tags(
         (status = 500, description = "The tags could not be saved.", body = ErrorMessage, example = json!({"error": "the library tags could not be read or saved"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn put_work_tags(
+pub(crate) async fn put_work_tags(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,

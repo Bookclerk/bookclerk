@@ -17,7 +17,6 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
 use super::notifications::fenced;
 use super::LibraryStore;
-use crate::control_plane::batch;
 use crate::entities::{
     account_mail, account_mail_settings, email_verifications, jobs, password_resets, users,
 };
@@ -31,6 +30,7 @@ use crate::notifications::{
     VerifyEmailToken, ACCOUNT_MAIL_RETENTION_DAYS, EMAIL_VERIFICATION_HOURS, INVITE_DAYS,
     PASSWORD_RESET_MINUTES,
 };
+use crate::store_support::batch;
 use crate::token_hash::hash_token;
 use crate::NotifyQueueLimits;
 
@@ -845,8 +845,8 @@ impl LibraryStore {
             // The update runs before the delete so it still sees the row:
             // a second use of the same link finds it gone.
             statements.swap(0, 1);
-            statements.push(crate::control_plane::bump_if_any(
-                crate::control_plane::LiveTopic::Users,
+            statements.push(crate::store_support::bump_if_any(
+                crate::store_support::LiveTopic::Users,
                 batch::query(
                     "SELECT 1 FROM users WHERE id = ? AND email_verified_at = ?",
                     vec![batch::int(row.user_id), batch::text(&now.to_rfc3339())],
@@ -889,8 +889,8 @@ impl LibraryStore {
                             batch::text(email),
                         ],
                     ),
-                    crate::control_plane::bump_if_any(
-                        crate::control_plane::LiveTopic::Users,
+                    crate::store_support::bump_if_any(
+                        crate::store_support::LiveTopic::Users,
                         batch::query(
                             "SELECT 1 FROM users WHERE id = ? AND email_verified_at = ?",
                             vec![batch::int(user_id), batch::text(&now)],

@@ -25,7 +25,7 @@
 use std::collections::BTreeSet;
 
 use bookclerk_archive::EntryPath;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     parse_upload_manifest, parse_upload_offset, MemberSpec, MAX_BATCH_FILES,
 };
 use serde::de::{Deserializer as _, MapAccess, SeqAccess, Visitor};

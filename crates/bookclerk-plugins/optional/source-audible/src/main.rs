@@ -11,9 +11,10 @@ use bookclerk_plugin_sdk::{
     ListSeriesParams, LoginCompleteParams, LoginParams, LoginResult, LoginStartResult, PlainFetch,
     PluginDescribe, PluginError, PluginWorker, PortalAuthMode, PurchaseHint, PurchaseHintParams,
     PurchaseHintResult, PurchaseHintsParams, QualityOffersParams, QualityOffersResult,
-    RefreshCredentialsParams, RefreshCredentialsResult, RevokeAccountParams, ScalarLimits,
-    ScanPage, ScanParams, SearchCatalogParams, SignInRequest, SignInResponse,
-    FEATURE_SCALAR_LIMITS, PRODUCT_API_VERSION,
+    ReadPersonalStateParams, ReadPersonalStateResult, RefreshCredentialsParams,
+    RefreshCredentialsResult, RevokeAccountParams, ScalarLimits, ScanPage, ScanParams,
+    SearchCatalogParams, SignInRequest, SignInResponse, WritePersonalStateParams,
+    WritePersonalStateResult, FEATURE_SCALAR_LIMITS, PRODUCT_API_VERSION,
 };
 use bookclerk_plugin_source_audible::catalog;
 use bookclerk_storefront::abi::{credentials_from_bytes, expand_seed_from_params};
@@ -63,6 +64,13 @@ impl PluginWorker for AudibleRoot {
                 related_listing: true,
                 // No feeds yet; a store bestseller feed is a later change.
                 feeds: false,
+                // Personal state: all four fields read; the position is
+                // not written until the sidecar write is checked live.
+                personal_reads: bookclerk_plugin_source_audible::personal_reads(),
+                personal_writes: bookclerk_plugin_source_audible::personal_writes(),
+                // Whole stars, with performance and story rated apart.
+                rating_scale: bookclerk_plugin_source_audible::rating_scale(),
+                ..CatalogCapabilities::default()
             },
             ..PluginDescribe::default()
         })
@@ -159,6 +167,20 @@ impl ContentSourceRole for AudibleContentSource {
         )
         .await
         .map_err(fetch_error)
+    }
+
+    async fn read_personal_state(
+        &self,
+        params: ReadPersonalStateParams,
+    ) -> Result<ReadPersonalStateResult, PluginError> {
+        bookclerk_plugin_source_audible::guest_read_personal_state(&params).await
+    }
+
+    async fn write_personal_state(
+        &self,
+        params: WritePersonalStateParams,
+    ) -> Result<WritePersonalStateResult, PluginError> {
+        bookclerk_plugin_source_audible::guest_write_personal_state(&params).await
     }
 
     async fn quality_offers(

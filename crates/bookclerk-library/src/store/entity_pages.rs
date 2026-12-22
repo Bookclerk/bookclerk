@@ -542,8 +542,10 @@ impl LibraryStore {
     }
 
     /// Wants `keys` listed again when they never were or were last listed
-    /// before `stale_before`: a missing row is made, and a stale one reads
-    /// as never listed, so the store's next catalog fill lists it.
+    /// before `stale_before`: a missing row is made, and a stale one is
+    /// marked wanted after its last listing, so the store's next catalog
+    /// fill lists it. The stored text stays readable until a fill replaces
+    /// it, also when that fill fails.
     ///
     /// # Arguments
     ///
@@ -564,6 +566,7 @@ impl LibraryStore {
         now: DateTime<Utc>,
         stale_before: DateTime<Utc>,
     ) -> Result<BTreeSet<String>> {
+        use sea_orm::sea_query::ExprTrait as _;
         let mut due = BTreeSet::new();
         let wanted_at = now.to_rfc3339();
         for key in keys {
@@ -595,13 +598,10 @@ impl LibraryStore {
             .exec_without_returning(&self.db)
             .await
             .map_err(LibraryError::from_db_err)?;
-            // A listing older than the cutoff reads as never listed; a
-            // fresh one (or one a concurrent fill just wrote) is kept.
-            let cleared = store_entities::Entity::update_many()
-                .col_expr(
-                    store_entities::Column::FilledAt,
-                    Expr::value(None::<String>),
-                )
+            // A listing older than the cutoff is wanted again; a fresh one
+            // (or one a concurrent fill just wrote) is not, and one wanted
+            // already keeps its place in the queue.
+            store_entities::Entity::update_many()
                 .col_expr(
                     store_entities::Column::WantedAt,
                     Expr::value(wanted_at.clone()),
@@ -611,20 +611,24 @@ impl LibraryStore {
                 .filter(store_entities::Column::Marketplace.eq(id.2.clone()))
                 .filter(store_entities::Column::Value.eq(id.3.clone()))
                 .filter(store_entities::Column::FilledAt.lt(stale_before.to_rfc3339()))
+                .filter(
+                    Expr::col(store_entities::Column::WantedAt)
+                        .lte(Expr::col(store_entities::Column::FilledAt)),
+                )
                 .exec(&self.db)
                 .await
                 .map_err(LibraryError::from_db_err)?;
-            let never = store_entities::Entity::find()
+            let waiting = store_entities::Entity::find()
                 .filter(store_entities::Column::Kind.eq(id.0))
                 .filter(store_entities::Column::Scheme.eq(id.1))
                 .filter(store_entities::Column::Marketplace.eq(id.2))
                 .filter(store_entities::Column::Value.eq(id.3))
-                .filter(store_entities::Column::FilledAt.is_null())
+                .filter(super::store_entities::awaits_listing())
                 .one(&self.db)
                 .await
                 .map_err(LibraryError::from_db_err)?
                 .is_some();
-            if cleared.rows_affected > 0 || never {
+            if waiting {
                 due.insert(key.scheme.clone());
             }
         }
@@ -1202,7 +1206,3 @@ fn people_of_held(role: PersonRole, scope: Option<&WorkScope>) -> SelectStatemen
         .cond_where(credited_on_held(scope))
         .to_owned()
 }
-
-#[cfg(test)]
-#[path = "entity_pages_tests.rs"]
-mod tests;

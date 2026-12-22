@@ -33,7 +33,7 @@
 
 use std::collections::BTreeMap;
 
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     parse_setting_text, PluginInstanceConfigV1, SettingCell, SettingValue,
 };
 use bookclerk_plugin_abi::SettingsSchema;

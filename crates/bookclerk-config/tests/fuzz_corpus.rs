@@ -1,7 +1,7 @@
 //! Replays the checked-in `bookclerk-config` fuzz corpora (`cache_settings`,
 //! `traceparent`,
 //! `destination_id`, `diagnostics_submit_reply`, `diagnostics_lookup_reply`,
-//! `intake_settings`, `relayed_log_line` and others) through their shared
+//! `intake_settings`, `output_languages`, `relayed_log_line` and others) through their shared
 //! oracles, so ordinary CI checks every seed
 //! (`docs/adr/untrusted-input-fuzzing.md`).
 
@@ -30,6 +30,10 @@ mod destination_id_oracle;
 /// The `output_copies` oracle, shared with the fuzz target.
 #[path = "../../../fuzz/oracles/output_copies.rs"]
 mod output_copies_oracle;
+
+/// The `output_languages` oracle, shared with the fuzz target.
+#[path = "../../../fuzz/oracles/output_languages.rs"]
+mod output_languages_oracle;
 
 /// The `diagnostics_submit_reply` oracle, shared with the fuzz target.
 #[path = "../../../fuzz/oracles/diagnostics_submit_reply.rs"]
@@ -148,6 +152,19 @@ fn fuzz_corpus_output_copies_holds_invariants() {
         checked += 1;
     }
     assert!(checked > 0, "no output_copies seed");
+}
+
+/// Mirrors `fuzz/fuzz_targets/output_languages.rs` with the shared oracle.
+// Test code: a missing corpus file is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn fuzz_corpus_output_languages_holds_invariants() {
+    let mut checked = 0;
+    for path in corpus_files("output_languages") {
+        output_languages_oracle::check(&std::fs::read(&path).expect("read"));
+        checked += 1;
+    }
+    assert!(checked > 0, "no output_languages seed");
 }
 
 /// Mirrors `fuzz/fuzz_targets/intake_settings.rs` with the shared oracle.

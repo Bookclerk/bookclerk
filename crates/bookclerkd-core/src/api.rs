@@ -360,7 +360,7 @@ pub async fn caller_sees_prices(state: &AppState, headers: &HeaderMap) -> bool {
     crate::patron_scopes::caller_may(
         state,
         headers,
-        bookclerk_library::control_plane::MemberControl::SeePrices,
+        bookclerk_control_plane::MemberControl::SeePrices,
     )
     .await
 }

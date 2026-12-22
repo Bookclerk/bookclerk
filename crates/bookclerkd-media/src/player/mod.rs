@@ -26,7 +26,7 @@
 //! is an audio edition the library acquired, listed through the patron's
 //! scope exactly as the library's own pages are; streams go through the
 //! playback core's one check
-//! ([`bookclerk_library::control_plane::plan_playback`]) on every request,
+//! ([`bookclerk_control_plane::plan_playback`]) on every request,
 //! with the Download control covering streaming.
 //!
 //! Errors are short plain-text bodies with the status apps check, as the
@@ -92,6 +92,7 @@ pub fn route_groups() -> Vec<RouteGroup> {
         .routes(routes!(catalog::get_item_cover))
         .routes(routes!(listening::post_play))
         .routes(routes!(listening::get_item_file))
+        .routes(routes!(listening::get_item_file_in_language))
         .routes(routes!(listening::get_item_file_download))
         .routes(routes!(listening::post_session_sync))
         .routes(routes!(listening::post_session_close))
@@ -321,7 +322,7 @@ pub(crate) async fn resolve_card(
     if crate::totp::enrollment_blocks(state, &library, user_id, path).await {
         return Err(CardRefusal::EnrollFirst);
     }
-    let scope = bookclerk_library::control_plane::work_scope_for_user(&library, &user)
+    let scope = bookclerk_control_plane::work_scope_for_user(&library, &user)
         .await
         .map_err(|err| {
             tracing::warn!(error = %err, user_id, "player card scope lookup failed");

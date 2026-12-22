@@ -291,7 +291,9 @@ so it runs under the limits in force by then. The job evicts from the node's ima
 directories under `{cache}/acquire`, `{cache}/acquire-pdf`,
 `{cache}/convert` and `{cache}/chapter-align` that no active job has registered and in which nothing
 has changed for an hour (a job may create its directory just before
-registering it, so a file still being written keeps its directory). The heartbeat queues it only after its own beat is
+registering it, so a file still being written keeps its directory). Last,
+it fingerprints up to 32 cached covers that have no fingerprint yet
+(see [Cover fingerprints](../adr/cover-fingerprints.md)). The heartbeat queues it only after its own beat is
 recorded, so the requirements sweep never finds the job before the node's
 heartbeat. When the queue is full, the admission fails, or the queued job
 has waited five minutes for a worker, the heartbeat sweeps the image caches
@@ -305,8 +307,11 @@ A `library_index_rebuild` job is not pinned: any node claims it. See
 
 A `file_probe` job is pinned to one node too. The heartbeat queues one,
 at most once a day, when a destination deployed on the node has an audio
-file with no probe. It walks those files in pages and skips one it
-cannot read, so the next day's job tries it again.
+file with no probe, or when a reading stream probed earlier names no
+expression yet. It walks those files in pages and skips one it
+cannot read, so the next day's job tries it again, then links those
+streams (see [A file in several
+languages](../server/media.md#a-file-in-several-languages)).
 
 Reserved classes (no worker in this release): `media`, `transcription`,
 `indexing`.
@@ -514,7 +519,7 @@ they are read from the caller's own `user_work_tags` and
 | QueueFull | 429 | `pending + running >= jobs.max_pending` |
 | Unroutable | 409 | `error: "unroutable"`: the job's required instances share no node (see job routing below); no row is written |
 
-A scan goes through the scan planner first (`control_plane::plan_scan`).
+A scan goes through the scan planner first (`bookclerk_control_plane::plan_scan`).
 An operator, an Owner, an Administrator, or the scheduler scanning every
 account gets one `scan` job per scan-enabled account id, so the response
 also carries `job_ids` (200 when any was accepted, 409 when all were
@@ -554,7 +559,7 @@ an unknown `resource_class`, or an unsupported envelope version as
 
 Every scan and acquire is admitted through a planner, whoever asks:
 
-- **Scan** (`control_plane::plan_scan`): operator authority, an Owner or an
+- **Scan** (`bookclerk_control_plane::plan_scan`): operator authority, an Owner or an
   Administrator scanning every account gets one job per scan-enabled
   account; anyone else only the accounts they own (see the control-plane
   ADR, *Per-item trust and the scan planner*). A scan-all job names its
@@ -565,7 +570,7 @@ Every scan and acquire is admitted through a planner, whoever asks:
   the same exact way. An id that
   exists on two plugins gets one job when every row is scan-enabled, and
   otherwise one job pinned to each enabled row's default instance.
-- **Acquire** (`control_plane::plan_acquire`): each named title id
+- **Acquire** (`bookclerk_control_plane::plan_acquire`): each named title id
   (`titles`, UUID, ASIN, ISBN or product id) becomes its own job, so each
   can go to any node trusted with it. Operator authority, an Owner or an
   Administrator acquiring everything gets one unsplit job; a title they name
@@ -745,19 +750,36 @@ minute. Writes that compare and swap still read the stored row.
 - Startup and each worker pass call `reclaim_expired_leases`.
 - Books left `queued` / `downloading` with **no** running acquire job are set
   to `error` (`orphaned_after_restart`). The next acquire job retries them.
-- Scratch dirs under `{cache}/acquire` and `{cache}/acquire-pdf` are reserved
-  against `jobs.temp_quota_bytes` (default 2 GiB) and unregistered only after
-  that path is deleted (or already gone). Startup sweeps unregistered orphans,
-  and each node's `cache_sweep` job sweeps those in which nothing has changed
-  for an hour.
-  Fetch, remux/transcode, and companion-PDF downloads (PDF-only and sidecars
-  discovered during audio acquire) are bounded by the remaining quota: sources
-  can call `FetchOptions::enforce_cache_budget`, the pipeline watchdog cancels
-  a stage that crosses the budget, and PDF bodies are streamed with an
-  explicit remaining-byte cap. An external guest streams its files back
+- Everything acquires keep in scratch shares one quota,
+  `jobs.temp_quota_bytes` (default 2 GiB), through the reservations in
+  `job_temp_paths`: one row per folder, owned by the job, or by the upload
+  of a branch's offer. A reservation is one atomic operation against the
+  sum of all rows, so two acquires running at once never take the same
+  room. The folders are the acquire's work folder (`{cache}/acquire`,
+  `{cache}/acquire-pdf`), its resume folder, the staging folder of an offer
+  (see [Copy offers](../server/branches.md#copy-offers))
+  and a chapter alignment's scratch. A row goes only after its folder is
+  deleted (or already gone). Startup sweeps unregistered orphans, and each
+  node's `cache_sweep` job sweeps those in which nothing has changed for an
+  hour and releases the rows of jobs and uploads that ended.
+- Every stage asks that ledger as it grows. A fetch reserves room ahead of
+  the bytes it writes (`FetchOptions::budget`, a `ScratchBudget`; up to
+  64 MiB ahead while there is room) and stops with the quota's error when
+  there is none. An archive is expanded in room for about its own size, and
+  walked again with twice as much when it runs out, so an expansion never
+  holds the whole quota. An offer is granted only while everything together
+  stays within half the quota, or when nothing else reserves any, so
+  waiting files leave running acquires room to package. While a remux or transcode runs, a watchdog covers what
+  its folder gained and cancels a stage the ledger refuses. A library's
+  copy reserves the sizes it lists before it is downloaded, and PDF bodies
+  are streamed with an explicit remaining-byte cap. A title is packaged
+  without a second full copy where one isn't needed: the Audible plugin
+  decrypts and repackages a download in its own file, and audio that is
+  only tagged is moved rather than copied when a copy doesn't fit. An
+  external guest streams its files back
   and the host writes them into a resume folder for the job and title
   (`{cache}/acquire-resume/<title>-<job>`), charging each byte against the
-  remaining quota as it arrives. Resume folders count as used for every
+  quota as it arrives. Resume folders count as used for every
   acquire, job or not, until their title is stored, so streamed input
   still counts while it is packaged; a fetch gets its own folder's bytes
   back to spend, since its drain charges them. The job's next attempt
@@ -773,7 +795,7 @@ minute. Writes that compare and swap still read the stored row.
   While the guest's `fetchTitle` runs, before it streams anything, the host
   also measures the guest's own scratch (its `TMPDIR`), where a storefront
   may download and unpack the title first: what it gains during the call
-  counts against the same remaining quota, and a stopped call has what it
+  counts against the same quota, and a stopped call has what it
   added there removed.
 - Cancelling an acquire job, or losing its fence, stops the store fetch in
   flight, not only the work between titles. The job's cancel flag reaches
@@ -853,7 +875,7 @@ holds across plugin instances and every node of the cluster.
   counted, nor is a title no destination takes or one the
   store refused with `rateLimited`. A title a Host downloaded for a
   hand-started acquire is recorded in the same batch that commits its
-  upload on the owner (`control_plane::commit_upload`), so the two never
+  upload on the owner (`bookclerk_control_plane::commit_upload`), so the two never
   part, and once per upload however often the commit is repeated. A ledger write that fails is retried, and a paced
   run that still cannot record a download holds that account rather than
   download past a budget it cannot count; the job fails if rows are still
@@ -862,7 +884,7 @@ holds across plugin instances and every node of the cluster.
   older than two days are pruned when the account records its next
   download.
 - **Where it runs.** A paced acquire is claimed only by a node that holds
-  the library database (`control_plane::claimant_may_run`), like a forced
+  the library database (`bookclerk_control_plane::claimant_may_run`), like a forced
   or PDF-only one: a Host runs handed acquires without the library, so it
   could not check the pace.
 - **Changing the pace.** Setting an account's pace or clearing its pause
@@ -894,7 +916,7 @@ its dedup key.
 Every daemon sharing the database runs workers, so a job must say what the
 node that runs it needs. At admission the daemon records
 `JobPayload.requires`: the plugin instance ids the claiming node must run
-(`control_plane::resolve_job_requirements`).
+(`bookclerk_control_plane::resolve_job_requirements`).
 
 - A job pinned to an instance (`plugin_instance_id`) requires it, when some
   node has a deployment of it that should run. A pin to an instance deployed
@@ -911,7 +933,7 @@ node that runs it needs. At admission the daemon records
 - An acquire also prefers the metadata providers (plugins whose manifest
   exports the `metadata` entrypoint, such as `audnexus`), because its
   plain-audio overlay asks only the providers on the node that runs it
-  (`control_plane::prefer_metadata_providers`). Each deployed provider
+  (`bookclerk_control_plane::prefer_metadata_providers`). Each deployed provider
   instance is added when some node runs it, with the guest up, together
   with everything already required. One that fits on no such node (it is
   down, or deployed only where the outputs are not) is left out, and the
@@ -926,12 +948,12 @@ node that runs it needs. At admission the daemon records
   `plugin_copy`) has no requirements and is claimable on any node.
 
 The required instances must share a node where all of them are deployed to
-run (`control_plane::common_deployment_nodes`); otherwise admission refuses
+run (`bookclerk_control_plane::common_deployment_nodes`); otherwise admission refuses
 the job with a conflict (HTTP 409 `unroutable`) instead of leaving a row no
 node can ever claim.
 Required instances are never dropped to make a node fit.
 
-The daemon's worker claims through `control_plane::claim_routed_job`: it
+The daemon's worker claims through `bookclerk_control_plane::claim_routed_job`: it
 pages through the ready pending jobs of its class, best first (16 per page,
 keyset-ordered by priority, `created_at`, id, until it claims one or the rows
 run out, so jobs this node cannot run never hide runnable ones behind them),
@@ -952,7 +974,7 @@ sweep below.
 Deployments keep moving after a job is queued: a `local` output is deployed
 or retired, or the scheduler moves a replica. Each daemon runs a sweep loop
 (`bookclerkd` `requirements_sweep`, rules in
-`control_plane::sweep_job_requirements`), but only the holder of the
+`bookclerk_control_plane::sweep_job_requirements`), but only the holder of the
 `jobs:requirements-sweep` library lease (90 s, renewed every pass) sweeps.
 A pass runs every 30 s, on a deployment or install wakeup on this node, and
 after a scheduler pass that moved replicas. A wakeup waits until wakeups have
@@ -1011,12 +1033,12 @@ instance, and only for a job that got past the trust, filter and
 requirement checks.
 
 Before requirements and permits, the routed claim filters candidates
-through the trust predicate (`control_plane::trust`). The daemon's own
+through the trust predicate (`bookclerk_control_plane::trust`). The daemon's own
 worker holds the database and is trusted with every job. A Branch node
 (H-4) owned by a user who is not an Owner or Administrator may claim only
 a scan or acquire of a named account linked to that user; a scan-all, any
 pinned or instance-bound job, listen sync, integration scans, and plugin
-copies are refused to it. `control_plane::handoff_routed_job` repeats the
+copies are refused to it. `bookclerk_control_plane::handoff_routed_job` repeats the
 check before a job's secrets would be handed over and, if the node lost
 that trust, returns the job to `pending` without spending an attempt. It
 also hands nothing over unless the claim still owns the job's running,
@@ -1038,7 +1060,7 @@ things are counted library-wide. A semaphore `name` with limit `N` is the
 `library_leases` rows `sem:<name>#0` … `sem:<name>#<N-1>`; a permit is one
 of those slot leases (holder, fencing token, expiry), taken with the same
 fenced compare-and-swap as the scheduler lease
-(`control_plane::semaphore`). Only slots below the limit are taken, so no
+(`bookclerk_control_plane::semaphore`). Only slots below the limit are taken, so no
 more than `N` permits are live at once. A routed claim takes, all or none,
 one permit of:
 
@@ -1078,7 +1100,7 @@ pool.
 ## Adding a job kind
 
 1. Add a `JobKind` variant, envelope fields, and dedup-key rule in
-   [`crates/bookclerk-library/src/models.rs`](../../crates/bookclerk-library/src/models.rs).
+   [`crates/bookclerk-library-schema/src/models.rs`](../../crates/bookclerk-library-schema/src/models.rs).
 2. Add a `JobCommand` arm on [`InProcessJobTransport`](../../crates/bookclerkd/src/job_handler.rs).
 3. Enqueue from the API and/or scheduler with the same `EnqueueJobSpec`.
 4. Reserve scratch paths via `LibraryStore::reserve_job_temp_path` when the

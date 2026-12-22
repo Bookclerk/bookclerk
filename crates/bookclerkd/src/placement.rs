@@ -20,11 +20,11 @@ use std::sync::Arc;
 use std::time::Duration;
 use tracing::Instrument as _;
 
-use bookclerk_library::commit_signal::{self, CommitTopic};
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     acquire_lease, load_or_create_node_identity, schedule_placements, ScheduleReport,
     SCHEDULER_LEASE, SCHEDULER_LEASE_TTL,
 };
+use bookclerk_library::commit_signal::{self, CommitTopic};
 use tracing::{debug, info, warn};
 
 use crate::api::AppState;
@@ -146,7 +146,7 @@ mod tests {
     use axum::http::{Request, StatusCode};
     use axum::routing::{delete, get, put};
     use bookclerk_config::Config;
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         bootstrap_control_plane, create_plugin_instance, list_deployments_for_instance,
         ConfigActor, DesiredState,
     };
@@ -172,7 +172,7 @@ mod tests {
 
     #[tokio::test]
     async fn placement_routes_label_place_schedule_and_guard_enable() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let files = tempfile::tempdir().unwrap();
         let files_path = files.path();
         std::fs::write(files_path.join("config.toml"), "").unwrap();
@@ -192,11 +192,10 @@ mod tests {
         .unwrap();
         let node = session.node.node_id.clone();
         // This daemon is live: it heartbeats its detected capacity.
-        let heartbeat = bookclerk_library::control_plane::NodeSampler::new(files_path).sample();
-        let status =
-            bookclerk_library::control_plane::record_node_heartbeat(&store, &node, &heartbeat)
-                .await
-                .unwrap();
+        let heartbeat = bookclerk_control_plane::NodeSampler::new(files_path).sample();
+        let status = bookclerk_control_plane::record_node_heartbeat(&store, &node, &heartbeat)
+            .await
+            .unwrap();
         assert!(status.cpu_millicores >= 1000);
         assert_eq!(status.running_guests, 0);
         let instance = create_plugin_instance(
@@ -343,7 +342,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_node_owner_sees_and_edits_only_its_own_nodes() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let files = tempfile::tempdir().unwrap();
         let other = tempfile::tempdir().unwrap();
         let files_path = files.path();
@@ -499,7 +498,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_owner_lists_every_shared_branch_and_a_member_only_its_own() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let files = tempfile::tempdir().unwrap();
         let other = tempfile::tempdir().unwrap();
         let files_path = files.path();

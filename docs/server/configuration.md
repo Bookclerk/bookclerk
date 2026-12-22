@@ -77,7 +77,7 @@ Environment variables win over `config.toml`. Settings the database owns
 | `BOOKCLERK_JOBS_LEASE_SECONDS` | Worker lease length (default 60) |
 | `BOOKCLERK_JOBS_MAX_ATTEMPTS` | Claims before a job fails for good (default 3) |
 | `BOOKCLERK_JOBS_RETENTION_DAYS` | Days to keep finished jobs (default 7) |
-| `BOOKCLERK_JOBS_TEMP_QUOTA_BYTES` | Acquire scratch quota (default 2 GiB) |
+| `BOOKCLERK_JOBS_TEMP_QUOTA_BYTES` | Scratch quota all acquires on the host share, copies branches offer included (default 2 GiB) |
 | `BOOKCLERK_JOBS_CONCURRENCY_NETWORK` | Network workers on this node, and running network jobs across the library (default 1) |
 | `BOOKCLERK_JOBS_CONCURRENCY_PLUGIN_INSTANCE` | Running jobs per required plugin instance, across the library (default 1) |
 | `BOOKCLERK_MEDIA_WORKERS` | Concurrent codec jobs (`0` means one per core, up to 8) |
@@ -122,7 +122,7 @@ max_pending = 32
 lease_seconds = 60
 max_attempts = 3
 retention_days = 7
-# temp_quota_bytes = 2147483648
+# temp_quota_bytes = 2147483648  # scratch all acquires and offered copies share
 
 [jobs.concurrency]
 network = 1          # workers here, and running network jobs across the library
@@ -543,7 +543,9 @@ multi_destination = "sync_missing"
 The shared output table is the second settings domain in the database,
 `core.output`: one document every host applies. It holds the format and
 the extra copies of each book (`copies`, see
-[Keeping several copies](output.md#keeping-several-copies)), whether an
+[Keeping several copies](output.md#keeping-several-copies)), the
+languages a copy of one stream is written in (`languages`, see
+[One file per language](output.md#one-file-per-language)), whether an
 M4B keeps unusual audio unchanged (`keep_codec_in_m4b`, see
 [Keeping unusual audio in M4B](output.md#keeping-unusual-audio-in-m4b)), Widevine
 and CDM provider, naming profile and templates, sidecars, cover

@@ -27,6 +27,13 @@ export const PRODUCTS_PATH = "/api/products";
 /** Download URL lookup (`?product=`). */
 export const LINKS_PATH = "/api/links";
 
+/**
+ * The listening position of one product (`GET`, answering `bookmark` in
+ * milliseconds and `timestamp` in unix seconds) and its write-back (`PUT`
+ * with `value` in milliseconds).
+ */
+export const BOOKMARK_PATH = "/api/bookmark";
+
 /** OkHttp-style user agent the Android API accepts. */
 export const USER_AGENT_VALUE = "okhttp/4.12.0 GraphicAudio/Bookclerk";
 
@@ -48,7 +55,7 @@ export interface Product {
   episode?: string;
   /** The genre line (`Fantasy, Science Fiction`). */
   genre?: string;
-  /** The running time as the app shows it (`10 hrs 30 mins`). */
+  /** The running time in hours, minutes and seconds (`4:29:11`). */
   runningTime?: string;
   /** When the account bought it (unix seconds or a date). */
   purchasedDate?: string;
@@ -323,5 +330,59 @@ export class AccessClient {
     if (typeof lo === "string") links.lo = lo;
     if (typeof hi === "string") links.hi = hi;
     return links;
+  }
+
+  /**
+   * `GET api/bookmark?product=`: one product's listening position.
+   *
+   * @param productId - The product.
+   * @returns The parsed answer, or `undefined` for a 404.
+   * @throws `unauthorized` without a token or for a 401; `rate_limited` for
+   *   a 429; `unavailable` for another failure or a body that is not JSON.
+   */
+  async bookmark(productId: string): Promise<unknown> {
+    const query = new URLSearchParams({ product: productId }).toString();
+    return this.#bookmarkCall("GET", query, "bookmark");
+  }
+
+  /**
+   * `PUT api/bookmark?product=&value=`: sets one product's listening position.
+   *
+   * @param productId - The product.
+   * @param positionMs - The position in milliseconds.
+   * @returns The parsed answer, or `undefined` for a 404.
+   * @throws As {@link AccessClient.bookmark}.
+   */
+  async putBookmark(productId: string, positionMs: number): Promise<unknown> {
+    const query = new URLSearchParams({
+      product: productId,
+      value: String(positionMs),
+    }).toString();
+    return this.#bookmarkCall("PUT", query, "bookmark write");
+  }
+
+  /**
+   * One bookmark call.
+   *
+   * @param method - `GET` or `PUT`.
+   * @param query - The query.
+   * @param what - What is asked, for errors.
+   * @returns The parsed answer, or `undefined` for a 404.
+   * @throws As {@link AccessClient.bookmark}.
+   */
+  async #bookmarkCall(method: string, query: string, what: string): Promise<unknown> {
+    const response = await fetch(`${this.base}${BOOKMARK_PATH}?${query}`, {
+      method,
+      headers: this.headers(true),
+    });
+    const limited = rateLimited(response);
+    if (limited) throw limited;
+    const body = await response.text();
+    if (response.status === 401) {
+      throw new PluginError("unauthorized", "GraphicAudio refused the device token");
+    }
+    if (response.status === 404) return undefined;
+    if (!response.ok) throw storeError(`${what} failed (${response.status})`);
+    return trim(body) === "" ? {} : parseJson(body, what);
   }
 }

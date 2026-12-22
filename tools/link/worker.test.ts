@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "vitest";
 
-import { escapeHtml } from "./pages.ts";
+import { escapeHtml, STYLE, STYLE_HASH } from "./pages.ts";
 import { encodeBase64Url } from "./requests.ts";
 import { open } from "./seal.ts";
 import { POLL_INTERVAL_MS, SESSION_TTL_MS } from "./session.ts";
@@ -101,6 +101,26 @@ function hardcover(query: Record<string, string>, cookie: string): Promise<Respo
     headers: { Cookie: cookie },
   });
 }
+
+describe("pages", () => {
+  it("allow their one style sheet by its hash, and nothing else to run", async () => {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(STYLE));
+    const hash = btoa(String.fromCharCode(...new Uint8Array(digest)));
+    assert.equal(STYLE_HASH, `'sha256-${hash}'`);
+    const reg = await register({ mode: "redirect", returnUrl: RETURN });
+    const page = await call(`/v1/start/${reg["session"] ?? ""}`);
+    const text = await page.text();
+    const policy = page.headers.get("Content-Security-Policy") ?? "";
+    assert.match(policy, new RegExp(`style-src ${STYLE_HASH.replaceAll("+", "\\+")};`));
+    assert.match(policy, /img-src data:;/);
+    assert.doesNotMatch(policy, /script-src|unsafe/);
+    assert.doesNotMatch(text, /<script|\son[a-z]+=|style="/i);
+    assert.equal(text.match(/<style>/g)?.length, 1);
+    for (const src of text.matchAll(/<img src="([^"]+)"/g))
+      assert.match(src[1] ?? "", /^data:image\//);
+    assert.match(text, /alt="Hardcover"/);
+  });
+});
 
 describe("relay", () => {
   it("relays a redirect sign-in to the library, once", async () => {

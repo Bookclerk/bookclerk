@@ -123,7 +123,7 @@ pub async fn run_chapter_align(
         marketplace,
     };
     let copy_ms = copy.iter().fold(0u64, |sum, file| {
-        sum.saturating_add(file.stream.duration_ms.unwrap_or_default())
+        sum.saturating_add(file.duration_ms().unwrap_or_default())
     });
     let providers = state.integrations.read().await.clone();
     let Some(plan) =
@@ -151,7 +151,7 @@ pub async fn run_chapter_align(
         if job_cancelled(ctx, &library).await {
             anyhow::bail!("cancelled");
         }
-        let duration_ms = file.stream.duration_ms.unwrap_or_default();
+        let duration_ms = file.duration_ms().unwrap_or_default();
         let end = offset.saturating_add(duration_ms);
         let path = scratch.join(format!("{index:04}.{}", extension(&file.storage_key)));
         if plan.needs_audio(offset, end) {
@@ -169,9 +169,16 @@ pub async fn run_chapter_align(
         "chapter alignment exceeds the scratch quota"
     );
     if let Some(ctx) = ctx {
-        library
-            .reserve_job_temp_path(&ctx.fence.job_id, &scratch_path, required, quota)
-            .await?;
+        let cache_dir = state.config.read().await.download_cache_dir();
+        bookclerk_acquire::reserve_scratch(
+            &library,
+            &cache_dir,
+            &ctx.fence.job_id,
+            &scratch,
+            required,
+            quota,
+        )
+        .await?;
     }
     let outcome: anyhow::Result<_> = async {
         tokio::fs::create_dir_all(&scratch).await?;
@@ -247,15 +254,19 @@ async fn read_to(
 /// another copy's: an upload or unnamed copy first, then the named copies
 /// in format and quality order. A copy's files are its primary audio, then
 /// its parts in key order; its chapter files only when it has nothing
-/// else, since they repeat the primary audio otherwise.
+/// else, since they repeat the primary audio otherwise. A file that is
+/// another language's recording of the copy is left out.
 fn copy_here<'a>(
     destinations: &'a [OwnerDestination],
     files: &'a [ProbedAudioFile],
 ) -> Option<(&'a OwnerDestination, Vec<&'a ProbedAudioFile>)> {
+    // Another language's recording of a copy is not one of its parts.
+    let others = bookclerk_library::other_language_files(files);
     destinations.iter().find_map(|destination| {
         let here: Vec<&ProbedAudioFile> = files
             .iter()
             .filter(|file| file.destination == destination.id)
+            .filter(|file| !others.contains(&(file.destination.clone(), file.storage_key.clone())))
             .collect();
         let copies: BTreeSet<&Option<OutputCopy>> = here.iter().map(|file| &file.copy).collect();
         copies.into_iter().find_map(|which| {
@@ -275,7 +286,7 @@ fn copy_here<'a>(
             let timed = !copy.is_empty()
                 && copy
                     .iter()
-                    .all(|file| file.stream.duration_ms.is_some_and(|ms| ms > 0));
+                    .all(|file| file.duration_ms().is_some_and(|ms| ms > 0));
             timed.then_some((destination, copy))
         })
     })

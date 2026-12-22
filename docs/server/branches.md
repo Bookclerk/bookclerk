@@ -486,10 +486,11 @@ drops, resuming any job it still holds.
 ### A person's state on every library
 
 A person's own activity follows them across the link. Listening progress,
-bookmarks, finished marks, ratings, tags, followed series and people, and
-books left out of their taste, made on the branch, show on the library,
-and the other way round. Each library's Discover reads them from its own
-tables. The join page says so; joining is the consent, and there is no
+bookmarks, finished marks, reading status and dates, ratings, reviews,
+tags, followed series and people, and books left out of their taste, made
+on the branch, show on the library, and the other way round. Each
+library's Discover reads them from its own tables. The join page says so;
+joining is the consent, and there is no
 separate switch.
 
 - **Who.** The branch's user the link is bound to and the library user
@@ -961,7 +962,10 @@ destination as it was delivered.
 1. **Offer.** The host sends `copy.offer` over the node socket with the
    title's holding id from the plan and every file of each copy: its name
    below the copy's folder, its role (`audio`, `part`, `cover`, `pdf`,
-   `sidecar` and so on), its size and SHA-256, the probe of the audio, and
+   `sidecar` and so on), its size and SHA-256, the probe of the audio
+   (bitrate, lossless flag, source store and a summary of each audio
+   stream: track, language, role, codec, bitrate and running time; see
+   [what a stored file's row says](media.md#what-a-stored-files-row-says)), and
    for the primary audio and parts their place in playing order
    (`track`, the primary 1 and its parts 2 to n). A copy whose parts
    can't be numbered that way fails on the host. The library answers
@@ -970,7 +974,13 @@ destination as it was delivered.
    acquired. A copy larger in total than the library's
    `jobs.temp_quota_bytes` is answered `copy_too_large` before anything is
    kept aside, since its acquire could never hold it, and the title fails
-   on the host.
+   on the host. A granted copy reserves its size in that quota, which it
+   shares with every acquire running there. An acquire needs more than its
+   download while it packages, so an offer is granted only while everything
+   together stays within half the quota, or when nothing else holds any of
+   it. Otherwise the offer is answered `staging_full`: the host offers the
+   title again every 15 seconds for up to 10 minutes, and then the title
+   fails, to be retried by a later job.
 2. **Send.** The host sends each file to the
    [upload endpoint](#the-upload-endpoint), in parts and resumably. The
    receiving shared node checks each file's size, digest and fence and
@@ -982,13 +992,23 @@ destination as it was delivered.
    2 seconds until the answer is `200 committed` (the title is acquired)
    or `422 refused` with `copy_not_taken`. That refusal means the
    library's acquire could not take the copy, and the title fails on the
-   host, to be retried by a later job. An output that splits by chapter
+   host, to be retried by a later job. When only scratch room was short,
+   the refusal is `staging_full` instead. An output that splits by chapter
    takes one MP3, Opus or FLAC file too: the acquire packages it into an
    M4B before it cuts it, as it does a store's file. If an earlier take of the
    same title (a superseded offer's) acquired it first, the commit is
    refused `edition_acquired` and the host shares the library's files, as
    it does when the offer itself is refused that way. The files kept aside
    are deleted either way.
+
+   The take moves the staged files into its acquire, with their reserved
+   room, so the copy is on the library's disk once, also when the download
+   cache is on another filesystem. Offered files the acquire doesn't keep
+   are deleted then. If the shared node
+   restarts after that, the commit is refused `files_missing` and a later
+   job sends the title again. An acquire of an offered copy that isn't done
+   after 6 hours is ended: it is answered `copy_not_taken`, and the title
+   fails and frees its room.
 
 The acquire writes to the destinations reachable at the time, with their
 filters. It stores each companion the host offered for every
@@ -1080,7 +1100,14 @@ branch belongs to.
 
 1. **Grant.** The branch sends `copy.grant` over the node socket, naming
    the edition by its store listing (`store`, `marketplace`,
-   `product_id`). The library answers `copy.granted` with a copy id, what
+   `product_id`) and the languages it keeps (`languages`, its
+   `output.languages` as primary language codes, so `spa` and `es-MX`
+   are both `es`, at most 16; empty for every language). When the
+   library wrote the copy once per language (an MP3 or Opus copy of a
+   book with a stream per language), it lists the recording in the first
+   of those languages it holds, starting at that recording's first file;
+   otherwise it lists the copy as it plays it, and the branch keeps its
+   languages from that. The library answers `copy.granted` with a copy id, what
    the copy is (media type, bitrate, source store, version, as the
    [list of books in other libraries](#books-in-other-libraries) states it), the list of files with their
    sizes, and a bearer token **sealed to the branch's box key**. Only the
@@ -1296,6 +1323,10 @@ C is B's.
   again and asks B for its files. A move while an offer is being taken
   refuses that offer (`edition_changed`), before the take writes or at its
   commit, rather than storing or counting its files as the new edition's.
+  An offer A has no scratch room for right now is refused (`staging_full`),
+  and a later pass offers the title again. When A gains a destination, or a
+  copy there fails, A makes the missing copy of a title it took from the
+  copy it stores: it never asks B or a store again.
 - **Sync** runs when the branch connects, every 5 minutes, and at once
   when a setting changes. Each file a title lists carries a content
   version from B's storage (its change signature, entity tag or

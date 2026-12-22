@@ -55,6 +55,9 @@ tcp = [
     { host = "*.media-amazon.com", ports = [443] },
     { host = "*.amazonaws.com", ports = [443] },
     { host = "api.audnex.us", ports = [443] },
+    # Audible's license reply names the CloudFront distribution that serves
+    # the book's file, and the distribution names are not documented.
+    { host = "*.cloudfront.net", ports = [443] },
 ]
 
 # Every other request (Audnexus included) carries Bookclerk's own agent.
@@ -72,6 +75,7 @@ hosts = [
     "*.audible.es", "*.amazon.es",
     "*.audible.com.br", "*.amazon.com.br",
     "*.media-amazon.com", "*.amazonaws.com",
+    "*.cloudfront.net",
 ]
 reason = "Audible's sign-in, device registration, app API and content servers answer only Audible's own iOS and Android apps."
 # Native TCP via `bookclerk_plugin_sdk::http` / `connect`. Fetch `domains`

@@ -9,13 +9,14 @@ import type { ObservabilityAnswer, ObservabilityCell } from "@/lib/api";
 import dashboards from "@/lib/observability-dashboards.json";
 
 /** One of the store's tables. */
-export type ObservabilitySignal = "logs" | "spans" | "metrics";
+export type ObservabilitySignal = "logs" | "spans" | "metrics" | "data_points";
 
 /** The signals in the order the page offers them, with their labels. */
 export const SIGNALS: { id: ObservabilitySignal; label: string }[] = [
   { id: "logs", label: "Logs" },
   { id: "spans", label: "Traces (spans)" },
   { id: "metrics", label: "Metrics" },
+  { id: "data_points", label: "Custom data points" },
 ];
 
 /** How far back the page reads. */
@@ -70,6 +71,25 @@ export interface Field {
   type: FieldType;
 }
 
+/** The `blob<N>` and `double<N>` columns a data point carries. */
+const DATA_POINT_COLUMNS = 20;
+
+/**
+ * A data point's numbered columns as fields.
+ *
+ * @param prefix - `blob` or `double`.
+ * @param label - What the builder calls them, before the number.
+ * @param type - What they hold.
+ * @returns One field per column, from 1.
+ */
+function numberedFields(prefix: "blob" | "double", label: string, type: FieldType): Field[] {
+  return Array.from({ length: DATA_POINT_COLUMNS }, (_, i) => ({
+    name: `${prefix}${i + 1}`,
+    label: `${label} ${i + 1}`,
+    type,
+  }));
+}
+
 /** The columns the Query Builder offers per table (every table has the shared ones). */
 export const FIELDS: Record<ObservabilitySignal, Field[]> = {
   logs: [
@@ -91,6 +111,12 @@ export const FIELDS: Record<ObservabilitySignal, Field[]> = {
     { name: "unit", label: "Unit", type: "text" },
     { name: "value", label: "Value", type: "number" },
     { name: "count", label: "Count", type: "number" },
+  ],
+  data_points: [
+    { name: "dataset", label: "Dataset", type: "text" },
+    { name: "index1", label: "Index", type: "text" },
+    ...numberedFields("blob", "Blob", "text"),
+    ...numberedFields("double", "Double", "number"),
   ],
 };
 
@@ -259,6 +285,8 @@ export const MEASURES: { id: MeasureKind; label: string }[] = [
 export interface BuilderState {
   /** The table it reads. */
   signal: ObservabilitySignal;
+  /** The one dataset read (data points only); `null` reads every dataset. */
+  dataset: string | null;
   /** Conditions every record must meet. */
   filters: Filter[];
   /** What the chart measures. */
@@ -269,6 +297,14 @@ export interface BuilderState {
   groupBy: string | null;
 }
 
+/** What splits a fresh builder's chart, per table. */
+const DEFAULT_GROUP: Record<ObservabilitySignal, string> = {
+  logs: "level",
+  spans: "name",
+  metrics: "name",
+  data_points: "dataset",
+};
+
 /**
  * A fresh builder for a table: everything counted, nothing filtered.
  *
@@ -278,12 +314,13 @@ export interface BuilderState {
 export function newBuilder(signal: ObservabilitySignal): BuilderState {
   return {
     signal,
+    dataset: null,
     filters: [],
     measure: "count",
     // The table's first number field, so an average reads something even
     // when the picker offers only one.
     measureField: FIELDS[signal].find((field) => field.type === "number")?.name ?? "",
-    groupBy: signal === "logs" ? "level" : signal === "spans" ? "name" : "name",
+    groupBy: DEFAULT_GROUP[signal],
   };
 }
 
@@ -307,16 +344,49 @@ function whereSql(state: BuilderState): string {
   const conditions = state.filters
     .map((filter) => filterSql(state.signal, filter))
     .filter((sql): sql is string => sql !== null);
+  if (state.signal === "data_points" && state.dataset !== null)
+    conditions.unshift(`dataset = ${sqlLiteral(state.dataset)}`);
   return conditions.length ? ` WHERE ${conditions.join(" AND ")}` : "";
+}
+
+/**
+ * The SQL of a data point measure. A kept point stands for
+ * `_sample_interval` points, so counts, sums and averages weigh by it.
+ *
+ * @param measure - The measure.
+ * @param field - The number column it reads, or `null` to count.
+ * @returns An aggregate over `data_points`.
+ */
+function pointMeasureSql(measure: MeasureKind, field: string | null): string {
+  if (field === null) return "sum(_sample_interval)";
+  switch (measure) {
+    case "count":
+      return "sum(_sample_interval)";
+    case "sum":
+      return `sum(${field} * _sample_interval)`;
+    case "avg":
+      // Points without the number must not weigh on its average.
+      return (
+        `sum(${field} * _sample_interval) / ` +
+        `sum(CASE WHEN ${field} IS NOT NULL THEN _sample_interval END)`
+      );
+    case "max":
+      return `max(${field})`;
+  }
 }
 
 /**
  * The SQL of a builder's measure.
  *
  * @param state - The builder.
- * @returns An aggregate; durations in milliseconds.
+ * @returns An aggregate; durations in milliseconds, data points weighted by
+ *   the points each stands for.
  */
 function measureSql(state: BuilderState): string {
+  if (state.signal === "data_points") {
+    const number = isNumberField(state.signal, state.measureField) ? state.measureField : null;
+    return pointMeasureSql(state.measure, number);
+  }
   if (state.measure === "count") return "count(*)";
   const field = fieldSql(state.signal, state.measureField);
   if (field === null || !isNumberField(state.signal, state.measureField)) return "count(*)";
@@ -348,6 +418,13 @@ const LIST_COLUMNS: Record<ObservabilitySignal, string> = {
   spans:
     "start_time, name, duration_ns / 1e6 AS duration_ms, status_code, service, plugin, trace_id",
   metrics: "time, name, kind, value, count, unit, attributes",
+  // Every column a point can fill; `withoutEmptyColumns` drops the unused.
+  data_points: [
+    "time",
+    ...FIELDS.data_points.map((field) => field.name),
+    "_sample_interval",
+    "plugin",
+  ].join(", "),
 };
 
 /**
@@ -359,6 +436,43 @@ const LIST_COLUMNS: Record<ObservabilitySignal, string> = {
 export function listSql(state: BuilderState): string {
   const time = timeColumn(state.signal);
   return `SELECT ${LIST_COLUMNS[state.signal]} FROM ${state.signal}${whereSql(state)} ORDER BY ${time} DESC`;
+}
+
+/** The query that lists the datasets with points in a range, by name. */
+export const DATASETS_SQL = "SELECT DISTINCT dataset FROM data_points ORDER BY dataset";
+
+/**
+ * The dataset names in an answer to {@link DATASETS_SQL}.
+ *
+ * @param answer - The store's answer.
+ * @returns The names, in the answer's order.
+ */
+export function datasetNames(answer: Pick<ObservabilityAnswer, "rows">): string[] {
+  return answer.rows
+    .map((row) => row[0])
+    .filter((name): name is string => typeof name === "string");
+}
+
+/**
+ * An answer without the columns no row fills, so a dataset's list shows
+ * only the blobs and doubles it writes.
+ *
+ * @param answer - The store's answer.
+ * @returns The answer with the empty columns left out; unchanged when it
+ *   has no rows.
+ */
+export function withoutEmptyColumns<T extends Pick<ObservabilityAnswer, "columns" | "rows">>(
+  answer: T,
+): T {
+  if (!answer.rows.length) return answer;
+  const used = answer.columns.map((_, i) =>
+    answer.rows.some((row) => row[i] !== null && row[i] !== undefined),
+  );
+  return {
+    ...answer,
+    columns: answer.columns.filter((_, i) => used[i]),
+    rows: answer.rows.map((row) => row.filter((_, i) => used[i])),
+  };
 }
 
 /** What a built-in dashboard panel shows. */

@@ -930,6 +930,7 @@ mod tests {
             description: None,
             language: None,
             tool: None,
+            keep_album: false,
         })
         .await
         .unwrap();

@@ -6,7 +6,8 @@
  * names are the schema names (camelCase). Cap'n Proto unions become
  * discriminated `{ kind, value }` unions; `Void` members carry no
  * `value`. `Int64` is `bigint` (exact SQL integers); `UInt64` counters,
- * sizes, and unix-millisecond timestamps are `number`. `Data` is
+ * sizes, and unix-millisecond timestamps are `number`, and the ones
+ * marked `$exact` (nanosecond timestamps) `bigint`. `Data` is
  * `Uint8Array`. Interfaces are capabilities: their methods return
  * promises and the wire codecs carry them through a transport cap table.
  *
@@ -19,6 +20,9 @@ import type {
   SettingGrantState,
   PluginErrorCode,
   Entrypoint,
+  PersonalMatch,
+  RatingScaleKind,
+  ReadingStatus,
   PortalAuthMode,
   CliArgKind,
   WorkKind,
@@ -54,6 +58,8 @@ import type {
   ObservabilitySignal,
   ObservabilityEncoding,
   MetricsTemporality,
+  FinishedState,
+  PersonalWriteStatus,
   DbType,
   DbStatementKind,
   DbResultSelection,
@@ -68,6 +74,9 @@ export type {
   SettingGrantState,
   PluginErrorCode,
   Entrypoint,
+  PersonalMatch,
+  RatingScaleKind,
+  ReadingStatus,
   PortalAuthMode,
   CliArgKind,
   WorkKind,
@@ -103,6 +112,8 @@ export type {
   ObservabilitySignal,
   ObservabilityEncoding,
   MetricsTemporality,
+  FinishedState,
+  PersonalWriteStatus,
   DbType,
   DbStatementKind,
   DbResultSelection,
@@ -2178,6 +2189,27 @@ export interface ContentSource {
    * @returns {@link FeedPageReply}
    */
   readFeed(params: ReadFeedParams): Promise<FeedPageReply>;
+  /**
+   * One account holder's own state on the store for some titles: listening
+   * position, finished flag, ratings and review. Asked only of a store that
+   * declares `CatalogCapabilities.personalReads`; the SDK default answers
+   * `unsupported`. It must not download, license or change anything.
+   *
+   * @param params - Account, credential, titles or delta token.
+   * @returns {@link ReadPersonalStateReply}
+   */
+  readPersonalState(params: ReadPersonalStateParams): Promise<ReadPersonalStateReply>;
+  /**
+   * Save one account holder's own state on the store: the host sends only
+   * fields it merged as newer than the store's (`docs/adr/store-personal-state.md`).
+   * Asked only of a store that declares `CatalogCapabilities.personalWrites`,
+   * and only for the fields declared there; the SDK default answers
+   * `unsupported`.
+   *
+   * @param params - Account, credential, changes.
+   * @returns {@link WritePersonalStateReply}
+   */
+  writePersonalState(params: WritePersonalStateParams): Promise<WritePersonalStateReply>;
 }
 
 /**
@@ -2625,6 +2657,72 @@ export interface CatalogCapabilities {
    * as Discover shelves. The host asks only stores that declare it.
    */
   feeds: boolean;
+  /**
+   * The parts of a patron's own state on this store (listening position,
+   * finished flag, ratings, review) that `readPersonalState` answers. All
+   * false (the default) means the host never asks.
+   */
+  personalReads: PersonalFields;
+  /**
+   * The parts of a patron's own state `writePersonalState` saves on the
+   * store. All false (the default) means the host never sends changes.
+   */
+  personalWrites: PersonalFields;
+  /**
+   * How the host names the titles it asks about: by the product ids the
+   * account's scan listed (the default), or, for a store that keeps a
+   * patron's shelves without selling them, by the identifiers of the
+   * patron's titles in the library (`ReadPersonalStateParams.titles`).
+   */
+  personalMatch: PersonalMatch;
+  /**
+   * The scale the store rates on. The host keeps a patron's own rating in
+   * half stars and converts at the boundary
+   * (`docs/adr/store-personal-state.md`). The default is whole stars.
+   */
+  ratingScale: RatingScale;
+}
+
+/** The scale a store rates titles on. */
+export interface RatingScale {
+  /** The kind of scale. */
+  kind: RatingScaleKind;
+  /**
+   * The scale's top step for `points` (2 to 100) and `thumbs` (2 or 3);
+   * ignored for stars.
+   */
+  steps: number;
+  /**
+   * True when the store rates the performance and the story apart from
+   * the overall rating (`PersonalStateEntry.ratingPerformance` and
+   * `ratingStory`, whole stars; Audible). Only a `wholeStars` scale may
+   * declare it. False (the default) means the store keeps one overall
+   * rating, and the host keeps Bookclerk's performance and story ratings
+   * whatever the store answers.
+   */
+  dimensions: boolean;
+}
+
+/**
+ * One title the host asks a store about by its identifiers
+ * (`PersonalMatch.identifiers`).
+ */
+export interface PersonalTitleRef {
+  /**
+   * The host's key for the title (its work id); entries answer with it as
+   * `PersonalStateEntry.productId`.
+   */
+  productId: string;
+  /**
+   * The title's identifiers in the library (ISBN, ASIN, the store's own
+   * schemes); at most `maxPersonalTitleIdentifiers`.
+   */
+  identifiers: Identifier[];
+  /**
+   * The store's own reference for the title, as an earlier entry's
+   * `storeRef` gave it; empty before the store first matched it.
+   */
+  storeRef: string;
 }
 
 /**
@@ -2870,8 +2968,8 @@ export interface LoginParams {
    */
   callbackPublicBase?: string;
   /**
-   * When true, use external / paste-redirect OAuth instead of a local
-   * callback server.
+   * When true, the operator pastes the store's redirect URL back instead of
+   * the host serving the sign-in.
    */
   external: boolean;
   /**
@@ -2882,7 +2980,7 @@ export interface LoginParams {
   /** Prefer QR output when the guest supports it. */
   showQr: boolean;
   /**
-   * Seconds to wait for OAuth callback capture; guest default when 0.
+   * Seconds a browser sign-in may take to complete; guest default when 0.
    * Omitted when absent (wire zero value).
    */
   timeoutSecs?: number;
@@ -6024,9 +6122,9 @@ export interface ObservabilityBatch {
    * Time of the batch's oldest record (a log's time, a span's start, a
    * data point's time), in nanoseconds since the Unix epoch.
    */
-  firstTimeUnixNano: number;
+  firstTimeUnixNano: bigint;
   /** Time of the batch's newest record, in nanoseconds since the Unix epoch. */
-  lastTimeUnixNano: number;
+  lastTimeUnixNano: bigint;
 }
 
 /** Some records of a batch were refused for good (OTLP partial success). */
@@ -6079,12 +6177,12 @@ export interface ObservabilityQuery {
    * Oldest record time the query reads, in nanoseconds since the Unix
    * epoch; the store skips files wholly older.
    */
-  startTimeUnixNano: number;
+  startTimeUnixNano: bigint;
   /**
    * Record time the query reads up to (exclusive), in nanoseconds since the
    * Unix epoch; the store skips files wholly newer.
    */
-  endTimeUnixNano: number;
+  endTimeUnixNano: bigint;
   /** Most rows to answer, 1 to `maxObservabilityQueryRows`. */
   maxRows: number;
   /**
@@ -6098,6 +6196,15 @@ export interface ObservabilityQuery {
    * `maxObservabilityQuerySkipKeys`.
    */
   skipKeys: string[];
+  /**
+   * Files other nodes' stores wrote for this query instead of handing their
+   * rows over (`ObservabilityHotReply.pagedOutFiles`), spelled as there; at
+   * most `maxObservabilityQueryPagedOutKeys`. The store reads them after
+   * everything else and leaves out those that pass what one query may read,
+   * naming them in `ObservabilityRows.omittedKeys`, rather than refuse the
+   * query as it does for any other file.
+   */
+  pagedOutKeys: string[];
 }
 
 /** What `ObservabilityDestination.hotRows` asks a local store for. */
@@ -6105,12 +6212,12 @@ export interface ObservabilityHotRequest {
   /** Table names (`logs`, `spans`, `metrics`) whose rows to hand over. */
   tables: string[];
   /** Oldest record time wanted, in nanoseconds since the Unix epoch. */
-  startTimeUnixNano: number;
+  startTimeUnixNano: bigint;
   /**
    * Record time wanted up to (exclusive), in nanoseconds since the Unix
    * epoch; 0 for no end.
    */
-  endTimeUnixNano: number;
+  endTimeUnixNano: bigint;
   /**
    * Most bytes the answer may carry, Parquet and `skipKeys` together, at
    * most `maxObservabilityHotRowsBytes`.
@@ -6145,8 +6252,21 @@ export interface ObservabilityHotRows {
 /** What `ObservabilityDestination.hotRows` answered. */
 export type ObservabilityHotReply =
   | { kind: "rows"; value: ObservabilityHotRows } // The rows in memory.
-  | { kind: "pagedOut" } // The rows did not fit `maxBytes`, so the store wrote them to its files, where the asking store reads them.
-  | { kind: "err"; value: PluginError }; // Why the store could not answer (`unsupported` for a destination that is not a store).
+  | { kind: "pagedOut" } // The rows did not fit `maxBytes`, so the store wrote them to its files, where the asking store reads them like any other file. A store that can name those files answers `pagedOutFiles` instead.
+  | { kind: "err"; value: PluginError } // Why the store could not answer (`unsupported` for a destination that is not a store).
+  | { kind: "pagedOutFiles"; value: ObservabilityPagedOutFiles }; // As `pagedOut`, with the files named, so the asking store can leave them out when they pass what its query may read.
+
+/** The files a store wrote its rows to for one query. */
+export interface ObservabilityPagedOutFiles {
+  /**
+   * Their keys, at most `maxObservabilityHotSkipKeys`, each 1 to 1,024
+   * visible ASCII bytes (no space, quote or backslash), and together at
+   * most `maxBytes`. An `observabilityHotRowsAfter` mark names every file
+   * its writer wrote from a sequence number on. A file merged since is
+   * named by what named the files it covers.
+   */
+  keys: string[];
+}
 
 /** The rows a query answered. */
 export interface ObservabilityRows {
@@ -6163,12 +6283,296 @@ export interface ObservabilityRows {
    * did not fit `maxObservabilityQueryReplyBytes`).
    */
   truncated: boolean;
+  /**
+   * The entries of `ObservabilityQuery.pagedOutKeys` whose files the store
+   * left out, wholly or in part, because the query would have read too
+   * much; the host names the nodes that wrote them partial.
+   */
+  omittedKeys: string[];
 }
 
 /** What a query answered. */
 export type ObservabilityQueryReply =
   | { kind: "ok"; value: ObservabilityRows } // The rows.
   | { kind: "err"; value: PluginError }; // Why the query was refused or failed (`invalid_params` for SQL the store does not run, `unsupported` for a destination that is not a store).
+
+/** Which parts of an account holder's own state a call or capability covers. */
+export interface PersonalFields {
+  /** Listening position and runtime. */
+  position: boolean;
+  /** Finished flag. */
+  finished: boolean;
+  /** Overall, performance and story star ratings. */
+  ratings: boolean;
+  /** Review title and text. */
+  review: boolean;
+  /** Reading status (want to read, reading, read, did not finish). */
+  readingStatus: boolean;
+  /** The dates the account holder started and finished the title. */
+  readingDates: boolean;
+}
+
+/** Params of `ContentSource.readPersonalState`. */
+export interface ReadPersonalStateParams {
+  /**
+   * Account whose holder's state is read; always one of the plugin's
+   * connected accounts.
+   */
+  accountId: string;
+  /** Host-loaded credential blob for `accountId`. */
+  credential: AccountCredential;
+  /**
+   * Store product ids, as the account's scan listed them; at most
+   * `maxPersonalStateBatch`. Empty asks for every title whose state changed
+   * since `syncToken` (all titles with any state when `syncToken` is empty).
+   */
+  productIds: string[];
+  /**
+   * Opaque token from the previous reply's `syncToken`; empty for a full
+   * read. Ignored when `productIds` is not empty.
+   */
+  syncToken: string;
+  /**
+   * Opaque position from the previous reply's `nextCursor`; empty on the
+   * first page. At most `maxScanCursorBytes`.
+   */
+  cursor: string;
+  /** The fields the host wants; the guest may leave the rest unknown. */
+  fields: PersonalFields;
+  /**
+   * For a store matched by identifiers (`PersonalMatch.identifiers`): the
+   * titles in `productIds`, in the same order, with their identifiers.
+   * Empty for a store matched by product id.
+   */
+  titles: PersonalTitleRef[];
+}
+
+/**
+ * One title's own state for the account holder on the store. Every change
+ * time is unix milliseconds (UTC) when the store said when the value last
+ * changed, and 0 when it did not (the host then treats a changed value as
+ * changed when it read it).
+ */
+export interface PersonalStateEntry {
+  /** Store product id, as the account's scan listed it. */
+  productId: string;
+  /**
+   * Listening position in milliseconds from the start; 0 with
+   * `positionChangedAtUnixMs` 0 means unknown.
+   * Omitted when absent (wire zero value).
+   */
+  positionMs?: number;
+  /**
+   * When the position last changed.
+   * Omitted when absent (wire zero value).
+   */
+  positionChangedAtUnixMs?: number;
+  /**
+   * The recording's runtime in milliseconds when known, so the host can
+   * check the position belongs to the same timeline.
+   * Omitted when absent (wire zero value).
+   */
+  runtimeMs?: number;
+  /** Finished flag. */
+  finished: FinishedState;
+  /**
+   * When the finished flag last changed.
+   * Omitted when absent (wire zero value).
+   */
+  finishedChangedAtUnixMs?: number;
+  /**
+   * Overall rating, 1 to 5 whole stars, for a store whose scale declares
+   * `RatingScale.dimensions` (any other store uses `ratingSteps`); 0 means
+   * unrated.
+   * Omitted when absent (wire zero value).
+   */
+  ratingOverall?: number;
+  /**
+   * Performance (narration) rating, 1 to 5, only with
+   * `RatingScale.dimensions`; 0 means unrated.
+   * Omitted when absent (wire zero value).
+   */
+  ratingPerformance?: number;
+  /**
+   * Story rating, 1 to 5, only with `RatingScale.dimensions`; 0 means
+   * unrated.
+   * Omitted when absent (wire zero value).
+   */
+  ratingStory?: number;
+  /**
+   * When any rating last changed. Three ratings of 0 with this 0 read as
+   * not reported (the host keeps its own); send it with a cleared rating.
+   * Omitted when absent (wire zero value).
+   */
+  ratingsChangedAtUnixMs?: number;
+  /**
+   * Review headline; at most `maxReviewTitleBytes`. Plain text.
+   * Omitted when absent (wire zero value).
+   */
+  reviewTitle?: string;
+  /**
+   * Review body; at most `maxReviewTextBytes`. Plain text, never HTML.
+   * Omitted when absent (wire zero value).
+   */
+  reviewText?: string;
+  /**
+   * When the review last changed.
+   * Omitted when absent (wire zero value).
+   */
+  reviewChangedAtUnixMs?: number;
+  /**
+   * Overall rating in the store's declared `RatingScale` steps, for every
+   * store whose scale does not declare `dimensions`, whole stars included
+   * (a store that declares it uses `ratingOverall`, `ratingPerformance` and
+   * `ratingStory`); 0 means unrated. Shares `ratingsChangedAtUnixMs`.
+   * Omitted when absent (wire zero value).
+   */
+  ratingSteps?: number;
+  /** Reading status. */
+  readingStatus: ReadingStatus;
+  /**
+   * When the reading status last changed.
+   * Omitted when absent (wire zero value).
+   */
+  readingStatusChangedAtUnixMs?: number;
+  /**
+   * The day the account holder started the title, `YYYY-MM-DD`; absent
+   * when not set.
+   * Omitted when absent (wire zero value).
+   */
+  startedOn?: string;
+  /**
+   * The day the account holder finished the title, `YYYY-MM-DD`; absent
+   * when not set.
+   * Omitted when absent (wire zero value).
+   */
+  finishedOn?: string;
+  /**
+   * When either date last changed.
+   * Omitted when absent (wire zero value).
+   */
+  readingDatesChangedAtUnixMs?: number;
+  /**
+   * The store's own reference for the title (for example its book id), for
+   * a store matched by identifiers: the host sends it back in
+   * `PersonalTitleRef.storeRef`. At most `maxPersonalStoreRefBytes`.
+   * Omitted when absent (wire zero value).
+   */
+  storeRef?: string;
+}
+
+/** Success payload of `ContentSource.readPersonalState`. */
+export interface ReadPersonalStateResult {
+  /**
+   * One entry per title with state; at most `maxPersonalStateBatch`. A title
+   * asked for by id with no state on the store may be left out.
+   */
+  entries: PersonalStateEntry[];
+  /**
+   * Opaque cursor for the next page; empty on the last page. At most
+   * `maxScanCursorBytes`.
+   */
+  nextCursor: string;
+  /**
+   * Opaque token for the next delta read, returned on the last page of a
+   * delta or full read; empty when the store has none. At most
+   * `maxScanCursorBytes`.
+   */
+  syncToken: string;
+  /**
+   * New credentials when the guest refreshed the sign-in during the call;
+   * empty otherwise. At most `maxRefreshedCredentialBytes`.
+   * Omitted when absent (wire zero value).
+   */
+  refreshedCredentials?: Uint8Array;
+}
+
+/** Result union of `ContentSource.readPersonalState`. */
+export type ReadPersonalStateReply =
+  | { kind: "ok"; value: ReadPersonalStateResult } // Success: entries and paging.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** One title's change in `ContentSource.writePersonalState`. */
+export interface PersonalStateChange {
+  /**
+   * The fields to save; the others in `entry` are ignored. Only fields the
+   * store declares in `CatalogCapabilities.personalWrites`.
+   */
+  fields: PersonalFields;
+  /**
+   * The values to save; `entry.productId` names the title. A rating of 0
+   * clears that rating; an empty review clears the review; a position of 0
+   * with a change time is a restart (the patron started the book over).
+   */
+  entry: PersonalStateEntry;
+}
+
+/** Params of `ContentSource.writePersonalState`. */
+export interface WritePersonalStateParams {
+  /** Account whose holder's state is saved. */
+  accountId: string;
+  /** Host-loaded credential blob for `accountId`. */
+  credential: AccountCredential;
+  /** The changes; at most `maxPersonalStateBatch`, one per product id. */
+  changes: PersonalStateChange[];
+}
+
+/** The outcome of one change of `ContentSource.writePersonalState`. */
+export interface PersonalWriteOutcome {
+  /** Store product id of the change. */
+  productId: string;
+  /** What happened. */
+  status: PersonalWriteStatus;
+  /**
+   * `PluginErrorCode` wire string when refused or failed; empty when applied.
+   * Omitted when absent (wire zero value).
+   */
+  code?: string;
+  /**
+   * Human-readable reason; never a credential or the review text.
+   * Omitted when absent (wire zero value).
+   */
+  message?: string;
+}
+
+/** Success payload of `ContentSource.writePersonalState`. */
+export interface WritePersonalStateResult {
+  /** One outcome per change, in any order; a change left out is `unknown`. */
+  outcomes: PersonalWriteOutcome[];
+  /**
+   * New credentials when the guest refreshed the sign-in during the call;
+   * empty otherwise. At most `maxRefreshedCredentialBytes`.
+   * Omitted when absent (wire zero value).
+   */
+  refreshedCredentials?: Uint8Array;
+  /**
+   * Why the store took no more changes part-way through the batch, as a
+   * `PluginErrorCode` wire string: `rate_limited` when it asked to slow
+   * down, `unauthorized` when it refused the sign-in. Empty when every
+   * change was tried. The outcomes still count; the host sends the changes
+   * that are neither applied nor refused again, after `stopRetryAfterMs` for
+   * `rate_limited`, and ends the sync for any other code. When nothing was
+   * saved, fail the call with the error instead.
+   * Omitted when absent (wire zero value).
+   */
+  stopCode?: string;
+  /**
+   * Human-readable reason for `stopCode`; never a credential.
+   * Omitted when absent (wire zero value).
+   */
+  stopMessage?: string;
+  /**
+   * How long the store asked to be left alone, in milliseconds, with a
+   * `stopCode` of `rate_limited`; 0 when it did not say.
+   * Omitted when absent (wire zero value).
+   */
+  stopRetryAfterMs?: number;
+}
+
+/** Result union of `ContentSource.writePersonalState`. */
+export type WritePersonalStateReply =
+  | { kind: "ok"; value: WritePersonalStateResult } // Success: per-change outcomes.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
 
 /**
  * One file of a fetched title, streamed to the host. The host drains the
@@ -6266,6 +6670,20 @@ export interface PlainFetch {
    * boundaries when it decides an edition's chapters.
    */
   chapterKind: ChapterKind;
+  /**
+   * Milliseconds of the store's own timeline cut from the start of these
+   * files (a brand intro the guest trimmed); 0 when nothing was cut. The
+   * host adds it to a position on the files before it sends the position
+   * to the store, and takes it off a position the store reports.
+   * Omitted when absent (wire zero value).
+   */
+  leadInCutMs?: number;
+  /**
+   * Milliseconds of the store's own timeline cut from the end of these
+   * files (a brand outro the guest trimmed); 0 when nothing was cut.
+   * Omitted when absent (wire zero value).
+   */
+  tailCutMs?: number;
 }
 
 /** Result union of `ContentSource.fetchTitle`. */

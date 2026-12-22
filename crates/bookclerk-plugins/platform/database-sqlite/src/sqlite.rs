@@ -13,7 +13,7 @@ use bookclerk_db_exec::{
     ExecBudget,
 };
 #[cfg(feature = "host-helpers")]
-use bookclerk_library::{apply_host_schema, LibraryStore};
+use bookclerk_library_schema::apply_host_schema;
 use bookclerk_plugin_abi::{DbCapabilities, LimitExceeded};
 use bookclerk_plugin_sdk::{DbColumn, DbType};
 use rusqlite::Connection;
@@ -61,6 +61,32 @@ struct SqliteState {
     /// whose caller never got its reply. Every later statement, `BEGIN` and
     /// `COMMIT` fails instead.
     closed: bool,
+    /// The rollback that failed and still has to be made good, if any.
+    fault: Option<TxnFault>,
+}
+
+/// What a failed rollback left behind on the writer connection.
+///
+/// Uncommitted work nobody asked to keep may still be in the open
+/// transaction, so no statement may run in it and nothing may commit it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TxnFault {
+    /// `ROLLBACK TO SAVEPOINT` failed, so the outer transaction still holds
+    /// the savepoint's writes, or a nested level never got its savepoint.
+    /// Either way it can only be rolled back as a whole.
+    SavepointKept,
+    /// The outer `ROLLBACK` failed: the transaction is still open and
+    /// belongs to no caller. The next use of the writer rolls it back first.
+    RollbackFailed,
+}
+
+/// The error for a statement or `COMMIT` in a transaction whose savepoint
+/// could not be rolled back.
+fn savepoint_kept() -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ABORT_ROLLBACK),
+        Some("a savepoint could not be rolled back; the whole transaction must roll back".into()),
+    )
 }
 
 /// The error a writer statement gets after the shutdown checkpoint.
@@ -72,39 +98,108 @@ fn closed_for_shutdown() -> rusqlite::Error {
 }
 
 impl SqliteState {
-    /// Starts `BEGIN IMMEDIATE` or a numbered savepoint; increments `txn_depth`.
+    /// Makes sure the writer may be used: it is not closed for shutdown, and
+    /// no transaction a failed rollback left open would take the statement in.
+    ///
+    /// A leftover transaction ([`TxnFault::RollbackFailed`]) is rolled back
+    /// here, so the first caller after the failure recovers the writer. While
+    /// the engine keeps refusing, every caller gets that error at once.
     ///
     /// # Errors
     ///
-    /// Returns a rusqlite error when the engine rejects `BEGIN` or `SAVEPOINT`.
-    fn begin(&mut self) -> rusqlite::Result<()> {
+    /// Returns a rusqlite error when the writer is closed, the leftover
+    /// transaction still cannot be rolled back, or the open transaction is
+    /// only good for a rollback.
+    fn ready(&mut self) -> rusqlite::Result<()> {
         if self.closed {
             return Err(closed_for_shutdown());
         }
-        if self.txn_depth == 0 {
-            // Depth can be 0 while SQLite still has a transaction open when a
-            // previous attempt ended without COMMIT/ROLLBACK (a dropped BEGIN
-            // whose cleanup flag was already clear). The next BEGIN would fail
-            // immediately with "cannot start a transaction within a transaction",
-            // which redeem maps to HTTP 400. That work was not committed; roll
-            // it back and start clean.
-            if !self.conn.is_autocommit() {
-                self.conn.execute_batch("ROLLBACK")?;
+        match self.fault {
+            None => Ok(()),
+            Some(TxnFault::SavepointKept) => Err(savepoint_kept()),
+            Some(TxnFault::RollbackFailed) => {
+                self.rollback_root()?;
+                tracing::warn!("sqlite rolled back the transaction an earlier rollback left open");
+                Ok(())
             }
-            self.conn.execute_batch("BEGIN IMMEDIATE")?;
-        } else {
-            self.conn
-                .execute_batch(&format!("SAVEPOINT sp_{}", self.txn_depth))?;
         }
+    }
+
+    /// Ends the engine's open transaction with `ROLLBACK`, recording a
+    /// [`TxnFault::RollbackFailed`] when it stays open.
+    ///
+    /// # Errors
+    ///
+    /// Returns a rusqlite error when the engine rejects `ROLLBACK` and the
+    /// transaction is still open.
+    fn rollback_root(&mut self) -> rusqlite::Result<()> {
+        // SQLite may already have rolled the transaction back on its own
+        // (after a disk-full or I/O error), so `ROLLBACK` finds none: back in
+        // autocommit mode, the rollback is done.
+        match self.conn.execute_batch("ROLLBACK") {
+            Err(err) if !self.conn.is_autocommit() => {
+                self.fault = Some(TxnFault::RollbackFailed);
+                Err(err)
+            }
+            _ => {
+                self.fault = None;
+                Ok(())
+            }
+        }
+    }
+
+    /// Starts `BEGIN IMMEDIATE` or a numbered savepoint; increments `txn_depth`.
+    ///
+    /// A savepoint level opens even when this fails, because the caller holds
+    /// a nested transaction either way and will end it: that end must not be
+    /// taken for the outer transaction's. The whole transaction is then only
+    /// good for a rollback ([`TxnFault::SavepointKept`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns a rusqlite error when the writer is not [`Self::ready`] or the
+    /// engine rejects `BEGIN` or `SAVEPOINT`.
+    fn begin(&mut self) -> rusqlite::Result<()> {
+        if self.txn_depth > 0 && !self.closed {
+            let opened = self.ready().and_then(|()| {
+                self.conn
+                    .execute_batch(&format!("SAVEPOINT sp_{}", self.txn_depth))
+            });
+            if opened.is_err() {
+                self.fail_nested();
+            } else {
+                self.txn_depth += 1;
+            }
+            return opened;
+        }
+        self.ready()?;
+        // Depth can be 0 while SQLite still has a transaction open when a
+        // previous attempt ended without COMMIT/ROLLBACK (a dropped BEGIN
+        // whose cleanup flag was already clear). The next BEGIN would fail
+        // immediately with "cannot start a transaction within a transaction",
+        // which redeem maps to HTTP 400. That work was not committed; roll
+        // it back and start clean.
+        if !self.conn.is_autocommit() {
+            self.rollback_root()?;
+        }
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
         self.txn_depth += 1;
         Ok(())
+    }
+
+    /// Opens a nested level that has no savepoint, which leaves the whole
+    /// transaction only good for a rollback.
+    fn fail_nested(&mut self) {
+        self.txn_depth += 1;
+        self.fault.get_or_insert(TxnFault::SavepointKept);
     }
 
     /// Commits the outer transaction or releases the innermost savepoint; no-op at depth 0.
     ///
     /// # Errors
     ///
-    /// Returns a rusqlite error when the engine rejects `COMMIT` or `RELEASE`.
+    /// Returns a rusqlite error when the engine rejects `COMMIT` or
+    /// `RELEASE`, or a savepoint of this transaction could not be rolled back.
     fn commit(&mut self) -> rusqlite::Result<()> {
         if self.closed {
             return Err(closed_for_shutdown());
@@ -112,6 +207,7 @@ impl SqliteState {
         if self.txn_depth == 0 {
             return Ok(());
         }
+        self.ready()?;
         if self.txn_depth == 1 {
             self.conn.execute_batch("COMMIT")?;
         } else {
@@ -124,6 +220,10 @@ impl SqliteState {
 
     /// Rolls back the outer transaction or the innermost savepoint; no-op at depth 0.
     ///
+    /// The level always ends, failed or not, so the caller's lease on the
+    /// writer is released when its transaction is over. A failure is kept as
+    /// a [`TxnFault`]: nothing runs in, or commits, what is left open.
+    ///
     /// # Errors
     ///
     /// Returns a rusqlite error when the engine rejects `ROLLBACK` or savepoint cleanup.
@@ -131,26 +231,27 @@ impl SqliteState {
         if self.txn_depth == 0 {
             return Ok(());
         }
-        if self.txn_depth == 1 {
-            if let Err(err) = self.conn.execute_batch("ROLLBACK") {
-                // SQLite may already have rolled the transaction back on its
-                // own (after a disk-full or I/O error), so `ROLLBACK` finds
-                // none: back in autocommit mode, the rollback is done.
-                if !self.conn.is_autocommit() {
-                    return Err(err);
-                }
-            }
-        } else {
-            let name = format!("sp_{}", self.txn_depth - 1);
-            self.conn
-                .execute_batch(&format!("ROLLBACK TO SAVEPOINT {name}"))?;
-            self.conn
-                .execute_batch(&format!("RELEASE SAVEPOINT {name}"))?;
-        }
         self.txn_depth -= 1;
-        Ok(())
+        if self.txn_depth == 0 {
+            return self.rollback_root();
+        }
+        if self.fault.is_some() {
+            // The outer rollback undoes this level too.
+            return Ok(());
+        }
+        let name = format!("sp_{}", self.txn_depth);
+        let undone = self.conn.execute_batch(&format!(
+            "ROLLBACK TO SAVEPOINT {name}; RELEASE SAVEPOINT {name}"
+        ));
+        if undone.is_err() {
+            self.fault = Some(TxnFault::SavepointKept);
+        }
+        undone
     }
 }
+
+/// The fault an injected `begin()` failure records (tests).
+const INJECTED_BEGIN: &str = "injected begin failure";
 
 /// Exclusive connection lease for an open SeaORM transaction.
 struct TxnLease {
@@ -181,6 +282,75 @@ impl LeaseOwner {
     }
 }
 
+/// A root `begin()` that opened no transaction, whose end is still to come.
+///
+/// SeaORM hands the caller a transaction whatever `begin()` did, and calls
+/// the proxy's rollback when a `begin()` is cancelled, so an end arrives for
+/// a transaction that never opened. It is matched to this entry and so never
+/// reaches the writer, where another caller's transaction may be open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct UnopenedTxn {
+    /// Who called `begin()`.
+    owner: LeaseOwner,
+    /// The `begin()` was dropped before it answered: its end follows at
+    /// once, ahead of the end of any transaction `owner` has open.
+    cancelled: bool,
+}
+
+/// One root `begin()` on its way to the writer.
+///
+/// Dropping it without [`Self::opened`] or [`Self::failed`] means the
+/// `begin()` was cancelled.
+struct RootBegin<'a> {
+    /// The proxy the transaction opens on.
+    proxy: &'a SqliteProxy,
+    /// The `begin()` has answered, so nothing is left to record on drop.
+    answered: bool,
+}
+
+impl<'a> RootBegin<'a> {
+    /// Starts a root `begin()`.
+    fn new(proxy: &'a SqliteProxy) -> Self {
+        Self {
+            proxy,
+            answered: false,
+        }
+    }
+
+    /// The writer's transaction is open and `gate` is held for the caller
+    /// running now until it ends.
+    fn opened(mut self, gate: OwnedMutexGuard<()>) {
+        *self.proxy.lock_lease() = Some(TxnLease {
+            _guard: gate,
+            owner: LeaseOwner::current(),
+        });
+        self.answered = true;
+    }
+
+    /// The `begin()` answers without a transaction, for the reason `err`.
+    fn failed(mut self, err: impl std::fmt::Display) {
+        note_begin_failed(err);
+        self.record(false);
+        self.answered = true;
+    }
+
+    /// Leaves an entry for the end that is still to come.
+    fn record(&self, cancelled: bool) {
+        self.proxy.lock_unopened().push(UnopenedTxn {
+            owner: LeaseOwner::current(),
+            cancelled,
+        });
+    }
+}
+
+impl Drop for RootBegin<'_> {
+    fn drop(&mut self) {
+        if !self.answered {
+            self.record(true);
+        }
+    }
+}
+
 /// Held for the duration of one statement so it cannot run inside another
 /// task's open transaction on this shared connection.
 enum StatementPermit {
@@ -198,6 +368,8 @@ pub struct SqliteProxy {
     txn_gate: Arc<AsyncMutex<()>>,
     /// Current exclusive transaction lease, if a task has begun one.
     txn_lease: Arc<Mutex<Option<TxnLease>>>,
+    /// Root `begin()` calls that opened nothing and have not been ended.
+    unopened: Mutex<Vec<UnopenedTxn>>,
     /// Budget installed when this connection's exclusive lease is acquired.
     budget: Arc<Mutex<Arc<ExecBudget>>>,
     /// Read connections for autocommit queries (WAL library files only).
@@ -285,7 +457,7 @@ impl SqliteProxy {
                 handler_budget
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .deadline_expired()
+                    .interrupted()
             }),
         )?;
         Ok(Self {
@@ -293,9 +465,11 @@ impl SqliteProxy {
                 conn,
                 txn_depth: 0,
                 closed: false,
+                fault: None,
             })),
             txn_gate: Arc::new(AsyncMutex::new(())),
             txn_lease: Arc::new(Mutex::new(None)),
+            unopened: Mutex::new(Vec::new()),
             budget,
             readers: None,
             snapshots: Mutex::new(HashMap::new()),
@@ -504,6 +678,37 @@ impl SqliteProxy {
         self.txn_lease.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Locks the unopened transactions, recovering from a poisoned mutex.
+    fn lock_unopened(&self) -> std::sync::MutexGuard<'_, Vec<UnopenedTxn>> {
+        self.unopened.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether the `commit` or `rollback` running now ends the writer's
+    /// transaction, rather than one whose `begin()` opened nothing.
+    ///
+    /// The caller is matched to its own transactions first, innermost first.
+    /// One that has none ends a transaction that began on another task, and
+    /// SeaORM does not say which. It is taken for an unopened one while any is
+    /// left, which fails closed: an open transaction's `COMMIT` is reported
+    /// failed and its end waits until the last unopened one ends. The
+    /// opposite guess would run another caller's statements in autocommit.
+    fn ends_open_txn(&self) -> bool {
+        let lease = self.lock_lease().as_ref().map(|lease| lease.owner);
+        let holds_lease = lease.is_some_and(Self::same_task);
+        let mut unopened = self.lock_unopened();
+        let ended = unopened
+            .iter()
+            .rposition(|txn| Self::same_task(txn.owner) && (txn.cancelled || !holds_lease))
+            .or_else(|| (!holds_lease && !unopened.is_empty()).then_some(0));
+        match ended {
+            Some(at) => {
+                unopened.remove(at);
+                false
+            }
+            None => lease.is_some(),
+        }
+    }
+
     /// Drops the exclusive lease once transaction depth returns to zero.
     fn release_lease_if_idle(&self, depth: u32) {
         if depth == 0 {
@@ -602,12 +807,10 @@ impl SqliteProxy {
         let budget = self.connection_budget();
         budget.reset_rows_seen();
         tokio::task::spawn_blocking(move || {
-            let conn = conn
+            let mut conn = conn
                 .lock()
                 .map_err(|e| DbErr::Custom(format!("sqlite mutex poisoned: {e}")))?;
-            if conn.closed {
-                return Err(rusqlite_db_err(closed_for_shutdown()));
-            }
+            conn.ready().map_err(rusqlite_db_err)?;
             run_query(&conn.conn, &statement, &budget, ReadRoute::Writer)?
                 .ok_or_else(|| DbErr::Custom("sqlite writer declined a query".into()))
         })
@@ -673,12 +876,10 @@ impl SqliteProxy {
             let sql_summary = summarize_sql(&statement.sql);
             let bind_count = statement.values.as_ref().map_or(0usize, |v| v.0.len());
             let started = Instant::now();
-            let conn = conn
+            let mut conn = conn
                 .lock()
                 .map_err(|e| DbErr::Custom(format!("sqlite mutex poisoned: {e}")))?;
-            if conn.closed {
-                return Err(rusqlite_db_err(closed_for_shutdown()));
-            }
+            conn.ready().map_err(rusqlite_db_err)?;
             let binds = statement_binds(&statement);
             // The connection's statement cache keeps the prepared form, so
             // an execute-many statement run once per set, or a full
@@ -810,7 +1011,14 @@ fn run_query(
     let mut page_bytes = 0usize;
     let mut row_count = 0usize;
     let mut result_bytes = 0usize;
-    while let Some(row) = rows.next().map_err(rusqlite_db_err)? {
+    while let Some(row) = rows.next().map_err(|err| {
+        // The progress handler stops the statement once the reader is gone.
+        if budget.streamed_reader_gone() {
+            streamed_reader_gone()
+        } else {
+            rusqlite_db_err(err)
+        }
+    })? {
         let mut values = BTreeMap::new();
         for (i, name) in names.iter().enumerate() {
             let v: rusqlite::types::Value = row.get(i).map_err(rusqlite_db_err)?;
@@ -993,7 +1201,7 @@ impl ReaderPool {
                     handler_budget
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .deadline_expired()
+                        .interrupted()
                 }),
             )?;
             idle.push(ReaderConn { conn, budget });
@@ -1376,7 +1584,6 @@ fn checkpoint_for_shutdown(writer: &Mutex<SqliteState>) -> bool {
     while state.txn_depth > 0 {
         if let Err(err) = state.rollback() {
             tracing::warn!(error = %err, "sqlite rollback before the shutdown checkpoint");
-            state.txn_depth = 0;
         }
     }
     if !state.conn.is_autocommit() {
@@ -1644,16 +1851,16 @@ pub fn drop_unit_files(unit_ref: &str) -> std::result::Result<(), DbErr> {
 /// Opens an in-memory SQLite database, applies host schema, and returns a SeaORM proxy.
 ///
 /// Intended for unit tests and dry-run paths (no durable file). Version
-/// selection lives in [`bookclerk_library::apply_host_schema`].
+/// selection lives in [`bookclerk_library_schema::apply_host_schema`].
 ///
 /// # Errors
 ///
-/// Returns [`bookclerk_library::LibraryError`] when the SeaORM proxy or host schema fails.
+/// Returns [`bookclerk_library_schema::LibraryError`] when the SeaORM proxy or host schema fails.
 #[cfg(feature = "host-helpers")]
-pub async fn open_memory() -> bookclerk_library::Result<DatabaseConnection> {
+pub async fn open_memory() -> bookclerk_library_schema::Result<DatabaseConnection> {
     let db = open_memory_unmigrated()
         .await
-        .map_err(bookclerk_library::LibraryError::Orm)?;
+        .map_err(bookclerk_library_schema::LibraryError::Orm)?;
     apply_host_schema(&db).await?;
     Ok(db)
 }
@@ -1673,37 +1880,6 @@ pub async fn open_memory_unmigrated() -> std::result::Result<DatabaseConnection,
     .await?;
     db.ping().await?;
     Ok(db)
-}
-
-/// Opens SQLite at `path`, applies host schema, and wraps it as a [`LibraryStore`].
-///
-/// Prefer this entry point from CLI / tests that need the high-level library
-/// API rather than a raw [`DatabaseConnection`]. Production guests use [`open`].
-///
-/// # Arguments
-///
-/// * `path` - Absolute path to the SQLite database file.
-///
-/// # Errors
-///
-/// Propagates errors from [`open`] or host schema application.
-#[cfg(feature = "host-helpers")]
-pub async fn open_store(path: &Path) -> bookclerk_library::Result<LibraryStore> {
-    let db = open(path)
-        .await
-        .map_err(bookclerk_library::LibraryError::Orm)?;
-    apply_host_schema(&db).await?;
-    Ok(LibraryStore::from_connection(db))
-}
-
-/// Opens an in-memory [`LibraryStore`] for tests.
-///
-/// # Errors
-///
-/// Propagates errors from [`open_memory`].
-#[cfg(feature = "host-helpers")]
-pub async fn open_store_memory() -> bookclerk_library::Result<LibraryStore> {
-    Ok(LibraryStore::from_connection(open_memory().await?))
 }
 
 #[async_trait]
@@ -1780,9 +1956,10 @@ impl ProxyDatabaseTrait for SqliteProxy {
         let conn = self.conn.clone();
         tokio::task::spawn_blocking(move || {
             let started = Instant::now();
-            let conn = conn
+            let mut conn = conn
                 .lock()
                 .map_err(|e| DbErr::Custom(format!("sqlite mutex poisoned: {e}")))?;
+            conn.ready().map_err(rusqlite_db_err)?;
             conn.conn.prepare("SELECT 1").map_err(rusqlite_db_err)?;
             tracing::debug!(
                 elapsed_ms = started.elapsed().as_millis() as u64,
@@ -1795,14 +1972,15 @@ impl ProxyDatabaseTrait for SqliteProxy {
     }
 
     async fn begin(&self) {
-        if consume_begin_injection() {
-            note_begin_failed("injected begin failure");
-            return;
-        }
+        let injected = consume_begin_injection();
         // A read-only batch goes to its own reader before anything looks at
         // the writer's lease: a lease taken on the same task by a concurrent
         // batch is not this batch's transaction.
         if let (Some(id), Some(pool)) = (self.read_batch(), self.readers.as_ref()) {
+            if injected {
+                note_begin_failed(INJECTED_BEGIN);
+                return;
+            }
             if !self.nest_snapshot(id) {
                 self.begin_snapshot(id, pool).await;
             }
@@ -1814,6 +1992,11 @@ impl ProxyDatabaseTrait for SqliteProxy {
                 if Self::same_task(l.owner) {
                     drop(lease);
                     let mut state = self.lock_state();
+                    if injected {
+                        state.fail_nested();
+                        note_begin_failed(INJECTED_BEGIN);
+                        return;
+                    }
                     if let Err(err) = state.begin() {
                         note_begin_failed(format_rusqlite_error(&err));
                         tracing::error!(error = %err, "sqlite nested begin failed");
@@ -1822,12 +2005,17 @@ impl ProxyDatabaseTrait for SqliteProxy {
                 }
             }
         }
+        let root = RootBegin::new(self);
+        if injected {
+            root.failed(INJECTED_BEGIN);
+            return;
+        }
         let mut gate = self.txn_gate.clone().lock_owned().await;
         self.install_request_budget();
         let started = Instant::now();
         loop {
             if self.begin_deadline_expired() {
-                note_begin_failed("deadline_exceeded: atomic deadline elapsed");
+                root.failed("deadline_exceeded: atomic deadline elapsed");
                 tracing::error!("sqlite begin stopped at the request deadline");
                 return;
             }
@@ -1843,15 +2031,11 @@ impl ProxyDatabaseTrait for SqliteProxy {
             match rx.await {
                 Ok(BeginHandoff::Opened(held)) => {
                     if self.begin_deadline_expired() {
-                        note_begin_failed("deadline_exceeded: atomic deadline elapsed");
+                        root.failed("deadline_exceeded: atomic deadline elapsed");
                         tracing::error!("sqlite begin stopped at the request deadline");
                         return;
                     }
-                    let guard = held.adopt();
-                    *self.lock_lease() = Some(TxnLease {
-                        _guard: guard,
-                        owner: LeaseOwner::current(),
-                    });
+                    root.opened(held.adopt());
                     return;
                 }
                 Ok(BeginHandoff::Busy(err, returned)) if self.begin_may_retry(started) => {
@@ -1862,21 +2046,21 @@ impl ProxyDatabaseTrait for SqliteProxy {
                 Ok(BeginHandoff::Busy(err, returned) | BeginHandoff::Failed(err, returned)) => {
                     drop(returned);
                     if self.begin_deadline_expired() {
-                        note_begin_failed("deadline_exceeded: atomic deadline elapsed");
+                        root.failed("deadline_exceeded: atomic deadline elapsed");
                         tracing::error!(error = %err, "sqlite begin stopped at the request deadline");
                     } else {
-                        note_begin_failed(format_rusqlite_error(&err));
+                        root.failed(format_rusqlite_error(&err));
                         tracing::error!(error = %err, "sqlite begin failed");
                     }
                     return;
                 }
                 Ok(BeginHandoff::Deadline) => {
-                    note_begin_failed("deadline_exceeded: atomic deadline elapsed");
+                    root.failed("deadline_exceeded: atomic deadline elapsed");
                     tracing::error!("sqlite begin stopped at the request deadline");
                     return;
                 }
                 Err(_closed) => {
-                    note_begin_failed("sqlite begin task failed");
+                    root.failed("sqlite begin task failed");
                     tracing::error!("sqlite begin task ended without a result");
                     return;
                 }
@@ -1886,6 +2070,12 @@ impl ProxyDatabaseTrait for SqliteProxy {
 
     async fn commit(&self) {
         if self.end_snapshot(true) {
+            return;
+        }
+        if !self.ends_open_txn() {
+            if !is_txn_broken() {
+                note_commit_failed("no open transaction to commit");
+            }
             return;
         }
         if is_txn_broken() {
@@ -1959,15 +2149,15 @@ impl ProxyDatabaseTrait for SqliteProxy {
     }
 
     async fn rollback(&self) {
-        if self.end_snapshot(false) {
+        if self.end_snapshot(false) || !self.ends_open_txn() {
             return;
         }
         let depth = {
             let mut state = self.lock_state();
             if let Err(err) = state.rollback() {
-                // The transaction is still open, so the writer lease stays
-                // held (no other writer interleaves with it) and the caller
-                // learns the rollback did not happen.
+                // The caller learns the rollback did not happen. The lease
+                // still goes back: whoever uses the writer next first rolls
+                // back what this left open (`SqliteState::ready`).
                 tracing::error!(error = %err, "sqlite rollback failed");
                 note_rollback_failed(format_rusqlite_error(&err));
             }
@@ -1977,7 +2167,7 @@ impl ProxyDatabaseTrait for SqliteProxy {
     }
 
     fn start_rollback(&self) {
-        if self.end_snapshot(false) {
+        if self.end_snapshot(false) || !self.ends_open_txn() {
             return;
         }
         let depth = {
@@ -2512,6 +2702,7 @@ mod tests {
             conn,
             txn_depth: 0,
             closed: false,
+            fault: None,
         };
         assert!(
             !state.conn.is_autocommit(),
@@ -2537,6 +2728,478 @@ mod tests {
         state.begin().expect("second begin");
         state.rollback().expect("rollback");
         assert!(state.conn.is_autocommit());
+    }
+
+    /// Which rollback the engine refuses in [`refuse_rollbacks`].
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Refuse {
+        /// Nothing.
+        None,
+        /// The outer `ROLLBACK`.
+        Root,
+        /// `ROLLBACK TO SAVEPOINT`.
+        Savepoint,
+    }
+
+    /// Makes `conn` refuse the rollback the returned switch names.
+    fn refuse_rollbacks(
+        conn: &mut rusqlite::Connection,
+    ) -> std::sync::Arc<std::sync::Mutex<Refuse>> {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization, TransactionOperation};
+        let refuse = std::sync::Arc::new(std::sync::Mutex::new(Refuse::None));
+        let switch = std::sync::Arc::clone(&refuse);
+        conn.authorizer(Some(move |ctx: AuthContext<'_>| {
+            let refused = match ctx.action {
+                AuthAction::Transaction {
+                    operation: TransactionOperation::Rollback,
+                } => Refuse::Root,
+                AuthAction::Savepoint {
+                    operation: TransactionOperation::Rollback,
+                    ..
+                } => Refuse::Savepoint,
+                _ => return Authorization::Allow,
+            };
+            if *switch.lock().expect("switch") == refused {
+                Authorization::Deny
+            } else {
+                Authorization::Allow
+            }
+        }))
+        .expect("authorizer");
+        refuse
+    }
+
+    /// A proxied in-memory database with table `t`, its shared state, and
+    /// its rollback switch.
+    async fn refusing_database() -> (
+        sea_orm::DatabaseConnection,
+        std::sync::Arc<std::sync::Mutex<super::SqliteState>>,
+        std::sync::Arc<std::sync::Mutex<Refuse>>,
+    ) {
+        let mut conn = rusqlite::Connection::open_in_memory().expect("memory");
+        conn.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+            .expect("table");
+        let refuse = refuse_rollbacks(&mut conn);
+        let proxy = super::SqliteProxy::new(conn).expect("proxy");
+        let state = std::sync::Arc::clone(&proxy.conn);
+        let db = sea_orm::Database::connect_proxy(
+            sea_orm::DbBackend::Sqlite,
+            std::sync::Arc::new(Box::new(proxy)),
+        )
+        .await
+        .expect("connect");
+        (db, state, refuse)
+    }
+
+    /// Rows in `t`, read on the raw connection.
+    fn rows_in_t(state: &std::sync::Mutex<super::SqliteState>) -> i64 {
+        let state = state.lock().expect("state");
+        assert!(state.conn.is_autocommit(), "no transaction is left open");
+        state
+            .conn
+            .query_row("SELECT COUNT(*) FROM t", [], |row| row.get(0))
+            .expect("count")
+    }
+
+    /// A failed `ROLLBACK` neither wedges the writer nor lets the next
+    /// caller's statements join the leftover transaction: they are refused
+    /// until the engine rolls back, and the writer then recovers by itself.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_rollback_does_not_wedge_or_leak_into_the_next_writer() {
+        use sea_orm::{ConnectionTrait, TransactionTrait};
+        let (db, state, refuse) = refusing_database().await;
+        let writer = db.clone();
+        let switch = std::sync::Arc::clone(&refuse);
+        let fault = tokio::spawn(async move {
+            let txn = writer.begin().await.expect("begin");
+            txn.execute_unprepared("INSERT INTO t (id) VALUES (1)")
+                .await
+                .expect("insert");
+            *switch.lock().expect("switch") = Refuse::Root;
+            txn.rollback()
+                .await
+                .expect("the proxy cannot fail the call");
+            bookclerk_db_exec::take_rollback_failure()
+        })
+        .await
+        .expect("writer task");
+        assert!(fault.is_some(), "the caller learns the rollback failed");
+
+        let next = db.clone();
+        let refused = tokio::spawn(async move {
+            let write = next
+                .execute_unprepared("INSERT INTO t (id) VALUES (2)")
+                .await;
+            let read = next.query_all_raw(count_of_t()).await;
+            let ping = next.ping().await;
+            let begin = next.begin().await;
+            if let Ok(txn) = begin {
+                let run = txn
+                    .execute_unprepared("INSERT INTO t (id) VALUES (3)")
+                    .await;
+                assert!(run.is_err(), "a transaction opened over the leftover one");
+                let _ = txn.rollback().await;
+            }
+            let _ = bookclerk_db_exec::take_txn_fault();
+            (write.is_err(), read.is_err(), ping.is_err())
+        });
+        let refused = tokio::time::timeout(std::time::Duration::from_secs(5), refused)
+            .await
+            .expect("the writer is wedged behind the failed rollback")
+            .expect("next task");
+        assert_eq!(refused, (true, true, true));
+
+        *refuse.lock().expect("switch") = Refuse::None;
+        let next = db.clone();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            tokio::spawn(async move {
+                next.execute_unprepared("INSERT INTO t (id) VALUES (4)")
+                    .await
+                    .expect("the writer recovered");
+            }),
+        )
+        .await
+        .expect("still wedged")
+        .expect("recovery task");
+        assert_eq!(rows_in_t(&state), 1, "only the recovered write survives");
+    }
+
+    /// `SELECT COUNT(*)` over the test table.
+    fn count_of_t() -> sea_orm::Statement {
+        sea_orm::Statement::from_string(sea_orm::DbBackend::Sqlite, "SELECT COUNT(*) AS n FROM t")
+    }
+
+    /// A savepoint that cannot be rolled back dooms its whole transaction:
+    /// nothing more runs in it, its `COMMIT` fails, and the writer is free.
+    #[tokio::test]
+    async fn a_failed_savepoint_rollback_dooms_the_transaction() {
+        use sea_orm::{ConnectionTrait, TransactionTrait};
+        let (db, state, refuse) = refusing_database().await;
+        let outer = db.begin().await.expect("begin");
+        let inner = outer.begin().await.expect("savepoint");
+        inner
+            .execute_unprepared("INSERT INTO t (id) VALUES (1)")
+            .await
+            .expect("insert");
+        *refuse.lock().expect("switch") = Refuse::Savepoint;
+        inner
+            .rollback()
+            .await
+            .expect("the proxy cannot fail the call");
+        assert!(bookclerk_db_exec::take_rollback_failure().is_some());
+        assert!(outer
+            .execute_unprepared("INSERT INTO t (id) VALUES (2)")
+            .await
+            .is_err());
+        // A nested transaction opened now fails, and ending it must not end
+        // the outer one: what runs next would be durable at once.
+        let nested = outer.begin().await.expect("the proxy cannot fail the call");
+        assert!(bookclerk_db_exec::take_txn_fault().is_some());
+        nested
+            .rollback()
+            .await
+            .expect("the proxy cannot fail the call");
+        assert!(!state.lock().expect("state").conn.is_autocommit());
+        assert!(outer
+            .execute_unprepared("INSERT INTO t (id) VALUES (2)")
+            .await
+            .is_err());
+        let _ = outer.commit().await;
+        let fault = bookclerk_db_exec::take_txn_fault().expect("the commit is reported failed");
+        assert!(fault.contains("commit failed"), "{fault}");
+        assert_eq!(rows_in_t(&state), 0, "the kept savepoint is not committed");
+        db.execute_unprepared("INSERT INTO t (id) VALUES (3)")
+            .await
+            .expect("the writer is free");
+        assert_eq!(rows_in_t(&state), 1);
+    }
+
+    /// Dropping a `BEGIN` whose cleanup rollback fails leaves the next
+    /// writer to clean up, not to run inside the abandoned transaction.
+    #[tokio::test]
+    async fn an_abandoned_begin_that_cannot_roll_back_is_cleaned_up_later() {
+        let (db, state, refuse) = refusing_database().await;
+        let gate = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+        state.lock().expect("state").begin().expect("begin");
+        *refuse.lock().expect("switch") = Refuse::Root;
+        drop(super::BeginHold {
+            conn: std::sync::Arc::clone(&state),
+            gate: Some(std::sync::Arc::clone(&gate).lock_owned().await),
+            open: true,
+            adopted: false,
+        });
+        assert!(gate.try_lock().is_ok(), "the gate is released");
+        use sea_orm::ConnectionTrait;
+        let insert = "INSERT INTO t (id) VALUES (1)";
+        assert!(db.execute_unprepared(insert).await.is_err());
+        *refuse.lock().expect("switch") = Refuse::None;
+        db.execute_unprepared(insert).await.expect("recovered");
+        assert_eq!(rows_in_t(&state), 1);
+    }
+
+    /// The shutdown checkpoint ends even when the engine will not roll back.
+    #[tokio::test]
+    async fn the_shutdown_checkpoint_ends_when_rollback_fails() {
+        let (_db, state, refuse) = refusing_database().await;
+        {
+            let mut state = state.lock().expect("state");
+            state.begin().expect("begin");
+            state.begin().expect("savepoint");
+        }
+        *refuse.lock().expect("switch") = Refuse::Root;
+        super::checkpoint_for_shutdown(&state);
+        let mut state = state.lock().expect("state");
+        assert_eq!(state.txn_depth, 0);
+        assert!(state.ready().is_err(), "closed to later statements");
+    }
+
+    /// A streamed read that matches no row sends no page, so nothing fails
+    /// to send when its reader leaves: the statement itself is interrupted
+    /// and its read connection comes back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_streamed_scan_stops_when_its_reader_leaves() {
+        use bookclerk_db_exec::ExecBudget;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("scan.db");
+        let _writer = super::open(&path).await.expect("open");
+        let pool = std::sync::Arc::new(super::ReaderPool::open(&path, 1).expect("pool"));
+        let budget = ExecBudget::unlimited();
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        budget.set_row_pages(tx);
+        let scan = tokio::spawn({
+            let (pool, budget) = (std::sync::Arc::clone(&pool), std::sync::Arc::clone(&budget));
+            async move {
+                // Would run for hours, and never yields a row.
+                let sql = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n \
+                           WHERE i < 1000000000000) SELECT i FROM n WHERE i < 0";
+                let statement = sea_orm::Statement::from_string(sea_orm::DbBackend::Sqlite, sql);
+                pool.query(statement, budget).await
+            }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!scan.is_finished(), "the scan runs while it has a reader");
+        drop(rx);
+        let err = tokio::time::timeout(std::time::Duration::from_secs(10), scan)
+            .await
+            .expect("the scan ran on without a reader")
+            .expect("scan task")
+            .expect_err("interrupted");
+        assert!(err.to_string().contains("reader went away"), "{err}");
+        assert!(
+            !budget.streamed_reader_gone(),
+            "the sink died with the scan"
+        );
+        let rows = pool
+            .query(
+                sea_orm::Statement::from_string(sea_orm::DbBackend::Sqlite, "SELECT 1 AS one"),
+                budget,
+            )
+            .await
+            .expect("the read connection is usable again")
+            .expect("read-only");
+        assert_eq!(rows.len(), 1);
+    }
+
+    /// A writer transaction on its own task, with one row inserted: a second
+    /// insert and the rollback wait for `resume`.
+    async fn other_task_writing(
+        db: &sea_orm::DatabaseConnection,
+    ) -> (
+        tokio::sync::oneshot::Sender<()>,
+        tokio::task::JoinHandle<Result<(), sea_orm::DbErr>>,
+    ) {
+        use sea_orm::{ConnectionTrait, TransactionTrait};
+        let (resume, resumed) = tokio::sync::oneshot::channel();
+        let (ready, opened) = tokio::sync::oneshot::channel();
+        let db = db.clone();
+        let task = tokio::spawn(async move {
+            let txn = db.begin().await?;
+            txn.execute_unprepared("INSERT INTO t VALUES (1)").await?;
+            let _ = ready.send(());
+            let _ = resumed.await;
+            txn.execute_unprepared("INSERT INTO t VALUES (2)").await?;
+            // Undone as a whole, unless something ended it early.
+            txn.rollback().await
+        });
+        opened.await.expect("the other transaction opened");
+        (resume, task)
+    }
+
+    /// A database with an empty table `t`.
+    async fn database_with_t() -> sea_orm::DatabaseConnection {
+        use sea_orm::ConnectionTrait;
+        let db = super::open_memory_unmigrated().await.expect("open");
+        db.execute_unprepared("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+            .await
+            .expect("table");
+        db
+    }
+
+    /// How many rows `t` holds.
+    async fn rows_left(db: &sea_orm::DatabaseConnection) -> i64 {
+        use sea_orm::ConnectionTrait;
+        db.query_one_raw(count_of_t())
+            .await
+            .expect("count")
+            .expect("row")
+            .try_get("", "n")
+            .expect("n")
+    }
+
+    /// How a caller ends the transaction it was handed.
+    #[derive(Clone, Copy, Debug)]
+    enum End {
+        /// `rollback()`.
+        Rollback,
+        /// `commit()`.
+        Commit,
+        /// Dropping it.
+        Drop,
+    }
+
+    /// Ending a transaction whose `BEGIN` failed leaves the transaction that
+    /// another task opened in between alone.
+    #[tokio::test]
+    async fn ending_a_failed_begin_leaves_another_tasks_transaction_open() {
+        use sea_orm::TransactionTrait;
+        for end in [End::Rollback, End::Commit, End::Drop] {
+            for elsewhere in [false, true] {
+                let db = database_with_t().await;
+                let failed = {
+                    let db = db.clone();
+                    tokio::spawn(async move {
+                        let expired = bookclerk_db_exec::ExecBudget::new(Some(1), 0);
+                        let txn = bookclerk_db_exec::with_exec_budget(expired, || db.begin())
+                            .await
+                            .expect("the proxy cannot fail the call");
+                        let fault = bookclerk_db_exec::take_txn_fault().expect("begin failed");
+                        assert!(fault.contains("deadline"), "{fault}");
+                        let (go, gone) = tokio::sync::oneshot::channel::<()>();
+                        let finish = async move {
+                            let _ = gone.await;
+                            match end {
+                                End::Rollback => txn.rollback().await.expect("rollback"),
+                                End::Commit => {
+                                    txn.commit().await.expect("the proxy cannot fail the call");
+                                    let fault = bookclerk_db_exec::take_txn_fault();
+                                    assert!(fault.is_some(), "nothing was committed");
+                                }
+                                End::Drop => drop(txn),
+                            }
+                        };
+                        (go, finish, db)
+                    })
+                };
+                // `elsewhere` ends it on another task than the one that opened it.
+                let (go, finish, db) = failed.await.expect("begin task");
+                let (resume, other) = other_task_writing(&db).await;
+                go.send(()).expect("still waiting");
+                if elsewhere {
+                    tokio::spawn(finish).await.expect("end task");
+                } else {
+                    finish.await;
+                }
+                resume.send(()).expect("still waiting");
+                other.await.expect("task").expect("statements");
+                assert_eq!(rows_left(&db).await, 0, "{end:?}, elsewhere: {elsewhere}");
+            }
+        }
+    }
+
+    /// A caller that gives up while it waits for the writer ends nothing.
+    #[tokio::test]
+    async fn cancelling_a_waiting_begin_leaves_the_open_transaction_alone() {
+        use sea_orm::TransactionTrait;
+        let db = database_with_t().await;
+        let (resume, other) = other_task_writing(&db).await;
+        let waited = tokio::time::timeout(std::time::Duration::from_millis(50), db.begin()).await;
+        assert!(waited.is_err(), "the writer is taken");
+        resume.send(()).expect("still waiting");
+        other.await.expect("task").expect("statements");
+        assert_eq!(
+            rows_left(&db).await,
+            0,
+            "the other transaction stayed whole"
+        );
+    }
+
+    /// The same when both callers share one task: the one that gave up is not
+    /// taken for the one that got the writer.
+    #[tokio::test]
+    async fn cancelling_a_waiting_begin_leaves_its_own_tasks_transaction_alone() {
+        use sea_orm::{ConnectionTrait, TransactionTrait};
+        let db = database_with_t().await;
+        let (resume, other) = other_task_writing(&db).await;
+        let mut first = Box::pin(db.begin());
+        let mut second = Box::pin(db.begin());
+        let wait = std::time::Duration::from_millis(20);
+        assert!(tokio::time::timeout(wait, &mut first).await.is_err());
+        assert!(tokio::time::timeout(wait, &mut second).await.is_err());
+        resume.send(()).expect("still waiting");
+        other.await.expect("task").expect("statements");
+        let txn = first.await.expect("begin");
+        txn.execute_unprepared("INSERT INTO t VALUES (1)")
+            .await
+            .expect("insert");
+        drop(second);
+        txn.execute_unprepared("INSERT INTO t VALUES (2)")
+            .await
+            .expect("insert");
+        txn.rollback().await.expect("rollback");
+        assert_eq!(rows_left(&db).await, 0);
+    }
+
+    /// A nested `begin()` that fails belongs to the open transaction: ending
+    /// it does not end the outer one, which can then only be rolled back.
+    #[tokio::test]
+    async fn a_failed_nested_begin_dooms_only_its_own_transaction() {
+        use sea_orm::{ConnectionTrait, TransactionTrait};
+        let db = database_with_t().await;
+        let outer = db.begin().await.expect("begin");
+        outer
+            .execute_unprepared("INSERT INTO t VALUES (1)")
+            .await
+            .expect("insert");
+        bookclerk_db_exec::inject_begin_failures(1);
+        let nested = outer.begin().await.expect("the proxy cannot fail the call");
+        assert!(bookclerk_db_exec::take_txn_fault().is_some());
+        nested.rollback().await.expect("rollback");
+        outer
+            .execute_unprepared("INSERT INTO t VALUES (2)")
+            .await
+            .expect_err("no statement runs, least of all in autocommit");
+        outer
+            .commit()
+            .await
+            .expect("the proxy cannot fail the call");
+        let _ = bookclerk_db_exec::take_txn_fault().expect("the commit is reported failed");
+        assert_eq!(rows_left(&db).await, 0);
+    }
+
+    /// A transaction that opened still ends when its last hook runs on
+    /// another task, and the writer is free again.
+    #[tokio::test]
+    async fn an_open_transaction_can_end_on_another_task() {
+        use sea_orm::{ConnectionTrait, TransactionTrait};
+        let db = database_with_t().await;
+        for (commit, rows) in [(false, 0), (true, 1)] {
+            let txn = db.begin().await.expect("begin");
+            txn.execute_unprepared("INSERT INTO t VALUES (1)")
+                .await
+                .expect("insert");
+            tokio::spawn(async move {
+                if commit {
+                    txn.commit().await
+                } else {
+                    txn.rollback().await
+                }
+            })
+            .await
+            .expect("task")
+            .expect("end");
+            assert_eq!(rows_left(&db).await, rows);
+        }
     }
 
     #[test]

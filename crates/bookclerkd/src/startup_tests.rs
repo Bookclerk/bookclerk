@@ -51,7 +51,7 @@ fn args_for(files: &tempfile::TempDir) -> Args {
 
 #[tokio::test]
 async fn an_embedded_host_serves_its_router_without_binding_anything() {
-    let _dek = crate::auth::tests::process_dek_lock().await;
+    let _dek = bookclerkd_core::test_support::process_dek_lock().await;
     let files = tempfile::tempdir().unwrap();
     let host = assemble_host(opened(&files, "").await, HostMode::Embedded)
         .await
@@ -69,7 +69,7 @@ async fn an_embedded_host_serves_its_router_without_binding_anything() {
 
 #[tokio::test]
 async fn a_listening_host_refuses_an_unsafe_listen_address() {
-    let _dek = crate::auth::tests::process_dek_lock().await;
+    let _dek = bookclerkd_core::test_support::process_dek_lock().await;
     let files = tempfile::tempdir().unwrap();
     let config = "[daemon]\nlisten = \"0.0.0.0:0\"\n\n[daemon.auth]\nenabled = false\n";
     let Err(err) = assemble_host(opened(&files, config).await, HostMode::Listening).await else {
@@ -80,7 +80,7 @@ async fn a_listening_host_refuses_an_unsafe_listen_address() {
 
 #[tokio::test]
 async fn an_embedded_host_ignores_the_listen_address() {
-    let _dek = crate::auth::tests::process_dek_lock().await;
+    let _dek = bookclerkd_core::test_support::process_dek_lock().await;
     let files = tempfile::tempdir().unwrap();
     let config = "[daemon]\nlisten = \"0.0.0.0:0\"\n\n[daemon.auth]\nenabled = false\n";
     let host = assemble_host(opened(&files, config).await, HostMode::Embedded).await;
@@ -117,7 +117,7 @@ async fn run_refuses_an_unparsable_listen_flag_before_starting() {
 
 #[tokio::test]
 async fn the_desktop_host_answers_as_the_operator_before_an_owner_exists() {
-    let _dek = crate::auth::tests::process_dek_lock().await;
+    let _dek = bookclerkd_core::test_support::process_dek_lock().await;
     let files = tempfile::tempdir().unwrap();
     let parts = assemble_host(opened(&files, "").await, HostMode::Embedded)
         .await
@@ -155,7 +155,7 @@ async fn who(host: &EmbeddedHost) -> (StatusCode, serde_json::Value) {
 
 #[tokio::test]
 async fn the_desktop_window_opens_as_its_kept_patron_and_elevates_like_the_web() {
-    let _dek = crate::auth::tests::process_dek_lock().await;
+    let _dek = bookclerkd_core::test_support::process_dek_lock().await;
     let files = tempfile::tempdir().unwrap();
     let node = "window-test-node";
     // Public origin set: the window's cookie requests still pass the CSRF check.
@@ -353,7 +353,7 @@ async fn the_desktop_host_refuses_to_start_on_an_interrupted_shared_branch_join(
 
 #[tokio::test]
 async fn a_listening_host_binds_serves_and_stops_on_shutdown() {
-    let _dek = crate::auth::tests::process_dek_lock().await;
+    let _dek = bookclerkd_core::test_support::process_dek_lock().await;
     let files = tempfile::tempdir().unwrap();
     let config = "[daemon]\nlisten = \"127.0.0.1:0\"\ntray = false\n";
     let parts = assemble_host(opened(&files, config).await, HostMode::Listening)
@@ -442,7 +442,7 @@ async fn every_line_a_started_host_writes_carries_trace_ids() {
         }
     }
 
-    let _dek = crate::auth::tests::process_dek_lock().await;
+    let _dek = bookclerkd_core::test_support::process_dek_lock().await;
     let untraced = Untraced::default();
     let seen = Arc::new(Mutex::new(0_usize));
     let subscriber = tracing_subscriber::registry()

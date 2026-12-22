@@ -13,6 +13,13 @@ use serde::{Deserialize, Serialize};
 /// Classic Libation `LongPath.MaxFilenameLength` — per path component.
 pub const DEFAULT_MAX_FILENAME_LENGTH: usize = 255;
 
+/// The shortest `output.max_filename_length` other than `0` (no limit):
+/// room for a name, a ` (<language>)` suffix of the longest language tag
+/// and an extension, so the files of a copy written once per language,
+/// and its chapters, keep names of their own. A smaller setting is
+/// refused by the settings API and read as this.
+pub const MIN_MAX_FILENAME_LENGTH: u32 = 64;
+
 /// Largest host key, in UTF-8 bytes, including the destination's prefix:
 /// the S3 object-key limit, which file systems also accept.
 pub const MAX_HOST_KEY_BYTES: usize = 1024;
@@ -57,10 +64,15 @@ impl PathLimits {
     /// (its trailing `/` included when the prefix is non-empty).
     ///
     /// Bytes are counted for every destination: a name that fits in bytes
-    /// fits in characters and UTF-16 units too.
+    /// fits in characters and UTF-16 units too. A limit below
+    /// [`MIN_MAX_FILENAME_LENGTH`] (other than `0`) reads as that floor.
     #[must_use]
     pub fn for_host_keys(max_filename_length: u32, prefix: &str) -> Self {
         let prefix_len = crate::output::normalize_storage_prefix(prefix).len();
+        let max_filename_length = match max_filename_length {
+            0 => 0,
+            limit => limit.max(MIN_MAX_FILENAME_LENGTH),
+        };
         Self {
             max_filename_length: usize::try_from(max_filename_length)
                 .unwrap_or(DEFAULT_MAX_FILENAME_LENGTH),
@@ -108,6 +120,38 @@ pub fn truncate_filename_stem(
     max_filename_length: usize,
     measure: PathLengthMeasure,
 ) -> String {
+    truncate_filename_stem_keeping(stem, ext, max_filename_length, measure, "")
+}
+
+/// Truncate a filename stem like [`truncate_filename_stem`], keeping `keep`
+/// whole when the stem ends with it.
+///
+/// A copy written once per language ends its file names with the language
+/// (` (en)`), and two such files differ only there, so shortening must not
+/// cut it. The rest of the stem is shortened as [`truncate_filename_stem`]
+/// would (a ` [id]` suffix before `keep` is still preserved). An empty
+/// `keep`, a stem that does not end with it, or a `keep` that leaves no room
+/// for anything else falls back to [`truncate_filename_stem`]'s rules.
+///
+/// # Arguments
+///
+/// * `stem` - The file name without its extension.
+/// * `ext` - The extension, with or without its leading dot.
+/// * `max_filename_length` - The longest file name allowed; 0 means no limit.
+/// * `measure` - How lengths are counted.
+/// * `keep` - The suffix to keep whole, usually ` (<language>)`.
+///
+/// # Returns
+///
+/// The stem, shortened so `stem.ext` fits.
+#[must_use]
+pub fn truncate_filename_stem_keeping(
+    stem: &str,
+    ext: &str,
+    max_filename_length: usize,
+    measure: PathLengthMeasure,
+    keep: &str,
+) -> String {
     if max_filename_length == 0 {
         return stem.to_string();
     }
@@ -123,6 +167,21 @@ pub fn truncate_filename_stem(
     }
     if path_len(stem, measure) <= stem_limit {
         return stem.to_string();
+    }
+
+    // Keep the named suffix whole, then shorten what comes before it by the
+    // usual rules.
+    if let Some(head) = stem.strip_suffix(keep).filter(|_| !keep.is_empty()) {
+        let keep_len = path_len(keep, measure);
+        if keep_len < stem_limit {
+            let head = truncate_filename_stem(head, "", stem_limit - keep_len, measure);
+            return format!("{}{keep}", head.trim_end());
+        }
+        // Room for the suffix alone: it, not the start of the name, keeps
+        // the files apart.
+        if keep_len == stem_limit {
+            return keep.to_owned();
+        }
     }
 
     // Prefer keeping a trailing " [ID]" uniqueness suffix.
@@ -157,6 +216,24 @@ fn split_bracket_id_suffix(stem: &str) -> Option<(&str, &str)> {
 /// (extension preserved). Returns the possibly truncated key.
 #[must_use]
 pub fn enforce_storage_key_limits(key: &str, limits: PathLimits) -> String {
+    enforce_storage_key_limits_keeping(key, limits, "")
+}
+
+/// Enforce per-segment and full-key limits like
+/// [`enforce_storage_key_limits`], keeping `keep` whole at the end of the
+/// file name's stem (see [`truncate_filename_stem_keeping`]).
+///
+/// # Arguments
+///
+/// * `key` - The relative storage key, `/`-separated.
+/// * `limits` - The file name and whole-key limits.
+/// * `keep` - The stem suffix to keep whole; empty keeps nothing.
+///
+/// # Returns
+///
+/// The possibly shortened key.
+#[must_use]
+pub fn enforce_storage_key_limits_keeping(key: &str, limits: PathLimits, keep: &str) -> String {
     if limits.max_filename_length == 0 && limits.max_storage_key_bytes == 0 {
         return key.to_string();
     }
@@ -174,11 +251,12 @@ pub fn enforce_storage_key_limits(key: &str, limits: PathLimits) -> String {
                 if let Some((stem, ext)) = part.rsplit_once('.') {
                     *part = format!(
                         "{}.{}",
-                        truncate_filename_stem(
+                        truncate_filename_stem_keeping(
                             stem,
                             ext,
                             limits.max_filename_length,
-                            limits.measure
+                            limits.measure,
+                            keep,
                         ),
                         ext
                     );
@@ -208,12 +286,19 @@ pub fn enforce_storage_key_limits(key: &str, limits: PathLimits) -> String {
                 // Only the filename remains — trim its stem to the remaining budget.
                 let file = parts[0].clone();
                 if let Some((stem, ext)) = file.rsplit_once('.') {
-                    let budget = limits.max_storage_key_bytes.saturating_sub(ext.len() + 1);
-                    parts[0] = format!(
-                        "{}.{}",
-                        truncate_path_component(stem, budget, PathLengthMeasure::Utf8Bytes),
-                        ext
-                    );
+                    let stem = if keep.is_empty() || !stem.ends_with(keep) {
+                        let budget = limits.max_storage_key_bytes.saturating_sub(ext.len() + 1);
+                        truncate_path_component(stem, budget, PathLengthMeasure::Utf8Bytes)
+                    } else {
+                        truncate_filename_stem_keeping(
+                            stem,
+                            ext,
+                            limits.max_storage_key_bytes,
+                            PathLengthMeasure::Utf8Bytes,
+                            keep,
+                        )
+                    };
+                    parts[0] = format!("{stem}.{ext}");
                 } else {
                     parts[0] = truncate_path_component(
                         &file,
@@ -273,6 +358,53 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_language_suffix_survives_shortening() {
+        let long = "A".repeat(300);
+        let measure = PathLengthMeasure::Utf8Bytes;
+        let names: Vec<String> = [" (en)", " (es)"]
+            .iter()
+            .map(|keep| {
+                let stem = format!("{long} [B00EXAMPLE1]{keep}");
+                let out = truncate_filename_stem_keeping(&stem, "mp3", 40, measure, keep);
+                assert!(out.ends_with(&format!(" [B00EXAMPLE1]{keep}")), "{out}");
+                assert!(path_len(&format!("{out}.mp3"), measure) <= 40);
+                out
+            })
+            .collect();
+        assert_ne!(names[0], names[1]);
+        // Without the suffix kept, both shorten to the same name.
+        let plain =
+            |keep: &str| truncate_filename_stem(&format!("{long}{keep}"), "mp3", 40, measure);
+        assert_eq!(plain(" (en)"), plain(" (es)"));
+        // A stem that does not end with the suffix is shortened as before.
+        assert_eq!(
+            truncate_filename_stem_keeping(&long, "mp3", 40, measure, " (en)"),
+            truncate_filename_stem(&long, "mp3", 40, measure)
+        );
+        // A suffix that fills the room exactly is all that is kept.
+        let exact =
+            truncate_filename_stem_keeping(&format!("{long} (en)"), "mp3", 9, measure, " (en)");
+        assert_eq!(exact, " (en)");
+        // A suffix that leaves no room is not kept.
+        let tight =
+            truncate_filename_stem_keeping(&format!("{long} (en)"), "mp3", 8, measure, " (en)");
+        assert_eq!(tight, "AAAA");
+        // The whole-key budget keeps it too, when only the file name is left.
+        let limits = PathLimits {
+            max_filename_length: 0,
+            max_storage_key_bytes: 30,
+            measure,
+        };
+        let key = enforce_storage_key_limits_keeping(&format!("{long} (es).mp3"), limits, " (es)");
+        assert!(key.ends_with(" (es).mp3"), "{key}");
+        assert!(key.len() <= 30);
+        assert_eq!(
+            enforce_storage_key_limits(&format!("{long} (es).mp3"), limits),
+            format!("{}.mp3", "A".repeat(26))
+        );
+    }
+
+    #[test]
     fn enforce_shortens_long_folder_for_s3_budget() {
         let key = format!("{}/{}.m4b", "a".repeat(200), "b".repeat(200));
         let limits = PathLimits {
@@ -283,6 +415,13 @@ mod tests {
         let out = enforce_storage_key_limits(&key, limits);
         assert!(out.len() <= 100, "{} > 100 ({out})", out.len());
         assert!(out.ends_with(".m4b"));
+    }
+
+    #[test]
+    fn a_tiny_filename_limit_reads_as_the_floor() {
+        assert_eq!(PathLimits::for_host_keys(8, "").max_filename_length, 64);
+        assert_eq!(PathLimits::for_host_keys(0, "").max_filename_length, 0);
+        assert_eq!(PathLimits::for_host_keys(77, "").max_filename_length, 77);
     }
 
     #[test]

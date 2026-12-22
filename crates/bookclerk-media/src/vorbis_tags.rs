@@ -86,7 +86,9 @@ pub(crate) fn fixup_vorbis(req: &FixupRequest) -> Result<()> {
         }
     };
     set("TITLE", Some(&req.title));
-    set("ALBUM", Some(&album_title(req)));
+    if !req.keep_album {
+        set("ALBUM", Some(&album_title(req)));
+    }
     set("ARTIST", req.author.as_deref());
     set("ALBUMARTIST", req.author.as_deref());
     set("COMPOSER", req.narrator.as_deref());
@@ -139,7 +141,7 @@ pub(crate) fn fixup_vorbis(req: &FixupRequest) -> Result<()> {
 /// [`MediaError::Native`] for any other container or codec.
 fn layout_of(path: &Path) -> Result<Layout> {
     let record = read_tag_record(path)?;
-    match record.as_ref().map(|r| (r.container, r.codec)) {
+    match record.as_ref().map(|r| (r.container, r.codec())) {
         Some((bookclerk_tags::Container::Flac, _)) => Ok(Layout::Flac),
         Some((bookclerk_tags::Container::Ogg, Some(bookclerk_tags::AudioCodec::Opus))) => {
             Ok(Layout::OggOpus)
@@ -287,6 +289,7 @@ mod tests {
             description: None,
             language: None,
             tool: None,
+            keep_album: false,
         }
     }
 
@@ -343,6 +346,21 @@ mod tests {
             .count();
         assert_eq!(titles, 1);
         assert!(found.cover.is_some(), "cover kept");
+        // A title-and-language write leaves the album alone.
+        let mut only = request(path, None, &[]);
+        only.title = "Another Title".into();
+        only.keep_album = true;
+        fixup_audiobook_sync(&only).expect("fixup title only");
+        let found = record(path);
+        let value = |field: TagField| {
+            found
+                .entries
+                .iter()
+                .find(|entry| entry.field == field)
+                .map(|entry| entry.value.clone())
+        };
+        assert_eq!(value(TagField::Title).as_deref(), Some("Another Title"));
+        assert_eq!(value(TagField::Album).as_deref(), Some("The Book"));
         // The audio still decodes.
         crate::decode::decode_pcm_bytes(
             std::fs::read(path).expect("read"),

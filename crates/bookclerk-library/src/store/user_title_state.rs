@@ -15,12 +15,12 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 
 use super::person_records::person_change;
 use super::{now_str, parse_dt, LibraryStore};
-use crate::control_plane::batch;
 use crate::entities::{account_links, portal_identities, user_title_state};
 use crate::error::Result;
 use crate::models::UserTitleState;
 use crate::store::library_index::facet_key;
 use crate::store::UserBookFields;
+use crate::store_support::batch;
 use bookclerk_node_proto::PersonKind;
 
 impl LibraryStore {
@@ -305,6 +305,26 @@ pub struct UserStateEdit {
     pub rating_story: FieldEdit<f64>,
     /// Tags, whitespace-separated.
     pub tags: FieldEdit<String>,
+    /// Reading status; clearing takes the work off every shelf.
+    pub reading_status: FieldEdit<crate::models::ReadingShelf>,
+    /// The day the person started the work, `YYYY-MM-DD`.
+    pub started_on: FieldEdit<String>,
+    /// The day the person finished the work, `YYYY-MM-DD`.
+    pub finished_on: FieldEdit<String>,
+}
+
+/// When the fields an edit writes changed, when that is not the write's
+/// own time: the store's change times of values the store sync pulled.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FieldTimes<'a> {
+    /// The finished flag's change time (RFC 3339).
+    pub(crate) finished: &'a str,
+    /// The ratings' change time (RFC 3339).
+    pub(crate) ratings: &'a str,
+    /// The reading status's change time (RFC 3339).
+    pub(crate) status: &'a str,
+    /// The reading dates' change time (RFC 3339).
+    pub(crate) dates: &'a str,
 }
 
 /// The two statements that apply `edit` to one user's state for one work,
@@ -316,11 +336,13 @@ pub struct UserStateEdit {
 /// * `work_id` - The work.
 /// * `edit` - What to change.
 /// * `now` - The write time (RFC 3339).
+/// * `times` - The fields' change times, when not `now`.
 fn user_title_state_edit(
     user_id: i64,
     work_id: &str,
     edit: &UserStateEdit,
     now: &str,
+    times: Option<FieldTimes<'_>>,
 ) -> [TypedDbStatement; 2] {
     let real = |v: &f64| DbValue::Float64(*v);
     let null_real = || DbValue::Null(DbType::Float64);
@@ -330,7 +352,33 @@ fn user_title_state_edit(
     let (tags_set, tags) = edit
         .tags
         .binds(|v: &String| batch::text(v), DbValue::Null(DbType::Text));
+    let text = |v: &String| batch::text(v);
+    let null_text = || DbValue::Null(DbType::Text);
+    let (status_set, status) = edit
+        .reading_status
+        .binds(|v| batch::text(v.as_str()), null_text());
+    let (started_set, started) = edit.started_on.binds(text, null_text());
+    let (finished_on_set, finished_on) = edit.finished_on.binds(text, null_text());
     let finished = batch::int_opt(edit.is_finished.map(i64::from));
+    // Each field's own change time, so a write of one field never dates
+    // another (the store sync orders conflicting changes by them).
+    let times = times.unwrap_or(FieldTimes {
+        finished: now,
+        ratings: now,
+        status: now,
+        dates: now,
+    });
+    let status_at = batch::text_opt(
+        (!matches!(edit.reading_status, FieldEdit::Keep)).then_some(times.status),
+    );
+    let dated = !matches!(edit.started_on, FieldEdit::Keep)
+        || !matches!(edit.finished_on, FieldEdit::Keep);
+    let dates_at = batch::text_opt(dated.then_some(times.dates));
+    let finished_at = batch::text_opt(edit.is_finished.is_some().then_some(times.finished));
+    let rated = !matches!(edit.rating_overall, FieldEdit::Keep)
+        || !matches!(edit.rating_performance, FieldEdit::Keep)
+        || !matches!(edit.rating_story, FieldEdit::Keep);
+    let ratings_at = batch::text_opt(rated.then_some(times.ratings));
     [
         batch::exec(
             "UPDATE user_title_state SET \
@@ -339,6 +387,13 @@ fn user_title_state_edit(
              rating_performance = CASE WHEN ? = 1 THEN ? ELSE rating_performance END, \
              rating_story = CASE WHEN ? = 1 THEN ? ELSE rating_story END, \
              tags = CASE WHEN ? = 1 THEN ? ELSE tags END, \
+             reading_status = CASE WHEN ? = 1 THEN ? ELSE reading_status END, \
+             started_on = CASE WHEN ? = 1 THEN ? ELSE started_on END, \
+             finished_on = CASE WHEN ? = 1 THEN ? ELSE finished_on END, \
+             finished_changed_at = COALESCE(?, finished_changed_at), \
+             ratings_changed_at = COALESCE(?, ratings_changed_at), \
+             reading_status_changed_at = COALESCE(?, reading_status_changed_at), \
+             reading_dates_changed_at = COALESCE(?, reading_dates_changed_at), \
              updated_at = ? \
              WHERE user_id = ? AND work_id = ?",
             vec![
@@ -351,6 +406,16 @@ fn user_title_state_edit(
                 story.clone(),
                 tags_set,
                 tags.clone(),
+                status_set,
+                status.clone(),
+                started_set,
+                started.clone(),
+                finished_on_set,
+                finished_on.clone(),
+                finished_at.clone(),
+                ratings_at.clone(),
+                status_at.clone(),
+                dates_at.clone(),
                 batch::text(now),
                 batch::int(user_id),
                 batch::text(work_id),
@@ -359,8 +424,9 @@ fn user_title_state_edit(
         batch::exec(
             "INSERT OR IGNORE INTO user_title_state \
              (user_id, work_id, is_finished, rating_overall, rating_performance, rating_story, \
-              tags, updated_at) \
-             SELECT ?, ?, COALESCE(?, 0), ?, ?, ?, ?, ? \
+              tags, reading_status, started_on, finished_on, finished_changed_at, \
+              ratings_changed_at, reading_status_changed_at, reading_dates_changed_at, updated_at) \
+             SELECT ?, ?, COALESCE(?, 0), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? \
              WHERE EXISTS (SELECT 1 FROM works WHERE id = ?)",
             vec![
                 batch::int(user_id),
@@ -370,6 +436,13 @@ fn user_title_state_edit(
                 performance,
                 story,
                 tags,
+                status,
+                started,
+                finished_on,
+                finished_at,
+                ratings_at,
+                status_at,
+                dates_at,
                 batch::text(now),
                 batch::text(work_id),
             ],
@@ -397,6 +470,11 @@ fn user_title_state_upsert(
     now: &str,
 ) -> [TypedDbStatement; 2] {
     let finished = batch::int_opt(fields.is_finished.map(i64::from));
+    let finished_at = batch::text_opt(fields.is_finished.is_some().then_some(now));
+    let rated = fields.rating_overall.is_some()
+        || fields.rating_performance.is_some()
+        || fields.rating_story.is_some();
+    let ratings_at = batch::text_opt(rated.then_some(now));
     [
         batch::exec(
             "UPDATE user_title_state SET \
@@ -405,6 +483,8 @@ fn user_title_state_upsert(
              rating_performance = COALESCE(?, rating_performance), \
              rating_story = COALESCE(?, rating_story), \
              tags = COALESCE(?, tags), \
+             finished_changed_at = COALESCE(?, finished_changed_at), \
+             ratings_changed_at = COALESCE(?, ratings_changed_at), \
              updated_at = ? \
              WHERE user_id = ? AND work_id = ?",
             vec![
@@ -413,6 +493,8 @@ fn user_title_state_upsert(
                 real_opt(fields.rating_performance),
                 real_opt(fields.rating_story),
                 batch::text_opt(fields.tags.as_deref()),
+                finished_at.clone(),
+                ratings_at.clone(),
                 batch::text(now),
                 batch::int(user_id),
                 batch::text(work_id),
@@ -421,8 +503,8 @@ fn user_title_state_upsert(
         batch::exec(
             "INSERT OR IGNORE INTO user_title_state \
              (user_id, work_id, is_finished, rating_overall, rating_performance, rating_story, \
-              tags, updated_at) \
-             VALUES (?, ?, COALESCE(?, 0), ?, ?, ?, ?, ?)",
+              tags, finished_changed_at, ratings_changed_at, updated_at) \
+             VALUES (?, ?, COALESCE(?, 0), ?, ?, ?, ?, ?, ?, ?)",
             vec![
                 batch::int(user_id),
                 batch::text(work_id),
@@ -431,6 +513,8 @@ fn user_title_state_upsert(
                 real_opt(fields.rating_performance),
                 real_opt(fields.rating_story),
                 batch::text_opt(fields.tags.as_deref()),
+                finished_at,
+                ratings_at,
                 batch::text(now),
             ],
         ),
@@ -481,6 +565,12 @@ pub(super) fn map_state(m: user_title_state::Model) -> UserTitleState {
         rating_performance: m.rating_performance,
         rating_story: m.rating_story,
         tags: m.tags,
+        reading_status: m
+            .reading_status
+            .as_deref()
+            .and_then(crate::models::ReadingShelf::parse),
+        started_on: m.started_on,
+        finished_on: m.finished_on,
         updated_at: parse_dt(&m.updated_at),
     }
 }
@@ -498,7 +588,20 @@ pub(crate) fn title_state_edit_statements(
     work_id: &str,
     edit: &UserStateEdit,
 ) -> (Vec<TypedDbStatement>, Option<usize>) {
-    let mut statements = user_title_state_edit(user_id, work_id, edit, &now_str()).to_vec();
+    title_state_edit_statements_at(user_id, work_id, edit, &now_str(), None)
+}
+
+/// [`title_state_edit_statements`] with the change time `now` given, for a
+/// caller that must know the `updated_at` the edit stores, and the
+/// fields' own change times when they are not `now` (`times`).
+pub(crate) fn title_state_edit_statements_at(
+    user_id: i64,
+    work_id: &str,
+    edit: &UserStateEdit,
+    now: &str,
+    times: Option<FieldTimes<'_>>,
+) -> (Vec<TypedDbStatement>, Option<usize>) {
+    let mut statements = user_title_state_edit(user_id, work_id, edit, now, times).to_vec();
     match &edit.tags {
         FieldEdit::Keep => {}
         FieldEdit::Clear => statements.extend(user_work_tags_replace(user_id, work_id, "")),
@@ -524,405 +627,4 @@ pub(crate) fn title_state_edit_statements(
         statements.extend(super::library_index::browse_bump(Some(existing_work)));
     }
     (statements, bump_index)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::models::UserRole;
-    use crate::test_support::{sqlite, Profile};
-
-    /// A catalog work for `title`.
-    async fn work(store: &LibraryStore, title: &str) -> String {
-        store
-            .work_for_wish(&crate::TitleQuery {
-                title,
-                authors: Some("Ursula K. Le Guin"),
-                ..crate::TitleQuery::default()
-            })
-            .await
-            .unwrap()
-            .0
-    }
-
-    #[tokio::test]
-    async fn an_edit_keeps_clears_and_sets_fields_and_skips_unknown_works() {
-        for profile in Profile::ALL {
-            let kit = sqlite::memory(profile).await;
-            let store = kit.store();
-            let name = profile.name();
-            let ana = store
-                .create_user(UserRole::Owner, Some("Ana"), None)
-                .await
-                .unwrap();
-            let left_hand = work(store, "The Left Hand of Darkness").await;
-
-            let first = store
-                .edit_user_title_state(
-                    ana.id,
-                    &left_hand,
-                    &UserStateEdit {
-                        is_finished: Some(true),
-                        rating_overall: FieldEdit::Set(4.5),
-                        rating_story: FieldEdit::Set(5.0),
-                        tags: FieldEdit::Set("classic reread".into()),
-                        ..UserStateEdit::default()
-                    },
-                )
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(first.is_finished, "{name}");
-            assert_eq!(first.rating_overall, Some(4.5), "{name}");
-            assert_eq!(first.rating_performance, None, "{name}");
-            assert_eq!(first.rating_story, Some(5.0), "{name}");
-            assert_eq!(first.tags.as_deref(), Some("classic reread"), "{name}");
-
-            let second = store
-                .edit_user_title_state(
-                    ana.id,
-                    &left_hand,
-                    &UserStateEdit {
-                        rating_overall: FieldEdit::Clear,
-                        rating_performance: FieldEdit::Set(3.0),
-                        tags: FieldEdit::Clear,
-                        ..UserStateEdit::default()
-                    },
-                )
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(second.is_finished, "{name}: kept");
-            assert_eq!(second.rating_overall, None, "{name}: cleared");
-            assert_eq!(second.rating_performance, Some(3.0), "{name}: set");
-            assert_eq!(second.rating_story, Some(5.0), "{name}: kept");
-            assert_eq!(second.tags, None, "{name}: cleared");
-            let tag_rows = crate::entities::user_work_tags::Entity::find()
-                .filter(crate::entities::user_work_tags::Column::UserId.eq(ana.id))
-                .all(store.db())
-                .await
-                .unwrap();
-            assert!(tag_rows.is_empty(), "{name}: tag rows cleared");
-
-            let before_missing = store.browse_revision().await.unwrap();
-            let missing = store
-                .edit_user_title_state(
-                    ana.id,
-                    "no-such-work",
-                    &UserStateEdit {
-                        is_finished: Some(true),
-                        tags: FieldEdit::Set("ghost".into()),
-                        ..UserStateEdit::default()
-                    },
-                )
-                .await
-                .unwrap();
-            assert_eq!(missing, None, "{name}: unknown work writes nothing");
-            assert_eq!(
-                store.browse_revision().await.unwrap(),
-                before_missing,
-                "{name}: a missing work leaves conditional browse pages current"
-            );
-            let tag_rows = crate::entities::user_work_tags::Entity::find()
-                .filter(crate::entities::user_work_tags::Column::UserId.eq(ana.id))
-                .all(store.db())
-                .await
-                .unwrap();
-            assert!(
-                tag_rows.is_empty(),
-                "{name}: no tag row for an unknown work"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn each_user_keeps_their_own_state_and_unset_fields_are_kept() {
-        for profile in Profile::ALL {
-            let kit = sqlite::memory(profile).await;
-            let store = kit.store();
-            let name = profile.name();
-            let ana = store
-                .create_user(UserRole::Owner, Some("Ana"), None)
-                .await
-                .unwrap();
-            let ben = store
-                .create_user(UserRole::Member, Some("Ben"), None)
-                .await
-                .unwrap();
-            let left_hand = work(store, "The Left Hand of Darkness").await;
-            let dispossessed = work(store, "The Dispossessed").await;
-
-            store
-                .set_user_title_state(
-                    ana.id,
-                    &left_hand,
-                    &UserBookFields {
-                        rating_overall: Some(5.0),
-                        tags: Some("classics".into()),
-                        ..UserBookFields::default()
-                    },
-                )
-                .await
-                .unwrap();
-            // A later write of one field keeps the others.
-            store
-                .set_user_title_state(
-                    ana.id,
-                    &left_hand,
-                    &UserBookFields {
-                        is_finished: Some(true),
-                        ..UserBookFields::default()
-                    },
-                )
-                .await
-                .unwrap();
-            store
-                .set_user_title_state(
-                    ben.id,
-                    &left_hand,
-                    &UserBookFields {
-                        rating_overall: Some(2.0),
-                        rating_performance: Some(3.0),
-                        rating_story: Some(1.5),
-                        ..UserBookFields::default()
-                    },
-                )
-                .await
-                .unwrap();
-            store
-                .set_user_title_state(ana.id, &dispossessed, &UserBookFields::default())
-                .await
-                .unwrap();
-
-            let states = store
-                .user_title_states(&[ana.id, ben.id, ana.id])
-                .await
-                .unwrap();
-            assert_eq!(states.len(), 3, "{name}: {states:?}");
-            let of = |user: i64, work: &str| {
-                states
-                    .iter()
-                    .find(|s| s.user_id == user && s.work_id == work)
-                    .unwrap_or_else(|| panic!("{name}: {user} {work}"))
-                    .clone()
-            };
-            let ana_left = of(ana.id, &left_hand);
-            assert!(ana_left.is_finished, "{name}");
-            assert_eq!(ana_left.rating_overall, Some(5.0), "{name}");
-            assert_eq!(ana_left.tags.as_deref(), Some("classics"), "{name}");
-            let ben_left = of(ben.id, &left_hand);
-            assert!(!ben_left.is_finished, "{name}: Ben's state is his own");
-            assert_eq!(ben_left.rating_overall, Some(2.0), "{name}");
-            assert_eq!(ben_left.rating_performance, Some(3.0), "{name}");
-            assert_eq!(ben_left.rating_story, Some(1.5), "{name}");
-            let fresh = of(ana.id, &dispossessed);
-            assert!(!fresh.is_finished && fresh.rating_overall.is_none() && fresh.tags.is_none());
-            assert!(store.user_title_states(&[]).await.unwrap().is_empty());
-
-            // Deleting a user deletes their state.
-            store.delete_user(ben.id).await.unwrap();
-            let left: Vec<i64> = store
-                .user_title_states(&[ana.id, ben.id])
-                .await
-                .unwrap()
-                .into_iter()
-                .map(|s| s.user_id)
-                .collect();
-            assert_eq!(left, vec![ana.id, ana.id], "{name}");
-            assert_eq!(kit.refused_begins(), 0, "{name}");
-        }
-    }
-
-    #[tokio::test]
-    async fn imported_user_fields_reach_the_user_linked_to_the_account() {
-        let kit = sqlite::memory(Profile::ALL[0]).await;
-        let store = kit.store();
-        store
-            .upsert_account("audible", "shared", "us", None, true, "audible")
-            .await
-            .unwrap();
-        let book = store
-            .upsert_book(&crate::NewBook::minimal(
-                "B00SHARED1",
-                "shared",
-                "us",
-                "Shared",
-            ))
-            .await
-            .unwrap();
-        let ana = store
-            .create_user(UserRole::Owner, Some("Ana"), None)
-            .await
-            .unwrap();
-        let ben = store
-            .create_user(UserRole::Member, Some("Ben"), None)
-            .await
-            .unwrap();
-        let identity = store
-            .ensure_local_portal_identity(ana.id, Some("Ana"))
-            .await
-            .unwrap();
-        store
-            .ensure_local_portal_identity(ben.id, Some("Ben"))
-            .await
-            .unwrap();
-        store
-            .link_account(identity.id, "audible", "shared", "audible")
-            .await
-            .unwrap();
-        assert_eq!(
-            store
-                .users_linked_to_account("audible", "shared")
-                .await
-                .unwrap(),
-            vec![ana.id]
-        );
-
-        store
-            .update_user_fields(
-                &book.holding_id,
-                "shared",
-                &UserBookFields {
-                    is_finished: Some(true),
-                    ..UserBookFields::default()
-                },
-            )
-            .await
-            .unwrap();
-        let work = store
-            .work_of_holding(&book.holding_id)
-            .await
-            .unwrap()
-            .unwrap();
-        let states = store.user_title_states(&[ana.id, ben.id]).await.unwrap();
-        assert_eq!(states.len(), 1, "{states:?}");
-        assert_eq!(states[0].user_id, ana.id);
-        assert_eq!(states[0].work_id, work);
-        assert!(states[0].is_finished);
-    }
-
-    /// One person's state for chosen works reads under every profile, the
-    /// one-row Minimum included, and leaves out other people's rows and
-    /// works they never touched.
-    #[tokio::test]
-    async fn one_persons_state_for_chosen_works_reads_under_every_profile() {
-        for profile in Profile::ALL {
-            let kit = sqlite::memory(profile).await;
-            let store = kit.store();
-            let name = profile.name();
-            let ana = store
-                .create_user(UserRole::Owner, Some("Ana"), None)
-                .await
-                .unwrap();
-            let ben = store
-                .create_user(UserRole::Member, Some("Ben"), None)
-                .await
-                .unwrap();
-            let titles = [
-                "The Left Hand of Darkness",
-                "The Dispossessed",
-                "The Lathe of Heaven",
-            ];
-            let mut works = Vec::new();
-            for title in titles {
-                works.push(work(store, title).await);
-            }
-            for (user, finished) in [(ana.id, true), (ben.id, false)] {
-                for work in &works[..2] {
-                    store
-                        .set_user_title_state(
-                            user,
-                            work,
-                            &UserBookFields {
-                                is_finished: Some(finished),
-                                tags: Some(format!("tag-{user}")),
-                                ..UserBookFields::default()
-                            },
-                        )
-                        .await
-                        .unwrap();
-                }
-            }
-            let mut asked = works.clone();
-            asked.push(works[0].clone());
-            let states = store
-                .user_title_states_of_works(ana.id, &asked)
-                .await
-                .unwrap();
-            assert_eq!(states.len(), 2, "{name}");
-            assert!(
-                states
-                    .iter()
-                    .all(|state| state.user_id == ana.id && state.is_finished),
-                "{name}"
-            );
-            let mut read: Vec<&str> = states.iter().map(|s| s.work_id.as_str()).collect();
-            read.sort_unstable();
-            let mut expected: Vec<&str> = works[..2].iter().map(String::as_str).collect();
-            expected.sort_unstable();
-            assert_eq!(read, expected, "{name}");
-            assert!(store
-                .user_title_states_of_works(ana.id, &[])
-                .await
-                .unwrap()
-                .is_empty());
-        }
-    }
-
-    /// A store account belongs to one identity (`account_links` is
-    /// exclusive), so the lookup reads at most one link and one identity and
-    /// fits every profile, including the minimum's one row per statement.
-    #[tokio::test]
-    async fn the_linked_user_is_found_under_every_profile() {
-        for profile in Profile::ALL {
-            let name = profile.name();
-            let kit = sqlite::memory(profile).await;
-            let store = kit.store();
-            store
-                .upsert_account("audible", "shared", "us", None, true, "audible")
-                .await
-                .unwrap();
-            let mut users = Vec::new();
-            let mut identities = Vec::new();
-            for who in ["Ana", "Ben"] {
-                let user = store
-                    .create_user(UserRole::Member, Some(who), None)
-                    .await
-                    .unwrap();
-                identities.push(
-                    store
-                        .ensure_local_portal_identity(user.id, Some(who))
-                        .await
-                        .unwrap()
-                        .id,
-                );
-                users.push(user.id);
-            }
-            store
-                .link_account(identities[0], "audible", "shared", "audible")
-                .await
-                .unwrap_or_else(|err| panic!("{name}: {err}"));
-            assert!(
-                store
-                    .link_account(identities[1], "audible", "shared", "audible")
-                    .await
-                    .is_err(),
-                "{name}: a second identity may not link the same account"
-            );
-            assert_eq!(
-                store
-                    .users_linked_to_account("audible", "shared")
-                    .await
-                    .unwrap_or_else(|err| panic!("{name}: {err}")),
-                vec![users[0]],
-                "{name}"
-            );
-            assert!(store
-                .users_linked_to_account("audible", "other")
-                .await
-                .unwrap()
-                .is_empty());
-            assert_eq!(kit.refused_begins(), 0, "{name}");
-        }
-    }
 }

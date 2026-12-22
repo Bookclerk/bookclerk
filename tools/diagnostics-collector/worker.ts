@@ -64,6 +64,8 @@
 
 import {
   MAX_ATTACH_BODY_CHARS,
+  githubConfig,
+  listRepositoryAdvisories,
   parseAttachRequest,
   parseIssueNotify,
   parseSummaryDone,
@@ -98,7 +100,13 @@ import { sweepDemoRuns } from "./demo-runs.ts";
 import { lookupFetch } from "./lookup.ts";
 import { authorizationServer, cleanupRevoked, mcpOAuthFetch } from "./mcp-oauth.ts";
 import { sealedFetch } from "./dashboard/sealed.ts";
-import { parseSealKey, sealedCiFetch, sweepSealed, type SealedStore } from "./sealed-reports.ts";
+import {
+  parseSealKey,
+  sealedCiFetch,
+  sweepSealed,
+  trackSealedRecords,
+  type SealedStore,
+} from "./sealed-reports.ts";
 import { newAccessCode, pruneAccess, storeAccess } from "./report-access.ts";
 import {
   acknowledge,
@@ -430,6 +438,16 @@ export default {
             console.error(`sealed report sweep failed: ${errorText(err)}`);
           }),
         );
+        const gh = githubConfig(env);
+        if (gh) {
+          ctx.waitUntil(
+            trackSealedRecords(db, () => listRepositoryAdvisories(gh, now), now).catch(
+              (err: unknown) => {
+                console.error(`sealed report advisory check failed: ${errorText(err)}`);
+              },
+            ),
+          );
+        }
       }
       if (env.OAUTH_KV) {
         // Expired MCP grants and tokens. Purging reads keys, never the

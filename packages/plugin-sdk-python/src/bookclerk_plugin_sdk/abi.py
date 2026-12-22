@@ -68,6 +68,22 @@ analogue). Each value is a capability the host calls over RPC; triggers on
 the default entrypoint (`event`, `job`) are declared separately.
 """
 
+PersonalMatch = Literal["products", "identifiers"]
+"""How `readPersonalState` and `writePersonalState` name titles."""
+
+RatingScaleKind = Literal["wholeStars", "halfStars", "points", "thumbs"]
+"""What kind of scale a store rates titles on."""
+
+ReadingStatus = Literal[
+    "unknown",
+    "none",
+    "wantToRead",
+    "reading",
+    "read",
+    "didNotFinish",
+]
+"""Where the account holder is with a title on a store that tracks reading."""
+
 PortalAuthMode = Literal["unspecified", "password", "oauth", "none"]
 """Portal Accounts connect mode for storefronts."""
 
@@ -102,7 +118,14 @@ Whether the host acquires an edition depends on the storefront's
 alone. `unspecified` is refused.
 """
 
-IdentifierScheme = Literal["isbn", "asin", "openLibraryEdition", "openLibraryWork"]
+IdentifierScheme = Literal[
+    "isbn",
+    "asin",
+    "openLibraryEdition",
+    "openLibraryWork",
+    "hardcoverBook",
+    "hardcoverEdition",
+]
 """Scheme of an external identifier. The scheme fixes whether the id names a
 work or an edition, and whether it is strong (unique) or weak (shared).
 """
@@ -259,6 +282,12 @@ ObservabilityEncoding = Literal["otlpJson", "otlpProtobuf", "records"]
 
 MetricsTemporality = Literal["cumulative", "delta"]
 """Aggregation temporality of the sums and histograms in a metrics batch."""
+
+FinishedState = Literal["unknown", "unfinished", "finished"]
+"""Whether the account holder marked a title finished on the store."""
+
+PersonalWriteStatus = Literal["unknown", "applied", "refused", "failed"]
+"""What happened to one change of `ContentSource.writePersonalState`."""
 
 DbType = Literal["unspecified", "bool", "int64", "float64", "text", "bytes"]
 """Universal database cell/parameter domain. Engine-native arrays, enums,
@@ -3555,6 +3584,35 @@ class ContentSource(Protocol):
         """
         ...
 
+    async def read_personal_state(self, params: ReadPersonalStateParams) -> ReadPersonalStateReply:
+        """One account holder's own state on the store for some titles: listening
+        position, finished flag, ratings and review. Asked only of a store that
+        declares `CatalogCapabilities.personalReads`; the SDK default answers
+        `unsupported`. It must not download, license or change anything.
+
+        Args:
+            params: Account, credential, titles or delta token.
+
+        Returns:
+            ``ReadPersonalStateReply``
+        """
+        ...
+
+    async def write_personal_state(self, params: WritePersonalStateParams) -> WritePersonalStateReply:
+        """Save one account holder's own state on the store: the host sends only
+        fields it merged as newer than the store's (`docs/adr/store-personal-state.md`).
+        Asked only of a store that declares `CatalogCapabilities.personalWrites`,
+        and only for the fields declared there; the SDK default answers
+        `unsupported`.
+
+        Args:
+            params: Account, credential, changes.
+
+        Returns:
+            ``WritePersonalStateReply``
+        """
+        ...
+
 
 class RemoteLibrary(Protocol):
     """`remoteLibrary` entrypoint: long-running remote-library lifecycle (start /
@@ -4066,6 +4124,18 @@ class CatalogCapabilities(TypedDict):
         feeds: True when `listFeeds` and `readFeed` answer: the store offers ranked
             lists of books (bestsellers, deals, editors' picks) that the host shows as
             Discover shelves. The host asks only stores that declare it.
+        personalReads: The parts of a patron's own state on this store (listening
+            position, finished flag, ratings, review) that `readPersonalState` answers.
+            All false (the default) means the host never asks.
+        personalWrites: The parts of a patron's own state `writePersonalState` saves on
+            the store. All false (the default) means the host never sends changes.
+        personalMatch: How the host names the titles it asks about: by the product ids
+            the account's scan listed (the default), or, for a store that keeps a
+            patron's shelves without selling them, by the identifiers of the patron's
+            titles in the library (`ReadPersonalStateParams.titles`).
+        ratingScale: The scale the store rates on. The host keeps a patron's own rating
+            in half stars and converts at the boundary (`docs/adr/store-personal-
+            state.md`). The default is whole stars.
     """
 
     detailByIsbn: bool
@@ -4077,6 +4147,48 @@ class CatalogCapabilities(TypedDict):
     contributorListing: bool
     relatedListing: bool
     feeds: bool
+    personalReads: PersonalFields
+    personalWrites: PersonalFields
+    personalMatch: PersonalMatch
+    ratingScale: RatingScale
+
+
+class RatingScale(TypedDict):
+    """The scale a store rates titles on.
+
+    Attributes:
+        kind: The kind of scale.
+        steps: The scale's top step for `points` (2 to 100) and `thumbs` (2 or 3);
+            ignored for stars.
+        dimensions: True when the store rates the performance and the story apart from
+            the overall rating (`PersonalStateEntry.ratingPerformance` and
+            `ratingStory`, whole stars; Audible). Only a `wholeStars` scale may declare
+            it. False (the default) means the store keeps one overall rating, and the
+            host keeps Bookclerk's performance and story ratings whatever the store
+            answers.
+    """
+
+    kind: RatingScaleKind
+    steps: int
+    dimensions: bool
+
+
+class PersonalTitleRef(TypedDict):
+    """One title the host asks a store about by its identifiers
+    (`PersonalMatch.identifiers`).
+
+    Attributes:
+        productId: The host's key for the title (its work id); entries answer with it as
+            `PersonalStateEntry.productId`.
+        identifiers: The title's identifiers in the library (ISBN, ASIN, the store's own
+            schemes); at most `maxPersonalTitleIdentifiers`.
+        storeRef: The store's own reference for the title, as an earlier entry's
+            `storeRef` gave it; empty before the store first matched it.
+    """
+
+    productId: str
+    identifiers: list[Identifier]
+    storeRef: str
 
 
 class Brand(TypedDict):
@@ -4412,13 +4524,13 @@ class LoginParams(TypedDict):
         callbackPublicBase: Unused: hosts leave it empty since browser sign-in moved to
             `signIn`, and guests ignore it. Kept so the ordinals stay append-only.
             Omitted when absent (wire zero value).
-        external: When true, use external / paste-redirect OAuth instead of a local
-            callback server.
+        external: When true, the operator pastes the store's redirect URL back instead
+            of the host serving the sign-in.
         responseUrl: Pre-supplied OAuth redirect URL (paste flow). Omitted when absent
             (wire zero value).
         showQr: Prefer QR output when the guest supports it.
-        timeoutSecs: Seconds to wait for OAuth callback capture; guest default when 0.
-            Omitted when absent (wire zero value).
+        timeoutSecs: Seconds a browser sign-in may take to complete; guest default when
+            0. Omitted when absent (wire zero value).
         extra: Store-specific knobs as `application/json`; guests may ignore unknowns.
         signIn: Where the host serves this browser sign-in, on `loginStart` only. Its
             `path` is empty on `login`, and on a `loginStart` from a host that cannot
@@ -9206,6 +9318,12 @@ class ObservabilityQuery(TypedDict):
         skipKeys: Files the store skips because `extraRows` already holds their rows
             (other stores' page-outs in flight); at most
             `maxObservabilityQuerySkipKeys`.
+        pagedOutKeys: Files other nodes' stores wrote for this query instead of handing
+            their rows over (`ObservabilityHotReply.pagedOutFiles`), spelled as there;
+            at most `maxObservabilityQueryPagedOutKeys`. The store reads them after
+            everything else and leaves out those that pass what one query may read,
+            naming them in `ObservabilityRows.omittedKeys`, rather than refuse the query
+            as it does for any other file.
     """
 
     sql: str
@@ -9214,6 +9332,7 @@ class ObservabilityQuery(TypedDict):
     maxRows: int
     extraRows: list[ObservabilityHotTable]
     skipKeys: list[str]
+    pagedOutKeys: list[str]
 
 
 class ObservabilityHotRequest(TypedDict):
@@ -9281,7 +9400,8 @@ class ObservabilityHotReplyPagedOut(TypedDict):
     """``ObservabilityHotReply`` member ``pagedOut``.
 
     The rows did not fit `maxBytes`, so the store wrote them to its
-    files, where the asking store reads them.
+    files, where the asking store reads them like any other file. A store
+    that can name those files answers `pagedOutFiles` instead.
 
     Attributes:
         kind: Always ``"pagedOut"``.
@@ -9306,12 +9426,43 @@ class ObservabilityHotReplyErr(TypedDict):
     value: PluginError
 
 
+class ObservabilityHotReplyPagedOutFiles(TypedDict):
+    """``ObservabilityHotReply`` member ``pagedOutFiles``.
+
+    As `pagedOut`, with the files named, so the asking store can leave
+    them out when they pass what its query may read.
+
+    Attributes:
+        kind: Always ``"pagedOutFiles"``.
+        value: As `pagedOut`, with the files named, so the asking store can leave them
+            out when they pass what its query may read.
+    """
+
+    kind: Literal["pagedOutFiles"]
+    value: ObservabilityPagedOutFiles
+
+
 ObservabilityHotReply = Union[
     ObservabilityHotReplyRows,
     ObservabilityHotReplyPagedOut,
     ObservabilityHotReplyErr,
+    ObservabilityHotReplyPagedOutFiles,
 ]
 """What `ObservabilityDestination.hotRows` answered."""
+
+
+class ObservabilityPagedOutFiles(TypedDict):
+    """The files a store wrote its rows to for one query.
+
+    Attributes:
+        keys: Their keys, at most `maxObservabilityHotSkipKeys`, each 1 to 1,024 visible
+            ASCII bytes (no space, quote or backslash), and together at most `maxBytes`.
+            An `observabilityHotRowsAfter` mark names every file its writer wrote from a
+            sequence number on. A file merged since is named by what named the files it
+            covers.
+    """
+
+    keys: list[str]
 
 
 class ObservabilityRows(TypedDict):
@@ -9323,11 +9474,15 @@ class ObservabilityRows(TypedDict):
             string, number, boolean or null), at most `maxObservabilityQueryReplyBytes`.
         truncated: Whether rows were left out (more matched than `maxRows`, or the rows
             did not fit `maxObservabilityQueryReplyBytes`).
+        omittedKeys: The entries of `ObservabilityQuery.pagedOutKeys` whose files the
+            store left out, wholly or in part, because the query would have read too
+            much; the host names the nodes that wrote them partial.
     """
 
     columns: list[str]
     rows: bytes
     truncated: bool
+    omittedKeys: list[str]
 
 
 class ObservabilityQueryReplyOk(TypedDict):
@@ -9366,6 +9521,301 @@ ObservabilityQueryReply = Union[
     ObservabilityQueryReplyErr,
 ]
 """What a query answered."""
+
+
+class PersonalFields(TypedDict):
+    """Which parts of an account holder's own state a call or capability covers.
+
+    Attributes:
+        position: Listening position and runtime.
+        finished: Finished flag.
+        ratings: Overall, performance and story star ratings.
+        review: Review title and text.
+        readingStatus: Reading status (want to read, reading, read, did not finish).
+        readingDates: The dates the account holder started and finished the title.
+    """
+
+    position: bool
+    finished: bool
+    ratings: bool
+    review: bool
+    readingStatus: bool
+    readingDates: bool
+
+
+class ReadPersonalStateParams(TypedDict):
+    """Params of `ContentSource.readPersonalState`.
+
+    Attributes:
+        accountId: Account whose holder's state is read; always one of the plugin's
+            connected accounts.
+        credential: Host-loaded credential blob for `accountId`.
+        productIds: Store product ids, as the account's scan listed them; at most
+            `maxPersonalStateBatch`. Empty asks for every title whose state changed
+            since `syncToken` (all titles with any state when `syncToken` is empty).
+        syncToken: Opaque token from the previous reply's `syncToken`; empty for a full
+            read. Ignored when `productIds` is not empty.
+        cursor: Opaque position from the previous reply's `nextCursor`; empty on the
+            first page. At most `maxScanCursorBytes`.
+        fields: The fields the host wants; the guest may leave the rest unknown.
+        titles: For a store matched by identifiers (`PersonalMatch.identifiers`): the
+            titles in `productIds`, in the same order, with their identifiers. Empty for
+            a store matched by product id.
+    """
+
+    accountId: str
+    credential: AccountCredential
+    productIds: list[str]
+    syncToken: str
+    cursor: str
+    fields: PersonalFields
+    titles: list[PersonalTitleRef]
+
+
+class PersonalStateEntry(TypedDict):
+    """One title's own state for the account holder on the store. Every change
+    time is unix milliseconds (UTC) when the store said when the value last
+    changed, and 0 when it did not (the host then treats a changed value as
+    changed when it read it).
+
+    Attributes:
+        productId: Store product id, as the account's scan listed it.
+        positionMs: Listening position in milliseconds from the start; 0 with
+            `positionChangedAtUnixMs` 0 means unknown. Omitted when absent (wire zero
+            value).
+        positionChangedAtUnixMs: When the position last changed. Omitted when absent
+            (wire zero value).
+        runtimeMs: The recording's runtime in milliseconds when known, so the host can
+            check the position belongs to the same timeline. Omitted when absent (wire
+            zero value).
+        finished: Finished flag.
+        finishedChangedAtUnixMs: When the finished flag last changed. Omitted when
+            absent (wire zero value).
+        ratingOverall: Overall rating, 1 to 5 whole stars, for a store whose scale
+            declares `RatingScale.dimensions` (any other store uses `ratingSteps`); 0
+            means unrated. Omitted when absent (wire zero value).
+        ratingPerformance: Performance (narration) rating, 1 to 5, only with
+            `RatingScale.dimensions`; 0 means unrated. Omitted when absent (wire zero
+            value).
+        ratingStory: Story rating, 1 to 5, only with `RatingScale.dimensions`; 0 means
+            unrated. Omitted when absent (wire zero value).
+        ratingsChangedAtUnixMs: When any rating last changed. Three ratings of 0 with
+            this 0 read as not reported (the host keeps its own); send it with a cleared
+            rating. Omitted when absent (wire zero value).
+        reviewTitle: Review headline; at most `maxReviewTitleBytes`. Plain text. Omitted
+            when absent (wire zero value).
+        reviewText: Review body; at most `maxReviewTextBytes`. Plain text, never HTML.
+            Omitted when absent (wire zero value).
+        reviewChangedAtUnixMs: When the review last changed. Omitted when absent (wire
+            zero value).
+        ratingSteps: Overall rating in the store's declared `RatingScale` steps, for
+            every store whose scale does not declare `dimensions`, whole stars included
+            (a store that declares it uses `ratingOverall`, `ratingPerformance` and
+            `ratingStory`); 0 means unrated. Shares `ratingsChangedAtUnixMs`. Omitted
+            when absent (wire zero value).
+        readingStatus: Reading status.
+        readingStatusChangedAtUnixMs: When the reading status last changed. Omitted when
+            absent (wire zero value).
+        startedOn: The day the account holder started the title, `YYYY-MM-DD`; absent
+            when not set. Omitted when absent (wire zero value).
+        finishedOn: The day the account holder finished the title, `YYYY-MM-DD`; absent
+            when not set. Omitted when absent (wire zero value).
+        readingDatesChangedAtUnixMs: When either date last changed. Omitted when absent
+            (wire zero value).
+        storeRef: The store's own reference for the title (for example its book id), for
+            a store matched by identifiers: the host sends it back in
+            `PersonalTitleRef.storeRef`. At most `maxPersonalStoreRefBytes`. Omitted
+            when absent (wire zero value).
+    """
+
+    productId: str
+    positionMs: NotRequired[int]
+    positionChangedAtUnixMs: NotRequired[int]
+    runtimeMs: NotRequired[int]
+    finished: FinishedState
+    finishedChangedAtUnixMs: NotRequired[int]
+    ratingOverall: NotRequired[int]
+    ratingPerformance: NotRequired[int]
+    ratingStory: NotRequired[int]
+    ratingsChangedAtUnixMs: NotRequired[int]
+    reviewTitle: NotRequired[str]
+    reviewText: NotRequired[str]
+    reviewChangedAtUnixMs: NotRequired[int]
+    ratingSteps: NotRequired[int]
+    readingStatus: ReadingStatus
+    readingStatusChangedAtUnixMs: NotRequired[int]
+    startedOn: NotRequired[str]
+    finishedOn: NotRequired[str]
+    readingDatesChangedAtUnixMs: NotRequired[int]
+    storeRef: NotRequired[str]
+
+
+class ReadPersonalStateResult(TypedDict):
+    """Success payload of `ContentSource.readPersonalState`.
+
+    Attributes:
+        entries: One entry per title with state; at most `maxPersonalStateBatch`. A
+            title asked for by id with no state on the store may be left out.
+        nextCursor: Opaque cursor for the next page; empty on the last page. At most
+            `maxScanCursorBytes`.
+        syncToken: Opaque token for the next delta read, returned on the last page of a
+            delta or full read; empty when the store has none. At most
+            `maxScanCursorBytes`.
+        refreshedCredentials: New credentials when the guest refreshed the sign-in
+            during the call; empty otherwise. At most `maxRefreshedCredentialBytes`.
+            Omitted when absent (wire zero value).
+    """
+
+    entries: list[PersonalStateEntry]
+    nextCursor: str
+    syncToken: str
+    refreshedCredentials: NotRequired[bytes]
+
+
+class ReadPersonalStateReplyOk(TypedDict):
+    """``ReadPersonalStateReply`` member ``ok``.
+
+    Success: entries and paging.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: Success: entries and paging.
+    """
+
+    kind: Literal["ok"]
+    value: ReadPersonalStateResult
+
+
+class ReadPersonalStateReplyErr(TypedDict):
+    """``ReadPersonalStateReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+ReadPersonalStateReply = Union[
+    ReadPersonalStateReplyOk,
+    ReadPersonalStateReplyErr,
+]
+"""Result union of `ContentSource.readPersonalState`."""
+
+
+class PersonalStateChange(TypedDict):
+    """One title's change in `ContentSource.writePersonalState`.
+
+    Attributes:
+        fields: The fields to save; the others in `entry` are ignored. Only fields the
+            store declares in `CatalogCapabilities.personalWrites`.
+        entry: The values to save; `entry.productId` names the title. A rating of 0
+            clears that rating; an empty review clears the review; a position of 0 with
+            a change time is a restart (the patron started the book over).
+    """
+
+    fields: PersonalFields
+    entry: PersonalStateEntry
+
+
+class WritePersonalStateParams(TypedDict):
+    """Params of `ContentSource.writePersonalState`.
+
+    Attributes:
+        accountId: Account whose holder's state is saved.
+        credential: Host-loaded credential blob for `accountId`.
+        changes: The changes; at most `maxPersonalStateBatch`, one per product id.
+    """
+
+    accountId: str
+    credential: AccountCredential
+    changes: list[PersonalStateChange]
+
+
+class PersonalWriteOutcome(TypedDict):
+    """The outcome of one change of `ContentSource.writePersonalState`.
+
+    Attributes:
+        productId: Store product id of the change.
+        status: What happened.
+        code: `PluginErrorCode` wire string when refused or failed; empty when applied.
+            Omitted when absent (wire zero value).
+        message: Human-readable reason; never a credential or the review text. Omitted
+            when absent (wire zero value).
+    """
+
+    productId: str
+    status: PersonalWriteStatus
+    code: NotRequired[str]
+    message: NotRequired[str]
+
+
+class WritePersonalStateResult(TypedDict):
+    """Success payload of `ContentSource.writePersonalState`.
+
+    Attributes:
+        outcomes: One outcome per change, in any order; a change left out is `unknown`.
+        refreshedCredentials: New credentials when the guest refreshed the sign-in
+            during the call; empty otherwise. At most `maxRefreshedCredentialBytes`.
+            Omitted when absent (wire zero value).
+        stopCode: Why the store took no more changes part-way through the batch, as a
+            `PluginErrorCode` wire string: `rate_limited` when it asked to slow down,
+            `unauthorized` when it refused the sign-in. Empty when every change was
+            tried. The outcomes still count; the host sends the changes that are neither
+            applied nor refused again, after `stopRetryAfterMs` for `rate_limited`, and
+            ends the sync for any other code. When nothing was saved, fail the call with
+            the error instead. Omitted when absent (wire zero value).
+        stopMessage: Human-readable reason for `stopCode`; never a credential. Omitted
+            when absent (wire zero value).
+        stopRetryAfterMs: How long the store asked to be left alone, in milliseconds,
+            with a `stopCode` of `rate_limited`; 0 when it did not say. Omitted when
+            absent (wire zero value).
+    """
+
+    outcomes: list[PersonalWriteOutcome]
+    refreshedCredentials: NotRequired[bytes]
+    stopCode: NotRequired[str]
+    stopMessage: NotRequired[str]
+    stopRetryAfterMs: NotRequired[int]
+
+
+class WritePersonalStateReplyOk(TypedDict):
+    """``WritePersonalStateReply`` member ``ok``.
+
+    Success: per-change outcomes.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: Success: per-change outcomes.
+    """
+
+    kind: Literal["ok"]
+    value: WritePersonalStateResult
+
+
+class WritePersonalStateReplyErr(TypedDict):
+    """``WritePersonalStateReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+WritePersonalStateReply = Union[
+    WritePersonalStateReplyOk,
+    WritePersonalStateReplyErr,
+]
+"""Result union of `ContentSource.writePersonalState`."""
 
 
 class FetchedStream(TypedDict):
@@ -9432,6 +9882,14 @@ class PlainFetch(TypedDict):
             Empty when nothing changed. Omitted when absent (wire zero value).
         chapterKind: What `chapters` marks. The host ranks literary chapters above track
             boundaries when it decides an edition's chapters.
+        leadInCutMs: Milliseconds of the store's own timeline cut from the start of
+            these files (a brand intro the guest trimmed); 0 when nothing was cut. The
+            host adds it to a position on the files before it sends the position to the
+            store, and takes it off a position the store reports. Omitted when absent
+            (wire zero value).
+        tailCutMs: Milliseconds of the store's own timeline cut from the end of these
+            files (a brand outro the guest trimmed); 0 when nothing was cut. Omitted
+            when absent (wire zero value).
     """
 
     mediaKind: MediaKind
@@ -9440,6 +9898,8 @@ class PlainFetch(TypedDict):
     pdfUrl: NotRequired[str]
     refreshedCredentials: NotRequired[bytes]
     chapterKind: ChapterKind
+    leadInCutMs: NotRequired[int]
+    tailCutMs: NotRequired[int]
 
 
 class FetchTitleReplyOk(TypedDict):
@@ -11343,6 +11803,9 @@ __all__ = [
     "SettingGrantState",
     "PluginErrorCode",
     "Entrypoint",
+    "PersonalMatch",
+    "RatingScaleKind",
+    "ReadingStatus",
     "PortalAuthMode",
     "CliArgKind",
     "WorkKind",
@@ -11378,6 +11841,8 @@ __all__ = [
     "ObservabilitySignal",
     "ObservabilityEncoding",
     "MetricsTemporality",
+    "FinishedState",
+    "PersonalWriteStatus",
     "DbType",
     "DbStatementKind",
     "DbResultSelection",
@@ -11565,6 +12030,8 @@ __all__ = [
     "EventConsumerSpec",
     "PluginCapabilities",
     "CatalogCapabilities",
+    "RatingScale",
+    "PersonalTitleRef",
     "Brand",
     "ConfigOption",
     "ConfigOptionValue",
@@ -11907,11 +12374,27 @@ __all__ = [
     "ObservabilityHotReplyRows",
     "ObservabilityHotReplyPagedOut",
     "ObservabilityHotReplyErr",
+    "ObservabilityHotReplyPagedOutFiles",
     "ObservabilityHotReply",
+    "ObservabilityPagedOutFiles",
     "ObservabilityRows",
     "ObservabilityQueryReplyOk",
     "ObservabilityQueryReplyErr",
     "ObservabilityQueryReply",
+    "PersonalFields",
+    "ReadPersonalStateParams",
+    "PersonalStateEntry",
+    "ReadPersonalStateResult",
+    "ReadPersonalStateReplyOk",
+    "ReadPersonalStateReplyErr",
+    "ReadPersonalStateReply",
+    "PersonalStateChange",
+    "WritePersonalStateParams",
+    "PersonalWriteOutcome",
+    "WritePersonalStateResult",
+    "WritePersonalStateReplyOk",
+    "WritePersonalStateReplyErr",
+    "WritePersonalStateReply",
     "FetchedStream",
     "PlainFetch",
     "FetchTitleReplyOk",

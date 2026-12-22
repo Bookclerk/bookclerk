@@ -13,7 +13,7 @@ pub fn search_membership(input: &[u8]) -> u8 {
     search::check(input)
 }
 
-use bookclerk_library::control_plane::{WindowEntry, WindowEntryEdition, WindowSnapshot};
+use bookclerk_control_plane::{WindowEntry, WindowEntryEdition, WindowSnapshot};
 use bookclerk_library::{LibraryError, WorkSort};
 use bookclerk_node_proto::{Availability, CatalogMetadata, LookupEdition, LookupFormat};
 

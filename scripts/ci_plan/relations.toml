@@ -195,6 +195,8 @@ paths = [
     "fuzz/oracles/event_read.rs",
     "fuzz/corpus/provision_reply/**",
     "fuzz/oracles/provision_reply.rs",
+    "fuzz/corpus/personal_state_reply/**",
+    "fuzz/oracles/personal_state_reply.rs",
     "fuzz/corpus/socket_request/**",
     "fuzz/oracles/socket_request.rs",
     "fuzz/corpus/delete_if_match/**",
@@ -263,6 +265,17 @@ paths = [
     "crates/bookclerk-plugins/optional/notifier-webhook/modules/**",
 ]
 
+# The local wake and guest read relay oracles are shared by their fuzz
+# targets and the bookclerk-library-schema replay test through `#[path]`.
+[[test_input]]
+package = "bookclerk-library-schema"
+paths = [
+    "fuzz/corpus/local_wake_request/**",
+    "fuzz/oracles/local_wake_request.rs",
+    "fuzz/corpus/guest_read_relay/**",
+    "fuzz/oracles/guest_read_relay.rs",
+]
+
 # The guest SQL authorizer oracle is shared by the fuzz target and the
 # bookclerk-library replay test through `#[path]`.
 [[test_input]]
@@ -270,21 +283,47 @@ package = "bookclerk-library"
 paths = [
     "fuzz/corpus/browse_revision/**",
     "fuzz/oracles/browse_revision.rs",
-    "fuzz/corpus/linked_works_page/**",
-    "fuzz/oracles/linked_works_page.rs",
-    "fuzz/oracles/linked_works_search.rs",
     "fuzz/corpus/entity_browse_cursor/**",
     "fuzz/oracles/entity_browse_cursor.rs",
     "fuzz/corpus/notify_cursor/**",
     "fuzz/oracles/notify_cursor.rs",
     "fuzz/corpus/unsubscribe_token/**",
     "fuzz/oracles/unsubscribe_token.rs",
-    "fuzz/corpus/local_wake_request/**",
-    "fuzz/oracles/local_wake_request.rs",
     "fuzz/corpus/guest_sql_authz/**",
     "fuzz/oracles/guest_sql_authz.rs",
-    "fuzz/corpus/guest_read_relay/**",
-    "fuzz/oracles/guest_read_relay.rs",
+    "fuzz/corpus/patron_scope_request/**",
+    "fuzz/oracles/patron_scope_request.rs",
+    "fuzz/corpus/work_split_request/**",
+    "fuzz/oracles/work_split_request.rs",
+    "fuzz/corpus/playback_request/**",
+    "fuzz/oracles/playback_request.rs",
+    "fuzz/corpus/chapter_request/**",
+    "fuzz/oracles/chapter_request.rs",
+    "fuzz/corpus/work_tags_request/**",
+    "fuzz/oracles/work_tags_request.rs",
+    "fuzz/corpus/collections_request/**",
+    "fuzz/oracles/collections_request.rs",
+    "fuzz/corpus/follow_request/**",
+    "fuzz/oracles/follow_request.rs",
+    "fuzz/corpus/personal_request/**",
+    "fuzz/oracles/personal_request.rs",
+    "fuzz/corpus/taste_request/**",
+    "fuzz/oracles/taste_request.rs",
+    "fuzz/corpus/preferences_request/**",
+    "fuzz/oracles/preferences_request.rs",
+    "fuzz/corpus/pace_request/**",
+    "fuzz/oracles/pace_request.rs",
+    "fuzz/corpus/account_mail_request/**",
+    "fuzz/oracles/account_mail_request.rs",
+    "fuzz/corpus/password_reset_request/**",
+    "fuzz/oracles/password_reset_request.rs",
+]
+
+# The control plane's request, plan and linked-page oracles, shared the
+# same way with the bookclerk-control-plane replay test.
+[[test_input]]
+package = "bookclerk-control-plane"
+paths = [
     "fuzz/corpus/plan_authz/**",
     "fuzz/oracles/plan_authz.rs",
     "fuzz/corpus/instance_config/**",
@@ -299,34 +338,13 @@ paths = [
     "fuzz/oracles/member_controls_request.rs",
     "fuzz/corpus/upload_manifest/**",
     "fuzz/oracles/upload_manifest.rs",
-    "fuzz/corpus/patron_scope_request/**",
-    "fuzz/oracles/patron_scope_request.rs",
-    "fuzz/corpus/work_split_request/**",
-    "fuzz/oracles/work_split_request.rs",
-    "fuzz/corpus/playback_request/**",
-    "fuzz/oracles/playback_request.rs",
-    "fuzz/corpus/chapter_request/**",
-    "fuzz/oracles/chapter_request.rs",
-    "fuzz/corpus/work_tags_request/**",
-    "fuzz/oracles/work_tags_request.rs",
-    "fuzz/corpus/collections_request/**",
-    "fuzz/oracles/collections_request.rs",
     "fuzz/corpus/sharing_request/**",
     "fuzz/oracles/sharing_request.rs",
     "fuzz/corpus/connections_request/**",
     "fuzz/oracles/connections_request.rs",
-    "fuzz/corpus/follow_request/**",
-    "fuzz/oracles/follow_request.rs",
-    "fuzz/corpus/taste_request/**",
-    "fuzz/oracles/taste_request.rs",
-    "fuzz/corpus/preferences_request/**",
-    "fuzz/oracles/preferences_request.rs",
-    "fuzz/corpus/pace_request/**",
-    "fuzz/oracles/pace_request.rs",
-    "fuzz/corpus/account_mail_request/**",
-    "fuzz/oracles/account_mail_request.rs",
-    "fuzz/corpus/password_reset_request/**",
-    "fuzz/oracles/password_reset_request.rs",
+    "fuzz/corpus/linked_works_page/**",
+    "fuzz/oracles/linked_works_page.rs",
+    "fuzz/oracles/linked_works_search.rs",
 ]
 
 # The desktop window's custom-scheme oracle, shared the same way.
@@ -380,7 +398,20 @@ paths = ["fuzz/corpus/sql_lower/**"]
 
 [[test_input]]
 package = "bookclerk-mp4"
-paths = ["fuzz/corpus/mp4_parse/**"]
+# The mp4_remux oracle is shared with the replay test through `#[path]`.
+paths = [
+    "fuzz/corpus/mp4_parse/**",
+    "fuzz/oracles/mp4_remux.rs",
+    "fuzz/oracles/mp4_stream_view.rs",
+]
+
+[[test_input]]
+package = "bookclerk-plugin-source-audible"
+# The audible_decrypt oracle is shared with the replay test through `#[path]`.
+paths = [
+    "fuzz/corpus/audible_decrypt/**",
+    "fuzz/oracles/audible_decrypt.rs",
+]
 
 [[test_input]]
 package = "bookclerk-workerd"
@@ -446,6 +477,8 @@ paths = [
     "fuzz/oracles/destination_id.rs",
     "fuzz/corpus/output_copies/**",
     "fuzz/oracles/output_copies.rs",
+    "fuzz/corpus/output_languages/**",
+    "fuzz/oracles/output_languages.rs",
     "fuzz/corpus/diagnostics_submit_reply/**",
     "fuzz/oracles/diagnostics_submit_reply.rs",
     "fuzz/corpus/diagnostics_lookup_reply/**",
@@ -490,6 +523,10 @@ package = "bookclerk-tags"
 paths = [
     "fuzz/corpus/tags_read/**",
     "fuzz/oracles/tags_read.rs",
+    "fuzz/corpus/tags_matroska/**",
+    "fuzz/oracles/tags_matroska.rs",
+    # A Matroska seed another muxer wrote, read by the reader's unit tests.
+    "fuzz/corpus/media_decode/tone_two_tracks.mka",
     "fuzz/corpus/tags_wire/**",
     "fuzz/oracles/tags_wire.rs",
 ]
@@ -584,6 +621,8 @@ paths = [
     "fuzz/oracles/audible_catalog.rs",
     "fuzz/corpus/audible_series/**",
     "fuzz/oracles/audible_series.rs",
+    "fuzz/corpus/audible_personal/**",
+    "fuzz/oracles/audible_personal.rs",
     "fuzz/corpus/accept_language/**",
     "fuzz/oracles/accept_language.rs",
 ]
@@ -854,6 +893,8 @@ features = ["host-helpers"]
 # Each runs on every supported major when its owner's tests are selected.
 [postgres.steps]
 library_queue = "bookclerk-library"
+library_schema_queue = "bookclerk-library-schema"
+control_plane_queue = "bookclerk-control-plane"
 library_totp = "bookclerk-library"
 library_vectors = "bookclerk-library"
 db_guest = "bookclerk-db-guest"
@@ -905,9 +946,9 @@ paths = [
     "crates/bookclerk-cli/src/main.rs",
     "crates/bookclerk-cli/tests/library_secret_startup.rs",
     "crates/bookclerk-cli/src/registry.rs",
-    "crates/bookclerk-library/src/control_plane/identity.rs",
-    "crates/bookclerk-library/src/control_plane/secret.rs",
-    "crates/bookclerk-library/src/control_plane/tests.rs",
+    "crates/bookclerk-control-plane/src/identity.rs",
+    "crates/bookclerk-control-plane/src/secret.rs",
+    "crates/bookclerk-control-plane/src/tests.rs",
     "crates/bookclerk-config/src/atomic_replace.rs",
 ]
 
@@ -937,6 +978,7 @@ paths = [
 packages = [
     "bookclerkd",
     "bookclerk-library",
+    "bookclerk-control-plane",
     "bookclerk-search",
     "bookclerk-db-exec",
     "bookclerk-plugin-database-sqlite",
@@ -955,6 +997,7 @@ paths = [
     "crates/bookclerk-library/src/store/library_index.rs",
     "crates/bookclerkd/src/api.rs",
     "crates/bookclerkd-works/src/library_works.rs",
+    "crates/bookclerkd-works/src/routes.rs",
     "crates/bookclerkd-works/src/library_index.rs",
     "crates/bookclerkd-works/src/search_index.rs",
     "crates/bookclerk-search/src/index_dir.rs",

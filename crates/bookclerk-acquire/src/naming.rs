@@ -10,7 +10,8 @@
 //! callers pass explicit templates).
 
 use bookclerk_config::{
-    enforce_storage_key_limits, NamingProfile, PathLimits, ReplacementRule, ResolvedNamingTemplates,
+    enforce_storage_key_limits_keeping, NamingProfile, PathLimits, ReplacementRule,
+    ResolvedNamingTemplates,
 };
 use bookclerk_naming::{BookContext, ChapterContext, ContentKind, Contributor, Series};
 
@@ -273,6 +274,70 @@ pub fn storage_key_with_contexts(
     replacement_rules: &[ReplacementRule],
     path_limits: PathLimits,
 ) -> String {
+    let render = |folder_ctx: &NamingContext, file_ctx: &NamingContext| {
+        render_storage_key(
+            folder_ctx,
+            file_ctx,
+            folder_template,
+            file_template,
+            ext,
+            replacement_rules,
+        )
+    };
+    let key = render(folder_ctx, file_ctx);
+    let altered = render(&altered_language(folder_ctx), &altered_language(file_ctx));
+    let limited = limit_keeping_language(&key, &altered, path_limits, file_ctx);
+    if limited != key {
+        tracing::debug!(
+            original = %key,
+            truncated = %limited,
+            max_filename_length = path_limits.max_filename_length,
+            max_storage_key_bytes = path_limits.max_storage_key_bytes,
+            "storage key truncated to filesystem path limits"
+        );
+    }
+    limited
+}
+
+/// `ctx` with its language's last character changed
+/// ([`altered_code`]): a name rendered from it differs from the real one
+/// exactly where the whole language code made it in.
+fn altered_language(ctx: &NamingContext) -> NamingContext {
+    NamingContext {
+        language: ctx.language.as_deref().map(altered_code),
+        ..ctx.clone()
+    }
+}
+
+/// `language` with its last character replaced by another letter (`x`,
+/// or `y` for a code ending in `x`). Shortening cuts a name from its end,
+/// so a name keeps the whole code exactly when it still differs from the
+/// one rendered with this code.
+fn altered_code(language: &str) -> String {
+    let mut chars: Vec<char> = language.chars().collect();
+    match chars.last_mut() {
+        Some(last) => {
+            *last = if last.eq_ignore_ascii_case(&'x') {
+                'y'
+            } else {
+                'x'
+            }
+        }
+        None => chars.push('x'),
+    }
+    chars.into_iter().collect()
+}
+
+/// The storage key [`storage_key_with_contexts`] renders, before path
+/// limits apply.
+fn render_storage_key(
+    folder_ctx: &NamingContext,
+    file_ctx: &NamingContext,
+    folder_template: Option<&str>,
+    file_template: Option<&str>,
+    ext: &str,
+    replacement_rules: &[ReplacementRule],
+) -> String {
     let folder_book = to_book_context(folder_ctx);
     let folder_chapter = to_chapter_context(folder_ctx);
     let file_book = to_book_context(file_ctx);
@@ -304,18 +369,7 @@ pub fn storage_key_with_contexts(
     let ext = ext.trim_start_matches('.');
     let mut parts = folder_parts;
     parts.push(format!("{file}.{ext}"));
-    let key = parts.join("/");
-    let limited = enforce_storage_key_limits(&key, path_limits);
-    if limited != key {
-        tracing::debug!(
-            original = %key,
-            truncated = %limited,
-            max_filename_length = path_limits.max_filename_length,
-            max_storage_key_bytes = path_limits.max_storage_key_bytes,
-            "storage key truncated to filesystem path limits"
-        );
-    }
-    limited
+    parts.join("/")
 }
 
 /// Storage key for a split chapter file.
@@ -356,6 +410,44 @@ pub fn chapter_storage_key_with_folder(
     ext: &str,
     path_limits: PathLimits,
 ) -> String {
+    let render = |folder_ctx: &NamingContext, file_ctx: &NamingContext| {
+        render_chapter_key(
+            folder_ctx,
+            file_ctx,
+            folder_template,
+            chapter_file_template,
+            replacement_rules,
+            chapter_number,
+            chapter_title,
+            ext,
+        )
+    };
+    let key = render(folder_ctx, file_ctx);
+    let altered = render(&altered_language(folder_ctx), &altered_language(file_ctx));
+    let limited = limit_keeping_language(&key, &altered, path_limits, file_ctx);
+    if limited != key {
+        tracing::debug!(
+            original = %key,
+            truncated = %limited,
+            "chapter storage key truncated to filesystem path limits"
+        );
+    }
+    limited
+}
+
+/// The chapter key [`chapter_storage_key_with_folder`] renders, before
+/// path limits apply.
+#[allow(clippy::too_many_arguments)]
+fn render_chapter_key(
+    folder_ctx: &NamingContext,
+    file_ctx: &NamingContext,
+    folder_template: Option<&str>,
+    chapter_file_template: Option<&str>,
+    replacement_rules: &[ReplacementRule],
+    chapter_number: usize,
+    chapter_title: &str,
+    ext: &str,
+) -> String {
     let mut ch_ctx = file_ctx.clone();
     ch_ctx.chapter_number = Some(chapter_number as u32);
     ch_ctx.chapter_title = Some(chapter_title.to_string());
@@ -380,20 +472,128 @@ pub fn chapter_storage_key_with_folder(
     );
 
     let ext = ext.trim_start_matches('.');
-    let key = if folder_parts.is_empty() {
+    if folder_parts.is_empty() {
         format!("{file}.{ext}")
     } else {
         format!("{}/{file}.{ext}", folder_parts.join("/"))
-    };
-    let limited = enforce_storage_key_limits(&key, path_limits);
-    if limited != key {
-        tracing::debug!(
-            original = %key,
-            truncated = %limited,
-            "chapter storage key truncated to filesystem path limits"
-        );
     }
-    limited
+}
+
+/// The ` (<language>)` suffix a copy written once per language ends its file
+/// names with, kept whole when a long name is shortened so the languages'
+/// files stay apart; empty for a copy in no one language.
+fn language_suffix(ctx: &NamingContext) -> String {
+    ctx.language
+        .as_deref()
+        .map(|language| format!(" ({language})"))
+        .unwrap_or_default()
+}
+
+/// `key` within `limits`, still naming the copy's language when it has
+/// one ([`NamingContext::language`]), so two languages' files never share
+/// a key. `altered` is the same name rendered with the code's last
+/// character changed ([`altered_code`]): where the two still differ after
+/// shortening, at the code as written
+/// ([`names_language_where_they_differ`]), the whole code is in the name (a file name ending with
+/// ` (<language>)` keeps it whole). Where they don't (a `<language>` tag
+/// inside a condition that rendered empty, or a code cut by shortening),
+/// the file name gains ` (<language>)` at its end. With no room even for
+/// that, the file is named by its language alone.
+fn limit_keeping_language(
+    key: &str,
+    altered: &str,
+    limits: PathLimits,
+    ctx: &NamingContext,
+) -> String {
+    let suffix = language_suffix(ctx);
+    let Some(language) = ctx.language.as_deref().filter(|_| !suffix.is_empty()) else {
+        return enforce_storage_key_limits_keeping(key, limits, &suffix);
+    };
+    let altered_suffix = format!(" ({})", altered_code(language));
+    let limit = |key: &str, keep: &str| {
+        within_filesystem_component(&enforce_storage_key_limits_keeping(key, limits, keep), keep)
+    };
+    let distinct = |key: &str, altered: &str| {
+        let limited = limit(key, &suffix);
+        let other = limit(altered, &altered_suffix);
+        names_language_where_they_differ(&limited, &other, language).then_some(limited)
+    };
+    if let Some(limited) = distinct(key, altered) {
+        return limited;
+    }
+    let suffixed = with_file_stem(key, |stem| format!("{stem}{suffix}"));
+    // Only the added suffix tells the two apart now.
+    let altered = with_file_stem(key, |stem| format!("{stem}{altered_suffix}"));
+    if let Some(limited) = distinct(&suffixed, &altered) {
+        return limited;
+    }
+    // Too little room for ` (<language>)`: the language alone is the name.
+    let bare = with_file_stem(key, |_| language.to_owned());
+    limit(&bare, language)
+}
+
+/// `key` with its folder and file names cut, where needed, to the
+/// [`bookclerk_storage::key_syntax::MAX_FILESYSTEM_COMPONENT`] bytes a
+/// filesystem destination later cuts every name to (keeping only the
+/// extension), here keeping `keep` on the file name instead, so a
+/// language's suffix survives a limit of `0` or above that size. A
+/// language that only a cut folder name carried is then lost here, where
+/// [`limit_keeping_language`] sees it and gives the file name its suffix.
+fn within_filesystem_component(key: &str, keep: &str) -> String {
+    let file = key.rsplit('/').next().unwrap_or(key);
+    let most = bookclerk_storage::key_syntax::MAX_FILESYSTEM_COMPONENT;
+    if key.split('/').all(|segment| segment.len() <= most) {
+        return key.to_owned();
+    }
+    let ext = file.rsplit_once('.').map_or(0, |(_, ext)| ext.len() + 1);
+    let cap = PathLimits {
+        max_filename_length: most.saturating_sub(ext),
+        max_storage_key_bytes: 0,
+        measure: bookclerk_config::PathLengthMeasure::Utf8Bytes,
+    };
+    enforce_storage_key_limits_keeping(key, cap, keep)
+}
+
+/// True when `key` and `altered` (the same name rendered with the code's
+/// last character changed) first differ inside an occurrence of
+/// `language` itself (any case) in `key`: the name carries the code as
+/// written. A replacement rule may rewrite the code's letters (`en` and
+/// `es` both read `ez`), so names that differ only because the altered
+/// code rendered differently prove nothing.
+fn names_language_where_they_differ(key: &str, altered: &str, language: &str) -> bool {
+    let Some(at) = key
+        .bytes()
+        .zip(altered.bytes())
+        .position(|(a, b)| a != b)
+        .or_else(|| (key.len() != altered.len()).then(|| key.len().min(altered.len())))
+    else {
+        return false;
+    };
+    let (key, language) = (key.as_bytes(), language.as_bytes());
+    if language.is_empty() {
+        return false;
+    }
+    (at.saturating_sub(language.len() - 1)..=at).any(|start| {
+        key.get(start..start + language.len())
+            .is_some_and(|window| window.eq_ignore_ascii_case(language))
+    })
+}
+
+/// `key` with its file name's stem (the part before the last `.`)
+/// replaced by `stem` applied to it; the folders and extension stay.
+fn with_file_stem(key: &str, stem: impl FnOnce(&str) -> String) -> String {
+    let (folder, file) = match key.rsplit_once('/') {
+        Some((folder, file)) => (Some(folder), file),
+        None => (None, key),
+    };
+    let named = match file.rsplit_once('.') {
+        Some((old, ext)) => format!("{}.{ext}", stem(old)),
+        None => stem(file),
+    };
+    match folder {
+        Some(folder) => format!("{folder}/{named}"),
+        None => named,
+    }
 }
 
 /// Expand a folder template into hardened, non-empty path segments.
@@ -649,6 +849,247 @@ mod tests {
         }
         assert!(key.contains("[B00X]"));
         assert!(key.ends_with(".m4b"));
+    }
+
+    #[test]
+    fn a_shortened_name_keeps_its_language() {
+        let file_template = format!("{} (<language>)", profile_defaults().file);
+        let keys: Vec<String> = ["en", "es"]
+            .iter()
+            .map(|language| {
+                let ctx = NamingContext {
+                    asin: "B00X".into(),
+                    title: "A".repeat(300),
+                    authors: Some("Jane Doe".into()),
+                    language: Some((*language).to_owned()),
+                    ..Default::default()
+                };
+                let key = storage_key_with_rules(
+                    &ctx,
+                    None,
+                    Some(&file_template),
+                    "mp3",
+                    &bookclerk_config::posix_replacement_characters(),
+                );
+                let file = key.rsplit('/').next().unwrap_or_default();
+                assert!(file.len() <= 255, "{file}");
+                assert!(file.ends_with(&format!(" ({language}).mp3")), "{file}");
+                let mut chapter_ctx = ctx.clone();
+                chapter_ctx.title = "B".repeat(300);
+                let chapter = chapter_storage_key_with_folder(
+                    &chapter_ctx,
+                    &chapter_ctx,
+                    None,
+                    Some("<title> - <ch#> (<language>)"),
+                    &[],
+                    1,
+                    "Intro",
+                    "mp3",
+                    PathLimits::default(),
+                );
+                assert!(
+                    chapter.ends_with(&format!(" ({language}).mp3")),
+                    "{chapter}"
+                );
+                key
+            })
+            .collect();
+        assert_ne!(keys[0], keys[1]);
+    }
+
+    #[test]
+    fn a_language_mid_name_survives_shortening() {
+        let keys: Vec<String> = ["en", "es"]
+            .iter()
+            .map(|language| {
+                let ctx = NamingContext {
+                    asin: "B00X".into(),
+                    title: "A".repeat(300),
+                    language: Some((*language).to_owned()),
+                    ..Default::default()
+                };
+                let key = storage_key_with_rules(
+                    &ctx,
+                    Some("d"),
+                    Some("<title> (<language>) extra"),
+                    "mp3",
+                    &[],
+                );
+                let file = key.rsplit('/').next().unwrap_or_default();
+                assert!(file.len() <= 255, "{file}");
+                assert!(file.ends_with(&format!(" ({language}).mp3")), "{file}");
+                key
+            })
+            .collect();
+        assert_ne!(keys[0], keys[1]);
+    }
+
+    #[test]
+    fn a_language_that_renders_empty_or_has_no_room_still_names_the_file() {
+        let key = |language: &str, file_template: &str, max_filename_length| {
+            let ctx = NamingContext {
+                asin: "B00X".into(),
+                title: "A".repeat(40),
+                language: Some(language.to_owned()),
+                ..Default::default()
+            };
+            storage_key_with_contexts(
+                &ctx,
+                &ctx,
+                Some("d"),
+                Some(file_template),
+                "mp3",
+                &[],
+                PathLimits {
+                    max_filename_length,
+                    ..PathLimits::default()
+                },
+            )
+        };
+        // A `<language>` tag inside a condition that is false for this
+        // book (no series) renders nothing: the name gains the language.
+        let conditional = "<title><has series-> (<language>)<-has>";
+        assert_eq!(
+            key("en", conditional, 255),
+            format!("d/{} (en).mp3", "A".repeat(40))
+        );
+        assert_eq!(
+            key("es", conditional, 255),
+            format!("d/{} (es).mp3", "A".repeat(40))
+        );
+        // Eight bytes leave no room for ` (en)`: the language is the name.
+        assert_eq!(key("en", "<title> (<language>)", 8), "d/en.mp3");
+        assert_eq!(key("es", "<title> (<language>)", 8), "d/es.mp3");
+        // Title words that spell both codes do not stand in for a language
+        // the template left out.
+        let titled = |language: &str| {
+            let ctx = NamingContext {
+                asin: "B00X".into(),
+                title: "It Is What It Is".into(),
+                language: Some(language.to_owned()),
+                ..Default::default()
+            };
+            storage_key_with_contexts(
+                &ctx,
+                &ctx,
+                Some("<title><has series-> (<language>)<-has>"),
+                Some("<title>"),
+                "mp3",
+                &[],
+                PathLimits::default(),
+            )
+        };
+        // A code that shortening would cut moves whole to the end.
+        let cut = |language: &str| {
+            let ctx = NamingContext {
+                asin: "B00X".into(),
+                title: "A".repeat(249),
+                language: Some(language.to_owned()),
+                ..Default::default()
+            };
+            storage_key_with_contexts(
+                &ctx,
+                &ctx,
+                Some("Books"),
+                Some("<title>-<language>-audio"),
+                "mp3",
+                &[],
+                PathLimits::default(),
+            )
+        };
+        let (en, es) = (cut("en"), cut("es"));
+        assert_ne!(en, es);
+        assert!(
+            en.ends_with(" (en).mp3") && es.ends_with(" (es).mp3"),
+            "{en} {es}"
+        );
+        assert_eq!(titled("it"), "It Is What It Is/It Is What It Is (it).mp3");
+        assert_eq!(titled("is"), "It Is What It Is/It Is What It Is (is).mp3");
+        // Replacement rules that rewrite the code's letters (`en` and `es`
+        // both read `ez`) leave the name to gain the code as written.
+        let replaced = |language: &str| {
+            let ctx = NamingContext {
+                asin: "B00X".into(),
+                title: "Book".into(),
+                language: Some(language.to_owned()),
+                ..Default::default()
+            };
+            let rule = |find: &str| ReplacementRule {
+                find: find.into(),
+                replace: "z".into(),
+            };
+            storage_key_with_contexts(
+                &ctx,
+                &ctx,
+                Some("Books"),
+                Some("<title> (<language>)"),
+                "mp3",
+                &[rule("n"), rule("s")],
+                PathLimits::default(),
+            )
+        };
+        // No limit set, a filesystem still cuts each name to 255 bytes:
+        // the language survives that cut too.
+        let unlimited = |language: &str| {
+            let ctx = NamingContext {
+                asin: "B00X".into(),
+                title: "A".repeat(300),
+                language: Some(language.to_owned()),
+                ..Default::default()
+            };
+            storage_key_with_contexts(
+                &ctx,
+                &ctx,
+                Some("Books"),
+                Some("<title>"),
+                "mp3",
+                &[],
+                PathLimits {
+                    max_filename_length: 0,
+                    ..PathLimits::default()
+                },
+            )
+        };
+        let (en, es) = (unlimited("en"), unlimited("es"));
+        assert!(
+            en.ends_with(" (en).mp3") && es.ends_with(" (es).mp3"),
+            "{en} {es}"
+        );
+        assert!(en.rsplit('/').next().unwrap().len() <= 255, "{en}");
+        // A language that only an oversized folder name carries would be
+        // cut off there: the file name carries it as well.
+        let in_folder = |language: &str| {
+            let ctx = NamingContext {
+                asin: "B00X".into(),
+                title: "A".repeat(300),
+                language: Some(language.to_owned()),
+                ..Default::default()
+            };
+            storage_key_with_contexts(
+                &ctx,
+                &ctx,
+                Some("<title> (<language>)"),
+                Some("Book"),
+                "mp3",
+                &[],
+                PathLimits {
+                    max_filename_length: 0,
+                    ..PathLimits::default()
+                },
+            )
+        };
+        let (en, es) = (in_folder("en"), in_folder("es"));
+        assert!(
+            en.ends_with("/Book (en).mp3") && es.ends_with("/Book (es).mp3"),
+            "{en} {es}"
+        );
+        assert!(en.split('/').all(|segment| segment.len() <= 255), "{en}");
+        let (en, es) = (replaced("en"), replaced("es"));
+        assert_ne!(en, es);
+        assert!(
+            en.ends_with(" (en).mp3") && es.ends_with(" (es).mp3"),
+            "{en} {es}"
+        );
     }
 
     #[test]

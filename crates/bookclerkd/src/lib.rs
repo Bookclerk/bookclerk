@@ -14,41 +14,73 @@
     clippy::expect_used
 )]
 
+// With `test-support`, the modules the `router` test target (`tests/router`)
+// names are `pub` (and hidden); otherwise they are private.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod api;
+#[cfg(not(feature = "test-support"))]
 mod api;
-mod branch_requests;
 mod cache_jobs;
-mod clerk_link;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod config_authority;
+#[cfg(not(feature = "test-support"))]
 mod config_authority;
 mod cron_worker;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod daemon_hooks;
+#[cfg(not(feature = "test-support"))]
 mod daemon_hooks;
 mod destination_sync;
 mod diagnostics_lookup;
-mod download_requests;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod event_worker;
+#[cfg(not(feature = "test-support"))]
 mod event_worker;
 mod heartbeat;
-mod ingress;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod job_handler;
+#[cfg(not(feature = "test-support"))]
 mod job_handler;
 mod job_worker;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod jobs;
+#[cfg(not(feature = "test-support"))]
 mod jobs;
-mod library_link;
 mod maintenance;
-mod node_api;
 mod observability;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod observability_fanout;
+#[cfg(not(feature = "test-support"))]
 mod observability_fanout;
 mod observability_query;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod openapi;
+#[cfg(not(feature = "test-support"))]
 mod openapi;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod openapi_contract;
 mod placement;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod plugin_installs;
+#[cfg(not(feature = "test-support"))]
 mod plugin_installs;
 mod quality_upgrades;
 /// Builds the daemon source / integration registry for [`AppState`].
 mod requirements_sweep;
-#[cfg(test)]
-mod router_tests;
 mod scheduler;
 #[cfg(test)]
 mod startup_tests;
+#[cfg(test)]
+mod test_support;
 mod tray_companion;
 mod webhooks;
 
@@ -57,43 +89,34 @@ pub mod embedded;
 // Modules that moved to `bookclerkd-core`, under the paths the daemon's
 // files name them by.
 pub(crate) use bookclerkd_core::{
-    cache_policy, clerk_token, covers, cross_origin, csrf, hooks, http_error, idle_wait, live,
-    media_capabilities, node_queue, origin, patron_scopes, registry, request_queue_job, restart,
+    cache_policy, clerk_token, covers, cross_origin, csrf, http_error, idle_wait, live, node_queue,
+    origin, registry, request_queue_job, restart,
 };
 
 // Modules that moved to `bookclerkd-media`, under the paths the daemon's
 // files name them by.
 pub(crate) use bookclerkd_media::{
-    chapter_align, file_probes, intake, library_chapters, playback, player, samples, uploads,
+    chapter_align, file_probes, intake, playback, player, samples, uploads,
 };
 
 // Modules that moved to `bookclerkd-works`, under the paths the daemon's
 // files name them by.
 pub(crate) use bookclerkd_works::{
-    catalog_fill, collections, discover_events, discover_jobs, edition_lookup, embedding,
-    entity_pages, follows, library_index, library_meaning, library_overrides, library_works,
-    my_taste, passage_lookup, search_index, search_rerank, taste_radar, wish_intake, work_tags,
+    catalog_fill, discover_events, discover_jobs, edition_lookup, embedding, follows,
+    library_index, library_works, passage_lookup, search_index, search_rerank, taste_radar,
+    wish_intake,
 };
 
-// Modules that moved to `bookclerkd-auth`. Their router-driven tests stay
-// here (`router_tests`), so a test build names each module through its
-// test folder. Each folder only does `pub(crate) use bookclerkd_auth::<module>::*;`
-// and adds its `tests` (plus private imports for them): every production
-// item resolves to the same `bookclerkd_auth` code in both configurations,
-// and only the `tests` submodule differs.
+// Modules that moved to `bookclerkd-node` and `bookclerkd-link`, under the
+// paths the daemon's files name them by.
+pub(crate) use bookclerkd_link::{clerk_link, library_link};
+pub(crate) use bookclerkd_node::{ingress, node_api};
+
+// Modules that moved to `bookclerkd-auth`, under the paths the daemon's
+// files name them by. Their router-driven tests are the `router` test
+// target (`tests/router`), which names each module the same way.
 pub(crate) use bookclerkd_auth::notify_jobs;
-#[cfg(test)]
-pub(crate) use bookclerkd_auth::oidc_verify;
-#[cfg(not(test))]
-pub(crate) use bookclerkd_auth::{
-    account_mail, admin_controls, auth, local_wake, master_key_recovery, notifications_api, oidc,
-    oidc_rp, passkeys, password_reset, profile, recovery, recovery_codes, totp, unsubscribe,
-};
-#[cfg(test)]
-pub(crate) use router_tests::{
-    account_mail, admin_controls, auth, local_wake, master_key_recovery, notifications_api, oidc,
-    oidc_rp, passkeys, password_reset, profile, recovery, recovery_codes, totp, unsubscribe,
-};
+pub(crate) use bookclerkd_auth::{auth, oidc, profile, totp};
 
 use bookclerk_config::task::JoinSetExt as _;
 use std::path::PathBuf;
@@ -176,7 +199,11 @@ pub const DAEMON_STACK_BYTES: usize = 8 * 1024 * 1024;
 /// [`DAEMON_STACK_BYTES`] of stack, and waits for it.
 ///
 /// The binary calls this instead of running the daemon on the process main
-/// thread, whose stack size differs by OS.
+/// thread, whose stack size differs by OS. The runtime's worker threads get
+/// the same stack: an unoptimized build's acquire job (the job worker
+/// through the source pipeline into a database read) needs more than
+/// Tokio's default 2 MiB of poll frames, and a debug daemon aborted with a
+/// stack overflow when it stored a download.
 ///
 /// # Arguments
 ///
@@ -194,6 +221,7 @@ pub fn run_on_daemon_thread(args: Args) -> anyhow::Result<()> {
     on_daemon_thread(move || {
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
+            .thread_stack_size(DAEMON_STACK_BYTES)
             .build()?
             .block_on(run(args))
     })
@@ -743,6 +771,7 @@ async fn assemble_host(
         hooks: std::sync::OnceLock::new(),
     });
     daemon_hooks::install(&state);
+    state.covers.record_fingerprints_in(state.library.clone());
 
     // Only a listening daemon serves a public address: the ingress host is
     // set before the first reconcile so an active ingress starts with it.

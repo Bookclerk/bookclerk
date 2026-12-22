@@ -1,7 +1,8 @@
 # ADR: Observability destinations
 
 - **Status:** Accepted (decisions made with the maintainer on 2026-12-08);
-  implemented except the first-party `downloads` dataset (see
+  implemented, with store downloads as built-in metrics instead of a
+  first-party `downloads` dataset (decided 2026-12-22; see
   [Status of the work](#status-of-the-work))
 - **Date:** 2026-12-08
 - **Related:** [Logging and tracing](observability.md),
@@ -135,7 +136,8 @@ The plan lands in six pull requests:
    nodes' hot windows (their rows over the node links when they fit
    the asker's share for each replica, 256 KiB split between them with
    the keys they list counted in, else they page out and the asker reads
-   the files; a failed page-out answers `unavailable` and the node is
+   the files, or names the node partial when they are too much for the
+   query; a failed page-out answers `unavailable` and the node is
    named partial),
    metric rollups, merged files, size caps and a local file cache are
    **done**: a merged or rolled-up file names its level in its key and
@@ -149,8 +151,11 @@ The plan lands in six pull requests:
    `bookclerk.data_point`, sent only to stores), and the store keeps them
    in one `data_points` table that a query can also read per dataset by
    the dataset's name, as Analytics Engine does. A `downloads` dataset
-   from the first-party storefronts is not done: most storefronts hand
-   the transfer to the host, so they never see a download finish.
+   from the first-party storefronts was replaced: most storefronts hand
+   the transfer to the host, so they never see a download finish. The
+   host records it instead, for every storefront, as the built-in
+   metrics `bookclerk.download.duration` and `bookclerk.download.size`
+   by plugin and format. **Done.** The plugin ABI is unchanged.
 4. Cloud plugins: `cloudwatch`, `google_cloud`, `azure_monitor`.
    **Done.** Access tokens stay in the isolate's memory only.
 5. Other plugins: `loki`, `splunk_hec`, `syslog`, `gelf`. **Done.** They

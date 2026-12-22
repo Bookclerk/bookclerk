@@ -21,13 +21,15 @@ use async_trait::async_trait;
 use bookclerk_db_exec::begin_gate::with_batch_in_progress;
 use bookclerk_db_exec::stamp_adapter_execute;
 use bookclerk_db_exec::{execute_typed_envelope_on_connection, AtomicSession, ExecCaps};
-use bookclerk_library::migrations::{
+use bookclerk_library_schema::migrations::{
     load_plugin_migration_history, next_pending_plugin_migration, plugin_apply_statements,
     plugin_binding_type_env, prove_plugin_migration_sequence, PluginMigrationSequence,
 };
-use bookclerk_library::sql_plan::execute_guest_atomic_with;
-use bookclerk_library::test_support::{engine_error, Profile, ProfileExec};
-use bookclerk_library::{apply_binding_bootstrap, GuestSqlPolicy, LibraryError, TypedAtomicExec};
+use bookclerk_library_schema::sql_plan::execute_guest_atomic_with;
+use bookclerk_library_schema::test_support::{engine_error, Profile, ProfileExec};
+use bookclerk_library_schema::{
+    apply_binding_bootstrap, GuestSqlPolicy, LibraryError, TypedAtomicExec,
+};
 use bookclerk_plugin_abi::{
     DbCapabilities, DbPlanStatementKind, DbResultSelection, ExecuteReply, ExecuteRequest,
     ExecuteStream, GuestDatabase, PluginError, PluginMigration, TypedDbStatement,
@@ -261,7 +263,9 @@ mod tests {
         )));
         assert_eq!(orm.code, PluginErrorCode::DeadlineExceeded);
 
-        let other = library_error(LibraryError::missing(bookclerk_library::EntityKind::Book));
+        let other = library_error(LibraryError::missing(
+            bookclerk_library_schema::EntityKind::Book,
+        ));
         assert_eq!(other.code, PluginErrorCode::Internal);
         assert!(other.message.contains("book"), "{other}");
     }

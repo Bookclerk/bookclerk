@@ -22,6 +22,7 @@ import { SsoSignInButton } from "@/components/SsoProviderMark";
 import { ThemePreferenceControl } from "@/components/ThemeProvider";
 import { useTheme } from "@/components/useTheme";
 import { dropTicketUnlessInvitePath, isInvitePath } from "@/lib/routes";
+import { announceOnReturn } from "@/lib/sessionSync";
 import { assertPasskey, passkeysSupported } from "@/lib/webauthn";
 
 function ssoErrorMessage(code: string | null): string | null {
@@ -485,6 +486,7 @@ export function LoginPage({ onSuccess }: { onSuccess: (session: AuthSession) => 
                       className="w-full"
                       disabled={busy}
                       onClick={() => {
+                        announceOnReturn("identity");
                         window.location.href = `/api/auth/oidc/login?provider=${encodeURIComponent(p.id)}`;
                       }}
                     />

@@ -83,6 +83,11 @@ use tower_service::Service as _;
 
 use crate::api::AppState;
 
+// With `test-support`, the `router` test target opens tracks directly.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod track;
+#[cfg(not(feature = "test-support"))]
 pub(crate) mod track;
 use crate::{init_logging, start_host, HostMode, HostParts};
 pub use bookclerk_media::{PcmHeader, PcmStream};
@@ -550,8 +555,12 @@ impl EmbeddedHost {
 /// A [`Credential`] the embedded host owns, so a track's reads can keep
 /// presenting the one chosen when the track was opened. It has no `Debug`:
 /// it holds the operator token or session cookies.
+///
+/// `pub` (and hidden) only for the `router` test target, which opens tracks
+/// with one.
 #[derive(Clone)]
-pub(crate) enum OwnedCredential {
+#[doc(hidden)]
+pub enum OwnedCredential {
     /// See [`Credential::None`].
     None,
     /// See [`Credential::Operator`].
@@ -812,9 +821,9 @@ mod tests {
     #[tokio::test]
     async fn a_join_or_library_card_start_opens_the_sign_in_until_the_library_sends_the_window_back(
     ) {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let files = tempfile::tempdir().unwrap();
-        let (state, _store) = crate::node_api::tests::test_state(&files).await;
+        let (state, _store) = crate::test_support::test_state(&files).await;
         let started = || async {
             axum::Json(serde_json::json!({
                 "authorize_url": "https://library.example/sign-in",
@@ -868,9 +877,9 @@ mod tests {
 
     #[tokio::test]
     async fn the_window_hears_live_frames_without_the_socket() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let files = tempfile::tempdir().unwrap();
-        let (state, _store) = crate::node_api::tests::test_state(&files).await;
+        let (state, _store) = crate::test_support::test_state(&files).await;
         let host = EmbeddedHost {
             state,
             app: echo_router(),
@@ -891,7 +900,7 @@ mod tests {
         assert_eq!(hello["type"], "hello");
         assert_eq!(
             hello["topics"].as_array().map(Vec::len),
-            Some(bookclerk_library::control_plane::LiveTopic::ALL.len())
+            Some(bookclerk_control_plane::LiveTopic::ALL.len())
         );
     }
 }

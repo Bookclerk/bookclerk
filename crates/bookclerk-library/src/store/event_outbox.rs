@@ -20,7 +20,6 @@ use super::edition_files::TitleHolding;
 use super::result_cap::is_result_too_large;
 use super::{current_trace_parent, now_str, parse_dt, parse_dt_opt, LibraryStore};
 use crate::column_read::SelectColumnExt;
-use crate::control_plane::{bump_if_stamped, bump_on, exec_bumped_via, sea_probe, Bump, LiveTopic};
 use crate::entities::{
     domain_events, event_deliveries, event_outbox_stats, event_subscriber_nodes, plugin_instances,
 };
@@ -36,11 +35,15 @@ use crate::models::{
     EVENT_SUBSCRIBER_HEARTBEAT_TTL_SECS, HOST_CONSUMER_PREFIX, QUEUE_CONTENT_TYPE_BYTES,
     QUEUE_CONTENT_TYPE_JSON, QUEUE_CONTENT_TYPE_TEXT,
 };
+use crate::store_support::{bump_if_stamped, bump_on, exec_bumped_via, sea_probe, Bump, LiveTopic};
 
 /// Whether `event` is a node message whose records were cleared (handled,
 /// or an observability ask or answer past its ten minutes). Reconciliation
-/// gives it no late first delivery: a handler would only read `{}`.
-pub(super) fn cleared_node_message(event: &DomainEventRecord) -> bool {
+/// gives it no late first delivery: a handler would only read `{}`. One
+/// that reconciliation read just before it was cleared still gets one,
+/// which the consumer expires ([`LibraryStore::expire_event_delivery`]).
+#[doc(hidden)]
+pub fn cleared_node_message(event: &DomainEventRecord) -> bool {
     event.queue_name.starts_with("node.") && event.payload == "{}"
 }
 
@@ -62,20 +65,21 @@ const RECONCILE_PAGE: u64 = 200;
 /// Pending-delivery claim page. Tests may override via [`set_claim_page_for_test`].
 const EVENT_CLAIM_PAGE: u64 = 64;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static CLAIM_PAGE_OVERRIDE: std::cell::Cell<Option<u64>> =
         const { std::cell::Cell::new(None) };
 }
 
 /// Override the claim candidate page size (library tests only).
-#[cfg(test)]
-pub(crate) fn set_claim_page_for_test(page: Option<u64>) {
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn set_claim_page_for_test(page: Option<u64>) {
     CLAIM_PAGE_OVERRIDE.with(|c| c.set(page));
 }
 
 fn claim_page_size() -> u64 {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         if let Some(n) = CLAIM_PAGE_OVERRIDE.with(std::cell::Cell::get) {
             return n.max(1);
@@ -216,7 +220,8 @@ where
 // The store joins the existing connection, fence and limit arguments; a
 // struct for one internal caller pair would only rename them.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn wake_deliveries_fenced_on<C>(
+#[doc(hidden)]
+pub async fn wake_deliveries_fenced_on<C>(
     db: &C,
     store: Option<&LibraryStore>,
     in_process: bool,
@@ -253,15 +258,15 @@ where
                     .map(bookclerk_db_exec::db_value_from_sea)
                     .collect::<std::result::Result<Vec<_>, String>>()
                     .map_err(|err| LibraryError::Other(anyhow!("wake bind: {err}")))?;
-                let wake = crate::control_plane::batch::exec(&sql, binds);
+                let wake = crate::store_support::batch::exec(&sql, binds);
                 if store.admits_statement(&wake) {
                     let reply = store
-                        .execute_host_batch(crate::control_plane::batch::request(
+                        .execute_host_batch(crate::store_support::batch::request(
                             &format!("event-wake:{event_id}:{}", Uuid::new_v4()),
                             vec![wake, bump_if_stamped(LiveTopic::Deliveries, now)?],
                         ))
                         .await?;
-                    crate::control_plane::batch::rows_affected(&reply, 0)
+                    crate::store_support::batch::rows_affected(&reply, 0)
                 } else {
                     let affected = exec_host_sql(db, in_process, &sql, values).await?;
                     if affected > 0 {
@@ -293,13 +298,14 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static SNAPSHOT_CLAIM_BARRIER: std::sync::Mutex<Option<std::sync::Arc<tokio::sync::Barrier>>> =
     std::sync::Mutex::new(None);
 
 /// Take and reset the dispatch-call counter (library tests only).
-#[cfg(test)]
-pub(crate) fn take_dispatch_event_calls() -> u32 {
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn take_dispatch_event_calls() -> u32 {
     DISPATCH_EVENT_CALLS.with(|c| c.swap(0, Ordering::SeqCst))
 }
 
@@ -318,24 +324,26 @@ pub fn set_dispatch_chunk_for_test(chunk: Option<usize>) {
 /// The slot is process-global. A parallel test that swaps or clears it while
 /// two participants are still on their way would leave one of them waiting on
 /// a barrier the other never reaches, or let both skip the rendezvous.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static SNAPSHOT_CLAIM_BARRIER_OWNER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Holds [`SNAPSHOT_CLAIM_BARRIER`] for one test until the guard drops.
-#[cfg(test)]
-pub(crate) async fn own_snapshot_claim_barrier() -> tokio::sync::MutexGuard<'static, ()> {
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub async fn own_snapshot_claim_barrier() -> tokio::sync::MutexGuard<'static, ()> {
     SNAPSHOT_CLAIM_BARRIER_OWNER.lock().await
 }
 
 /// Two-store tests wait here after observing an empty snapshot, before CAS.
-#[cfg(test)]
-pub(crate) fn set_snapshot_claim_barrier(barrier: Option<std::sync::Arc<tokio::sync::Barrier>>) {
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn set_snapshot_claim_barrier(barrier: Option<std::sync::Arc<tokio::sync::Barrier>>) {
     *SNAPSHOT_CLAIM_BARRIER
         .lock()
         .unwrap_or_else(|e| e.into_inner()) = barrier;
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 tokio::task_local! {
     static SNAPSHOT_CLAIM_WAIT: ();
 }
@@ -345,15 +353,16 @@ tokio::task_local! {
 /// The rendezvous barrier is process-global so two multi-thread tasks can meet,
 /// but every dispatch calls [`wait_snapshot_claim_barrier`]. Only tasks inside
 /// this scope wait; unrelated tests skip it so the suite cannot deadlock.
-#[cfg(test)]
-pub(crate) async fn with_snapshot_claim_wait<F>(fut: F) -> F::Output
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub async fn with_snapshot_claim_wait<F>(fut: F) -> F::Output
 where
     F: std::future::Future,
 {
     SNAPSHOT_CLAIM_WAIT.scope((), fut).await
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 async fn wait_snapshot_claim_barrier() {
     if SNAPSHOT_CLAIM_WAIT.try_with(|_| ()).is_err() {
         return;
@@ -367,7 +376,7 @@ async fn wait_snapshot_claim_barrier() {
     }
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 async fn wait_snapshot_claim_barrier() {}
 
 fn parse_dispatch_snapshot(event_id: &str, json: &str) -> Result<Vec<EventSubscriber>> {
@@ -448,6 +457,12 @@ fn take_dispatch_page_fault() -> bool {
         }
     })
 }
+
+/// Pauses between the tries to read back a delivery just claimed.
+const CLAIM_READ_BACK_PAUSES: [std::time::Duration; 2] = [
+    std::time::Duration::from_millis(50),
+    std::time::Duration::from_millis(250),
+];
 
 impl LibraryStore {
     /// Persist a domain event. Duplicate `(account_id, source, event_type, dedup_key)`
@@ -919,7 +934,7 @@ impl LibraryStore {
         let Some(atomic) = &self.atomic else {
             return Ok(None);
         };
-        let page = claim_page_size();
+        let mut page = claim_page_size();
         let now_s = Utc::now().to_rfc3339();
         let due_s = due_by.min(Utc::now()).to_rfc3339();
         sanitize_unknown_event_resource_class_on(&self.db, Some(self), &now_s).await?;
@@ -933,13 +948,17 @@ impl LibraryStore {
             if let Some((created_at, id)) = &cursor {
                 query = query.filter(claim_keyset_after(created_at, id));
             }
-            let candidates = query
+            let query = query
                 .order_by_asc(event_deliveries::Column::CreatedAt)
-                .order_by_asc(event_deliveries::Column::Id)
-                .limit(page)
-                .all(&self.db)
-                .await
-                .map_err(LibraryError::Orm)?;
+                .order_by_asc(event_deliveries::Column::Id);
+            // Suspended deliveries carry checkpoints of up to 64 KiB each, so
+            // a full page may pass the adapter's result cap.
+            let (candidates, fits) = shrink_on_large_result(page, |take| {
+                let query = query.clone().limit(take);
+                async move { query.all(&self.db).await.map_err(LibraryError::Orm) }
+            })
+            .await?;
+            page = fits;
             if candidates.is_empty() {
                 return Ok(None);
             }
@@ -956,7 +975,7 @@ impl LibraryStore {
                     continue;
                 }
                 let op = format!("{operation_id}:{}", model.id);
-                if let Some(row) = atomic
+                let Some(fence) = atomic
                     .claim_event_delivery(
                         &model.id,
                         owner,
@@ -967,19 +986,88 @@ impl LibraryStore {
                         max_in_flight,
                     )
                     .await?
-                {
-                    return Ok(Some(row));
+                else {
+                    continue;
+                };
+                // A replayed receipt may name a lease that has since been
+                // lost; the row then no longer matches its fence.
+                match self.read_leased_event_delivery(&fence).await {
+                    Ok(Some(row)) => return Ok(Some(row)),
+                    Ok(None) => {}
+                    Err(err) => {
+                        // Nobody will run what this claim leased, so give it
+                        // back rather than block its lane until the lease
+                        // expires.
+                        if let Err(release) = self
+                            .release_unexecuted_event_delivery(&fence, model.resume_pending != 0)
+                            .await
+                        {
+                            tracing::warn!(
+                                delivery_id = %fence.delivery_id,
+                                error = %release,
+                                "could not release a delivery whose claim could not be read back"
+                            );
+                        }
+                        return Err(err);
+                    }
                 }
             }
         }
+    }
+
+    /// [`Self::leased_event_delivery`], tried again after a failure: the
+    /// claim has committed, so a passing fault here must not lose it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when every try fails.
+    async fn read_leased_event_delivery(
+        &self,
+        fence: &EventDeliveryFence,
+    ) -> Result<Option<EventDeliveryRecord>> {
+        for pause in CLAIM_READ_BACK_PAUSES {
+            match self.leased_event_delivery(fence).await {
+                Ok(row) => return Ok(row),
+                Err(err) => {
+                    tracing::debug!(
+                        delivery_id = %fence.delivery_id,
+                        error = %err,
+                        "reading back a claimed delivery failed; trying again"
+                    );
+                    tokio::time::sleep(pause).await;
+                }
+            }
+        }
+        self.leased_event_delivery(fence).await
+    }
+
+    /// Reads the delivery `fence` leases, as long as the lease is held.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when the read fails.
+    async fn leased_event_delivery(
+        &self,
+        fence: &EventDeliveryFence,
+    ) -> Result<Option<EventDeliveryRecord>> {
+        event_deliveries::Entity::find_by_id(&fence.delivery_id)
+            .filter(event_deliveries::Column::State.eq(STATE_RUNNING))
+            .filter(event_deliveries::Column::LeaseOwner.eq(&fence.owner))
+            .filter(event_deliveries::Column::LeaseGeneration.eq(fence.generation))
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?
+            .map(map_delivery)
+            .transpose()
     }
 
     /// Release a claimed row when this node’s catalog cannot handle it.
     ///
     /// Kept for tests that exercise catalog mismatch after a local SeaORM claim.
     /// Production claim filters eligibility in the host before CAS.
-    #[cfg(test)]
-    pub(crate) async fn release_if_incompatible_local_catalog(
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub async fn release_if_incompatible_local_catalog(
         &self,
         node_id: &str,
         claimed: Option<EventDeliveryRecord>,
@@ -999,7 +1087,7 @@ impl LibraryStore {
         Ok(None)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     async fn delivery_matches_node_catalog(
         &self,
         node_id: &str,
@@ -1160,6 +1248,20 @@ impl LibraryStore {
         reason: &str,
     ) -> Result<bool> {
         finalize_delivery(self, fence, STATE_REJECTED, Some("reject"), Some(reason)).await
+    }
+
+    /// Mark a fenced delivery `expired`: what it was to carry is no longer
+    /// kept, so there is nothing to handle, retry or look into.
+    ///
+    /// # Returns
+    ///
+    /// Whether the fence still held the delivery.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when the update fails.
+    pub async fn expire_event_delivery(&self, fence: &EventDeliveryFence) -> Result<bool> {
+        finalize_delivery(self, fence, STATE_EXPIRED, None, None).await
     }
 
     /// Mark a fenced delivery `dead_letter`.
@@ -2131,7 +2233,8 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns [`LibraryError::Orm`] when the read fails.
-    pub(super) async fn list_missing_dispatched_events_for_plugin(
+    #[doc(hidden)]
+    pub async fn list_missing_dispatched_events_for_plugin(
         &self,
         plugin_id: &str,
         event_types: &[String],
@@ -2519,7 +2622,8 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns [`LibraryError::Orm`] when a read or the update fails.
-    pub(crate) async fn expire_unleased_event_deliveries_bounded(
+    #[doc(hidden)]
+    pub async fn expire_unleased_event_deliveries_bounded(
         &self,
         retention_days: u64,
         now: chrono::DateTime<Utc>,
@@ -2549,10 +2653,10 @@ impl LibraryStore {
                 .filter(
                     event_deliveries::Column::PluginId.not_like(format!("{HOST_CONSUMER_PREFIX}%")),
                 )
-                .filter(
-                    event_deliveries::Column::PluginId
-                        .not_like(format!("{}%", crate::control_plane::NODE_CONSUMER_PREFIX)),
-                );
+                .filter(event_deliveries::Column::PluginId.not_like(format!(
+                    "{}%",
+                    crate::store_support::node_queue::NODE_CONSUMER_PREFIX
+                )));
             if let Some((created_at, id)) = &after {
                 query = query.filter(claim_keyset_after(created_at, id));
             }
@@ -2889,10 +2993,8 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns [`LibraryError::Orm`] when the update fails.
-    pub(crate) async fn clear_stale_node_observability_payloads(
-        &self,
-        cutoff: &str,
-    ) -> Result<u64> {
+    #[doc(hidden)]
+    pub async fn clear_stale_node_observability_payloads(&self, cutoff: &str) -> Result<u64> {
         exec_host_sql(
             &self.db,
             self.leftover_in_process(),
@@ -2954,11 +3056,11 @@ impl LibraryStore {
                      )"
                 );
                 let now = now_str();
-                let expire = crate::control_plane::batch::exec(
+                let expire = crate::store_support::batch::exec(
                     &expire_sql,
                     vec![
-                        crate::control_plane::batch::text(&now),
-                        crate::control_plane::batch::text(&cutoff),
+                        crate::store_support::batch::text(&now),
+                        crate::store_support::batch::text(&cutoff),
                     ],
                 );
                 // The expiry and the counter bump commit as one batch; the
@@ -2966,12 +3068,12 @@ impl LibraryStore {
                 // stamp, so an empty sweep notifies no one.
                 let expired = if self.admits_statement(&expire) {
                     let reply = self
-                        .execute_host_batch(crate::control_plane::batch::request(
+                        .execute_host_batch(crate::store_support::batch::request(
                             &format!("event-prune.stale-node:{}", Uuid::new_v4()),
                             vec![expire, bump_if_stamped(LiveTopic::Deliveries, &now)?],
                         ))
                         .await?;
-                    crate::control_plane::batch::rows_affected(&reply, 0)
+                    crate::store_support::batch::rows_affected(&reply, 0)
                 } else {
                     let expired = exec_host_sql(
                         &self.db,
@@ -3113,7 +3215,8 @@ impl EventPruneStep {
 /// # Returns
 ///
 /// The smallest of those bounds and 64, and at least one.
-pub(super) fn expire_page_size(max_binds: u32, max_result_rows: u32, max_rows: usize) -> u64 {
+#[doc(hidden)]
+pub fn expire_page_size(max_binds: u32, max_result_rows: u32, max_rows: usize) -> u64 {
     u64::from(
         max_binds
             .saturating_sub(EXPIRE_FIXED_BINDS)
@@ -3178,7 +3281,7 @@ impl<'a> DeliveryRetention<'a> {
     /// events retention window.
     fn secs_for(&self, plugin_id: &str, event: Option<&DomainEventRecord>) -> Option<i64> {
         if plugin_id.starts_with(HOST_CONSUMER_PREFIX)
-            || crate::control_plane::is_node_consumer_id(plugin_id)
+            || crate::store_support::node_queue::is_node_consumer_id(plugin_id)
         {
             return None;
         }
@@ -3282,7 +3385,8 @@ pub fn prepare_publish_domain_event(
 ///
 /// Events name a title by its account holding (`holdings.id`).
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct AcquireEventTitle<'a> {
+#[doc(hidden)]
+pub struct AcquireEventTitle<'a> {
     /// The account holding (`titleId` in the payload, and the event's
     /// correlation and ordering key).
     pub(crate) title_id: &'a str,
@@ -3301,7 +3405,8 @@ pub(crate) struct AcquireEventTitle<'a> {
 
 impl<'a> AcquireEventTitle<'a> {
     /// The event view of `title` (the library model's account title).
-    pub(crate) fn of_title(title: &'a crate::AcquireTitle) -> Self {
+    #[doc(hidden)]
+    pub fn of_title(title: &'a crate::AcquireTitle) -> Self {
         Self {
             title_id: &title.holding_id,
             source: &title.source,
@@ -3409,7 +3514,8 @@ pub(crate) fn edition_acquire_changed_spec(
 /// # Errors
 ///
 /// Returns an error when the spec fails [`prepare_publish_domain_event`].
-pub(crate) fn acquire_status_event(
+#[doc(hidden)]
+pub fn acquire_status_event(
     title: AcquireEventTitle<'_>,
     edition_id: &str,
     status: AcquireStatus,
@@ -3608,7 +3714,8 @@ where
 }
 
 /// Persist the next-page cursor and drop the wake lease when this token still owns it.
-pub(crate) async fn release_wake_cursor_on<C: ConnectionTrait>(
+#[doc(hidden)]
+pub async fn release_wake_cursor_on<C: ConnectionTrait>(
     db: &C,
     event_id: &str,
     owner: &str,
@@ -3642,7 +3749,8 @@ pub(crate) async fn release_wake_cursor_on<C: ConnectionTrait>(
 }
 
 /// Clear `wake_pending` when `owner` still holds the claim token.
-pub(crate) async fn finish_wake_on<C: ConnectionTrait>(
+#[doc(hidden)]
+pub async fn finish_wake_on<C: ConnectionTrait>(
     db: &C,
     event_id: &str,
     owner: &str,
@@ -4444,7 +4552,3 @@ mod placeholder_tests {
         .expect("reconcile leftover SELECT must typecheck");
     }
 }
-
-#[cfg(test)]
-#[path = "event_outbox_guard_tests.rs"]
-pub(crate) mod guard_tests;

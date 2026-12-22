@@ -2,7 +2,9 @@ import { normalizeThemePreference, type ThemePreference } from "@/lib/theme";
 import { coversSettled } from "@/lib/coverLoads";
 import { createLookupBatcher } from "@/lib/lookupBatcher";
 import { clearLookupCaches, createLookupCache, lookupGeneration } from "@/lib/lookupCache";
+import { announceSessionChange } from "@/lib/sessionSync";
 import { parseInboxPage, type InboxPageView } from "@/lib/notifications";
+import { languageName } from "@/lib/recording";
 
 /**
  * Pipeline acquire state for a library book row.
@@ -346,6 +348,20 @@ export interface Edition {
    * from these. Absent from an older server.
    */
   identifiers?: EditionIdentifier[];
+  /**
+   * The languages its stored audio reads in, `language`'s first: one file
+   * can carry readings in several. Empty until a stored file is probed;
+   * absent from an older server.
+   */
+  languages?: EditionLanguage[];
+}
+
+/** One language an edition's stored audio reads in. */
+export interface EditionLanguage {
+  /** Normalized language code (`en`, `de`). */
+  language: string;
+  /** The expression the readings in it realise, once linked. */
+  expression_id: string | null;
 }
 
 /** One identifier of an edition. */
@@ -362,14 +378,35 @@ export interface EditionIdentifier {
 export interface WorkState {
   /** Whether they finished it. */
   is_finished: boolean;
-  /** Overall rating (0–5). */
+  /** Overall rating (0.5–5 in half stars). */
   rating_overall: number | null;
-  /** Performance rating (0–5). */
+  /** Performance rating (0.5–5 in half stars). */
   rating_performance: number | null;
-  /** Story rating (0–5). */
+  /** Story rating (0.5–5 in half stars). */
   rating_story: number | null;
   /** Space-separated tags. */
   tags: string | null;
+  /** The shelf they have it on, when any. */
+  reading_status?: ReadingStatus | null;
+  /** The day they started it, `YYYY-MM-DD`. */
+  started_on?: string | null;
+  /** The day they finished it, `YYYY-MM-DD`. */
+  finished_on?: string | null;
+  /** Their review, when they wrote one. */
+  review?: WorkReview | null;
+}
+
+/** Where a patron is with a work: the shelves a reading tracker keeps. */
+export type ReadingStatus = "want_to_read" | "reading" | "read" | "did_not_finish";
+
+/** A patron's own review of a work. */
+export interface WorkReview {
+  /** Headline, at most 256 bytes. */
+  title?: string | null;
+  /** Plain text, 1 to 8192 bytes. */
+  text: string;
+  /** Whether their linked store account that holds the work also gets it. */
+  post_to_store: boolean;
 }
 
 /** One work from `GET /api/library/works/{id}`. */
@@ -407,14 +444,25 @@ export interface WorkDetail {
 export interface WorkStateEdit {
   /** Whether they finished it. */
   is_finished?: boolean;
-  /** Overall rating (0–5). */
+  /** Overall rating (0.5–5 in half stars). */
   rating_overall?: number | null;
-  /** Performance rating (0–5). */
+  /** Performance rating (0.5–5 in half stars). */
   rating_performance?: number | null;
-  /** Story rating (0–5). */
+  /** Story rating (0.5–5 in half stars). */
   rating_story?: number | null;
   /** Whitespace-separated tags (at most 32, each at most 64 bytes). */
   tags?: string | null;
+  /**
+   * The shelf to put it on; `null` takes it off every shelf. Finishing
+   * without a status shelves it as `read`, and `read` marks it finished.
+   */
+  reading_status?: ReadingStatus | null;
+  /** The day they started, `YYYY-MM-DD`; `null` clears it. */
+  started_on?: string | null;
+  /** The day they finished, `YYYY-MM-DD`; `null` clears it. */
+  finished_on?: string | null;
+  /** Their review; `null` removes it. */
+  review?: WorkReview | null;
 }
 
 /**
@@ -530,6 +578,30 @@ export interface PortalConnection {
   brand?: PortalBrand;
   /** How fast Bookclerk downloads from this account when it starts the downloads itself. */
   pace: PortalPace;
+  /** The patron's own state that syncs with this account; absent when its store syncs none. */
+  personal_sync?: PortalPersonalSync;
+}
+
+/** A personal-state field a store syncs. */
+export type PersonalSyncField = "position" | "finished" | "ratings" | "review";
+
+/**
+ * Whether a patron's listening position, finished flags, ratings and reviews
+ * sync with one store account.
+ */
+export interface PortalPersonalSync {
+  /** Whether the sync runs. */
+  enabled: boolean;
+  /** Fields read from the store. */
+  reads: PersonalSyncField[];
+  /** Fields written to the store (a review only when ticked to post). */
+  writes: PersonalSyncField[];
+  /** When the last pull finished (RFC 3339). */
+  pulled_at: string | null;
+  /** When the last push finished (RFC 3339). */
+  pushed_at: string | null;
+  /** Why the last sync failed, when it did. */
+  last_error: string | null;
 }
 
 /**
@@ -1001,9 +1073,8 @@ export async function logout(): Promise<void> {
   } finally {
     clearLookupCaches();
   }
-  if (!res.ok) {
-    throw new ApiError(res.status, `Sign-out failed (${res.status})`);
-  }
+  await parseJson(res);
+  announceSessionChange("identity");
 }
 
 /**
@@ -1020,6 +1091,7 @@ export async function elevate(password: string): Promise<void> {
     body: JSON.stringify({ password }),
   });
   await parseJson(res);
+  announceSessionChange("elevation");
 }
 
 /**
@@ -1035,6 +1107,7 @@ export async function endElevation(): Promise<void> {
     body: "{}",
   });
   await parseJson(res);
+  announceSessionChange("elevation");
 }
 
 /** Alias used by Settings RBAC controls. */
@@ -1442,6 +1515,7 @@ export async function passkeyElevateFinish(body: {
     body: JSON.stringify(body),
   });
   await parseJson(res);
+  announceSessionChange("elevation");
 }
 
 /**
@@ -1461,6 +1535,7 @@ export async function startImpersonate(userId: number): Promise<void> {
       body: JSON.stringify({ user_id: userId }),
     });
     await parseJson(res);
+    announceSessionChange("identity");
   });
 }
 
@@ -1480,6 +1555,7 @@ export async function stopImpersonate(): Promise<void> {
       body: "{}",
     });
     await parseJson(res);
+    announceSessionChange("identity");
   });
 }
 
@@ -4037,19 +4113,22 @@ export async function portalLoginIntegration(body: {
 /**
  * Clears the portal / user session cookie.
  *
- * @returns Resolves when logout finishes (best-effort).
+ * @returns Resolves when the library answered that the sign-out is done.
+ * @throws {ApiError} When the library answers anything else.
  */
 export async function portalLogout(): Promise<void> {
   // What a viewer pays depends on their linked store accounts. Cleared
   // again once the library answers (see `logout`).
   clearLookupCaches();
   try {
-    await fetch("/api/portal/logout", {
+    const res = await fetch("/api/portal/logout", {
       method: "POST",
       credentials: "include",
       headers: { "Content-Type": "application/json" },
       body: "{}",
     });
+    await parseJson(res);
+    announceSessionChange("identity");
   } finally {
     clearLookupCaches();
   }
@@ -4066,12 +4145,18 @@ export async function portalMe(): Promise<PortalMe> {
 }
 
 /**
- * Lists connectable storefronts for Accounts.
+ * Lists storefronts: those Accounts can connect, or every one.
  *
+ * @param options - `includeCatalogOnly` adds storefronts with no sign-in
+ *   (`auth: "none"`), which publish lists and prices but have nothing to
+ *   connect.
  * @returns Source descriptors including brand metadata.
  */
-export async function portalSources(): Promise<PortalSource[]> {
-  const res = await fetch("/api/portal/sources", { credentials: "include" });
+export async function portalSources(
+  options: { includeCatalogOnly?: boolean } = {},
+): Promise<PortalSource[]> {
+  const query = options.includeCatalogOnly ? "?include_catalog_only=true" : "";
+  const res = await fetch(`/api/portal/sources${query}`, { credentials: "include" });
   const body = await parseJson<{ sources: PortalSource[] }>(res);
   return body.sources;
 }
@@ -4147,6 +4232,32 @@ export async function portalSetConnectionPace(
     },
   );
   return parseJson<PortalPace>(res);
+}
+
+/**
+ * Turns the sync of the caller's own position, finished flags, ratings and
+ * reviews with one of their store accounts on or off.
+ *
+ * @param source - Source id or PluginKey from {@link portalConnections}.
+ * @param accountId - Store account id from {@link portalConnections}.
+ * @param enabled - Whether the sync runs.
+ * @returns The account's sync as it now stands.
+ */
+export async function portalSetPersonalSync(
+  source: string,
+  accountId: string,
+  enabled: boolean,
+): Promise<PortalPersonalSync> {
+  const res = await fetch(
+    `/api/portal/sources/${encodeURIComponent(source)}/connections/${encodeURIComponent(accountId)}/personal-sync`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled }),
+    },
+  );
+  return parseJson<PortalPersonalSync>(res);
 }
 
 /**
@@ -4232,6 +4343,18 @@ async function changeIdentity<T>(change: () => Promise<T>): Promise<T> {
 }
 
 /**
+ * Leaves an identity that another tab already changed: forgets the prices
+ * looked up for it and ends the work registered with {@link beforeSignOut},
+ * so a book it was playing here stops.
+ *
+ * @returns Resolves when that work settled or its wait ran out.
+ */
+export async function leaveIdentity(): Promise<void> {
+  clearLookupCaches();
+  await changeIdentity(() => Promise.resolve());
+}
+
+/**
  * Runs the work registered with {@link beforeSignOut} and waits for it,
  * but no longer than {@link BEFORE_SIGN_OUT_WAIT_MS}: a request that never
  * answers must not keep someone signed in.
@@ -4276,25 +4399,38 @@ async function finishBeforeIdentityChange(): Promise<void> {
 }
 
 /**
- * Signs out regardless of operator vs user/portal session, after the
- * work registered with {@link beforeSignOut}.
+ * Signs out of every session this browser holds, after the work
+ * registered with {@link beforeSignOut}.
  *
- * @param role - Current session role; portal roles use portal logout.
- * @returns Resolves when logout completes.
+ * The library decides what there is to end, not the role on the page:
+ * while the operator or an elevated Owner impersonates someone, that role
+ * is the impersonated person's, and the operator session must end too.
+ *
+ * The library refuses that only when no operator session is left: the user
+ * session ended meanwhile, or could not be checked. The user session's own
+ * sign-out, which needs no such check, then clears its cookie.
+ *
+ * @returns Resolves when the library answered that the sign-out is done.
+ * @throws When it did not: the browser may still be signed in, so the page
+ *   says so ({@link SIGN_OUT_FAILED}) rather than show the sign-in
+ *   screen.
  */
-export async function signOut(role?: AuthRole): Promise<void> {
+export async function signOut(): Promise<void> {
   await changeIdentity(async () => {
-    if (role === "administrator" || role === "member") {
-      await portalLogout();
-      return;
-    }
     try {
       await logout();
-    } catch {
-      await portalLogout().catch(() => undefined);
+    } catch (err) {
+      const refused =
+        isApiError(err) && (err.status === 401 || err.code === "session_check_unavailable");
+      if (!refused) throw err;
+      await portalLogout();
     }
   });
 }
+
+/** What a page says when {@link signOut} failed. */
+export const SIGN_OUT_FAILED =
+  "Could not sign out, so you may still be signed in. Try again in a moment.";
 
 /**
  * Loads aggregate library status counters.
@@ -5491,6 +5627,11 @@ export interface DiscoverFeed {
   state?: DiscoverFeedState;
   /** RFC 3339 time the stored shelves were ranked. */
   computed_at?: string;
+  /**
+   * Names what the viewer may see; a read whose value differs from the one
+   * on screen was made after their scope, controls or prices changed.
+   */
+  visibility?: string;
 }
 
 /** How current a stored Discover feed is. */
@@ -5669,6 +5810,11 @@ export interface CatalogSearchHit {
   in_library?: LibraryCopy | null;
   /** The library work this hit is a copy of, when the library holds that work. */
   library_work_id?: string | null;
+  /**
+   * The languages the library holds that work in (codes), counting every
+   * language its stored audio reads in. Absent when it is not held.
+   */
+  library_languages?: string[];
 }
 
 /**
@@ -5680,18 +5826,31 @@ export interface CatalogSearchHit {
 export type LibraryCopy = "this_edition" | "other_edition";
 
 /**
- * The line a search row shows for a title the library already holds.
+ * The line a search row shows for a title the library already holds, with
+ * the languages it holds the book in when they tell the reader something:
+ * any for another edition (is it in a language they read?), and more than
+ * one for this edition (a second reading came in the same file).
  *
  * @param copy - The hit's `in_library` mark.
- * @returns "In your library", "Another edition in your library", or `null`
- *   when the library holds neither.
+ * @param languages - The hit's `library_languages`.
+ * @param locale - The reader's locale, for the language names.
+ * @returns "In your library", "Another edition in your library (German)",
+ *   or `null` when the library holds neither.
  */
-export function inLibraryLabel(copy: LibraryCopy | null | undefined): string | null {
+export function inLibraryLabel(
+  copy: LibraryCopy | null | undefined,
+  languages: readonly string[] = [],
+  locale?: string,
+): string | null {
+  const named = (label: string, min: number) =>
+    languages.length >= min
+      ? `${label} (${languages.map((code) => languageName(code, locale)).join(", ")})`
+      : label;
   switch (copy) {
     case "this_edition":
-      return "In your library";
+      return named("In your library", 2);
     case "other_edition":
-      return "Another edition in your library";
+      return named("Another edition in your library", 1);
     case null:
     case undefined:
       return null;

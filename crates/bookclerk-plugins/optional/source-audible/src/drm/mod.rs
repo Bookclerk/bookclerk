@@ -22,7 +22,8 @@ use std::path::PathBuf;
 /// Input for an Adrm aaxc decrypt job.
 #[derive(Debug, Clone)]
 pub struct DecryptRequest {
-    /// Encrypted aaxc/AAX path that must already exist.
+    /// Encrypted aaxc/AAX path that must already exist; the decrypt uses the
+    /// file up.
     pub input: PathBuf,
     /// Destination path for the decrypted progressive file (parents are created).
     pub output: PathBuf,
@@ -39,7 +40,8 @@ pub struct DecryptRequest {
 /// Input for a Widevine CENC decrypt job.
 #[derive(Debug, Clone)]
 pub struct CencDecryptRequest {
-    /// Encrypted CENC (DASH or progressive `enca`) path that must already exist.
+    /// Encrypted CENC (DASH or progressive `enca`) path that must already exist;
+    /// the decrypt uses the file up.
     pub input: PathBuf,
     /// Destination path for the decrypted file (parents are created).
     pub output: PathBuf,

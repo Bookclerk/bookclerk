@@ -48,6 +48,11 @@ path = "magento.js"
 type = "js"
 
 [[modules]]
+name = "personal.js"
+path = "personal.js"
+type = "js"
+
+[[modules]]
 name = "util.js"
 path = "util.js"
 type = "js"

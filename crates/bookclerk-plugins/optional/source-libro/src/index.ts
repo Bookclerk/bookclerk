@@ -5,7 +5,8 @@
  * email and password, paged library scans (hash deltas in the `SCAN_STATE`
  * database), streamed title downloads (an M4B, or ZIP parts the host
  * expands), and the signed-out catalog (search, detail, Discover candidates
- * and purchase lookups). This module only reads the instance's settings and
+ * and purchase lookups), and the patron's listening position and finished
+ * mark, both ways. This module only reads the instance's settings and
  * hands each call to its module.
  */
 
@@ -29,10 +30,14 @@ import {
   type PurchaseHint,
   type PurchaseHintAnswer,
   type PurchaseHintParams,
+  type ReadPersonalStateParams,
+  type ReadPersonalStateResult,
   type ScanPage,
   type ScanParams,
   type SearchCatalogParams,
   type StreamedFetch,
+  type WritePersonalStateParams,
+  type WritePersonalStateResult,
 } from "@bookclerk/plugin-sdk/workerd";
 import type { Env } from "../bookclerk-configuration.js";
 
@@ -40,6 +45,7 @@ import { catalogDetail, expandCandidates, purchaseAnswer, searchCatalog } from "
 import { baseUrl } from "./client.ts";
 import { ID, container, fetchTitle, login, scan } from "./library.ts";
 import { trim } from "./parse.ts";
+import { PERSONAL_FIELDS, readPersonalState, writePersonalState } from "./personal.ts";
 
 /** `storefront` entrypoint: one line per storefront method. */
 export class Storefront extends StorefrontEntrypoint<Env> {
@@ -105,6 +111,14 @@ export class Storefront extends StorefrontEntrypoint<Env> {
   // `purchaseHints`: four lookups at a time, known product ids first, and
   // none started past its budget. One after another let a page of cards
   // outrun the host's batch deadline and show no prices.
+  /** @inheritDoc */
+  override readPersonalState(params: ReadPersonalStateParams): Promise<ReadPersonalStateResult> {
+    return readPersonalState(this.#base, params);
+  }
+  /** @inheritDoc */
+  override writePersonalState(params: WritePersonalStateParams): Promise<WritePersonalStateResult> {
+    return writePersonalState(this.#base, params);
+  }
   /**
    * Libro.fm lists no deals.
    *
@@ -149,6 +163,10 @@ export default class LibroPlugin extends BookclerkEntrypoint<Env> {
         contributorListing: false,
         relatedListing: true,
         feeds: false,
+        personalReads: PERSONAL_FIELDS,
+        personalWrites: PERSONAL_FIELDS,
+        personalMatch: "products",
+        ratingScale: { kind: "wholeStars", steps: 0, dimensions: false },
       },
     });
   }

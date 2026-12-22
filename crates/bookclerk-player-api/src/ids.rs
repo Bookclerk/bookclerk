@@ -98,6 +98,23 @@ pub fn file_ino(index: usize) -> String {
     index.to_string()
 }
 
+/// The language a track path names after its `ino`: the stream of a file
+/// with one per language that the session was opened for.
+///
+/// # Arguments
+///
+/// * `segment` - The path segment an app sent.
+///
+/// # Returns
+///
+/// `None` unless `segment` is 2 or 3 lowercase ASCII letters (a primary
+/// language code as playback names it).
+#[must_use]
+pub fn parse_file_language(segment: &str) -> Option<&str> {
+    ((2..=3).contains(&segment.len()) && segment.bytes().all(|b| b.is_ascii_lowercase()))
+        .then_some(segment)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,6 +137,15 @@ mod tests {
             assert_eq!(parse_file_ino(bad), None, "{bad}");
         }
         assert_eq!(file_ino(7), "7");
+    }
+
+    #[test]
+    fn file_languages_are_primary_codes() {
+        assert_eq!(parse_file_language("es"), Some("es"));
+        assert_eq!(parse_file_language("deu"), Some("deu"));
+        for bad in ["", "e", "eng1", "EN", "es-MX", "download", "é"] {
+            assert_eq!(parse_file_language(bad), None, "{bad}");
+        }
     }
 
     #[test]

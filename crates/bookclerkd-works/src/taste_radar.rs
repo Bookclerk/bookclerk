@@ -1307,8 +1307,7 @@ fn spokes(
         (status = 503, description = "The embedding model did not answer in time.", body = ErrorMessage, example = json!({"error": "the embedding model did not answer; try again shortly"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn taste_radar(
+pub(crate) async fn taste_radar(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(request): Json<RadarRequest>,

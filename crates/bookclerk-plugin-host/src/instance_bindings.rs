@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     load_plugin_instance, resolve_instance_bindings, InstanceBindingGrant, PluginInstanceId,
 };
 use bookclerk_library::{LibraryError, LibraryStore};

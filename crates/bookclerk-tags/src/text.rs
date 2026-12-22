@@ -4,9 +4,11 @@ use sha2::{Digest, Sha256};
 
 use crate::cache::{Source, Step};
 use crate::{
-    AudioCodec, AudioFormat, ByteSpan, Chapter, ChapterSource, Container, Duration, EmbeddedCover,
-    PictureFormat, RegionDigest, Sha256Digest, TagEntry, TagField, TagRecord, MAX_CHAPTERS,
-    MAX_CHAPTER_TITLE_BYTES, MAX_ENTRIES, MAX_KEY_BYTES, MAX_VALUE_BYTES, REGION_HASH_VERSION,
+    is_language_tag, AudioCodec, AudioFormat, AudioStream, ByteSpan, Chapter, ChapterSource,
+    Container, Duration, EmbeddedCover, PictureFormat, RegionDigest, Sha256Digest, StreamRole,
+    TagEntry, TagField, TagRecord, MAX_CHAPTERS, MAX_CHAPTER_TITLE_BYTES, MAX_ENTRIES,
+    MAX_KEY_BYTES, MAX_STREAMS, MAX_STREAM_BITRATE_KBPS, MAX_STREAM_NAME_BYTES, MAX_VALUE_BYTES,
+    REGION_HASH_VERSION,
 };
 
 /// `format` with each value a record may not carry dropped: channels or a
@@ -24,6 +26,43 @@ fn sane_format(format: AudioFormat, codec: Option<AudioCodec>) -> AudioFormat {
             .aac_profile
             .filter(|_| codec == Some(AudioCodec::Aac)),
     }
+}
+
+/// `stream` with each value a record may not carry dropped: an
+/// out-of-range format, a malformed language tag, an empty or
+/// over-long name (cut at a character boundary), a zero or absurd bitrate,
+/// alternate group 0 (which means none) and a duration over the limit.
+fn sane_stream(stream: AudioStream) -> AudioStream {
+    let name = stream
+        .name
+        .as_deref()
+        .map(|name| {
+            cut(
+                name.split('\0').next().unwrap_or_default(),
+                MAX_STREAM_NAME_BYTES,
+            )
+        })
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned);
+    AudioStream {
+        format: sane_format(stream.format, stream.codec),
+        language: stream.language.filter(|tag| usable_language(tag)),
+        name,
+        bitrate_kbps: stream
+            .bitrate_kbps
+            .filter(|kbps| (1..=MAX_STREAM_BITRATE_KBPS).contains(kbps)),
+        alt_group: stream.alt_group.filter(|&group| group != 0),
+        duration: stream
+            .duration
+            .filter(|duration| duration.ms <= crate::MAX_DURATION_MS),
+        ..stream
+    }
+}
+
+/// Whether `tag` is a language tag a stream keeps: well formed, and not
+/// `und` (undetermined) or `zxx` (no linguistic content).
+pub(crate) fn usable_language(tag: &str) -> bool {
+    is_language_tag(tag) && !tag.eq_ignore_ascii_case("und") && !tag.eq_ignore_ascii_case("zxx")
 }
 
 /// `text` cut to at most `max` bytes at a character boundary.
@@ -72,10 +111,15 @@ pub(crate) struct RecordBuilder {
     chapter_source: Option<ChapterSource>,
     /// The running time.
     pub(crate) duration: Option<Duration>,
-    /// The audio encoding, once the parser knows it.
+    /// The audio encoding of a container with one stream (MP3, FLAC),
+    /// once the parser knows it; unused once [`Self::stream`] added any.
     pub(crate) codec: Option<AudioCodec>,
-    /// Channels, sample rate and AAC profile, as the parser finds them.
+    /// Channels, sample rate and AAC profile of that one stream, as the
+    /// parser finds them.
     pub(crate) format: AudioFormat,
+    /// Streams a parser of a container with several added, in container
+    /// order.
+    streams: Vec<AudioStream>,
     /// The cover, once one is found.
     cover: Option<EmbeddedCover>,
     /// The metadata region, as spans in the order they were added.
@@ -97,13 +141,48 @@ impl RecordBuilder {
                 Container::Mp3 => Some(AudioCodec::Mp3),
                 Container::Flac => Some(AudioCodec::Flac),
                 // Set by the parser from the stream's first header.
-                Container::Mp4 | Container::Ogg => None,
+                Container::Mp4 | Container::Ogg | Container::Matroska | Container::Webm => None,
             },
             format: AudioFormat::default(),
+            streams: Vec::new(),
             cover: None,
             region: Vec::new(),
             truncated: false,
         }
+    }
+
+    /// Adds one audio stream, in container order. Values the record may
+    /// not carry are dropped (see [`sane_stream`]); a stream past
+    /// [`MAX_STREAMS`] is dropped and the record marked truncated.
+    pub(crate) fn stream(&mut self, stream: AudioStream) {
+        if self.streams.len() >= MAX_STREAMS {
+            self.truncated = true;
+            return;
+        }
+        if self
+            .streams
+            .iter()
+            .any(|known| known.track_ref == stream.track_ref)
+        {
+            // A second stream claiming one id is a broken file; the first
+            // stands.
+            return;
+        }
+        let cut_name = stream.name.as_deref().is_some_and(|name| {
+            name.split('\0').next().unwrap_or_default().len() > MAX_STREAM_NAME_BYTES
+        });
+        if cut_name {
+            self.truncated = true;
+        }
+        self.streams.push(sane_stream(stream));
+    }
+
+    /// The first value of `field` added so far, if any.
+    pub(crate) fn first_value(&self, field: &TagField) -> Option<&str> {
+        self.entries
+            .iter()
+            .find(|entry| entry.field == *field)
+            .map(|entry| entry.value.as_str())
     }
 
     /// Adds one value of `field`.
@@ -167,21 +246,74 @@ impl RecordBuilder {
         }
     }
 
-    /// Adds one chapter; past [`MAX_CHAPTERS`] it is dropped.
+    /// Adds one file-wide chapter; past [`MAX_CHAPTERS`] in all (with
+    /// the streams' own) it is dropped.
     pub(crate) fn chapter(&mut self, start_ms: u64, title: &str) {
-        if self.chapters.len() >= MAX_CHAPTERS {
-            self.truncated = true;
+        if let Some(chapter) = self.next_chapter(start_ms, title) {
+            self.chapters.push(chapter);
+        }
+    }
+
+    /// Whether the record holds the stream `track_ref`: one past
+    /// [`MAX_STREAMS`], or a second claiming a known id, was dropped, and
+    /// its chapters need not be read.
+    pub(crate) fn holds_stream(&self, track_ref: u64) -> bool {
+        self.streams
+            .iter()
+            .any(|stream| stream.track_ref == track_ref)
+    }
+
+    /// Adds one chapter of the stream `track_ref` added earlier, to its own
+    /// list ([`AudioStream::chapters`]); past [`MAX_CHAPTERS`] in all it is
+    /// dropped, and so is a chapter for a stream the record does not hold.
+    pub(crate) fn stream_chapter(&mut self, track_ref: u64, start_ms: u64, title: &str) {
+        let Some(at) = self
+            .streams
+            .iter()
+            .position(|stream| stream.track_ref == track_ref)
+        else {
             return;
+        };
+        if let Some(chapter) = self.next_chapter(start_ms, title) {
+            self.streams[at].chapters.push(chapter);
+        }
+    }
+
+    /// Marks the stream `track_ref` added earlier as playing the file-wide
+    /// chapters ([`AudioStream::plays_file_chapters`]); the list is not
+    /// copied, so it counts once toward [`MAX_CHAPTERS`]. Nothing happens
+    /// for a stream the record does not hold.
+    pub(crate) fn stream_plays_file_chapters(&mut self, track_ref: u64) {
+        if let Some(stream) = self
+            .streams
+            .iter_mut()
+            .find(|stream| stream.track_ref == track_ref)
+        {
+            stream.plays_file_chapters = true;
+        }
+    }
+
+    /// The chapter to add, cut to the limits, or `None` (and the record
+    /// marked truncated) once [`MAX_CHAPTERS`] chapters are held in all.
+    fn next_chapter(&mut self, start_ms: u64, title: &str) -> Option<Chapter> {
+        let held = self
+            .streams
+            .iter()
+            .map(|stream| stream.chapters.len())
+            .fold(self.chapters.len(), usize::saturating_add);
+        if held >= MAX_CHAPTERS {
+            self.truncated = true;
+            return None;
         }
         let title = title.split('\0').next().unwrap_or_default();
         let kept = cut(title, MAX_CHAPTER_TITLE_BYTES);
         if kept.len() < title.len() {
             self.truncated = true;
         }
-        self.chapters.push(Chapter {
+        Some(Chapter {
             start_ms: start_ms.min(crate::MAX_DURATION_MS),
             title: kept.to_string(),
-        });
+        })
     }
 
     /// Records where the chapters came from (call after adding them).
@@ -229,6 +361,43 @@ impl RecordBuilder {
         }
     }
 
+    /// The record's streams: those a parser added, or for a container with
+    /// one stream, that stream from [`Self::codec`] and [`Self::format`].
+    /// Exactly one is the default: the first a parser marked, else the
+    /// first.
+    fn finish_streams(&mut self) -> Vec<AudioStream> {
+        let mut streams = std::mem::take(&mut self.streams);
+        if streams.is_empty() && self.codec.is_some() {
+            // A container with one stream and no stream header (MP3,
+            // FLAC) names the stream's language only in its tags.
+            let language = self.first_value(&TagField::Language).map(str::to_owned);
+            streams.push(sane_stream(AudioStream {
+                track_ref: 0,
+                language,
+                name: None,
+                role: StreamRole::Main,
+                is_default: true,
+                alt_group: None,
+                codec: self.codec,
+                format: self.format,
+                bitrate_kbps: None,
+                duration: self.duration,
+                chapters: Vec::new(),
+                plays_file_chapters: false,
+            }));
+        }
+        let default = streams
+            .iter()
+            .position(|stream| stream.is_default)
+            .unwrap_or(0);
+        for (at, stream) in streams.iter_mut().enumerate() {
+            stream.is_default = at == default;
+            // Stable by start; equal starts keep file order.
+            stream.chapters.sort_by_key(|chapter| chapter.start_ms);
+        }
+        streams
+    }
+
     /// Hashes the region and returns the record.
     ///
     /// # Errors
@@ -259,6 +428,7 @@ impl RecordBuilder {
         if self.chapters.is_empty() {
             self.chapter_source = None;
         }
+        let streams = self.finish_streams();
         Ok(TagRecord {
             container: self.container,
             entries: self.entries,
@@ -267,8 +437,7 @@ impl RecordBuilder {
             duration: self
                 .duration
                 .filter(|duration| duration.ms <= crate::MAX_DURATION_MS),
-            codec: self.codec,
-            format: sane_format(self.format, self.codec),
+            streams,
             cover: self.cover,
             region: RegionDigest {
                 version: REGION_HASH_VERSION,

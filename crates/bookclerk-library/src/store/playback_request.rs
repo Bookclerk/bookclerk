@@ -69,8 +69,10 @@ impl<'de> Deserialize<'de> for PlaybackSyncBody {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
-        let fields: PlaybackSyncFields =
-            crate::control_plane::from_object(deserializer, "a JSON object with position_ms")?;
+        let fields: PlaybackSyncFields = crate::store_support::json::from_object(
+            deserializer,
+            "a JSON object with position_ms",
+        )?;
         Ok(Self {
             position_ms: fields.position_ms,
             listened_ms: fields.listened_ms,
@@ -142,6 +144,13 @@ pub const MAX_PLAYBACK_BODY_BYTES: usize = 4096;
 /// 36-byte UUID.
 pub const MAX_EDITION_ID_BYTES: usize = 128;
 
+/// Most languages a player may list in `preferred_languages`.
+pub const MAX_PREFERRED_LANGUAGES: usize = 8;
+
+/// Longest entry of `preferred_languages`, in bytes: a BCP 47 tag as
+/// browsers send them.
+pub const MAX_LANGUAGE_TAG_BYTES: usize = 35;
+
 /// A body length as a timeline length.
 ///
 /// # Errors
@@ -207,6 +216,19 @@ pub struct OpenSessionBody {
     #[serde(default)]
     #[schema(example = "Firefox on Linux")]
     player_name: String,
+    /// The language to play, a primary code as the manifest's `languages`
+    /// give it (2 or 3 lowercase letters): the listener's own pick. Left
+    /// out, the session plays the language the listener's position is in,
+    /// else the first of `preferred_languages` the copy holds, else the
+    /// edition's own language, else the files' default stream.
+    #[serde(default)]
+    #[schema(example = "es")]
+    language: Option<String>,
+    /// The player's languages, most preferred first (a browser's
+    /// `navigator.languages`): at most 8 tags of at most 35 bytes.
+    #[serde(default)]
+    #[schema(example = json!(["es-MX", "en"]))]
+    preferred_languages: Vec<String>,
 }
 
 /// [`OpenSessionBody`]'s fields as JSON carries them; read only from a
@@ -222,6 +244,12 @@ struct OpenSessionFields {
     /// See [`OpenSessionBody::player_name`].
     #[serde(default)]
     player_name: String,
+    /// See [`OpenSessionBody::language`].
+    #[serde(default)]
+    language: Option<String>,
+    /// See [`OpenSessionBody::preferred_languages`].
+    #[serde(default)]
+    preferred_languages: Vec<String>,
 }
 
 impl<'de> Deserialize<'de> for OpenSessionBody {
@@ -230,11 +258,13 @@ impl<'de> Deserialize<'de> for OpenSessionBody {
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
         let fields: OpenSessionFields =
-            crate::control_plane::from_object(deserializer, "a JSON object with edition_id")?;
+            crate::store_support::json::from_object(deserializer, "a JSON object with edition_id")?;
         Ok(Self {
             edition_id: fields.edition_id,
             player: fields.player,
             player_name: fields.player_name,
+            language: fields.language,
+            preferred_languages: fields.preferred_languages,
         })
     }
 }
@@ -249,6 +279,12 @@ pub struct OpenSessionRequest {
     /// The player's name as stored: no control characters, trimmed, at
     /// most [`MAX_PLAYER_NAME_BYTES`] bytes.
     pub player_name: String,
+    /// The language the listener picked: 2 or 3 lowercase ASCII letters.
+    pub language: Option<String>,
+    /// The player's languages, most preferred first, as sent (each at most
+    /// [`MAX_LANGUAGE_TAG_BYTES`], at most [`MAX_PREFERRED_LANGUAGES`]);
+    /// the route normalizes them and skips what it does not recognize.
+    pub preferred_languages: Vec<String>,
 }
 
 impl OpenSessionBody {
@@ -257,11 +293,30 @@ impl OpenSessionBody {
     /// # Errors
     ///
     /// Returns [`LibraryError::Invalid`] for an empty edition id or one
-    /// over [`MAX_EDITION_ID_BYTES`].
+    /// over [`MAX_EDITION_ID_BYTES`], a `language` that is not 2 or 3
+    /// lowercase ASCII letters, or more than [`MAX_PREFERRED_LANGUAGES`]
+    /// preferred languages or one over [`MAX_LANGUAGE_TAG_BYTES`].
     pub fn validate(self) -> Result<OpenSessionRequest> {
         if self.edition_id.is_empty() || self.edition_id.len() > MAX_EDITION_ID_BYTES {
             return Err(LibraryError::Invalid(format!(
                 "edition_id must be 1 to {MAX_EDITION_ID_BYTES} bytes"
+            )));
+        }
+        if self.language.as_deref().is_some_and(|code| {
+            !(2..=3).contains(&code.len()) || !code.bytes().all(|b| b.is_ascii_lowercase())
+        }) {
+            return Err(LibraryError::Invalid(
+                "language must be 2 or 3 lowercase letters".into(),
+            ));
+        }
+        if self.preferred_languages.len() > MAX_PREFERRED_LANGUAGES
+            || self
+                .preferred_languages
+                .iter()
+                .any(|tag| tag.len() > MAX_LANGUAGE_TAG_BYTES)
+        {
+            return Err(LibraryError::Invalid(format!(
+                "preferred_languages holds at most {MAX_PREFERRED_LANGUAGES} tags of at most {MAX_LANGUAGE_TAG_BYTES} bytes"
             )));
         }
         let name: String = self
@@ -278,6 +333,8 @@ impl OpenSessionBody {
             edition_id: self.edition_id,
             player: self.player.into(),
             player_name: name[..end].to_string(),
+            language: self.language,
+            preferred_languages: self.preferred_languages,
         })
     }
 }
@@ -342,7 +399,7 @@ impl<'de> Deserialize<'de> for ProgressEditBody {
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
         let fields: ProgressEditFields =
-            crate::control_plane::from_object(deserializer, "a JSON object")?;
+            crate::store_support::json::from_object(deserializer, "a JSON object")?;
         Ok(Self {
             position_ms: fields.position_ms,
             duration_ms: fields.duration_ms,
@@ -439,8 +496,10 @@ impl<'de> Deserialize<'de> for NewBookmarkBody {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
-        let fields: NewBookmarkFields =
-            crate::control_plane::from_object(deserializer, "a JSON object with position_ms")?;
+        let fields: NewBookmarkFields = crate::store_support::json::from_object(
+            deserializer,
+            "a JSON object with position_ms",
+        )?;
         Ok(Self {
             position_ms: fields.position_ms,
             title: fields.title,
@@ -521,7 +580,7 @@ impl<'de> Deserialize<'de> for BookmarkEditBody {
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
         let fields: BookmarkEditFields =
-            crate::control_plane::from_object(deserializer, "a JSON object")?;
+            crate::store_support::json::from_object(deserializer, "a JSON object")?;
         Ok(Self {
             position_ms: fields.position_ms,
             title: fields.title,
@@ -764,6 +823,8 @@ mod tests {
                 edition_id: "ed1".into(),
                 player: PlayerKind::Web,
                 player_name: String::new(),
+                language: None,
+                preferred_languages: Vec::new(),
             }
         );
         let long = format!(

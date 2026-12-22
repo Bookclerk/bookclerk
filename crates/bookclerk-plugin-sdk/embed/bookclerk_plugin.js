@@ -528,6 +528,9 @@ var MAX_CHANGES_CURSOR_BYTES = 4096;
 var MAX_CHECKPOINT_BYTES = 65536;
 var MAX_SCAN_PAGE_BOOKS = 500;
 var MAX_SCAN_CURSOR_BYTES = 4096;
+var MAX_PERSONAL_STATE_BATCH = 50;
+var MAX_REVIEW_TITLE_BYTES = 256;
+var MAX_REVIEW_TEXT_BYTES = 8192;
 var MAX_EVENT_PAYLOAD_BYTES = 65536;
 var MAX_KV_VALUE_BYTES = 1048576;
 var MAX_FETCHED_FILES = 512;
@@ -570,11 +573,12 @@ var FEATURE_STORAGE_CHANGES = "storage.changes";
 var FEATURE_STORAGE_CONDITIONED_MOVE = "storage.conditionedMove";
 var OBJECT_CHANGE_KINDS = ["changed", "upserted", "removed"];
 var PLUGIN_ERROR_CODES = ["invalid_params", "unauthorized", "forbidden", "not_found", "unavailable", "unsupported", "internal", "payload_too_large", "deadline_exceeded", "invalid_cursor", "cancelled", "conflict", "limit_exceeded", "rate_limited", "network_not_granted", "transaction_aborted", "outcome_unknown"];
+var READING_STATUSS = ["unknown", "none", "wantToRead", "reading", "read", "didNotFinish"];
 var CLI_ARG_KINDS = ["string", "bool", "int", "path"];
 var WORK_KINDS = ["unspecified", "book", "podcast"];
 var EXPRESSION_KINDS = ["unspecified", "text", "narration", "dramatisation", "graphic", "originalAudio"];
 var MEDIA_KINDS = ["unspecified", "audio", "ebook", "print"];
-var IDENTIFIER_SCHEMES = ["isbn", "asin", "openLibraryEdition", "openLibraryWork"];
+var IDENTIFIER_SCHEMES = ["isbn", "asin", "openLibraryEdition", "openLibraryWork", "hardcoverBook", "hardcoverEdition"];
 var CREDIT_ROLES = ["author", "narrator", "translator", "editor", "illustrator", "publisher", "host", "cast", "adaptor"];
 var CREDIT_LEVELS = ["roleDefault", "work", "expression", "edition"];
 var SCAN_ENTITLEMENTS = ["unspecified", "purchase", "membership", "loan", "free"];
@@ -602,6 +606,8 @@ var PROVISION_GRANT_KINDS = ["none", "apiToken", "oauthAccessToken"];
 var OBSERVABILITY_SIGNALS = ["logs", "traces", "metrics", "dataPoints", "tail"];
 var OBSERVABILITY_ENCODINGS = ["otlpJson", "otlpProtobuf", "records"];
 var METRICS_TEMPORALITYS = ["cumulative", "delta"];
+var FINISHED_STATES = ["unknown", "unfinished", "finished"];
+var PERSONAL_WRITE_STATUSS = ["unknown", "applied", "refused", "failed"];
 var DB_TYPES = ["unspecified", "bool", "int64", "float64", "text", "bytes"];
 var DB_STATEMENT_KINDS = ["execute", "select", "returning"];
 var DB_RESULT_SELECTIONS = ["discard", "affectedRows", "rows"];
@@ -3462,6 +3468,28 @@ var AdapterSessionReplyCodec = {
       default:
         throw unknownUnion("AdapterSessionReply", disc);
     }
+  }
+};
+var PersonalTitleRefCodec = {
+  dataWords: 0,
+  pointerCount: 3,
+  write(s, v, caps) {
+    s.setText(0, v.productId ?? "");
+    {
+      const list = v.identifiers ?? [];
+      const items = s.initStructList(1, list.length, 1, 2);
+      for (let i = 0; i < items.length; i++) {
+        IdentifierCodec.write(items[i], list[i], caps);
+      }
+    }
+    s.setText(2, v.storeRef ?? "");
+  },
+  read(s, caps) {
+    return {
+      productId: s.getText(0),
+      identifiers: s.getStructList(1, 1, 2).map((item) => IdentifierCodec.read(item, caps)),
+      storeRef: s.getText(2)
+    };
   }
 };
 var CliSchemaCodec = {
@@ -8476,8 +8504,8 @@ var ObservabilityBatchCodec = {
       recordCount: s.getUint32(1),
       attempt: s.getUint32(2),
       temporality: fromOrd(METRICS_TEMPORALITYS, s.getUint16(6), "MetricsTemporality"),
-      firstTimeUnixNano: Number(s.getUint64(3)),
-      lastTimeUnixNano: Number(s.getUint64(4))
+      firstTimeUnixNano: s.getUint64(3),
+      lastTimeUnixNano: s.getUint64(4)
     };
     const droppedRecordsValue = Number(s.getUint64(2));
     if (!(droppedRecordsValue === 0)) {
@@ -8613,7 +8641,7 @@ var ObservabilityReplyCodec = {
 };
 var ObservabilityQueryCodec = {
   dataWords: 3,
-  pointerCount: 3,
+  pointerCount: 4,
   write(s, v, caps) {
     s.setText(0, v.sql ?? "");
     s.setUint64(0, BigInt(v.startTimeUnixNano ?? 0));
@@ -8627,15 +8655,17 @@ var ObservabilityQueryCodec = {
       }
     }
     s.setTextList(2, v.skipKeys ?? []);
+    s.setTextList(3, v.pagedOutKeys ?? []);
   },
   read(s, caps) {
     return {
       sql: s.getText(0),
-      startTimeUnixNano: Number(s.getUint64(0)),
-      endTimeUnixNano: Number(s.getUint64(1)),
+      startTimeUnixNano: s.getUint64(0),
+      endTimeUnixNano: s.getUint64(1),
       maxRows: s.getUint32(4),
       extraRows: s.getStructList(1, 0, 2).map((item) => ObservabilityHotTableCodec.read(item, caps)),
-      skipKeys: s.getTextList(2)
+      skipKeys: s.getTextList(2),
+      pagedOutKeys: s.getTextList(3)
     };
   }
 };
@@ -8653,8 +8683,8 @@ var ObservabilityHotRequestCodec = {
     void caps;
     return {
       tables: s.getTextList(0),
-      startTimeUnixNano: Number(s.getUint64(0)),
-      endTimeUnixNano: Number(s.getUint64(1)),
+      startTimeUnixNano: s.getUint64(0),
+      endTimeUnixNano: s.getUint64(1),
       maxBytes: s.getUint32(4)
     };
   }
@@ -8715,6 +8745,12 @@ var ObservabilityHotReplyCodec = {
           PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
         }
         break;
+      case "pagedOutFiles":
+        s.setUint16(0, 3);
+        if (v.value != null) {
+          ObservabilityPagedOutFilesCodec.write(s.initStruct(0, 0, 1), v.value, caps);
+        }
+        break;
       default:
         throw unknownUnion("ObservabilityHotReply", v.kind);
     }
@@ -8728,26 +8764,44 @@ var ObservabilityHotReplyCodec = {
         return { kind: "pagedOut" };
       case 2:
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      case 3:
+        return { kind: "pagedOutFiles", value: ObservabilityPagedOutFilesCodec.read(s.getStruct(0, 0, 1), caps) };
       default:
         throw unknownUnion("ObservabilityHotReply", disc);
     }
   }
 };
+var ObservabilityPagedOutFilesCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setTextList(0, v.keys ?? []);
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      keys: s.getTextList(0)
+    };
+  }
+};
 var ObservabilityRowsCodec = {
   dataWords: 1,
-  pointerCount: 2,
+  pointerCount: 3,
   write(s, v, caps) {
     void caps;
     s.setTextList(0, v.columns ?? []);
     s.setData(1, v.rows ?? EMPTY_BYTES);
     s.setBool(0, v.truncated ?? false);
+    s.setTextList(2, v.omittedKeys ?? []);
   },
   read(s, caps) {
     void caps;
     return {
       columns: s.getTextList(0),
       rows: s.getData(1),
-      truncated: s.getBool(0)
+      truncated: s.getBool(0),
+      omittedKeys: s.getTextList(2)
     };
   }
 };
@@ -8759,7 +8813,7 @@ var ObservabilityQueryReplyCodec = {
       case "ok":
         s.setUint16(0, 0);
         if (v.value != null) {
-          ObservabilityRowsCodec.write(s.initStruct(0, 1, 2), v.value, caps);
+          ObservabilityRowsCodec.write(s.initStruct(0, 1, 3), v.value, caps);
         }
         break;
       case "err":
@@ -8776,11 +8830,423 @@ var ObservabilityQueryReplyCodec = {
     const disc = s.getUint16(0);
     switch (disc) {
       case 0:
-        return { kind: "ok", value: ObservabilityRowsCodec.read(s.getStruct(0, 1, 2), caps) };
+        return { kind: "ok", value: ObservabilityRowsCodec.read(s.getStruct(0, 1, 3), caps) };
       case 1:
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:
         throw unknownUnion("ObservabilityQueryReply", disc);
+    }
+  }
+};
+var PersonalFieldsCodec = {
+  dataWords: 1,
+  pointerCount: 0,
+  write(s, v, caps) {
+    void caps;
+    s.setBool(0, v.position ?? false);
+    s.setBool(1, v.finished ?? false);
+    s.setBool(2, v.ratings ?? false);
+    s.setBool(3, v.review ?? false);
+    s.setBool(4, v.readingStatus ?? false);
+    s.setBool(5, v.readingDates ?? false);
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      position: s.getBool(0),
+      finished: s.getBool(1),
+      ratings: s.getBool(2),
+      review: s.getBool(3),
+      readingStatus: s.getBool(4),
+      readingDates: s.getBool(5)
+    };
+  }
+};
+var ReadPersonalStateParamsCodec = {
+  dataWords: 0,
+  pointerCount: 7,
+  write(s, v, caps) {
+    s.setText(0, v.accountId ?? "");
+    if (v.credential != null) {
+      AccountCredentialCodec.write(s.initStruct(1, 1, 2), v.credential, caps);
+    }
+    s.setTextList(2, v.productIds ?? []);
+    s.setText(3, v.syncToken ?? "");
+    s.setText(4, v.cursor ?? "");
+    if (v.fields != null) {
+      PersonalFieldsCodec.write(s.initStruct(5, 1, 0), v.fields, caps);
+    }
+    {
+      const list = v.titles ?? [];
+      const items = s.initStructList(6, list.length, 0, 3);
+      for (let i = 0; i < items.length; i++) {
+        PersonalTitleRefCodec.write(items[i], list[i], caps);
+      }
+    }
+  },
+  read(s, caps) {
+    return {
+      accountId: s.getText(0),
+      credential: AccountCredentialCodec.read(s.getStruct(1, 1, 2), caps),
+      productIds: s.getTextList(2),
+      syncToken: s.getText(3),
+      cursor: s.getText(4),
+      fields: PersonalFieldsCodec.read(s.getStruct(5, 1, 0), caps),
+      titles: s.getStructList(6, 0, 3).map((item) => PersonalTitleRefCodec.read(item, caps))
+    };
+  }
+};
+var PersonalStateEntryCodec = {
+  dataWords: 11,
+  pointerCount: 6,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.productId ?? "");
+    if (v.positionMs !== void 0) {
+      s.setUint64(0, BigInt(v.positionMs ?? 0));
+    }
+    if (v.positionChangedAtUnixMs !== void 0) {
+      s.setUint64(1, BigInt(v.positionChangedAtUnixMs ?? 0));
+    }
+    if (v.runtimeMs !== void 0) {
+      s.setUint64(2, BigInt(v.runtimeMs ?? 0));
+    }
+    s.setUint16(12, ord(FINISHED_STATES, v.finished ?? FINISHED_STATES[0], "FinishedState"));
+    if (v.finishedChangedAtUnixMs !== void 0) {
+      s.setUint64(4, BigInt(v.finishedChangedAtUnixMs ?? 0));
+    }
+    if (v.ratingOverall !== void 0) {
+      s.setUint32(7, v.ratingOverall ?? 0);
+    }
+    if (v.ratingPerformance !== void 0) {
+      s.setUint32(10, v.ratingPerformance ?? 0);
+    }
+    if (v.ratingStory !== void 0) {
+      s.setUint32(11, v.ratingStory ?? 0);
+    }
+    if (v.ratingsChangedAtUnixMs !== void 0) {
+      s.setUint64(6, BigInt(v.ratingsChangedAtUnixMs ?? 0));
+    }
+    if (v.reviewTitle !== void 0) {
+      s.setText(1, v.reviewTitle ?? "");
+    }
+    if (v.reviewText !== void 0) {
+      s.setText(2, v.reviewText ?? "");
+    }
+    if (v.reviewChangedAtUnixMs !== void 0) {
+      s.setUint64(7, BigInt(v.reviewChangedAtUnixMs ?? 0));
+    }
+    if (v.ratingSteps !== void 0) {
+      s.setUint32(16, v.ratingSteps ?? 0);
+    }
+    s.setUint16(13, ord(READING_STATUSS, v.readingStatus ?? READING_STATUSS[0], "ReadingStatus"));
+    if (v.readingStatusChangedAtUnixMs !== void 0) {
+      s.setUint64(9, BigInt(v.readingStatusChangedAtUnixMs ?? 0));
+    }
+    if (v.startedOn !== void 0) {
+      s.setText(3, v.startedOn ?? "");
+    }
+    if (v.finishedOn !== void 0) {
+      s.setText(4, v.finishedOn ?? "");
+    }
+    if (v.readingDatesChangedAtUnixMs !== void 0) {
+      s.setUint64(10, BigInt(v.readingDatesChangedAtUnixMs ?? 0));
+    }
+    if (v.storeRef !== void 0) {
+      s.setText(5, v.storeRef ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out = {
+      productId: s.getText(0),
+      finished: fromOrd(FINISHED_STATES, s.getUint16(12), "FinishedState"),
+      readingStatus: fromOrd(READING_STATUSS, s.getUint16(13), "ReadingStatus")
+    };
+    const positionMsValue = Number(s.getUint64(0));
+    if (!(positionMsValue === 0)) {
+      out.positionMs = positionMsValue;
+    }
+    const positionChangedAtUnixMsValue = Number(s.getUint64(1));
+    if (!(positionChangedAtUnixMsValue === 0)) {
+      out.positionChangedAtUnixMs = positionChangedAtUnixMsValue;
+    }
+    const runtimeMsValue = Number(s.getUint64(2));
+    if (!(runtimeMsValue === 0)) {
+      out.runtimeMs = runtimeMsValue;
+    }
+    const finishedChangedAtUnixMsValue = Number(s.getUint64(4));
+    if (!(finishedChangedAtUnixMsValue === 0)) {
+      out.finishedChangedAtUnixMs = finishedChangedAtUnixMsValue;
+    }
+    const ratingOverallValue = s.getUint32(7);
+    if (!(ratingOverallValue === 0)) {
+      out.ratingOverall = ratingOverallValue;
+    }
+    const ratingPerformanceValue = s.getUint32(10);
+    if (!(ratingPerformanceValue === 0)) {
+      out.ratingPerformance = ratingPerformanceValue;
+    }
+    const ratingStoryValue = s.getUint32(11);
+    if (!(ratingStoryValue === 0)) {
+      out.ratingStory = ratingStoryValue;
+    }
+    const ratingsChangedAtUnixMsValue = Number(s.getUint64(6));
+    if (!(ratingsChangedAtUnixMsValue === 0)) {
+      out.ratingsChangedAtUnixMs = ratingsChangedAtUnixMsValue;
+    }
+    const reviewTitleValue = s.getText(1);
+    if (!(reviewTitleValue === "")) {
+      out.reviewTitle = reviewTitleValue;
+    }
+    const reviewTextValue = s.getText(2);
+    if (!(reviewTextValue === "")) {
+      out.reviewText = reviewTextValue;
+    }
+    const reviewChangedAtUnixMsValue = Number(s.getUint64(7));
+    if (!(reviewChangedAtUnixMsValue === 0)) {
+      out.reviewChangedAtUnixMs = reviewChangedAtUnixMsValue;
+    }
+    const ratingStepsValue = s.getUint32(16);
+    if (!(ratingStepsValue === 0)) {
+      out.ratingSteps = ratingStepsValue;
+    }
+    const readingStatusChangedAtUnixMsValue = Number(s.getUint64(9));
+    if (!(readingStatusChangedAtUnixMsValue === 0)) {
+      out.readingStatusChangedAtUnixMs = readingStatusChangedAtUnixMsValue;
+    }
+    const startedOnValue = s.getText(3);
+    if (!(startedOnValue === "")) {
+      out.startedOn = startedOnValue;
+    }
+    const finishedOnValue = s.getText(4);
+    if (!(finishedOnValue === "")) {
+      out.finishedOn = finishedOnValue;
+    }
+    const readingDatesChangedAtUnixMsValue = Number(s.getUint64(10));
+    if (!(readingDatesChangedAtUnixMsValue === 0)) {
+      out.readingDatesChangedAtUnixMs = readingDatesChangedAtUnixMsValue;
+    }
+    const storeRefValue = s.getText(5);
+    if (!(storeRefValue === "")) {
+      out.storeRef = storeRefValue;
+    }
+    return out;
+  }
+};
+var ReadPersonalStateResultCodec = {
+  dataWords: 0,
+  pointerCount: 4,
+  write(s, v, caps) {
+    {
+      const list = v.entries ?? [];
+      const items = s.initStructList(0, list.length, 11, 6);
+      for (let i = 0; i < items.length; i++) {
+        PersonalStateEntryCodec.write(items[i], list[i], caps);
+      }
+    }
+    s.setText(1, v.nextCursor ?? "");
+    s.setText(2, v.syncToken ?? "");
+    if (v.refreshedCredentials !== void 0) {
+      s.setData(3, v.refreshedCredentials ?? EMPTY_BYTES);
+    }
+  },
+  read(s, caps) {
+    const out = {
+      entries: s.getStructList(0, 11, 6).map((item) => PersonalStateEntryCodec.read(item, caps)),
+      nextCursor: s.getText(1),
+      syncToken: s.getText(2)
+    };
+    const refreshedCredentialsValue = s.getData(3);
+    if (!(refreshedCredentialsValue.length === 0)) {
+      out.refreshedCredentials = refreshedCredentialsValue;
+    }
+    return out;
+  }
+};
+var ReadPersonalStateReplyCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          ReadPersonalStateResultCodec.write(s.initStruct(0, 0, 4), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("ReadPersonalStateReply", v.kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: ReadPersonalStateResultCodec.read(s.getStruct(0, 0, 4), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("ReadPersonalStateReply", disc);
+    }
+  }
+};
+var PersonalStateChangeCodec = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    if (v.fields != null) {
+      PersonalFieldsCodec.write(s.initStruct(0, 1, 0), v.fields, caps);
+    }
+    if (v.entry != null) {
+      PersonalStateEntryCodec.write(s.initStruct(1, 11, 6), v.entry, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      fields: PersonalFieldsCodec.read(s.getStruct(0, 1, 0), caps),
+      entry: PersonalStateEntryCodec.read(s.getStruct(1, 11, 6), caps)
+    };
+  }
+};
+var WritePersonalStateParamsCodec = {
+  dataWords: 0,
+  pointerCount: 3,
+  write(s, v, caps) {
+    s.setText(0, v.accountId ?? "");
+    if (v.credential != null) {
+      AccountCredentialCodec.write(s.initStruct(1, 1, 2), v.credential, caps);
+    }
+    {
+      const list = v.changes ?? [];
+      const items = s.initStructList(2, list.length, 0, 2);
+      for (let i = 0; i < items.length; i++) {
+        PersonalStateChangeCodec.write(items[i], list[i], caps);
+      }
+    }
+  },
+  read(s, caps) {
+    return {
+      accountId: s.getText(0),
+      credential: AccountCredentialCodec.read(s.getStruct(1, 1, 2), caps),
+      changes: s.getStructList(2, 0, 2).map((item) => PersonalStateChangeCodec.read(item, caps))
+    };
+  }
+};
+var PersonalWriteOutcomeCodec = {
+  dataWords: 1,
+  pointerCount: 3,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.productId ?? "");
+    s.setUint16(0, ord(PERSONAL_WRITE_STATUSS, v.status ?? PERSONAL_WRITE_STATUSS[0], "PersonalWriteStatus"));
+    if (v.code !== void 0) {
+      s.setText(1, v.code ?? "");
+    }
+    if (v.message !== void 0) {
+      s.setText(2, v.message ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out = {
+      productId: s.getText(0),
+      status: fromOrd(PERSONAL_WRITE_STATUSS, s.getUint16(0), "PersonalWriteStatus")
+    };
+    const codeValue = s.getText(1);
+    if (!(codeValue === "")) {
+      out.code = codeValue;
+    }
+    const messageValue = s.getText(2);
+    if (!(messageValue === "")) {
+      out.message = messageValue;
+    }
+    return out;
+  }
+};
+var WritePersonalStateResultCodec = {
+  dataWords: 1,
+  pointerCount: 4,
+  write(s, v, caps) {
+    {
+      const list = v.outcomes ?? [];
+      const items = s.initStructList(0, list.length, 1, 3);
+      for (let i = 0; i < items.length; i++) {
+        PersonalWriteOutcomeCodec.write(items[i], list[i], caps);
+      }
+    }
+    if (v.refreshedCredentials !== void 0) {
+      s.setData(1, v.refreshedCredentials ?? EMPTY_BYTES);
+    }
+    if (v.stopCode !== void 0) {
+      s.setText(2, v.stopCode ?? "");
+    }
+    if (v.stopMessage !== void 0) {
+      s.setText(3, v.stopMessage ?? "");
+    }
+    if (v.stopRetryAfterMs !== void 0) {
+      s.setUint64(0, BigInt(v.stopRetryAfterMs ?? 0));
+    }
+  },
+  read(s, caps) {
+    const out = {
+      outcomes: s.getStructList(0, 1, 3).map((item) => PersonalWriteOutcomeCodec.read(item, caps))
+    };
+    const refreshedCredentialsValue = s.getData(1);
+    if (!(refreshedCredentialsValue.length === 0)) {
+      out.refreshedCredentials = refreshedCredentialsValue;
+    }
+    const stopCodeValue = s.getText(2);
+    if (!(stopCodeValue === "")) {
+      out.stopCode = stopCodeValue;
+    }
+    const stopMessageValue = s.getText(3);
+    if (!(stopMessageValue === "")) {
+      out.stopMessage = stopMessageValue;
+    }
+    const stopRetryAfterMsValue = Number(s.getUint64(0));
+    if (!(stopRetryAfterMsValue === 0)) {
+      out.stopRetryAfterMs = stopRetryAfterMsValue;
+    }
+    return out;
+  }
+};
+var WritePersonalStateReplyCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          WritePersonalStateResultCodec.write(s.initStruct(0, 1, 4), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("WritePersonalStateReply", v.kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: WritePersonalStateResultCodec.read(s.getStruct(0, 1, 4), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("WritePersonalStateReply", disc);
     }
   }
 };
@@ -8844,7 +9310,7 @@ var FetchedStreamCodec = {
   }
 };
 var PlainFetchCodec = {
-  dataWords: 1,
+  dataWords: 3,
   pointerCount: 4,
   write(s, v, caps) {
     s.setUint16(0, ord(MEDIA_KINDS, v.mediaKind ?? MEDIA_KINDS[0], "MediaKind"));
@@ -8869,6 +9335,12 @@ var PlainFetchCodec = {
       s.setData(3, v.refreshedCredentials ?? EMPTY_BYTES);
     }
     s.setUint16(1, ord(CHAPTER_KINDS, v.chapterKind ?? CHAPTER_KINDS[0], "ChapterKind"));
+    if (v.leadInCutMs !== void 0) {
+      s.setUint64(1, BigInt(v.leadInCutMs ?? 0));
+    }
+    if (v.tailCutMs !== void 0) {
+      s.setUint64(2, BigInt(v.tailCutMs ?? 0));
+    }
   },
   read(s, caps) {
     const out = {
@@ -8885,6 +9357,14 @@ var PlainFetchCodec = {
     if (!(refreshedCredentialsValue.length === 0)) {
       out.refreshedCredentials = refreshedCredentialsValue;
     }
+    const leadInCutMsValue = Number(s.getUint64(1));
+    if (!(leadInCutMsValue === 0)) {
+      out.leadInCutMs = leadInCutMsValue;
+    }
+    const tailCutMsValue = Number(s.getUint64(2));
+    if (!(tailCutMsValue === 0)) {
+      out.tailCutMs = tailCutMsValue;
+    }
     return out;
   }
 };
@@ -8896,7 +9376,7 @@ var FetchTitleReplyCodec = {
       case "ok":
         s.setUint16(0, 0);
         if (v.value != null) {
-          PlainFetchCodec.write(s.initStruct(0, 1, 4), v.value, caps);
+          PlainFetchCodec.write(s.initStruct(0, 3, 4), v.value, caps);
         }
         break;
       case "err":
@@ -8913,7 +9393,7 @@ var FetchTitleReplyCodec = {
     const disc = s.getUint16(0);
     switch (disc) {
       case 0:
-        return { kind: "ok", value: PlainFetchCodec.read(s.getStruct(0, 1, 4), caps) };
+        return { kind: "ok", value: PlainFetchCodec.read(s.getStruct(0, 3, 4), caps) };
       case 1:
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:
@@ -11099,12 +11579,12 @@ var ObservabilityDestinationQueryParamsCodec = {
   pointerCount: 1,
   write(s, v, caps) {
     if (v.request != null) {
-      ObservabilityQueryCodec.write(s.initStruct(0, 3, 3), v.request, caps);
+      ObservabilityQueryCodec.write(s.initStruct(0, 3, 4), v.request, caps);
     }
   },
   read(s, caps) {
     return {
-      request: ObservabilityQueryCodec.read(s.getStruct(0, 3, 3), caps)
+      request: ObservabilityQueryCodec.read(s.getStruct(0, 3, 4), caps)
     };
   }
 };
@@ -11847,6 +12327,62 @@ var ContentSourceReadFeedResultsCodec = {
   read(s, caps) {
     return {
       result: FeedPageReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var ContentSourceReadPersonalStateParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      ReadPersonalStateParamsCodec.write(s.initStruct(0, 0, 7), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: ReadPersonalStateParamsCodec.read(s.getStruct(0, 0, 7), caps)
+    };
+  }
+};
+var ContentSourceReadPersonalStateResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      ReadPersonalStateReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: ReadPersonalStateReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var ContentSourceWritePersonalStateParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      WritePersonalStateParamsCodec.write(s.initStruct(0, 0, 3), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: WritePersonalStateParamsCodec.read(s.getStruct(0, 0, 3), caps)
+    };
+  }
+};
+var ContentSourceWritePersonalStateResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      WritePersonalStateReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: WritePersonalStateReplyCodec.read(s.getStruct(0, 1, 1), caps)
     };
   }
 };
@@ -15849,6 +16385,20 @@ var okFeedPage = (value) => {
   }
   return okPass(value);
 };
+var okPersonalEntries = (value) => {
+  const v = value ?? {};
+  if (!Array.isArray(v.entries)) {
+    throw PluginError.fromWire("internal", "readPersonalState must return an object with an entries list");
+  }
+  return okPass(value);
+};
+var okPersonalOutcomes = (value) => {
+  const v = value ?? {};
+  if (!Array.isArray(v.outcomes)) {
+    throw PluginError.fromWire("internal", "writePersonalState must return an object with an outcomes list");
+  }
+  return okPass(value);
+};
 var okEditions = (value) => {
   const v = value ?? {};
   if (!Array.isArray(v.groups)) {
@@ -15977,6 +16527,13 @@ var okObservabilityHotReply = (value) => {
       }
     };
   }
+  if (v.kind === "pagedOutFiles") {
+    const keys = v.value?.keys;
+    if (!Array.isArray(keys) || !keys.every((k) => typeof k === "string")) {
+      throw new PluginError("internal", "hotRows answered pagedOutFiles with a value that is not { keys: string[] }");
+    }
+    return { kind: "pagedOutFiles", value: { keys } };
+  }
   if (v.kind === "rows") {
     const malformed = (what) => new PluginError("internal", `hotRows answered rows with ${what}`);
     if (typeof v.value !== "object" || v.value === null || Array.isArray(v.value)) {
@@ -16007,7 +16564,7 @@ var okObservabilityHotReply = (value) => {
       }
     };
   }
-  throw new PluginError("internal", 'hotRows must answer { kind: "rows" }, { kind: "pagedOut" } or { kind: "err" }');
+  throw new PluginError("internal", 'hotRows must answer { kind: "rows" }, { kind: "pagedOutFiles" }, { kind: "pagedOut" } or { kind: "err" }');
 };
 var okObservabilityRows = (value) => {
   const v = value ?? {};
@@ -16015,7 +16572,8 @@ var okObservabilityRows = (value) => {
   return okValue({
     columns: asList(v.columns).map((c) => String(c)),
     rows,
-    truncated: Boolean(v.truncated)
+    truncated: Boolean(v.truncated),
+    omittedKeys: asList(v.omittedKeys).map((k) => String(k))
   });
 };
 function queueResult(outcome) {
@@ -16273,7 +16831,9 @@ var METHODS = {
     listSeries: withParams("storefront", "listSeries", ContentSourceListSeriesParamsCodec, ContentSourceListSeriesResultsCodec, okPass),
     listContributor: withParams("storefront", "listContributor", ContentSourceListContributorParamsCodec, ContentSourceListContributorResultsCodec, okPass),
     listFeeds: withoutParams("storefront", "listFeeds", ContentSourceListFeedsParamsCodec, ContentSourceListFeedsResultsCodec, okFeedList),
-    readFeed: withParams("storefront", "readFeed", ContentSourceReadFeedParamsCodec, ContentSourceReadFeedResultsCodec, okFeedPage)
+    readFeed: withParams("storefront", "readFeed", ContentSourceReadFeedParamsCodec, ContentSourceReadFeedResultsCodec, okFeedPage),
+    readPersonalState: withParams("storefront", "readPersonalState", ContentSourceReadPersonalStateParamsCodec, ContentSourceReadPersonalStateResultsCodec, okPersonalEntries),
+    writePersonalState: withParams("storefront", "writePersonalState", ContentSourceWritePersonalStateParamsCodec, ContentSourceWritePersonalStateResultsCodec, okPersonalOutcomes)
   },
   Destination: {
     head: spec({
@@ -18810,6 +19370,8 @@ var STOREFRONT_METHODS = Object.freeze([
   "listContributor",
   "listFeeds",
   "readFeed",
+  "readPersonalState",
+  "writePersonalState",
   "diagnose",
   "health"
 ]);
@@ -19103,6 +19665,48 @@ var StorefrontEntrypoint = class extends NamedEntrypoint {
    */
   readFeed(_params) {
     return Promise.reject(unsupported("readFeed"));
+  }
+  /**
+   * The account holder's own state on the store for the asked titles:
+   * listening position with the runtime it applies to, finished flag,
+   * ratings on the store's `catalog.ratingScale` (the three whole-star
+   * ratings, or `ratingSteps`; 0 unrated), review, reading status and
+   * start and finish days, each with the time it last changed. Answer only
+   * the fields in `params.fields` that `describe()` declares in
+   * `catalog.personalReads`, and only product ids from `params.productIds`
+   * (all titles changed since `syncToken` when it is empty). A store whose
+   * `catalog.personalMatch` is `"identifiers"` finds each of `params.titles`
+   * by its identifiers or `storeRef` and answers with the title's
+   * `productId` and its own `storeRef`. An entry without a position says
+   * the store has none and may get Bookclerk's, so leave a title that could
+   * not be looked up out. The host merges the answer with
+   * Bookclerk's state; the default rejects as unsupported.
+   *
+   * @param _params - Account, credentials, product ids, sync token, cursor and fields.
+   * @returns The entries, the next cursor and a new sync token.
+   */
+  readPersonalState(_params) {
+    return Promise.reject(unsupported("readPersonalState"));
+  }
+  /**
+   * Saves the account holder's own state on the store: for each change,
+   * only the fields its `fields` names (a subset of what `describe()`
+   * declares in `catalog.personalWrites`). Answer one outcome per product
+   * id: `applied`, `refused` (the store does not allow it, such as clearing
+   * a rating; the host keeps the patron's value and does not send it again
+   * until it changes) or `failed` (retried later). When the store asks to
+   * slow down or refuses the sign-in part-way, answer the outcomes so far
+   * with `stopCode` (`rate_limited` or `unauthorized`) and the store's wait
+   * in `stopRetryAfterMs`: the host waits and sends the rest again. With no
+   * outcome yet, reject with that error instead. The host posts a review
+   * only when the patron asked for it. The default rejects as unsupported.
+   *
+   * @param _params - Account, credentials and the changes.
+   * @returns One outcome per change tried, and why the store stopped when it
+   *   did part-way.
+   */
+  writePersonalState(_params) {
+    return Promise.reject(unsupported("writePersonalState"));
   }
   /**
    * Refresh one account's sign-in now when its access token expires within
@@ -19849,9 +20453,10 @@ var ObservabilityDestinationEntrypoint = class extends NamedEntrypoint {
    * (`[observability] store = true`). Other destinations keep this default,
    * which answers `unsupported`.
    *
-   * @param _request - The SQL, the time range it reads and the row cap.
-   * @returns The column names, the rows as a JSON array of arrays, and
-   *   whether rows were left out.
+   * @param _request - The SQL, the time range it reads (nanoseconds, as
+   *   `bigint`) and the row cap, with what other nodes' stores handed over.
+   * @returns The column names, the rows as a JSON array of arrays, whether
+   *   rows were left out, and which of `pagedOutKeys` were not read.
    */
   query(_request) {
     return Promise.reject(unsupported("query"));
@@ -19859,12 +20464,14 @@ var ObservabilityDestinationEntrypoint = class extends NamedEntrypoint {
   /**
    * Hands over the rows a local store holds in memory, for a query another
    * node's store runs (`{ kind: "rows", value }`), or writes them to the
-   * store's files and answers `{ kind: "pagedOut" }` when they do not fit
+   * store's files and answers `{ kind: "pagedOutFiles", value: { keys } }`
+   * (or `{ kind: "pagedOut" }`, which names no file) when they do not fit
    * `request.maxBytes`. Other destinations keep this default, which
    * answers `unsupported`.
    *
    * @param _request - The tables, the time range and the byte cap.
-   * @returns The rows as one Parquet file per table, or `pagedOut`.
+   * @returns The rows as one Parquet file per table, or the files they
+   *   were written to.
    */
   hotRows(_request) {
     return Promise.reject(unsupported("hotRows"));
@@ -22630,6 +23237,8 @@ function normalizeIdentifier(scheme, raw) {
     }
     case "openLibraryEdition":
     case "openLibraryWork":
+    case "hardcoverBook":
+    case "hardcoverEdition":
       out = value;
       break;
   }
@@ -24543,9 +25152,12 @@ export {
   MAX_OBSERVABILITY_MESSAGE_BYTES,
   MAX_OBSERVABILITY_RETRY_AFTER_MS,
   MAX_PENDING_FETCH_STREAMS,
+  MAX_PERSONAL_STATE_BATCH,
   MAX_PLUGIN_MIGRATION_OPS,
   MAX_PLUGIN_MIGRATION_REGISTRATION_BYTES,
   MAX_PLUGIN_MIGRATION_TOTAL_OPS,
+  MAX_REVIEW_TEXT_BYTES,
+  MAX_REVIEW_TITLE_BYTES,
   MAX_SCALAR_BYTES,
   MAX_STREAM_WINDOW_BYTES,
   MAX_TAIL_ITEM_LOGS,

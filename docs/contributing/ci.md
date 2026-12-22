@@ -476,6 +476,24 @@ suite on Windows and macOS. Each is saved by one job on `main` and restored by t
   of them restore it. It is keyed by `CI_BUILD_PLAN_DEBUG`, since it
   compiles a `debug` check.
 
+Three workflows outside CI only restore one of these, under CI's exact
+compiler environment: the SQL-v1 property tests and the workerd pin bump
+restore `debug`, and the small-VPS calibration restores `release`. The
+contract test compares their environment with CI's, because one variable
+more or less gives a key nothing ever saves.
+
+Three workflows build something CI doesn't, so each keeps a cache of its
+own:
+
+- **`docs-markdown`**: saved by [docs publishing](automation.md#docs-publishing)
+  on `main`, for its own target directory.
+- **`model-packs`**: saved by the model packs workflow outside pull
+  requests, by one of its models.
+- **`mutants`**: saved by [mutation testing](#mutation-testing), whose
+  builds cap lints. It holds the dependencies of the test prerequisites.
+  `cargo mutants` runs Cargo itself and reports no units, so what only the
+  tests need is compiled each night.
+
 Fewer entries keep the repository under the Actions cache limit, so jobs
 stop missing their cache. GitHub Team lets the repository raise that limit
 above the included 10 GB (Settings > Actions > General > Cache settings),
@@ -534,6 +552,14 @@ Before saving, the job prunes the cache to what is still in use:
 - Registry crate files and sparse index entries of crates that no tracked
   `Cargo.lock` lists.
 
+The workflows with a cache of their own run their builds through
+`python3 scripts/cargo_cache.py run -- <command>`, which records units the
+same way (`docs-markdown.py` passes `$CI_CARGO_MESSAGE_FORMAT` on). They
+need their build whether or not the key is saved, so their cache step sets
+`build-only: "false"`: it always restores, and records and saves only when
+the exact key was missing. They save only after the job passed, because an
+exact key is never saved twice and a partial build would keep it.
+
 When no build in the job reported a dependency (its builds were all gated
 off, or it failed first), nothing is saved. Each recording command leaves an
 `incomplete-*` marker beside its report until the report is fully written;
@@ -567,6 +593,10 @@ step lists only its own, so a change re-keys only the caches whose builds
 changed. The contract test fails until the values match and prints the new
 ones. Until the next `main` push saves the new key, runs restore the
 previous one and compile what it lacks.
+
+The caches of the workflows outside CI have no such digest. Their cache
+step lists the files that say what the job builds (the workflow and its
+build script) in `plan-files`, and the contents digest covers those.
 
 The digest doesn't see inside a cargo alias (`cargo build-app` and
 `cargo install-platform` run `bookclerk-dev`). A change to what those
@@ -678,6 +708,21 @@ A run's annotations list only what needs a reader's attention:
   its step. `test_ci_contract.py` enforces the wrapping.
 - `ci-exec.py` annotates a failed command, not routine progress: a
   prerequisite another check already ran in the same job is a plain log line.
+- Workflows report routine state (what a deploy decided, the mutation
+  watchdog's readings, a build that only checks) as plain log lines. A
+  `::notice::` is kept for something a maintainer may act on, such as a
+  missing secret or a fallback that was taken.
+- An action input the pinned action doesn't declare makes the runner warn
+  "Unexpected input(s)". The App token action has no input for the
+  repository security advisories permission, so steps pass it as an
+  `INPUT_PERMISSION-REPOSITORY-ADVISORIES` variable, which the action
+  reads like its own inputs. `test_ci_contract.py` enforces that.
+- Attestations pushed to a registry create no storage record
+  (`create-storage-record: false`): nothing reads the records, and the API
+  refused them with two warnings per job.
+- When the plan job doesn't succeed (for example a pull request run
+  superseded while the plan waited), `CI Gate` fails with one error and
+  skips the steps that read the plan's artifacts.
 - GitHub adds its own notices, such as the macOS arm64 capacity notice, which
   no workflow can turn off.
 
@@ -707,7 +752,8 @@ paths):
 | `tools/link/**` | The sign-in relay Worker's tests (`link_test`) |
 | Markdown, TypeScript, JavaScript, JSON, YAML or CSS anywhere (not lockfiles) | Formatting and Markdown lint (`lint`), on top of whatever else the file selects |
 | `.prettierrc.json`, `.prettierignore`, `.markdownlint-cli2.jsonc`, `tools/lint/**` | Only `lint` |
-| Root `Cargo.toml` or `Cargo.lock`, the toolchain, `.cargo/`, workflows, the planner, `fuzz/Cargo.*`, unknown paths, planner errors | **Full suite** |
+| Root `Cargo.toml` or `Cargo.lock` changes confined to workspace members (see below) | The members whose entries changed, as if their own manifests changed |
+| Any other root `Cargo.toml` or `Cargo.lock` change, the toolchain, `.cargo/`, workflows, the planner, `fuzz/Cargo.*`, unknown paths, planner errors | **Full suite** |
 | `fuzz/corpus/<target>/**`, `fuzz/oracles/<target>.rs` | The owning crate's tests |
 | `fuzz/fuzz_targets/**`, `fuzz/dictionaries/**` | Nothing here |
 | `packaging/docker/**`, `.dockerignore` | Nothing here |
@@ -744,8 +790,22 @@ and the guest inventory are available; an unavailable diff is the usual
 case. If those inputs are missing, `ci-exec.py resolve` fails instead of
 publishing a plan with empty prerequisites.
 
-`Cargo.lock` stays a full-suite trigger for now. Precision for dependency
-updates can follow.
+On a pull request the planner reads the root `Cargo.lock` and `Cargo.toml`
+at the merge base and at the head, and selects members instead of the full
+suite when a change reaches nothing outside the workspace:
+
+- **`Cargo.lock`**: only entries without a `source` (workspace members)
+  changed, for example a new path-dependency edge or a new crate. Any
+  registry or git package added, removed or bumped, or a lockfile format
+  change, stays a full suite.
+- **Root `Cargo.toml`**: only `[workspace] members` gained entries, or
+  `[workspace.dependencies]` entries that are path dependencies on members
+  changed. A removed member, a registry or git dependency, profiles, lints,
+  patches, the resolver or any other key stays a full suite.
+
+The members found are compiled-affected like any changed package, so their
+consumers run too. A plan from `--paths` has no contents to compare and
+stays a full suite, and the merge queue always runs the full suite.
 
 ### Stage 2: prerequisites
 
@@ -857,8 +917,8 @@ when a step matches no test. Name such tests `postgres_*`.
 | `UI visual and accessibility` | A file under `ui/`, `tools/site/`, `tools/diagnostics-collector/` or `assets/brand/` changed, `SECURITY.md` or `crates/bookclerkd/openapi.json` changed, or the full suite | `ui_visual` in the pinned Playwright image; see [UI visual job](#ui-visual-job) |
 | `CI Gate` | Always | The stable required check (see the [contract](#plan--execution-contract)) |
 
-The postgres owners are the library, the db guest, the postgres guest and
-the plugin host's RPC `LIKE`.
+The postgres owners are the library, the control plane, the db guest, the
+postgres guest and the plugin host's RPC `LIKE`.
 
 ### Tool versions
 
@@ -892,7 +952,11 @@ in that order, one `<tool> <version>` per line, no comments.
 The daily `tool-versions-bump.yml` workflow takes the newest release of uv,
 cargo-nextest, Rust (the `rust-lang/rust` GitHub releases), Playwright and
 TypeScript that is at least 7 days old (the same cooldown as Dependabot and the workerd
-pin). For uv and Playwright it also resolves the image digest and rewrites
+pin). For cargo-nextest, which CI installs with `taiki-e/install-action`, it
+also takes only a release that action's manifest at the pinned commit lists
+for Linux, Windows and macOS: for any other version the action falls back to
+an installer that needs `unzip`, which the Windows runners lack. A newer
+nextest then waits for the install-action bump. For uv and Playwright it also resolves the image digest and rewrites
 every Dockerfile that builds from the image and every workflow job that runs
 in it. For Playwright it also rewrites the two pins in `ui/package.json` and
 regenerates `ui/package-lock.json` (`npm install --package-lock-only
@@ -990,7 +1054,10 @@ points apt at several independent mirrors through a `mirror+file:` list
 (Ubuntu's archive, Azure's and kernel.org's), and apt moves to the next one
 when a mirror fails or times out. apt checks every download against the
 archive's signed `Release` file, so a mirror can serve stale files but not
-altered ones.
+altered ones. apt's own timeout only catches a silent connection, so each
+`apt-get` call also gets ten minutes of wall-clock time and up to three
+attempts: a mirror that trickled bytes once held the batch coverage build
+for the job's full six hours.
 
 > [!NOTE]
 > The production and Dev Container images (`packaging/docker/Dockerfile`,
@@ -1131,7 +1198,7 @@ binding, and different-library rejection. Then it runs the full
 `library_secret_startup` target with the sqlite guest, the jail,
 `bookclerk-workerd` and pinned `workerd`.
 
-Its job saves no cache. Its `bookclerk-cli` and `bookclerk-library` test
+Its job saves no cache. Its `bookclerk-cli` and `bookclerk-control-plane` test
 builds unify dependency features differently from every other Windows
 command, so on a build-only `main` push the Windows `native-gateway` leg
 also compiles them (`BUILD_ONLY_HOSTED_CHECKS` in
@@ -1682,8 +1749,10 @@ needs a lot of disk.
 
 ### Web API contract
 
-The daemon's test build layers a check over its router
-(`crates/bookclerkd/src/openapi_contract.rs`): every response the tests
+The daemon's test builds layer a check over its router
+(`crates/bookclerkd/src/openapi_contract.rs`): its unit tests, and its
+`router` test target through the crate's `test-support` feature, which
+the crate's dev-dependency on itself turns on in test builds. Every response the tests
 produce is compared with the committed OpenAPI document. The route the
 router matched, the method, the status and the media type must be
 declared, and a JSON body must validate against the declared schema,
@@ -1736,6 +1805,15 @@ route also answers a `503` of its own, the builder states both bodies and
 says only the session-check refusal carries `Retry-After`. A public route
 whose handler checks the session itself declares a bare `503` that names
 `session_check_unavailable`, and the builder adds the body and the header.
+
+The builder also writes each route's `x-bookclerk-access` sentence from the
+router group it is in. A route whose handler admits fewer callers than its
+group states its own rule, from the constants in
+`crates/bookclerkd-core/src/openapi.rs`:
+
+```rust
+extensions(("x-bookclerk-access" = json!(crate::openapi::ADMINISTRATORS_RULE)))
+```
 
 To see the report locally, start it empty (each test process appends a
 file of its own, so an old run's hits would otherwise stay in it), run

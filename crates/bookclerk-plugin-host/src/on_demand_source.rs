@@ -92,6 +92,8 @@ struct Identity {
     answers_related_listing: bool,
     /// Whether the store publishes ranked feeds.
     answers_feeds: bool,
+    /// Which parts of an account holder's own state the store reads and writes.
+    personal_state: bookclerk_source::PersonalStateSupport,
     /// The declared `[acquire]` pace.
     acquire_pace: bookclerk_library::pacing::AcquirePace,
 }
@@ -120,6 +122,7 @@ impl Identity {
                 .answers_entity_listing(bookclerk_source::EntityKind::Contributor),
             answers_related_listing: guest.answers_related_listing(),
             answers_feeds: guest.answers_feeds(),
+            personal_state: guest.personal_state_support(),
             acquire_pace: guest.acquire_pace(),
         }
     }
@@ -446,6 +449,36 @@ impl ContentSource for OnDemandSource {
         }
         let (guest, _busy) = self.awake().await?;
         guest.read_feed(query).await
+    }
+
+    fn personal_state_support(&self) -> bookclerk_source::PersonalStateSupport {
+        self.identity.personal_state.clone()
+    }
+
+    async fn read_personal_state(
+        &self,
+        scope: &SourceScope,
+        account_id: &str,
+        query: &bookclerk_source::PersonalStateQuery,
+    ) -> bookclerk_source::Result<Option<bookclerk_plugin_abi::ReadPersonalStateResult>> {
+        if !self.identity.personal_state.any() {
+            return Ok(None);
+        }
+        let (guest, _busy) = self.awake().await?;
+        guest.read_personal_state(scope, account_id, query).await
+    }
+
+    async fn write_personal_state(
+        &self,
+        scope: &SourceScope,
+        account_id: &str,
+        changes: &[bookclerk_plugin_abi::PersonalStateChange],
+    ) -> bookclerk_source::Result<bookclerk_source::PersonalWriteReply> {
+        if !self.identity.personal_state.any() {
+            return Ok(bookclerk_source::PersonalWriteReply::default());
+        }
+        let (guest, _busy) = self.awake().await?;
+        guest.write_personal_state(scope, account_id, changes).await
     }
 
     async fn quality_offers(

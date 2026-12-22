@@ -92,7 +92,7 @@ async fn a_convert_job_adds_the_copy_and_then_matches_it() {
         },
     ));
     let files = tempfile::tempdir().unwrap();
-    let (state, store) = crate::node_api::tests::test_state(&files).await;
+    let (state, store) = crate::test_support::test_state(&files).await;
     let root = files.path().join("local");
     let main_key = stored(&store, &root).await;
     let destinations = local(&root);
@@ -137,7 +137,7 @@ async fn post_convert(
     let app = Router::new()
         .route("/api/library/convert", post(crate::api::trigger_convert))
         .layer(axum::Extension(
-            bookclerk_library::control_plane::ScanRequester::Operator,
+            bookclerk_control_plane::ScanRequester::Operator,
         ))
         .with_state(Arc::clone(state));
     let response = app
@@ -161,7 +161,7 @@ async fn post_convert(
 #[tokio::test]
 async fn the_convert_route_queues_one_job_per_title() {
     let files = tempfile::tempdir().unwrap();
-    let (state, store) = crate::node_api::tests::test_state(&files).await;
+    let (state, store) = crate::test_support::test_state(&files).await;
     stored(&store, &files.path().join("local")).await;
     let mp3 = serde_json::json!({"format": "mp3", "quality": "64k-mono"});
 

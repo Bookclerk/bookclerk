@@ -144,6 +144,23 @@ class ElementApiTests(unittest.TestCase):
         self.assertEqual(parse_html("<div>" * 400).select(chain), [])
         # A child chain as long as the nesting cap stays within the recursion limit.
         self.assertEqual(len(parse_html("<div>" * 500).select(" > ".join(["div"] * 500))), 1)
+        # Matching keeps its own stack: a long chain needs no Python frames
+        # per step, so a tracing wrapper (coverage, mutation testing) that
+        # multiplies the frames of each call still fits.
+        page = parse_html("<div>" * 500)
+        long_chain = " > ".join(["div"] * 500)
+        depth = 0
+        frame = sys._getframe()
+        while frame is not None:
+            depth += 1
+            frame = frame.f_back
+        limit = sys.getrecursionlimit()
+        sys.setrecursionlimit(depth + 100)
+        try:
+            self.assertEqual(len(page.select(long_chain)), 1)
+            self.assertEqual(len(page.select("div div div")), 498)
+        finally:
+            sys.setrecursionlimit(limit)
         # The depth cap: the 512th open element closes before the next opens.
         capped = parse_html("<div>" * 600).select("div")
         self.assertEqual(len(capped[510].ancestors()), 511)

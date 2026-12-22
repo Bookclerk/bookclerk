@@ -1,7 +1,16 @@
 //! Replays the checked-in `mp4_parse` fuzz corpus in PR CI (no libFuzzer
 //! required), so an input that once crashed the parser stays fixed.
 
-use bookclerk_mp4::{parse_mp4, remux_progressive, CopySamples, RemuxOptions};
+// Test code: a broken invariant panics.
+#![allow(clippy::missing_panics_doc, clippy::expect_used, clippy::unwrap_used)]
+
+use bookclerk_mp4::parse_mp4;
+
+#[path = "../../../fuzz/oracles/mp4_remux.rs"]
+mod oracle;
+
+#[path = "../../../fuzz/oracles/mp4_stream_view.rs"]
+mod view_oracle;
 
 #[test]
 fn fuzz_corpus_mp4_parse_does_not_panic() {
@@ -25,7 +34,9 @@ fn fuzz_corpus_mp4_parse_does_not_panic() {
             let _ = bookclerk_mp4::track_duration_ms(&mp4.audio);
             let _ = bookclerk_mp4::extract_mp4a_config(&mp4);
         }
-        let _ = remux_progressive(&path, &output, &RemuxOptions::default(), &mut CopySamples);
+        oracle::check(&path, &output);
+        let data = std::fs::read(&path).expect("read corpus file");
+        view_oracle::check(&data, &path, &output);
         replayed += 1;
     }
     assert!(replayed > 0, "no corpus files under {}", dir.display());

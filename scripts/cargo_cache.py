@@ -25,14 +25,15 @@ Everything else in the target directory (uplifted binaries, ``incremental``,
 
 Usage:
 
-``cargo_cache.py key --name NAME [--env-var NAME ...]``
+``cargo_cache.py key --name NAME [--env-var NAME ...] [--plan-file PATH ...]``
     Prints ``key=``, ``restore-prefix=``, ``paths=`` and ``legacy-paths=``
     for ``$GITHUB_OUTPUT``. The restore prefix covers the runner OS and
     architecture, the toolchain this checkout resolves (``rustc -vV``,
     ``cargo -V``) and the Cargo, Rust and C toolchain variables; the full
     key adds every tracked ``Cargo.toml``, ``Cargo.lock``,
-    ``rust-toolchain.toml`` and ``.cargo/config.toml`` and the named
-    variables.
+    ``rust-toolchain.toml`` and ``.cargo/config.toml``, the named
+    variables and the named plan files (workflows and scripts that say what
+    the job builds).
 
 ``cargo_cache.py run -- CARGO_ARGV...``
     Runs a command; when ``$CI_CARGO_UNITS_DIR`` is set, records the units
@@ -239,14 +240,19 @@ def _toolchain(workspace: Path) -> str:
     return "".join(out)
 
 
-def _key_files(workspace: Path) -> dict[str, bytes]:
+def _key_files(workspace: Path, plan_files: Sequence[str] = ()) -> dict[str, bytes]:
     """Reads the git-tracked files the contents digest covers (``KEY_FILE_PATHSPECS``).
+
+    Args:
+        workspace: The checkout.
+        plan_files: More files to cover, by workspace-relative path.
 
     Returns:
         Each file's contents by its workspace-relative path.
 
     Raises:
-        CacheError: ``git ls-files`` failed, or no root ``Cargo.lock`` is tracked.
+        CacheError: ``git ls-files`` failed, no root ``Cargo.lock`` is
+            tracked, or a plan file is missing.
     """
     proc = subprocess.run(
         ["git", "ls-files", "-z", "--", *KEY_FILE_PATHSPECS],
@@ -259,7 +265,10 @@ def _key_files(workspace: Path) -> dict[str, bytes]:
     names = [n for n in proc.stdout.decode().split("\0") if n]
     if "Cargo.lock" not in names:
         raise CacheError("Cargo.lock is not tracked in this checkout")
-    return {name: (workspace / name).read_bytes() for name in names}
+    for name in plan_files:
+        if not (workspace / name).is_file():
+            raise CacheError(f"plan file {name} does not exist")
+    return {name: (workspace / name).read_bytes() for name in [*names, *plan_files]}
 
 
 def cargo_home(environ: Mapping[str, str]) -> Path:
@@ -710,20 +719,26 @@ def _prune_dir(path: Path, kept: set[str], stats: PruneStats, depth: int) -> Non
             stats.removed_other += 1
 
 
+#: Files that mark a Cargo target directory; one is enough. Cargo writes the
+#: first only when it creates the directory itself, so a job that puts its own
+#: files under ``target/`` before its first build has only the second.
+TARGET_MARKERS = ("CACHEDIR.TAG", ".rustc_info.json")
+
+
 def _refuse(target: Path, workspace: Path) -> None:
     """Refuses a prune of anything but a Cargo target directory.
 
     Raises:
         CacheError: ``target`` resolves to ``/``, the home directory, the
-            workspace root or a path fewer than three levels deep, or has no
-            ``CACHEDIR.TAG`` (which Cargo writes in every target directory).
+            workspace root or a path fewer than three levels deep, or has
+            neither file of ``TARGET_MARKERS``.
     """
     resolved = target.resolve()
     protected = {Path("/").resolve(), Path.home().resolve(), workspace.resolve()}
     if resolved in protected or len(resolved.parts) < 3:
         raise CacheError(f"refusing to prune {resolved}")
-    if not (resolved / "CACHEDIR.TAG").is_file():
-        raise CacheError(f"{resolved} is not a Cargo target directory (no CACHEDIR.TAG)")
+    if not any((resolved / marker).is_file() for marker in TARGET_MARKERS):
+        raise CacheError(f"{resolved} is not a Cargo target directory (no {' or '.join(TARGET_MARKERS)})")
 
 
 def prune_target(target: Path, kept: set[str], workspace: Path = ROOT) -> PruneStats:
@@ -820,6 +835,7 @@ def main(argv: list[str] | None = None) -> int:
     k = sub.add_parser("key", help="print the cache key and paths")
     k.add_argument("--name", required=True)
     k.add_argument("--env-var", action="append", default=[])
+    k.add_argument("--plan-file", action="append", default=[], help="a file that says what the job builds")
     k.add_argument("--target", default="target", help="target directory, relative to the workspace")
     r = sub.add_parser("run", help="run a command, recording Cargo's unit reports")
     r.add_argument("argv", nargs=argparse.REMAINDER)
@@ -838,7 +854,7 @@ def main(argv: list[str] | None = None) -> int:
                 os_name,
                 arch,
                 env_digest(env, _toolchain(ROOT)),
-                contents_digest(_key_files(ROOT), {name: env.get(name, "") for name in args.env_var}),
+                contents_digest(_key_files(ROOT, args.plan_file), {name: env.get(name, "") for name in args.env_var}),
             )
             home = cargo_home(env)
             _write_output(
@@ -870,7 +886,7 @@ def main(argv: list[str] | None = None) -> int:
             if units.dependency_messages == 0:
                 # Nothing built (the job's builds were all gated off, or it
                 # failed first): there is nothing to carry forward.
-                print("::notice::cargo_cache: no build in this job reported a dependency; not saving")
+                print("cargo_cache: no build in this job reported a dependency; not saving")
                 _write_output({"save": "false"})
                 return 0
             kept = kept_units(units)

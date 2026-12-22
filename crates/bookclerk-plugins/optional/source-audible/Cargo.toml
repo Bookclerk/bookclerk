@@ -38,6 +38,7 @@ chrono.workspace = true
 futures.workspace = true
 bookclerk-audible-catalog.workspace = true
 bookclerk-mp4.workspace = true
+bookclerk-plugin-abi.workspace = true
 bookclerk-plugin-sdk = { workspace = true, features = ["http"] }
 bookclerk-storefront.workspace = true
 serde.workspace = true

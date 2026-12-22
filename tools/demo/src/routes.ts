@@ -321,6 +321,10 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   // Re-align reads a stored copy and writes claims to the visitor's own
   // library; the image has no output plugin, so the job finds no copy.
   ["POST", "/api/library/editions/{id}/chapters/realign", "allow"],
+  // File evidence: reads and a review stamp in the visitor's own library.
+  ["GET", "/api/library/editions/{id}/evidence", "allow"],
+  ["GET", "/api/library/evidence/review", "allow"],
+  ["POST", "/api/library/editions/{id}/evidence/reviewed", "allow"],
   ["GET", "/api/library/conflicts", "allow"],
   ["PUT", "/api/library/listings/{id}/pin", "allow"],
   ["DELETE", "/api/library/listings/{id}/pin", "allow"],
@@ -429,6 +433,9 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   // A connection's download pace only changes how fast automatic acquires
   // run, and the demo refuses acquire work anyway.
   ["POST", "/api/portal/sources/{source}/connections/{account_id}/pace", "allow"],
+  // The store-sync switch only changes what syncs with the visitor's own
+  // demo store accounts, which hold no real store data.
+  ["POST", "/api/portal/sources/{source}/connections/{account_id}/personal-sync", "allow"],
   ["POST", "/api/portal/login/integration", "deny"],
   ["POST", "/api/portal/logout", "deny"],
   ["POST", "/api/portal/redeem", "deny"],
@@ -512,6 +519,7 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["POST", "/player/api/items/{id}/play", "deny"],
   ["GET", "/player/api/items/{id}/file/{ino}", "deny"],
   ["GET", "/player/api/items/{id}/file/{ino}/download", "deny"],
+  ["GET", "/player/api/items/{id}/file/{ino}/{language}", "deny"],
   ["POST", "/player/api/session/{id}/sync", "deny"],
   ["POST", "/player/api/session/{id}/close", "deny"],
   ["POST", "/player/api/session/local", "deny"],

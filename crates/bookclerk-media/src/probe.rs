@@ -30,16 +30,19 @@ pub struct AudioProbe {
     /// True when the audio encoding is lossless (FLAC, ALAC). An MP4 file
     /// whose encoding the reader does not know counts as lossy.
     pub lossless: bool,
-    /// The audio encoding, when the tag reader knows it.
+    /// The default stream's audio encoding, when the tag reader knows it.
     pub codec: Option<bookclerk_tags::AudioCodec>,
-    /// Channels, sample rate and AAC profile, as far as the headers state
-    /// them.
+    /// The default stream's channels, sample rate and AAC profile, as far
+    /// as the headers state them.
     pub format: bookclerk_tags::AudioFormat,
     /// The running time a player sees, in milliseconds, as the container
     /// states it (an MP4's movie duration, which edit lists shape; an Opus
     /// stream's samples past its pre-skip). `None` when the file states
     /// none, never zero.
     pub duration_ms: Option<u64>,
+    /// Every audio stream the file carries, in container order, with its
+    /// language, role and encoding; exactly one is the default.
+    pub streams: Vec<bookclerk_tags::AudioStream>,
 }
 
 impl AudioProbe {
@@ -58,14 +61,15 @@ impl AudioProbe {
             content_type: record.container.content_type(),
             bitrate_kbps,
             lossless: record
-                .codec
+                .codec()
                 .is_some_and(bookclerk_tags::AudioCodec::is_lossless),
-            codec: record.codec,
-            format: record.format,
+            codec: record.codec(),
+            format: record.format(),
             duration_ms: record
                 .duration
                 .map(|duration| duration.ms)
                 .filter(|&ms| ms > 0),
+            streams: record.streams.clone(),
         }
     }
 }

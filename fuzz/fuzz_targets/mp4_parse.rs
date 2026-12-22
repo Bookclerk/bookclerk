@@ -3,7 +3,10 @@
 //! Store downloads reach `bookclerk-mp4` byte-for-byte, so every input is
 //! attacker-shaped. The parser and remuxer take filesystem paths, so each input
 //! is written to a per-process scratch file first; the in-memory box helpers
-//! run on the raw bytes directly.
+//! run on the raw bytes directly. An untrimmed remux is checked against the
+//! input by the oracle in `fuzz/oracles/mp4_remux.rs`, and each audio
+//! track's single-stream view by `fuzz/oracles/mp4_stream_view.rs`, both
+//! shared with the replay test.
 
 #![no_main]
 
@@ -15,6 +18,12 @@ use bookclerk_mp4::{
     track_duration_ms, CopySamples, RemuxOptions, TrimRange,
 };
 use libfuzzer_sys::fuzz_target;
+
+#[path = "../oracles/mp4_remux.rs"]
+mod oracle;
+
+#[path = "../oracles/mp4_stream_view.rs"]
+mod view_oracle;
 
 /// Largest input worth parsing; real headers fit well inside this.
 const MAX_INPUT_BYTES: usize = 64 * 1024;
@@ -59,7 +68,12 @@ fuzz_target!(|data: &[u8]| {
             start_ms: 10,
             end_ms: None,
         }),
+        track: None,
     };
-    let _ = remux_progressive(input, output, &RemuxOptions::default(), &mut CopySamples);
     let _ = remux_progressive(input, output, &trim, &mut CopySamples);
+    // Every audio track comes out whole, each in one run of `mdat`, and a
+    // track asked for by its id comes out alone.
+    oracle::check(input, output);
+    // Each audio track's single-stream view plays exactly its samples.
+    view_oracle::check(data, input, output);
 });

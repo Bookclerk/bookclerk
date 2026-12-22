@@ -16,7 +16,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     list_all_plugin_instances, load_library_row, load_observability_settings,
     load_or_create_node_identity, replace_observability_settings, ConfigActor,
     ObservabilityReplace,
@@ -438,7 +438,8 @@ pub(crate) async fn put_observability_domain(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config_authority::{control_plane_test_state, tests::enrolled};
+    use crate::config_authority::control_plane_test_state;
+    use crate::test_support::enrolled;
     use bookclerk_plugin_abi::{MetricsTemporality, ObservabilityEncoding, ObservabilitySignal};
     use http_body_util::BodyExt;
 
@@ -474,7 +475,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_domain_reads_defaults_then_applies_and_refuses_stale_writes() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let (store, _session, mut config, files) = enrolled().await;
         config.paths = Some(bookclerk_config::Paths::from_files_dir(
             files.path().to_path_buf(),
@@ -544,7 +545,7 @@ mod tests {
 
     #[tokio::test]
     async fn batches_for_instances_not_running_here_are_refused() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let (store, _session, mut config, files) = enrolled().await;
         config.paths = Some(bookclerk_config::Paths::from_files_dir(
             files.path().to_path_buf(),

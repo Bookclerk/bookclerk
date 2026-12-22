@@ -102,7 +102,7 @@ pub struct PlayerCatalogTotals {
 }
 
 /// Scoped facet groups compiled into the canonical SQL accepted by all database adapters.
-fn matching_facet_query(
+pub fn matching_facet_query(
     query: &WorkPageQuery,
     facet: WorkFacet,
     text: &str,
@@ -134,7 +134,7 @@ fn matching_facet_query(
 }
 
 /// Scoped counts and minutes of the representative acquired audio edition of each work.
-fn player_runtime_query(query: &WorkPageQuery) -> sea_orm::Select<library_work_rows::Entity> {
+pub fn player_runtime_query(query: &WorkPageQuery) -> sea_orm::Select<library_work_rows::Entity> {
     use library_work_rows::Column as W;
     // Integer SUM already has the Int64 wire type. The PostgreSQL adapter
     // lowers it to BIGINT; a further SQL INTEGER cast would narrow it.
@@ -176,7 +176,7 @@ impl LibraryStore {
         }
         self.ensure_scope_keys(query.scope.as_ref()).await?;
         let matches = matching_facet_query(query, facet, text);
-        let values = crate::control_plane::read_shrinking_with_tail(
+        let values = crate::store_support::paging::read_shrinking_with_tail(
             self.result_row_cap(),
             Some(limit),
             |_, previous: Option<&Group>, size| {
@@ -621,8 +621,8 @@ impl LibraryStore {
             return Ok((Vec::new(), total));
         }
         let select = select.order_by_desc(S::StartedAt).order_by_desc(S::Id);
-        let page = u64::try_from(crate::control_plane::result_page(self)).unwrap_or(1);
-        let rows = crate::control_plane::read_shrinking(page, Some(limit), |at, n| {
+        let page = u64::try_from(crate::store_support::paging::result_page(self)).unwrap_or(1);
+        let rows = crate::store_support::paging::read_shrinking(page, Some(limit), |at, n| {
             let select = select.clone();
             async move {
                 select
@@ -651,14 +651,12 @@ impl LibraryStore {
         let select = bookmarks::Entity::find()
             .filter(bookmarks::Column::UserId.eq(user_id))
             .order_by_asc(bookmarks::Column::CreatedAt);
-        Ok(crate::control_plane::read_paged(self, select, Some(cap))
-            .await?
-            .into_iter()
-            .map(super::playback::map_bookmark)
-            .collect())
+        Ok(
+            crate::store_support::paging::read_paged(self, select, Some(cap))
+                .await?
+                .into_iter()
+                .map(super::playback::map_bookmark)
+                .collect(),
+        )
     }
 }
-
-#[cfg(test)]
-#[path = "player_catalog_tests.rs"]
-mod tests;

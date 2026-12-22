@@ -214,7 +214,7 @@ GitHub App as [Dependabot auto-merge](#dependabot-auto-merge), not
 | `graphicaudio-api-probe.yml` | An `api-drift` issue; the `api-drift/graphicaudio` branch and pull request |
 | `chirp-api-probe.yml` | An `api-drift` issue; the `api-drift/chirp` branch and pull request |
 | `osv-remediate.yml` | Reads OSV code-scanning alerts; the `deps/osv-remediation` branch, pull request and auto-merge |
-| `cflite-batch.yml` | `fuzz-crash` issues for oracle failures; draft security advisories for crashes ([triage](fuzzing.md#fuzz-crash-triage)) |
+| `cflite-batch.yml` | Draft security advisories for crashes, oracle failures included ([triage](fuzzing.md#fuzz-crash-triage)) |
 | `osv-advisories.yml` | Reads OSV code-scanning and Dependabot alerts; draft security advisories ([verdicts](#osv-advisories)) |
 | `docs-publish.yml` | Commits and release tags on the `bookclerk-docs` repository ([docs publishing](#docs-publishing)) |
 | `merge-queue-requeue.yml` | Auto-merge on a pull request the queue removed only because a job never got a runner ([re-enqueue](ci.md#merge-queue-re-enqueue)) |
@@ -268,7 +268,9 @@ signed and attributed to the App.
    - **Dependabot alerts: read**, for `osv-advisories.yml`.
    - **Repository security advisories: read and write**, because
      `cflite-batch.yml` and `osv-advisories.yml` file draft advisories and
-     deduplicate against them.
+     deduplicate against them. The token action has no input for this
+     permission, so those steps request it through an
+     `INPUT_PERMISSION-REPOSITORY-ADVISORIES` environment variable.
    - **Metadata: read** (always granted).
    - **Projects: read and write**, as an organization permission, for
      `project-status.yml`, which adds pull requests to the organization
@@ -452,8 +454,11 @@ A bump is published only once it is known to pass:
    clear.
 2. **`verify`** calls `ci.yml` with `private-head: true`. Every CI job
    opens the sealed bundle right after checkout
-   (`.github/actions/osv-remediation-head`) and tests the bump with the
-   full suite. As in the merge queue, caches aren't saved, cargo output is
+   (`.github/actions/osv-remediation-head`), checks that the bump changes
+   only `Cargo.lock`, `package-lock.json` and `uv.lock` files, and tests it
+   with the full suite. Sealing and opening need OpenSSL 3 or later: macOS
+   jobs use Homebrew's, and other runners the first `openssl` on `PATH`
+   (on Windows that is Git's own, already 4.x). As in the merge queue, caches aren't saved, cargo output is
    quiet, and the first failed job cancels the run.
 3. **`publish`** runs only when that `CI Gate` passed. It pushes
    `deps/osv-remediation` and opens the pull request ready for review,
@@ -657,19 +662,34 @@ The verdict report records every decision:
 - the evidence behind each verdict.
 
 It never leaves the job in the clear. The `file` job sends it to the
-diagnostics collector as an `osv-advisories-report` sealed report, kept 30
-days ([ADR](../adr/sealed-ci-reports.md)). Only people with the maintain or
-admin role on the repository can read it:
+diagnostics collector as an `osv-advisories-report` sealed report
+([ADR](../adr/sealed-ci-reports.md)). Each report is a full snapshot, so
+the collector keeps only the newest one of a branch, and only while it
+needs a maintainer ([lifetimes ADR](../adr/sealed-report-lifetimes.md)):
+
+- an advisory affects a shipped artifact or still waits on call analysis;
+- a draft is open for an advisory that no longer affects anything, or
+  that no open alert on a shipped lockfile names any more (the report
+  lists those drafts so they can be closed);
+- an alert names an id OSV doesn't know, or the call analysis failed.
+
+A scan with none of those stores nothing and retires the branch's last
+report. Otherwise the new report replaces it, and is deleted after 30 days
+if no scan replaces it first. Only people with the maintain or admin role
+on the repository can read it:
 
 1. Sign in to the diagnostics dashboard and open `/sealed` (**Sealed CI
    reports**).
-2. Download the **OSV advisory verdicts** report of the run you want, and
-   unpack it with `tar -xzf <file>` in a new folder.
+2. Download the **OSV advisory verdicts** report, and unpack it with
+   `tar -xzf <file>` in a new folder.
 3. Read `report.md`.
 
 Each download is written to the dashboard's access log.
 
-Logs print counts only. A new shipped artifact, or a new lockfile, goes
+Logs print fixed lines, never counts of open alerts, affected advisories
+or filed drafts, and the upload step prints the same line whether or not the report
+was kept. Whether the web bundle and call-analysis steps ran stays
+visible, as it decides what the job builds. A new shipped artifact, or a new lockfile, goes
 into `shipped-artifacts.toml` in the pull request that adds it. Cutting the
 fix release automatically is a documented future goal, not built yet (see
 the ADR).
@@ -697,6 +717,27 @@ in step with this one, as Markdown that the website and agents read.
 - **A release's commit must be on `main`.** The build refuses a release
   whose tag names a commit the default branch doesn't contain (see
   [release tags](packaging.md#release-tags)).
+
+### The website follows each publish
+
+The website renders its docs from this repository on request and keeps the
+rendered pages in a cache that is never cleared (see
+[Caching](../../tools/site/README.md#caching) in the site's README).
+
+1. `site-deploy.yml` runs after every successful `docs-publish` run, as
+   well as on its own triggers.
+2. It asks the docs repository which commit `main` and each release tag
+   stand at and bakes those commits into the Worker.
+3. The Worker reads and caches each docs version by its baked commit, so
+   published docs appear when that deploy finishes, about a minute after
+   the publish.
+
+A deploy that starts while a publish is still running bakes the commit
+before it; the deploy that follows the publish corrects that. If
+`site-deploy` fails, the site keeps serving the docs commit of its last
+deploy until one succeeds.
+
+Any docs commit can also be read by its id, at `/docs/v/<commit>/<path>`.
 
 ### The tree
 
@@ -1238,9 +1279,11 @@ changed, through [IndexNow](https://www.indexnow.org). Bing, Yandex,
 Seznam, Naver and Yep share what it receives, so they need not wait to
 recrawl the site.
 
-It runs after each `site-deploy` and `docs-publish` run, daily, and on
-demand. A run after `docs-publish` first waits ten minutes, until the site's
-edge cache shows the published docs.
+It runs after each `site-deploy` run, daily, and on demand. A docs publish
+needs no run of its own: the site shows published docs only once
+`site-deploy` has run after it (see
+[The website follows each publish](#the-website-follows-each-publish)), and
+that deploy starts this workflow.
 
 1. It reads every URL that the live `/sitemap.xml` index lists, and gives
    each one a fingerprint: its `<lastmod>`, or a SHA-256 of the page as

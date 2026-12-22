@@ -118,7 +118,7 @@ async fn administrator(
     headers: &HeaderMap,
     fixes: bool,
 ) -> Result<Option<i64>, OverrideError> {
-    let control = fixes.then_some(bookclerk_library::control_plane::AdminControl::FixCatalog);
+    let control = fixes.then_some(bookclerk_control_plane::AdminControl::FixCatalog);
     crate::auth::library_administrator(state, headers, control)
         .await
         .map_err(|refusal| {
@@ -164,6 +164,7 @@ fn not_found(kind: EntityKind, id: &str) -> OverrideError {
 #[utoipa::path(
     put,
     path = "/api/library/listings/{id}/pin",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::SWITCHED_ADMINISTRATORS_RULE))),
     params(("id" = String, Path, description = "Listing id.")),
     request_body = PinBody,
     responses(
@@ -174,8 +175,7 @@ fn not_found(kind: EntityKind, id: &str) -> OverrideError {
         (status = 500, description = "The pin could not be written.", body = ErrorMessage, example = json!({"error": "the library could not be changed"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn put_listing_pin(
+pub(crate) async fn put_listing_pin(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -208,6 +208,7 @@ pub async fn put_listing_pin(
 #[utoipa::path(
     delete,
     path = "/api/library/listings/{id}/pin",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::SWITCHED_ADMINISTRATORS_RULE))),
     params(("id" = String, Path, description = "Listing id.")),
     responses(
         (status = 204, description = "The pin is removed."),
@@ -217,8 +218,7 @@ pub async fn put_listing_pin(
         (status = 500, description = "The pin could not be removed.", body = ErrorMessage, example = json!({"error": "the library could not be changed"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn delete_listing_pin(
+pub(crate) async fn delete_listing_pin(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -245,6 +245,7 @@ pub async fn delete_listing_pin(
 #[utoipa::path(
     get,
     path = "/api/library/conflicts",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::ADMINISTRATORS_RULE))),
     params(ConflictQuery),
     responses(
         (status = 200, description = "One page of conflicts.", body = ConflictPage),
@@ -254,8 +255,7 @@ pub async fn delete_listing_pin(
         (status = 500, description = "The conflicts could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn list_conflicts(
+pub(crate) async fn list_conflicts(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(query): Query<ConflictQuery>,
@@ -314,6 +314,7 @@ pub struct SplitJson {
 #[utoipa::path(
     post,
     path = "/api/library/works/{id}/split",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::SWITCHED_ADMINISTRATORS_RULE))),
     params(("id" = String, Path, description = "Work id.")),
     request_body = WorkSplitBody,
     responses(
@@ -326,8 +327,7 @@ pub struct SplitJson {
         (status = 500, description = "The split could not be written.", body = ErrorMessage, example = json!({"error": "the library could not be changed"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn post_work_split(
+pub(crate) async fn post_work_split(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,

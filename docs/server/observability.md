@@ -47,10 +47,35 @@ anywhere until you turn observability on and name a destination.
 | `bookclerk.invocation.duration` | Histogram, seconds | Same as `bookclerk.invocations` |
 | `http.server.request.duration` | Histogram, seconds | `http.request.method`, `http.route`, `http.response.status_code` |
 | `bookclerk.job.duration` | Histogram, seconds | `kind` (the job kind), `outcome` |
+| `bookclerk.download.duration` | Histogram, seconds | `bookclerk.plugin` (the store's plugin), `format` |
+| `bookclerk.download.size` | Histogram, bytes | `bookclerk.plugin` (the store's plugin), `format` |
 | `bookclerk.observability.dropped` | Counter | `destination`, `signal` |
 
 Built-in metric dimensions never carry personal data: no titles, paths,
 user ids or account ids.
+
+### Store downloads
+
+The two download metrics get one value for every finished store download,
+whichever plugin the store comes from. Downloads that fail or are
+cancelled are not counted.
+
+- **Duration** runs from asking the store's plugin for the book to the
+  last byte of its last file. Waiting for the plugin to be free,
+  unpacking an archive and packaging the book are not included.
+- **Size** is what arrived: the audio plus any cover and store records.
+  When a download resumes after an interruption, both metrics cover the
+  attempt that finished, not the bytes and time of earlier ones.
+- **Format** is the audio's file type as the plugin delivered it, such as
+  `mp3` or `m4b`. It is `archive` for an archive, `mixed` when a book's
+  files differ and `unknown` when Bookclerk doesn't recognise the type.
+
+> [!NOTE]
+> Audible's plugin downloads and decrypts a book itself, then hands the
+> finished file to Bookclerk. Its duration therefore includes decrypting,
+> and its size and format are those of the decrypted file. Libro.fm, Chirp
+> and GraphicAudio files arrive as the store sends them, so compare their
+> speeds with Audible's with care.
 
 ### Custom metrics
 
@@ -415,6 +440,8 @@ hour the store tidies the folder:
 1. Files older than their table's retention are deleted.
 2. When a table's live files (those no merged file replaces yet) hold
    more than its size cap, its oldest hours are deleted until they fit.
+   The files a merged file replaces go before it, and it stays while one
+   of them could not be deleted, so no row comes back.
 3. An hour's small files that are at least 15 minutes old are merged into
    one file per writer (a node's store gets a new writer each time it
    starts), and metric data points older than 7 days are rolled up to one
@@ -429,8 +456,13 @@ hour the store tidies the folder:
    under a pending name (its level followed by `p`), which no store reads
    and which replaces nothing. The store then lists the hour again: if a
    file landed that the merge didn't read, it gives up and a later pass
-   merges the hour again; otherwise it writes the file under its final
-   name and deletes the pending one. A pending file left by a store that
+   merges the hour again; if a file it read is gone, because another
+   node's store deleted it for retention or the size cap, it gives up
+   too. Otherwise it writes the file under its final
+   name and deletes the pending one, and deletes the final one as well if
+   a last look shows a file it read has gone since (unless that look came
+   10 minutes or more after the write began, when the file may have gone
+   because the merged one replaced it). A pending file left by a store that
    failed or stopped in between is deleted like a partial file (below).
    The files a merge replaces stay until a pass at least 10
    minutes after the one whose listing first showed them replaced, so a
@@ -449,7 +481,8 @@ reads the partial file, and it never replaces the files it was merging.
 The store that wrote it tries to delete it at once. If that fails, a
 pass that finds the file partial notes it, and a pass at least 10
 minutes later deletes it if it is still partial (a store that restarts
-in between starts noting again). Retention deletes a partial file on its own schedule.
+in between starts noting again, and so does a file whose reason to go
+changes). Retention deletes a partial file on its own schedule.
 
 The store keeps a copy of the files it writes and reads in a cache on
 this node's disk (`cache_mib`), so repeated queries over recent hours
@@ -552,7 +585,7 @@ The store writes each file in row groups of at most 2 MiB of records
 whose times overlap the range, so a narrow query over a large hour holds
 only those. It checks their page headers
 before it decodes them, and refuses a row group whose pages declare
-more than `query_memory_mib`. When a query ends, the
+more than 32 MiB; only the rows in range count toward `query_memory_mib`. When a query ends, the
 store hands the memory it used back to the system, so its size returns
 to what it holds between queries. An answer is at most 480 KiB, and `truncated` says when rows were
 left out.
@@ -588,7 +621,8 @@ operator, the Owner and Administrators see it in the navigation; nobody
 else can open it. A picker at the top chooses how far back it reads: 15
 minutes, an hour (the default), 6 hours, a day or 7 days.
 
-- **Explore** is the Query Builder. Pick logs, spans or metrics, what to
+- **Explore** is the Query Builder. Pick logs, spans, metrics or
+  [custom data points](#datasets), what to
   measure (a count of records, or the average, highest or sum of a number
   such as a span's duration), what splits the chart into lines (a column
   or any attribute) and filters, then choose **Run**. The chart shows one
@@ -596,7 +630,10 @@ minutes, an hour (the default), 6 hours, a day or 7 days.
   lines; smaller ones are added up as "Other", or left out of averages.
   When the answer hits its row or size limit, the chart says so and
   leaves the latest buckets it did not reach empty. Below it are the
-  newest 200 matching records. **Write your own SQL** runs any query of
+  newest 200 matching records. For custom data points, also pick one
+  dataset or every dataset; blobs and doubles are fields to filter,
+  measure and split by, and counts, sums and averages are weighted by
+  `_sample_interval`. **Write your own SQL** runs any query of
   your own over the range.
 - **Dashboards** charts the [built-in metrics](#what-is-sent): units of
   work by outcome, how long they took by kind, web requests by status
@@ -639,12 +676,18 @@ records over the queue the nodes already share:
 - A replica whose records fit its share sends them with its answer. The
   share is 40 KiB, less when more than six replicas are asked (the share
   is set before the asks go out), since all the answers together go to the store in one query (at most 256 KiB).
-- A replica holding more writes them to the folder first and says so, and
-  the asking store reads them from there.
+- A replica holding more writes them to the folder first and names the
+  files, and the asking store reads them from there after everything
+  else. If they would take the query past what it may read, it leaves
+  them out and lists that replica in `partial` instead of refusing the
+  query.
 - Each replica's part is what it held when it answered. Records it
   receives after that, even ones timed inside the query's range, are not
-  part of this query (the asking store skips the files they are written
-  to, which repeat the records already sent); the next query sees them.
+  part of this query when it sent any (the asking store skips the files
+  they are written to, which repeat the records already sent); the next
+  query sees them.
+- A replica being stopped is asked until it reports that it has stopped,
+  since it still holds records until then.
 - A replica that does not answer within 8 seconds, or fails (a page-out
   that fails answers so), is listed in the answer's `partial` field
   (`{node, reason}`), and the CLI prints a note for it. The query still

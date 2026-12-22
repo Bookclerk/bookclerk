@@ -54,6 +54,11 @@ a later change supersedes one, its **Status** says so.
 - [Edition chapters](edition-chapters.md): chapters belong to the
   edition, each source's list is a claim, and Bookclerk's aligned result
   wins unless an Administrator edits or pins.
+- [Audio streams](audio-streams.md): every audio stream of a file
+  (languages, commentary, qualities) is recorded and kept, one row per
+  stream.
+- [Cover fingerprints](cover-fingerprints.md): a 64-bit perceptual hash
+  of every processed cover, stored per image and found by band lookups.
 - [Patron scopes and linked sign-in](patron-scopes.md): which part of the
   library a Member sees, and how a linked server's permissions and
   suspensions follow one authority.
@@ -108,12 +113,18 @@ a later change supersedes one, its **Status** says so.
 - [Sealed CI reports](sealed-ci-reports.md): private output of the fuzzing
   and OSV advisory workflows goes to the diagnostics collector, encrypted
   at rest, and only repository maintainers can download it.
+- [Sealed report lifetimes](sealed-report-lifetimes.md): the collector
+  keeps a sealed CI report only while a maintainer may need it, and public
+  logs say the same thing whatever a run found.
 - [Diagnostics MCP server](diagnostics-mcp.md): agents a member approves
   read diagnostics through a read-only MCP server, with untrusted report
   text kept apart and cleaned.
 - [Series and contributor identity](entity-identity.md): a series or a
   person joins another record only through a store id or a work they
   share, never by name alone, and a store id merges what names made.
+- [Store state syncs both ways](store-personal-state.md): a patron's
+  position, finished mark, ratings and review sync with their store
+  account through a three-way merge; reviews post only when asked.
 - [Storefront feeds](storefront-feeds.md): storefronts publish ranked
   lists as feeds, a catalog-only storefront has no sign-in, and each feed
   with audiobook entries is a Discover shelf in list order (print and

@@ -21,10 +21,10 @@ use chrono::{DateTime, Duration, Utc};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 
 use super::{now_str, parse_dt, parse_dt_opt, LibraryStore};
-use crate::control_plane::{batch, read_paged};
 use crate::entities::{player_card_tokens, player_passwords, portal_sessions};
 use crate::error::{LibraryError, Result};
 use crate::models::{PortalIdentity, PortalSessionKind};
+use crate::store_support::{batch, read_paged};
 
 /// Lifetime of a player card's access token.
 pub const PLAYER_ACCESS_TTL_SECS: i64 = 60 * 60;
@@ -116,7 +116,7 @@ fn map_password(m: player_passwords::Model) -> PlayerPassword {
 }
 
 /// `text` cut to at most `max` bytes on a character boundary.
-fn truncated(text: &str, max: usize) -> &str {
+pub fn truncated(text: &str, max: usize) -> &str {
     if text.len() <= max {
         return text;
     }
@@ -590,7 +590,3 @@ impl LibraryStore {
         Ok(batch::rows_affected(&reply, 1) > 0)
     }
 }
-
-#[cfg(test)]
-#[path = "player_cards_tests.rs"]
-mod tests;

@@ -15,8 +15,10 @@ use bookclerk_tags::AudioCodec;
 
 /// Media types of whole files the worker opens: MP4 (`.m4a`/`.m4b`, AAC
 /// or ALAC), MPEG audio layers I–III, FLAC, ADTS AAC, WAV, AIFF, Core
-/// Audio Format and Ogg (Opus or Vorbis). The container is still sniffed from the bytes when the
-/// file is opened; this list only says which kinds are worth sending.
+/// Audio Format, Ogg (Opus or Vorbis), and Matroska and WebM (their
+/// default audio track). The container is still sniffed from the bytes
+/// when the file is opened; this list only says which kinds are worth
+/// sending.
 ///
 /// Builds with the `libav` feature also open WMA (ASF), raw AC-3 and
 /// E-AC-3, and AMR (raw or in 3GP).
@@ -31,12 +33,15 @@ pub const READABLE_CONTENT_TYPES: &[&str] = &[
     "audio/x-caf",
     "audio/ogg",
     "audio/opus",
+    "audio/x-matroska",
+    "audio/webm",
 ];
 
 /// Media types of whole files the worker opens: MP4 (`.m4a`/`.m4b`, AAC,
 /// ALAC or E-AC-3), MPEG audio layers I–III, FLAC, ADTS AAC, WAV, AIFF,
-/// Core Audio Format, Ogg (Opus or Vorbis), and through FFmpeg WMA (ASF),
-/// raw AC-3 and E-AC-3, and AMR (raw or in 3GP). The container is still
+/// Core Audio Format, Ogg (Opus or Vorbis), Matroska and WebM (their
+/// default audio track), and through FFmpeg WMA (ASF), raw AC-3 and
+/// E-AC-3, and AMR (raw or in 3GP). The container is still
 /// sniffed from the bytes when the file is opened; this list only says
 /// which kinds are worth sending.
 #[cfg(feature = "libav")]
@@ -50,6 +55,8 @@ pub const READABLE_CONTENT_TYPES: &[&str] = &[
     "audio/x-caf",
     "audio/ogg",
     "audio/opus",
+    "audio/x-matroska",
+    "audio/webm",
     "audio/x-ms-wma",
     "audio/ac3",
     "audio/eac3",
@@ -197,7 +204,9 @@ mod tests {
         assert!(reads_content_type("audio/flac"));
         assert!(reads_content_type("Audio/MP4; codecs=mp4a.40.2"));
         assert!(reads_content_type("audio/ogg"));
-        assert!(!reads_content_type("audio/x-matroska"));
+        assert!(reads_content_type("audio/x-matroska"));
+        assert!(reads_content_type("audio/webm"));
+        assert!(!reads_content_type("video/quicktime"));
         assert_eq!(
             reads_content_type("audio/x-ms-wma"),
             cfg!(feature = "libav")

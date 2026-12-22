@@ -10,11 +10,15 @@
 use std::cell::Cell;
 
 use crate::cache::{Miss, Source, Step};
-use crate::text::{latin1, utf16be, utf8, RecordBuilder};
+use crate::text::{latin1, usable_language, utf16be, utf8, RecordBuilder};
 use crate::{
-    AacProfile, AudioCodec, AudioFormat, ByteSpan, ChapterSource, Container, Duration,
-    DurationPrecision, TagError, TagField, TagRecord, MAX_CHAPTERS,
+    AacProfile, AudioCodec, AudioFormat, AudioStream, ByteSpan, ChapterSource, Container, Duration,
+    DurationPrecision, StreamRole, TagError, TagField, TagRecord, MAX_CHAPTERS,
 };
+
+/// The role scheme of `kind` boxes this reader understands (ISO/IEC
+/// 23009-1, the MPEG-DASH role scheme).
+const DASH_ROLE_SCHEME: &[u8] = b"urn:mpeg:dash:role:2011";
 
 /// Container name in errors.
 const NAME: &str = "MP4";
@@ -139,12 +143,32 @@ impl<'a> Walker<'_, 'a> {
 struct Track {
     /// `tkhd` track id.
     id: u32,
+    /// `tkhd` flag `track_enabled`.
+    enabled: bool,
+    /// `tkhd` alternate group; 0 for none.
+    alt_group: u16,
+    /// `tkhd` duration, in the movie's timescale, after edits; `None` when
+    /// the header says it is unknown.
+    movie_duration: Option<u64>,
     /// `hdlr` handler type.
     handler: [u8; 4],
     /// `mdhd` timescale.
     timescale: u32,
+    /// `mdhd` duration, in [`Self::timescale`] units; `None` when unknown.
+    media_duration: Option<u64>,
+    /// `mdhd` ISO 639-2/T language, unpacked.
+    language: Option<String>,
+    /// `elng` extended (BCP 47) language, which wins over the `mdhd` one.
+    extended_language: Option<String>,
+    /// The track's name, from `udta/name`.
+    name: Option<String>,
+    /// The role `udta/kind` names in the MPEG-DASH role scheme.
+    role: Option<StreamRole>,
     /// Track ids named by `tref/chap`.
     chapter_refs: Vec<u32>,
+    /// Whether optional metadata (`udta`, `elng`) was too large to read
+    /// and was skipped.
+    skipped: bool,
     /// The `stbl` box, read only for text tracks.
     stbl: Option<BoxHeader>,
 }
@@ -172,9 +196,14 @@ fn read_moov(walker: &Walker<'_, '_>, moov: &BoxHeader) -> Step<TagRecord> {
     let mut builder = RecordBuilder::new(Container::Mp4);
     let mut tracks = Vec::new();
     let mut nero = Vec::new();
+    let mut movie_timescale = 0;
     for child in walker.children(moov.body(), moov.offset + moov.size)? {
         match &child.kind {
-            b"mvhd" => builder.duration = mvhd_duration(walker.body(&child, MAX_SMALL_BOX)?),
+            b"mvhd" => {
+                let body = walker.body(&child, MAX_SMALL_BOX)?;
+                builder.duration = mvhd_duration(body);
+                movie_timescale = mvhd_timescale(body).unwrap_or_default();
+            }
             b"trak" => tracks.push(read_trak(walker, &child)?),
             b"udta" => {
                 let body = src.bytes(child.body(), child.body_len(), NAME)?;
@@ -196,9 +225,23 @@ fn read_moov(walker: &Walker<'_, '_>, moov: &BoxHeader) -> Step<TagRecord> {
         }
     }
 
-    let (codec, format) = audio_stream(walker, &tracks)?;
-    builder.codec = codec;
-    builder.format = format;
+    for (index, track) in tracks
+        .iter()
+        .filter(|track| &track.handler == b"soun")
+        .enumerate()
+    {
+        // The first audio track's tables are walked to `stsd`; another's
+        // `stsd` is read only where it belongs, first, so many tracks
+        // cannot spend the read budget on padding.
+        let description = match track.stbl.as_ref() {
+            Some(stbl) => sample_description(walker, stbl, index > 0)?,
+            None => Description::default(),
+        };
+        if track.skipped {
+            builder.mark_truncated();
+        }
+        builder.stream(audio_stream(track, description, movie_timescale));
+    }
     read_chapter_track(walker, &tracks, moov, &mut builder)?;
     if !builder.has_chapters() {
         for (start_ms, title) in &nero {
@@ -216,8 +259,16 @@ fn read_trak(walker: &Walker<'_, '_>, trak: &BoxHeader) -> Step<Track> {
         match &child.kind {
             b"tkhd" => {
                 let body = walker.body(&child, MAX_SMALL_BOX)?;
-                let at = if body.first() == Some(&1) { 20 } else { 12 };
-                track.id = be32(body, at).unwrap_or_default();
+                read_tkhd(body, &mut track);
+            }
+            b"udta" => {
+                // Optional: too large to read is skipped, not a broken file.
+                if child.body_len() > MAX_SMALL_BOX {
+                    track.skipped = true;
+                } else {
+                    let body = walker.body(&child, MAX_SMALL_BOX)?;
+                    read_track_udta(body, &mut track);
+                }
             }
             b"tref" => {
                 let body = walker.body(&child, MAX_SMALL_BOX)?;
@@ -234,8 +285,17 @@ fn read_trak(walker: &Walker<'_, '_>, trak: &BoxHeader) -> Step<Track> {
                     match &part.kind {
                         b"mdhd" => {
                             let body = walker.body(&part, MAX_SMALL_BOX)?;
-                            let at = if body.first() == Some(&1) { 20 } else { 12 };
-                            track.timescale = be32(body, at).unwrap_or_default();
+                            read_mdhd(body, &mut track);
+                        }
+                        b"elng" if part.body_len() > MAX_SMALL_BOX => track.skipped = true,
+                        b"elng" => {
+                            // Version and flags, then a NUL-terminated tag.
+                            let body = walker.body(&part, MAX_SMALL_BOX)?;
+                            track.extended_language = body
+                                .get(4..)
+                                .map(|tag| tag.split(|&b| b == 0).next().unwrap_or_default())
+                                .map(latin1)
+                                .filter(|tag| !tag.is_empty());
                         }
                         b"hdlr" => {
                             let body = walker.body(&part, MAX_SMALL_BOX)?;
@@ -260,26 +320,180 @@ fn read_trak(walker: &Walker<'_, '_>, trak: &BoxHeader) -> Step<Track> {
     Ok(track)
 }
 
-/// The encoding and format of the first audio track, from the first sample
-/// entry in its `stsd`.
+/// What a track's sample description states: the encoding, the format
+/// and the average bitrate.
+#[derive(Debug, Default)]
+struct Description {
+    /// The encoding of the first sample entry, when the reader knows it.
+    codec: Option<AudioCodec>,
+    /// Channels, sample rate and AAC profile.
+    format: AudioFormat,
+    /// The average bitrate in bits per second the entry states (`esds` or
+    /// `btrt`); `None` when it states none or zero.
+    avg_bitrate: Option<u32>,
+}
+
+/// The [`AudioStream`] of the audio track `track`, whose sample
+/// description says `description`, in a movie of timescale
+/// `movie_timescale`.
+fn audio_stream(track: &Track, description: Description, movie_timescale: u32) -> AudioStream {
+    // The track header's duration is in the movie's timescale and after
+    // edits, so it is what a player plays; the media duration is the
+    // fallback.
+    // A candidate out of range (zero, or past what the record allows)
+    // gives way to the other.
+    let usable = |ms: &u64| (1..=crate::MAX_DURATION_MS).contains(ms);
+    let duration = track
+        .movie_duration
+        .and_then(|units| ticks_ms(units, movie_timescale))
+        .filter(usable)
+        .or_else(|| {
+            track
+                .media_duration
+                .and_then(|units| ticks_ms(units, track.timescale))
+                .filter(usable)
+        })
+        .map(|ms| Duration {
+            ms,
+            precision: DurationPrecision::Exact,
+        });
+    AudioStream {
+        track_ref: u64::from(track.id),
+        // An unusable extended tag gives way to the packed code.
+        language: track
+            .extended_language
+            .clone()
+            .filter(|tag| usable_language(tag))
+            .or_else(|| track.language.clone()),
+        name: track.name.clone(),
+        role: track.role.unwrap_or(StreamRole::Main),
+        is_default: track.enabled,
+        alt_group: Some(track.alt_group),
+        codec: description.codec,
+        format: description.format,
+        bitrate_kbps: description.avg_bitrate.map(|bits| bits.div_ceil(1000)),
+        duration,
+        chapters: Vec::new(),
+        plays_file_chapters: false,
+    }
+}
+
+/// `units` ticks of a `timescale` clock in milliseconds; `None` for a zero
+/// timescale or a value too large to be real.
+fn ticks_ms(units: u64, timescale: u32) -> Option<u64> {
+    if timescale == 0 {
+        return None;
+    }
+    u64::try_from(u128::from(units) * 1000 / u128::from(timescale)).ok()
+}
+
+/// Reads the id, enabled flag, alternate group and duration from a `tkhd`
+/// body (version 0 or 1).
+fn read_tkhd(body: &[u8], track: &mut Track) {
+    let wide = body.first() == Some(&1);
+    track.enabled = body.get(3).is_some_and(|flags| flags & 0x01 != 0);
+    let (id_at, duration, group_at) = if wide {
+        (20, be64(body, 28).filter(|&d| d != u64::MAX), 46)
+    } else {
+        (
+            12,
+            be32(body, 20).filter(|&d| d != u32::MAX).map(u64::from),
+            34,
+        )
+    };
+    track.id = be32(body, id_at).unwrap_or_default();
+    track.movie_duration = duration;
+    track.alt_group = body
+        .get(group_at..group_at + 2)
+        .and_then(|bytes| <[u8; 2]>::try_from(bytes).ok())
+        .map(u16::from_be_bytes)
+        .unwrap_or_default();
+}
+
+/// Reads the timescale, duration and language from an `mdhd` body
+/// (version 0 or 1).
+fn read_mdhd(body: &[u8], track: &mut Track) {
+    let wide = body.first() == Some(&1);
+    let (timescale_at, duration, language_at) = if wide {
+        (20, be64(body, 24).filter(|&d| d != u64::MAX), 32)
+    } else {
+        (
+            12,
+            be32(body, 16).filter(|&d| d != u32::MAX).map(u64::from),
+            20,
+        )
+    };
+    track.timescale = be32(body, timescale_at).unwrap_or_default();
+    track.media_duration = duration;
+    track.language = body
+        .get(language_at..language_at + 2)
+        .and_then(|bytes| <[u8; 2]>::try_from(bytes).ok())
+        .and_then(|packed| packed_language(u16::from_be_bytes(packed)));
+}
+
+/// The ISO 639-2/T code packed in an `mdhd` language field: three
+/// five-bit letters, each offset by 0x60. `None` for a field that is not
+/// three lowercase letters (QuickTime's older numeric codes included).
+fn packed_language(packed: u16) -> Option<String> {
+    let letters = [10u16, 5, 0].map(|shift| ((packed >> shift) & 0x1F) + 0x60);
+    letters
+        .iter()
+        .all(|&letter| (u16::from(b'a')..=u16::from(b'z')).contains(&letter))
+        .then(|| {
+            letters
+                .iter()
+                .filter_map(|&letter| char::from_u32(u32::from(letter)))
+                .collect()
+        })
+}
+
+/// Reads a track's `udta`: its `name` and its MPEG-DASH `kind`.
+fn read_track_udta(body: &[u8], track: &mut Track) {
+    for (kind, _, item) in slice_children(body) {
+        match &kind {
+            b"name" => {
+                let text = utf8(item.split(|&b| b == 0).next().unwrap_or_default());
+                track.name = Some(text).filter(|name| !name.trim().is_empty());
+            }
+            b"kind" => {
+                // Version and flags, then the scheme URI and its value,
+                // each NUL-terminated.
+                let mut fields = item.get(4..).unwrap_or_default().split(|&b| b == 0);
+                if fields.next() == Some(DASH_ROLE_SCHEME) {
+                    track.role = fields.next().map(dash_role);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The [`StreamRole`] an MPEG-DASH role value names. `main` and
+/// `alternate` are readings; a value this reader does not know is
+/// [`StreamRole::Other`].
+fn dash_role(value: &[u8]) -> StreamRole {
+    match value {
+        b"main" | b"alternate" => StreamRole::Main,
+        b"dub" => StreamRole::Dub,
+        b"commentary" => StreamRole::Commentary,
+        b"description" => StreamRole::Description,
+        _ => StreamRole::Other,
+    }
+}
+
+/// The encoding, format and bitrate of a track's first sample entry, from
+/// the `stsd` in its `stbl`.
 ///
 /// # Returns
 ///
-/// No codec when there is no audio track, its `stsd` is missing, empty or
-/// larger than a sample description can honestly be, or the entry is of a
-/// type the reader does not know; the format is then unknown too.
-fn audio_stream(
+/// No codec when the `stsd` is missing, empty or larger than a sample
+/// description can honestly be, or the entry is of a type the reader does
+/// not know; the format and bitrate are then unknown too.
+fn sample_description(
     walker: &Walker<'_, '_>,
-    tracks: &[Track],
-) -> Step<(Option<AudioCodec>, AudioFormat)> {
-    let unknown = (None, AudioFormat::default());
-    let Some(stbl) = tracks
-        .iter()
-        .find(|track| &track.handler == b"soun")
-        .and_then(|track| track.stbl.as_ref())
-    else {
-        return Ok(unknown);
-    };
+    stbl: &BoxHeader,
+    first_only: bool,
+) -> Step<Description> {
     // Walked one header at a time and stopped at `stsd`, which comes first:
     // the tables after it are megabytes apart in a long book, and reading
     // their headers would cost a fetch each.
@@ -288,11 +502,14 @@ fn audio_stream(
     while end.saturating_sub(at) >= 8 {
         let child = walker.header(at, end)?;
         if &child.kind != b"stsd" {
+            if first_only {
+                return Ok(Description::default());
+            }
             at = child.offset + child.size;
             continue;
         }
         if child.body_len() > MAX_SMALL_BOX {
-            return Ok(unknown);
+            return Ok(Description::default());
         }
         // Version and flags, the entry count, then the first entry: its
         // size and its four-character type.
@@ -304,7 +521,7 @@ fn audio_stream(
             .filter(|_| entries > 0)
             .and_then(AudioCodec::from_sample_entry);
         let Some(codec) = codec else {
-            return Ok(unknown);
+            return Ok(Description::default());
         };
         let entry_len = be32(body, 8)
             .and_then(|len| usize::try_from(len).ok())
@@ -313,9 +530,13 @@ fn audio_stream(
             .get(8..)
             .map(|rest| rest.get(..entry_len).unwrap_or(rest))
             .unwrap_or_default();
-        return Ok((Some(codec), sample_entry_format(codec, entry)));
+        return Ok(Description {
+            codec: Some(codec),
+            format: sample_entry_format(codec, entry),
+            avg_bitrate: sample_entry_bitrate(entry),
+        });
     }
-    Ok(unknown)
+    Ok(Description::default())
 }
 
 /// What an audio sample entry (header included) states about its stream.
@@ -397,6 +618,22 @@ fn sample_entry_format(codec: AudioCodec, entry: &[u8]) -> AudioFormat {
 /// The decoder-specific info (for AAC, the `AudioSpecificConfig`) inside
 /// an `esds` box's `ES_Descriptor`, the box's version and flags stripped.
 fn decoder_specific_info(es: &[u8]) -> Option<&[u8]> {
+    // Object type, stream type, buffer size and two bit rates, then the
+    // nested descriptors.
+    let mut nested = decoder_config(es)?.get(13..)?;
+    while !nested.is_empty() {
+        let (tag, info, after) = descriptor(nested)?;
+        if tag == 0x05 {
+            return Some(info);
+        }
+        nested = after;
+    }
+    None
+}
+
+/// The body of the `DecoderConfigDescriptor` inside an `esds` box's
+/// `ES_Descriptor`, the box's version and flags stripped.
+fn decoder_config(es: &[u8]) -> Option<&[u8]> {
     let (tag, body, _) = descriptor(es)?;
     if tag != 0x03 {
         return None;
@@ -417,20 +654,45 @@ fn decoder_specific_info(es: &[u8]) -> Option<&[u8]> {
     while !rest.is_empty() {
         let (tag, inner, after) = descriptor(rest)?;
         if tag == 0x04 {
-            // Object type, stream type, buffer size and two bit rates.
-            let mut nested = inner.get(13..)?;
-            while !nested.is_empty() {
-                let (tag, info, after) = descriptor(nested)?;
-                if tag == 0x05 {
-                    return Some(info);
-                }
-                nested = after;
-            }
-            return None;
+            return Some(inner);
         }
         rest = after;
     }
     None
+}
+
+/// The average bitrate in bits per second an audio sample entry (header
+/// included) states: its `btrt` box, else its `esds` decoder
+/// configuration. `None` when neither states a non-zero one.
+fn sample_entry_bitrate(entry: &[u8]) -> Option<u32> {
+    let children_at = match entry.get(16..18) {
+        Some([0, 0]) => 36,
+        Some([0, 1]) => 52,
+        _ => return None,
+    };
+    let children = slice_children(entry.get(children_at..)?);
+    let child = |kind: &[u8; 4]| {
+        children
+            .iter()
+            .find(|(found, _, _)| found == kind)
+            .map(|(_, _, body)| *body)
+    };
+    // `btrt`: buffer size, maximum rate, average rate.
+    let from_btrt = child(b"btrt").and_then(|btrt| be32(btrt, 8));
+    // The decoder configuration: object type, stream type, a 24-bit buffer
+    // size, the maximum rate, then the average.
+    let from_esds = || {
+        child(b"esds")
+            .and_then(|esds| esds.get(4..))
+            .and_then(decoder_config)
+            .and_then(|config| be32(config, 9))
+    };
+    // A rate out of range (zero, or past what the record keeps) gives way
+    // to the other.
+    let usable = |bits: &u32| (1..=crate::MAX_STREAM_BITRATE_KBPS).contains(&bits.div_ceil(1000));
+    from_btrt
+        .filter(usable)
+        .or_else(|| from_esds().filter(usable))
 }
 
 /// One MPEG-4 descriptor at the start of `bytes`: its tag, its body, and
@@ -448,6 +710,23 @@ fn descriptor(bytes: &[u8]) -> Option<(u8, &[u8], &[u8])> {
         }
     }
     None
+}
+
+/// `format` with what an MPEG-4 `AudioSpecificConfig` states applied: the
+/// AAC profile, and the rate and channels where it names them. A config
+/// that does not parse leaves `format` as it is.
+pub(crate) fn aac_format(asc: &[u8], mut format: AudioFormat) -> AudioFormat {
+    let Some(config) = AudioSpecificConfig::parse(asc) else {
+        return format;
+    };
+    format.aac_profile = AacProfile::from_object_type(config.object_type);
+    format.sample_rate_hz = config.sample_rate_hz.or(format.sample_rate_hz);
+    format.channels = config.channels.or(format.channels);
+    // Parametric stereo plays a mono core as stereo.
+    if format.aac_profile == Some(AacProfile::HeV2) {
+        format.channels = format.channels.map(|channels| channels.max(2));
+    }
+    format
 }
 
 /// The fields of an MPEG-4 `AudioSpecificConfig` a library cares about.
@@ -594,8 +873,12 @@ impl<'a> Bits<'a> {
     }
 }
 
-/// Reads the chapter titles from the text track the audio track's
-/// `tref/chap` names.
+/// Reads the chapter titles from the text track the audio tracks'
+/// `tref/chap` names: the first one named is the file-wide list. In a
+/// file of several audio tracks, each one that names a text track also
+/// gets that track's list as its own ([`AudioStream::chapters`]), the
+/// file-wide one included, so a reader can tell which stream's timeline
+/// the file-wide list was measured on.
 ///
 /// A track whose samples point into `moov` itself is broken (its media was
 /// cut off when `moov` was rewritten), so it is ignored and the Nero list,
@@ -606,28 +889,98 @@ fn read_chapter_track(
     moov: &BoxHeader,
     builder: &mut RecordBuilder,
 ) -> Step<()> {
-    let src = walker.src;
-    let Some(text) = tracks
+    let text_track = |id: &u32| {
+        tracks
+            .iter()
+            .find(|track| track.id == *id && track.id != 0 && &track.handler == b"text")
+    };
+    let Some(wide) = tracks
         .iter()
         .flat_map(|track| track.chapter_refs.iter())
-        .find_map(|id| {
-            tracks
-                .iter()
-                .find(|track| track.id == *id && track.id != 0 && &track.handler == b"text")
-        })
+        .find_map(text_track)
     else {
         return Ok(());
     };
-    let Some(stbl) = text.stbl else {
+    let wide_chapters = text_chapters(walker, wide, moov, builder)?;
+    if let Some(chapters) = &wide_chapters {
+        for (start_ms, title) in chapters {
+            builder.chapter(*start_ms, title);
+        }
+        builder.chapter_source(ChapterSource::Mp4Track);
+    }
+    let audio: Vec<&Track> = tracks
+        .iter()
+        .filter(|track| &track.handler == b"soun")
+        .collect();
+    if audio.len() < 2 {
         return Ok(());
+    }
+    // Each text track is read once, however many streams name it.
+    let mut read: Vec<(u32, Option<TextChapters>)> = vec![(wide.id, wide_chapters)];
+    // The audio track ids already given chapters: a later track repeating
+    // one was dropped by the record (the first stands), like one past the
+    // cap, and neither has its text track read.
+    let mut admitted: Vec<u32> = Vec::new();
+    for stream in audio {
+        if admitted.contains(&stream.id) || !builder.holds_stream(u64::from(stream.id)) {
+            continue;
+        }
+        admitted.push(stream.id);
+        let Some(own) = stream.chapter_refs.iter().find_map(text_track) else {
+            continue;
+        };
+        if own.id == wide.id {
+            // The file-wide list is this stream's: it is marked, not copied.
+            if read[0]
+                .1
+                .as_ref()
+                .is_some_and(|chapters| !chapters.is_empty())
+            {
+                builder.stream_plays_file_chapters(u64::from(stream.id));
+            }
+            continue;
+        }
+        if !read.iter().any(|(id, _)| *id == own.id) {
+            let chapters = text_chapters(walker, own, moov, builder)?;
+            read.push((own.id, chapters));
+        }
+        let Some((_, Some(chapters))) = read.iter().find(|(id, _)| *id == own.id) else {
+            continue;
+        };
+        for (start_ms, title) in chapters {
+            builder.stream_chapter(u64::from(stream.id), *start_ms, title);
+        }
+    }
+    Ok(())
+}
+
+/// A chapter text track's chapters: `(start ms, title)` in sample order.
+type TextChapters = Vec<(u64, String)>;
+
+/// The chapters a chapter text track holds: `(start ms, title)` in sample
+/// order, or `None` when the track has no usable tables or is broken.
+///
+/// # Errors
+///
+/// A sample that runs past the end of the file is malformed; a span not
+/// yet read is a cache miss.
+fn text_chapters(
+    walker: &Walker<'_, '_>,
+    text: &Track,
+    moov: &BoxHeader,
+    builder: &mut RecordBuilder,
+) -> Step<Option<TextChapters>> {
+    let src = walker.src;
+    let Some(stbl) = text.stbl else {
+        return Ok(None);
     };
     if text.timescale == 0 {
-        return Ok(());
+        return Ok(None);
     }
     let tables = walker.body(&stbl, MAX_TEXT_STBL)?;
     let Some(samples) = SampleTable::parse(tables) else {
         builder.mark_truncated();
-        return Ok(());
+        return Ok(None);
     };
     let spans: Vec<ByteSpan> = samples
         .samples
@@ -645,21 +998,21 @@ fn read_chapter_track(
         .iter()
         .any(|span| span.offset < moov_end && span.end().is_some_and(|end| end > moov.offset))
     {
-        return Ok(());
+        return Ok(None);
     }
     let bodies = src.many(&spans, NAME)?;
     builder.region(stbl.span());
+    let mut chapters = Vec::with_capacity(spans.len());
     for ((span, body), &(_, _, start)) in spans.iter().zip(&bodies).zip(&samples.samples) {
         builder.region(*span);
         let start_ms = u128::from(start) * 1000 / u128::from(text.timescale);
         let start_ms = u64::try_from(start_ms).unwrap_or(u64::MAX);
-        builder.chapter(start_ms, &sample_text(body));
+        chapters.push((start_ms, sample_text(body)));
     }
     if samples.truncated {
         builder.mark_truncated();
     }
-    builder.chapter_source(ChapterSource::Mp4Track);
-    Ok(())
+    Ok(Some(chapters))
 }
 
 /// A chapter track's samples: `(file offset, length, start in track ticks)`.
@@ -855,6 +1208,12 @@ fn mvhd_duration(body: &[u8]) -> Option<Duration> {
         ms: u64::try_from(ms).ok()?,
         precision: DurationPrecision::Exact,
     })
+}
+
+/// The movie's timescale from an `mvhd` body; `None` when it is zero.
+fn mvhd_timescale(body: &[u8]) -> Option<u32> {
+    let at = if body.first() == Some(&1) { 20 } else { 12 };
+    be32(body, at).filter(|&timescale| timescale > 0)
 }
 
 /// Nero `chpl` chapters: `(start ms, title)`.
@@ -1074,6 +1433,341 @@ pub(crate) mod tests {
     use crate::reader::tests::drive;
     use crate::{read_all, PictureFormat};
 
+    /// A track of [`crate::fixtures::multitrack_m4b`] with plain values.
+    fn track(id: u32, language: [u8; 3]) -> crate::fixtures::FixtureTrack {
+        crate::fixtures::FixtureTrack {
+            id,
+            enabled: false,
+            alt_group: 0,
+            language,
+            extended_language: None,
+            name: None,
+            dash_role: None,
+            duration_ms: 60_000,
+            btrt_bits: None,
+        }
+    }
+
+    #[test]
+    fn every_audio_track_is_a_stream_with_its_language_and_role() {
+        use crate::fixtures::FixtureTrack;
+        let file = crate::fixtures::multitrack_m4b(&[
+            FixtureTrack {
+                alt_group: 1,
+                name: Some("English"),
+                btrt_bits: Some(63_500),
+                ..track(1, *b"eng")
+            },
+            FixtureTrack {
+                enabled: true,
+                alt_group: 1,
+                extended_language: Some("de-AT"),
+                dash_role: Some("dub"),
+                duration_ms: 72_500,
+                ..track(2, *b"deu")
+            },
+            FixtureTrack {
+                dash_role: Some("commentary"),
+                ..track(3, *b"und")
+            },
+        ]);
+        let record = read_all(&file).expect("record");
+        record
+            .validate(u64::try_from(file.len()).expect("len"))
+            .expect("valid");
+        assert_eq!(drive(&file).expect("driven"), record);
+        let [en, de, extra] = [&record.streams[0], &record.streams[1], &record.streams[2]];
+        // The enabled track is the default.
+        assert!(!en.is_default && de.is_default && !extra.is_default);
+        assert_eq!(record.default_stream(), Some(de));
+        assert_eq!(
+            (en.track_ref, en.language.as_deref(), en.name.as_deref()),
+            (1, Some("eng"), Some("English"))
+        );
+        // `elng` wins over the packed code; `und` says nothing.
+        assert_eq!(de.language.as_deref(), Some("de-AT"));
+        assert_eq!(extra.language, None);
+        assert_eq!(
+            [en.role, de.role, extra.role],
+            [StreamRole::Main, StreamRole::Dub, StreamRole::Commentary]
+        );
+        assert_eq!([en.alt_group, extra.alt_group], [Some(1), None]);
+        assert_eq!(en.bitrate_kbps, Some(64));
+        assert_eq!(de.duration.map(|d| d.ms), Some(72_500));
+        assert_eq!(en.codec, Some(AudioCodec::Aac));
+        assert_eq!(en.format.aac_profile, Some(AacProfile::Lc));
+        assert_eq!(record.duration.map(|d| d.ms), Some(72_500));
+    }
+
+    #[test]
+    fn an_unusable_extended_language_or_long_name_keeps_what_is_usable() {
+        let long: &'static str = Box::leak(
+            "n".repeat(crate::MAX_STREAM_NAME_BYTES + 1)
+                .into_boxed_str(),
+        );
+        let file = crate::fixtures::multitrack_m4b(&[
+            crate::fixtures::FixtureTrack {
+                extended_language: Some("en US"),
+                ..track(1, *b"eng")
+            },
+            crate::fixtures::FixtureTrack {
+                name: Some(long),
+                ..track(2, *b"deu")
+            },
+        ]);
+        let record = read_all(&file).expect("record");
+        assert_eq!(record.streams[0].language.as_deref(), Some("eng"));
+        assert_eq!(
+            record.streams[1].name.as_deref().map(str::len),
+            Some(crate::MAX_STREAM_NAME_BYTES)
+        );
+        assert!(record.truncated, "a cut name marks the record");
+    }
+
+    #[test]
+    fn a_file_whose_tracks_are_all_disabled_defaults_to_the_first() {
+        let file = crate::fixtures::multitrack_m4b(&[track(4, *b"eng"), track(5, *b"fra")]);
+        let record = read_all(&file).expect("record");
+        assert_eq!(record.default_stream().map(|s| s.track_ref), Some(4));
+    }
+
+    #[test]
+    fn a_track_with_a_chapter_track_of_its_own_keeps_its_chapters() {
+        let english: &[(&str, u32)] = &[("Opening", 0), ("One", 30_000)];
+        let german: &[(&str, u32)] = &[("Anfang", 0), ("Eins", 32_500), ("Zwei", 50_000)];
+        let file = crate::fixtures::multitrack_m4b_with_chapters(
+            &[track(1, *b"eng"), track(2, *b"deu"), track(3, *b"fra")],
+            &[(1, english), (2, german)],
+        );
+        let record = read_all(&file).expect("record");
+        record
+            .validate(u64::try_from(file.len()).expect("len"))
+            .expect("valid");
+        let titles = |list: &[crate::Chapter]| {
+            list.iter()
+                .map(|c| (c.title.clone(), c.start_ms))
+                .collect::<Vec<_>>()
+        };
+        // The first list named is the file's own, and the English track is
+        // marked as playing it (not given a copy); the German track keeps
+        // its own; the French track names none.
+        assert_eq!(
+            titles(&record.chapters),
+            vec![("Opening".to_string(), 0), ("One".to_string(), 30_000)]
+        );
+        assert_eq!(record.chapter_source, Some(ChapterSource::Mp4Track));
+        assert!(record.streams[0].chapters.is_empty());
+        assert!(record.streams[0].plays_file_chapters);
+        assert!(!record.streams[1].plays_file_chapters);
+        assert_eq!(
+            titles(&record.streams[1].chapters),
+            vec![
+                ("Anfang".to_string(), 0),
+                ("Eins".to_string(), 32_500),
+                ("Zwei".to_string(), 50_000)
+            ]
+        );
+        assert!(record.streams[2].chapters.is_empty());
+        assert!(!record.streams[2].plays_file_chapters);
+
+        // German first: the file-wide list is German's, and English keeps
+        // its own.
+        let file = crate::fixtures::multitrack_m4b_with_chapters(
+            &[track(1, *b"deu"), track(2, *b"eng")],
+            &[(1, german), (2, english)],
+        );
+        let record = read_all(&file).expect("record");
+        assert_eq!(titles(&record.chapters)[0].0, "Anfang");
+        assert!(record.streams[0].plays_file_chapters);
+        assert_eq!(titles(&record.streams[1].chapters)[0].0, "Opening");
+        // One audio track: the file-wide list alone, nothing duplicated.
+        let file =
+            crate::fixtures::multitrack_m4b_with_chapters(&[track(1, *b"eng")], &[(1, english)]);
+        let record = read_all(&file).expect("record");
+        assert_eq!(record.chapters.len(), 2);
+        assert!(record.streams.iter().all(|s| s.chapters.is_empty()));
+        assert!(record.streams.iter().all(|s| !s.plays_file_chapters));
+    }
+
+    #[test]
+    fn tracks_naming_one_chapter_track_all_play_the_file_wide_list() {
+        let list: &[(&str, u32)] = &[("Opening", 0), ("One", 30_000)];
+        let file = crate::fixtures::multitrack_m4b_sharing_chapters(
+            &[track(1, *b"eng"), track(2, *b"deu")],
+            list,
+        );
+        let record = read_all(&file).expect("record");
+        record
+            .validate(u64::try_from(file.len()).expect("len"))
+            .expect("valid");
+        assert_eq!(record.chapters.len(), 2);
+        assert!(record
+            .streams
+            .iter()
+            .all(|s| s.plays_file_chapters && s.chapters.is_empty()));
+    }
+
+    #[test]
+    fn two_long_timelines_both_fit_when_the_file_wide_one_is_not_copied() {
+        // 1500 chapters each: 3000 in all, under the 4096 limit, so long
+        // as the file-wide list counts once.
+        let names: Vec<String> = (0..1500).map(|n| format!("C{n}")).collect();
+        let list: Vec<(&str, u32)> = names
+            .iter()
+            .zip(0u32..)
+            .map(|(name, n)| (name.as_str(), n * 10))
+            .collect();
+        let file = crate::fixtures::multitrack_m4b_with_chapters(
+            &[track(1, *b"eng"), track(2, *b"deu")],
+            &[(1, &list), (2, &list)],
+        );
+        let record = read_all(&file).expect("record");
+        record
+            .validate(u64::try_from(file.len()).expect("len"))
+            .expect("valid");
+        assert_eq!(record.chapters.len(), 1500);
+        assert!(record.streams[0].plays_file_chapters);
+        assert_eq!(record.streams[1].chapters.len(), 1500);
+        assert!(!record.truncated);
+    }
+
+    #[test]
+    fn a_stream_past_the_cap_has_its_chapter_track_left_unread() {
+        // One more audio track than a record holds; the last one's chapter
+        // track points past the end of the file, which would fail the read
+        // if it were read at all.
+        let tracks: Vec<_> = (1..=u32::try_from(crate::MAX_STREAMS + 1).expect("few"))
+            .map(|id| track(id, *b"eng"))
+            .collect();
+        let last = tracks.last().expect("tracks").id;
+        let list: &[(&str, u32)] = &[("One", 0), ("Two", 500)];
+        let mut file = crate::fixtures::multitrack_m4b_with_chapters(
+            &tracks,
+            &[(1, list), (last, &[("Lost", 0)])],
+        );
+        let stco: Vec<usize> = file
+            .windows(4)
+            .enumerate()
+            .filter(|(_, name)| *name == b"stco")
+            .map(|(at, _)| at)
+            .collect();
+        // Audio tracks carry no `stco`: the second is text track 1002's.
+        let offset = stco[1] + 4 + 4 + 4;
+        file[offset..offset + 4].copy_from_slice(&u32::MAX.to_be_bytes());
+        let record = read_all(&file).expect("the dropped stream's chapters are not read");
+        assert_eq!(record.streams.len(), crate::MAX_STREAMS);
+        assert!(record.truncated, "a stream was dropped");
+        assert_eq!(record.chapters.len(), 2);
+        assert!(record.streams.iter().all(|s| s.chapters.is_empty()));
+    }
+
+    #[test]
+    fn a_track_repeating_an_audio_id_has_its_chapter_track_left_unread() {
+        // Two audio tracks claim id 1; the record keeps the first, and the
+        // second's chapter track (pointing past the end of the file) is
+        // not read, nor are its chapters given to the first.
+        let list: &[(&str, u32)] = &[("One", 0), ("Two", 500)];
+        let mut file = crate::fixtures::multitrack_m4b_with_chapters(
+            &[track(1, *b"eng"), track(2, *b"deu"), track(1, *b"fra")],
+            &[(1, list), (2, list), (1, &[("Lost", 0)])],
+        );
+        let stco: Vec<usize> = file
+            .windows(4)
+            .enumerate()
+            .filter(|(_, name)| *name == b"stco")
+            .map(|(at, _)| at)
+            .collect();
+        // Audio tracks carry no `stco`: the third is text track 1003's.
+        let offset = stco[2] + 4 + 4 + 4;
+        file[offset..offset + 4].copy_from_slice(&u32::MAX.to_be_bytes());
+        // The fixture points both id-1 tracks at the first text track; the
+        // repeat's `tref/chap` is pointed at its own, 1003.
+        let chap = file
+            .windows(4)
+            .enumerate()
+            .filter(|(_, name)| *name == b"chap")
+            .map(|(at, _)| at)
+            .nth(2)
+            .expect("three chapter references");
+        file[chap + 4..chap + 8].copy_from_slice(&1003u32.to_be_bytes());
+        let record = read_all(&file).expect("the dropped track's chapters are not read");
+        assert_eq!(record.streams.len(), 2);
+        assert_eq!(record.chapters.len(), 2);
+        assert!(record.streams[0].plays_file_chapters);
+        assert!(record.streams[0].chapters.is_empty());
+    }
+
+    #[test]
+    fn stream_chapters_count_against_the_record_limits() {
+        let file = crate::fixtures::multitrack_m4b(&[track(1, *b"eng"), track(2, *b"deu")]);
+        let size = u64::try_from(file.len()).expect("len");
+        let mut record = read_all(&file).expect("record");
+        let chapter = |start_ms| crate::Chapter {
+            start_ms,
+            title: "x".into(),
+        };
+        record.streams[1].chapters = vec![chapter(5), chapter(1)];
+        assert!(matches!(
+            record.validate(size),
+            Err(crate::RecordError::ChapterOrder)
+        ));
+        record.streams[1].chapters = vec![chapter(crate::MAX_DURATION_MS + 1)];
+        assert!(matches!(
+            record.validate(size),
+            Err(crate::RecordError::Duration)
+        ));
+        record.streams[1].chapters = vec![chapter(0); crate::MAX_CHAPTERS + 1];
+        assert!(matches!(
+            record.validate(size),
+            Err(crate::RecordError::TooMany("chapters"))
+        ));
+    }
+
+    #[test]
+    fn a_forged_stream_list_is_refused() {
+        let file = crate::fixtures::multitrack_m4b(&[track(1, *b"eng"), track(2, *b"deu")]);
+        let size = u64::try_from(file.len()).expect("len");
+        let record = read_all(&file).expect("record");
+        let refused = |edit: &dyn Fn(&mut TagRecord)| {
+            let mut forged = record.clone();
+            edit(&mut forged);
+            forged.validate(size)
+        };
+        assert!(matches!(
+            refused(&|r| r.streams[1].is_default = true),
+            Err(crate::RecordError::Streams(_))
+        ));
+        assert!(matches!(
+            refused(&|r| r.streams[1].track_ref = 1),
+            Err(crate::RecordError::Streams(_))
+        ));
+        assert!(matches!(
+            refused(&|r| r.streams[1].track_ref = u64::from(u32::MAX) + 1),
+            Err(crate::RecordError::Streams(_))
+        ));
+        assert!(matches!(
+            refused(&|r| r.streams[1].language = Some("en glish".into())),
+            Err(crate::RecordError::Streams(_))
+        ));
+        // The fixture has no file-wide chapters to play.
+        assert!(matches!(
+            refused(&|r| r.streams[1].plays_file_chapters = true),
+            Err(crate::RecordError::Streams(_))
+        ));
+        assert_eq!(
+            refused(&|r| r.streams[1].bitrate_kbps = Some(0)),
+            Err(crate::RecordError::Format)
+        );
+        assert_eq!(
+            refused(&|r| r.streams = vec![r.streams[0].clone(); 33]),
+            Err(crate::RecordError::TooMany("streams"))
+        );
+        assert_eq!(
+            refused(&|r| r.streams[1].name = Some(String::new())),
+            Err(crate::RecordError::BadText("stream name"))
+        );
+    }
+
     #[test]
     fn reads_items_chapter_track_and_cover() {
         let file = tagged_m4b();
@@ -1106,7 +1800,7 @@ pub(crate) mod tests {
             [(0, "Opening"), (60_000, "Chapter One")]
         );
         assert_eq!(record.duration.map(|d| d.ms), Some(90_000));
-        assert_eq!(record.codec, Some(AudioCodec::Aac));
+        assert_eq!(record.codec(), Some(AudioCodec::Aac));
         let cover = record.cover.expect("cover");
         assert_eq!(cover.format, PictureFormat::Jpeg);
         let at = usize::try_from(cover.span.expect("span").offset).expect("offset");
@@ -1129,7 +1823,7 @@ pub(crate) mod tests {
             let mut other = file.clone();
             other[at..at + 4].copy_from_slice(&kind);
             let record = crate::read_all(&other).expect("record");
-            assert_eq!(record.codec, codec);
+            assert_eq!(record.codec(), codec);
             assert_eq!(
                 codec.map(AudioCodec::is_lossless),
                 codec.map(|c| matches!(c, AudioCodec::Alac | AudioCodec::Flac))
@@ -1141,7 +1835,7 @@ pub(crate) mod tests {
         // No entries: the type bytes that follow are not a sample entry.
         let mut empty = file.clone();
         empty[at - 8..at - 4].copy_from_slice(&0u32.to_be_bytes());
-        assert_eq!(crate::read_all(&empty).expect("record").codec, None);
+        assert_eq!(crate::read_all(&empty).expect("record").codec(), None);
     }
 
     #[test]
@@ -1154,7 +1848,7 @@ pub(crate) mod tests {
             record
                 .validate(u64::try_from(file.len()).expect("len"))
                 .expect("valid");
-            record.format
+            record.format()
         };
         let expect = |channels, rate, profile| AudioFormat {
             channels: Some(channels),
@@ -1163,7 +1857,7 @@ pub(crate) mod tests {
         };
         // LC, 44.1 kHz, stereo: the plain fixture.
         assert_eq!(
-            crate::read_all(&tagged_m4b()).expect("record").format,
+            crate::read_all(&tagged_m4b()).expect("record").format(),
             expect(2, 44_100, Some(AacProfile::Lc))
         );
         // HE-AAC: 22.05 kHz core, 44.1 kHz after SBR, mono; the
@@ -1211,20 +1905,20 @@ pub(crate) mod tests {
         dfla.extend_from_slice(&streaminfo);
         let file = tagged_m4b_with_sample_entry(b"fLaC", &mp4_box(b"dfLa", &dfla));
         let record = crate::read_all(&file).expect("record");
-        assert_eq!(record.codec, Some(AudioCodec::Flac));
-        assert_eq!(record.format.sample_rate_hz, Some(96_000));
-        assert_eq!(record.format.channels, Some(6));
+        assert_eq!(record.codec(), Some(AudioCodec::Flac));
+        assert_eq!(record.format().sample_rate_hz, Some(96_000));
+        assert_eq!(record.format().channels, Some(6));
         // Without dfLa the entry's own values stand.
         let bare = tagged_m4b_with_sample_entry(b"fLaC", &[]);
         let record = crate::read_all(&bare).expect("record");
-        assert_eq!(record.format.sample_rate_hz, Some(44_100));
+        assert_eq!(record.format().sample_rate_hz, Some(44_100));
         // A version 2 entry keeps constants where the values were.
         let mut v2 = tagged_m4b();
         let at = v2.windows(4).position(|w| w == b"mp4a").expect("mp4a");
         v2[at + 12..at + 14].copy_from_slice(&2u16.to_be_bytes());
         let record = crate::read_all(&v2).expect("record");
-        assert_eq!(record.codec, Some(AudioCodec::Aac));
-        assert!(record.format.is_unknown());
+        assert_eq!(record.codec(), Some(AudioCodec::Aac));
+        assert!(record.format().is_unknown());
     }
 
     #[test]
@@ -1238,20 +1932,29 @@ pub(crate) mod tests {
             forged.validate(size)
         };
         let format_error = Err(crate::RecordError::Format);
-        assert_eq!(refused(&|r| r.format.channels = Some(0)), format_error);
-        assert_eq!(refused(&|r| r.format.channels = Some(33)), format_error);
         assert_eq!(
-            refused(&|r| r.format.sample_rate_hz = Some(0)),
+            refused(&|r| r.streams[0].format.channels = Some(0)),
             format_error
         );
         assert_eq!(
-            refused(&|r| r.format.sample_rate_hz = Some(768_001)),
+            refused(&|r| r.streams[0].format.channels = Some(33)),
+            format_error
+        );
+        assert_eq!(
+            refused(&|r| r.streams[0].format.sample_rate_hz = Some(0)),
+            format_error
+        );
+        assert_eq!(
+            refused(&|r| r.streams[0].format.sample_rate_hz = Some(768_001)),
             format_error
         );
         // A profile on audio that is not AAC.
-        assert_eq!(refused(&|r| r.codec = Some(AudioCodec::Alac)), format_error);
         assert_eq!(
-            refused(&|r| r.format.channels = Some(crate::MAX_CHANNELS)),
+            refused(&|r| r.streams[0].codec = Some(AudioCodec::Alac)),
+            format_error
+        );
+        assert_eq!(
+            refused(&|r| r.streams[0].format.channels = Some(crate::MAX_CHANNELS)),
             Ok(())
         );
     }
@@ -1269,14 +1972,16 @@ pub(crate) mod tests {
                 Container::Mp3 => AudioCodec::Mp3,
                 Container::Flac => AudioCodec::Flac,
                 Container::Ogg => AudioCodec::Opus,
-                Container::Mp4 => unreachable!("not an MP4 fixture"),
+                Container::Mp4 | Container::Matroska | Container::Webm => {
+                    unreachable!("not an MP4 fixture")
+                }
             };
-            assert_eq!(record.codec, Some(own));
+            assert_eq!(record.codec(), Some(own));
             assert!(!record.container.content_type().is_empty());
             record.validate(size(&file)).expect("valid");
             for wrong in [None, Some(AudioCodec::Aac)] {
                 let mut forged = record.clone();
-                forged.codec = wrong;
+                forged.streams[0].codec = wrong;
                 assert_eq!(forged.validate(size(&file)), Err(crate::RecordError::Codec));
             }
         }

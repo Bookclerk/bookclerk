@@ -378,6 +378,44 @@ const okFeedPage = <R>(value: unknown): R => {
   return okPass<R>(value);
 };
 /**
+ * Passes a storefront's `readPersonalState` return through, refusing one
+ * without an `entries` list: a missing list would read as a store that
+ * holds no state for any asked title.
+ *
+ * @param value - The author method's return value.
+ * @returns The `ok` arm carrying the entries.
+ * @throws {PluginError} `internal` when `value` has no `entries` list.
+ */
+const okPersonalEntries = <R>(value: unknown): R => {
+  const v = (value ?? {}) as { entries?: unknown };
+  if (!Array.isArray(v.entries)) {
+    throw PluginError.fromWire(
+      "internal",
+      "readPersonalState must return an object with an entries list",
+    );
+  }
+  return okPass<R>(value);
+};
+/**
+ * Passes a storefront's `writePersonalState` return through, refusing one
+ * without an `outcomes` list: a missing list would read as every change
+ * failed and retry them all.
+ *
+ * @param value - The author method's return value.
+ * @returns The `ok` arm carrying the outcomes.
+ * @throws {PluginError} `internal` when `value` has no `outcomes` list.
+ */
+const okPersonalOutcomes = <R>(value: unknown): R => {
+  const v = (value ?? {}) as { outcomes?: unknown };
+  if (!Array.isArray(v.outcomes)) {
+    throw PluginError.fromWire(
+      "internal",
+      "writePersonalState must return an object with an outcomes list",
+    );
+  }
+  return okPass<R>(value);
+};
+/**
  * Passes a metadata provider's `editions` return through as
  * `MetadataEditions`, refusing one without a `groups` list: a missing list
  * would read as a provider that knows none of the identifiers.
@@ -595,6 +633,7 @@ function observabilitySpec<P extends { batch: unknown }>(
 /**
  * Normalizes a store's `hotRows` answer: `{ kind: "rows", value }` with its
  * tables' names and Parquet bytes and the skip keys as strings,
+ * `{ kind: "pagedOutFiles", value }` with its keys as strings,
  * `{ kind: "pagedOut" }`, or the author's own `{ kind: "err", value }` with
  * its code and message kept. The host checks the sizes and keys.
  *
@@ -616,6 +655,18 @@ const okObservabilityHotReply = (value: unknown): ObservabilityHotReply => {
         details: typeof e.details === "string" ? e.details : wireDetails(e),
       },
     } as ObservabilityHotReply;
+  }
+  if (v.kind === "pagedOutFiles") {
+    // Refused rather than read as "no files named", so a store learns that
+    // its files may refuse a query they could have been left out of.
+    const keys = (v.value as { keys?: unknown } | null | undefined)?.keys;
+    if (!Array.isArray(keys) || !keys.every((k): k is string => typeof k === "string")) {
+      throw new PluginError(
+        "internal",
+        "hotRows answered pagedOutFiles with a value that is not { keys: string[] }",
+      );
+    }
+    return { kind: "pagedOutFiles", value: { keys } };
   }
   if (v.kind === "rows") {
     // A malformed answer is refused rather than read as "no rows", which
@@ -651,20 +702,26 @@ const okObservabilityHotReply = (value: unknown): ObservabilityHotReply => {
   }
   throw new PluginError(
     "internal",
-    'hotRows must answer { kind: "rows" }, { kind: "pagedOut" } or { kind: "err" }',
+    'hotRows must answer { kind: "rows" }, { kind: "pagedOutFiles" }, { kind: "pagedOut" } or { kind: "err" }',
   );
 };
 
 /**
  * Normalizes a store's `query` answer: column names as strings, the rows
- * body as bytes (a string is UTF-8 encoded, any other value JSON encoded)
- * and the truncated flag as a boolean. The host checks the shape and size.
+ * body as bytes (a string is UTF-8 encoded, any other value JSON encoded),
+ * the truncated flag as a boolean and the omitted keys as strings (none
+ * when the store named none). The host checks the shape and size.
  *
  * @param value - What the author's `query` resolved to.
  * @returns The `ok` arm of the query reply.
  */
 const okObservabilityRows = (value: unknown) => {
-  const v = (value ?? {}) as { columns?: unknown; rows?: unknown; truncated?: unknown };
+  const v = (value ?? {}) as {
+    columns?: unknown;
+    rows?: unknown;
+    truncated?: unknown;
+    omittedKeys?: unknown;
+  };
   const rows =
     v.rows instanceof Uint8Array
       ? v.rows
@@ -675,6 +732,7 @@ const okObservabilityRows = (value: unknown) => {
     columns: asList<unknown>(v.columns).map((c) => String(c)),
     rows,
     truncated: Boolean(v.truncated),
+    omittedKeys: asList<unknown>(v.omittedKeys).map((k) => String(k)),
   });
 };
 
@@ -1174,6 +1232,20 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
       W.ContentSourceReadFeedParamsCodec,
       W.ContentSourceReadFeedResultsCodec,
       okFeedPage,
+    ),
+    readPersonalState: withParams(
+      "storefront",
+      "readPersonalState",
+      W.ContentSourceReadPersonalStateParamsCodec,
+      W.ContentSourceReadPersonalStateResultsCodec,
+      okPersonalEntries,
+    ),
+    writePersonalState: withParams(
+      "storefront",
+      "writePersonalState",
+      W.ContentSourceWritePersonalStateParamsCodec,
+      W.ContentSourceWritePersonalStateResultsCodec,
+      okPersonalOutcomes,
     ),
   },
   Destination: {

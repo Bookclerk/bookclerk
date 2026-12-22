@@ -9,8 +9,8 @@
 //! follow, finds the titles the library first knew since that follow's
 //! last check, sends the follower one notification for them (when they
 //! asked for it), wishes for the new entries of a series followed on a
-//! track, and moves the follow's check time on. See
-//! `docs/internals/discovery.md`, *Follows*.
+//! track (and for those a follow route left when it failed), and moves the
+//! follow's check time on. See `docs/internals/discovery.md`, *Follows*.
 //!
 //! A person whose state follows them to other libraries
 //! (`docs/adr/person-state.md`) hears of a title once: their follows wait
@@ -30,8 +30,8 @@ use axum::Json;
 use bookclerk_library::notifications::{NewNotification, FOLLOW_NEW_TITLE_NOTIFICATION_TYPE};
 use bookclerk_library::{
     DiscoverSubject, EnqueueJobSpec, Follow, FollowChoice, FollowEntityId, FollowKind,
-    FollowRequest, FollowRow, FollowSet, FollowedWorks, JobKind, JobPayload, JobState, JobTrigger,
-    LibraryError, LibraryStore, SeriesWishRequest, TrackGroup, WorkFacet, WorkScope,
+    FollowRequest, FollowRow, FollowSeen, FollowSet, FollowedWorks, JobKind, JobPayload, JobState,
+    JobTrigger, LibraryError, LibraryStore, SeriesWishRequest, TrackGroup, WorkFacet, WorkScope,
 };
 use bookclerk_plugin_abi::{
     NotificationAlertAction, NotificationAudience, NotificationSeverity,
@@ -160,8 +160,7 @@ fn facet(kind: FollowKind) -> WorkFacet {
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn list_follows(
+pub(crate) async fn list_follows(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<FollowsJson>, Response> {
@@ -342,8 +341,7 @@ fn no_such_track() -> Response {
         (status = 500, description = "The library could not be written.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn put_follow(
+pub(crate) async fn put_follow(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath((kind, id)): AxumPath<(FollowKind, String)>,
@@ -387,19 +385,22 @@ pub async fn put_follow(
         ROUTE,
     )
     .await?;
-    let follow = set.follow;
     // The backlog is wished for when the follow starts wishing in a track,
     // not on every change: an entry the person stopped wishing for since
-    // is not wished for again.
-    let track_started = !set.existed || set.previous_wish_track != follow.wish_track;
-    if let (Some((key, works)), true) = (track.as_ref(), track_started) {
-        library
-            .wish_followed_track(identity_id, works, key, None, MAX_TRACK_WISHES)
-            .await
-            .map_err(|e| failed(ROUTE, &e))?;
-    }
+    // is not wished for again. A pass that failed part way is still owed,
+    // so asking again (or the next check) finishes it.
+    let wished = match (track.as_ref(), set.backlog.as_ref()) {
+        (Some((_, works)), Some(backlog)) => {
+            library
+                .wish_follow_backlog(identity_id, works, backlog, MAX_TRACK_WISHES)
+                .await
+        }
+        _ => Ok(0),
+    };
+    // The follow is saved either way, so the check is queued either way.
     queue_check(&state, CHECK_DEBOUNCE).await;
-    Ok(Json(follow))
+    wished.map_err(|e| failed(ROUTE, &e))?;
+    Ok(Json(set.follow))
 }
 
 /// Sets a follow the caller may see (`followed`, read by
@@ -442,8 +443,7 @@ async fn follow_checked(
         (status = 500, description = "The library could not be written.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn delete_follow(
+pub(crate) async fn delete_follow(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath((kind, id)): AxumPath<(FollowKind, String)>,
@@ -481,8 +481,7 @@ pub async fn delete_follow(
         (status = 500, description = "The library could not be written.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn wish_series(
+pub(crate) async fn wish_series(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -508,7 +507,7 @@ pub async fn wish_series(
     let (track, works) = series_track(&state, &library, &visible, body.track.as_deref(), ROUTE)
         .await?
         .ok_or_else(no_such_track)?;
-    let follow = follow_checked(
+    let set = follow_checked(
         &state,
         &library,
         &subject,
@@ -522,14 +521,23 @@ pub async fn wish_series(
         &visible.followed,
         ROUTE,
     )
-    .await?
-    .follow;
+    .await?;
+    // Every entry, also one the person dropped: they asked for the series.
     let wished = library
-        .wish_followed_track(identity_id, &works, &track, None, MAX_TRACK_WISHES)
-        .await
-        .map_err(|e| failed(ROUTE, &e))?;
+        .wish_whole_series(
+            identity_id,
+            &works,
+            &track,
+            set.backlog.as_ref(),
+            MAX_TRACK_WISHES,
+        )
+        .await;
     queue_check(&state, CHECK_DEBOUNCE).await;
-    Ok(Json(SeriesWishJson { follow, wished }))
+    let wished = wished.map_err(|e| failed(ROUTE, &e))?;
+    Ok(Json(SeriesWishJson {
+        follow: set.follow,
+        wished,
+    }))
 }
 
 /// Admits the library's follow check, claimable after `delay`; a check
@@ -776,11 +784,13 @@ impl Pass {
     }
 }
 
-/// Checks one follow: wishes for its series track's new entries, then
-/// notifies about its new titles since its last check, then moves its
-/// check time to the run's start ([`NOTICE_WAIT`] before it for a person
-/// linked to other libraries). Titles first known after that are left to
-/// the next check. A failed wish or notification so leaves the follow
+/// Checks one follow: wishes for what a follow route left of its backlog
+/// and for its series track's new entries, then notifies about its new
+/// titles since its last check, then moves its check time to the run's
+/// start ([`NOTICE_WAIT`] before it for a person linked to other
+/// libraries). Titles first known after that are left to the next check.
+/// The notification and the move are one write, so a title is never named
+/// twice. A failed wish or notification so leaves the follow
 /// not moved on, and the next check retries it; a wish made already is
 /// not made twice.
 ///
@@ -863,9 +873,7 @@ async fn check_followed(
     };
     let subject = DiscoverSubject::parse(&row.subject_key);
     let scope = match subject.as_ref() {
-        Some(subject) => {
-            bookclerk_library::control_plane::work_scope_for_subject(library, subject).await?
-        }
+        Some(subject) => bookclerk_control_plane::work_scope_for_subject(library, subject).await?,
         // A key no subject parses from sees nothing new.
         None => {
             library.mark_follow_seen(&row, started).await?;
@@ -894,8 +902,29 @@ async fn check_followed(
         anyhow::anyhow!("the follower's scope could not be applied ({status})")
     };
     let mut made = 0usize;
+    if let Some(backlog) = &row.backlog {
+        // A follow route's wishes stopped part way: the rest is made here.
+        let groups =
+            bookclerk_library::group_by_track(&library.work_recordings(&followed.work_ids).await?);
+        // A series with nothing in the track now still owes it.
+        if let Some(group) = groups.iter().find(|g| g.track.key() == backlog.track) {
+            let works = admitted(
+                state,
+                library,
+                &followed.work_ids,
+                Some(group),
+                scope.as_ref(),
+                ROUTE,
+            )
+            .await
+            .map_err(scope_failed)?;
+            made += library
+                .wish_follow_backlog(row.identity_id, &works, backlog, MAX_TRACK_WISHES)
+                .await?;
+        }
+    }
     if let (Some(track), false) = (row.wish_track.as_deref(), known_since.is_empty()) {
-        // Only the new entries: the route wished for the backlog, and an
+        // Only the new entries: the backlog is wished for once, and an
         // entry the person stopped wishing for is not wished for again.
         // Every new entry however many, and whatever else the library
         // holds of it: the seen time moves past them all, so one left out
@@ -917,7 +946,7 @@ async fn check_followed(
             .into_iter()
             .collect();
             if !only.is_empty() {
-                made = library
+                made += library
                     .wish_followed_track(
                         row.identity_id,
                         &followed.work_ids,
@@ -929,7 +958,6 @@ async fn check_followed(
             }
         }
     }
-    let mut sent = false;
     if let (true, Some(DiscoverSubject::User(user_id))) = (row.notify, subject) {
         // The titles the library does not hold in any recording, of those
         // the follower may see.
@@ -948,18 +976,22 @@ async fn check_followed(
                 .collect()
         };
         if !new.is_empty() {
-            sent = notify_new_titles(state, library, user_id, row.kind, followed, &new).await?;
-            if sent {
+            let seen = FollowSeen {
+                row: row.clone(),
+                at: started,
+            };
+            if notify_new_titles(state, library, user_id, seen, followed, &new).await? {
                 // Best effort once sent: a lost record only lets another
                 // library send its own notice.
                 if let Err(err) = library.record_follow_notices(user_id, &new).await {
                     warn!(error = %err, user_id, "follow check: a notice was not recorded");
                 }
+                return Ok((true, made));
             }
         }
     }
     library.mark_follow_seen(&row, started).await?;
-    Ok((sent, made))
+    Ok((false, made))
 }
 
 /// `text` as one line a notification accepts: control and
@@ -1000,13 +1032,15 @@ fn notification_cap(limit: u32) -> usize {
     usize::try_from(limit).unwrap_or(usize::MAX)
 }
 
-/// Sends one patron notification naming a follow's new titles.
+/// Sends one patron notification naming a follow's new titles, and moves
+/// the follow's check time (`seen`) in the same write.
 ///
 /// # Returns
 ///
 /// True when it was accepted; false when none of the titles could be
 /// named, or the notification can never be accepted (it breaks a message
-/// rule, or its patron is gone), which is logged.
+/// rule, or its patron is gone), which is logged. The check time moved only
+/// when it was accepted.
 ///
 /// # Errors
 ///
@@ -1016,10 +1050,11 @@ async fn notify_new_titles(
     state: &AppState,
     library: &LibraryStore,
     user_id: i64,
-    kind: FollowKind,
+    seen: FollowSeen,
     followed: &FollowedWorks,
     new: &[String],
 ) -> anyhow::Result<bool> {
+    let kind = seen.row.kind;
     let found = library.works_by_ids(new).await?;
     let titles: Vec<String> = new
         .iter()
@@ -1064,7 +1099,10 @@ async fn notify_new_titles(
         patron: Some(user_id),
     };
     let limits = crate::notify_jobs::notify_queue_limits(state).await;
-    match library.route_notification(&notification, limits).await {
+    match library
+        .route_follow_notification(&notification, &seen, limits)
+        .await
+    {
         Ok(_) => Ok(true),
         Err(err @ (LibraryError::Invalid(_) | LibraryError::NotFound(_))) => {
             warn!(error = %err, user_id, "follow check: a notification was refused");

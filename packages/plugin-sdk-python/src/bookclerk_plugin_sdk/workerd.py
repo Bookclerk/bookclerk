@@ -3193,6 +3193,8 @@ STOREFRONT_METHODS: tuple[str, ...] = (
     "listContributor",
     "listFeeds",
     "readFeed",
+    "readPersonalState",
+    "writePersonalState",
     "diagnose",
     "health",
 )
@@ -3424,6 +3426,50 @@ class StorefrontEntrypoint(NamedEntrypoint):
         (``ReadFeedParams`` → ``FeedPage``).
         """
         raise _unsupported("readFeed")
+
+    async def readPersonalState(
+        self, _params: abi.ReadPersonalStateParams
+    ) -> abi.ReadPersonalStateResult:
+        """The account holder's own state on the store for the asked titles.
+
+        For each title: listening position with the runtime it applies to,
+        finished flag, ratings on the store's ``catalog.ratingScale`` (the
+        three whole-star ratings, or ``ratingSteps``; 0 unrated), review,
+        reading status and start and finish days, each with the time it
+        last changed. Answer only the fields in ``fields`` that
+        ``describe()`` declares in ``catalog.personalReads``, and only the
+        asked product ids (every title changed since ``syncToken`` when none
+        are asked). A store whose ``catalog.personalMatch`` is
+        ``"identifiers"`` finds each of ``titles`` by its identifiers or
+        ``storeRef`` and answers with the title's ``productId`` and its own
+        ``storeRef``. An entry without a position says the store has none and
+        may get Bookclerk's, so leave a title that could not be looked up
+        out. The host merges the answer with Bookclerk's state; the
+        default raises unsupported (``ReadPersonalStateParams`` →
+        ``ReadPersonalStateResult``).
+        """
+        raise _unsupported("readPersonalState")
+
+    async def writePersonalState(
+        self, _params: abi.WritePersonalStateParams
+    ) -> abi.WritePersonalStateResult:
+        """Saves the account holder's own state on the store.
+
+        For each change, write only the fields its ``fields`` names (a
+        subset of ``catalog.personalWrites``), and answer one outcome per
+        product id: ``applied``, ``refused`` (the store does not allow it,
+        such as clearing a rating; the host keeps the patron's value and
+        does not send it again until it changes) or ``failed`` (retried
+        later). When the store asks to slow down or refuses the sign-in
+        part-way, answer the outcomes so far with ``stopCode``
+        (``rate_limited`` or ``unauthorized``) and the store's wait in
+        ``stopRetryAfterMs``: the host waits and sends the rest again.
+        With no outcome yet, raise that error instead. The host posts a
+        review only when the patron asked for it. The default raises
+        unsupported
+        (``WritePersonalStateParams`` → ``WritePersonalStateResult``).
+        """
+        raise _unsupported("writePersonalState")
 
     async def refreshCredentials(
         self, _params: abi.RefreshCredentialsParams
@@ -4254,7 +4300,8 @@ class ObservabilityDestinationEntrypoint(NamedEntrypoint):
 
         Only a store (``[observability] store = true``) overrides this; the
         default answers ``unsupported``. ``rows`` is one UTF-8 JSON array of
-        arrays, one scalar per column.
+        arrays, one scalar per column; ``omittedKeys`` names the entries of
+        ``pagedOutKeys`` whose files were not read.
         """
         raise _unsupported("query")
 
@@ -4264,8 +4311,9 @@ class ObservabilityDestinationEntrypoint(NamedEntrypoint):
         Only a store overrides this: it answers ``{"kind": "rows", "value":
         {"tables": [...], "skipKeys": [...]}}`` with one Parquet file per
         table, or writes the rows to its files and answers ``{"kind":
-        "pagedOut"}`` when they do not fit ``maxBytes``. The default answers
-        ``unsupported``.
+        "pagedOutFiles", "value": {"keys": [...]}}`` (or ``{"kind":
+        "pagedOut"}``, which names no file) when they do not fit
+        ``maxBytes``. The default answers ``unsupported``.
         """
         raise _unsupported("hotRows")
 

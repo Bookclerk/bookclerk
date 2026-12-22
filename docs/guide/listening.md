@@ -26,6 +26,21 @@ you move between screens. It has:
 Only one book plays at a time. Starting another book stops the first and
 keeps its place.
 
+### Books in more than one language
+
+Some audiobook files hold a reading in each of several languages. For
+such a book the now-playing view has a **Language** menu. Bookclerk
+starts in the language you last listened to the book in; for a book you
+haven't started, it picks the first of your browser's languages that the
+book has, else the book's own language.
+
+When you pick another language, playback goes on from the same point of
+the same chapter. If the two languages' chapters don't line up, the new
+language starts from the beginning and the view says so; your place in
+the other language stays saved until you listen in the new one. If
+Bookclerk can't save your place when you switch, the language doesn't
+change and the view says so; press play to go on where you were.
+
 ## Hear a sample
 
 Open any book, in **Library**, **Discover** or **Wishlist**, and press
@@ -102,6 +117,9 @@ every 15 seconds while playing, when you pause, and when you close the
 page, so another device is usually no more than 15 seconds behind. It can
 be further behind when a report did not reach the server, for example
 while the connection was down.
+
+When your store account keeps your place too, Bookclerk keeps the two in
+step (see [Keep your place in step with the store](stores.md#keep-your-place-in-step-with-the-store)).
 
 ## If a book does not play
 

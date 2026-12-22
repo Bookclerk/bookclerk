@@ -168,7 +168,7 @@ pub(crate) struct SpawnedStdio {
     pub gateway_pid: Option<u32>,
     /// Native guest pid, or the single child when there is no sibling.
     pub guest_pid: Option<u32>,
-    /// AppContainer package SID of the native guest (callback proxy).
+    /// AppContainer package SID of the native guest.
     #[cfg(windows)]
     pub package_sid: Option<String>,
     /// Host-owned AppContainer profile for the Cap'n Proto child.
@@ -3584,9 +3584,19 @@ fn child_status(tag: &str, child: &mut Child) -> String {
 /// Attaches [`spawn_failure_detail`] without losing the ABI error class.
 pub(crate) fn with_spawn_detail(err: PluginError, extra: String) -> PluginError {
     match err {
-        PluginError::Unavailable(message) => {
-            PluginError::unavailable(format!("{message}; {extra}"))
-        }
+        PluginError::Unavailable { message, details } => PluginError::Unavailable {
+            message: format!("{message}; {extra}"),
+            details,
+        },
+        PluginError::RateLimited {
+            message,
+            retry_after,
+            details,
+        } => PluginError::RateLimited {
+            message: format!("{message}; {extra}"),
+            retry_after,
+            details,
+        },
         PluginError::Message(message) => PluginError::message(format!("{message}; {extra}")),
         PluginError::Abi {
             code,

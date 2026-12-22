@@ -216,6 +216,7 @@ pub async fn run_within(
         columns,
         rows,
         truncated,
+        omitted_keys: Vec::new(),
     })
 }
 
@@ -408,6 +409,24 @@ mod tests {
         assert_eq!(
             String::from_utf8(rows.rows).expect("utf-8"),
             r#"[["chirp",20.0,2],["libro",300.0,5]]"#
+        );
+        // The weighted mean and the dataset filter the web app's Query
+        // Builder writes (`ui/src/lib/observability.ts`): a point without
+        // the number does not weigh on it.
+        let mean = run(
+            "SELECT blob1, sum(double1 * _sample_interval) / \
+             sum(CASE WHEN double1 IS NOT NULL THEN _sample_interval END) AS value, \
+             sum(double2 * _sample_interval) / \
+             sum(CASE WHEN double2 IS NOT NULL THEN _sample_interval END) AS missing \
+             FROM data_points WHERE dataset = 'downloads' GROUP BY blob1 ORDER BY blob1",
+            BTreeMap::from([(Table::DataPoints, vec![points.clone()])]),
+            10,
+        )
+        .await
+        .expect("mean");
+        assert_eq!(
+            String::from_utf8(mean.rows).expect("utf-8"),
+            r#"[["chirp",10.0,null],["libro",60.0,null]]"#
         );
         // Another dataset's name reads none of these rows.
         let other = run(

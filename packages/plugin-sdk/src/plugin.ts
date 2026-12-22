@@ -209,6 +209,10 @@ import type {
   FeedList,
   FeedPage,
   ReadFeedParams,
+  ReadPersonalStateParams,
+  ReadPersonalStateResult,
+  WritePersonalStateParams,
+  WritePersonalStateResult,
   QualityOffersResult,
   RefreshCredentialsParams,
   RefreshCredentialsResult,
@@ -2957,6 +2961,8 @@ const STOREFRONT_METHODS = Object.freeze([
   "listContributor",
   "listFeeds",
   "readFeed",
+  "readPersonalState",
+  "writePersonalState",
   "diagnose",
   "health",
 ]);
@@ -3290,6 +3296,48 @@ export class StorefrontEntrypoint<
    */
   readFeed(_params: ReadFeedParams): Promise<FeedPage> {
     return Promise.reject(unsupported("readFeed"));
+  }
+  /**
+   * The account holder's own state on the store for the asked titles:
+   * listening position with the runtime it applies to, finished flag,
+   * ratings on the store's `catalog.ratingScale` (the three whole-star
+   * ratings, or `ratingSteps`; 0 unrated), review, reading status and
+   * start and finish days, each with the time it last changed. Answer only
+   * the fields in `params.fields` that `describe()` declares in
+   * `catalog.personalReads`, and only product ids from `params.productIds`
+   * (all titles changed since `syncToken` when it is empty). A store whose
+   * `catalog.personalMatch` is `"identifiers"` finds each of `params.titles`
+   * by its identifiers or `storeRef` and answers with the title's
+   * `productId` and its own `storeRef`. An entry without a position says
+   * the store has none and may get Bookclerk's, so leave a title that could
+   * not be looked up out. The host merges the answer with
+   * Bookclerk's state; the default rejects as unsupported.
+   *
+   * @param _params - Account, credentials, product ids, sync token, cursor and fields.
+   * @returns The entries, the next cursor and a new sync token.
+   */
+  readPersonalState(_params: ReadPersonalStateParams): Promise<ReadPersonalStateResult> {
+    return Promise.reject(unsupported("readPersonalState"));
+  }
+  /**
+   * Saves the account holder's own state on the store: for each change,
+   * only the fields its `fields` names (a subset of what `describe()`
+   * declares in `catalog.personalWrites`). Answer one outcome per product
+   * id: `applied`, `refused` (the store does not allow it, such as clearing
+   * a rating; the host keeps the patron's value and does not send it again
+   * until it changes) or `failed` (retried later). When the store asks to
+   * slow down or refuses the sign-in part-way, answer the outcomes so far
+   * with `stopCode` (`rate_limited` or `unauthorized`) and the store's wait
+   * in `stopRetryAfterMs`: the host waits and sends the rest again. With no
+   * outcome yet, reject with that error instead. The host posts a review
+   * only when the patron asked for it. The default rejects as unsupported.
+   *
+   * @param _params - Account, credentials and the changes.
+   * @returns One outcome per change tried, and why the store stopped when it
+   *   did part-way.
+   */
+  writePersonalState(_params: WritePersonalStateParams): Promise<WritePersonalStateResult> {
+    return Promise.reject(unsupported("writePersonalState"));
   }
   /**
    * Refresh one account's sign-in now when its access token expires within
@@ -4202,9 +4250,10 @@ export class ObservabilityDestinationEntrypoint<
    * (`[observability] store = true`). Other destinations keep this default,
    * which answers `unsupported`.
    *
-   * @param _request - The SQL, the time range it reads and the row cap.
-   * @returns The column names, the rows as a JSON array of arrays, and
-   *   whether rows were left out.
+   * @param _request - The SQL, the time range it reads (nanoseconds, as
+   *   `bigint`) and the row cap, with what other nodes' stores handed over.
+   * @returns The column names, the rows as a JSON array of arrays, whether
+   *   rows were left out, and which of `pagedOutKeys` were not read.
    */
   query(_request: ObservabilityQuery): Promise<ObservabilityRows> {
     return Promise.reject(unsupported("query"));
@@ -4212,12 +4261,14 @@ export class ObservabilityDestinationEntrypoint<
   /**
    * Hands over the rows a local store holds in memory, for a query another
    * node's store runs (`{ kind: "rows", value }`), or writes them to the
-   * store's files and answers `{ kind: "pagedOut" }` when they do not fit
+   * store's files and answers `{ kind: "pagedOutFiles", value: { keys } }`
+   * (or `{ kind: "pagedOut" }`, which names no file) when they do not fit
    * `request.maxBytes`. Other destinations keep this default, which
    * answers `unsupported`.
    *
    * @param _request - The tables, the time range and the byte cap.
-   * @returns The rows as one Parquet file per table, or `pagedOut`.
+   * @returns The rows as one Parquet file per table, or the files they
+   *   were written to.
    */
   hotRows(_request: ObservabilityHotRequest): Promise<ObservabilityHotReply> {
     return Promise.reject(unsupported("hotRows"));

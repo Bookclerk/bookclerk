@@ -15,7 +15,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     activate_version, approve_version_grant, clear_install, list_installs,
     list_plugin_instances_for_key, list_versions, load_install, load_or_create_node_identity,
     load_plugin_schema, load_version, undeploy_instance, ConfigActor, PluginInstall, PluginVersion,
@@ -51,7 +51,7 @@ fn install_error(err: PluginError) -> Response {
     let status = match &err {
         PluginError::Conflict(_) => StatusCode::CONFLICT,
         PluginError::NotFound(_) => StatusCode::NOT_FOUND,
-        PluginError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+        PluginError::Unavailable { .. } => StatusCode::SERVICE_UNAVAILABLE,
         _ => StatusCode::BAD_REQUEST,
     };
     error(status, err)
@@ -197,7 +197,7 @@ impl InstalledPluginSummary {
 
 /// `GET /api/config/plugins` body.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct InstalledPluginsResponse {
+pub struct InstalledPluginsResponse {
     /// Every plugin with at least one installed version, by key.
     plugins: Vec<InstalledPluginSummary>,
 }
@@ -227,7 +227,7 @@ pub(crate) struct PinnedSchemaSummary {
 
 /// `GET /api/config/plugins/{key}` body: the plugin and its pinned schema.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct InstalledPluginDetail {
+pub struct InstalledPluginDetail {
     /// The plugin with its versions.
     #[serde(flatten)]
     plugin: InstalledPluginSummary,
@@ -237,7 +237,7 @@ pub(crate) struct InstalledPluginDetail {
 
 /// `POST /api/config/plugins` body: what the install did.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct PluginInstalled {
+pub struct PluginInstalled {
     /// True when the version row was written now; false when the same
     /// version with the same artifacts was installed already.
     #[schema(example = true)]
@@ -251,7 +251,7 @@ pub(crate) struct PluginInstalled {
 
 /// `PUT /api/config/plugins/{key}/active` body: the pointer after the move.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct ActiveVersionChanged {
+pub struct ActiveVersionChanged {
     /// Canonical plugin key.
     #[schema(example = "libro")]
     plugin_key: String,
@@ -265,7 +265,7 @@ pub(crate) struct ActiveVersionChanged {
 
 /// `DELETE /api/config/plugins/{key}` body.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct PluginUninstalled {
+pub struct PluginUninstalled {
     /// Canonical plugin key.
     #[schema(example = "libro")]
     plugin_key: String,
@@ -279,7 +279,7 @@ pub(crate) struct PluginUninstalled {
 
 /// `POST /api/config/plugins/{key}/versions/{version}/approve` body.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct PluginVersionApproved {
+pub struct PluginVersionApproved {
     /// Canonical plugin key.
     #[schema(example = "libro")]
     plugin_key: String,
@@ -423,7 +423,7 @@ pub async fn get_plugin(
 /// `POST /api/config/plugins` body: exactly one of `coordinate` or
 /// `package` (a directory name under `plugin-packages/`).
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
-pub(crate) struct PostPluginInstall {
+pub struct PostPluginInstall {
     /// Registry coordinate (`cargo:…@v`, `registry:…#name@v`).
     #[serde(default)]
     #[schema(example = "cargo:bookclerk-plugin-source-chirp@0.4.1")]
@@ -547,7 +547,7 @@ pub async fn post_plugin_install(
 
 /// `PUT /api/config/plugins/{key}/active` body.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
-pub(crate) struct PutActiveVersion {
+pub struct PutActiveVersion {
     /// Installed version to activate.
     #[schema(example = "0.4.1")]
     version: String,
@@ -674,7 +674,7 @@ mod tests {
     use axum::http::{Request, StatusCode};
     use axum::routing::{get, post, put};
     use bookclerk_config::Config;
-    use bookclerk_library::control_plane::{bootstrap_control_plane, load_active_version};
+    use bookclerk_control_plane::{bootstrap_control_plane, load_active_version};
     use http_body_util::BodyExt;
     use serde_json::{json, Value};
     use tower::ServiceExt;
@@ -760,7 +760,7 @@ mod tests {
 
     #[tokio::test]
     async fn plugin_routes_install_activate_approve_and_uninstall() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let files = tempfile::tempdir().unwrap();
         let files_path = files.path();
         std::fs::write(files_path.join("config.toml"), "").unwrap();

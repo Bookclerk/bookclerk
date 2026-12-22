@@ -231,172 +231,6 @@ fn every_variant_admits_a_plain_granted_select() {
     }
 }
 
-/// The `plan_authz` oracle, shared with the fuzz target: every job the scan
-/// and acquire planners plan for a Member reaches only accounts linked to
-/// that Member.
-#[path = "../../../fuzz/oracles/plan_authz.rs"]
-mod plan_authz_oracle;
-
-#[test]
-// A missing or unreadable seed is the test failing.
-#[allow(clippy::expect_used)]
-fn fuzz_corpus_plan_authz_replays() {
-    let (mut planned, mut refused) = (0, 0);
-    for path in corpus_files("plan_authz") {
-        let bytes = std::fs::read(&path).expect("read");
-        if plan_authz_oracle::check(&bytes) > 0 {
-            planned += 1;
-        } else {
-            refused += 1;
-        }
-    }
-    // The seeds reach both sides: plans to check, and refusals.
-    assert!(planned > 0, "no plan_authz seed planned a job");
-    assert!(refused > 0, "every plan_authz seed planned a job");
-}
-
-/// The `instance_config` oracle, shared with the fuzz target: plugin
-/// instance settings, table rows included, are accepted exactly when they
-/// fit the declared schema.
-#[path = "../../../fuzz/oracles/instance_config.rs"]
-mod instance_config_oracle;
-
-#[test]
-// A missing or unreadable seed is the test failing.
-#[allow(clippy::expect_used)]
-fn fuzz_corpus_instance_config_replays() {
-    let (mut accepted, mut refused) = (0, 0);
-    for path in corpus_files("instance_config") {
-        if instance_config_oracle::check(&std::fs::read(&path).expect("read")) {
-            accepted += 1;
-        } else {
-            refused += 1;
-        }
-    }
-    // The seeds reach both sides.
-    assert!(accepted > 0, "no instance_config seed was accepted");
-    assert!(refused > 0, "every instance_config seed was accepted");
-}
-
-/// The `job_cap_request` oracle, shared with the fuzz target: a branch's job
-/// cap body is accepted exactly when it has the documented shape.
-#[path = "../../../fuzz/oracles/job_cap_request.rs"]
-mod job_cap_request_oracle;
-
-#[test]
-// A missing or unreadable seed is the test failing.
-#[allow(clippy::expect_used)]
-fn fuzz_corpus_job_cap_request_replays() {
-    let (mut accepted, mut refused) = (0, 0);
-    for path in corpus_files("job_cap_request") {
-        if job_cap_request_oracle::check(&std::fs::read(&path).expect("read")) {
-            accepted += 1;
-        } else {
-            refused += 1;
-        }
-    }
-    // The seeds reach both sides.
-    assert!(accepted > 0, "no job_cap_request seed was accepted");
-    assert!(refused > 0, "every job_cap_request seed was accepted");
-}
-
-/// The `branch_request` oracle, shared with the fuzz target: an
-/// interlibrary request body is accepted exactly when it has the
-/// documented shape and well-formed ids, and a download request body
-/// exactly when it is such a body with no `node_id`.
-#[path = "../../../fuzz/oracles/branch_request.rs"]
-mod branch_request_oracle;
-
-#[test]
-// A missing or unreadable seed is the test failing.
-#[allow(clippy::expect_used)]
-fn fuzz_corpus_branch_request_replays() {
-    let (mut accepted, mut refused) = (0, 0);
-    for path in corpus_files("branch_request") {
-        if branch_request_oracle::check(&std::fs::read(&path).expect("read")) {
-            accepted += 1;
-        } else {
-            refused += 1;
-        }
-    }
-    // The seeds reach both sides.
-    assert!(accepted > 0, "no branch_request seed was accepted");
-    assert!(refused > 0, "every branch_request seed was accepted");
-}
-
-/// The `members_books_request` oracle, shared with the fuzz target: a
-/// members' books body is accepted exactly when it has the
-/// documented shape and a well-formed node id.
-#[path = "../../../fuzz/oracles/members_books_request.rs"]
-mod members_books_request_oracle;
-
-#[test]
-// A missing or unreadable seed is the test failing.
-#[allow(clippy::expect_used)]
-fn fuzz_corpus_members_books_request_replays() {
-    let (mut accepted, mut refused) = (0, 0);
-    for path in corpus_files("members_books_request") {
-        if members_books_request_oracle::check(&std::fs::read(&path).expect("read")) {
-            accepted += 1;
-        } else {
-            refused += 1;
-        }
-    }
-    // The seeds reach both sides.
-    assert!(accepted > 0, "no members_books_request seed was accepted");
-    assert!(refused > 0, "every members_books_request seed was accepted");
-}
-
-/// The `member_controls_request` oracle, shared with the fuzz target: a
-/// member controls body is accepted exactly when it is an object of known
-/// controls with the documented values.
-#[path = "../../../fuzz/oracles/member_controls_request.rs"]
-mod member_controls_request_oracle;
-
-#[test]
-// A missing or unreadable seed is the test failing.
-#[allow(clippy::expect_used)]
-fn fuzz_corpus_member_controls_request_replays() {
-    let (mut accepted, mut refused) = (0, 0);
-    for path in corpus_files("member_controls_request") {
-        if member_controls_request_oracle::check(&std::fs::read(&path).expect("read")) {
-            accepted += 1;
-        } else {
-            refused += 1;
-        }
-    }
-    // The seeds reach both sides.
-    assert!(accepted > 0, "no member_controls_request seed was accepted");
-    assert!(
-        refused > 0,
-        "every member_controls_request seed was accepted"
-    );
-}
-
-/// The `upload_manifest` oracle, shared with the fuzz target: a manifest
-/// is accepted exactly when it has the documented shape and admissible
-/// paths, and an `Upload-Offset` exactly when it is a plain decimal that
-/// fits `i64`.
-#[path = "../../../fuzz/oracles/upload_manifest.rs"]
-mod upload_manifest_oracle;
-
-#[test]
-// A missing or unreadable seed is the test failing.
-#[allow(clippy::expect_used)]
-fn fuzz_corpus_upload_manifest_replays() {
-    let (mut accepted, mut refused) = (0, 0);
-    for path in corpus_files("upload_manifest") {
-        if upload_manifest_oracle::check(&std::fs::read(&path).expect("read")) {
-            accepted += 1;
-        } else {
-            refused += 1;
-        }
-    }
-    // The seeds reach both sides.
-    assert!(accepted > 0, "no upload_manifest seed was accepted");
-    assert!(refused > 0, "every upload_manifest seed was accepted");
-}
-
 /// The `patron_scope_request` oracle, shared with the fuzz target: a
 /// patron scope body is accepted exactly when it has the documented shape
 /// and its rules are within bounds and distinct.
@@ -584,29 +418,6 @@ fn fuzz_corpus_playback_request_replays() {
     assert!(refused > 0, "every playback_request seed was accepted");
 }
 
-/// The `sharing_request` oracle, shared with the fuzz target: a branch's
-/// sharing settings body is accepted exactly when it has the documented
-/// shape, and a setting it leaves out stays unset rather than `false`.
-#[path = "../../../fuzz/oracles/sharing_request.rs"]
-mod sharing_request_oracle;
-
-#[test]
-// A missing or unreadable seed is the test failing.
-#[allow(clippy::expect_used)]
-fn fuzz_corpus_sharing_request_replays() {
-    let (mut accepted, mut refused) = (0, 0);
-    for path in corpus_files("sharing_request") {
-        if sharing_request_oracle::check(&std::fs::read(&path).expect("read")) {
-            accepted += 1;
-        } else {
-            refused += 1;
-        }
-    }
-    // The seeds reach both sides.
-    assert!(accepted > 0, "no sharing_request seed was accepted");
-    assert!(refused > 0, "every sharing_request seed was accepted");
-}
-
 /// The `pace_request` oracle, shared with the fuzz target: a store
 /// account's pace change body is accepted exactly when it has the
 /// documented shape, and only a custom pace carries numbers.
@@ -679,29 +490,6 @@ fn fuzz_corpus_password_reset_request_replays() {
     );
 }
 
-/// The `connections_request` oracle, shared with the fuzz target: a
-/// branch's "Add my connections" and disconnect bodies are accepted exactly
-/// when they have the documented shape.
-#[path = "../../../fuzz/oracles/connections_request.rs"]
-mod connections_request_oracle;
-
-#[test]
-// A missing or unreadable seed is the test failing.
-#[allow(clippy::expect_used)]
-fn fuzz_corpus_connections_request_replays() {
-    let (mut accepted, mut refused) = (0, 0);
-    for path in corpus_files("connections_request") {
-        if connections_request_oracle::check(&std::fs::read(&path).expect("read")) {
-            accepted += 1;
-        } else {
-            refused += 1;
-        }
-    }
-    // The seeds reach both sides.
-    assert!(accepted > 0, "no connections_request seed was accepted");
-    assert!(refused > 0, "every connections_request seed was accepted");
-}
-
 /// The `entity_browse_cursor` oracle, shared with the fuzz target: a browse cursor
 /// is accepted exactly when it is short unpadded base64url of a JSON object
 /// with `id` and optionally `name_key` as strings of at most 1024 bytes.
@@ -723,29 +511,6 @@ fn fuzz_corpus_entity_browse_cursor_replays() {
     // The seeds reach both sides.
     assert!(accepted > 0, "no entity_browse_cursor seed was accepted");
     assert!(refused > 0, "every entity_browse_cursor seed was accepted");
-}
-
-/// The `local_wake_request` oracle, shared with the fuzz target: a wake
-/// body is accepted exactly when it is a short JSON object whose only key
-/// is `topics`, an array of known topic names.
-#[path = "../../../fuzz/oracles/local_wake_request.rs"]
-mod local_wake_request_oracle;
-
-#[test]
-// A missing or unreadable seed is the test failing.
-#[allow(clippy::expect_used)]
-fn fuzz_corpus_local_wake_request_replays() {
-    let (mut accepted, mut refused) = (0, 0);
-    for path in corpus_files("local_wake_request") {
-        if local_wake_request_oracle::check(&std::fs::read(&path).expect("read")) {
-            accepted += 1;
-        } else {
-            refused += 1;
-        }
-    }
-    // The seeds reach both sides.
-    assert!(accepted > 0, "no local_wake_request seed was accepted");
-    assert!(refused > 0, "every local_wake_request seed was accepted");
 }
 
 /// The `notify_cursor` oracle, shared with the fuzz target: a page cursor
@@ -832,48 +597,6 @@ fn fuzz_corpus_chapter_request_replays() {
     assert!(refused > 0, "every chapter_request seed was accepted");
 }
 
-/// The linked Library page's independent search, ordering, cursor and attachment oracles.
-#[path = "../../../fuzz/oracles/linked_works_page.rs"]
-mod linked_works_page_oracle;
-
-#[test]
-fn fuzz_corpus_linked_works_page_replays() {
-    for path in corpus_files("linked_works_page") {
-        let data =
-            std::fs::read(&path).expect("read linked page, search or attachment selection seed");
-        assert_eq!(
-            linked_works_page_oracle::check(&data),
-            !must_refuse(&path),
-            "{}",
-            path.display(),
-        );
-    }
-}
-
-/// The suffix of each search seed records the expected work set. This also
-/// checks positive, negative and cross-edition reference outcomes in CI.
-#[test]
-fn fuzz_corpus_linked_works_search_replays_named_memberships() {
-    let mut checked = 0;
-    for path in corpus_files("linked_works_page") {
-        let name = path.file_name().unwrap().to_str().unwrap();
-        if !name.starts_with("accepted-search-") {
-            continue;
-        }
-        let (_, mask) = name.rsplit_once('-').unwrap();
-        let expected = u8::from_str_radix(mask, 16).expect("hexadecimal fixture membership");
-        let raw = std::fs::read(&path).expect("read linked search seed");
-        let query = raw.strip_prefix(b"?").expect("search mode discriminator");
-        assert_eq!(
-            linked_works_page_oracle::search_membership(query),
-            expected,
-            "{name}"
-        );
-        checked += 1;
-    }
-    assert!(checked > 0, "linked search corpus is empty");
-}
-
 /// The same conditional revision oracle the coverage-guided target runs.
 #[path = "../../../fuzz/oracles/browse_revision.rs"]
 mod browse_revision_oracle;
@@ -891,125 +614,29 @@ fn fuzz_corpus_browse_revision_replays() {
     }
 }
 
-#[path = "../../../fuzz/oracles/guest_read_relay.rs"]
-#[allow(dead_code)]
-mod guest_read_relay_oracle;
+/// The `personal_request` oracle, shared with the fuzz target: a review
+/// object, a work-state edit's review, rating or reading fields, or a
+/// personal-sync body is accepted exactly when it has the documented shape
+/// and limits.
+#[path = "../../../fuzz/oracles/personal_request.rs"]
+mod personal_request_oracle;
 
-/// Replays the `guest_read_relay` corpus: a binding read relayed frame by
-/// frame agrees with the inline validation of the same reply.
 #[test]
-fn fuzz_corpus_guest_read_relay_agrees_with_the_inline_path() {
-    for path in corpus_files("guest_read_relay") {
-        let data = std::fs::read(&path).expect("read");
-        guest_read_relay_oracle::check(&data);
-    }
-}
-
-/// Builds the `guest_read_relay` seeds from the encoder: accepted reads,
-/// a matching, a conflicting, a malformed and a doubled prior receipt, a
-/// row past the cap, a cell
-/// past the cap, a wrong echo and a short reply. `UPDATE_FUZZ_SEEDS=1`
-/// rewrites them; otherwise they must be current.
-#[test]
-fn guest_read_relay_seeds_are_current() {
-    use bookclerk_plugin_abi::{
-        encode_execute_stream, DbColumn, DbRow, DbTiming, DbType, DbValue, ExecuteReply,
-        StatementResult,
-    };
-    let text = |name: &str| DbColumn {
-        name: name.into(),
-        db_type: DbType::Text,
-    };
-    let reply = |prior: Option<&str>, rows: &[&[&str]], op: &str| {
-        let mut statements = vec![StatementResult {
-            columns: [
-                "operation_id",
-                "request_hash",
-                "status",
-                "payload",
-                "created_at",
-            ]
-            .into_iter()
-            .map(text)
-            .collect(),
-            rows: prior
-                .map(|hash| {
-                    vec![DbRow {
-                        values: [op, hash, "ok", "", ""]
-                            .into_iter()
-                            .map(|v| DbValue::Text(v.into()))
-                            .collect(),
-                    }]
-                })
-                .unwrap_or_default(),
-            rows_affected: 0,
-        }];
-        statements.extend(rows.iter().map(|cells| {
-            StatementResult {
-                columns: vec![text("v")],
-                rows: cells
-                    .iter()
-                    .map(|cell| DbRow {
-                        values: vec![DbValue::Text((*cell).into())],
-                    })
-                    .collect(),
-                rows_affected: 0,
-            }
-        }));
-        ExecuteReply {
-            operation_id: op.into(),
-            statements,
-            timing: DbTiming::default(),
-        }
-    };
-    let long = "x".repeat(65);
-    // A malformed prior receipt (NULL hash) ahead of two guest rows: the
-    // relay refuses the receipt first, the inline path the row cap.
-    let mut prior_null = reply(Some("hash-a"), &[&["a", "b"]], "op-read");
-    prior_null.statements[0].rows[0].values[1] = DbValue::Null(DbType::Text);
-    // Two prior-receipt rows, past the receipt select's one-row cap.
-    let mut prior_two = reply(Some("hash-a"), &[&["a"]], "op-read");
-    let again = prior_two.statements[0].rows[0].clone();
-    prior_two.statements[0].rows.push(again);
-    // (name, request selector, reply): selector 0 = one statement, no cap;
-    // 1 = two statements; 3 = one statement capped at one row.
-    let seeds: Vec<(&str, u8, ExecuteReply)> = vec![
-        ("regression_prior_null_hash", 3, prior_null),
-        ("prior_two_rows", 0, prior_two),
-        ("read_one", 0, reply(None, &[&["a", "b"]], "op-read")),
-        (
-            "read_two",
-            1,
-            reply(None, &[&["a"], &["b", "c"]], "op-read"),
-        ),
-        ("prior_same", 0, reply(Some("hash-a"), &[&["a"]], "op-read")),
-        (
-            "prior_conflict",
-            0,
-            reply(Some("hash-z"), &[&["a"]], "op-read"),
-        ),
-        ("row_cap", 3, reply(None, &[&["a", "b"]], "op-read")),
-        ("cell_cap", 0, reply(None, &[&[long.as_str()]], "op-read")),
-        ("wrong_echo", 0, reply(None, &[&["a"]], "op-other")),
-        ("short", 1, reply(None, &[&["a"]], "op-read")),
-    ];
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/guest_read_relay");
-    let update = std::env::var_os("UPDATE_FUZZ_SEEDS").is_some();
-    for (name, selector, reply) in seeds {
-        let mut bytes = vec![selector, 31];
-        bytes.extend(encode_execute_stream(&reply).expect("encode"));
-        let path = dir.join(format!("{name}.bin"));
-        if update {
-            std::fs::create_dir_all(&dir).expect("corpus dir");
-            std::fs::write(&path, &bytes).expect("write seed");
+// A missing or unreadable seed is the test failing.
+#[allow(clippy::expect_used)]
+fn fuzz_corpus_personal_request_replays() {
+    let (mut accepted, mut refused) = (0, 0);
+    for path in corpus_files("personal_request") {
+        let ok = personal_request_oracle::check(&std::fs::read(&path).expect("read"));
+        // A seed named for refusal is refused, and every other accepted.
+        assert_eq!(ok, !must_refuse(&path), "{}", path.display());
+        if ok {
+            accepted += 1;
         } else {
-            assert_eq!(
-                std::fs::read(&path).expect("seed exists"),
-                bytes,
-                "{} is stale: rerun with UPDATE_FUZZ_SEEDS=1",
-                path.display()
-            );
+            refused += 1;
         }
-        guest_read_relay_oracle::check(&bytes);
     }
+    // The seeds reach both sides.
+    assert!(accepted > 0, "no personal_request seed was accepted");
+    assert!(refused > 0, "every personal_request seed was accepted");
 }

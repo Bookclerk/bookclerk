@@ -178,11 +178,8 @@ async fn acquired(store: &LibraryStore, asin: &str, kbps: u32) -> AcquireTitle {
         lossless: false,
         source_store: Some("audible".into()),
     };
-    assert!(store
-        .set_edition_file_probe("local", &key, &owner, &probe)
-        .await
-        .unwrap());
     let stream = AudioStream {
+        is_default: true,
         codec: Some(AudioCodec::Aac),
         format: AudioFormat {
             channels: Some(2),
@@ -190,9 +187,10 @@ async fn acquired(store: &LibraryStore, asin: &str, kbps: u32) -> AcquireTitle {
             aac_profile: Some(AacProfile::Lc),
         },
         duration_ms: Some(3_600_000),
+        ..AudioStream::default()
     };
     assert!(store
-        .set_edition_file_stream("local", &key, &owner, &stream)
+        .set_edition_file_probe("local", &key, &owner, &probe, &[stream])
         .await
         .unwrap());
     store
@@ -324,7 +322,7 @@ async fn a_rate_limited_store_is_left_alone_for_the_day() {
 #[tokio::test]
 async fn the_setting_gates_the_check_and_upgrades_queue_acquires() {
     let files = tempfile::tempdir().unwrap();
-    let (state, store) = crate::node_api::tests::test_state(&files).await;
+    let (state, store) = crate::test_support::test_state(&files).await;
     acquired(&store, "B00LOW", 64).await;
     let source = Arc::new(OfferingStore::new(&[("B00LOW", lc(128))]));
     state.sources.write().await.register(source.clone());

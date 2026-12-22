@@ -13,7 +13,7 @@
 //! An accepted body yields that trimmed id and the boolean; a refused one is
 //! `Invalid`, never another error.
 
-use bookclerk_library::control_plane::parse_members_books_request;
+use bookclerk_control_plane::parse_members_books_request;
 use bookclerk_library::LibraryError;
 use serde::de::{Deserializer as _, IgnoredAny, MapAccess, Visitor};
 use serde_json::Value;

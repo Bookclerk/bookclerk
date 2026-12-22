@@ -23,10 +23,20 @@
 //! references itself always runs once per set (the executor asks the
 //! engine's catalog first, [`self_reference_sql`]).
 //!
+//! A plugin's write batch carries a receipt gate on every statement: the
+//! host rewrites its `VALUES (…)` to `SELECT … WHERE NOT EXISTS (… its
+//! receipt …)`, with the operation id as each set's last bind.
+//! [`ungate_insert`] takes that shape apart again. The gate asks the same
+//! question for every set and nothing in the statement can change its
+//! answer, so the executor asks it once in the same transaction and then
+//! sends the rows as plain chunks, or none when the operation already has a
+//! receipt.
+//!
 //! The shape check reads the adapter's own lowered SQL, never guest text,
 //! and anything it does not recognise falls back to one statement per set,
 //! so it can only make a write faster, never change it.
 
+use bookclerk_plugin_abi::DbValue;
 use sea_orm::DatabaseBackend;
 
 /// Most rows one multi-row `INSERT` chunk carries. Bounds the statement's
@@ -203,6 +213,93 @@ pub(crate) fn bulk_insert_shape(
         backend,
         target,
     })
+}
+
+/// Query that finds the receipt an insert's gate looks for, with the
+/// operation id as its one bind. No row means the gate is open.
+pub(crate) fn receipt_gate_sql(backend: DatabaseBackend) -> String {
+    receipt_lookup(backend, 1)
+}
+
+/// The lookup inside a receipt gate, with the operation id as the statement's
+/// `n`th bind (from 1).
+fn receipt_lookup(backend: DatabaseBackend, n: usize) -> String {
+    let bind = match backend {
+        DatabaseBackend::Postgres => format!("${n}"),
+        _ => "?".to_string(),
+    };
+    format!("SELECT 1 FROM bookclerk_receipts WHERE operation_id = {bind}")
+}
+
+/// Takes the host's receipt gate off a lowered single-row `INSERT`.
+///
+/// Recognises the two forms the wrap and the lowering produce for a guest's
+/// `INSERT … VALUES (?, …)` and `INSERT OR IGNORE … VALUES (?, …)`:
+///
+/// - `INSERT INTO t (…) SELECT ?, … WHERE NOT EXISTS (…)`
+/// - `INSERT INTO t (…) SELECT * FROM (SELECT ?, … WHERE NOT EXISTS (…)) AS
+///   bookclerk_src WHERE true ON CONFLICT DO NOTHING`
+///
+/// # Arguments
+///
+/// * `backend` - The engine the SQL was lowered for.
+/// * `lowered` - The statement's lowered SQL.
+/// * `width` - Binds per parameter set, the gate's own included.
+///
+/// # Returns
+///
+/// The plain `INSERT … VALUES (…)` over the first `width - 1` binds, or
+/// `None` when the statement has any other shape.
+pub(crate) fn ungate_insert(
+    backend: DatabaseBackend,
+    lowered: &str,
+    width: usize,
+) -> Option<String> {
+    let columns = width.checked_sub(1).filter(|n| *n > 0)?;
+    let sql = lowered.trim();
+    let words = top_level_words(sql)?;
+    let select_at = words
+        .iter()
+        .find(|(w, _)| w == "SELECT")
+        .map(|(_, at)| *at)?;
+    let insert = &sql[..select_at];
+    let source = &sql[select_at..];
+    let gate = format!(" WHERE NOT EXISTS ({})", receipt_lookup(backend, width));
+    let (wrapped, source) = match source.strip_prefix("SELECT * FROM (") {
+        Some(inner) => (true, inner),
+        None => (false, source),
+    };
+    let (row, tail) = source.strip_prefix("SELECT ")?.split_once(gate.as_str())?;
+    let row = format!("({})", row.trim());
+    let (count, after) = values_row(&row, backend)?;
+    if count != columns || !after.is_empty() {
+        return None;
+    }
+    let suffix = if wrapped {
+        let conflict = tail.strip_prefix(") AS bookclerk_src WHERE true")?.trim();
+        if conflict != "ON CONFLICT DO NOTHING" {
+            return None;
+        }
+        conflict
+    } else if tail.trim().is_empty() {
+        ""
+    } else {
+        return None;
+    };
+    Some(
+        format!("{insert}VALUES {row} {suffix}")
+            .trim_end()
+            .to_string(),
+    )
+}
+
+/// The operation id every set's receipt gate asks about: the last bind of
+/// each set, when all of them carry the same text.
+pub(crate) fn shared_gate_bind(sets: &[Vec<DbValue>]) -> Option<&DbValue> {
+    let first = sets.first()?.last()?;
+    let same =
+        matches!(first, DbValue::Text(_)) && sets.iter().all(|set| set.last() == Some(first));
+    same.then_some(first)
 }
 
 /// Reads the table name at the start of `s` (after `INTO`): a bare
@@ -544,5 +641,121 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Lowers `sql` as the executor does, against a `chapters` table.
+    fn lowered(backend: DatabaseBackend, sql: &str, set: Vec<DbValue>) -> String {
+        use bookclerk_plugin_abi::{
+            typecheck_execute_request_proofs, DbPlanStatementKind, DbResultSelection,
+            ExecuteRequest, SqlType, TypedDbStatement,
+        };
+        let mut env = bookclerk_plugin_abi::sql_host_bookkeeping_type_env();
+        env.insert_table(
+            "chapters",
+            vec![
+                ("id".into(), SqlType::Integer),
+                ("title".into(), SqlType::Text),
+            ],
+        );
+        let req = ExecuteRequest {
+            operation_id: "op".into(),
+            request_hash: String::new(),
+            statements: vec![TypedDbStatement {
+                sql: sql.into(),
+                parameters: Vec::new(),
+                kind: DbPlanStatementKind::Execute,
+                max_rows: 0,
+                result_selection: DbResultSelection::AffectedRows,
+                parameter_sets: vec![set],
+            }],
+            deadline_unix_ms: 0,
+        };
+        let proofs = typecheck_execute_request_proofs(&req, &env).expect("typechecks");
+        crate::lower::lower_canonical_sql_typed_with(backend, sql, Some(&proofs[0]), Some(&env))
+            .expect("lowers")
+    }
+
+    /// What the receipt wrap and the lowering make of a guest's inserts is
+    /// what [`ungate_insert`] takes apart, on both engines.
+    #[test]
+    fn a_gated_guest_insert_widens_without_its_gate() {
+        let gate = crate::guest_receipt::GUEST_RECEIPT_WRITE_GATE;
+        let set = vec![
+            DbValue::Int64(1),
+            DbValue::Text("one".into()),
+            DbValue::Text("op".into()),
+        ];
+        for (verb, suffix) in [
+            ("INSERT", ""),
+            ("INSERT OR IGNORE", " ON CONFLICT DO NOTHING"),
+        ] {
+            for (backend, rows) in [
+                (DatabaseBackend::Sqlite, "(?, ?), (?, ?)"),
+                (DatabaseBackend::Postgres, "($1, $2), ($3, $4)"),
+            ] {
+                let sql = format!("{verb} INTO chapters (id, title) SELECT ?, ? WHERE {gate}");
+                let lowered = lowered(backend, &sql, set.clone());
+                let plain = ungate_insert(backend, &lowered, 3).expect("gated insert");
+                let shape = bulk_insert_shape(backend, &plain, 2).expect("bulk");
+                assert_eq!(shape.target(), "chapters");
+                assert_eq!(
+                    shape.chunk_sql(2),
+                    format!("INSERT INTO chapters (id, title) VALUES {rows}{suffix}")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_hosts_own_gate_is_taken_off() {
+        let gate = "NOT EXISTS (SELECT 1 FROM bookclerk_receipts WHERE operation_id = ?)";
+        for (sql, width) in [
+            // No gate, another predicate, or more than the gate.
+            ("INSERT INTO t (a) VALUES (?)".to_string(), 1),
+            ("INSERT INTO t (a) SELECT ? WHERE a = ?".to_string(), 2),
+            (
+                format!("INSERT INTO t (a) SELECT ? WHERE {gate} AND 1 = 1"),
+                2,
+            ),
+            (format!("INSERT INTO t (a) SELECT ? FROM u WHERE {gate}"), 2),
+            (format!("INSERT INTO t (a) SELECT ? + 1 WHERE {gate}"), 2),
+            (
+                format!("INSERT INTO t (a) SELECT ? WHERE {gate} RETURNING a"),
+                2,
+            ),
+            // A bind count that does not match the row.
+            (format!("INSERT INTO t (a) SELECT ? WHERE {gate}"), 3),
+            (format!("INSERT INTO t (a) SELECT ? WHERE {gate}"), 1),
+            (
+                format!(
+                    "INSERT INTO t (a) SELECT * FROM (SELECT ? WHERE {gate}) AS bookclerk_src \
+                     WHERE true ON CONFLICT (a) DO UPDATE SET a = 1"
+                ),
+                2,
+            ),
+            (format!("UPDATE t SET a = ? WHERE {gate}"), 2),
+        ] {
+            assert_eq!(
+                ungate_insert(DatabaseBackend::Sqlite, &sql, width),
+                None,
+                "{sql}"
+            );
+        }
+        // PostgreSQL's numbered gate bind must be the set's last one.
+        let sql = "INSERT INTO t (a) SELECT $1 WHERE NOT EXISTS (SELECT 1 FROM \
+                   bookclerk_receipts WHERE operation_id = $1)";
+        assert_eq!(ungate_insert(DatabaseBackend::Postgres, sql, 2), None);
+    }
+
+    #[test]
+    fn the_gate_is_shared_only_when_every_set_asks_the_same() {
+        let set = |id: &str| vec![DbValue::Int64(1), DbValue::Text(id.into())];
+        assert_eq!(
+            shared_gate_bind(&[set("op"), set("op")]),
+            Some(&DbValue::Text("op".into()))
+        );
+        assert_eq!(shared_gate_bind(&[set("op"), set("other")]), None);
+        assert_eq!(shared_gate_bind(&[vec![DbValue::Int64(1)]]), None);
+        assert_eq!(shared_gate_bind(&[]), None);
     }
 }

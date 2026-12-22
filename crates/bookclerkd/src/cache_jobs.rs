@@ -11,6 +11,9 @@
 //! eviction sweep, then deletes job scratch directories under the download
 //! cache that no active job has registered and that have been unchanged for
 //! [`SCRATCH_GRACE`]; at startup the same cleanup runs without the grace.
+//! Last, it fingerprints a bounded batch of covers cached before their
+//! fingerprints were recorded
+//! ([`crate::covers::backfill_fingerprints`]).
 //!
 //! When the job cannot be queued (the queue is full, or the database
 //! refuses the write), or a queued one has waited more than
@@ -145,7 +148,7 @@ pub(crate) async fn run_cache_sweep(
     ctx: Option<&JobExecCtx>,
 ) -> anyhow::Result<String> {
     let files_dir = state.config.read().await.paths().files_dir.clone();
-    let this_node = bookclerk_library::control_plane::load_or_create_node_identity(&files_dir)
+    let this_node = bookclerk_control_plane::load_or_create_node_identity(&files_dir)
         .context("node identity")?
         .node_id;
     match payload.node_id.as_deref() {
@@ -169,7 +172,13 @@ pub(crate) async fn run_cache_sweep(
     };
     let cache_dir = state.config.read().await.download_cache_dir();
     let scratch = sweep_orphan_temp_dirs(&library, &cache_dir, SCRATCH_GRACE).await?;
-    Ok(format!("{covers}; scratch removed={scratch}"))
+    let fingerprinted = crate::covers::backfill_fingerprints(state, ctx).await;
+    if job_cancelled(ctx, &library).await {
+        anyhow::bail!("cancelled");
+    }
+    Ok(format!(
+        "{covers}; scratch removed={scratch}; covers fingerprinted={fingerprinted}"
+    ))
 }
 
 #[cfg(test)]
@@ -179,9 +188,9 @@ mod tests {
     #[tokio::test]
     async fn a_sweep_is_queued_once_per_node_and_runs_only_there() {
         let files = tempfile::tempdir().unwrap();
-        let (state, library) = crate::node_api::tests::test_state_with(&files, "").await;
+        let (state, library) = crate::test_support::test_state_with(&files, "").await;
         let files_dir = state.config.read().await.paths().files_dir.clone();
-        let node = bookclerk_library::control_plane::load_or_create_node_identity(&files_dir)
+        let node = bookclerk_control_plane::load_or_create_node_identity(&files_dir)
             .unwrap()
             .node_id;
 
@@ -206,7 +215,7 @@ mod tests {
         let young = cache_dir.join("acquire").join("just-made");
         tokio::fs::create_dir_all(&young).await.unwrap();
         let summary = run_cache_sweep(&state, &job.payload, None).await.unwrap();
-        assert!(summary.ends_with("scratch removed=0"), "{summary}");
+        assert!(summary.contains("scratch removed=0"), "{summary}");
         assert!(young.exists());
 
         let elsewhere = JobPayload {
@@ -223,7 +232,7 @@ mod tests {
     #[tokio::test]
     async fn a_sweep_due_while_one_runs_is_asked_for_again() {
         let files = tempfile::tempdir().unwrap();
-        let (mut state, library) = crate::node_api::tests::test_state_with(&files, "").await;
+        let (mut state, library) = crate::test_support::test_state_with(&files, "").await;
         let covers = crate::covers::CoverService::open(
             files.path().join("covers-cache"),
             crate::covers::Limits::default(),

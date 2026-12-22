@@ -121,6 +121,8 @@ Build and agent conventions for this repository live in
 - [Library catalog network](adr/library-catalog-network.md): a branch of several libraries, what each library owns, and how libraries list and lend books
 - [Metadata claims and file sync](adr/metadata-claims-and-file-sync.md): every value is a claim with its source, one resolver, evidence-based works, and two-way sync with tags and sidecar files
 - [Edition chapters](adr/edition-chapters.md): chapters belong to the edition, each source's list is a claim, and Bookclerk's aligned result wins unless an Administrator edits or pins
+- [Audio streams](adr/audio-streams.md): every audio stream of a file (languages, commentary, qualities) is recorded and kept, one row per stream
+- [Cover fingerprints](adr/cover-fingerprints.md): a 64-bit perceptual hash of every processed cover, stored per image and found by band lookups
 - [Patron scopes and linked sign-in](adr/patron-scopes.md): which part of the library a Member sees, and how a linked server's permissions follow one authority
 - [Desktop window identity](adr/desktop-window-identity.md): the window is the person signed in to the computer, named by a per-account profile
 - [Playback](adr/playback.md): playback is a host feature with one core that the web player, the desktop window and app-compatible clients share
@@ -139,9 +141,11 @@ Build and agent conventions for this repository live in
 - [Plugin host values](adr/plugin-host-values.md): a plugin reads host variables (only under `BOOKCLERK_PLUGIN_<ID>_`) and files read-only (outside protected system folders), through consent
 - [Copy sources](adr/copy-sources.md): every copy into storage goes through the receiver's acquire, and an offer carries the whole edition in playing order
 - [Sealed CI reports](adr/sealed-ci-reports.md): private output of the fuzzing and OSV advisory workflows goes to the diagnostics collector, encrypted at rest, for repository maintainers only
+- [Sealed report lifetimes](adr/sealed-report-lifetimes.md): the collector keeps a sealed CI report only while a maintainer may need it, and public logs say the same thing whatever a run found
 - [Diagnostics MCP server](adr/diagnostics-mcp.md): agents a member approves read diagnostics through a read-only MCP server, with untrusted report text kept apart and cleaned
 - [Series and contributor identity](adr/entity-identity.md): a series or a person joins another record only through a store id or a work they share, never by name alone
+- [Store state syncs both ways](adr/store-personal-state.md): a patron's position, finished mark, ratings and review sync with their store account through a three-way merge, and a review posts to the store only when the patron asks
 - [Storefront feeds](adr/storefront-feeds.md): storefronts publish ranked lists as feeds, a catalog-only storefront has no sign-in, and each feed with audiobook entries is a Discover shelf in list order (print and ebook lists make no shelf yet)
 - [Global catalog](adr/global-catalog.md): a shared catalog of book facts, Open Library's dumps as Parquet files in a private Backblaze B2 bucket plus D1 for ratings, reviews and pending contributions, read by identifier in batches through one Worker
 - [Sign-in relay](adr/sign-in-relay.md): one registered OAuth redirect at `link.<DOMAIN>` relays a provider's callback to the library that started the sign-in, by redirect or sealed for an unreachable library to fetch, and never holds a secret or a verifier
-- [State that follows the person](adr/person-state.md): a person's progress, bookmarks, ratings, follows and taste choices travel to every library their account is linked to; events stay in their library
+- [State that follows the person](adr/person-state.md): a person's progress, bookmarks, reading status, ratings, reviews, follows and taste choices travel to every library their account is linked to; events stay in their library

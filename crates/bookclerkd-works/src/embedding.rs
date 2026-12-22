@@ -377,7 +377,7 @@ pub(crate) async fn vector_source(
 pub(crate) async fn this_node(state: &AppState) -> anyhow::Result<String> {
     let files_dir = state.config.read().await.paths().files_dir.clone();
     Ok(
-        bookclerk_library::control_plane::load_or_create_node_identity(&files_dir)
+        bookclerk_control_plane::load_or_create_node_identity(&files_dir)
             .context("node identity")?
             .node_id,
     )
@@ -1312,20 +1312,20 @@ pub(crate) mod tests {
             .unwrap();
         let node = this_node(&state).await.unwrap();
         let claim = || async {
-            let request = bookclerk_library::control_plane::JobClaimRequest {
+            let request = bookclerk_control_plane::JobClaimRequest {
                 resource_class: bookclerk_library::JobResourceClass::Network,
                 node_id: &node,
-                claimant: bookclerk_library::control_plane::Claimant::Local,
+                claimant: bookclerk_control_plane::Claimant::Local,
                 owner: "worker",
                 lease_secs: 60,
-                limits: bookclerk_library::control_plane::JobClaimLimits {
+                limits: bookclerk_control_plane::JobClaimLimits {
                     class: 1,
                     plugin_instance: 1,
                 },
                 filter: None,
                 node_bound: None,
             };
-            bookclerk_library::control_plane::claim_routed_job(&library, &request)
+            bookclerk_control_plane::claim_routed_job(&library, &request)
                 .await
                 .unwrap()
         };
@@ -1394,7 +1394,7 @@ pub(crate) mod tests {
         assert!(stale.to_string().contains("lost its fence"), "{stale}");
         // The worker frees the job's permits, and the waiting job is the
         // one claimed next.
-        bookclerk_library::control_plane::release_permits(&library, &permits)
+        bookclerk_control_plane::release_permits(&library, &permits)
             .await
             .unwrap();
         let next = claim().await.expect("the ranking is claimed");

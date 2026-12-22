@@ -29,13 +29,13 @@ use super::catalog_listings::cell_room;
 use super::keyset::{read_keyset_limit, KeyOrder};
 use super::library_model::{find_chunked, find_chunked_paged, find_chunked_paged_by};
 use super::LibraryStore;
-use crate::control_plane::batch;
 use crate::entities::{
     catalog_fill_calls, contributor_identifiers, contributors, credits, editions, expressions,
     holdings, listing_relations, series, series_entries, series_identifiers, store_entities,
     store_listings, title_request_sources, title_requests,
 };
 use crate::error::{LibraryError, Result};
+use crate::store_support::batch;
 use crate::RequestStatus;
 
 /// Trimmed store prose cut to `room` bytes at a character boundary; blank
@@ -57,6 +57,19 @@ fn token_fit(value: Option<&str>, room: usize) -> Option<String> {
         .map(str::trim)
         .filter(|v| !v.is_empty() && v.len() <= room)
         .map(str::to_string)
+}
+
+/// The condition that a store id waits for a listing: it never had one, or
+/// it was wanted again since its last. Both times are written by the host
+/// in RFC 3339 UTC, so the database compares them as text.
+pub(super) fn awaits_listing() -> Condition {
+    use sea_orm::sea_query::{Expr, ExprTrait as _};
+    Condition::any()
+        .add(store_entities::Column::FilledAt.is_null())
+        .add(
+            Expr::col(store_entities::Column::WantedAt)
+                .gt(Expr::col(store_entities::Column::FilledAt)),
+        )
 }
 
 /// Credit roles whose people get pages (and so get listed).
@@ -339,7 +352,7 @@ impl LibraryStore {
             )
         };
         let fits = |part: &[StoreEntityKey]| {
-            crate::control_plane::sea_exec(&insert(part))
+            crate::store_support::sea_exec(&insert(part))
                 .map_or(true, |stmt| self.admits_read(&stmt))
         };
         for chunk in super::holdings::fitting_chunks(&keys, self.wide_lookup_chunk() / 6, fits) {
@@ -547,8 +560,7 @@ impl LibraryStore {
             .filter(store_entities::Column::Scheme.eq(scheme))
             .filter(store_entities::Column::Kind.is_in(kinds.iter().map(|k| k.as_str())))
             .filter(
-                Condition::any()
-                    .add(store_entities::Column::FilledAt.is_null())
+                awaits_listing()
                     .add(store_entities::Column::FilledAt.lt(stale_before.to_rfc3339())),
             );
         let rows = read_keyset_limit(
@@ -961,7 +973,8 @@ impl LibraryStore {
 
     /// Moves a store id to the back of the fill queue, as if wanted at
     /// `now`, after its listing failed, so ids behind it are not starved
-    /// by one that keeps failing. A listed or unknown id is unchanged.
+    /// by one that keeps failing. It stays due, and keeps the text of its
+    /// last listing. An unknown id is unchanged.
     ///
     /// # Arguments
     ///
@@ -1134,10 +1147,6 @@ impl LibraryStore {
     }
 }
 
-#[cfg(test)]
-#[path = "store_entities_tests.rs"]
-mod tests;
-
 impl LibraryStore {
     /// Whether a listing reports a series or contributor store id that its
     /// work's rows do not carry yet.
@@ -1161,7 +1170,8 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns the database error.
-    pub(crate) async fn store_ids_unreconciled(
+    #[doc(hidden)]
+    pub async fn store_ids_unreconciled(
         &self,
         listing: &bookclerk_resolve::Listing,
         work_id: &str,

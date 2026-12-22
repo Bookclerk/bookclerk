@@ -61,9 +61,9 @@ use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use bookclerk_control_plane::plan_playback;
 use bookclerk_cover::token::is_coverable;
 use bookclerk_integrations::MediaBodyEvent;
-use bookclerk_library::control_plane::plan_playback;
 use bookclerk_media::SampleCodec;
 use bookclerk_node_proto::{parse_copy_range, CopyRange};
 use bookclerk_storage::StorageBackend;
@@ -207,8 +207,7 @@ impl SampleFormatQuery {
         (status = 503, description = "No confined media worker or storage is available; retry (`unavailable`).", body = ErrorMessage, example = json!({"error": "unavailable"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn get_edition_sample(
+pub(crate) async fn get_edition_sample(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -253,7 +252,21 @@ pub async fn get_edition_sample(
             .map_err(|err| read_failed(ROUTE, &err))?
             .into_iter()
             .find(|file| file.destination == destination_id && file.storage_key == track_key)
-            .and_then(|file| file.stream.duration_ms);
+            .and_then(|file| {
+                // The worker decodes the first audio track whose codec it
+                // knows, which need not be the default stream: the
+                // chapter check measures that same track.
+                file.streams
+                    .iter()
+                    .find(|stream| stream.codec.is_some())
+                    .and_then(|stream| stream.duration_ms)
+                    // Another stream's running time is no stand-in.
+                    .or_else(|| {
+                        (file.streams.len() <= 1)
+                            .then(|| file.duration_ms())
+                            .flatten()
+                    })
+            });
         let starts: Vec<u64> = chapters
             .filter(|found| on_copy_timeline(found.runtime_ms, own_ms))
             .map(|found| top_level_starts(found.list.chapters()))
@@ -411,8 +424,7 @@ async fn edition_sample_here(state: &AppState, headers: &HeaderMap, id: &str) ->
         (status = 400, description = "The query is malformed or too large.", body = String, content_type = "text/plain", example = json!("title, asin, or isbn is required")),
     ),
 )]
-#[doc(hidden)]
-pub async fn post_title_sample(
+pub(crate) async fn post_title_sample(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(body): Json<TitleSampleQuery>,
@@ -472,8 +484,7 @@ pub async fn post_title_sample(
         (status = 503, description = "No `mediaDownload` plugin or confined media worker is available; retry (`unavailable`).", body = ErrorMessage, example = json!({"error": "unavailable"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn get_store_sample(
+pub(crate) async fn get_store_sample(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(token): AxumPath<String>,

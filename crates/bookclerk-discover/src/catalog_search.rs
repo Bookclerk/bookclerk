@@ -173,6 +173,14 @@ pub struct CatalogSearchHit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = "0e9a4b2c-6d1f-4a8e-b3c5-7f2d1e0a9b84")]
     pub library_work_id: Option<String>,
+    /// The languages the library holds that work in (normalized codes):
+    /// each held edition's own language and every language its stored
+    /// audio reads in, so a book held only as a second-language stream of
+    /// another file shows here. Empty when the work is not held or no
+    /// language is known. Filled by the daemon after the search.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schema(example = json!(["en", "de"]))]
+    pub library_languages: Vec<String>,
 }
 
 /// Paged catalog-search response.
@@ -953,6 +961,7 @@ fn candidate_to_hit(work_key: String, c: StorefrontCandidate, region: &str) -> C
         available_through: Vec::new(),
         in_library: None,
         library_work_id: None,
+        library_languages: Vec::new(),
     }
 }
 
@@ -2027,7 +2036,7 @@ pub(crate) mod tests {
 
         // The pool resolved L1 and C1 into one edition (their stores' detail
         // pages named one ISBN) and G1 into the dramatisation.
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         let now = chrono::Utc::now();

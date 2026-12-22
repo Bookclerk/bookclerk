@@ -538,6 +538,7 @@ async fn pool_reads_back_the_tags_fixup_wrote() {
                 description: None,
                 language: None,
                 tool: None,
+                keep_album: false,
             }),
         })
         .await

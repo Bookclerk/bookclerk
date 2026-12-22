@@ -147,6 +147,10 @@ fn text_field(id: &str) -> TagField {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::io::Cursor;
+
+    use id3::TagLike;
+
     use crate::fixtures::tagged_mp3;
     use crate::reader::tests::drive;
     use crate::{read_all, ChapterSource, Container, PictureFormat, TagField};
@@ -185,6 +189,22 @@ pub(crate) mod tests {
         let at = usize::try_from(span.offset).expect("offset");
         assert_eq!(&file[at..at + 4], &[0xFF, 0xD8, 0xFF, 0xE0]);
         assert!(record.duration.is_some());
+    }
+
+    #[test]
+    fn a_language_tag_names_the_lone_streams_language() {
+        let file = tagged_mp3();
+        assert_eq!(read_all(&file).expect("read").streams[0].language, None);
+        let audio_at = file.len() - 8 * 417;
+        let mut tag = id3::Tag::read_from2(Cursor::new(&file[..audio_at])).expect("tag");
+        tag.add_frame(id3::Frame::text("TLAN", "en"));
+        let mut tagged = Vec::new();
+        tag.write_to(&mut tagged, id3::Version::Id3v24)
+            .expect("write tag");
+        tagged.extend_from_slice(&file[audio_at..]);
+        let record = read_all(&tagged).expect("read");
+        assert_eq!(record.streams.len(), 1);
+        assert_eq!(record.streams[0].language.as_deref(), Some("en"));
     }
 
     #[test]

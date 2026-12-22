@@ -637,7 +637,8 @@ class WorkflowContractTests(unittest.TestCase):
         action = yaml.safe_load((REPO / ".github/actions/cargo-cache/action.yml").read_text(encoding="utf-8"))
         steps = {s.get("id") or s["name"]: s for s in action["runs"]["steps"]}
         lookup = steps["current"]
-        self.assertEqual(lookup["if"], "inputs.save == 'true'")
+        self.assertEqual(lookup["if"], "inputs.save == 'true' && inputs.build-only == 'true'")
+        self.assertEqual(action["inputs"]["build-only"]["default"], "true")
         self.assertIs(lookup["with"]["lookup-only"], True)
         self.assertNotIn("restore-keys", lookup["with"])
         self.assertEqual(lookup["with"]["key"], "${{ steps.key.outputs.key }}")
@@ -646,8 +647,70 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn(f'echo "{SAVED_CACHE_CURRENT_ENV}=true" >> "$GITHUB_ENV"', skip["run"])
         self.assertEqual(steps["restore"]["if"], "steps.current.outputs.cache-hit != 'true'")
         units = steps["units"]
-        self.assertEqual(units["if"], "inputs.save == 'true' && steps.current.outputs.cache-hit != 'true'")
+        # Nothing to record when the exact key is saved: neither looked up
+        # (a build-only job) nor restored (a job that builds anyway).
+        self.assertEqual(
+            units["if"],
+            "inputs.save == 'true' && steps.current.outputs.cache-hit != 'true' && steps.restore.outputs.cache-hit != 'true'",
+        )
         self.assertIn(cargo_cache.UNITS_DIR_ENV, units["run"])
+
+    def test_every_workflow_uses_the_cache_actions(self) -> None:
+        """Outside CI, a job restores a cache CI saves, under CI's environment, or saves its own."""
+        ci_env = {k: v for k, v in self.wf["env"].items() if k.startswith(cargo_cache.ENV_PREFIXES)}
+        # Set only for an unpublished OSV remediation bump; "false" otherwise.
+        ci_env["CARGO_TERM_QUIET"] = "false"
+        own: dict[str, str] = {}
+        restoring: set[str] = set()
+        for path in sorted((REPO / ".github/workflows").glob("*.yml")):
+            text = path.read_text(encoding="utf-8")
+            self.assertNotIn("Swatinem/rust-cache", text, path.name)
+            if path == WORKFLOW:
+                continue
+            workflow = yaml.safe_load(text)
+            for name, job in workflow["jobs"].items():
+                steps = job.get("steps", [])
+                saves = [i for i, s in enumerate(steps) if s.get("uses") == SAVE_ACTION]
+                for i, step in enumerate(steps):
+                    if step.get("uses") != CACHE_ACTION:
+                        continue
+                    where = f"{path.name}: {name}"
+                    with self.subTest(where):
+                        given = step["with"]
+                        if "save" not in given:
+                            # A cache no job saves for this environment is never found.
+                            self.assertEqual(saves, [])
+                            restoring.add(path.name)
+                            self.assertIn(given["name"], {"debug", "release"})
+                            env = {**(workflow.get("env") or {}), **(job.get("env") or {})}
+                            env = {k: v for k, v in env.items() if k.startswith(cargo_cache.ENV_PREFIXES)}
+                            lto = {"CARGO_PROFILE_RELEASE_LTO": "fat"} if given["name"] == "release" else {}
+                            self.assertEqual(env, {**ci_env, **lto})
+                            continue
+                        # Its own cache, which no other workflow saves, keyed by
+                        # what the job builds, since no build plan digest covers it.
+                        self.assertNotIn(given["name"], {"lint", "debug", "release", *REPORT_CACHES})
+                        self.assertNotIn(given["name"], own)
+                        own[given["name"]] = path.name
+                        self.assertEqual(given["build-only"], "false")
+                        self.assertIn(f".github/workflows/{path.name}", given["plan-files"].split())
+                        for plan_file in given["plan-files"].split():
+                            self.assertTrue((REPO / plan_file).is_file(), plan_file)
+                        # Saved last (saving prunes `target/`), only when the job passed: an
+                        # exact key is never saved again, so a partial build must not take it.
+                        self.assertEqual(saves, [len(steps) - 1])
+                        self.assertGreater(saves[0], i)
+                        save = steps[saves[0]]
+                        self.assertEqual(save["if"], f"steps.{step['id']}.outputs.save == 'true'")
+                        self.assertEqual(save["with"].get("target-dir"), given.get("target-dir"))
+                        # Something in the job reports its units (scripts/cargo_cache.py run,
+                        # or ci-exec.py, which runs every command that way).
+                        runs = " ".join(s.get("run", "") for s in steps[i:])
+                        self.assertRegex(runs, r"cargo_cache\.py run -- |ci-exec\.py prereqs ")
+        self.assertEqual(
+            own, {"docs-markdown": "docs-publish.yml", "model-packs": "model-packs.yml", "mutants": "mutation.yml"}
+        )
+        self.assertEqual(restoring, {"envelope-calibration.yml", "sql-v1-proptest.yml", "workerd-pin-bump.yml"})
 
     def test_cache_actions_never_delete_on_restore(self) -> None:
         """Restoring runs no cleanup: only the save action prunes, from Cargo's reports."""
@@ -966,6 +1029,7 @@ class WorkflowContractTests(unittest.TestCase):
         script = (REPO / ".clusterfuzzlite" / "install-packages.sh").read_text(encoding="utf-8")
         self.assertIn("mirror+file:", script)
         self.assertIn("Acquire::Retries=", script)
+        self.assertRegex(script, r"timeout [^\n]*\d+m \"\$@\"", "each apt-get attempt has a wall-clock bound")
         listed = re.findall(r"^http://\S+/ubuntu/$", script, re.MULTILINE)
         self.assertGreaterEqual(len({u.split("/")[2] for u in listed}), 3, listed)
 
@@ -1431,7 +1495,8 @@ def _target_of(path: Path, package_dir: Path) -> str:
         return "other" if rel[1:2] in (("main.rs",), ("bin",)) else "lib"
     if rel[0] == "tests" and len(rel) == 2:
         return f"test:{Path(rel[1]).stem}"
-    if rel[0] == "tests" and len(rel) == 3 and rel[2] == "main.rs":
+    # A multi-file target: `tests/<name>/main.rs` and every module beside it.
+    if rel[0] == "tests" and len(rel) >= 3 and (package_dir / "tests" / rel[1] / "main.rs").is_file():
         return f"test:{rel[1]}"
     return "other"
 
@@ -1746,6 +1811,67 @@ class ScriptTestAnnotationTests(unittest.TestCase):
                         resume = [i for i, line in enumerate(lines) if line.strip() == f'echo "::${var}::"']
                         self.assertEqual(len(resume), 1, "commands resume once")
                         self.assertGreater(resume[0], tests[-1], "commands resume after the last test")
+        self.assertGreater(found, 0)
+
+
+class AppTokenInputTests(unittest.TestCase):
+    """App token steps pass only inputs the pinned action declares.
+
+    The runner annotates a run with "Unexpected input(s)" for any ``with:``
+    key an action does not declare. The token action reads every
+    ``INPUT_PERMISSION-*`` variable, so a permission it does not declare
+    goes in through ``env:`` instead.
+    """
+
+    TOKEN_ACTION = "actions/create-github-app-token@"
+    # Permissions the pinned action has no input for.
+    UNDECLARED = {"repository-advisories"}
+
+    def test_undeclared_permissions_go_through_env(self) -> None:
+        found = 0
+        for path in sorted((REPO / ".github" / "workflows").glob("*.yml")):
+            wf = yaml.safe_load(path.read_text(encoding="utf-8"))
+            for job_name, job in (wf.get("jobs") or {}).items():
+                for step in job.get("steps", []):
+                    inputs = [k for k in (step.get("env") or {}) if k.startswith("INPUT_")]
+                    if not str(step.get("uses", "")).startswith(self.TOKEN_ACTION):
+                        with self.subTest(workflow=path.name, job=job_name, step=step.get("name")):
+                            self.assertEqual(inputs, [], "INPUT_* variables only on the token action")
+                        continue
+                    with self.subTest(workflow=path.name, job=job_name, step=step.get("name")):
+                        for key in step.get("with") or {}:
+                            if key.startswith("permission-"):
+                                self.assertNotIn(key.removeprefix("permission-"), self.UNDECLARED)
+                        for key in inputs:
+                            found += 1
+                            self.assertTrue(key.startswith("INPUT_PERMISSION-"), key)
+                            name = key.removeprefix("INPUT_PERMISSION-").lower()
+                            self.assertIn(name, self.UNDECLARED, "a declared permission belongs in with:")
+        self.assertGreater(found, 0)
+
+
+class AttestStorageRecordTests(unittest.TestCase):
+    """Registry attestations create no storage record.
+
+    The storage-record API refused every image and model pack with "no
+    artifacts found", and the attest action turned that into two warnings
+    per job. Nothing reads the records, so the steps opt out.
+    """
+
+    def test_registry_attestations_skip_storage_records(self) -> None:
+        found = 0
+        for path in sorted((REPO / ".github" / "workflows").glob("*.yml")):
+            wf = yaml.safe_load(path.read_text(encoding="utf-8"))
+            for job_name, job in (wf.get("jobs") or {}).items():
+                for step in job.get("steps", []):
+                    if not str(step.get("uses", "")).startswith("actions/attest@"):
+                        continue
+                    args = step.get("with") or {}
+                    if args.get("push-to-registry") is not True:
+                        continue
+                    found += 1
+                    with self.subTest(workflow=path.name, job=job_name):
+                        self.assertIs(args.get("create-storage-record"), False)
         self.assertGreater(found, 0)
 
 

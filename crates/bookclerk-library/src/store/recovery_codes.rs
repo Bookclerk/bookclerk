@@ -10,16 +10,11 @@ use chrono::{DateTime, Utc};
 use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
 
 use super::LibraryStore;
-use crate::control_plane::batch;
 use crate::entities::recovery_codes;
 use crate::error::{LibraryError, Result};
 use crate::recovery_code::RecoveryCode;
-
-/// SQL true while user `?` has a second factor: an authenticator app or at
-/// least one passkey. Recovery codes exist only alongside one.
-pub(crate) const HAS_SECOND_FACTOR: &str = "EXISTS (SELECT 1 FROM users WHERE users.id = ? \
-     AND (users.totp_enabled <> 0 OR EXISTS (SELECT 1 FROM webauthn_credentials \
-     WHERE webauthn_credentials.user_id = users.id)))";
+use crate::store_support::batch;
+pub(crate) use bookclerk_library_schema::store_shared::HAS_SECOND_FACTOR;
 
 /// How a new set of codes meets the user's current one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,7 +67,7 @@ impl LibraryStore {
         let hashes = codes
             .iter()
             .map(RecoveryCode::hash)
-            .collect::<Result<Vec<_>>>()?;
+            .collect::<std::result::Result<Vec<_>, _>>()?;
         // Statements after the first insert run only when it stored its
         // row: its hash is salted, so no other row can match it.
         let inserted = || {

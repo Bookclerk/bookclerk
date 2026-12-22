@@ -269,11 +269,12 @@ impl LibraryStore {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl LibraryStore {
     /// Every [`AcquiredTitleKey`], walking
     /// [`Self::acquired_title_keys_page`] to its end.
-    pub(crate) async fn all_acquired_title_keys(&self) -> Vec<AcquiredTitleKey> {
+    #[doc(hidden)]
+    pub async fn all_acquired_title_keys(&self) -> Vec<AcquiredTitleKey> {
         let mut keys = Vec::new();
         let mut after: Option<String> = None;
         loop {
@@ -432,7 +433,7 @@ mod tests {
     async fn a_page_wider_than_one_reply_is_halved_and_read_again() {
         let _lock = crate::master_key::master_key_test_lock_async().await;
         let dir = tempfile::tempdir().unwrap();
-        let (store, caps) = crate::control_plane::capped_store(dir.path()).await;
+        let (store, caps) = crate::test_support::sqlite::capped_store(dir.path()).await;
         store
             .upsert_account("audible", "acct", "us", None, true, "audible")
             .await

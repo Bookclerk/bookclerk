@@ -32,6 +32,39 @@ class DbPluginIsolationTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
 
+    def test_store_free_packages_take_no_store_side_dependency(self) -> None:
+        mod = _load_isolation_module()
+        packages = [
+            {
+                "name": "bookclerk-db-guest",
+                "dependencies": [
+                    {"name": "bookclerk-library-schema", "kind": "dev"},
+                    {"name": "bookclerk-library", "kind": "dev"},
+                ],
+            },
+            {
+                "name": "bookclerk-db-testkit-store",
+                "dependencies": [{"name": "bookclerk-library", "kind": None}],
+            },
+        ]
+        hits = mod.store_side_hits(packages)
+        self.assertEqual(len(hits), 1, hits)
+        self.assertIn("bookclerk-db-guest: dev dependency on bookclerk-library", hits[0])
+
+    def test_shipped_roots_never_reach_a_test_database_crate(self) -> None:
+        mod = _load_isolation_module()
+        tree = (
+            "bookclerkd v0.1.0 (/w/crates/bookclerkd)\n"
+            "bookclerk-config v0.1.0 (/w/crates/bookclerk-config)\n"
+            "bookclerk-plugin-database-sqlite v0.1.0 (/w/crates/sqlite)\n"
+            "bookclerk-db-testkit-store-extra v0.1.0 (/w/x)\n"
+        )
+        self.assertEqual(
+            mod.shipped_tree_hits("bookclerkd", tree),
+            ["bookclerkd: normal/build graph reaches bookclerk-plugin-database-sqlite"],
+        )
+        self.assertEqual(mod.shipped_tree_hits("bookclerk-jail", "bookclerk-jail v0.1.0\n"), [])
+
     def test_library_production_forbids_physical_engine_and_host_sql(self) -> None:
         text = SCRIPT.read_text(encoding="utf-8")
         self.assertIn("LIBRARY_PHYSICAL_ENGINE", text)
@@ -104,6 +137,30 @@ class DbPluginIsolationTests(unittest.TestCase):
         stripped = mod.strip_cfg_test_regions(inline)
         self.assertNotIn("fn t()", stripped)
         self.assertIn("fn live()", stripped)
+
+    def test_test_helper_modules_are_not_production(self) -> None:
+        mod = _load_isolation_module()
+        for helper in (
+            "crates/bookclerk-library/src/test_support.rs",
+            "crates/bookclerk-library/src/test_support/postgres.rs",
+            "crates/bookclerk-control-plane/src/test_support.rs",
+        ):
+            self.assertTrue(mod.is_test_helper(Path(helper)), helper)
+        for production in (
+            "crates/bookclerk-library/src/store_support/live.rs",
+            "crates/bookclerk-control-plane/src/support.rs",
+            # Named like a helper, but no crate root gates such a module.
+            "crates/bookclerk-db-exec/src/test_support.rs",
+        ):
+            self.assertFalse(mod.is_test_helper(Path(production)), production)
+        scanned = {p.relative_to(ROOT).as_posix() for p in mod.iter_library_sources()}
+        self.assertIn("crates/bookclerk-control-plane/src/identity.rs", scanned)
+        self.assertNotIn("crates/bookclerk-library/src/test_support/postgres.rs", scanned)
+        gate = mod.TEST_HELPER_GATE
+        self.assertTrue(gate.search('#[cfg(test)]\nmod test_support;'))
+        self.assertTrue(gate.search('#[cfg(any(test, feature = "test-support"))]\npub mod test_support;'))
+        self.assertFalse(gate.search("pub mod test_support;"))
+        self.assertFalse(gate.search('#[cfg(feature = "other")]\npub mod test_support;'))
 
     def test_store_transaction_bodies_run_sql_only(self) -> None:
         mod = _load_isolation_module()

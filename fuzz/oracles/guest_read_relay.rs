@@ -4,16 +4,16 @@
 //!
 //! A plugin's read on its database binding reaches it frame by frame: the
 //! host decodes the adapter's frames and checks each against the
-//! receipt-wrapped request (`bookclerk_library::GuestReadRelay`) before
+//! receipt-wrapped request (`bookclerk_library_schema::GuestReadRelay`) before
 //! passing it on. The input's first byte picks the guest request (how many
 //! statements and their row cap), the second the chunk size the frame bytes
 //! are fed in, and the rest is the adapter's stream. The invariant: the
 //! relay accepts exactly what the inline path accepts (decoding the whole
-//! stream, then `bookclerk_library::check_guest_read_reply`), and hands out
+//! stream, then `bookclerk_library_schema::check_guest_read_reply`), and hands out
 //! the same guest reply; where both refuse, the codes agree except that the
 //! relay may report a conflicting or malformed receipt first.
 
-use bookclerk_library::{check_guest_read_reply, GuestReadRelay, RelayedFrame};
+use bookclerk_library_schema::{check_guest_read_reply, GuestReadRelay, RelayedFrame};
 use bookclerk_plugin_abi::{
     decode_execute_stream, DbCapabilities, DbPlanStatementKind, DbResultSelection, DbTiming,
     DbValue, ExecuteReply, ExecuteRequest, ExecuteStreamDecoder, ExecuteStreamFrame,
@@ -74,7 +74,11 @@ pub fn wrapped(guest: &ExecuteRequest) -> ExecuteRequest {
     wrapped
 }
 
-/// Streamed caps with a small cell cap, so every check is reachable.
+/// Streamed caps with a small cell cap and byte budgets a small input can
+/// pass, so every check is reachable. The frame decoder allows far more
+/// (its own budget and slack), so a result past these budgets is refused by
+/// the relay's and the inline path's measurement of it, which must agree to
+/// the byte.
 #[must_use]
 pub fn caps() -> DbCapabilities {
     let mut caps = DbCapabilities::advertised_sqlite()
@@ -82,6 +86,8 @@ pub fn caps() -> DbCapabilities {
         .unwrap_or_else(DbCapabilities::advertised_sqlite);
     caps.max_cell_bytes = 64;
     caps.max_result_rows = 0;
+    caps.max_result_bytes = 1024;
+    caps.max_atomic_result_bytes = 2048;
     caps
 }
 

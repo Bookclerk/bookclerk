@@ -638,6 +638,16 @@ async fn the_detail_carries_the_callers_state_and_every_holder() {
                 value: "1004032994".into(),
                 marketplace: Some("us".into()),
             }],
+            languages: vec![
+                bookclerk_library::EditionLanguage {
+                    language: "en".into(),
+                    expression_id: Some("x".into()),
+                },
+                bookclerk_library::EditionLanguage {
+                    language: "de".into(),
+                    expression_id: None,
+                },
+            ],
         }],
         genres: vec![WorkGenre {
             id: "epic-fantasy".into(),
@@ -657,11 +667,15 @@ async fn the_detail_carries_the_callers_state_and_every_holder() {
         rating_performance: None,
         rating_story: None,
         tags: None,
+        reading_status: Some(bookclerk_library::ReadingShelf::Read),
+        started_on: None,
+        finished_on: Some("2026-02-03".into()),
         updated_at: Utc::now(),
     };
     let json = serde_json::to_value(detail_json(
         detail,
         Some(state),
+        None,
         true,
         &app.covers,
         &StoreIds::from([
@@ -681,6 +695,13 @@ async fn the_detail_carries_the_callers_state_and_every_holder() {
     assert_eq!(edition["expression_kind"], "original_audio");
     assert_eq!(edition["abridgement"], "unknown");
     assert_eq!(edition["acquire_status"], "acquired");
+    assert_eq!(
+        edition["languages"],
+        serde_json::json!([
+            {"language": "en", "expression_id": "x"},
+            {"language": "de", "expression_id": null},
+        ])
+    );
     assert!(
         edition["cover_path"].is_null(),
         "only https covers are proxied"
@@ -932,9 +953,6 @@ fn tags_collapse_whitespace_and_clear_when_empty() {
     );
     assert!(tags_edit(Some(Some("bad\u{7}tag".into()))).is_err());
     assert!(tags_edit(Some(Some("y".repeat(1025)))).is_err());
-    assert_eq!(rating_edit("r", None).expect("keep"), FieldEdit::Keep);
-    assert!(rating_edit("r", Some(Some(f64::NAN))).is_err());
-    assert!(rating_edit("r", Some(Some(-0.5))).is_err());
 }
 
 #[test]
@@ -944,6 +962,8 @@ fn every_identifier_scheme_has_its_wire_name() {
         (IdentifierScheme::Asin, "asin"),
         (IdentifierScheme::OpenLibraryEdition, "openlibrary_edition"),
         (IdentifierScheme::OpenLibraryWork, "openlibrary_work"),
+        (IdentifierScheme::HardcoverBook, "hardcover_book"),
+        (IdentifierScheme::HardcoverEdition, "hardcover_edition"),
     ] {
         let json = serde_json::to_value(EditionIdentifierJson::from(EditionIdentifier {
             scheme,

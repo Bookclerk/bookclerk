@@ -8,13 +8,13 @@ use tracing::Instrument as _;
 
 use std::collections::BTreeMap;
 
+use bookclerk_control_plane::{
+    list_present_deployments_for_node, load_active_version, load_plugin_instance, route_ranks,
+    RouteRank,
+};
 use bookclerk_integrations::{
     DomainEvent, EventResult, EventSubscription, Integration, QueueBatch, QueueMessage,
     QueueResult, QueueSubscription,
-};
-use bookclerk_library::control_plane::{
-    list_present_deployments_for_node, load_active_version, load_plugin_instance, route_ranks,
-    RouteRank,
 };
 use bookclerk_library::{
     catalog_subscribers_for_event, subscription_matches_event, wake_grants_from_subscriptions,
@@ -607,7 +607,7 @@ async fn active_version_subscriptions(library: &LibraryStore, plugin_key: &str) 
 /// Returns a message when the stored manifest, plugin key or grant does not
 /// parse.
 fn installed_version_subscriptions(
-    version: &bookclerk_library::control_plane::PluginVersion,
+    version: &bookclerk_control_plane::PluginVersion,
 ) -> Result<Vec<EventCatalogSubscription>, String> {
     let manifest = bookclerk_plugin_host::PluginManifest::parse(&version.manifest_toml)
         .map_err(|err| err.to_string())?;
@@ -626,7 +626,7 @@ fn installed_version_subscriptions(
 /// Rows whose desired state does not run here, or whose instance is gone,
 /// are skipped. The result is sorted and free of duplicates.
 fn deployed_from_rows(
-    deployments: &[bookclerk_library::control_plane::PluginDeployment],
+    deployments: &[bookclerk_control_plane::PluginDeployment],
     keys: &std::collections::HashMap<&str, &str>,
 ) -> Vec<DeployedSubscriber> {
     let mut out: Vec<DeployedSubscriber> = deployments
@@ -1034,7 +1034,7 @@ impl RankCache {
 /// Claim ids grouped by how long this node lets their deliveries wait:
 /// ids this node is best placed for (and ids that are not routed, such as
 /// plugin keys and the host's own queue) first with no wait, then each
-/// lower rank with [`bookclerk_library::control_plane::ROUTE_DEFER_PER_RANK`]
+/// lower rank with [`bookclerk_control_plane::ROUTE_DEFER_PER_RANK`]
 /// more.
 fn claim_groups(
     claim_ids: &[String],
@@ -1177,7 +1177,7 @@ async fn run_delivery(
         return;
     };
     tracing::Span::current().record("event_type", event.event_type.as_str());
-    if bookclerk_library::control_plane::is_node_consumer_id(&delivery.plugin_id) {
+    if bookclerk_control_plane::is_node_consumer_id(&delivery.plugin_id) {
         if crate::observability_fanout::try_run_delivery(state, library, &event, &delivery).await {
             return;
         }
@@ -1801,7 +1801,7 @@ fn domain_event_for_delivery(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bookclerk_library::control_plane::{DesiredState, PluginDeployment, PluginInstanceId};
+    use bookclerk_control_plane::{DesiredState, PluginDeployment, PluginInstanceId};
     use bookclerk_library::{
         DomainEventRecord, EventCatalogSubscription, EventDeliveryRecord, EventSubscriber,
         InProcessSqliteAtomic, PublishDomainEventOutcome, PublishDomainEventSpec,
@@ -2230,7 +2230,7 @@ mod tests {
     #[tokio::test]
     async fn heartbeat_repairs_only_incomplete_catalogs() {
         let files = tempfile::tempdir().unwrap();
-        let (state, store) = crate::node_api::tests::test_state(&files).await;
+        let (state, store) = crate::test_support::test_state(&files).await;
         assert!(state.catalog_lease.lock().await.needs_refresh().await);
         store
             .upsert_event_subscriber("n", "p", &[], false)
@@ -2254,7 +2254,7 @@ mod tests {
     #[tokio::test]
     async fn a_grant_change_refreshes_the_catalog_without_waiting_for_heartbeat() {
         let files = tempfile::tempdir().unwrap();
-        let (state, _) = crate::node_api::tests::test_state(&files).await;
+        let (state, _) = crate::test_support::test_state(&files).await;
         let (changed, grants) = tokio::sync::watch::channel(0);
         let task = bookclerk_config::task::spawn(maintain_catalog(state.clone(), grants));
         changed.send_replace(1);
@@ -2544,7 +2544,7 @@ queue = "other"
     #[tokio::test]
     async fn a_deployed_instance_subscribes_while_its_guest_is_not_loaded() {
         let files = tempfile::tempdir().unwrap();
-        let (state, store) = crate::node_api::tests::test_state(&files).await;
+        let (state, store) = crate::test_support::test_state(&files).await;
         discovered_echo(&files.path().join("plugins").join("echo"));
         let config = state.config.read().await.clone();
         let plugin = bookclerk_plugin_host::discover_plugins(&config)
@@ -2559,13 +2559,12 @@ queue = "other"
             plugin.plugin_key(),
         ));
         grants.save(files.path()).unwrap();
-        let actor = bookclerk_library::control_plane::ConfigActor::Bootstrap;
-        let instance =
-            bookclerk_library::control_plane::create_plugin_instance(&store, &actor, &key, "")
-                .await
-                .unwrap();
+        let actor = bookclerk_control_plane::ConfigActor::Bootstrap;
+        let instance = bookclerk_control_plane::create_plugin_instance(&store, &actor, &key, "")
+            .await
+            .unwrap();
         let node_id = event_node_id(files.path());
-        bookclerk_library::control_plane::ensure_plugin_deployment(
+        bookclerk_control_plane::ensure_plugin_deployment(
             &store,
             &actor,
             &instance.id,
@@ -2604,18 +2603,18 @@ queue = "other"
     const INSTALLED_ECHO_KEY: &str = "cargo:https://index.crates.io/#bookclerk-plugin-echo";
 
     /// The echo manifest as an installed version row, with `grant_json`.
-    fn installed_echo(grant_json: String) -> bookclerk_library::control_plane::PluginVersion {
-        bookclerk_library::control_plane::PluginVersion {
+    fn installed_echo(grant_json: String) -> bookclerk_control_plane::PluginVersion {
+        bookclerk_control_plane::PluginVersion {
             plugin_key: INSTALLED_ECHO_KEY.into(),
             version: "0.1.0".into(),
             manifest_id: "echo".into(),
             manifest_toml: ECHO_TOML.into(),
             settings: bookclerk_plugin_abi::SettingsSchema::default(),
-            artifacts: vec![bookclerk_library::control_plane::PluginArtifact {
+            artifacts: vec![bookclerk_control_plane::PluginArtifact {
                 target: "any".into(),
                 url: format!(
                     "{}{}",
-                    bookclerk_library::control_plane::ARTIFACT_BLOB_SCHEME,
+                    bookclerk_control_plane::ARTIFACT_BLOB_SCHEME,
                     "a".repeat(64)
                 ),
                 format: "tar.gz".into(),
@@ -2662,12 +2661,11 @@ queue = "other"
         files: &std::path::Path,
         key: &str,
     ) -> PluginInstanceId {
-        let actor = bookclerk_library::control_plane::ConfigActor::Bootstrap;
-        let instance =
-            bookclerk_library::control_plane::create_plugin_instance(store, &actor, key, "")
-                .await
-                .unwrap();
-        bookclerk_library::control_plane::ensure_plugin_deployment(
+        let actor = bookclerk_control_plane::ConfigActor::Bootstrap;
+        let instance = bookclerk_control_plane::create_plugin_instance(store, &actor, key, "")
+            .await
+            .unwrap();
+        bookclerk_control_plane::ensure_plugin_deployment(
             store,
             &actor,
             &instance.id,
@@ -2683,16 +2681,16 @@ queue = "other"
     #[tokio::test]
     async fn a_deployed_installed_version_subscribes_without_a_local_tree() {
         let files = tempfile::tempdir().unwrap();
-        let (state, store) = crate::node_api::tests::test_state(&files).await;
-        let actor = bookclerk_library::control_plane::ConfigActor::Bootstrap;
-        bookclerk_library::control_plane::add_plugin_version(
+        let (state, store) = crate::test_support::test_state(&files).await;
+        let actor = bookclerk_control_plane::ConfigActor::Bootstrap;
+        bookclerk_control_plane::add_plugin_version(
             &store,
             &actor,
             installed_echo(installed_echo_grant()),
         )
         .await
         .unwrap();
-        bookclerk_library::control_plane::activate_version(
+        bookclerk_control_plane::activate_version(
             &store,
             &actor,
             INSTALLED_ECHO_KEY,
@@ -2723,9 +2721,9 @@ queue = "other"
     /// that the slow timer runs registers a dormant subscriber and retires it.
     #[tokio::test]
     async fn deployment_backstop_recovers_lost_wakes_without_idle_catalog_writes() {
-        use bookclerk_library::control_plane as cp;
+        use bookclerk_control_plane as cp;
         let files = tempfile::tempdir().unwrap();
-        let (state, store) = crate::node_api::tests::test_state(&files).await;
+        let (state, store) = crate::test_support::test_state(&files).await;
         let node = event_node_id(files.path());
         let actor = cp::ConfigActor::Bootstrap;
         cp::add_plugin_version(&store, &actor, installed_echo(installed_echo_grant()))
@@ -2830,16 +2828,16 @@ queue = "other"
     #[tokio::test]
     async fn an_unparseable_or_unreadable_install_subscribes_to_nothing() {
         let files = tempfile::tempdir().unwrap();
-        let (_state, store) = crate::node_api::tests::test_state(&files).await;
-        let actor = bookclerk_library::control_plane::ConfigActor::Bootstrap;
-        bookclerk_library::control_plane::add_plugin_version(
+        let (_state, store) = crate::test_support::test_state(&files).await;
+        let actor = bookclerk_control_plane::ConfigActor::Bootstrap;
+        bookclerk_control_plane::add_plugin_version(
             &store,
             &actor,
             installed_echo(installed_echo_grant()),
         )
         .await
         .unwrap();
-        bookclerk_library::control_plane::activate_version(
+        bookclerk_control_plane::activate_version(
             &store,
             &actor,
             INSTALLED_ECHO_KEY,
@@ -2929,7 +2927,7 @@ queue = "other"
     #[tokio::test]
     async fn a_loaded_instance_without_a_deployment_is_catalogued_disabled() {
         let files = tempfile::tempdir().unwrap();
-        let (state, store) = crate::node_api::tests::test_state(&files).await;
+        let (state, store) = crate::test_support::test_state(&files).await;
         let instance = deploy_and_heartbeat(&state, &store, files.path(), INSTALLED_ECHO_KEY).await;
         state
             .integrations
@@ -2943,9 +2941,9 @@ queue = "other"
 
         // Undeployed, the guest stays loaded until reconcile retires it, but
         // dispatch must stop creating deliveries for it.
-        bookclerk_library::control_plane::undeploy_instance(
+        bookclerk_control_plane::undeploy_instance(
             &store,
-            &bookclerk_library::control_plane::ConfigActor::Operator { id: "test".into() },
+            &bookclerk_control_plane::ConfigActor::Operator { id: "test".into() },
             &instance,
         )
         .await
@@ -2963,7 +2961,7 @@ queue = "other"
     #[tokio::test]
     async fn an_unreadable_control_plane_leaves_only_loaded_instances() {
         let files = tempfile::tempdir().unwrap();
-        let (state, store) = crate::node_api::tests::test_state(&files).await;
+        let (state, store) = crate::test_support::test_state(&files).await;
         let node_id = event_node_id(files.path());
         deploy_and_heartbeat(&state, &store, files.path(), INSTALLED_ECHO_KEY).await;
         assert_eq!(
@@ -2989,7 +2987,7 @@ queue = "other"
     #[tokio::test]
     async fn a_deployed_plugin_with_nothing_to_run_does_not_subscribe() {
         let files = tempfile::tempdir().unwrap();
-        let (state, store) = crate::node_api::tests::test_state(&files).await;
+        let (state, store) = crate::test_support::test_state(&files).await;
 
         let instance = deploy_and_heartbeat(
             &state,
@@ -3258,7 +3256,7 @@ message_retention_period = 120
         ]
         .map(String::from)
         .to_vec();
-        let step = bookclerk_library::control_plane::ROUTE_DEFER_PER_RANK;
+        let step = bookclerk_control_plane::ROUTE_DEFER_PER_RANK;
         assert_eq!(
             super::claim_groups(&ids, &ranks),
             vec![

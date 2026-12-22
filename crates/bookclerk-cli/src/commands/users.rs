@@ -12,12 +12,12 @@
 //! `DELETE /api/users/{id}/recovery` and `GET`/`PUT /api/auth/recovery-policy`.
 
 use bookclerk_config::Config;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     assigned_admin_controls, change_admin_control_overrides, change_default_admin_controls,
     default_admin_controls, AdminControl, AdminControls, AdminSwitchChoice, AssignedAdminControls,
     DefaultSwitchChanges, OverrideSwitchChanges,
 };
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     assigned_member_controls, assigned_patron_scope, change_default_member_controls,
     change_member_control_overrides_for, default_member_controls, default_patron_scope,
     role_follows_default_controls, role_has_controls, role_is_scoped, set_default_patron_scope,
@@ -857,7 +857,7 @@ async fn resolve_user(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bookclerk_library::control_plane::{admin_control_overrides, member_control_overrides};
+    use bookclerk_control_plane::{admin_control_overrides, member_control_overrides};
 
     #[test]
     fn admin_switches_parse_by_wire_name() {

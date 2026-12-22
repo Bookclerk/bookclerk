@@ -111,6 +111,21 @@ const PAGES: AppPage[] = [
   { name: "status", viewer: "owner", path: "/library-status" },
   { name: "observability", viewer: "owner", path: "/observability" },
   {
+    name: "observability-data-points",
+    viewer: "owner",
+    path: "/observability",
+    prepare: async (page) => {
+      await page.getByLabel("Show", { exact: true }).selectOption({ label: "Custom data points" });
+      await page.getByLabel("Dataset", { exact: true }).selectOption("downloads");
+      await page.getByLabel("Measure", { exact: true }).selectOption("sum");
+      await page.getByLabel("Split by", { exact: true }).selectOption("blob1");
+      await page.getByRole("button", { name: "Run", exact: true }).click();
+      // The empty blob column is left out of the records.
+      await expect(page.getByRole("columnheader", { name: "double1" })).toBeVisible();
+      await expect(page.getByRole("columnheader", { name: "blob2" })).toHaveCount(0);
+    },
+  },
+  {
     name: "observability-dashboards",
     viewer: "owner",
     path: "/observability",
@@ -820,12 +835,7 @@ for (const place of ["other", "yours", "host:ana.example.net"]) {
     await search.fill("needle");
     try {
       await (await firstLinked).finished();
-      await page.evaluate(
-        () =>
-          new Promise<void>((done) =>
-            requestAnimationFrame(() => requestAnimationFrame(() => done())),
-          ),
-      );
+      await twoFrames(page);
       expect(batches).toEqual([]);
     } finally {
       releaseLocal();
@@ -849,6 +859,138 @@ for (const place of ["other", "yours", "host:ana.example.net"]) {
     expect(batches).toEqual([rows.slice(0, 40).map((row) => row.id), [rows[40]!.id]]);
   });
 }
+
+/**
+ * Delivers an intersecting sentinel notification right after the page reads
+ * the first local page of a "needle" search, before React has replaced the
+ * observer made for the list as it was. The browser can deliver one there
+ * too, but only when its frame lands in that gap.
+ *
+ * @param page - The browser page.
+ */
+async function hitSentinelBeforeRender(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const live = new Map<IntersectionObserver, IntersectionObserverCallback>();
+    window.IntersectionObserver = class extends IntersectionObserver {
+      private readonly sentinel: IntersectionObserverCallback | null;
+      constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+        super(callback, options);
+        this.sentinel = options?.rootMargin === "200px" ? callback : null;
+      }
+      override observe(target: Element) {
+        if (this.sentinel) live.set(this, this.sentinel);
+        super.observe(target);
+      }
+      override disconnect() {
+        live.delete(this);
+        super.disconnect();
+      }
+    };
+    const original = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const res = await original(input, init);
+      const url = new URL(
+        typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+        location.href,
+      );
+      if (url.pathname !== "/api/library/works" || url.searchParams.get("q") !== "needle") {
+        return res;
+      }
+      if (url.searchParams.has("cursor")) return res;
+      const json = res.json.bind(res);
+      res.json = async () => {
+        const body: unknown = await json();
+        // The app's own continuations run first, as microtasks; React's
+        // render is a later task than this one.
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = () => {
+          const hit = [{ isIntersecting: true } as IntersectionObserverEntry];
+          for (const [observer, callback] of [...live]) {
+            callback(hit, observer);
+            document.body.dataset.earlyHits = "true";
+          }
+        };
+        port2.postMessage(null);
+        return body;
+      };
+      return res;
+    };
+  });
+}
+
+/**
+ * Waits for two animation frames, by when the page has rendered what it has
+ * read so far and its observers have reported.
+ *
+ * @param page - The browser page.
+ */
+async function twoFrames(page: Page): Promise<void> {
+  await page.evaluate(
+    () =>
+      new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
+  );
+}
+
+test("a sentinel hit before the render waits for the first linked matches", async ({ page }) => {
+  await hitSentinelBeforeRender(page);
+  await serveSamples(page, "owner", "window");
+  const rows = localPageRows(41);
+  const cursors: (string | null)[] = [];
+  // The linked search answers first, so the local page is what lands in the gap.
+  let releaseLocal!: () => void;
+  const heldLocal = new Promise<void>((resolve) => {
+    releaseLocal = resolve;
+  });
+  await page.route("**/api/library/works?**", async (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const matches = params.get("q") === "needle" ? rows : [];
+    const cursor = params.get("cursor");
+    if (matches.length) cursors.push(cursor);
+    if (matches.length && !cursor) await heldLocal;
+    const start = Number(cursor);
+    return route.fulfill({
+      json: {
+        works: matches.slice(start, start + 40),
+        next_cursor: start + 40 < matches.length ? String(start + 40) : null,
+      },
+    });
+  });
+  const sample = answer("owner", "GET", "/api/config/join/window", null, "window")!.json as object;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const batches: string[][] = [];
+  await page.route("**/api/config/join/window?**", async (route) => {
+    const ids = new URL(route.request().url()).searchParams.get("work_ids");
+    if (ids) {
+      batches.push(ids.split(","));
+      await held;
+    }
+    return route.fulfill({ json: { ...sample, books: [], next_cursor: null } });
+  });
+  await page.goto(APP_ORIGIN + "/library");
+  const selector = page.getByLabel("Library", { exact: true });
+  await selector.selectOption("other");
+  await expect(selector).toHaveValue("other");
+  await page.waitForLoadState("networkidle");
+  const linked = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return url.pathname === "/api/config/join/window" && url.searchParams.get("q") === "needle";
+  });
+  await page.getByPlaceholder("Search title", { exact: false }).fill("needle");
+  await (await linked).finished();
+  await twoFrames(page);
+  releaseLocal();
+  await expect(page.locator("body")).toHaveAttribute("data-early-hits", "true");
+  await expect.poll(() => batches.length).toBeGreaterThan(0);
+  await twoFrames(page);
+  expect(cursors).toEqual([null]);
+  release();
+  await expect.poll(() => batches.length).toBe(2);
+  expect(cursors).toEqual([null, "40"]);
+  expect(batches).toEqual([rows.slice(0, 40).map((row) => row.id), [rows[40]!.id]]);
+});
 
 test("a background search refresh preserves the loaded range", async ({ page }) => {
   let live: WebSocketRoute | undefined;
@@ -1638,6 +1780,114 @@ for (const p of PAGES) {
     });
   }
 }
+
+for (const change of ["a sign-out", "an ended elevation"] as const) {
+  test(`${change} that leaves nobody signed in takes the other tabs to the sign-in page`, async ({
+    page,
+    context,
+  }, testInfo) => {
+    // The phone's header keeps Sign out inside its menu.
+    const signedIn = testInfo.project.name === "phone" ? "Open menu" : "Sign out";
+    const other = await context.newPage();
+    let signedOut = false;
+    for (const tab of [page, other]) {
+      await serveSamples(tab, "owner");
+      let dropped = false;
+      await tab.route("**/api/auth/me", async (route) => {
+        if (!signedOut) return route.fallback();
+        // A connection that drops is asked again, not taken as an answer.
+        if (!dropped) {
+          dropped = true;
+          return route.abort();
+        }
+        const me = answer("signed-out", "GET", "/api/auth/me", null);
+        await route.fulfill({ status: me?.status ?? 200, json: me?.json });
+      });
+      await tab.route("**/api/auth/logout", async (route) => {
+        signedOut = true;
+        await route.fulfill({ json: { ok: true } });
+      });
+      await tab.goto(APP_ORIGIN + "/wishlist");
+      await expect(tab.getByRole("button", { name: signedIn })).toBeVisible();
+    }
+    if (change === "an ended elevation") {
+      // What `endElevation` sends once the library has ended it.
+      signedOut = true;
+      await page.evaluate(() => new BroadcastChannel("bookclerk.session").postMessage("elevation"));
+    } else {
+      await page.getByRole("button", { name: signedIn }).click();
+    }
+    if (change === "a sign-out" && signedIn !== "Sign out")
+      await page.getByRole("button", { name: "Sign out" }).click();
+    for (const tab of [page, other]) {
+      await expect(tab.getByRole("button", { name: signedIn })).toHaveCount(0);
+      await expect(tab.getByLabel("Password", { exact: true })).toBeVisible();
+    }
+  });
+}
+
+test("a sign-out the library did not confirm keeps the page and says so", async ({
+  page,
+}, testInfo) => {
+  await serveSamples(page, "owner");
+  let up = false;
+  await page.route("**/api/auth/logout", (route) =>
+    up ? route.fulfill({ json: { ok: true } }) : route.fulfill({ status: 502, body: "" }),
+  );
+  await page.goto(APP_ORIGIN + "/wishlist");
+  const signOut = async (): Promise<void> => {
+    if (testInfo.project.name === "phone")
+      await page.getByRole("button", { name: "Open menu" }).click();
+    await page.getByRole("button", { name: "Sign out" }).click();
+  };
+  await signOut();
+  await expect(page.getByRole("alert")).toContainText("you may still be signed in");
+  await expect(page).toHaveURL(/\/wishlist$/);
+  up = true;
+  await signOut();
+  await expect(page.getByLabel("Password", { exact: true })).toBeVisible();
+});
+
+for (const path of ["/join/approve", "/clerk/approve", "/apps/approve"]) {
+  test(`${path} says so when the library did not confirm a sign-out`, async ({ page }) => {
+    await serveSamples(page, "owner");
+    await page.route("**/api/auth/logout", (route) => route.abort());
+    await page.goto(`${APP_ORIGIN}${path}?client_id=c&state=s1&code_challenge=c1`);
+    await page.getByRole("button", { name: /Sign out/ }).click();
+    await expect(page.getByRole("alert")).toContainText("you may still be signed in");
+
+    // A session that ended meanwhile is no failure: someone else can sign in.
+    await page.unroute("**/api/auth/logout");
+    await page.route("**/api/auth/logout", (route) => route.fulfill({ status: 401, body: "" }));
+    await page.route("**/api/portal/logout", (route) => route.fulfill({ json: { ok: true } }));
+    await page.getByRole("button", { name: /Sign out/ }).click();
+    await expect(page.getByLabel("Password", { exact: true })).toBeVisible();
+  });
+}
+
+test("an older session check cannot undo a newer elevation change", async ({ page }) => {
+  await serveSamples(page, "owner");
+  await page.goto(APP_ORIGIN + "/wishlist");
+  const signedIn = page.getByRole("button", { name: /^(Sign out|Open menu)$/ });
+  await expect(signedIn.first()).toBeVisible();
+  const held: Route[] = [];
+  await page.route("**/api/auth/me", (route) => {
+    held.push(route);
+  });
+  await page.evaluate(() => {
+    const other = new BroadcastChannel("bookclerk.session");
+    other.postMessage("elevation");
+    other.postMessage("elevation");
+  });
+  await expect.poll(() => held.length).toBe(2);
+  // The newer check answers first; the older one says nobody is signed in.
+  await held[1].fallback();
+  await page.waitForTimeout(300);
+  const stale = answer("signed-out", "GET", "/api/auth/me", null);
+  await held[0].fulfill({ status: stale?.status ?? 200, json: stale?.json });
+  await page.waitForTimeout(300);
+  await expect(signedIn.first()).toBeVisible();
+});
 
 test("an Owner retries a failed linked read and reconciles even on a healthy socket", async ({
   page,

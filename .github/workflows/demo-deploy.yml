@@ -225,7 +225,7 @@ jobs:
               echo "::error::$1; the requested seed refresh did not run"
               exit 1
             fi
-            echo "::notice::$1"
+            echo "$1"
             deploy=false
           }
           # Turns this run into a seed refresh of the live commit, or says
@@ -233,11 +233,11 @@ jobs:
           refresh=false
           start_refresh() {
             if [ -z "$live" ]; then
-              echo "::notice::${url:-The demo} reports no commit; no seed to refresh"
+              echo "${url:-The demo} reports no commit; no seed to refresh"
               return 1
             fi
             if ! gh api "repos/$GITHUB_REPOSITORY/contents/packaging/demo/bake-seed.sh?ref=$live" --silent 2>/dev/null; then
-              echo "::notice::$live bakes no seed at build time (no packaging/demo/bake-seed.sh); nothing to refresh"
+              echo "$live bakes no seed at build time (no packaging/demo/bake-seed.sh); nothing to refresh"
               return 1
             fi
             SHA="$live"
@@ -268,17 +268,17 @@ jobs:
               # The nightly publish found nothing newer: keep the seed of
               # the commit the demo runs from going stale instead.
               if [ "$EVENT" = workflow_run ] && seed_is_fresh; then
-                echo "::notice::$url already runs $SHA with a seed baked in the last 12 hours; nothing to deploy"
+                echo "$url already runs $SHA with a seed baked in the last 12 hours; nothing to deploy"
                 deploy=false
               elif [ "$EVENT" = workflow_run ] && start_refresh; then
-                echo "::notice::$url already runs $SHA; refreshing its seed"
+                echo "$url already runs $SHA; refreshing its seed"
               else
-                echo "::notice::$url already runs $SHA; nothing to deploy"
+                echo "$url already runs $SHA; nothing to deploy"
                 deploy=false
               fi
             elif [ "$EVENT" = workflow_run ] && [ -n "$live" ] && [ "$live" != "$SHA" ] \
               && [ "$(gh api "repos/$GITHUB_REPOSITORY/compare/$SHA...$live" --jq '.status' 2>/dev/null || true)" = ahead ]; then
-              echo "::notice::$url already runs $live, which is newer than $SHA; nothing to deploy"
+              echo "$url already runs $live, which is newer than $SHA; nothing to deploy"
               deploy=false
             fi
           fi
@@ -334,7 +334,7 @@ jobs:
                 --source-digest "$SHA" \
                 --deny-self-hosted-runners >/dev/null; then
                 image="$repo@$digest"
-                echo "::notice::Deploying the published demo image $image"
+                echo "Deploying the published demo image $image"
               elif [ "$refresh" = true ]; then
                 skip_refresh "$repo@$digest failed provenance verification; no seed refresh"
               else
@@ -343,7 +343,7 @@ jobs:
             elif [ "$deploy" = false ]; then
               :
             elif [ "$strict" = true ] && [ "$refresh" != true ]; then
-              echo "::notice::No published demo image for $SHA; nothing to deploy"
+              echo "No published demo image for $SHA; nothing to deploy"
               deploy=false
             else
               # A Worker deploy or its later seed refresh can use the same
@@ -373,7 +373,7 @@ jobs:
                   --source-digest "$candidate" --deny-self-hosted-runners >/dev/null || continue
                 image="$repo@$previous"
                 if [ "$action" = refresh ]; then refresh=true; fi
-                echo "::notice::Using verified runtime from $candidate ($action)"
+                echo "Using verified runtime from $candidate ($action)"
                 break
               done
               if [ -z "$image" ]; then

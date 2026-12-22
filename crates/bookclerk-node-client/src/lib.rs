@@ -8,7 +8,7 @@
 //! shared node that shares the library's database and DEK
 //! ([`redeem_shared_branch_code`], [`apply_shared_branch_bootstrap`]). Its node keys are
 //! sealed in its own database
-//! (`bookclerk_library::control_plane::record_library_link`). For every
+//! (`bookclerk_control_plane::record_library_link`). For every
 //! active link, [`HostClient`] keeps one socket to the owner's
 //! `/api/node/v1/connect`:
 //!

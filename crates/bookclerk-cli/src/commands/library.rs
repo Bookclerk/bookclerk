@@ -2,7 +2,7 @@
 
 use bookclerk_acquire::{match_storage_to_library, AcquireRequest, MatchStorageOptions};
 use bookclerk_config::{AudioQuality, Config};
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     library_collections, set_library_collections, ConfigActor, LibraryCollection,
     LibraryCollections,
 };
@@ -45,6 +45,20 @@ pub enum LibraryCommand {
         /// Include this account when scanning (default: true).
         #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
         scan: bool,
+    },
+    /// Turn on or off the sync of the linked patron's listening position,
+    /// finished flags, ratings and reviews with an account (GUI: Accounts,
+    /// "Sync my listening and ratings"). On by default for stores that
+    /// support it.
+    SetPersonalSync {
+        /// Account id, auth-file stem, or nickname.
+        account: String,
+        /// Content source, when the same account id exists on several plugins.
+        #[arg(long)]
+        source: Option<String>,
+        /// Sync the patron's own state with this account (default: true).
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        sync: bool,
     },
     /// Show or set how fast Bookclerk downloads from an account when it
     /// starts the downloads itself (auto-acquire, upgrades, requests from
@@ -104,7 +118,8 @@ pub enum LibraryCommand {
         instance: Option<String>,
         /// After scan, match existing files in storage to library rows.
         ///
-        /// Lists `.m4b` / `.mp3` / `.m4a` / `.flac` / `.aac` / `.ogg` / `.oga`, probes object metadata (no body
+        /// Lists `.m4b` / `.mp3` / `.m4a` / `.flac` / `.aac` / `.ogg` / `.oga` /
+        /// `.opus` / `.mka` / `.webm`, probes object metadata (no body
         /// download), and falls back to ASIN/ISBN tokens in the path.
         #[arg(long)]
         match_storage: bool,
@@ -565,6 +580,7 @@ pub async fn run(command: LibraryCommand, config: &Config) -> anyhow::Result<()>
                     library_copies: bookclerk_acquire::LibraryCopySource::default(),
                     destination_keys: bookclerk_acquire::DestinationKeys::default(),
                     record_as: None,
+                    edition: None,
                 };
                 let key = bookclerk_acquire::planned_storage_key(&store, &req).await;
                 let key = if pdf {
@@ -642,7 +658,7 @@ pub async fn run(command: LibraryCommand, config: &Config) -> anyhow::Result<()>
                         download,
                         cache_dir: paths.cache_dir.clone(),
                         files_dir: paths.files_dir.clone(),
-                        max_cache_bytes: None,
+                        budget: None,
                         cancel: None,
                         resume_dir: None,
                     },
@@ -939,6 +955,36 @@ pub async fn run(command: LibraryCommand, config: &Config) -> anyhow::Result<()>
                 "account {} scan_enabled={}",
                 account_id,
                 if scan { "yes" } else { "no" }
+            ));
+            Ok(())
+        }
+        LibraryCommand::SetPersonalSync {
+            account,
+            source,
+            sync,
+        } => {
+            let plugin_key = match source.as_deref() {
+                Some(needle) => {
+                    let registry = sources(&host).await?;
+                    Some(account_plugin_key(&store, &registry, needle).await?)
+                }
+                None => None,
+            };
+            let acct = store
+                .find_account(&account, plugin_key.as_deref())
+                .await?
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "account `{account}` not found — run `bookclerk library accounts`"
+                    )
+                })?;
+            store
+                .set_personal_sync_enabled(&acct.plugin_key, &acct.account_id, sync)
+                .await?;
+            format_out::line(format!(
+                "account {} personal_sync={}",
+                acct.account_id,
+                if sync { "yes" } else { "no" }
             ));
             Ok(())
         }
@@ -1442,7 +1488,7 @@ async fn instance_audio_quality(
     store: &LibraryStore,
     source: &dyn bookclerk_source::ContentSource,
 ) -> AudioQuality {
-    use bookclerk_library::control_plane::{load_instance_config, PluginInstanceId, SettingValue};
+    use bookclerk_control_plane::{load_instance_config, PluginInstanceId, SettingValue};
     let Some(instance_id) = source
         .plugin_instance_id()
         .and_then(|id| PluginInstanceId::parse(id).ok())

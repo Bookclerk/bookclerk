@@ -15,10 +15,10 @@ use chrono::{DateTime, NaiveDate, Utc};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
 use super::LibraryStore;
-use crate::control_plane::batch;
 use crate::entities::{account_links, account_usage, portal_identities, users};
 use crate::error::{LibraryError, Result};
 use crate::models::UserRole;
+use crate::store_support::batch;
 
 /// `WHERE` guard that keeps a write to rows of an account that exists.
 const ACCOUNT_EXISTS: &str =

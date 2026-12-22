@@ -31,8 +31,8 @@ use tokio::sync::mpsc;
 use crate::db_execute::{DbColumn, DbRow, DbTiming, ExecuteReply};
 use crate::db_rpc::encoded_execute_stream_frame_bytes;
 use crate::db_stream::{
-    encode_execute_stream_error, encode_rows_frames, encode_rows_group, rows_frame_groups,
-    ExecuteStream, ExecuteStreamBody, ExecuteStreamDecoder, ExecuteStreamFrame,
+    encode_execute_stream_error, encode_rows_frames, encode_rows_group, release_wide_buffer,
+    rows_frame_groups, ExecuteStream, ExecuteStreamBody, ExecuteStreamDecoder, ExecuteStreamFrame,
     ExecuteStreamLimits,
 };
 use crate::error::{PluginError, Result};
@@ -758,6 +758,7 @@ impl ExecuteStreamRelay {
             .unwrap_or(usize::MAX)
             .min(self.held.len());
         out.extend(self.held.drain(..accepted));
+        release_wide_buffer(&mut self.held);
         self.forwarded = self
             .forwarded
             .saturating_add(u64::try_from(accepted).unwrap_or(u64::MAX));
@@ -828,6 +829,7 @@ impl AsyncRead for RelayReader {
                 this.pos += n;
                 if this.pos == this.out.len() {
                     this.out.clear();
+                    release_wide_buffer(&mut this.out);
                     this.pos = 0;
                 }
                 return Poll::Ready(Ok(()));

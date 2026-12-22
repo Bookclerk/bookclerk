@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use bookclerk_config::Config;
-use bookclerk_library::control_plane::bootstrap_control_plane;
+use bookclerk_control_plane::bootstrap_control_plane;
 use bookclerk_library::LibraryStore;
 
 use crate::api::AppState;

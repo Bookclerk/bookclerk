@@ -15,6 +15,7 @@
 pub mod abi;
 mod fetch;
 mod options;
+mod personal_sync;
 mod registry;
 mod traits;
 
@@ -26,9 +27,9 @@ pub use bookclerk_storefront::{
     FeedHits, FeedQuery, ImportCredentialsOptions, LoginOptions, OAuthProgress, PlainAudioPart,
     PlainFetch, PriceLookup, PricedAnswer, PricedListing, PurchaseHintOpts, Result, ScanOptions,
     ScanSummary, SignInHttpRequest, SignInHttpResponse, SignInRoute, SourceAccount, SourceBrand,
-    SourceConfigOption, SourceError, SourceFetch, SourcePurchaseHint, StoreRecords,
+    SourceConfigOption, SourceError, SourceFetch, SourcePurchaseHint, StoreRecords, TimelineCut,
 };
-pub use fetch::{FetchOptions, RESUME_MANIFEST};
+pub use fetch::{FetchOptions, FixedScratch, ScratchBudget, ScratchDenied, RESUME_MANIFEST};
 
 /// What [`ContentSource::refresh_credentials`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,7 +44,63 @@ pub struct CredentialRefresh {
     /// is unknown here, so the keeper checks it on its next pass.
     pub valid_until_unix_ms: Option<u64>,
 }
+/// Which parts of an account holder's own state a store reads and writes
+/// (the guest's declared `CatalogCapabilities.personalReads` and
+/// `personalWrites`). See `docs/adr/store-personal-state.md`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PersonalStateSupport {
+    /// Fields `readPersonalState` answers.
+    pub reads: bookclerk_plugin_abi::PersonalFields,
+    /// Fields `writePersonalState` saves.
+    pub writes: bookclerk_plugin_abi::PersonalFields,
+    /// How the store names titles: by product id or by identifiers.
+    pub matching: bookclerk_plugin_abi::PersonalMatch,
+    /// The scale the store rates on.
+    pub rating_scale: bookclerk_plugin_abi::RatingScale,
+}
+
+impl PersonalStateSupport {
+    /// Whether the store reads or writes any field at all.
+    #[must_use]
+    pub fn any(&self) -> bool {
+        bookclerk_plugin_abi::any_personal_field(&self.reads)
+            || bookclerk_plugin_abi::any_personal_field(&self.writes)
+    }
+}
+
+/// One [`ContentSource::read_personal_state`] request.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PersonalStateQuery {
+    /// Store product ids to read, at most
+    /// [`bookclerk_plugin_abi::MAX_PERSONAL_STATE_BATCH`]; empty reads every
+    /// title that changed since `sync_token`.
+    pub product_ids: Vec<String>,
+    /// Token from the previous delta read; empty for a full read.
+    pub sync_token: String,
+    /// Cursor from the previous page; empty for the first page.
+    pub cursor: String,
+    /// The fields the host wants.
+    pub fields: bookclerk_plugin_abi::PersonalFields,
+    /// For a store matched by identifiers: the titles in `product_ids`, in
+    /// the same order, with their identifiers. Empty otherwise.
+    pub titles: Vec<bookclerk_plugin_abi::PersonalTitleRef>,
+}
+
+/// What a store did with one batch of personal-state changes.
+#[derive(Debug, Default)]
+pub struct PersonalWriteReply {
+    /// What happened to each change; a change left out was not answered.
+    pub outcomes: Vec<bookclerk_plugin_abi::PersonalWriteOutcome>,
+    /// Why the store took no more changes part-way, such as
+    /// [`SourceError::RateLimited`] with its wait or a refused sign-in;
+    /// `None` when it tried every change. The outcomes still count.
+    pub stop: Option<SourceError>,
+}
+
 pub use options::DownloadOptions;
+pub use personal_sync::{
+    sync_personal_state, sync_personal_state_before_play, PersonalSyncSummary,
+};
 pub use registry::SourceRegistry;
 
 /// Each account's refresh lock, by (plugin key, account id).

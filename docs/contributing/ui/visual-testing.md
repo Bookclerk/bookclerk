@@ -100,7 +100,7 @@ viewports and in light and dark. No daemon runs behind it:
 - The live-updates socket is held open without messages.
 
 The pages are `PAGES` in `app.spec.ts`: sign-in, Discover, Library,
-Wishlist, Accounts, Status, the three Observability tabs and every Settings
+Wishlist, Accounts, Status, the three Observability tabs (Explore with custom data points too) and every Settings
 tab, plus dialogs and states
 that open from a page (book details, the player, plugin consent, adding a
 branch) or appear only in some states (a fresh install's welcome screen, a
@@ -234,7 +234,10 @@ requests and in the merge queue.
 
 It runs inside the pinned Playwright image
 (`mcr.microsoft.com/playwright:v<version>-noble`, pinned by digest), so every
-run renders with the same browser, fonts and system libraries. The image's
+run renders with the same browser, fonts and system libraries. The job
+installs Python 3.12 with `actions/setup-python` for the plan and baseline
+scripts rather than rely on the image for it: from Playwright 1.66 the image
+installs Node.js from the release tarball, which pulls no Python in. The image's
 version must match `@playwright/test` in `ui/package.json`. When they
 differ, Playwright can't find its browser and the job fails. So Playwright
 is pinned in [`.tool-versions`](../ci.md#tool-versions): the daily tool
@@ -388,8 +391,11 @@ of the combination. The `Visual recheck` workflow
 2. It picks the open pull requests into main that are ready, have
    auto-merge on and change something the visual checks see. It waits for
    GitHub to rebuild each one's merge commit on the new main commit, and
-   leaves out pull requests that conflict with it. At most 20 are picked,
-   lowest numbers first.
+   leaves out pull requests that conflict with it. It also leaves out one
+   that pins another Playwright release than main: the recheck runs in
+   main's image, which lacks that release's browsers, while the pull
+   request's own CI and the merge queue use the image it pins. At most 20
+   are picked, lowest numbers first.
 3. For each one, it runs the same steps as CI's `ui-visual` job on that
    merge commit, four at a time.
 4. The `Visual baselines` workflow then proposes what differs on each pull

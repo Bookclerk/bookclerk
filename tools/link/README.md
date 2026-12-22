@@ -16,7 +16,8 @@ and never calls the provider. The design is in the
 | `requests.ts`           | Sans-IO parsers for registrations, return URLs, callbacks and pickup secrets     |
 | `session.ts`            | The `LinkSession` Durable Object: one sign-in, deleted after ten minutes         |
 | `seal.ts`               | ECDH P-384, HKDF-SHA256 and AES-256-GCM sealing of a callback for pickup         |
-| `pages.ts`              | The confirm, linked and error pages (no scripts, no styles)                      |
+| `pages.ts`              | The confirm, linked and error pages: branded, no scripts, one hashed style sheet |
+| `brands.ts`             | The Bookclerk mark and each target's logo, as data URLs                          |
 | `requests.fuzz.test.ts` | Seed replay and seeded mutation fuzzing against independent oracles              |
 | `corpus/`               | Seed corpora for registrations, return URLs and callbacks                        |
 
@@ -30,6 +31,16 @@ and never calls the provider. The design is in the
 | `GET /v1/hardcover`                  | A browser    | Hardcover's callback: redirect to the library, or seal for pickup   |
 | `GET /v1/sessions/<id>/pickup`       | A library    | Fetches a sealed callback (`200`), or says to wait (`202`)          |
 | `GET /robots.txt`                    | Crawlers     | Disallows everything                                                |
+
+## Pages
+
+The pages carry Bookclerk's colors and mark beside the target's logo
+(Hardcover's today), in light and dark. Their one style sheet is inline
+and allowed by its SHA-256 in the CSP (`style-src`), images are data URLs
+(`img-src data:`), and nothing runs or loads from elsewhere. Changing
+`STYLE` means updating `STYLE_HASH`; a test fails when they differ. A new
+target adds its logo to `brands.ts`, its key to `TARGETS` and its button
+color under its class in `STYLE`.
 
 ## Develop
 

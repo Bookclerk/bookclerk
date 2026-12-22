@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use bookclerk_config::{Config, PluginRegistryEntry};
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     create_node_local_instance, create_plugin_instance, default_instance_for_key,
     delete_plugin_instance, ensure_plugin_deployment, import_instance_config_if_absent,
     list_all_plugin_instances, list_deployments_for_instance, list_node_ids, list_plugin_schemas,
@@ -160,7 +160,7 @@ pub enum PluginsCommand {
         /// Nodes that should run the instance: a number (0 stops every
         /// replica) or `all` (every live, schedulable node with room).
         #[arg(long)]
-        replicas: Option<bookclerk_library::control_plane::Replicas>,
+        replicas: Option<bookclerk_control_plane::Replicas>,
         /// Label constraint every chosen node must satisfy (`nas`,
         /// `zone=eu`, `node=<id>`, `target=linux-x64-gnu`); prefix with `!`
         /// to exclude. Repeatable.
@@ -521,7 +521,7 @@ struct InstanceListItem {
 /// Scheduler placement of one instance.
 struct PlacementListItem {
     /// Requested replicas.
-    replicas: bookclerk_library::control_plane::Replicas,
+    replicas: bookclerk_control_plane::Replicas,
     /// Label constraints.
     constraints: Vec<String>,
     /// Intent revision.
@@ -2117,15 +2117,14 @@ async fn set_plugin_deployed(
     let plane = crate::registry::open_host(config).await?;
     let store = &plane.store;
     let instance = resolve_instance(store, needle).await?;
-    bookclerk_library::control_plane::ensure_hand_managed(store, &instance.id).await?;
+    bookclerk_control_plane::ensure_hand_managed(store, &instance.id).await?;
     let installed = plane
         .enrolled
         .iter()
         .find(|e| e.plugin.plugin_key().canonical() == instance.plugin_key)
         .map(|e| e.plugin.clone());
     let node_id = node.unwrap_or_else(|| plane.node_id().to_string());
-    let active =
-        bookclerk_library::control_plane::load_active_version(store, &instance.plugin_key).await?;
+    let active = bookclerk_control_plane::load_active_version(store, &instance.plugin_key).await?;
     if enabled {
         if let Some(version) = &active {
             // An installed plugin runs on any node from its digest; consent
@@ -2152,7 +2151,7 @@ async fn set_plugin_deployed(
             anyhow::bail!("node `{node_id}` is not registered with this library");
         }
     }
-    let desired = bookclerk_library::control_plane::DesiredState::operator(enabled);
+    let desired = bookclerk_control_plane::DesiredState::operator(enabled);
     let row = match load_deployment_for_node(store, &instance.id, &node_id).await? {
         None => {
             ensure_plugin_deployment(store, &cli_actor(), &instance.id, &node_id, desired).await?
@@ -2337,7 +2336,7 @@ async fn instance_items(
             is_default: defaults
                 .get(&instance.plugin_key)
                 .is_some_and(|id| *id == instance.id.as_str()),
-            placement: bookclerk_library::control_plane::load_plugin_placement(store, &instance.id)
+            placement: bookclerk_control_plane::load_plugin_placement(store, &instance.id)
                 .await?
                 .map(|p| PlacementListItem {
                     replicas: p.spec.replicas,
@@ -2429,12 +2428,12 @@ fn print_instance_line(instance: &InstanceListItem) {
 async fn run_deploy(
     config: &Config,
     needle: &str,
-    replicas: Option<bookclerk_library::control_plane::Replicas>,
+    replicas: Option<bookclerk_control_plane::Replicas>,
     on: Vec<String>,
     manual: bool,
     format: OutputFormat,
 ) -> anyhow::Result<()> {
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         delete_plugin_placement, effective_node_labels, labels_satisfy, list_nodes, live_node_ids,
         load_plugin_placement, put_plugin_placement, PlacementSpec, PlacementWrite,
     };
@@ -2515,10 +2514,8 @@ async fn run_deploy(
             placement.revision
         );
         let wanted = match placement.spec.replicas {
-            bookclerk_library::control_plane::Replicas::Count(n) => {
-                usize::try_from(n).unwrap_or(usize::MAX)
-            }
-            bookclerk_library::control_plane::Replicas::All => 1,
+            bookclerk_control_plane::Replicas::Count(n) => usize::try_from(n).unwrap_or(usize::MAX),
+            bookclerk_control_plane::Replicas::All => 1,
         };
         if eligible.len() < wanted {
             println!(
@@ -2613,9 +2610,7 @@ async fn run_intake(
     format: OutputFormat,
 ) -> anyhow::Result<()> {
     use bookclerk_config::{AfterIngest, IntakeAttribution, IntakeSettings};
-    use bookclerk_library::control_plane::{
-        intake_settings, load_intake_role, set_intake, set_intake_at,
-    };
+    use bookclerk_control_plane::{intake_settings, load_intake_role, set_intake, set_intake_at};
     let (instance, settings) = match command {
         IntakeCommand::Get { instance } => {
             let instance = resolve_instance(store, &instance).await?;
@@ -2767,7 +2762,7 @@ async fn run_filter(
     format: OutputFormat,
 ) -> anyhow::Result<()> {
     use bookclerk_config::{DestinationFilter, FilterEffect};
-    use bookclerk_library::control_plane::{destination_filter, set_destination_filter};
+    use bookclerk_control_plane::{destination_filter, set_destination_filter};
     let (instance, filter) = match command {
         FilterCommand::Get { instance } => {
             let instance = resolve_instance(store, &instance).await?;
@@ -2826,7 +2821,7 @@ async fn warn_about_copy_rules(store: &LibraryStore, filter: &bookclerk_config::
     if !filter.has_copy_rules() {
         return;
     }
-    let Ok(output) = bookclerk_library::control_plane::load_output(store).await else {
+    let Ok(output) = bookclerk_control_plane::load_output(store).await else {
         return;
     };
     let mut config = bookclerk_config::OutputConfig::default();
@@ -3235,7 +3230,7 @@ mod tests {
 #[cfg(test)]
 mod filter_tests {
     use bookclerk_config::{FilterEffect, FilterField};
-    use bookclerk_library::control_plane::{create_plugin_instance, destination_filter};
+    use bookclerk_control_plane::{create_plugin_instance, destination_filter};
     use bookclerk_library::LibraryStore;
 
     use super::{cli_actor, filter_rule, run_filter, FilterCommand, OutputFormat};
@@ -3373,7 +3368,7 @@ mod filter_tests {
     async fn a_drop_folder_is_set_changed_shown_and_cleared() {
         use super::{run_intake, IntakeCommand};
         use bookclerk_config::{AfterIngest, IntakeAttribution};
-        use bookclerk_library::control_plane::intake_settings;
+        use bookclerk_control_plane::intake_settings;
         let store = LibraryStore::from_connection(
             bookclerk_plugin_database_sqlite::open_memory()
                 .await
@@ -3384,14 +3379,14 @@ mod filter_tests {
             .unwrap();
         // Only a storage plugin's instance takes drop folder settings.
         let schema = bookclerk_plugin_abi::SettingsSchema::default();
-        bookclerk_library::control_plane::pin_plugin_schema(
+        bookclerk_control_plane::pin_plugin_schema(
             &store,
-            &bookclerk_library::control_plane::SchemaPin {
+            &bookclerk_control_plane::SchemaPin {
                 plugin_key: "local",
                 manifest_id: "local",
                 package_version: "0.1.0",
                 schema: &schema,
-                families: &[bookclerk_library::control_plane::PluginFamily::Output],
+                families: &[bookclerk_control_plane::PluginFamily::Output],
                 node_id: "node-test",
             },
         )

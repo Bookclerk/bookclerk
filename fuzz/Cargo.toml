@@ -60,8 +60,12 @@ tempfile = "3"
 bookclerk-config = { path = "../crates/bookclerk-config" }
 bookclerk-intake = { path = "../crates/bookclerk-intake" }
 bookclerk-audible-catalog = { path = "../crates/bookclerk-audible-catalog" }
-# plan_authz drives the scan and acquire planners over an in-memory library.
+# audible_decrypt drives the Audible plugin's progressive decrypt passes.
+bookclerk-plugin-source-audible = { path = "../crates/bookclerk-plugins/optional/source-audible" }
 bookclerk-library = { path = "../crates/bookclerk-library" }
+bookclerk-library-schema = { path = "../crates/bookclerk-library-schema" }
+# plan_authz drives the scan and acquire planners over an in-memory library.
+bookclerk-control-plane = { path = "../crates/bookclerk-control-plane" }
 bookclerk-player-api = { path = "../crates/bookclerk-player-api" }
 bookclerk-plugin-database-sqlite = { path = "../crates/bookclerk-plugins/platform/database-sqlite", features = ["host-helpers"] }
 bookclerk-storefront = { path = "../crates/bookclerk-storefront" }
@@ -238,6 +242,13 @@ bench = false
 [[bin]]
 name = "output_copies"
 path = "fuzz_targets/output_copies.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "output_languages"
+path = "fuzz_targets/output_languages.rs"
 test = false
 doc = false
 bench = false
@@ -600,6 +611,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "tags_matroska"
+path = "fuzz_targets/tags_matroska.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "tags_wire"
 path = "fuzz_targets/tags_wire.rs"
 test = false
@@ -859,8 +877,22 @@ doc = false
 bench = false
 
 [[bin]]
+name = "audible_decrypt"
+path = "fuzz_targets/audible_decrypt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "audible_catalog"
 path = "fuzz_targets/audible_catalog.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "audible_personal"
+path = "fuzz_targets/audible_personal.rs"
 test = false
 doc = false
 bench = false
@@ -1084,6 +1116,20 @@ doc = false
 [[bin]]
 name = "preferences_request"
 path = "fuzz_targets/preferences_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "personal_state_reply"
+path = "fuzz_targets/personal_state_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "personal_request"
+path = "fuzz_targets/personal_request.rs"
 test = false
 doc = false
 bench = false

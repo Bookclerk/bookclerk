@@ -269,6 +269,8 @@ function PreferencesDialog({
       : [...prev, key];
     setExcludedSources(next);
     await saveDiscoverPrefs({ discover_excluded_sources: next });
+    // The lists a store publishes are shelves, which go or come back.
+    onDisabledShelvesChange?.();
   }
 
   if (!open) return null;
@@ -452,8 +454,9 @@ function PreferencesDialog({
               <div className="space-y-2">
                 <p className="text-sm font-medium text-ink">Stores to include</p>
                 <p className="text-xs text-ink/70">
-                  Only enabled storefront plugins appear here. Exclusions for disabled stores are
-                  kept and apply again if re-enabled.
+                  A store left out gives no search results and its lists leave Discover. Only
+                  enabled storefront plugins appear here. Exclusions for disabled stores are kept
+                  and apply again if re-enabled.
                 </p>
                 {enabledSources.length === 0 ? (
                   <p className="flex items-center gap-2 text-sm text-ink/70">

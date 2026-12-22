@@ -1082,7 +1082,7 @@ mod tests {
         };
         bookclerk_db_exec::stamp_adapter_execute(
             req,
-            &bookclerk_library::migrations::host_sql_type_env(),
+            &bookclerk_library_schema::migrations::host_sql_type_env(),
         )
         .expect("stamp host proofs")
     }

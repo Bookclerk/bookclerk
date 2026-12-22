@@ -19,10 +19,10 @@ async fn postgres_key(db: &sea_orm::DatabaseConnection) -> (String, String) {
 async fn postgres_a_table_created_by_another_connection_is_seen_by_the_next_batch() {
     let _lock = SESSION_LOCK.lock().await;
     let db = postgres_test_pool().await;
-    bookclerk_library::apply_host_schema(&db)
+    bookclerk_library_schema::apply_host_schema(&db)
         .await
         .expect("host postgres schema");
-    let host = bookclerk_library::migrations::host_sql_type_env();
+    let host = bookclerk_library_schema::migrations::host_sql_type_env();
     let caps = bookclerk_db_exec::ExecCaps::from_capabilities(&capabilities_for(&db));
     let probe = stamp_req_env(
         typed_select("memo", "SELECT slot_key FROM bookclerk_slots LIMIT 1"),
@@ -122,7 +122,7 @@ async fn postgres_a_table_created_by_another_connection_is_seen_by_the_next_batc
 async fn postgres_the_digest_key_changes_with_the_schema_and_the_ledger() {
     let _lock = SESSION_LOCK.lock().await;
     let db = postgres_test_pool().await;
-    bookclerk_library::apply_host_schema(&db)
+    bookclerk_library_schema::apply_host_schema(&db)
         .await
         .expect("host postgres schema");
     postgres_exec(
@@ -234,7 +234,7 @@ const SCHEMA_CHANGES: [(&str, &str); 10] = [
 async fn postgres_the_revision_key_changes_with_every_schema_change_and_never_returns() {
     let _lock = SESSION_LOCK.lock().await;
     let db = postgres_test_pool().await;
-    bookclerk_library::apply_host_schema(&db)
+    bookclerk_library_schema::apply_host_schema(&db)
         .await
         .expect("host postgres schema");
     bookclerk_db_exec::postgres_install_schema_revision(&db)
@@ -370,7 +370,7 @@ async fn postgres_a_transaction_that_changed_the_schema_reads_no_revision() {
     use sea_orm::TransactionTrait;
     let _lock = SESSION_LOCK.lock().await;
     let db = postgres_test_pool().await;
-    bookclerk_library::apply_host_schema(&db)
+    bookclerk_library_schema::apply_host_schema(&db)
         .await
         .expect("host postgres schema");
     bookclerk_db_exec::postgres_install_schema_revision(&db)
@@ -409,7 +409,7 @@ async fn postgres_a_transaction_that_changed_the_schema_reads_no_revision() {
 async fn postgres_a_recreated_catalog_table_falls_back_to_its_digests() {
     let _lock = SESSION_LOCK.lock().await;
     let db = postgres_test_pool().await;
-    bookclerk_library::apply_host_schema(&db)
+    bookclerk_library_schema::apply_host_schema(&db)
         .await
         .expect("host postgres schema");
     bookclerk_db_exec::postgres_install_schema_revision(&db)
@@ -474,7 +474,7 @@ async fn postgres_a_role_that_is_not_a_superuser_keeps_the_digests() {
     )
     .await;
     let db = postgres_role_connection(&admin, &role).await;
-    bookclerk_library::apply_host_schema(&db)
+    bookclerk_library_schema::apply_host_schema(&db)
         .await
         .expect("host postgres schema as the role");
     run_probe(&db).await;
@@ -530,7 +530,7 @@ async fn postgres_a_remembered_batch_reads_one_key_on_a_single_connection() {
     opt.min_connections(1);
     opt.acquire_timeout(std::time::Duration::from_secs(5));
     let mut db = sea_orm::Database::connect(opt).await.unwrap();
-    bookclerk_library::apply_host_schema(&db)
+    bookclerk_library_schema::apply_host_schema(&db)
         .await
         .expect("host postgres schema");
     // A row to read, so the batch's result has rows to type.
@@ -571,7 +571,7 @@ fn watched(key: &str) -> bool {
 
 /// Runs one remembered typed read of the host bookkeeping table on `db`.
 async fn run_probe(db: &sea_orm::DatabaseConnection) {
-    let host = bookclerk_library::migrations::host_sql_type_env();
+    let host = bookclerk_library_schema::migrations::host_sql_type_env();
     let caps = bookclerk_db_exec::ExecCaps::from_capabilities(&capabilities_for(db));
     let probe = stamp_req_env(
         typed_select("memo", "SELECT slot_key FROM bookclerk_slots LIMIT 1"),
@@ -596,7 +596,7 @@ async fn postgres_snapshot_keys_name_their_database() {
     let first = postgres_test_pool().await;
     let second = postgres_test_pool().await;
     for db in [&first, &second] {
-        bookclerk_library::apply_host_schema(db)
+        bookclerk_library_schema::apply_host_schema(db)
             .await
             .expect("host postgres schema");
     }

@@ -20,13 +20,13 @@ use std::time::Duration;
 
 use anyhow::{bail, Context};
 use bookclerk_config::Config;
+use bookclerk_control_plane::strip_install_state;
 use bookclerk_demo_seed::{
     best_match, committed_records, configure_store, covers, deploy_on_node, distinct_records,
     finish_install_files, lookups, merge_records, parse_mode, queue_visitor_fetch, records_json,
     search_query, seed, seed_visitor, JobLimits, Lookup, Mode, Seeded, StoreRecords, VisitorSeeded,
     EXTRA_PLUGINS, OBSERVABILITY_STORE, STOREFRONTS, VISITOR_PASSWORD_ENV,
 };
-use bookclerk_library::control_plane::strip_install_state;
 use bookclerk_plugin_host::{consent_request, HostControlPlane, PluginGrantStore, SessionServices};
 use bookclerk_source::{CatalogHit, CatalogSearchOpts};
 use chrono::Utc;

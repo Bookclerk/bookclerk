@@ -106,6 +106,10 @@ fn apply_dotted_override(config: &mut Config, key: &str, value: &str) {
                 Err(err) => tracing::warn!(key, error = %err, "ignoring output.copies"),
             }
         }
+        "output.languages" => match crate::parse_output_languages(v) {
+            Ok(languages) => config.output.languages = languages,
+            Err(err) => tracing::warn!(key, error = %err, "ignoring output.languages"),
+        },
         "output.widevine" => config.output.widevine = parse_bool(v).unwrap_or(false),
         "output.xhe_aac" => config.output.xhe_aac = parse_bool(v).unwrap_or(false),
         "output.widevine_cdm" => config.output.widevine_cdm = Some(PathBuf::from(v)),
@@ -561,6 +565,7 @@ mod tests {
     const NON_DEFAULT_OVERRIDES: &[(&str, &str)] = &[
         ("output.format", "mp3"),
         ("output.copies", "mp3:64k-mono"),
+        ("output.languages", "en,es"),
         ("output.widevine", "true"),
         ("output.xhe_aac", "true"),
         ("output.widevine_cdm", "/cdm/device.wvd"),

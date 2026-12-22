@@ -10,7 +10,6 @@
 
 use serde_json::Value;
 
-use crate::control_plane::batch;
 use crate::error::{LibraryError, Result};
 use crate::models::AccountRecord;
 use crate::secrets::{
@@ -18,6 +17,7 @@ use crate::secrets::{
     secret_account_type, secret_kind, unseal_secret, upsert_secret, EncryptedSecretRecord,
 };
 use crate::store::{AcquireTitle, LibraryStore, NewBook, ScannedTitle};
+use crate::store_support::batch;
 
 /// Host-enforced view of [`LibraryStore`] for one content-source plugin.
 ///
@@ -70,6 +70,14 @@ impl SourceScope {
     #[must_use]
     pub fn source_id(&self) -> &str {
         &self.source_id
+    }
+
+    /// The full store under this scope, for scope extensions in crates above
+    /// the library (`bookclerk_control_plane::SourceScopeKeeper`).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn store(&self) -> &LibraryStore {
+        &self.store
     }
 
     // ── Accounts ─────────────────────────────────────────────────────────────
@@ -489,37 +497,6 @@ impl SourceScope {
         self.save_source_auth(account_id, &name, &bytes).await
     }
 
-    /// The branch that keeps this account's login fresh for this library
-    /// (the branch it was shared with, once that branch has pushed a
-    /// sign-in here; see [`crate::control_plane::confirmed_keeping_branch`]),
-    /// or `None` when this install keeps it. For a single-keeper storefront the host then saves
-    /// none of its own refreshes of the account: the branch pushes them.
-    ///
-    /// # Errors
-    ///
-    /// Returns the read error.
-    pub async fn keeping_branch(&self, account_id: &str) -> Result<Option<String>> {
-        crate::control_plane::confirmed_keeping_branch(&self.store, &self.plugin_key, account_id)
-            .await
-    }
-
-    /// Asks the branch that keeps this account's sign-in for this library to
-    /// refresh it now ([`crate::control_plane::request_keeper_refresh`]):
-    /// a guest call found the access token expired and was told not to
-    /// refresh it here.
-    ///
-    /// # Returns
-    ///
-    /// True when a keeper was asked.
-    ///
-    /// # Errors
-    ///
-    /// Returns the write error.
-    pub async fn request_keeper_refresh(&self, account_id: &str) -> Result<bool> {
-        crate::control_plane::request_keeper_refresh(&self.store, &self.plugin_key, account_id)
-            .await
-    }
-
     /// Stores the credentials a guest handed back after refreshing them
     /// (`ScanPage.refreshedCredentials`, `PlainFetch.refreshedCredentials`)
     /// in place of `sent`, the credentials the host gave it.
@@ -793,7 +770,7 @@ mod tests {
                 account_credential_revisions::ActiveModel {
                     plugin_key: Set("platform:bookclerk/audible".into()),
                     account_id: Set("alice".into()),
-                    peer: Set(crate::control_plane::node_peer("branch")),
+                    peer: Set(crate::store_support::node_queue::node_peer("branch")),
                     revision: Set(1),
                     observed: Set(0),
                     refresh_wanted_at: Set(None),

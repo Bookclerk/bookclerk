@@ -146,6 +146,20 @@ impl Access {
     }
 }
 
+/// The `x-bookclerk-access` rule of a route whose handler admits only the
+/// operator, Owners and Administrators, behind a layer that admits more
+/// callers.
+///
+/// A route declares it as an extension of its `#[utoipa::path]`
+/// (`extensions(("x-bookclerk-access" = json!(…)))`), and the document keeps
+/// it in place of the group's [`Access::rule`].
+pub const ADMINISTRATORS_RULE: &str = "The operator, or a signed-in Owner or Administrator.";
+
+/// [`ADMINISTRATORS_RULE`] for a route that also reads one of the
+/// Administrator's switches.
+pub const SWITCHED_ADMINISTRATORS_RULE: &str =
+    "The operator, a signed-in Owner, or a signed-in Administrator whose switch for it is on.";
+
 /// A route group the daemon serves under the root, before state and auth.
 #[doc(hidden)]
 pub struct RouteGroup {
@@ -227,7 +241,7 @@ pub struct BinaryBody(
 );
 
 /// The schema of a placement's `replicas`: a replica count (0 stops every
-/// replica) or `"all"`, as [`bookclerk_library::control_plane::Replicas`]
+/// replica) or `"all"`, as [`bookclerk_control_plane::Replicas`]
 /// serializes.
 ///
 /// # Returns

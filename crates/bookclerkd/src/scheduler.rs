@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tracing::Instrument as _;
 
-use bookclerk_library::control_plane::ScanRequester;
+use bookclerk_control_plane::ScanRequester;
 use bookclerk_library::JobTrigger;
 use tracing::{info, warn};
 
@@ -358,8 +358,7 @@ mod tests {
     async fn scheduler_passes_queue_their_jobs() {
         let files = tempfile::tempdir().unwrap();
         let (state, store) =
-            crate::node_api::tests::test_state_with(&files, "[library]\nauto_acquire = true\n")
-                .await;
+            crate::test_support::test_state_with(&files, "[library]\nauto_acquire = true\n").await;
         use tracing::Instrument;
         super::copy_retry_pass(&state)
             .instrument(bookclerk_config::task::pass_span("scheduler.copy_retry"))

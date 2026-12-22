@@ -11,9 +11,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
+use bookclerk_config::{Config, Isolation, Paths};
 use bookclerk_plugin_host::{
-    reconcile_grants_from_disk, PluginGrantStore, PluginSession, SessionServices,
-    HOST_SHARED_ACCOUNT, WORKERD_BIN_ENV,
+    consent_request, discover_plugins, reconcile_grants_from_disk, PluginGrantStore, PluginSession,
+    SessionServices, HOST_SHARED_ACCOUNT, WORKERD_BIN_ENV,
 };
 use bookclerk_plugin_sdk::CliInvokeParams;
 use ng_harness::{
@@ -118,6 +119,146 @@ async fn killing_gateway_exits_the_guest() {
     wait_for_exit(guest).await;
     drop(session);
     step("guest exited after gateway kill");
+}
+
+/// Names the files directory in the re-executed copy of this test binary that
+/// plays the host.
+const HOST_FILES_ENV: &str = "BOOKCLERK_TEST_HOST_FILES";
+
+/// Written in the files directory once the host's plugins are running.
+const HOST_READY: &str = "host-ready";
+
+/// Id of the isolate installed beside the native probe.
+const ISOLATE_ID: &str = "host_exit_isolate";
+
+/// Installs a minimal isolate, so the host also runs a front door that has no
+/// native sibling.
+fn install_isolate(install: &Install) {
+    let root = install.files_dir().join("plugins").join(ISOLATE_ID);
+    std::fs::create_dir_all(root.join("modules")).expect("isolate dir");
+    std::fs::write(
+        root.join("modules/index.js"),
+        "import { BookclerkEntrypoint, CliEntrypoint, jsonPayload } from \"@bookclerk/plugin-sdk/workerd\";\n\
+         export class Cli extends CliEntrypoint {\n\
+           async describe() { return { commands: [] }; }\n\
+           async invoke() { return { exitCode: 0, stdout: \"\", stderr: \"\", payload: jsonPayload(null) }; }\n\
+         }\n\
+         export default class Probe extends BookclerkEntrypoint {\n\
+           async describe() { return { displayName: \"Host exit isolate\" }; }\n\
+         }\n",
+    )
+    .expect("isolate module");
+    std::fs::write(
+        root.join("plugin.toml"),
+        format!(
+            "api_version = 3\n\
+             id = \"{ISOLATE_ID}\"\n\
+             name = \"Host exit isolate\"\n\
+             version = \"0.0.0\"\n\
+             runtime = \"workerd\"\n\
+             entrypoints = [\"cli\"]\n\
+             \n\
+             [workerd]\n\
+             compatibility_date = \"2026-08-01\"\n\
+             main_module = \"index.js\"\n\
+             modules_dir = \"modules\"\n\
+             \n\
+             [[modules]]\n\
+             name = \"index.js\"\n\
+             path = \"index.js\"\n\
+             type = \"js\"\n\
+             \n\
+             [capabilities.network]\n\
+             mode = \"deny\"\n"
+        ),
+    )
+    .expect("isolate manifest");
+    let mut grants = PluginGrantStore::load(install.files_dir()).expect("load grants");
+    for plugin in discover_plugins(&install.config).expect("discover") {
+        if plugin.manifest.id == ISOLATE_ID {
+            grants.upsert(consent_request(&plugin.manifest, plugin.plugin_key()));
+        }
+    }
+    grants.save(install.files_dir()).expect("save grants");
+}
+
+/// The host half of [`a_killed_host_leaves_no_plugin_process`]: starts every
+/// installed plugin, reports ready and waits to be killed. Does nothing in an
+/// ordinary run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_process_entry_point() {
+    let Some(files) = std::env::var_os(HOST_FILES_ENV) else {
+        return;
+    };
+    let files = std::path::PathBuf::from(files);
+    let mut config = Config {
+        paths: Some(Paths::from_files_dir(files.clone())),
+        ..Default::default()
+    };
+    config.plugins.isolation = Isolation::Required;
+    let mut sessions = Vec::new();
+    for plugin in discover_plugins(&config).expect("discover") {
+        let session = PluginSession::spawn_with(
+            &plugin,
+            &config,
+            serde_json::json!({}),
+            HOST_SHARED_ACCOUNT,
+            &[],
+            SessionServices::default(),
+        )
+        .await
+        .expect("spawn");
+        open_session(&session).await;
+        sessions.push(session);
+    }
+    std::fs::write(files.join(HOST_READY), b"").expect("ready");
+    std::future::pending::<()>().await;
+}
+
+/// A host that dies without running any cleanup (SIGKILL, a crash, the OOM
+/// killer) takes its front doors, their workerd processes and its native
+/// guests with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_killed_host_leaves_no_plugin_process() {
+    let _env = workerd_bin_lock().await;
+    let listener = Listener::bind(true).await;
+    let install = Install::new(listener.port);
+    install_isolate(&install);
+    let mut host = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args(["--exact", "host_process_entry_point", "--nocapture"])
+        .env(HOST_FILES_ENV, install.files_dir())
+        .spawn()
+        .expect("start the host process");
+    let ready = install.files_dir().join(HOST_READY);
+    let deadline = Instant::now() + SPAWN_TIMEOUT * 2;
+    while !ready.exists() {
+        if let Some(status) = host.try_wait().expect("host status") {
+            panic!("the host process ended before its plugins were ready: {status}");
+        }
+        if Instant::now() >= deadline {
+            let _ = host.kill();
+            panic!("the host process did not start its plugins in time");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    let tree = ProcessTree::capture();
+    let started = tree.descendants(host.id());
+    let running = tree.describe(host.id());
+    step(&format!("host process tree:\n{running}"));
+    // `Child::kill` is SIGKILL on Unix and `TerminateProcess` on Windows, so
+    // nothing in the host runs after it.
+    host.kill().expect("kill the host");
+    host.wait().expect("reap the host");
+    assert_eq!(
+        tree.count_pinned_workerd(host.id()),
+        2,
+        "the native probe and the isolate each run a workerd:\n{running}"
+    );
+    for pid in started {
+        wait_for_exit(pid).await;
+    }
+    step("every plugin process exited after the host was killed");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

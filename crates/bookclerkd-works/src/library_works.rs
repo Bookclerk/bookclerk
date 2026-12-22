@@ -601,6 +601,22 @@ pub(crate) struct EditionJson {
     /// its own (an Audible ASIN can be all digits), so a client names an
     /// edition's ASIN and ISBN from these.
     identifiers: Vec<EditionIdentifierJson>,
+    /// The languages the edition's stored audio reads in, `language`'s
+    /// first: one file can carry readings in several (a second language
+    /// is another expression of the work). Empty until a stored file has
+    /// been probed.
+    languages: Vec<EditionLanguageJson>,
+}
+
+/// One language an edition's stored audio reads in.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct EditionLanguageJson {
+    /// Normalized language code.
+    #[schema(example = "de")]
+    language: String,
+    /// The expression the streams in this language read, once linked.
+    #[schema(example = "8e9f0a1b-2c3d-4e5f-8a6b-7c8d9e0f1a2b")]
+    expression_id: Option<String>,
 }
 
 /// Scheme of an edition identifier (`edition_identifiers.scheme`).
@@ -615,6 +631,10 @@ pub(crate) enum IdentifierSchemeJson {
     OpenlibraryEdition,
     /// OpenLibrary work id (`OL…W`).
     OpenlibraryWork,
+    /// Hardcover book id (decimal); names the work.
+    HardcoverBook,
+    /// Hardcover edition id (decimal).
+    HardcoverEdition,
 }
 
 impl From<IdentifierScheme> for IdentifierSchemeJson {
@@ -624,6 +644,8 @@ impl From<IdentifierScheme> for IdentifierSchemeJson {
             IdentifierScheme::Asin => Self::Asin,
             IdentifierScheme::OpenLibraryEdition => Self::OpenlibraryEdition,
             IdentifierScheme::OpenLibraryWork => Self::OpenlibraryWork,
+            IdentifierScheme::HardcoverBook => Self::HardcoverBook,
+            IdentifierScheme::HardcoverEdition => Self::HardcoverEdition,
         }
     }
 }
@@ -670,6 +692,74 @@ pub struct WorkStateJson {
     /// The caller's tags, as one serialized string.
     #[schema(example = "classics")]
     tags: Option<String>,
+    /// The shelf the caller has the work on, when any.
+    reading_status: Option<ReadingStatusJson>,
+    /// The day the caller started the work, `YYYY-MM-DD`.
+    #[schema(example = "2026-01-02")]
+    started_on: Option<String>,
+    /// The day the caller finished the work, `YYYY-MM-DD`.
+    #[schema(example = "2026-02-03")]
+    finished_on: Option<String>,
+    /// The caller's review, when they wrote one.
+    review: Option<WorkReviewJson>,
+}
+
+/// Where a patron is with a work, the shelves a reading tracker keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[doc(hidden)]
+pub enum ReadingStatusJson {
+    /// They mean to read it.
+    WantToRead,
+    /// They are reading (or listening to) it.
+    Reading,
+    /// They read it.
+    Read,
+    /// They stopped without finishing.
+    DidNotFinish,
+}
+
+impl From<ReadingStatusJson> for bookclerk_library::ReadingShelf {
+    fn from(value: ReadingStatusJson) -> Self {
+        match value {
+            ReadingStatusJson::WantToRead => Self::WantToRead,
+            ReadingStatusJson::Reading => Self::Reading,
+            ReadingStatusJson::Read => Self::Read,
+            ReadingStatusJson::DidNotFinish => Self::DidNotFinish,
+        }
+    }
+}
+
+impl From<bookclerk_library::ReadingShelf> for ReadingStatusJson {
+    fn from(value: bookclerk_library::ReadingShelf) -> Self {
+        use bookclerk_library::ReadingShelf;
+        match value {
+            ReadingShelf::WantToRead => Self::WantToRead,
+            ReadingShelf::Reading => Self::Reading,
+            ReadingShelf::Read => Self::Read,
+            ReadingShelf::DidNotFinish => Self::DidNotFinish,
+        }
+    }
+}
+
+/// One patron's review of a work.
+#[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+#[doc(hidden)]
+pub struct WorkReviewJson {
+    /// Its headline, at most 256 bytes.
+    #[serde(default)]
+    #[schema(example = "A quiet masterpiece")]
+    title: Option<String>,
+    /// Its text, plain, 1 to 8192 bytes.
+    #[schema(example = "The narration carries every chapter.")]
+    text: String,
+    /// Whether a store account linked to the caller that holds the work
+    /// also gets the review (the "Also post on the store" tick); off
+    /// unless sent.
+    #[serde(default)]
+    #[schema(example = false)]
+    post_to_store: bool,
 }
 
 /// `GET /api/library/works/{id}` answer.
@@ -814,10 +904,10 @@ pub async fn caller_scope(
         None => None,
     };
     match user {
-        Some(user) => bookclerk_library::control_plane::work_scope_for_user(library, &user)
+        Some(user) => bookclerk_control_plane::work_scope_for_user(library, &user)
             .await
             .map_err(|err| read_failed(route, &err)),
-        None => bookclerk_library::control_plane::default_work_scope(library)
+        None => bookclerk_control_plane::default_work_scope(library)
             .await
             .map_err(|err| read_failed(route, &err)),
     }
@@ -977,6 +1067,14 @@ fn edition_json(
             .map(|l| listing_json(l, stores))
             .collect(),
         identifiers: edition.identifiers.into_iter().map(Into::into).collect(),
+        languages: edition
+            .languages
+            .into_iter()
+            .map(|l| EditionLanguageJson {
+                language: l.language,
+                expression_id: l.expression_id,
+            })
+            .collect(),
     }
 }
 
@@ -984,6 +1082,7 @@ fn edition_json(
 fn detail_json(
     detail: WorkDetail,
     state: Option<UserTitleState>,
+    review: Option<bookclerk_library::UserReview>,
     can_edit_state: bool,
     covers: &crate::covers::CoverService,
     stores: &StoreIds,
@@ -1001,7 +1100,7 @@ fn detail_json(
             .into_iter()
             .map(|e| edition_json(e, covers, stores))
             .collect(),
-        state: state.map(state_json),
+        state: state_json(state, review),
         can_edit_state,
         genres: bookclerk_discover::genre_concepts_json(detail.genres),
         store_genres: detail
@@ -1267,8 +1366,7 @@ pub async fn search_page(
         (status = 503, description = "A search (`q`) arrived before the node's works search index was first built; that answer carries no `Retry-After`.", body = ErrorMessage, headers(("Retry-After" = u64, description = "Seconds to wait before asking again; sent only when the sign-in could not be checked.")), example = json!({"error": "the search index is being built; try again shortly"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn list_works(
+pub(crate) async fn list_works(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(query): Query<WorksQuery>,
@@ -1470,8 +1568,7 @@ pub(crate) async fn summaries(
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn get_work(
+pub(crate) async fn get_work(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -1503,17 +1600,24 @@ pub async fn get_work(
     )
     .await?;
     let user_id = caller_user_id(&state, &headers).await?;
-    let user_state = match user_id {
-        Some(user_id) => library
-            .user_title_state(user_id, &detail.id)
-            .await
-            .map_err(|err| read_failed("GET /api/library/works/{id}", &err))?,
-        None => None,
+    let (user_state, user_review) = match user_id {
+        Some(user_id) => (
+            library
+                .user_title_state(user_id, &detail.id)
+                .await
+                .map_err(|err| read_failed("GET /api/library/works/{id}", &err))?,
+            library
+                .user_review(user_id, &detail.id)
+                .await
+                .map_err(|err| read_failed("GET /api/library/works/{id}", &err))?,
+        ),
+        None => (None, None),
     };
     let stores = store_ids(&*state.sources.read().await);
     Ok(Json(detail_json(
         detail,
         user_state,
+        user_review,
         user_id.is_some(),
         &state.covers,
         &stores,
@@ -1543,15 +1647,15 @@ pub struct WorkStateEdit {
     #[serde(default)]
     #[schema(example = true)]
     is_finished: Option<bool>,
-    /// Overall rating, 0 to 5; `null` clears it.
+    /// Overall rating, 0.5 to 5 in half stars; `null` clears it.
     #[serde(default, deserialize_with = "present")]
     #[schema(value_type = Option<f64>, nullable, example = 4.5)]
     rating_overall: Option<Option<f64>>,
-    /// Narration rating, 0 to 5; `null` clears it.
+    /// Narration rating, 0.5 to 5 in half stars; `null` clears it.
     #[serde(default, deserialize_with = "present")]
     #[schema(value_type = Option<f64>, nullable, example = 4.0)]
     rating_performance: Option<Option<f64>>,
-    /// Story rating, 0 to 5; `null` clears it.
+    /// Story rating, 0.5 to 5 in half stars; `null` clears it.
     #[serde(default, deserialize_with = "present")]
     #[schema(value_type = Option<f64>, nullable, example = 5.0)]
     rating_story: Option<Option<f64>>,
@@ -1560,6 +1664,25 @@ pub struct WorkStateEdit {
     #[serde(default, deserialize_with = "present")]
     #[schema(value_type = Option<String>, nullable, example = "classics reread")]
     tags: Option<Option<String>>,
+    /// The shelf to put the work on; `null` takes it off every shelf.
+    /// Marking the work finished without a status puts it on `read`;
+    /// `read` without `is_finished` marks it finished, and any other shelf,
+    /// or `null`, without it marks it unfinished.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<ReadingStatusJson>, nullable)]
+    reading_status: Option<Option<ReadingStatusJson>>,
+    /// The day the caller started, `YYYY-MM-DD`; `null` clears it.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<String>, nullable, example = "2026-01-02")]
+    started_on: Option<Option<String>>,
+    /// The day the caller finished, `YYYY-MM-DD`; `null` clears it.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<String>, nullable, example = "2026-02-03")]
+    finished_on: Option<Option<String>>,
+    /// The caller's review; `null` removes it.
+    #[serde(default)]
+    #[schema(value_type = Option<WorkReviewJson>, nullable)]
+    review: bookclerk_library::ReviewEdit,
 }
 
 /// Deserializes a field that was present, so `Option<Option<T>>` tells an
@@ -1571,31 +1694,6 @@ where
     T: Deserialize<'de>,
 {
     Option::<T>::deserialize(deserializer).map(Some)
-}
-
-/// Checks one rating field and maps it to the store's edit.
-///
-/// # Arguments
-///
-/// * `name` - The field's wire name, for the error message.
-/// * `value` - The field as sent.
-///
-/// # Errors
-///
-/// A 400 answer when the rating is not a number from 0 to 5.
-fn rating_edit(
-    name: &str,
-    value: Option<Option<f64>>,
-) -> Result<bookclerk_library::FieldEdit<f64>, WorksError> {
-    use bookclerk_library::FieldEdit;
-    match value {
-        None => Ok(FieldEdit::Keep),
-        Some(None) => Ok(FieldEdit::Clear),
-        Some(Some(rating)) if rating.is_finite() && (0.0..=5.0).contains(&rating) => {
-            Ok(FieldEdit::Set(rating))
-        }
-        Some(Some(_)) => Err(bad_request(format!("{name} must be from 0 to 5"))),
-    }
 }
 
 /// Checks the tags field and maps it to the store's edit: whitespace runs
@@ -1638,7 +1736,8 @@ fn tags_edit(
     Ok(FieldEdit::Set(tags.join(" ")))
 }
 
-/// Changes the caller's own state for a work: finished, ratings and tags.
+/// Changes the caller's own state for a work: finished, ratings, tags,
+/// reading status and dates, and review.
 ///
 /// The state belongs to the signed-in library user, so members who share
 /// a storefront account each keep their own. Fields left out keep their
@@ -1650,26 +1749,43 @@ fn tags_edit(
     request_body = WorkStateEdit,
     responses(
         (status = 200, description = "The caller's state after the change.", body = WorkStateJson),
-        (status = 400, description = "A rating is outside 0 to 5, or the tags are too long or too many.", body = ErrorMessage, example = json!({"error": "rating_overall must be from 0 to 5"})),
+        (status = 400, description = "A rating is not a half star from 0.5 to 5, a day is not a date, or the tags are too long or too many.", body = ErrorMessage, example = json!({"error": "rating_overall must be from 0.5 to 5 in half stars"})),
         (status = 403, description = "The session has no library user to keep the state for.", body = ErrorMessage, example = json!({"error": "this session has no library user"})),
         (status = 404, description = "No such work.", body = ErrorMessage, example = json!({"error": "work 0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b not found"})),
         (status = 500, description = "The state could not be written.", body = ErrorMessage, example = json!({"error": "the state could not be written"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn put_work_state(
+pub(crate) async fn put_work_state(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     Json(body): Json<WorkStateEdit>,
 ) -> Result<Json<WorkStateJson>, WorksError> {
-    let edit = bookclerk_library::UserStateEdit {
+    let review = review_edit(body.review)?;
+    // The ratings and the reading fields go through the same checks the
+    // `personal_request` fuzz target drives
+    // (`bookclerk_library::parse_work_state_ratings` and
+    // `bookclerk_library::parse_work_state_reading`).
+    let bookclerk_library::CheckedRatings {
+        overall: rating_overall,
+        performance: rating_performance,
+        story: rating_story,
+    } = bookclerk_library::RatingsRequest {
+        overall: body.rating_overall,
+        performance: body.rating_performance,
+        story: body.rating_story,
+    }
+    .validate()
+    .map_err(|err| bad_request(err.to_string()))?;
+    let tags = tags_edit(body.tags)?;
+    let reading = bookclerk_library::ReadingRequest {
         is_finished: body.is_finished,
-        rating_overall: rating_edit("rating_overall", body.rating_overall)?,
-        rating_performance: rating_edit("rating_performance", body.rating_performance)?,
-        rating_story: rating_edit("rating_story", body.rating_story)?,
-        tags: tags_edit(body.tags)?,
-    };
+        reading_status: body.reading_status.map(|status| status.map(Into::into)),
+        started_on: body.started_on,
+        finished_on: body.finished_on,
+    }
+    .validate()
+    .map_err(|err| bad_request(err.to_string()))?;
     let Some(user_id) = caller_user_id(&state, &headers).await? else {
         return Err((
             StatusCode::FORBIDDEN,
@@ -1677,8 +1793,41 @@ pub async fn put_work_state(
         ));
     };
     let library = state.library_snapshot().await;
+    // The finished flag and the shelf follow each other, so an edit of one
+    // needs the other's stored value.
+    let current = library
+        .user_title_state(user_id, &id)
+        .await
+        .map_err(|err| {
+            tracing::error!(error = %err, "work state read failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorMessage::new("the state could not be written")),
+            )
+        })?
+        .and_then(|s| s.reading_status);
+    let reading = reading.settle(current);
+    let edit = bookclerk_library::UserStateEdit {
+        is_finished: reading.is_finished,
+        rating_overall,
+        rating_performance,
+        rating_story,
+        tags,
+        reading_status: reading.reading_status,
+        started_on: reading.started_on,
+        finished_on: reading.finished_on,
+    };
+    // The state and the review commit together, so a failed write leaves
+    // neither.
+    let review_change = match &review {
+        bookclerk_library::CheckedReviewEdit::Keep => None,
+        bookclerk_library::CheckedReviewEdit::Remove => Some((None, None)),
+        bookclerk_library::CheckedReviewEdit::Set(checked) => {
+            Some((Some(&checked.review), Some(checked.post_to_store)))
+        }
+    };
     let stored = library
-        .edit_user_title_state(user_id, &id, &edit)
+        .edit_title_state_and_review(user_id, &id, &edit, review_change)
         .await
         .map_err(|err| {
             tracing::error!(error = %err, "work state write failed");
@@ -1698,18 +1847,85 @@ pub async fn put_work_state(
                 )),
             )
         })?;
-    Ok(Json(state_json(stored)))
+    let stored_review = library.user_review(user_id, &id).await.map_err(|err| {
+        tracing::error!(error = %err, "review read failed");
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorMessage::new("the state could not be written")),
+        )
+    })?;
+    // A store account linked to the caller hears of the change once the
+    // edits settle (`docs/adr/store-personal-state.md`).
+    crate::personal_sync::queue_personal_sync(
+        &state,
+        user_id,
+        &id,
+        crate::personal_sync::SyncReason::Edit,
+    );
+    let json = state_json(Some(stored), stored_review).ok_or_else(|| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorMessage::new("the state could not be written")),
+        )
+    })?;
+    Ok(Json(json))
 }
 
-/// The wire form of one user's state.
-fn state_json(s: UserTitleState) -> WorkStateJson {
-    WorkStateJson {
-        is_finished: s.is_finished,
-        rating_overall: s.rating_overall,
-        rating_performance: s.rating_performance,
-        rating_story: s.rating_story,
-        tags: s.tags,
+/// The wire form of one user's state and review; `None` when they hold
+/// neither.
+fn state_json(
+    state: Option<UserTitleState>,
+    review: Option<bookclerk_library::UserReview>,
+) -> Option<WorkStateJson> {
+    if state.is_none() && review.is_none() {
+        return None;
     }
+    let review = review.map(|r| WorkReviewJson {
+        title: r.review.title,
+        text: r.review.text,
+        post_to_store: r.post_to_store,
+    });
+    Some(match state {
+        Some(s) => WorkStateJson {
+            is_finished: s.is_finished,
+            rating_overall: s.rating_overall,
+            rating_performance: s.rating_performance,
+            rating_story: s.rating_story,
+            tags: s.tags,
+            reading_status: s.reading_status.map(Into::into),
+            started_on: s.started_on,
+            finished_on: s.finished_on,
+            review,
+        },
+        None => WorkStateJson {
+            is_finished: false,
+            rating_overall: None,
+            rating_performance: None,
+            rating_story: None,
+            tags: None,
+            reading_status: None,
+            started_on: None,
+            finished_on: None,
+            review,
+        },
+    })
+}
+
+/// Checks a review edit as sent ([`bookclerk_library::ReviewEdit::validate`],
+/// the check the `personal_request` fuzz target drives through
+/// [`bookclerk_library::parse_work_state_review`]).
+///
+/// # Errors
+///
+/// A 400 for empty text, text over
+/// [`bookclerk_library::MAX_USER_REVIEW_BYTES`] or a headline over
+/// [`bookclerk_library::MAX_USER_REVIEW_TITLE_BYTES`].
+fn review_edit(
+    review: bookclerk_library::ReviewEdit,
+) -> Result<bookclerk_library::CheckedReviewEdit, WorksError> {
+    review
+        .validate()
+        .map_err(|err| bad_request(err.to_string()))
 }
 
 /// Default page size of `GET /api/library/works/facets/{facet}`.
@@ -1817,8 +2033,7 @@ fn facet_cursor_key(token: &str) -> Option<String> {
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn list_facet_values(
+pub(crate) async fn list_facet_values(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(facet): AxumPath<WorkFacetParam>,
@@ -1880,8 +2095,7 @@ pub async fn list_facet_values(
         (status = 500, description = "The library or the cover could not be read.", body = ErrorMessage, examples(("library" = (summary = "The library could not be read", value = json!({"error": "the library could not be read"}))), ("cover" = (summary = "The cover is there but could not be read", value = json!({"error": "the cover could not be read"}))))),
     ),
 )]
-#[doc(hidden)]
-pub async fn get_edition_cover(
+pub(crate) async fn get_edition_cover(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,

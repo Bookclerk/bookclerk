@@ -258,7 +258,7 @@ fn chapter_key(upper: &str) -> Option<(u32, bool)> {
 }
 
 /// `HH:MM:SS.mmm` (hours unbounded, fraction optional) in milliseconds.
-fn parse_timestamp(value: &str) -> Option<u64> {
+pub(crate) fn parse_timestamp(value: &str) -> Option<u64> {
     let (clock, fraction) = match value.trim().split_once('.') {
         Some((clock, fraction)) => (clock, Some(fraction)),
         None => (value.trim(), None),
@@ -342,7 +342,7 @@ pub(crate) mod tests {
         let record = drive(&file).expect("read");
         assert_eq!(record, read_all(&file).expect("read all"));
         assert_eq!(
-            record.format,
+            record.format(),
             crate::AudioFormat {
                 channels: Some(2),
                 sample_rate_hz: Some(44_100),

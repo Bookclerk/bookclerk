@@ -31,11 +31,13 @@ mod error;
 #[cfg(feature = "fixtures")]
 pub mod fixture;
 mod fs_path;
+mod in_place;
 mod parser;
 mod patch;
 mod read;
 mod remux;
 mod samples;
+mod view;
 
 pub use brand::{
     brand_durations_from_chapter_info, brand_trim_range, rebase_chapters_after_brand_trim,
@@ -44,7 +46,7 @@ pub use brand::{
 pub use error::{Mp4Error, Result};
 pub use parser::{
     extract_mp4a_config, parse_mp4, sample_entry_bytes, track_duration_ms, AudioTrack, Mp4File,
-    Mp4aConfig, SampleEntryKind,
+    Mp4aConfig, SampleEntryKind, MAX_AUDIO_TRACKS,
 };
 pub use patch::{
     pad_moov_to, read_moov, shift_chunk_offsets, strip_trailing_free, top_level_boxes,
@@ -52,7 +54,9 @@ pub use patch::{
 };
 pub use read::SampleReader;
 pub use remux::{
-    remux_progressive, write_progressive_m4b, CopySamples, ProgressiveWriteInput, RemuxOptions,
+    remux_progressive, remux_progressive_in_place, write_progressive_m4b,
+    write_progressive_m4b_in_place, CopySamples, ProgressiveWriteInput, RemuxOptions,
     SampleTransform, TrimRange,
 };
 pub use samples::{build_samples, select_samples_by_ms, ChunkMapEntry, SampleInfo};
+pub use view::{stream_view, StreamView, TopLevelBox, MAX_TOP_LEVEL_BOXES, TOP_LEVEL_HEADER_BYTES};

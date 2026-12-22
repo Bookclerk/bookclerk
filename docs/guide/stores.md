@@ -42,6 +42,33 @@ the next automatic one can start.
   early.
 - **Change pace** picks the store's default, your own limits, or no limit.
 
+## Keep your place in step with the store
+
+Bookclerk can keep your listening place, finished books, star ratings and
+reviews in step with your account on a store, so a book you started in the
+store's own app carries on from the same place in Bookclerk, and the
+other way round.
+
+- Under each connection on **Accounts**, **Keep … in step with** turns it
+  on or off. It is on by default for stores that support it, and the line
+  names what that store keeps.
+- It works only when the store account is yours alone. An account several
+  people in the library share is left as it is, because the store can't
+  say whose place it holds.
+- Your place, finished marks and ratings go both ways. When both sides
+  changed, the newer change wins. Your place is shared only between
+  copies of the same recording.
+- When a store won't take a change, such as clearing a rating on Audible,
+  Bookclerk keeps yours.
+- A review stays in Bookclerk unless you tick **Also post on** the store
+  when you save it, because reviews on a store are public. If your account
+  is linked to another library, your review and that tick go there too, and
+  that library may post it to the store account you connected there.
+- Changes reach the store about a minute after your first change, or a
+  few seconds after you close the player, and come back from the store
+  after each scan and as you start a book, so it plays from where you
+  stopped in the store's app.
+
 ## Disconnect a store
 
 On **Accounts**, remove the connection. Books you already downloaded stay
@@ -62,15 +89,49 @@ your library and still counts toward your taste. Its details say **No
 longer included**, and it has no **Acquire** button until Audible lets you
 play it again. Bookclerk updates this when it scans your library.
 
+Audible keeps your place, finished marks, star ratings and review in step
+with Bookclerk (see [Keep your place in step with the store](#keep-your-place-in-step-with-the-store)),
+with these limits:
+
+- Your place goes back to Audible the way the Audible app sends it, so the
+  app picks up where you stopped in Bookclerk.
+- Audible has no way to take a star rating, a review or your place away.
+  Clearing one in Bookclerk leaves Audible's as it is.
+- Ratings are whole stars on Audible.
+
 ### Libro.fm
 
 Books download as M4B audiobook files by default. The operator can switch
 to the store's ZIP download instead.
 
+Libro.fm keeps your place and finished marks in step with Bookclerk (see
+[Keep your place in step with the store](#keep-your-place-in-step-with-the-store)).
+It has no star ratings or reviews of its own, so those stay in Bookclerk.
+A book you have not started on Libro.fm, or one you went back to the
+start of, looks the same there, so Bookclerk sends it your place when you
+have one. Libro.fm can't take a finished mark or place for a book whose
+ISBN ends in X.
+
 ### Chirp
 
 Bookclerk signs in with your Chirp email and password. It does not need
 your browser.
+
+Chirp keeps your place, finished marks, star rating and review in step with
+Bookclerk (see
+[Keep your place in step with the store](#keep-your-place-in-step-with-the-store)),
+with these limits:
+
+- Chirp has one star rating per book, in whole stars. Your performance
+  and story ratings stay in Bookclerk.
+- A Chirp review has no headline. A review you post from Bookclerk puts
+  its headline on the first line of the text, with a blank line after it,
+  and Bookclerk keeps your headline when it reads that review back.
+
+  A review whose headline and text together are longer than Bookclerk can
+  read back is not sent.
+- Chirp ignores a place of zero. When you go back to the start, Bookclerk
+  sets your Chirp place to the first millisecond instead.
 
 ### GraphicAudio
 
@@ -78,6 +139,11 @@ GraphicAudio sells several kinds of access. By default, Bookclerk uses the
 web player access, so it does not use up one of your download attempts or
 app devices. The operator can choose the ZIP download or the app's streams
 instead.
+
+GraphicAudio keeps only your place, and only for an account connected with
+the app's streams, since that sign-in is what GraphicAudio keeps it for.
+Its app works out finished books on your phone, and it has no ratings or
+reviews, so those stay in Bookclerk.
 
 ## More stores
 

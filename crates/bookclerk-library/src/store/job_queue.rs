@@ -11,7 +11,6 @@ use sea_orm::{
 use uuid::Uuid;
 
 use super::{now_str, parse_dt, parse_dt_opt, LibraryStore};
-use crate::control_plane::{bump_on, exec_bumped_via, sea_probe, Bump, LiveTopic};
 use crate::entities::{edition_acquisitions, job_temp_paths, jobs};
 use crate::error::{LibraryError, Result};
 use crate::models::{
@@ -19,6 +18,7 @@ use crate::models::{
     JobClaimPage, JobFence, JobKind, JobPayload, JobRecord, JobResourceClass, JobState,
     JobTempPath, JobTrigger, JOB_PAYLOAD_VERSION,
 };
+use crate::store_support::{bump_on, exec_bumped_via, sea_probe, Bump, LiveTopic};
 
 impl LibraryStore {
     /// When the next waiting job of `resource_class` comes due: the
@@ -1644,8 +1644,9 @@ impl LibraryStore {
     /// `error` after a crash.
     ///
     /// The state is written as the holding that queued it, with its event;
-    /// a state whose holding is gone (its account was revoked since) is
-    /// written on its own, with no title for an event to name.
+    /// a state whose holding is gone (its account was revoked since) or
+    /// sells another edition now is written on its own, with no title for
+    /// an event to name.
     ///
     /// # Returns
     ///
@@ -1659,15 +1660,26 @@ impl LibraryStore {
         let orphans = self.orphaned_acquisitions().await?;
         let mut n = 0u32;
         for orphan in orphans {
-            match self
-                .set_holding_acquire_status(
-                    &orphan.holding_id,
-                    AcquireStatus::Error,
-                    orphan.storage_key.as_deref(),
-                    Some(REASON),
-                )
-                .await
-            {
+            let title = self
+                .title_of_holding(&orphan.holding_id)
+                .await?
+                .filter(|title| title.edition_id == orphan.edition_id);
+            let written = match &title {
+                Some(title) => {
+                    self.write_title_acquire_status(
+                        title,
+                        AcquireStatus::Error,
+                        orphan.storage_key.as_deref(),
+                        Some(REASON),
+                    )
+                    .await
+                }
+                None => Err(LibraryError::not_found(
+                    crate::error::EntityKind::Book,
+                    orphan.holding_id.as_str(),
+                )),
+            };
+            match written {
                 Ok(()) => {}
                 Err(LibraryError::NotFound(_)) => {
                     // One statement fenced on the row as it was read: it
@@ -2292,7 +2304,7 @@ impl JobClaimWrite<'_> {
     ///
     /// Returns [`LibraryError`] when the batch fails.
     async fn run(&self, store: &LibraryStore) -> Result<u64> {
-        use crate::control_plane::batch::{exec, int, request, rows_affected, text};
+        use crate::store_support::batch::{exec, int, request, rows_affected, text};
         let mut sets = String::from(
             "state = 'running', attempt_count = ?, lease_owner = ?, lease_expires_at = ?, \
              lease_generation = ?, started_at = ?, updated_at = ?, error_kind = NULL, \
@@ -2323,7 +2335,7 @@ impl JobClaimWrite<'_> {
         );
         let statements = vec![
             claim,
-            crate::control_plane::bump_if_stamped(LiveTopic::Jobs, self.now)?,
+            crate::store_support::bump_if_stamped(LiveTopic::Jobs, self.now)?,
         ];
         let reply = store
             .execute_host_batch_with(

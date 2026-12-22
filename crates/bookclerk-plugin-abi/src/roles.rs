@@ -20,11 +20,12 @@ use crate::generated::{
     ObservabilityHotRequest, ObservabilityOutcome, ObservabilityQuery, ObservabilityRows,
     OriginHeader, PluginEvent, ProvisionRequest, Provisioned, PublishOk, PurchaseHint,
     PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams, QualityOffersParams,
-    QualityOffersResult, ReadFeedParams, RefreshCredentialsParams, RefreshCredentialsResult,
-    RevokeAccountParams, ScanLibraryParams, ScanPage, ScanParams, SearchCatalogParams,
-    SignInRequest, SignInResponse, SocketClosed, SocketConnectRequest, SocketFrame, SocketInfo,
-    SocketMessage, SocketMessageOk, SourceAccount, WebhookAckRequest, WebhookDelivered,
-    WebhookPullPage, WebhookPullRequest,
+    QualityOffersResult, ReadFeedParams, ReadPersonalStateParams, ReadPersonalStateResult,
+    RefreshCredentialsParams, RefreshCredentialsResult, RevokeAccountParams, ScanLibraryParams,
+    ScanPage, ScanParams, SearchCatalogParams, SignInRequest, SignInResponse, SocketClosed,
+    SocketConnectRequest, SocketFrame, SocketInfo, SocketMessage, SocketMessageOk, SourceAccount,
+    WebhookAckRequest, WebhookDelivered, WebhookPullPage, WebhookPullRequest,
+    WritePersonalStateParams, WritePersonalStateResult,
 };
 use crate::rpc_types::{
     CopyResult, DomainEvent, EventResult, ExtensibleConfig, JobInvocation, JobOutcome, ListOptions,
@@ -748,8 +749,8 @@ pub trait ObservabilityDestination {
     }
 
     /// Hands over the rows a local store holds in memory, or writes them to
-    /// its files and answers [`ObservabilityHotReply::PagedOut`] when they
-    /// do not fit `request.max_bytes`; a destination that is not a store
+    /// its files and answers [`ObservabilityHotReply::PagedOutFiles`] when
+    /// they do not fit `request.max_bytes`; a destination that is not a store
     /// keeps this default. An `Err` travels as
     /// [`ObservabilityHotReply::Err`].
     async fn hot_rows(&self, _request: ObservabilityHotRequest) -> Result<ObservabilityHotReply> {
@@ -987,6 +988,45 @@ pub trait ContentSource {
     /// `not_found`.
     async fn read_feed(&self, _params: ReadFeedParams) -> Result<FeedPage> {
         Err(PluginError::unsupported("readFeed"))
+    }
+
+    /// The account holder's own state on the store (listening position,
+    /// finished flag, ratings, review) for `params.product_ids`, or every
+    /// title that changed since `params.sync_token` when the list is empty.
+    /// It must not download, license or change anything; the host asks only
+    /// when the guest declares `CatalogCapabilities.personal_reads`. An
+    /// entry without a position says the store has none and may get
+    /// Bookclerk's: leave a title that could not be looked up out.
+    ///
+    /// # Errors
+    ///
+    /// The default answers `unsupported`.
+    async fn read_personal_state(
+        &self,
+        _params: ReadPersonalStateParams,
+    ) -> Result<ReadPersonalStateResult> {
+        Err(PluginError::unsupported("readPersonalState"))
+    }
+
+    /// Save the account holder's own state on the store, one outcome per
+    /// change. The host sends only fields the guest declares in
+    /// `CatalogCapabilities.personal_writes`.
+    ///
+    /// A store that throttles or refuses the sign-in part-way answers the
+    /// outcomes it has with `stop_code` (and `stop_message`,
+    /// `stop_retry_after_ms`): the host keeps them and, after
+    /// `rate_limited`, sends the other changes again.
+    ///
+    /// # Errors
+    ///
+    /// The default answers `unsupported`; a failure of the whole call (bad
+    /// sign-in, store down) before any change was answered is an error, a
+    /// refusal of one title is its outcome.
+    async fn write_personal_state(
+        &self,
+        _params: WritePersonalStateParams,
+    ) -> Result<WritePersonalStateResult> {
+        Err(PluginError::unsupported("writePersonalState"))
     }
 
     /// The audio quality `params.account_id` would download for each title

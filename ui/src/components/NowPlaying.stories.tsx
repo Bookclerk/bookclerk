@@ -87,3 +87,20 @@ export const Loading: Story = { args: { state: { ...paused, status: "loading" } 
 export const Finished: Story = {
   args: { state: { ...paused, positionMs: paused.durationMs ?? 0, finished: true } },
 };
+
+/**
+ * A book whose file holds an English and a Spanish reading, switched to
+ * Spanish from a place its chapters could not carry over: the language
+ * menu shows, and a line says Spanish starts from the beginning.
+ */
+export const InTwoLanguages: Story = {
+  args: {
+    state: {
+      ...paused,
+      positionMs: 0,
+      language: "es",
+      languages: ["en", "es"],
+      movedFrom: "en",
+    },
+  },
+};

@@ -298,7 +298,7 @@ pub async fn run_intake_drain(
         // Store lookups run side by side; pointing wishes at their works
         // runs one at a time, so two wishes of one person that converge on
         // a work fold into one rather than both passing the check.
-        let reconcile = tokio::sync::Mutex::new(());
+        let reconcile = tokio::sync::Mutex::new(FoldedInto::new());
         let drained: Vec<Option<Vec<String>>> = stream::iter(one_per_subject(items))
             .map(|(item, ids)| {
                 let library = &library;
@@ -394,6 +394,11 @@ pub async fn sweep_intake(state: &AppState) -> anyhow::Result<bool> {
     Ok(true)
 }
 
+/// The wishes others folded into during one drain page, by uuid, each with
+/// the work and edition every fold may have left it naming, so a wish still being
+/// looked up tells a fold's change from the person's.
+type FoldedInto = std::collections::BTreeMap<String, Vec<bookclerk_library::WishWork>>;
+
 /// Asks the stores about one accepted wish: live prices and further
 /// storefronts, and the editions it names, which are pooled. The wish is
 /// pointed at the work the first pooled edition resolved to, gains the
@@ -406,7 +411,7 @@ pub async fn sweep_intake(state: &AppState) -> anyhow::Result<bool> {
 async fn drain_wish(
     state: &AppState,
     library: &LibraryStore,
-    reconcile: &tokio::sync::Mutex<()>,
+    reconcile: &tokio::sync::Mutex<FoldedInto>,
     uuid: &str,
     payload: &str,
 ) -> anyhow::Result<()> {
@@ -525,46 +530,70 @@ async fn drain_wish(
             .find(|p| p.source == source_id && p.product_id == product_id)
             .map(|p| p.listing_id.clone());
     }
-    if !sources.is_empty() {
-        library
-            .upsert_title_request_sources(row.id, &sources)
-            .await?;
-    }
     // The wish is for the work of the first pooled edition it names, as the
     // pool resolved it; a wish naming none keeps the work its text found.
-    // A move announces the wish itself.
-    let repointed = match pooled.iter().find_map(|p| p.work.clone()) {
-        Some(work) => {
-            let _one_at_a_time = reconcile.lock().await;
-            // Guarded on the wish as read before the lookups: a track the
-            // person named meanwhile stands over this pass's result.
-            let read = bookclerk_library::WishWork {
-                work_id: row.work_id.clone(),
-                edition_id: row.edition_id.clone(),
-            };
-            library
-                .repoint_title_request_as_read(uuid, &read, &work)
-                .await?
-        }
-        None => bookclerk_library::Repointed::Unchanged,
+    // Guarded on the wish as read before the lookups: a track the person
+    // named meanwhile stands over this pass's result, and what this pass
+    // looked up for the wish as it was is dropped.
+    let read = bookclerk_library::WishWork {
+        work_id: row.work_id.clone(),
+        edition_id: row.edition_id.clone(),
     };
-    match repointed {
-        bookclerk_library::Repointed::Unchanged => library.announce_drained_wish(uuid).await?,
-        // The wish folded into the wisher's earlier wish for the work: the
-        // editions and prices it brought move there, so neither the
-        // wishlist nor the queue loses them.
-        bookclerk_library::Repointed::Folded(survivor) => {
-            if let Some(kept) = library.get_title_request_by_uuid(&survivor).await? {
-                if !sources.is_empty() {
-                    library
-                        .upsert_title_request_sources(kept.id, &sources)
-                        .await?;
-                }
-                library.announce_drained_wish(&survivor).await?;
+    let placed = pooled
+        .iter()
+        .find_map(|p| p.work.clone())
+        .unwrap_or_else(|| read.clone());
+    let repointed = {
+        let mut folds = reconcile.lock().await;
+        let mut repointed = library
+            .repoint_title_request_as_read(uuid, &read, &placed)
+            .await?;
+        for left in folds.get(uuid).into_iter().flatten() {
+            if repointed != bookclerk_library::Repointed::Changed {
+                break;
             }
+            // Another wish of this drain folded in and gave it its track:
+            // that track stands, and so do the rows found here, unless the
+            // person changed the wish too.
+            repointed = library
+                .repoint_title_request_as_read(uuid, left, left)
+                .await?;
         }
-        // Moved announced it; closed, the wish is no longer open.
-        bookclerk_library::Repointed::Moved | bookclerk_library::Repointed::Closed => {}
+        if let bookclerk_library::Repointed::Folded(survivor) = &repointed {
+            let left = bookclerk_library::WishWork {
+                work_id: placed.work_id.clone(),
+                edition_id: placed
+                    .edition_id
+                    .clone()
+                    .or_else(|| read.edition_id.clone()),
+            };
+            folds.entry(survivor.clone()).or_default().push(left);
+        }
+        repointed
+    };
+    // The editions and prices go to the wish that now stands for the work:
+    // this one, or the wisher's earlier wish it folded into, so neither the
+    // wishlist nor the queue loses them. They are written after the move,
+    // and announced once they are there.
+    let standing = match repointed {
+        bookclerk_library::Repointed::Unchanged | bookclerk_library::Repointed::Moved => {
+            Some((row.id, uuid.to_string()))
+        }
+        bookclerk_library::Repointed::Folded(survivor) => library
+            .get_title_request_by_uuid(&survivor)
+            .await?
+            .map(|kept| (kept.id, survivor)),
+        bookclerk_library::Repointed::Changed => {
+            tracing::debug!(wish = %uuid, "wish changed during its store lookups; they are dropped");
+            None
+        }
+        bookclerk_library::Repointed::Closed => None,
+    };
+    if let Some((id, uuid)) = standing {
+        if !sources.is_empty() {
+            library.upsert_title_request_sources(id, &sources).await?;
+        }
+        library.announce_drained_wish(&uuid).await?;
     }
     Ok(())
 }

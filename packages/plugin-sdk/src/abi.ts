@@ -39,6 +39,28 @@ export const MAX_SCAN_PAGE_BOOKS = 500 as const;
 export const MAX_SCAN_CURSOR_BYTES = 4096 as const;
 
 /**
+ * Maximum store product ids in one `ContentSource.readPersonalState` call,
+ * changes in one `writePersonalState` call, and entries or outcomes in one
+ * reply to either.
+ */
+export const MAX_PERSONAL_STATE_BATCH = 50 as const;
+
+/** Maximum bytes of a patron's review title (`PersonalStateEntry.reviewTitle`). */
+export const MAX_REVIEW_TITLE_BYTES = 256 as const;
+
+/** Maximum bytes of a patron's review text (`PersonalStateEntry.reviewText`). */
+export const MAX_REVIEW_TEXT_BYTES = 8192 as const;
+
+/** Maximum identifiers on one `PersonalTitleRef`. */
+export const MAX_PERSONAL_TITLE_IDENTIFIERS = 16 as const;
+
+/**
+ * Maximum bytes of a store's own reference for a title
+ * (`PersonalStateEntry.storeRef`, `PersonalTitleRef.storeRef`).
+ */
+export const MAX_PERSONAL_STORE_REF_BYTES = 256 as const;
+
+/**
  * Maximum bytes of refreshed credentials a storefront hands back
  * (`ScanPage.refreshedCredentials`, `PlainFetch.refreshedCredentials`,
  * `QualityOffersResult.refreshedCredentials`,
@@ -224,6 +246,12 @@ export const MAX_OBSERVABILITY_QUERY_EXTRA_TABLES = 96 as const;
 /** Most `ObservabilityQuery.skipKeys` (32 stores' `skipKeys`). */
 export const MAX_OBSERVABILITY_QUERY_SKIP_KEYS = 512 as const;
 
+/**
+ * Most `ObservabilityQuery.pagedOutKeys` (32 stores' `pagedOutFiles`), and
+ * so most `ObservabilityRows.omittedKeys`.
+ */
+export const MAX_OBSERVABILITY_QUERY_PAGED_OUT_KEYS = 512 as const;
+
 /** Most blobs one `DataPoint` carries (Workers Analytics Engine's limit). */
 export const MAX_DATA_POINT_BLOBS = 20 as const;
 
@@ -269,7 +297,9 @@ export const OBSERVABILITY_EXTRA_ROWS_REFUSED = "extraRows" as const;
 /**
  * The `ObservabilityHotRows.skipKeys` prefix that names files a replica
  * writes after it answered: `after:<writer as 16 hex digits>-<sequence>`
- * skips that writer's unmerged files with this sequence or a later one.
+ * skips that writer's files with this sequence or a later one. In
+ * `ObservabilityPagedOutFiles.keys` it names the same files as the ones the
+ * replica wrote its rows to.
  */
 export const OBSERVABILITY_HOT_ROWS_AFTER = "after:" as const;
 
@@ -664,6 +694,36 @@ export const ENTRYPOINTS = ["storefront", "storage", "databaseAdapter", "remoteL
 export type Entrypoint = (typeof ENTRYPOINTS)[number];
 
 /**
+ * How `readPersonalState` and `writePersonalState` name titles.
+ *
+ * Ordinal-ordered `PersonalMatch` wire names (index = Cap'n Proto ordinal).
+ */
+export const PERSONAL_MATCHS = ["products", "identifiers"] as const;
+
+/** Union of `PERSONAL_MATCHS` wire names. */
+export type PersonalMatch = (typeof PERSONAL_MATCHS)[number];
+
+/**
+ * What kind of scale a store rates titles on.
+ *
+ * Ordinal-ordered `RatingScaleKind` wire names (index = Cap'n Proto ordinal).
+ */
+export const RATING_SCALE_KINDS = ["wholeStars", "halfStars", "points", "thumbs"] as const;
+
+/** Union of `RATING_SCALE_KINDS` wire names. */
+export type RatingScaleKind = (typeof RATING_SCALE_KINDS)[number];
+
+/**
+ * Where the account holder is with a title on a store that tracks reading.
+ *
+ * Ordinal-ordered `ReadingStatus` wire names (index = Cap'n Proto ordinal).
+ */
+export const READING_STATUSS = ["unknown", "none", "wantToRead", "reading", "read", "didNotFinish"] as const;
+
+/** Union of `READING_STATUSS` wire names. */
+export type ReadingStatus = (typeof READING_STATUSS)[number];
+
+/**
  * Portal Accounts connect mode for storefronts.
  *
  * Ordinal-ordered `PortalAuthMode` wire names (index = Cap'n Proto ordinal).
@@ -728,7 +788,7 @@ export type MediaKind = (typeof MEDIA_KINDS)[number];
  *
  * Ordinal-ordered `IdentifierScheme` wire names (index = Cap'n Proto ordinal).
  */
-export const IDENTIFIER_SCHEMES = ["isbn", "asin", "openLibraryEdition", "openLibraryWork"] as const;
+export const IDENTIFIER_SCHEMES = ["isbn", "asin", "openLibraryEdition", "openLibraryWork", "hardcoverBook", "hardcoverEdition"] as const;
 
 /** Union of `IDENTIFIER_SCHEMES` wire names. */
 export type IdentifierScheme = (typeof IDENTIFIER_SCHEMES)[number];
@@ -1033,6 +1093,26 @@ export const METRICS_TEMPORALITYS = ["cumulative", "delta"] as const;
 
 /** Union of `METRICS_TEMPORALITYS` wire names. */
 export type MetricsTemporality = (typeof METRICS_TEMPORALITYS)[number];
+
+/**
+ * Whether the account holder marked a title finished on the store.
+ *
+ * Ordinal-ordered `FinishedState` wire names (index = Cap'n Proto ordinal).
+ */
+export const FINISHED_STATES = ["unknown", "unfinished", "finished"] as const;
+
+/** Union of `FINISHED_STATES` wire names. */
+export type FinishedState = (typeof FINISHED_STATES)[number];
+
+/**
+ * What happened to one change of `ContentSource.writePersonalState`.
+ *
+ * Ordinal-ordered `PersonalWriteStatus` wire names (index = Cap'n Proto ordinal).
+ */
+export const PERSONAL_WRITE_STATUSS = ["unknown", "applied", "refused", "failed"] as const;
+
+/** Union of `PERSONAL_WRITE_STATUSS` wire names. */
+export type PersonalWriteStatus = (typeof PERSONAL_WRITE_STATUSS)[number];
 
 /**
  * Universal database cell/parameter domain. Engine-native arrays, enums,

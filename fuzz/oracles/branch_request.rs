@@ -18,7 +18,7 @@
 //! error. The second accepts exactly the bodies the first accepts that
 //! have no `node_id` key at all, with the same trimmed work id.
 
-use bookclerk_library::control_plane::{parse_branch_request, parse_download_request};
+use bookclerk_control_plane::{parse_branch_request, parse_download_request};
 use bookclerk_library::LibraryError;
 use serde::de::{Deserializer as _, IgnoredAny, MapAccess, Visitor};
 use serde_json::Value;

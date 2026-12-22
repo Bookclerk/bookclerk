@@ -25,39 +25,41 @@ use sea_orm::{
 
 use crate::store::keyset::{after_key, read_result_page, result_page};
 
-use crate::control_plane::{load_artifact_blob, put_artifact_blob};
 use crate::entities::{
     account_credential_revisions, account_downloads, account_links, account_mail_settings,
     account_pace, account_scan_state, account_shares, account_usage, accounts, admin_controls,
     bookclerk_receipts, bookmarks, catalog_listing_optouts, catalog_lookups, chapter_list_entries,
     chapter_lists, claim_tickets, clerk_links, configuration_audit, configuration_changes,
     configuration_document_parts, configuration_documents, contributor_identifiers, contributors,
-    copy_grants, credits, discover_call_slots, discover_taste_axis_choices,
-    discover_taste_exclusions, discover_taste_settings, domain_events, edition_acquisitions,
-    edition_chapters, edition_copies, edition_enrich_attempts, edition_files, edition_identifiers,
-    editions, embeddings, encrypted_secrets, entity_catalog_ids, entity_merges, event_deliveries,
-    event_outbox_stats, expressions, holdings, ignored_titles, ingest_batches, ingest_members,
-    intake_items, job_secret_handoffs, job_temp_paths, jobs, library_identity, library_links,
-    link_copy_files, link_imports, link_requests, listening_progress, listing_offers,
-    metadata_claims, node_credentials, node_enrollment_links, node_upload_sessions, nodes,
-    notifications, notify_deliveries, notify_destinations, notify_inbox, notify_inbox_routes,
-    notify_patron_offers, notify_patron_prefs, notify_patron_targets, notify_route_revisions,
-    notify_routes, oidc_auth_codes, oidc_clients, oidc_refresh_tokens, oidc_rp_states,
-    operator_sessions, patron_controls, patron_follows, patron_links, patron_scope_keys,
-    patron_scopes, pending_joins, person_changes, person_held_works, person_links,
-    person_notified_works, person_outbox, person_records, playback_progress, playback_sessions,
-    player_card_tokens, player_cards, player_passwords, plugin_artifacts, plugin_cron_cursors,
-    plugin_deployments, plugin_installs, plugin_instance_defaults, plugin_instances, plugin_kv,
-    plugin_placements, plugin_schemas, plugin_versions, plugin_webhooks, portal_identities,
-    portal_sessions, recovery_codes, recovery_notices, recovery_policy, remote_plugin_consents,
-    resolution_conflicts, resolution_overrides, saved_filters, security_audit_events, series,
-    series_entries, series_identifiers, store_listings, title_request_sources, title_requests,
-    user_invites, user_preferences, user_title_state, user_work_tags, users, webauthn_challenges,
-    webauthn_credentials, window_book_parts, window_books, work_identifiers, work_tags,
-    work_text_parts, works,
+    copy_grants, cover_fingerprints, cover_sources, credits, discover_call_slots,
+    discover_taste_axis_choices, discover_taste_exclusions, discover_taste_settings, domain_events,
+    edition_acquisitions, edition_chapters, edition_copies, edition_enrich_attempts,
+    edition_evidence_checks, edition_file_streams, edition_files, edition_identifiers,
+    edition_timeline_cuts, editions, embeddings, encrypted_secrets, entity_catalog_ids,
+    entity_merges, event_deliveries, event_outbox_stats, expressions, holdings, ignored_titles,
+    ingest_batches, ingest_members, intake_items, job_secret_handoffs, job_temp_paths, jobs,
+    library_identity, library_links, link_copy_files, link_imports, link_requests,
+    listening_progress, listing_offers, metadata_claims, node_credentials, node_enrollment_links,
+    node_upload_sessions, nodes, notifications, notify_deliveries, notify_destinations,
+    notify_inbox, notify_inbox_routes, notify_patron_offers, notify_patron_prefs,
+    notify_patron_targets, notify_route_revisions, notify_routes, oidc_auth_codes, oidc_clients,
+    oidc_refresh_tokens, oidc_rp_states, operator_sessions, patron_controls, patron_follows,
+    patron_links, patron_scope_keys, patron_scopes, pending_joins, person_changes,
+    person_held_works, person_links, person_notified_works, person_outbox, person_records,
+    playback_progress, playback_sessions, player_card_tokens, player_cards, player_passwords,
+    plugin_artifacts, plugin_cron_cursors, plugin_deployments, plugin_installs,
+    plugin_instance_defaults, plugin_instances, plugin_kv, plugin_placements, plugin_schemas,
+    plugin_versions, plugin_webhooks, portal_identities, portal_sessions, recovery_codes,
+    recovery_notices, recovery_policy, remote_plugin_consents, resolution_conflicts,
+    resolution_overrides, saved_filters, security_audit_events, series, series_entries,
+    series_identifiers, store_listings, store_personal_baseline, store_personal_sync,
+    title_request_sources, title_requests, user_invites, user_preferences, user_reviews,
+    user_title_state, user_work_tags, users, webauthn_challenges, webauthn_credentials,
+    window_book_parts, window_books, work_identifiers, work_tags, work_text_parts, works,
 };
 use crate::error::{LibraryError, Result};
 use crate::store::LibraryStore;
+use crate::store_support::artifacts::{load_artifact_blob, put_artifact_blob};
 
 /// Tables the copy leaves behind on purpose, each with the reason.
 ///
@@ -310,8 +312,14 @@ macro_rules! copied_entities {
         $each!(resolution_overrides);
         $each!(resolution_conflicts);
         $each!(edition_files);
+        $each!(edition_file_streams);
         $each!(edition_acquisitions);
         $each!(edition_copies);
+        $each!(edition_timeline_cuts);
+        // Cover hashes, then the addresses that name them.
+        $each!(cover_fingerprints);
+        $each!(cover_sources);
+        $each!(edition_evidence_checks);
         // A list before the claims and the resolution that name it.
         $each!(chapter_lists);
         $each!(chapter_list_entries);
@@ -333,6 +341,9 @@ macro_rules! copied_entities {
         $each!(title_requests);
         $each!(title_request_sources);
         $each!(user_title_state);
+        $each!(user_reviews);
+        $each!(store_personal_sync);
+        $each!(store_personal_baseline);
         $each!(patron_follows);
         $each!(person_links);
         $each!(person_records);
@@ -461,8 +472,25 @@ enum WriterAccess {
     /// A pair of open library handles cannot fence other nodes.
     Unfenced,
     /// Isolated test databases are never served by another process.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     IsolatedFixture,
+}
+
+/// Copies `source` into `dest` as [`migrate_library_backend`] does, for two
+/// isolated test databases no other process serves (so no writer fence is
+/// needed). For tests in crates above the library.
+///
+/// # Errors
+///
+/// As [`migrate_library_backend`].
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub async fn migrate_isolated_fixture(
+    source: &LibraryStore,
+    dest: &LibraryStore,
+    opts: &BackendMigrateOptions,
+) -> Result<BackendMigrateSummary> {
+    migrate_with_access(source, dest, opts, WriterAccess::IsolatedFixture).await
 }
 
 /// Copies artifacts then commits the remaining rows in a destination transaction
@@ -764,16 +792,7 @@ mod tests {
 
     use super::*;
     use crate::column_read::only_column;
-    use crate::control_plane::{
-        assigned_patron_scope, audit_count, bootstrap_control_plane, change_count,
-        default_instance_for_key, ensure_plugin_instance, load_default_patron_scope,
-        replace_events, replace_output, set_default_patron_scope, verify_patron_administrator,
-        ConfigActor, EventsReplace, OutputReplace, PatronScope, RuleEffect, ScopeField, ScopeRule,
-        EVENTS_NAMESPACE, OUTPUT_NAMESPACE,
-    };
     use crate::master_key::master_key_test_lock_async;
-    use crate::models::UserRole;
-    use bookclerk_config::{Config, NamingProfile, OutputConfig};
     use bookclerk_db_exec::canonical_statement;
     use sea_orm::{ActiveModelTrait, ActiveValue::Set, IntoActiveModel};
     use tempfile::tempdir;
@@ -840,7 +859,7 @@ mod tests {
     async fn the_download_ledger_copies_so_the_pace_window_survives() {
         let _lock = master_key_test_lock_async().await;
         let dir = tempdir().unwrap();
-        let (source, caps) = crate::control_plane::capped_store(dir.path()).await;
+        let (source, caps) = crate::test_support::sqlite::capped_store(dir.path()).await;
         let source = source.with_plan_limits(64, 2, 256 * 1024);
         let dest = memory_store().await;
         accounts::ActiveModel {
@@ -896,7 +915,7 @@ mod tests {
 
         let _lock = master_key_test_lock_async().await;
         let dir = tempdir().unwrap();
-        let (source, caps) = crate::control_plane::capped_store(dir.path()).await;
+        let (source, caps) = crate::test_support::sqlite::capped_store(dir.path()).await;
         let source = source
             .with_plan_limits(64, 4, 256 * 1024)
             .with_max_binds(32);
@@ -1002,145 +1021,6 @@ mod tests {
         assert!(migrate_fixture(&source, &dest, &apply()).await.is_err());
     }
 
-    /// Configuration documents keep their bodies and revisions, the library
-    /// keeps its identity, and a restrictive default patron scope still
-    /// applies to a patron with no scope of their own, so reopening the
-    /// destination re-seeds nothing from TOML.
-    #[tokio::test]
-    async fn configuration_and_cluster_state_survive_the_copy() {
-        let _guard = master_key_test_lock_async().await;
-        let files = tempdir().unwrap();
-        let scratch = files.path().join("cache");
-        let source = memory_store().await;
-        let dest = memory_store().await;
-        let operator = ConfigActor::Operator {
-            id: "operator".into(),
-        };
-
-        let seed = Config {
-            output: OutputConfig {
-                widevine: true,
-                ..OutputConfig::default()
-            },
-            ..Config::default()
-        };
-        let session = bootstrap_control_plane(&source, files.path(), &scratch, None, &seed)
-            .await
-            .unwrap();
-
-        let mut output_body = session.output.body.clone();
-        output_body.naming_profile = NamingProfile::Audiobookshelf;
-        let OutputReplace::Applied(output) = replace_output(
-            &source,
-            &operator,
-            session.output.revision,
-            &output_body,
-            "migrate-test-output",
-        )
-        .await
-        .unwrap() else {
-            panic!("output replace did not apply");
-        };
-        let mut events_body = session.events.body.clone();
-        events_body.retention_days = 3;
-        let EventsReplace::Applied(events) = replace_events(
-            &source,
-            &operator,
-            session.events.revision,
-            &events_body,
-            "migrate-test-events",
-        )
-        .await
-        .unwrap() else {
-            panic!("events replace did not apply");
-        };
-        assert_eq!(output.revision, 2);
-        assert_eq!(events.revision, 2);
-
-        let admin = source
-            .create_user(UserRole::Administrator, Some("Ada"), None)
-            .await
-            .unwrap();
-        let sam = source
-            .create_user(UserRole::Member, Some("Sam"), None)
-            .await
-            .unwrap();
-        let actor = verify_patron_administrator(&source, admin.id)
-            .await
-            .unwrap();
-        let kids = PatronScope {
-            rules: vec![ScopeRule {
-                field: ScopeField::Genre,
-                value: "Kids".into(),
-                effect: RuleEffect::Include,
-            }],
-            ..Default::default()
-        };
-        let default_scope = set_default_patron_scope(&source, &actor, kids.clone())
-            .await
-            .unwrap();
-        assert!(default_scope.revision > 1, "imported, then replaced");
-
-        let key = "platform:bookclerk/migrate-fixture";
-        let instance = ensure_plugin_instance(&source, &ConfigActor::Bootstrap, key)
-            .await
-            .unwrap();
-        // Larger than one chunk on every adapter, so the archive spans rows.
-        let archive: Vec<u8> = (0..300 * 1024u32)
-            .map(|n| u8::try_from(n % 251).unwrap())
-            .collect();
-        let url = put_artifact_blob(&source, &archive).await.unwrap();
-        let sha = url.strip_prefix("blob:sha256:").unwrap().to_string();
-
-        // A host already opened the destination (a reload onto the new
-        // backend does): its identity, node row and seeded documents are
-        // replaced, not a reason to refuse.
-        bootstrap_control_plane(&dest, files.path(), &scratch, None, &Config::default())
-            .await
-            .unwrap();
-        let summary = migrate_fixture(&source, &dest, &apply()).await.unwrap();
-        assert_eq!(summary.tables["plugin_artifacts"], 1);
-        assert_eq!(summary.tables["plugin_instance_defaults"], 1);
-        assert_eq!(summary.tables["library_identity"], 1);
-
-        // A different seed: stored documents win over it.
-        let reopened =
-            bootstrap_control_plane(&dest, files.path(), &scratch, None, &Config::default())
-                .await
-                .unwrap();
-        assert_eq!(reopened.library_id, session.library_id);
-        assert_eq!(reopened.node.node_id, session.node.node_id);
-        assert_eq!(reopened.output, *output);
-        assert_eq!(reopened.events, events);
-        for namespace in [OUTPUT_NAMESPACE, EVENTS_NAMESPACE] {
-            assert_eq!(
-                audit_count(&dest, namespace).await.unwrap(),
-                audit_count(&source, namespace).await.unwrap(),
-                "{namespace} audit rows"
-            );
-            assert_eq!(
-                change_count(&dest, namespace).await.unwrap(),
-                change_count(&source, namespace).await.unwrap(),
-                "{namespace} change rows"
-            );
-        }
-
-        assert_eq!(
-            load_default_patron_scope(&dest).await.unwrap(),
-            Some(default_scope)
-        );
-        let assigned = assigned_patron_scope(&dest, sam.id).await.unwrap();
-        assert!(!assigned.own, "Sam still follows the default");
-        assert_eq!(assigned.scope, kids);
-
-        let routed = default_instance_for_key(&dest, key).await.unwrap().unwrap();
-        assert_eq!(routed.id, instance.id);
-        assert_eq!(
-            load_artifact_blob(&dest, &sha).await.unwrap(),
-            Some(archive)
-        );
-    }
-
     /// Every table of the library schema is either copied or listed in
     /// [`LEFT_BEHIND_TABLES`], and both lists name only real tables.
     /// Archives stored under any profile's chunk size are re-cut to the
@@ -1149,7 +1029,7 @@ mod tests {
     /// written to it.
     #[tokio::test]
     async fn archives_follow_each_profile_and_gated_destinations_are_refused() {
-        use crate::control_plane::chunk_bytes;
+        use crate::store_support::chunk_bytes;
         use crate::test_support::{sqlite, Profile, INTERACTIVE_TRANSACTIONS_REFUSED};
 
         let archive: Vec<u8> = (0..20 * 1024u32)

@@ -53,6 +53,54 @@ does not), and its records carry the product's public `sample_url` as
 a title's details can play
 [Audible's sample](../../../../docs/adr/book-samples.md).
 
+## Personal state
+
+The plugin declares `personalReads` and `personalWrites` for the
+position, finished mark, ratings and review ([store state ADR](../../../../docs/adr/store-personal-state.md)).
+The endpoints come from the Audible Android app; the request bodies and
+reply parsers live in `bookclerk-audible-catalog::personal`, which the
+`audible_personal` fuzz target covers.
+
+| Field | Read | Write |
+| --- | --- | --- |
+| Position | `GET annotations/lastpositions?asins=…` (at most 25 ASINs a request, Audible's limit), with the runtime from `GET catalog/products` | `PUT lastpositions/{asin}` with the recording's ACR (below) |
+| Finished | `GET stats/status/finished` (listed once per account and reused across batches for 2 minutes, or until a finished write) | `PUT stats/events` (`ManualMarkAsFinished` / `ManualMarkAsUnfinished`) |
+| Ratings, review | `GET library/reviews/{asin}`, four at a time | `PUT catalog/review` |
+
+- A position names the recording by its content reference (ACR), which
+  `GET content/{asin}/metadata?response_groups=content_reference` answers
+  without a license request; the guest keeps each title's ACR for the
+  process's lifetime. Audible refuses an ACR that does not belong to the
+  title with a 400, so a kept ACR it refuses is looked up again once (the
+  title got a new file version). Going back to the start saves a position
+  of 0, which Audible keeps; Audible has no way to clear a position.
+- Audible's positions count from the start of the full recording. With
+  `output.strip_audible_brand_audio` on, the fetch reports the brand intro
+  and outro it cut (`leadInCutMs`, `tailCutMs`), and the host shifts
+  positions by the intro when it syncs, so a trimmed copy and Audible
+  stay on the same spot.
+- Audible cannot clear a rating or remove a review through this API: an
+  unrated overall rating or an empty review is refused as `unsupported`
+  while the rest of the change is still sent. An unrated performance or
+  story rating is left out; the guest first reads Audible's review, and
+  when Audible holds that rating the change is refused as `unsupported`
+  too (it may be a clear Audible cannot save, so it is not reported as
+  applied).
+- A server error fails the change for a retry. A 429, a 401 or an expired
+  token another install keeps stops the batch: the reply carries the
+  outcomes so far with the reason (and Audible's `Retry-After`), or the
+  whole call fails with it when nothing was saved or refused yet. One
+  write call spends at most 45 seconds on Audible (under the
+  host's 60) and sends a few titles' reviews at once.
+- The finished-mark listing is reused for two minutes per marketplace and
+  account, forgotten before any finished write, and not kept when it ends
+  on a page token that repeats or cannot be sent.
+- A read of positions answers every title asked, so the host can send
+  Bookclerk's position to one Audible has none for. A position that does
+  not read goes out as a change time alone, which the host leaves be.
+- A read answers by ASIN only; with no product ids it answers nothing,
+  because Audible has no listing of titles whose state changed.
+
 ## Acquire download path
 
 `fetchTitle` (`guest_fetch_title`):

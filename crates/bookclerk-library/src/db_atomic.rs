@@ -9,10 +9,10 @@ use crate::atomic_txn::AtomicTxnBackend;
 use crate::in_process_atomic::InProcessSqliteAtomic;
 use crate::sql_plan::CompiledAtomic;
 use crate::EntityKind;
+pub use bookclerk_library_schema::atomic_ops::db_atomic_request_hash;
 use chrono::{DateTime, Utc};
 use sea_orm::DatabaseConnection;
 use serde_json::Value as JsonValue;
-use sha2::{Digest, Sha256};
 
 use crate::error::{LibraryError, Result};
 use crate::models::{PortalIdentity, UserRecord};
@@ -240,35 +240,6 @@ impl std::fmt::Display for ConsumeCallId {
         f.write_str(&self.0)
     }
 }
-
-/// SHA-256 hex digest of the idempotency-relevant fields of `op`.
-///
-/// Claim redeem omits `expires_at`, client metadata, and the randomized Argon2
-/// `new_password_hash`. Idempotency uses `password_fingerprint` (HMAC of the
-/// plaintext password) so a retry with a fresh Argon2 salt still matches.
-///
-/// # Errors
-///
-/// Returns an error when the operation fails.
-pub fn db_atomic_request_hash(op: &DbAtomicParams) -> Result<String> {
-    let bytes = match op {
-        DbAtomicParams::RedeemClaimTicket {
-            token_hash,
-            session_hash,
-            password_fingerprint,
-            ..
-        } => serde_json::to_vec(&serde_json::json!({
-            "op": "redeemClaimTicket",
-            "token_hash": token_hash,
-            "session_hash": session_hash,
-            "password_fingerprint": password_fingerprint,
-        })),
-        other => serde_json::to_vec(other),
-    }
-    .map_err(|err| LibraryError::Other(anyhow::anyhow!(err.to_string())))?;
-    Ok(hex::encode(Sha256::digest(bytes)))
-}
-
 /// Wire params for confirming TOTP with an already-sealed primary secret.
 pub(crate) fn confirm_totp_params(user_id: i64, record: &EncryptedSecretRecord) -> DbAtomicParams {
     DbAtomicParams::ConfirmTotpEnrollment {

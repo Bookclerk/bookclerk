@@ -3,7 +3,7 @@
 //! per patron and as the library's default (see
 //! `docs/adr/patron-scopes.md`).
 //!
-//! The scope and the controls live in `bookclerk_library::control_plane`;
+//! The scope and the controls live in `bookclerk_control_plane`;
 //! the library pages apply the scope (see `library_works`), and each
 //! guarded route checks its control.
 
@@ -12,8 +12,8 @@ use std::sync::Arc;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use bookclerk_library::control_plane::AdminControl;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::AdminControl;
+use bookclerk_control_plane::{
     assigned_member_controls, assigned_patron_scope, change_default_member_controls,
     change_member_control_overrides_for, default_member_controls, load_default_patron_scope,
     replace_default_patron_scope, replace_patron_scope, role_follows_default_controls,
@@ -196,8 +196,7 @@ fn user_scope_json(user: &bookclerk_library::UserRecord, assigned: AssignedScope
         (status = 503, description = "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds."),
     ),
 )]
-#[doc(hidden)]
-pub async fn get_user_scope(
+pub(crate) async fn get_user_scope(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(user_id): Path<i64>,
@@ -238,8 +237,7 @@ pub async fn get_user_scope(
         (status = 503, description = "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds."),
     ),
 )]
-#[doc(hidden)]
-pub async fn put_user_scope(
+pub(crate) async fn put_user_scope(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(user_id): Path<i64>,
@@ -284,8 +282,7 @@ pub async fn put_user_scope(
         (status = 503, description = "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds."),
     ),
 )]
-#[doc(hidden)]
-pub async fn get_default_scope(
+pub(crate) async fn get_default_scope(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<DefaultScopeJson>, ScopeError> {
@@ -325,8 +322,7 @@ fn default_scope_json(scope: PatronScope) -> Result<Json<DefaultScopeJson>, Libr
         (status = 503, description = "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds."),
     ),
 )]
-#[doc(hidden)]
-pub async fn put_default_scope(
+pub(crate) async fn put_default_scope(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(body): Json<PutDefaultScope>,
@@ -439,8 +435,7 @@ fn audit_overrides(overrides: &ControlOverrides) -> String {
         (status = 503, description = "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds."),
     ),
 )]
-#[doc(hidden)]
-pub async fn get_user_controls(
+pub(crate) async fn get_user_controls(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(user_id): Path<i64>,
@@ -481,8 +476,7 @@ pub async fn get_user_controls(
         (status = 503, description = "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds."),
     ),
 )]
-#[doc(hidden)]
-pub async fn patch_user_controls(
+pub(crate) async fn patch_user_controls(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(user_id): Path<i64>,
@@ -530,8 +524,7 @@ pub async fn patch_user_controls(
         (status = 503, description = "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds."),
     ),
 )]
-#[doc(hidden)]
-pub async fn get_default_controls(
+pub(crate) async fn get_default_controls(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<DefaultControlsJson>, ScopeError> {
@@ -563,8 +556,7 @@ pub async fn get_default_controls(
         (status = 503, description = "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds."),
     ),
 )]
-#[doc(hidden)]
-pub async fn patch_default_controls(
+pub(crate) async fn patch_default_controls(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(body): Json<PatchDefaultControls>,
@@ -632,9 +624,7 @@ async fn caller_allowed(
         }
     };
     let allowed = match user_id {
-        Some(user_id) => {
-            bookclerk_library::control_plane::user_may(&library, user_id, control).await
-        }
+        Some(user_id) => bookclerk_control_plane::user_may(&library, user_id, control).await,
         None => default_member_controls(&library)
             .await
             .map(|controls| controls.allows(control)),

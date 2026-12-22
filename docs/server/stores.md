@@ -52,6 +52,7 @@ Commands for the accounts once they are connected:
 | List accounts | `bookclerk library accounts` |
 | Show library status | `bookclerk library status` |
 | Leave an account out of scans | `bookclerk library set-scan <account> --scan false [--source <id>]` |
+| Turn store sync of a patron's place, ratings and review on or off | `bookclerk library set-personal-sync <account> --sync false [--source <id>]` |
 | Disconnect an account (its books stop counting as held; files stay) | `bookclerk library revoke-account <account> [--source <id>]` |
 | Scan one store | `bookclerk library scan --source <id> [--instance <plugin-instance-id>]` |
 | Acquire one title | `bookclerk library acquire <title-id> [--instance <plugin-instance-id>]` |
@@ -85,6 +86,89 @@ after every page, so a large library never has to arrive in one piece.
   asks only for what changed. Libro.fm, Chirp and GraphicAudio scans on a
   host pass on the whole library, since their memory stays on the
   library's own server.
+
+### Store sync
+
+A store that declares personal state (see
+[Personal state](../plugins/abi.md#personal-state)) keeps a patron's
+listening position, finished marks, ratings, review, reading status and
+reading dates in step with their store account. The design is in the
+[store state ADR](../adr/store-personal-state.md).
+
+- It runs only for an account linked to exactly one patron, and only
+  while the account's switch is on (the default). The patron changes it
+  on **Accounts**; an operator uses `library set-personal-sync`.
+- It runs after every scan of the account, and for one book after the
+  patron edits it or listens: 60 seconds after the first edit or listening
+  report that has not synced yet (later ones join that sync rather than
+  push it back), 5 seconds after the player closes, and before a book
+  starts playing. Opening a book waits up to 3 seconds for the store, so
+  playback starts where the store says the patron stopped; a slower store
+  finishes in the background and the book opens at Bookclerk's place.
+  That late run no longer pulls the store's position (the session's own
+  reports would overwrite it); it merges again on the next run. A
+  pending sync is kept in memory, so a restart drops it and the next scan
+  carries it.
+- One account syncs one run at a time. A run stops without writing on
+  either side when the account's switch is turned off, or its patron
+  changes, while the store is read, and a review is sent only if the
+  patron still lets it post, unchanged, just before it goes.
+- It runs on a server where the store's plugin is deployed. Elsewhere the
+  next scan carries the change.
+- Each field merges against the value both sides last agreed on: a side
+  that changed wins, and when both changed the newer change wins. Two
+  editions of one book on the account settle on the newest value either
+  holds. A position syncs, either way, only when the store's runtime of
+  the recording matches the library's within 1%. A book the store answers
+  for without a position gets Bookclerk's, once a player has reported the
+  copy's runtime and it matches the one the store's catalog lists (within
+  1%, or a minute). A store that reports no position or review never
+  clears one kept in Bookclerk. A position of zero with a change time is
+  a restart: from the store it moves the patron to the start, and a
+  patron's **Start over** here is sent to the store the same way. A
+  pulled position short of the end reopens an edition the patron had
+  finished here, so the next play starts there instead of at the start.
+- A copy downloaded with part of the store's recording trimmed (Audible's
+  brand intro and outro, with `output.strip_audible_brand_audio`) keeps
+  its place on the store's timeline: the intro's length is added to a
+  position sent to the store and taken off one pulled from it, a store
+  position inside the trimmed intro is the start, one inside the trimmed
+  outro is the end, and the copy's end is sent as the store's end. The
+  trim is recorded when a copy of the store download is stored, so a
+  book downloaded before this was recorded syncs with no shift until it
+  is downloaded from the store again. A copy taken from another library
+  records nothing: the book keeps the trim an earlier store download
+  recorded, or syncs with no shift when there was none.
+- A store read that has not ended after 20 pages fails the run rather
+  than merge part of the store's state, and keeps the old sync token so
+  the next run reads the same changes again. A change the store failed to
+  save is sent again on the next run, and **Accounts** shows it as the
+  last error until a run saves everything. A change the store refuses
+  stays in Bookclerk and is not sent again until the patron changes it.
+  When the store asks to slow down part-way, the run waits as asked and
+  sends only what was not saved yet.
+- A review goes to the store only when the patron ticks **Also post on**
+  for it. Its text may hold line breaks and tabs but no other control
+  character, and its headline none, so a store can hand it back as
+  written.
+- Ratings are kept in half stars and converted to the store's scale on
+  the way out: half up to whole stars (3.5 becomes 4), in proportion to
+  points, and to a thumb up from 4 stars and down from 2 (in between is
+  neutral on a three-way thumb and no rating on a two-way one). What the
+  store got is what both sides agree on, so the rounded value coming back
+  never replaces the patron's own rating. The other way round, a rating
+  read from the store that half stars can't hold exactly (74 points is
+  3.5 stars) is not sent back rounded until the patron changes it.
+  Narration and story ratings sync only with a store that rates them
+  apart, such as Audible; with any other store they stay in Bookclerk.
+- A store that holds no books for the account, such as
+  [Hardcover](integrations.md#hardcover-shelves), syncs the patron's own
+  books in the library, found on the store by their identifiers.
+- **Accounts** shows when the account last pulled and pushed, and the last
+  error. When another server keeps the account's sign-in and it has
+  expired, that server is asked to refresh it: the account shows an error,
+  and a book's sync is tried again after 2, 5 and 20 minutes. A sync of
+  the whole account waits for the next scan.
 
 ### Matching to Audible's catalog
 
@@ -133,10 +217,12 @@ needs the device registered again.
 The plugin's network grants cover the Amazon and Audible hosts of every
 Audible marketplace (`*.amazon.co.uk`, `*.audible.de`, `*.amazon.co.jp`
 and so on), so accounts outside the US can refresh their sign-in and sign
-the device out when the account is removed.
+the device out when the account is removed. They also cover CloudFront
+(`*.cloudfront.net`), where Audible serves the audio files a download
+fetches.
 
 > [!NOTE]
-> Earlier versions granted only the US hosts. After an upgrade the plugin
+> Earlier versions granted only the US hosts, and no CloudFront hosts. After an upgrade the plugin
 > keeps running under its earlier grant until you approve the new hosts:
 > `bookclerk plugins approve audible --yes` (see
 > [Plugins](plugins.md#consent-rides-on-the-version)).

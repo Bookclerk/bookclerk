@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
-use bookclerk_library::control_plane::PluginVersion;
+use bookclerk_control_plane::PluginVersion;
 use bookclerk_library::secrets::secret_kind;
 use bookclerk_node_client::{HostJobCtx, HostJobError, AWAITING_HOST_CONSENT};
 use bookclerk_node_proto::SecretValue;

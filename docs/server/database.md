@@ -828,7 +828,8 @@ The rest of this page is for people changing Bookclerk's database code.
 
 | Crate | Owns |
 | --- | --- |
-| [`bookclerk-library`](../../crates/bookclerk-library) | Greenfield DDL ([`migrations`](../../crates/bookclerk-library/src/migrations.rs)), SeaORM entities, domain invariants, host-owned atomic SQL plans, schema application after connect, [`LibraryStore`](../../crates/bookclerk-library) CRUD (`from_connection` only) |
+| [`bookclerk-library-schema`](../../crates/bookclerk-library-schema) | Greenfield DDL ([`migrations`](../../crates/bookclerk-library-schema/src/migrations.rs)), SeaORM entities, host-owned atomic SQL plans, schema application after connect, backups; works on a bare connection |
+| [`bookclerk-library`](../../crates/bookclerk-library) | Domain invariants and [`LibraryStore`](../../crates/bookclerk-library) CRUD (`from_connection` only); re-exports the schema crate at its old paths |
 | `bookclerk-plugin-database-{sqlite,postgres}` | Connection and transport, capability advertisement, bind encoding, generic query, execute and atomic batch, error and timing normalization. **Not** Bookclerk table names, schema version selection, or named domain operations |
 | Host (`bookclerk-plugin-host`) | Spawns the guest, mediates secrets into tagged `DbConnectParams`, negotiates capabilities, applies remaining DDL, compiles plans, validates result envelopes, interprets statement results, forwards SeaORM through the RPC proxy |
 
@@ -914,12 +915,15 @@ method is an `async fn` returning `Result<…>`.
 
 - Production opens go through `bookclerk_plugin_host::open_library_store`
   (an external guest is required).
-- Tests may use `bookclerk_plugin_database_sqlite::open_memory` or
-  `open_store_memory` (a dev-dependency on the plugin crate), then
-  `LibraryStore::from_connection` when needed.
+- Tests may use `bookclerk_plugin_database_sqlite::open_memory` (a
+  dev-dependency on the plugin crate with `host-helpers`) for a bare
+  connection with the host schema, or
+  `bookclerk_db_testkit_store::sqlite::open_store_memory` /
+  `open_store` (a dev-dependency on `bookclerk-db-testkit-store`) for a
+  `LibraryStore`.
 
 CRUD runs on typed **SeaORM entities** (see
-[`crate::entities`](../../crates/bookclerk-library/src/entities)): one
+[`crate::entities`](../../crates/bookclerk-library-schema/src/entities)): one
 `DeriveEntityModel` per table (`accounts`, `holdings`, `works`,
 `title_requests`, `title_request_sources`, `encrypted_secrets`, …).
 
@@ -1055,7 +1059,7 @@ and sends the remaining DDL as generic execute.
 
 There is no production freeze yet:
 
-- [`migrations.rs`](../../crates/bookclerk-library/src/migrations.rs)
+- [`migrations.rs`](../../crates/bookclerk-library-schema/src/migrations.rs)
   exposes `current_canonical_schema()` as frozen ups plus
   `unreleased_ops`. Today the frozen plan is empty
   (`host_migration_plan()` is empty), so that helper equals
@@ -1071,7 +1075,7 @@ There is no production freeze yet:
   is the SQL grammar and ABI, not a library schema freeze.
 
 Opening the library compares the explicit
-[`SchemaState`](../../crates/bookclerk-library/src/schema_state.rs).
+[`SchemaState`](../../crates/bookclerk-library-schema/src/schema_state.rs).
 `SCHEMA_VERSION = 0` means there are **no frozen schema revisions**, not
 that a database is "at schema zero".
 
@@ -1352,7 +1356,10 @@ library holds as works, expressions and editions:
   wins. `edition_chapters` holds the list the resolver chose; it is
   written only when no claim changed since the resolver read them (the
   edition's highest claim `revision`), with an `edition_updated` event
-  in the same batch (see [Chapters](playback.md#chapters));
+  in the same batch (see [Chapters](playback.md#chapters)). Claims and
+  resolved lists carry a `locale`: empty for the edition's own language,
+  else the language of a delivered stream whose own chapters were
+  measured on another timeline, and each language resolves on its own;
 - `edition_files`: every key an acquire wrote, per
   destination, with the edition it belongs to (a branch's delivered
   title's included), its role (`audio`, `part`,
@@ -1361,15 +1368,14 @@ library holds as works, expressions and editions:
   probe of the file found: its media type (`content_type`, from the
   container, not the file name), its average bitrate (`bitrate_kbps`),
   whether the encoding is lossless (`lossless`), the store the copy came
-  from (`source_store`) and when it was probed (`probed_at`). An acquire's
-  probe also stores the encoding (`codec`), the AAC profile
-  (`aac_profile`), `channels`, `sample_rate_hz` and the running time a
-  player sees (`duration_ms`, empty when unknown, never 0). The acquire
+  from (`source_store`) and when it was probed (`probed_at`). What the
+  probe found about each audio stream is in `edition_file_streams`, with the
+  expression each reading stream reads (`expression_id`). The acquire
   that writes a file probes it; an upload carries the sender's values and
   they are stored when it commits. `probed_at` is empty for a file that
   was never probed (it is not audio, the media worker was unavailable, or
   it was stored before probes were recorded), and the other four columns
-  are then empty too, until the daily `file_probe` job of a node that
+  are then empty too, and the file has no streams, until the daily `file_probe` job of a node that
   runs the destination probes it. See [What a stored file's row
   says](media.md#what-a-stored-files-row-says). An audio file an acquire
   writes also names the library copy it belongs to (`copy_format`, such
@@ -1390,7 +1396,9 @@ library holds as works, expressions and editions:
   `writer`, can complete it, so an earlier write of the same key never
   completes a later one's row. The `file_probe` walk reads and writes only
   rows with `write_complete` 1, so it never stores a probe of bytes a
-  write is replacing.
+  write is replacing. A row still at 0 a day after its key was recorded
+  belongs to a write that ended without completing it (the node stopped,
+  or that last update failed): the walk probes and completes it too.
 - `edition_copies`: each edition's copy on each destination: `stored`
   with the edition's primary audio key there, `pending` with the last
   error and when the next background attempt is due, `failed` after 8
@@ -1417,12 +1425,22 @@ library holds as works, expressions and editions:
 - `edition_acquisitions`: each edition's acquire state (status, primary
   storage key, last error) and the account holding (`holding_id`) whose
   title's write set it, written with the title's own status. Only that
-  holding changes an acquired edition while it exists, so a sibling
-  title's failed attempt never hides its files. A write applies only
+  holding changes an acquired edition while it sells it, so a sibling
+  title's failed attempt never hides its files. The one exception is an
+  acquire that replaced the stored copy: once its key is recorded in
+  `edition_copies` and the row's key no longer is, the row takes the new
+  key, whichever title acquired the edition first. A write applies only
   while its holding still holds the edition when it runs, so a status read
-  before a revoke or rescan cannot name a holding that is gone. Once the
-  acquiring holding is gone, the edition has no owner and any title that
-  holds it (reconcile included) may change it. The companion PDF's state
+  before a revoke or rescan cannot name a holding that is gone. An acquire
+  is bound to the edition it started for: when the title's listing is
+  linked to another edition meanwhile, the acquire fails and marks neither
+  edition acquired. The relink itself clears a queued, downloading or
+  failed state from the edition the listing left. Once the
+  acquiring holding is gone or sells another edition, the edition has no
+  owner and any title that
+  holds it (reconcile included) may change it. An edition that loses its
+  last stored copy turns not acquired even when no title sells it any
+  more. The companion PDF's state
   (`pdf_status`, `pdf_storage_key`) and the holding that set it
   (`pdf_holding_id`) follow the same rule. Every write of this row
   (a title's status, its PDF, a branch's upload, an imported file) is
@@ -1481,12 +1499,34 @@ library holds as works, expressions and editions:
 - `patron_follows`: the series, authors and narrators a person follows,
   keyed `(subject_key, entity_kind, entity_id)` with the Discover subject
   key, with whether they are notified, the series track new entries are
-  wished in, and when the follow was last checked for new titles (see
+  wished in, since when the entries the series had at the start are still
+  to be wished for, and when the follow was last checked for new titles (see
   [Follows](../internals/discovery.md#follows)). Removed with its user.
-- `user_title_state`: one user's finished flag, ratings and tags for a
-  work, keyed `(user_id, work_id)`. Fields imported for an account reach
+- `user_title_state`: one user's finished flag, ratings (half stars, 0.5
+  to 5), tags, reading status (`want_to_read`, `reading`, `read`,
+  `did_not_finish`) and the days they started and finished a work, keyed
+  `(user_id, work_id)`, with a change time per group for store sync. Fields imported for an account reach
   every user linked to that account, and each user edits their own with
   `PUT /api/library/works/{id}/state`. Discover reads its taste from here.
+- `user_reviews`: one user's review of a work (headline and text),
+  keyed `(user_id, work_id)`, with whether the user asked to post it on
+  their store (`post_to_store`). Written with
+  `PUT /api/library/works/{id}/state` and by store sync. Removed with its
+  user or work.
+- `edition_timeline_cuts`: how much of the store's timeline an
+  edition's stored copy leaves out (`lead_in_ms` from the start,
+  `tail_ms` from the end), as the store download that made it reported;
+  [store sync](stores.md#store-sync) shifts positions by it. Written on
+  every store acquire, removed with its edition.
+- `store_personal_sync`: per store account (`plugin_key`, `account_id`),
+  whether [store sync](stores.md#store-sync) is on, the patron it last
+  synced for, the store's sync token, when it last pulled and pushed, and
+  the last error. Removed with its account.
+- `store_personal_baseline`: per store account and product id, the
+  position, finished mark, ratings, review, reading status and dates both
+  sides last agreed on, and the store's own reference for a store matched
+  by identifiers (JSON), which the three-way merge compares each side against. Dropped
+  when the account's linked patron changes; removed with its account.
 - `user_work_tags`: one user's tags on a work, one row per tag, written
   in the same batch as `user_title_state.tags` so the library page can
   filter by a tag.
@@ -1517,9 +1557,10 @@ edition with no listing or holding.
 
 The built-in player keeps its own rows, each pointing at an edition and
 removed with its user (see [Playback reference](playback.md)):
-`playback_progress` (one row per user and edition: position, reported
-runtime and finished flag), `playback_sessions` (one row per stretch of
-listening, kept as history after it closes) and `bookmarks` (places a
+`playback_progress` (one row per user and edition: position, the
+language it was measured in, reported runtime and finished flag),
+`playback_sessions` (one row per stretch of listening, with the language
+it plays, kept as history after it closes) and `bookmarks` (places a
 user marked). `listening_progress` stays what other servers reported.
 
 Player apps ([Player apps](player-apps.md)) sign in with player cards. A

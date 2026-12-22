@@ -282,7 +282,7 @@ export function envPropertiesFor(m: Manifest): EnvProperty[] {
     props.push({
       name: m.oauth.binding ?? "OAUTH",
       type: "unknown",
-      doc: "`[oauth]` loopback helper (surface reserved).",
+      doc: "`[oauth]` browser sign-in, served by the host (surface reserved).",
     });
   }
   for (const producer of m.queues?.producers ?? []) {

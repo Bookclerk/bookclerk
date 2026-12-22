@@ -15,7 +15,6 @@ import {
   setTasteLibraryPrior,
   signOut,
   updateTasteAxis,
-  type AuthRole,
   type MyTaste,
   type MyTasteAxis,
   type TasteChart as TasteChartKind,
@@ -126,17 +125,9 @@ function madeOf(axis: MyTasteAxis): string {
  * rename a part, say how much it counts, leave a book out, keep the
  * library's shelves from standing in, or forget every choice.
  *
- * @param props - Logout handler, nav props, and optional session role.
+ * @param props - Logout handler and nav props.
  */
-export function TastePage({
-  onLogout,
-  nav,
-  role,
-}: {
-  onLogout: () => void;
-  nav: AppNavProps;
-  role?: AuthRole;
-}) {
+export function TastePage({ onLogout, nav }: { onLogout: () => void; nav: AppNavProps }) {
   const [taste, setTaste] = useState<MyTaste | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -193,7 +184,7 @@ export function TastePage({
   }
 
   async function onSignOut() {
-    await signOut(role);
+    await signOut();
     onLogout();
   }
 

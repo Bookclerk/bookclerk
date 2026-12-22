@@ -3,8 +3,8 @@
 //! What belongs here: the player and playback, book sample routes, uploads
 //! and intake, chapter alignment, file probes and library chapters, and
 //! the node's output destinations and the streaming of a stored file that
-//! they and the node routes read through. The route table that serves
-//! these handlers is built in `bookclerkd`.
+//! they and the node routes read through. It registers its own
+//! routes (`routes::route_groups`); the daemon composes them into its router.
 //!
 //! It may depend on `bookclerkd-core`, `bookclerkd-auth` and
 //! `bookclerkd-works` (the daemon crates before it in the order
@@ -28,10 +28,14 @@ pub mod destinations;
 pub mod file_probes;
 pub mod intake;
 pub mod library_chapters;
+pub mod library_evidence;
 pub mod playback;
+pub mod playback_languages;
 pub mod player;
+pub mod routes;
 pub mod samples;
 pub mod stored_files;
+pub mod stream_views;
 pub mod uploads;
 
 // The daemon modules these files name through `crate::`, now in

@@ -302,9 +302,15 @@ operator, a household user, or a portal identity) has a **subject key**
    ranking again would store the same feed. It ranks
    nothing and writes nothing, and the job's summary says `unchanged
    inputs, not ranked`. A feed that records no `ranked_with`, `shown`,
-   `candidates` or `queue` is ranked. Text similarity is not part of the record:
-   a ranking that ran out of embedding time is not ranked again for that
-   alone (issue #1669).
+   `candidates` or `queue` is ranked.
+
+   A ranking whose embedder failed or ran out of time stores its feed
+   without some similarity scores, and records up to eight of the texts
+   that had no vector (`missing_vectors`, by text hash, the first in the
+   order they are embedded). Such a feed is ranked again when the node
+   ranking it can embed in the serving space, or when one of those texts
+   has a vector by now. A node without the model reuses it until then. A
+   feed that had every vector records none and stays reusable.
 
    **When nothing on it changed.** A ranking that does run compares what
    it stores with the stored feed, the record left out, and what the pool
@@ -363,11 +369,22 @@ runs no instance) and the request, so people whose seeds overlap share one
 call, and two instances of one storefront never share an answer. The cache stores the parsed answer, not the store's raw reply: the
 listings it returned, in order, in `discover_store_call_hits`, each with how
 the store found it and its rank. Failed and empty answers, and answers none of whose titles could be stored,
-are not cached. The fetch time is written after the hits, so an answer cut
-off part way reads as expired. Each write claims the cached call with its
-own token, and its hits and fetch time apply only while the call still
-carries it, so two members refreshing one call at once never leave a mix of
-both answers.
+are not cached, except an empty store feed and an ISBN a store does not
+sell, whose empty answers are kept.
+
+A new answer is staged beside the cached one. Each write puts its own token
+on the call (`staged`), inserts its hits under that token (`writer` in
+`discover_store_call_hits`), and in one last statement makes that token the
+call's `writer`, with the new fetch time. Readers follow the call's
+`writer`, so a write that is cut off part way leaves the earlier answer
+whole and as fresh as it was. Hits and the switch apply only while the call
+still carries the write's token, so two members refreshing one call at once
+never leave a mix of both answers. Hits no call names any more go with the
+call's next write or the daily prune.
+
+`kind` says how long the prune keeps an answer: `daily` for a day (a store
+feed's for 32 days), and `edition_lookup`, what a store sells under one
+ISBN, for 32 days.
 
 A fetch reads the cached answers of every call a store's budget can reach,
 and the listings they name, in a few batched reads before it makes any
@@ -383,7 +400,17 @@ store's order, as if the store had answered its expand call; the books of
 the seed's series that the store sells in the same track (expression kind
 and language) and the same marketplace, up to 12, follow it. Only a
 listing in the seed's own marketplace (or one that names none) answers
-it, so another market's products and prices never stand in. These answers go into the fetch's
+it, so another market's products and prices never stand in.
+
+A wishlist seed names no store product. It is answered the same way
+through its work: the store's listing of the wished work, in a recording
+the wish accepts (its kind, abridgement and language; any audio when the
+wish names no edition), preferring the edition wished for. A wish whose
+work the store does not list, and one Bookclerk knows no work for, is
+searched for at the store as before. A wish's ISBN is never taken for a
+store's product id.
+
+These answers go into the fetch's
 answer cache, so they cost no call from the store's budget, and each hit
 names where it came from (`related to "<title>"`, `series ("<series>")`).
 A seed with no fresh related list is asked as before.
@@ -487,12 +514,23 @@ When a ranking job stores someone's shelves, the live socket's `discover`
 topic changes and an open Discover page reads its feed again. Rows already
 on screen are not replaced by that read: the page notes that newer shelves
 are ready and shows them when the viewer presses **Refresh** or reloads.
+A change of a scope, a role or a patron control moves the topic too, so an
+open page reads its feed again and drops what the viewer may no longer see.
 Only a page with no shelves yet, or one waiting on the ranking its own
 Refresh queued, takes the new shelves as they land; a read that answers
 ahead of the Refresh read keeps the Refresh's intent. A read that finds
 the feed withheld (`preparing` with no shelves, after the viewer's
 visibility changed) clears the rows and the page reads again until the
-new shelves arrive. A newer ranking with no shelves is still noted as
+new shelves arrive.
+
+That empty answer can be missed, by a tab that was disconnected while the
+new ranking landed. So every answer read from the stored feed carries
+`visibility`, an opaque string that names what the caller may see: their
+scope revision (`*scope`, or `all` for a caller with no scope) and whether
+they see prices. A read whose `visibility` differs from the one the rows on
+screen came with replaces them, and an open See all view reads its shelf
+again. The revision is read before the scope is applied, so a change that
+lands in between can only cause one more replacement. A newer ranking with no shelves is still noted as
 ready. Adding or removing a
 wish re-reads the wishlist, not the feed, so the wished card stays in its
 row.
@@ -630,7 +668,8 @@ Per [Open Library API guidelines](https://openlibrary.org/developers/api):
   plugin key as the scheme and no marketplace. When another person
   already holds the id, the work's person merges into them, as a store id
   joins people ([Series and contributor identity](../adr/entity-identity.md)),
-  so one author's works join across stores. A name the work does not
+  so one author's works join across stores. A record that lists several
+  ids for one name gives them all to one person. A name the work does not
   credit attaches nothing
 - With no provider deployed, nothing is read or asked
 - For bulk data, use [monthly dumps](https://openlibrary.org/data), not the API
@@ -2363,17 +2402,18 @@ run later in one job with every other wish made meanwhile:
    with any member price a hint quoted. One wish's lookups share a 20 s
    deadline; a store that is not deployed, fails or does not answer in
    time only leaves fewer rows.
-4. It writes the wish's store rows, points the wish at the work of the
-   first edition the stores placed (or cancels it in favour of the
-   wisher's earlier open wish for that work, one wish at a time so two
-   that converge on a work fold into one; the store rows of a cancelled
-   wish move to the wish it folded into), and publishes
-   `wishlist_changed`, so the wishlist and Discover read the new sources
-   and prices. A wish removed or closed meanwhile is skipped, and a wish
-   the person changed after the job read it (naming a track, say) is
-   left as they made it. A fold is one atomic batch: the wish is
-   cancelled and a surviving wish for any recording takes its track
-   together, or neither changes.
+4. It points the wish at the work of the first edition the stores placed,
+   or cancels it in favour of the wisher's earlier open wish for that
+   work, one wish at a time so two that converge on a work fold into one;
+   the store rows of a cancelled wish move to the wish it folded into. A
+   fold is one atomic batch: the wish is cancelled and a surviving wish
+   for any recording takes its track together, or neither changes.
+5. It writes the store rows it found to the wish that stands (the
+   survivor of a fold) and publishes `wishlist_changed`, so the wishlist
+   and Discover read the new sources and prices. A wish removed or closed
+   meanwhile is skipped. A wish the person changed after the job read it
+   (naming a track, say) is left as they made it, and the rows found for
+   the earlier choice are dropped.
 
 Every item the job takes is removed, whether its stores answered or not. A
 cancelled job stops before its next item and leaves the rest for the next
@@ -2400,8 +2440,9 @@ holds or wishes for, through each store that can list them (see
    held since its last check (a scan writes store ids after the holding,
    so its event can arrive before them). A row that exists stays as it is.
    A [follow](#follows) wants the followed series' or person's own store
-   ids when it is made, and the weekly pass marks them due again once
-   their listing is more than seven days old, so a followed series is
+   ids when it is made, and the weekly pass wants them again (a
+   `wanted_at` after the `filled_at` of the last listing) once their
+   listing is more than seven days old, so a followed series is
    listed four times as often as the rest.
 2. **One lane per store.** Each store has one `catalog_fill` job at a
    time, whichever instance runs it: its dedup key is the store's plugin
@@ -2410,7 +2451,8 @@ holds or wishes for, through each store that can list them (see
    scan fold into one job, and every six hours the scheduler queues it for
    each local store with due ids.
 3. **Listing.** The job takes the store's due ids, oldest wanted first: an
-   id never listed, or listed more than 30 days ago. It lists each one in
+   id never listed, wanted again since its last listing, or listed more
+   than 30 days ago. It lists each one in
    pages of 50, at most 10 pages, one id at a time with a second between
    them, and records every book in the [shared listing
    pool](#shared-listing-pool), placed in its series and under its people
@@ -2508,8 +2550,9 @@ stored.
 - **Store text.** The description, image, store page and book count come
   from the fullest `store_entities` profile of the page's store ids. When
   none is listed, or the newest is more than seven days old, opening the
-  page marks those ids as never listed and queues the store's
-  [catalog fill](#catalog-fill) at once; the answer says `filling`, and
+  page wants those ids listed again and queues the store's
+  [catalog fill](#catalog-fill) at once; the stored text stays on the
+  page until the fill replaces it. The answer says `filling`, and
   the page reads again when the caller's jobs change (and every 30
   seconds, since only staff see the jobs topic). A store without listing
   support, a fill turned off (`discovery.catalog_fill_daily_calls = 0`),
@@ -2628,7 +2671,11 @@ per person and series or person, keyed by the Discover subject key
   the 100, so asking again wishes for the next ones (the page's **Wish
   for the rest**). A `PUT` that starts a follow with a `wish_track`, or
   changes its track, does the same; one that keeps the track does not,
-  so a wish the person dropped stays dropped. Only entries the caller's
+  so a wish the person dropped stays dropped. When those first wishes
+  stop part way, the `PUT` answers 500 but the follow is saved and still
+  owes them (`patron_follows.wish_backlog_since`): the same `PUT` again,
+  or the next `follow_check`, makes the rest, leaving out an entry whose
+  wish the person dropped since. Only entries the caller's
   scope admits are wished for, judged as the series page judges them.
 - **New titles.** The library-wide `follow_check` job runs a minute
   after a follow changes and after a [catalog fill](#catalog-fill) pools
@@ -2652,7 +2699,9 @@ per person and series or person, keyed by the Discover subject key
   held only in another recording included), and for the new entries
   only, so an entry the person stopped wishing for is not wished for
   again; the wishes come before the notification. The follow is then
-  marked checked (its time only moves forward). A follow whose wish or
+  marked checked (its time only moves forward), in the same write that
+  stores the notification when there is one, so no title is named twice.
+  A follow whose wish or
   notification fails is logged and keeps its time, the rest are still
   checked, and the job then fails so it is retried after a backoff; a
   notification that can never be accepted (its patron is gone) is
@@ -2801,6 +2850,14 @@ already holds and marks them instead (`in_library` on each hit, filled by
   resolver would place the hit in, as it places a scanned listing. That is
   another recording of the book, or the same recording from another store.
 
+A held hit also carries `library_languages`, the languages the library
+holds its work in: each held edition's own language and each language its
+stored audio reads in, since one file can carry readings in several
+(`held_work_languages`; see [A file in several
+languages](../server/media.md#a-file-in-several-languages)). The row adds
+them to "Another edition in your library", and to "In your library" when
+there are two or more.
+
 A held hit also carries `library_work_id`, the library work it is a copy
 of. Its dialog loads that work and shows the library's own record of the
 book (normalized genres, language, the stored cover, the patron's state),
@@ -2908,7 +2965,8 @@ as before, when:
 
 Per-user Discover defaults live on `GET`/`PATCH /api/preferences`:
 `discover_sort`, `discover_sort_dir`, `discover_language` (`null` = browser
-language), `discover_excluded_sources` (empty = all stores including future),
+language), `discover_excluded_sources` (empty = all stores including future; the
+shelves of a listed store's feeds are hidden with it),
 `taste_chart` (how [My Taste](#my-taste) draws the taste: `treemap`, the
 default, `sunburst` or `bubbles`).
 
@@ -3040,11 +3098,19 @@ A storefront that declares `catalog.feeds` publishes ranked lists (see
    declares ISBN lookup is asked `catalog_detail_by_isbn` for each audio
    ISBN (at most 200 ISBNs read per fetch, at most 12 new calls per
    fetch, each reserved against the allowance like any store call, and
-   keyed by store and ISBN so the store-call cache answers repeats). A
-   hit becomes a candidate with origin `on {feed title}` and the work's
-   list rank as its `rank_hint`. An empty complete answer is cached too,
-   so a store that does not sell the edition is not asked again until
-   the cache entry expires.
+   keyed by store, ISBN and region). An answer is reused for 30 days
+   (`ISBN_ANSWER_MAX_AGE`) and costs no call, so each day's 12 calls go
+   to ISBNs further down the lists, and all 200 are reached in 17 days.
+   An empty complete answer is cached too. Once it is 3 days old
+   (`EMPTY_ISBN_ANSWER_MAX_AGE`) the ISBN is asked about again, after
+   those never asked about, so an audiobook that goes on sale later is
+   still found. Prices are not kept that long: a stored price counts for
+   a day and is then asked again. An answer from an earlier day does not
+   count as the store answering now, so a store that is down keeps its
+   saved candidates. A hit becomes a candidate with origin
+   `on {feed title}` and the work's list rank as its `rank_hint`. Hits
+   of earlier days follow those of the subject's seeds and genres, which
+   are priced first.
 
 #### Edition lookups
 

@@ -5,7 +5,7 @@
 //! derived from its editions, listings, holdings, acquire rows, credits and
 //! series. Reading those one work at a time costs about twenty round trips
 //! to the database plugin per work, which made a rebuild of a 10,000-work
-//! library take minutes (#1001). [`LibraryStore::work_models`] reads them for
+//! library take minutes (#1001). `LibraryStore::work_models` reads them for
 //! a whole set of works in a fixed number of chunked lookups, so a page of
 //! works costs about as many round trips as one work did.
 
@@ -32,7 +32,7 @@ const CREDIT_ROLES: [&str; 4] = ["author", "host", "narrator", "publisher"];
 
 /// What one top-level work's derived rows are built from.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct WorkModel {
+pub struct WorkModel {
     /// The work's editions, listings, holdings, first authors and series.
     pub inputs: WorkRowInputs,
     /// Every author, narrator, series and publisher name of the work.
@@ -87,7 +87,7 @@ struct Assembler<'a> {
     /// only when the library defines collections.
     file_keys_of: HashMap<&'a str, Vec<&'a str>>,
     /// The library's collections.
-    collections: &'a crate::control_plane::LibraryCollections,
+    collections: &'a crate::config_documents::LibraryCollections,
 }
 
 impl Assembler<'_> {
@@ -426,7 +426,7 @@ impl LibraryStore {
         .await?;
         // Collection membership comes from the editions' file keys, read
         // only when the library defines any collection.
-        let collections = crate::control_plane::library_collections(self).await?;
+        let collections = crate::config_documents::library_collections(self).await?;
         let file_rows = if collections.collections.is_empty() {
             Vec::new()
         } else {

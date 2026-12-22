@@ -5,7 +5,8 @@
  * the global `fetch`, which the host's egress gate limits to the hosts
  * `plugin.toml` declares.
  */
-import { GRAPHQL_URL, ProviderFailure, authorization, groupsFromPlacement, planEditions, planLookup, planSearch, recordsFromLookup, recordsFromSearch, retryAfterMs, userAgent, } from "./hardcover.js";
+import { GRAPHQL_URL, ProviderFailure, authorization, groupsFromPlacement, hardcoverId, planEditions, planLookup, planSearch, recordsFromLookup, recordsFromSearch, retryAfterMs, userAgent, } from "./hardcover.js";
+import { booksFromMatch, datesMutation, entriesFor, mutationAnswers, outcomesOf, planMatch, planShelf, planWrites, rowMutation, shelfFromBody, } from "./personal.js";
 /** Longest a request may take before it is abandoned, in milliseconds (Hardcover stops queries at 30 s). */
 export const REQUEST_TIMEOUT_MS = 32_000;
 /**
@@ -163,4 +164,59 @@ export async function editions(options, params) {
     if (plan.graphql === undefined)
         return { groups: [] };
     return { groups: groupsFromPlacement(await post(options, plan.graphql), plan) };
+}
+/**
+ * Reads the patron's Hardcover state for the asked titles: one request
+ * places the titles that name no book yet, one reads the patron's rows.
+ *
+ * @param options - How to reach Hardcover, as the patron's account.
+ * @param titles - The titles, with their identifiers and references.
+ * @returns One entry per title Hardcover placed.
+ * @throws {ProviderFailure} When a request fails.
+ */
+export async function readPersonal(options, titles) {
+    const plan = planMatch(titles);
+    const placed = plan.graphql === undefined ? undefined : await post(options, plan.graphql);
+    const books = booksFromMatch(placed, plan);
+    const ids = [...new Set(books.values())];
+    const shelf = ids.length === 0 ? new Map() : shelfFromBody(await post(options, planShelf(ids)));
+    return entriesFor(titles, books, shelf);
+}
+/**
+ * Saves the patron's changes on Hardcover: one request reads their rows,
+ * one adds, changes or removes rows, and one sets reading dates.
+ *
+ * @param options - How to reach Hardcover, as the patron's account.
+ * @param changes - The host's changes.
+ * @param today - Today, `YYYY-MM-DD`.
+ * @returns One outcome per change.
+ * @throws {ProviderFailure} When a request fails; the host retries every
+ *   change of the call.
+ */
+export async function writePersonal(options, changes, today) {
+    const ids = [
+        ...new Set(changes
+            .map((change) => hardcoverId(change.entry.storeRef ?? ""))
+            .filter((id) => id !== undefined)),
+    ];
+    const shelf = ids.length === 0 ? new Map() : shelfFromBody(await post(options, planShelf(ids)));
+    const { steps, refused } = planWrites(changes, shelf, today);
+    const rowRequest = rowMutation(steps);
+    const rows = rowRequest === undefined
+        ? new Map()
+        : mutationAnswers(await post(options, rowRequest), "r", steps.length);
+    // The row each step's dates go under: the one just added, or the one
+    // already there.
+    const rowIds = new Map();
+    steps.forEach((step, n) => {
+        const added = step.row.kind === "insert" ? rows.get(n)?.id : undefined;
+        const id = added ?? shelf.get(step.bookId)?.id;
+        if (id !== undefined)
+            rowIds.set(step.bookId, id);
+    });
+    const datesRequest = datesMutation(steps, rowIds);
+    const dates = datesRequest === undefined
+        ? new Map()
+        : mutationAnswers(await post(options, datesRequest), "d", steps.length);
+    return [...refused, ...outcomesOf(steps, rows, dates, datesRequest !== undefined)];
 }

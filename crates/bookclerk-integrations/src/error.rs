@@ -77,3 +77,12 @@ impl IntegrationError {
         }
     }
 }
+
+impl From<bookclerk_library::KeyError> for IntegrationError {
+    /// Wraps a key or sealing failure as the library error it converts to,
+    /// so `?` on `bookclerk_library::master_key` and `token_hash` calls keeps
+    /// the same variant and message.
+    fn from(err: bookclerk_library::KeyError) -> Self {
+        Self::Library(err.into())
+    }
+}

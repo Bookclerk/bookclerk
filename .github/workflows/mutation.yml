@@ -103,7 +103,7 @@ jobs:
 
       - name: Install cargo-nextest and cargo-mutants
         if: steps.diff.outputs.rust == 'true'
-        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-nextest@${{ steps.pins.outputs.cargo-nextest }},cargo-mutants@27.1.0
 
@@ -111,14 +111,19 @@ jobs:
         if: steps.diff.outputs.rust == 'true'
         uses: ./.github/actions/install-capnproto
 
-      # Its own cache: mutant builds cap lints and build incrementally, so
-      # CI's `debug` cache would not match.
+      # Its own cache: mutant builds cap lints, so CI's `debug` cache would
+      # not match. It holds the dependencies of the test prerequisites below,
+      # whose builds report their units; cargo-mutants runs Cargo itself and
+      # reports none, so it compiles what only the tests need.
       - name: Cache cargo
+        id: cargo-cache
         if: steps.diff.outputs.rust == 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        uses: ./.github/actions/cargo-cache
         with:
-          shared-key: mutants
-          cache-on-failure: true
+          name: mutants
+          plan-files: .github/workflows/mutation.yml
+          build-only: "false"
+          save: "true"
 
       # The mutant builds fill the target directory as the night goes on, and
       # a runner whose disk fills up loses contact with GitHub, taking the
@@ -183,7 +188,7 @@ jobs:
         if: steps.diff.outputs.rust == 'true'
         env:
           # Each mutant rebuilds only what it changed. Set on the step:
-          # rust-cache exports CARGO_INCREMENTAL=0 for the rest of the job.
+          # the cache step exports CARGO_INCREMENTAL=0 for the rest of the job.
           CARGO_INCREMENTAL: "1"
           # Stop below this much free disk (target directory) or available
           # memory, in MiB. Memory must stay low for two checks in a row, so
@@ -214,7 +219,7 @@ jobs:
           elif sudo mkdir -p "$cgroup" \
             && echo "$((cap * 1024 * 1024))" | sudo tee "$cgroup/memory.max" >/dev/null \
             && echo 0 | sudo tee "$cgroup/memory.swap.max" >/dev/null; then
-            echo "::notice::cargo-mutants runs in a cgroup capped at ${cap} MiB of ${total} MiB"
+            echo "cargo-mutants runs in a cgroup capped at ${cap} MiB of ${total} MiB"
           else
             echo "::warning::Could not cap cargo-mutants' memory; running uncapped"
             cgroup=""
@@ -239,7 +244,7 @@ jobs:
             memory=$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo)
             checks=$((checks + 1))
             if [ $((checks % 40)) -eq 0 ]; then
-              echo "::notice::Watchdog: ${disk:-?} MiB disk free, ${memory:-?} MiB memory available"
+              echo "Watchdog: ${disk:-?} MiB disk free, ${memory:-?} MiB memory available"
             fi
             if [ -n "$disk" ] && [ "$disk" -lt "$MIN_FREE_DISK_MIB" ]; then
               reason=low-disk
@@ -346,6 +351,15 @@ jobs:
           path: ${{ runner.temp }}/issue/rust.md
           if-no-files-found: ignore
           retention-days: 7
+
+      # Last: prune the dependency cache to what the prerequisites' builds
+      # reported, then save it (docs/contributing/ci.md#caches).
+      - name: Save the cargo cache
+        if: steps.cargo-cache.outputs.save == 'true'
+        uses: ./.github/actions/cargo-cache-save
+        with:
+          key: ${{ steps.cargo-cache.outputs.key }}
+          paths: ${{ steps.cargo-cache.outputs.paths }}
 
   issue:
     needs: rust

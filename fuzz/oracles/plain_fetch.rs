@@ -97,6 +97,7 @@ type ReplyFields = (
     Option<String>,
     Option<Vec<u8>>,
     ChapterKind,
+    (u64, u64),
 );
 
 /// The comparable fields of `fetch`.
@@ -123,6 +124,7 @@ fn fields(fetch: &PlainFetch) -> ReplyFields {
         fetch.pdf_url.clone(),
         fetch.refreshed_credentials.clone(),
         fetch.chapter_kind,
+        (fetch.lead_in_cut_ms, fetch.tail_cut_ms),
     )
 }
 

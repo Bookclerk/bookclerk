@@ -245,8 +245,8 @@ pub fn qr_svg(otpauth: &str) -> Result<String, StatusCode> {
 ///
 /// # Errors
 ///
-/// 401 when nobody is signed in, 500 when the user cannot be read, and
-/// the session-check 503 when the session could not be checked.
+/// 401 when nobody is signed in or the user is gone, and the session-check
+/// 503 when the session or its user could not be read.
 #[doc(hidden)]
 pub async fn require_user(
     state: &AppState,
@@ -258,7 +258,7 @@ pub async fn require_user(
     Ok(library
         .get_user(user_id)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| CallerRefusal::SessionCheckUnavailable)?
         .ok_or(StatusCode::UNAUTHORIZED)?)
 }
 
@@ -436,7 +436,7 @@ pub struct EnrollFinish {
         (status = 400, description = "No enrollment is pending; start one first."),
         (status = 401, description = "The caller is not signed in (the standard error body), or the code is wrong (`invalid_code`).", body = crate::http_error::ErrorJson, examples(
             ("invalid_code" = (summary = "The code is wrong.", value = json!({"error": "invalid_code", "message": "Invalid authenticator code.", "status": 401}))),
-            ("not_signed_in" = (summary = "The caller is not signed in.", value = json!({"error": "unauthorized", "message": "Operator authentication is required. Sign in with your operator token.", "status": 401}))),
+            ("not_signed_in" = (summary = "The caller is not signed in.", value = json!({"error": "unauthorized", "message": "Sign in to use this, or check the credentials you sent.", "status": 401}))),
         )),
         (status = 409, description = "TOTP is already on."),
         (status = 500, description = "The pending secret could not be read, or the enrollment could not be confirmed."),
@@ -540,7 +540,7 @@ pub struct LoginVerify {
         (status = 200, description = "Signed in; the response sets the portal session cookie.", body = crate::auth::PortalSessionIssued),
         (status = 401, description = "The challenge is unknown or expired, TOTP is off for the user, or the code is wrong (`invalid_code`); or the challenged user no longer exists (the standard error body).", body = crate::http_error::ErrorJson, examples(
             ("invalid_code" = (summary = "The challenge or code is not accepted.", value = json!({"error": "invalid_code", "message": "Invalid authenticator code.", "status": 401}))),
-            ("user_gone" = (summary = "The challenged user no longer exists.", value = json!({"error": "unauthorized", "message": "Operator authentication is required. Sign in with your operator token.", "status": 401}))),
+            ("user_gone" = (summary = "The challenged user no longer exists.", value = json!({"error": "unauthorized", "message": "Sign in to use this, or check the credentials you sent.", "status": 401}))),
         )),
         (status = 429, description = "Too many failed attempts from this client; try later."),
         (status = 500, description = "The user or secret could not be read, or the session could not be stored."),

@@ -16,8 +16,8 @@ use axum::Json;
 use axum::Router;
 use bookclerk_config::trace_context::TraceParent;
 use bookclerk_config::{Config, ListenAddrs};
+use bookclerk_control_plane::{AdminControl, ScanRequester};
 use bookclerk_integrations::{portal_spa_routes, PortalState};
-use bookclerk_library::control_plane::{AdminControl, ScanRequester};
 use bookclerk_library::{
     hash_token, ClaimTicketRecord, JobRecord, JobTrigger, LibraryError, LibraryStore, QueueWisher,
     RequestStatus, TitleRequestRecord,
@@ -69,7 +69,7 @@ struct InviteQuery {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// Why `GET /invite` must not render the accept-invite SPA.
-enum InviteLinkError {
+pub enum InviteLinkError {
     /// `?ticket=` missing or blank.
     MissingTicket,
     /// Unknown token (never issued).
@@ -111,7 +111,7 @@ impl InviteLinkError {
 /// # Returns
 ///
 /// `Some` when the accept-invite page must not be served.
-fn invite_link_error(
+pub fn invite_link_error(
     ticket: Option<&str>,
     record: Option<&ClaimTicketRecord>,
     now: DateTime<Utc>,
@@ -171,7 +171,7 @@ async fn invite_page(
 /// # Returns
 ///
 /// HTML document, or 404 when the file is missing.
-async fn serve_invite_spa(index: &Path) -> Response {
+pub async fn serve_invite_spa(index: &Path) -> Response {
     match tokio::fs::read(index).await {
         Ok(bytes) if !bytes.is_empty() => (
             [
@@ -274,96 +274,96 @@ struct StatusResponse {
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 /// Outbox delivery counts for `GET /api/status`.
-struct EventQueueStatus {
+pub struct EventQueueStatus {
     /// Pending deliveries without a suspend checkpoint.
     #[schema(example = 3)]
-    pending: i64,
+    pub pending: i64,
     /// Currently claimed deliveries.
     #[schema(example = 1)]
-    running: i64,
+    pub running: i64,
     /// Pending deliveries parked with a checkpoint.
     #[schema(example = 0)]
-    suspended: i64,
+    pub suspended: i64,
     /// Dead-lettered deliveries.
     #[schema(example = 0)]
-    dead_letter: i64,
+    pub dead_letter: i64,
     /// Successfully acked deliveries.
     #[schema(example = 1284)]
-    acked: i64,
+    pub acked: i64,
     /// Age in seconds of the oldest pending delivery, when any exist.
     #[schema(example = 12)]
-    oldest_pending_age_secs: Option<i64>,
+    pub oldest_pending_age_secs: Option<i64>,
     /// Durable retry outcomes (including reclaim-as-retry).
     #[schema(example = 7)]
-    retries_total: i64,
+    pub retries_total: i64,
     /// Durable suspend outcomes.
     #[schema(example = 2)]
-    suspensions_total: i64,
+    pub suspensions_total: i64,
     /// Durable transitions into `dead_letter`.
     #[schema(example = 0)]
-    dead_letters_total: i64,
+    pub dead_letters_total: i64,
     /// Average first-dispatch latency in milliseconds, when sampled.
     #[schema(example = 140)]
-    dispatch_latency_ms_avg: Option<i64>,
+    pub dispatch_latency_ms_avg: Option<i64>,
     /// Average `onEvent` handler duration in milliseconds, when sampled.
     #[schema(example = 860)]
-    handler_latency_ms_avg: Option<i64>,
+    pub handler_latency_ms_avg: Option<i64>,
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 /// One `config.toml` key/value pair from a settings PATCH.
-struct SettingsUpdate {
+pub struct SettingsUpdate {
     /// Dotted config key; rejected unless it passes the settings allowlist.
     #[schema(example = "library.auto_acquire")]
-    key: String,
+    pub key: String,
     /// Raw string value, normalized before it is written.
     #[schema(example = "false")]
-    value: String,
+    pub value: String,
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 /// Body for `PATCH /api/settings`.
-struct PatchSettingsRequest {
+pub struct PatchSettingsRequest {
     /// Key/value pairs to validate, persist, and reload.
-    settings: Vec<SettingsUpdate>,
+    pub settings: Vec<SettingsUpdate>,
     /// `core.output` document revision the client read (`output_revision` in
     /// `GET /api/settings`). When set and stale, an `output.*` update is
     /// rejected with 409.
     #[serde(default)]
     #[schema(example = 7)]
-    expected_output_revision: Option<i64>,
+    pub expected_output_revision: Option<i64>,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 /// One selectable value for a Settings dropdown.
-struct PluginSettingChoice {
+pub struct PluginSettingChoice {
     /// Stored config value; empty string means use the plugin default.
     #[schema(example = "m4b")]
-    value: String,
+    pub value: String,
     /// Operator-facing choice caption.
     #[schema(example = "M4B")]
-    label: String,
+    pub label: String,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 /// One editable setting shown in the Settings UI.
-struct PluginSettingOption {
+pub struct PluginSettingOption {
     /// Dotted `config.toml` key for this option.
     #[schema(example = "container")]
-    key: String,
+    pub key: String,
     /// Operator-facing field caption.
     #[schema(example = "Container")]
     label: String,
     /// Current string form of the setting.
     #[schema(example = "m4b")]
-    value: String,
+    pub value: String,
     /// UI widget hint (`boolean`, `string`, `number`, `secret`, or
     /// `table`).
     #[schema(example = "string")]
-    value_type: String,
+    pub value_type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     /// Optional dropdown values; omitted for free-form fields.
-    choices: Option<Vec<PluginSettingChoice>>,
+    pub choices: Option<Vec<PluginSettingChoice>>,
     /// True for a `secret` setting: `value` is never the stored value.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     #[schema(example = false)]
@@ -459,7 +459,7 @@ struct OfferedModelView {
 
 /// The models a model plugin offers, as this node has them.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-struct PluginModelsView {
+pub struct PluginModelsView {
     /// Key of the instance setting that chooses the model.
     #[schema(example = "model")]
     setting: String,
@@ -518,7 +518,7 @@ impl From<bookclerk_plugin_host::PluginModels> for PluginModelsView {
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 /// Settings UI group for one discovered or loaded plugin.
-struct PluginSettingsGroup {
+pub struct PluginSettingsGroup {
     /// Plugin id (`audible`, `sqlite`, and similar).
     #[schema(example = "libro")]
     id: String,
@@ -541,7 +541,7 @@ struct PluginSettingsGroup {
     )]
     logo: Option<String>,
     /// Editable options for this plugin, including `.enabled`.
-    settings: Vec<PluginSettingOption>,
+    pub settings: Vec<PluginSettingOption>,
     /// Plugin instance this group edits; absent for a bootstrap database adapter.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b")]
@@ -588,14 +588,14 @@ struct PluginSettingsGroup {
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 /// Settings page payload: file values, effective runtime, and plugin groups.
-struct SettingsResponse {
+pub struct SettingsResponse {
     /// Values as written in config.toml (and env overlays), plus `output.*`
     /// from the `core.output` database document.
     #[schema(example = json!({"daemon.auth.enabled": "true", "daemon.listen": "127.0.0.1:8787,[::1]:8787", "library.auto_acquire": "false"}))]
-    settings: std::collections::BTreeMap<String, String>,
+    pub settings: std::collections::BTreeMap<String, String>,
     /// Runtime-effective values after the last successful reload (auth, plugins).
     #[schema(example = json!({"daemon.auth.enabled": "true", "daemon.listen": "127.0.0.1:8787,[::1]:8787", "library.auto_acquire": "false"}))]
-    effective: std::collections::BTreeMap<String, String>,
+    pub effective: std::collections::BTreeMap<String, String>,
     /// Per-plugin setting groups rendered by the Settings UI.
     plugins: Vec<PluginSettingsGroup>,
     /// Host max jail CPU in cores (2 d.p.; equals logical CPU count).
@@ -611,7 +611,7 @@ struct SettingsResponse {
     /// which lags the document until the host's next wakeup.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = 7)]
-    output_revision: Option<i64>,
+    pub output_revision: Option<i64>,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -686,7 +686,7 @@ struct PluginConsentLimits {
 /// Operator-facing grant JSON: CPU as cores (not Spec percent).
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
-struct PluginGrantView {
+pub struct PluginGrantView {
     /// Canonical provenance-qualified PluginKey.
     #[schema(example = "platform:bookclerk/bookclerk-plugin-source-libro#libro")]
     plugin_key: String,
@@ -772,7 +772,7 @@ struct PluginGrantView {
     /// plugin. The plugin never sees these.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     #[schema(example = json!({"~/.aws": "/mnt/secrets/aws"}))]
-    host_file_targets: BTreeMap<String, String>,
+    pub host_file_targets: BTreeMap<String, String>,
     /// Where the operator mapped each approved `bucket:<BINDING>` binding:
     /// binding name to a storage destination (plugin instance id) and the
     /// prefix inside it the plugin is confined to.
@@ -823,7 +823,7 @@ struct PluginGrantView {
 /// Operator-facing TCP grant (`host` + `ports`).
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
-struct TcpGrantView {
+pub struct TcpGrantView {
     /// Hostname or `*.` wildcard.
     #[schema(example = "*.libro.fm")]
     host: String,
@@ -843,7 +843,7 @@ impl From<&bookclerk_plugin_host::TcpGrant> for TcpGrantView {
 
 impl PluginGrantView {
     /// Projects a stored grant into operator-facing camelCase JSON, converting CPU percent to cores.
-    fn from_grant(grant: &PluginGrant) -> Self {
+    pub fn from_grant(grant: &PluginGrant) -> Self {
         Self {
             plugin_key: grant.plugin_key.clone(),
             plugin_id: grant.plugin_id.clone(),
@@ -902,7 +902,7 @@ impl PluginGrantView {
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 /// Consent dialog payload for one plugin.
-struct PluginConsentResponse {
+pub struct PluginConsentResponse {
     /// Plugin id whose grant is being reviewed.
     #[schema(example = "libro")]
     plugin_id: String,
@@ -956,14 +956,14 @@ struct PluginConsentResponse {
 /// prefix inside it.
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct BucketTargetView {
+pub struct BucketTargetView {
     /// Plugin instance id of the storage destination.
     #[schema(example = "3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b")]
-    destination: String,
+    pub destination: String,
     /// Prefix inside the destination; the plugin sees only the objects
     /// under it. Never empty; stored with a trailing `/`.
     #[schema(example = "observability/", min_length = 1, max_length = 512)]
-    prefix: String,
+    pub prefix: String,
 }
 
 impl From<&bookclerk_plugin_host::BucketTarget> for BucketTargetView {
@@ -1035,13 +1035,13 @@ struct PluginSettingDestinationView {
 /// A setting destination the operator approves.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
-struct PluginSettingDestinationApproval {
+pub struct PluginSettingDestinationApproval {
     /// The setting key.
     #[schema(example = "server_url")]
-    setting: String,
+    pub setting: String,
     /// The destination exactly as the consent response shows it.
     #[schema(example = "http://abs.home.lan:13378")]
-    destination: String,
+    pub destination: String,
 }
 
 /// The difference between a plugin's request and its stored grant.
@@ -1080,45 +1080,45 @@ impl From<&bookclerk_plugin_host::PendingStructural> for PluginConsentPending {
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 /// Body for `POST /api/plugins/{id}/consent`.
-struct PluginConsentApproveRequest {
+pub struct PluginConsentApproveRequest {
     /// Must be true; a false value is rejected with 400.
     #[schema(example = true)]
-    approve: bool,
+    pub approve: bool,
     #[serde(default)]
     /// Optional operator overrides applied on top of the manifest request.
-    grant: Option<PluginGrantOverride>,
+    pub grant: Option<PluginGrantOverride>,
     #[serde(default)]
     /// Setting destinations to approve, from the response's
     /// `setting_destinations`. An approved destination stays approved while
     /// a setting still names it; one left out stays pending, and one no
     /// setting names any more is withdrawn.
-    setting_destinations: Vec<PluginSettingDestinationApproval>,
+    pub setting_destinations: Vec<PluginSettingDestinationApproval>,
 }
 
 #[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 /// Operator-supplied grant fields that replace matching request values.
-struct PluginGrantOverride {
+pub struct PluginGrantOverride {
     /// Override egress mode (`deny` or `outbound`) when set.
     #[schema(example = "outbound")]
-    network_mode: Option<String>,
+    pub network_mode: Option<String>,
     /// Override approved hostnames when set.
     #[schema(example = json!(["*.libro.fm", "api.libro.fm"]))]
-    domains: Option<Vec<String>>,
+    pub domains: Option<Vec<String>>,
     /// Override raw TCP grants when set.
-    tcp: Option<Vec<TcpGrantView>>,
+    pub tcp: Option<Vec<TcpGrantView>>,
     /// Override address-space CIDRs when set.
     #[schema(example = json!(["203.0.113.0/24"]))]
-    address_cidrs: Option<Vec<String>>,
+    pub address_cidrs: Option<Vec<String>>,
     /// Override undeclared-public-redirect permission when set.
     #[schema(example = false)]
-    allow_undeclared_public_redirects: Option<bool>,
+    pub allow_undeclared_public_redirects: Option<bool>,
     /// Override the hosts that keep the plugin's own `User-Agent` when set.
     ///
     /// Each entry must be one the request lists; leaving one out sends the
     /// host's agent there instead.
     #[schema(example = json!(["*.libro.fm"]))]
-    own_user_agent_hosts: Option<Vec<String>>,
+    pub own_user_agent_hosts: Option<Vec<String>>,
     /// Override approved bindings when set.
     ///
     /// Entries are host binding names (`config`, `secrets`, `plugin_kv`,
@@ -1127,47 +1127,47 @@ struct PluginGrantOverride {
     /// `cron:<schedule>`). A manifest token must match one in the request
     /// exactly; leaving one out narrows the grant.
     #[schema(example = json!(["config", "secrets", "queue:NOTIFY", "queue_consumer:jobs"]))]
-    bindings: Option<Vec<String>>,
+    pub bindings: Option<Vec<String>>,
     /// Point approved `host_file:<path>` paths elsewhere when set: manifest
     /// path to an absolute path on the computer that runs the plugin, read
     /// in its place without the plugin knowing. An empty value reads the
     /// manifest path again. A target inside a protected folder is refused.
     /// Left out, the stored targets stay.
     #[schema(example = json!({"~/.aws": "/mnt/secrets/aws"}))]
-    host_file_targets: Option<BTreeMap<String, String>>,
+    pub host_file_targets: Option<BTreeMap<String, String>>,
     /// Map approved `bucket:<BINDING>` bindings when set: binding name to a
     /// storage destination (plugin instance id) and a non-empty prefix
     /// inside it. A binding left out is approved but not handed to the
     /// plugin. Left out, the stored targets stay for the bindings still
     /// approved.
     #[schema(example = json!({"FILES": {"destination": "3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b", "prefix": "observability/"}}))]
-    bucket_targets: Option<BTreeMap<String, BucketTargetView>>,
+    pub bucket_targets: Option<BTreeMap<String, BucketTargetView>>,
     /// Override compatibility flags when set.
     #[schema(example = json!(["nodejs_compat"]))]
-    compatibility_flags: Option<Vec<String>>,
+    pub compatibility_flags: Option<Vec<String>>,
     /// Override workerd CPU milliseconds when set.
     #[schema(example = 100)]
-    cpu_ms: Option<u32>,
+    pub cpu_ms: Option<u32>,
     /// Override workerd subrequest budget when set.
     #[schema(example = 100)]
-    subrequests: Option<u32>,
+    pub subrequests: Option<u32>,
     /// Override disk budget in mebibytes when set.
     #[schema(example = 512)]
-    disk_mib: Option<u32>,
+    pub disk_mib: Option<u32>,
     /// Override jail memory in mebibytes when set.
     #[schema(example = 1024)]
-    memory_mib: Option<u32>,
+    pub memory_mib: Option<u32>,
     /// Jail CPU in cores (2 d.p.); converted to Spec percent server-side.
     #[schema(example = 1.5)]
-    cpu_cores: Option<f64>,
+    pub cpu_cores: Option<f64>,
     /// Extra process/thread budget (native); ignored for workerd.
     #[schema(example = 8)]
-    extra_processes: Option<u32>,
+    pub extra_processes: Option<u32>,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 /// Generic mutation result with success flag, message, and optional job id.
-struct ActionResponse {
+pub struct ActionResponse {
     /// True when the action was accepted or completed.
     #[schema(example = true)]
     ok: bool,
@@ -1299,10 +1299,16 @@ struct DatabaseMigrateRequest {
 /// ([`documented_groups`]) reads the same groups, so a served route always
 /// has its spec entry and states the access that is enforced.
 ///
+/// Each feature crate registers its own routes (`route_groups` in its
+/// `routes` module); this function only composes them. The order is the
+/// document's path order and is fixed: by access (`access_rank`) first, then by
+/// crate in the order below, each group keeping its own route order; then
+/// the groups single modules register (`module_route_groups`).
+///
 /// # Returns
 ///
-/// The groups from this module and the auth, OIDC, passkey and TOTP modules.
-pub(crate) fn route_groups() -> Vec<RouteGroup> {
+/// The daemon's own groups and every feature crate's.
+pub fn route_groups() -> Vec<RouteGroup> {
     // Use `route_layer` (not `layer`) for auth, so auth never wraps the
     // router's fallback: `.layer(auth)` made unmatched paths, including `/`
     // when the GUI dist was missing, return a bare 401 instead of serving the
@@ -1315,24 +1321,61 @@ pub(crate) fn route_groups() -> Vec<RouteGroup> {
         RouteGroup::new(user_scoped_routes(), Access::OperatorOrUser),
         RouteGroup::new(shared_routes(), Access::OperatorOrPortal),
     ];
-    // OIDC authorization server (ABS / third-party user tokens).
-    groups.extend(crate::oidc::route_groups());
-    // Optional upstream OIDC/OAuth relying party (identity broker).
-    groups.extend(crate::oidc_rp::route_groups());
-    // WebAuthn passkeys (login + Owner elevate).
-    groups.extend(crate::passkeys::route_groups());
-    // TOTP MFA + host second-factor policy.
-    groups.extend(crate::totp::route_groups());
-    // Self-service password reset by account mail.
-    groups.extend(crate::password_reset::route_groups());
-    // Second-factor recovery codes.
-    groups.extend(crate::recovery_codes::route_groups());
-    groups.extend(crate::recovery::route_groups());
-    // The player API for audiobook apps (`/player`).
-    groups.extend(crate::player::route_groups());
-    // The library key's recovery copy (the desktop first run, Settings).
-    groups.extend(crate::master_key_recovery::route_groups());
+    groups.extend(bookclerkd_core::routes::route_groups());
+    groups.extend(bookclerkd_auth::routes::route_groups());
+    groups.extend(bookclerkd_works::routes::route_groups());
+    groups.extend(bookclerkd_media::routes::route_groups());
+    groups.extend(bookclerkd_link::routes::route_groups());
+    groups.extend(bookclerkd_node::routes::route_groups());
+    // Stable: groups of one access keep the crate order above.
+    groups.sort_by_key(|group| access_rank(group.access));
+    // The groups single modules register, after all of the above.
+    groups.extend(bookclerkd_auth::routes::module_route_groups());
+    groups.extend(bookclerkd_media::routes::module_route_groups());
     groups
+}
+
+/// Where a group's access puts it in the document's path order.
+///
+/// # Arguments
+///
+/// * `access` - Who the group admits.
+///
+/// # Returns
+///
+/// The rank: lower ranks come first.
+fn access_rank(access: Access) -> u8 {
+    match access {
+        Access::Public => 0,
+        Access::OperatorOrAdministrator => 1,
+        Access::Operator => 2,
+        Access::OperatorOrNodeOwner => 3,
+        Access::OperatorOrUser => 4,
+        Access::OperatorOrPortal => 5,
+        Access::OperatorOrOwner => 6,
+        Access::Player => 7,
+    }
+}
+
+#[cfg(test)]
+mod access_rank_tests {
+    use super::{access_rank, Access};
+
+    #[test]
+    fn every_access_has_its_own_rank_in_declared_order() {
+        let order = [
+            Access::Public,
+            Access::OperatorOrAdministrator,
+            Access::Operator,
+            Access::OperatorOrNodeOwner,
+            Access::OperatorOrUser,
+            Access::OperatorOrPortal,
+            Access::OperatorOrOwner,
+            Access::Player,
+        ];
+        let ranks: Vec<u8> = order.into_iter().map(access_rank).collect();
+        assert_eq!(ranks, (0..8).collect::<Vec<u8>>());
+    }
 }
 
 /// Routes for the operator or an Administrator (jobs, events, queues, legacy aliases).
@@ -1356,7 +1399,6 @@ fn operator_or_admin_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(legacy_cancel_job))
         .routes(routes!(trigger_integration_scan))
         .routes(routes!(status))
-        .routes(routes!(crate::media_capabilities::media_capabilities))
         .routes(routes!(trigger_convert))
         .routes(routes!(list_jobs))
         .routes(routes!(cancel_job))
@@ -1376,7 +1418,7 @@ fn operator_or_admin_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(crate::observability_query::get_observability_trace))
 }
 
-/// Routes for the operator alone (configuration, plugins, library consents, joining a library).
+/// Routes for the operator alone (configuration, plugins, settings, diagnostics, database migration).
 ///
 /// Kept out of line so the optimizer works on one group at a time: inlined
 /// together, the whole route table is a single function that the
@@ -1440,11 +1482,6 @@ fn operator_only_routes() -> OpenApiRouter<Arc<AppState>> {
         ))
         .routes(routes!(crate::config_authority::put_node_labels))
         .routes(routes!(crate::config_authority::put_node_owner))
-        // The library's public address: the operator (or an elevated Owner).
-        .routes(routes!(
-            crate::ingress::get_ingress,
-            crate::ingress::post_ingress
-        ))
         .routes(routes!(
             crate::plugin_installs::get_plugins,
             crate::plugin_installs::post_plugin_install
@@ -1455,22 +1492,6 @@ fn operator_only_routes() -> OpenApiRouter<Arc<AppState>> {
         ))
         .routes(routes!(crate::plugin_installs::put_active_version))
         .routes(routes!(crate::plugin_installs::approve_plugin_version))
-        .routes(routes!(crate::library_link::api::get_library_consents))
-        .routes(routes!(crate::library_link::api::post_library_scan))
-        .routes(routes!(crate::library_link::api::post_library_jobs))
-        .routes(routes!(
-            crate::library_link::api::post_library_consent_approve
-        ))
-        .routes(routes!(
-            crate::library_link::api::post_library_consent_revoke
-        ))
-        // Join a library / Leave library (the welcome screen and wizard).
-        .routes(routes!(crate::library_link::join::get_join_status))
-        .routes(routes!(crate::library_link::join::post_join_inspect))
-        .routes(routes!(crate::library_link::join::post_join_start))
-        .routes(routes!(crate::library_link::join::post_join_callback))
-        .routes(routes!(crate::library_link::join::post_join_invite))
-        .routes(routes!(crate::library_link::join::post_join_leave))
         .routes(routes!(get_settings, patch_settings))
         .routes(routes!(get_diagnostics_reports))
         .routes(routes!(
@@ -1480,8 +1501,6 @@ fn operator_only_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(get_plugin_consent, post_plugin_consent))
         .routes(routes!(get_plugin_logo))
         .routes(routes!(migrate_database))
-        .routes(routes!(auth::impersonate, auth::impersonate_end))
-        .routes(routes!(auth::elevate_end))
 }
 
 /// Node administration routes: operators see and edit every node; a node owner sees and edits only theirs.
@@ -1506,7 +1525,7 @@ fn node_admin_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(crate::config_authority::get_library_status))
 }
 
-/// Routes any signed-in user calls for themselves (enrollment links, branch and client consents, branch settings).
+/// Routes any signed-in user calls (scans and acquires).
 ///
 /// Kept out of line so the optimizer works on one group at a time: inlined
 /// together, the whole route table is a single function that the
@@ -1515,8 +1534,6 @@ fn node_admin_routes() -> OpenApiRouter<Arc<AppState>> {
 /// # Returns
 ///
 /// The group's routes, without auth layers (see [`route_groups`]).
-// Branch enrollment links: any signed-in user acts for themselves; the
-// library lets the operator or an Owner act for others.
 #[inline(never)]
 fn user_scoped_routes() -> OpenApiRouter<Arc<AppState>> {
     OpenApiRouter::new()
@@ -1524,156 +1541,9 @@ fn user_scoped_routes() -> OpenApiRouter<Arc<AppState>> {
         // Member to the store accounts linked to them.
         .routes(routes!(trigger_scan))
         .routes(routes!(trigger_acquire))
-        // Notifications: what is sent where, and the delivery log. The
-        // handlers admit only the operator, an Owner or an Administrator.
-        .routes(routes!(crate::notifications_api::get_catalog))
-        .routes(routes!(
-            crate::notifications_api::list_channels,
-            crate::notifications_api::post_channel
-        ))
-        .routes(routes!(
-            crate::notifications_api::patch_channel,
-            crate::notifications_api::delete_channel
-        ))
-        .routes(routes!(crate::notifications_api::post_channel_resume))
-        .routes(routes!(crate::notifications_api::post_channel_test))
-        .routes(routes!(
-            crate::notifications_api::post_notifier_deliverability
-        ))
-        .routes(routes!(crate::notifications_api::get_routes))
-        .routes(routes!(crate::notifications_api::put_routes))
-        .routes(routes!(crate::notifications_api::get_offers))
-        .routes(routes!(crate::notifications_api::put_offers))
-        .routes(routes!(crate::notifications_api::list_deliveries))
-        .routes(routes!(
-            crate::account_mail::get_account_mail,
-            crate::account_mail::put_account_mail
-        ))
-        .routes(routes!(crate::account_mail::post_account_mail_test))
-        .routes(routes!(crate::account_mail::post_my_email_verification))
-        // A user's own notification settings and inbox.
-        .routes(routes!(crate::notifications_api::get_my_settings))
-        .routes(routes!(
-            crate::notifications_api::put_my_choice,
-            crate::notifications_api::delete_my_choice
-        ))
-        .routes(routes!(crate::notifications_api::post_my_destination))
-        .routes(routes!(crate::notifications_api::delete_my_destination))
-        .routes(routes!(
-            crate::notifications_api::post_my_destination_resume
-        ))
-        .routes(routes!(crate::notifications_api::get_my_inbox))
-        .routes(routes!(crate::notifications_api::post_my_inbox_read))
-        // How listings resolve: the handlers admit only the operator, an
-        // Owner or an Administrator.
-        .routes(routes!(
-            crate::library_overrides::put_listing_pin,
-            crate::library_overrides::delete_listing_pin
-        ))
-        .routes(routes!(crate::library_overrides::list_conflicts))
-        .routes(routes!(crate::library_chapters::list_chapter_claims))
-        .routes(routes!(crate::library_chapters::post_chapter_realign))
-        .routes(routes!(
-            crate::library_chapters::put_edition_chapters,
-            crate::library_chapters::delete_edition_chapters
-        ))
-        .routes(routes!(
-            crate::library_chapters::put_chapter_pin,
-            crate::library_chapters::delete_chapter_pin
-        ))
-        .routes(routes!(crate::library_overrides::post_work_split))
-        // Library tags: the handlers admit only the operator, an Owner or
-        // an Administrator.
-        .routes(routes!(
-            crate::work_tags::get_work_tags,
-            crate::work_tags::put_work_tags
-        ))
-        .routes(routes!(
-            crate::collections::get_collections,
-            crate::collections::put_collections
-        ))
-        .routes(routes!(
-            crate::node_api::get_node_invites,
-            crate::node_api::post_node_invite
-        ))
-        .routes(routes!(crate::node_api::delete_node_invite))
-        // A branch's sign-in consent ("Let <branch> join <library> as
-        // yours?"): a signed-in user, never the operator alone.
-        .routes(routes!(
-            crate::node_api::branch::get_branch_consent,
-            crate::node_api::branch::post_branch_consent
-        ))
-        // A shared branch consent's fresh passkey step (an Owner with a passkey).
-        .routes(routes!(
-            crate::node_api::branch::post_branch_consent_step_up
-        ))
-        // A clerk sign-in's consent ("Let <clerk> show your books from
-        // <library>?"): a signed-in user, never the operator alone.
-        .routes(routes!(
-            crate::node_api::clerk::get_clerk_consent,
-            crate::node_api::clerk::post_clerk_consent
-        ))
-        // Settings → Branches: the library's join settings (operator or
-        // Owner; the handler checks).
-        .routes(routes!(
-            crate::node_api::branch::get_branches,
-            crate::node_api::branch::put_branches
-        ))
-        .routes(routes!(crate::node_api::branch::post_remove_branch_titles))
-        .routes(routes!(crate::node_api::branch::put_branch_members_books))
-        // Settings → Library's two sharing settings on a branch (operator
-        // or Owner; the handler checks).
-        .routes(routes!(
-            crate::library_link::join::get_join_sharing,
-            crate::library_link::join::post_join_sharing
-        ))
-        // The window view on a branch (operator or Owner; the handler
-        // checks).
-        .routes(routes!(crate::library_link::join::get_join_window))
-        // Library cards: signing in to a library as a clerk (operator or
-        // Owner; the handlers check).
-        .routes(routes!(crate::clerk_link::api::get_clerk_cards))
-        .routes(routes!(crate::clerk_link::api::post_clerk_inspect))
-        .routes(routes!(crate::clerk_link::api::post_clerk_start))
-        .routes(routes!(crate::clerk_link::api::post_clerk_callback))
-        .routes(routes!(crate::clerk_link::api::post_clerk_sign_out))
-        .routes(routes!(crate::clerk_link::requests::post_clerk_request))
-        // Linked libraries: a patron's own links to their accounts on the
-        // libraries this branch joined (the signed-in patron; the
-        // handlers check).
-        .routes(routes!(crate::clerk_link::patrons::get_linked_libraries))
-        .routes(routes!(
-            crate::clerk_link::patrons::post_linked_library_start
-        ))
-        .routes(routes!(
-            crate::clerk_link::patrons::post_linked_library_callback
-        ))
-        .routes(routes!(
-            crate::clerk_link::patrons::post_linked_library_unlink
-        ))
-        // Store connections across linked libraries: the branch's person
-        // only (the handler checks).
-        .routes(routes!(
-            crate::library_link::connections::post_join_connections
-        ))
-        .routes(routes!(
-            crate::library_link::connections::post_join_connections_disconnect
-        ))
-        // Settings → Library's job cap on a branch (operator or Owner; the
-        // handler checks).
-        .routes(routes!(crate::library_link::join::post_join_capacity))
-        // The library lets the operator or an Owner revoke any host and
-        // anyone else only the hosts they own.
-        .routes(routes!(crate::node_api::delete_node_credential))
-        // Any user reads the switch; the handler lets only the operator or
-        // an active Owner change it.
-        .routes(routes!(
-            crate::node_api::get_branch_enrollment,
-            crate::node_api::put_branch_enrollment
-        ))
 }
 
-/// Routes for the operator or any signed-in patron (works, covers, wishlist, sessions, profile).
+/// Routes for the operator or any signed-in patron (Discover, wishlist, request queue, preferences).
 ///
 /// Kept out of line so the optimizer works on one group at a time: inlined
 /// together, the whole route table is a single function that the
@@ -1685,62 +1555,6 @@ fn user_scoped_routes() -> OpenApiRouter<Arc<AppState>> {
 #[inline(never)]
 fn shared_routes() -> OpenApiRouter<Arc<AppState>> {
     OpenApiRouter::new()
-        .routes(routes!(crate::library_works::list_works))
-        .routes(routes!(crate::library_meaning::get_meaning_status))
-        .routes(routes!(crate::library_meaning::list_similar_works))
-        .routes(routes!(crate::taste_radar::taste_radar))
-        .routes(routes!(
-            crate::my_taste::get_my_taste,
-            crate::my_taste::patch_my_taste
-        ))
-        .routes(routes!(crate::my_taste::patch_taste_axis))
-        .routes(routes!(
-            crate::my_taste::put_taste_exclusion,
-            crate::my_taste::delete_taste_exclusion
-        ))
-        .routes(routes!(crate::my_taste::reset_taste_choices))
-        .routes(routes!(crate::library_works::get_work))
-        .routes(routes!(crate::entity_pages::get_series_page))
-        .routes(routes!(crate::follows::list_follows))
-        .routes(routes!(
-            crate::follows::put_follow,
-            crate::follows::delete_follow
-        ))
-        .routes(routes!(crate::follows::wish_series))
-        .routes(routes!(crate::entity_pages::get_person_page))
-        .routes(routes!(crate::entity_pages::get_work_entities))
-        .routes(routes!(crate::entity_pages::browse_library_series))
-        .routes(routes!(crate::entity_pages::browse_library_authors))
-        .routes(routes!(crate::entity_pages::browse_library_narrators))
-        .routes(routes!(crate::library_works::put_work_state))
-        .routes(routes!(crate::library_works::list_facet_values))
-        .routes(routes!(crate::library_works::get_edition_cover))
-        .routes(routes!(crate::library_chapters::get_edition_chapters))
-        .routes(routes!(crate::playback::get_edition_playback))
-        .routes(routes!(crate::playback::post_session))
-        .routes(routes!(crate::playback::post_session_sync))
-        .routes(routes!(crate::playback::post_session_close))
-        .routes(routes!(crate::playback::get_session_track))
-        .routes(routes!(crate::playback::list_progress))
-        .routes(routes!(
-            crate::playback::put_progress,
-            crate::playback::delete_progress
-        ))
-        .routes(routes!(
-            crate::playback::list_edition_bookmarks,
-            crate::playback::post_edition_bookmark
-        ))
-        .routes(routes!(
-            crate::playback::put_bookmark,
-            crate::playback::delete_bookmark
-        ))
-        .routes(routes!(crate::covers::get_cover))
-        .routes(routes!(crate::covers::get_image))
-        .routes(routes!(crate::covers::get_gravatar))
-        .routes(routes!(crate::covers::get_store_icon))
-        .routes(routes!(crate::samples::get_edition_sample))
-        .routes(routes!(crate::samples::get_store_sample))
-        .routes(routes!(crate::samples::post_title_sample))
         .routes(routes!(discover_status))
         .routes(routes!(discover_refresh))
         .routes(routes!(discover_recommendations))
@@ -1754,35 +1568,7 @@ fn shared_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(list_wishlist, create_wishlist))
         .routes(routes!(delete_wishlist))
         .routes(routes!(list_request_queue))
-        .routes(routes!(crate::branch_requests::create_branch_request))
-        .routes(routes!(crate::download_requests::create_download_request))
-        .routes(routes!(auth::logout))
-        .routes(routes!(auth::list_sessions))
-        .routes(routes!(auth::revoke_session))
-        .routes(routes!(crate::profile::patch_profile))
-        .routes(routes!(
-            crate::profile::get_catalog_listing,
-            crate::profile::put_catalog_listing
-        ))
-        .routes(routes!(
-            crate::profile::put_avatar,
-            crate::profile::delete_avatar
-        ))
-        .routes(routes!(crate::profile::get_avatar))
         .routes(routes!(get_preferences, patch_preferences))
-        // Uploads: the handlers resolve the patron who holds the books, and
-        // the review list admits only an Administrator.
-        .routes(routes!(
-            crate::uploads::create_upload,
-            crate::uploads::list_uploads
-        ))
-        .routes(routes!(crate::uploads::list_upload_review))
-        .routes(routes!(
-            crate::uploads::get_upload,
-            crate::uploads::delete_upload
-        ))
-        .routes(routes!(crate::uploads::patch_upload_file))
-        .routes(routes!(crate::uploads::commit_upload))
 }
 
 /// Routes with no auth layer; each handler checks what it needs.
@@ -1794,61 +1580,9 @@ fn shared_routes() -> OpenApiRouter<Arc<AppState>> {
 /// # Returns
 ///
 /// The group's routes, without auth layers (see [`route_groups`]).
-// `/api/auth/me` stays public so the SPA bootstrap can probe session state
-// without a bare middleware 401 (which some browsers render as an error
-// document). The handler itself reports operator / portal / anonymous.
 #[inline(never)]
 fn public_routes() -> OpenApiRouter<Arc<AppState>> {
-    OpenApiRouter::new()
-        .routes(routes!(health))
-        .routes(routes!(auth::login))
-        .routes(routes!(auth::signin_methods))
-        .routes(routes!(auth::tray_handoff_prepare))
-        .routes(routes!(auth::tray_handoff))
-        // Direct loopback and the operator Bearer only; checked in the handler.
-        .routes(routes!(crate::local_wake::post_local_wake))
-        .routes(routes!(auth::me))
-        // The SPA's live socket checks Origin and the caller itself.
-        .routes(routes!(crate::live::get_live))
-        .routes(routes!(auth::elevate))
-        .routes(routes!(auth::bootstrap))
-        .routes(routes!(auth::password_login, auth::set_password))
-        // The link's token is the proof; no sign-in is needed.
-        .routes(routes!(crate::account_mail::post_verify_email))
-        // One-click unsubscribe: the token is the proof (RFC 8058).
-        .routes(routes!(
-            crate::unsubscribe::get_unsubscribe,
-            crate::unsubscribe::post_unsubscribe
-        ))
-        .routes(routes!(auth::list_users, auth::create_user))
-        .routes(routes!(auth::patch_user, auth::delete_user))
-        .routes(routes!(
-            crate::patron_scopes::get_default_scope,
-            crate::patron_scopes::put_default_scope
-        ))
-        .routes(routes!(
-            crate::patron_scopes::get_user_scope,
-            crate::patron_scopes::put_user_scope
-        ))
-        .routes(routes!(
-            crate::patron_scopes::get_default_controls,
-            crate::patron_scopes::patch_default_controls
-        ))
-        .routes(routes!(
-            crate::patron_scopes::get_user_controls,
-            crate::patron_scopes::patch_user_controls
-        ))
-        .routes(routes!(
-            crate::admin_controls::get_default_admin_controls,
-            crate::admin_controls::patch_default_admin_controls
-        ))
-        .routes(routes!(
-            crate::admin_controls::get_user_admin_controls,
-            crate::admin_controls::patch_user_admin_controls
-        ))
-        .routes(routes!(auth::create_user_claim_ticket))
-        .routes(routes!(auth::post_user_invite_email))
-        .routes(routes!(auth::reset_user_password))
+    OpenApiRouter::new().routes(routes!(health))
 }
 
 /// Wraps a route group in the auth middleware its access names.
@@ -1862,7 +1596,7 @@ fn public_routes() -> OpenApiRouter<Arc<AppState>> {
 /// # Returns
 ///
 /// The group with its auth layer on its routes only (`route_layer`).
-fn guarded(
+pub fn guarded(
     routes: OpenApiRouter<Arc<AppState>>,
     access: Access,
     state: &Arc<AppState>,
@@ -1915,7 +1649,7 @@ fn guarded(
 ///
 /// [`route_groups`], the node API, this document's own route and the
 /// Accounts (portal) routes nested at `/api/portal`.
-pub(crate) fn documented_groups() -> Vec<DocumentedGroup> {
+pub fn documented_groups() -> Vec<DocumentedGroup> {
     let mut out: Vec<DocumentedGroup> = route_groups()
         .into_iter()
         .map(|g| DocumentedGroup::new(g.routes, g.access))
@@ -2096,7 +1830,7 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
         .layer(middleware::from_fn(crate::cross_origin::apply));
     // Test builds compare every response with the OpenAPI document, after
     // the branding so the body compared is the one a client receives.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let app = app.layer(middleware::from_fn(crate::openapi_contract::check));
     app.layer(NormalizePathLayer::trim_trailing_slash())
         // Outside the trim: a sign-in page sees the path the browser sent.
@@ -2136,15 +1870,15 @@ const UNROUTED: &str = "(static or unmatched)";
 
 /// Latency, in milliseconds, from which a request an API route answered is
 /// logged as slow.
-const SLOW_ROUTED_MS: u64 = 1_000;
+pub const SLOW_ROUTED_MS: u64 = 1_000;
 
 /// Latency, in milliseconds, from which a static file or unmatched request is
 /// logged as slow. Higher than [`SLOW_ROUTED_MS`]: a starved machine serves
 /// files slowly without anything being wrong.
-const SLOW_UNROUTED_MS: u64 = 3_000;
+pub const SLOW_UNROUTED_MS: u64 = 3_000;
 
 /// Latency, in milliseconds, from which a request is logged at INFO.
-const NOTED_MS: u64 = 250;
+pub const NOTED_MS: u64 = 250;
 
 /// The route template a request matched (for example `/api/works/{id}`), or
 /// [`UNROUTED`]. The template carries no IDs, so it is what logs and
@@ -2162,15 +1896,15 @@ fn request_route(request: &Request) -> &str {
 
 /// How [`log_request_outcome`] reports one finished request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct RequestOutcome {
+pub struct RequestOutcome {
     /// Log a WARN "server error response" (a 5xx status).
-    server_error: bool,
+    pub server_error: bool,
     /// Log a WARN "slow response" on [`bookclerk_config::SLOW_TARGET`], which
     /// counts toward the `slow_burst` diagnostics trigger, not `warn_burst`.
-    slow: bool,
+    pub slow: bool,
     /// Log an INFO "request completed" (noticeably slow, not slow enough to
     /// warn).
-    noted: bool,
+    pub noted: bool,
 }
 
 impl RequestOutcome {
@@ -2182,7 +1916,7 @@ impl RequestOutcome {
     /// * `latency_ms` - Time from routing to the response, in milliseconds.
     /// * `routed` - Whether an API route matched (static files and unmatched
     ///   paths get the higher [`SLOW_UNROUTED_MS`]).
-    fn classify(status: StatusCode, latency_ms: u64, routed: bool) -> Self {
+    pub fn classify(status: StatusCode, latency_ms: u64, routed: bool) -> Self {
         let slow_after = if routed {
             SLOW_ROUTED_MS
         } else {
@@ -2200,7 +1934,7 @@ impl RequestOutcome {
 /// The root span of one web request: its method, path (see [`traced_path`])
 /// and route, and the caller's trace when [`trusted_traceparent`] allows
 /// continuing it.
-fn request_span(request: &Request, signed_in: &SignedInRoutes) -> tracing::Span {
+pub fn request_span(request: &Request, signed_in: &SignedInRoutes) -> tracing::Span {
     // A root whatever is current: the connection's task may have been
     // started inside a service's span.
     let span = tracing::span!(
@@ -2222,7 +1956,7 @@ fn request_span(request: &Request, signed_in: &SignedInRoutes) -> tracing::Span 
 
 /// The path a browser sign-in page's request is traced under: the mount
 /// with `{token}` in place of the token and nothing after it.
-const TRACED_SIGN_IN_PATH: &str = "/api/portal/sign-in/{token}";
+pub const TRACED_SIGN_IN_PATH: &str = "/api/portal/sign-in/{token}";
 
 /// Prefix of every inbound webhook URL (`/hooks/{token}/{name}`).
 const WEBHOOK_PATH_PREFIX: &str = "/hooks/";
@@ -2230,11 +1964,11 @@ const WEBHOOK_PATH_PREFIX: &str = "/hooks/";
 /// The path an `http.request` span records for any inbound webhook URL:
 /// its token is a capability, and the span can leave the host through an
 /// observability destination.
-const TRACED_WEBHOOK_PATH: &str = "/hooks/{token}/{name}";
+pub const TRACED_WEBHOOK_PATH: &str = "/hooks/{token}/{name}";
 
 /// The path an `http.request` span records for any one-click unsubscribe
 /// link, in place of the token in it.
-const TRACED_UNSUBSCRIBE_PATH: &str = "/unsubscribe/{token}";
+pub const TRACED_UNSUBSCRIBE_PATH: &str = "/unsubscribe/{token}";
 
 /// The request path as the `http.request` span records it.
 ///
@@ -2249,7 +1983,7 @@ const TRACED_UNSUBSCRIBE_PATH: &str = "/unsubscribe/{token}";
 /// # Arguments
 ///
 /// * `path` - The request's path.
-fn traced_path(path: &str) -> &str {
+pub fn traced_path(path: &str) -> &str {
     if path.starts_with(bookclerk_integrations::SIGN_IN_MOUNT) {
         TRACED_SIGN_IN_PATH
     } else if path.starts_with(bookclerk_library::notifications::UNSUBSCRIBE_PATH) {
@@ -2293,7 +2027,7 @@ fn requires_credentials(access: Access) -> bool {
 /// (a webhook, sign-in, health) ignores an `Authorization` header it does
 /// not use.
 #[derive(Default)]
-struct SignedInRoutes(matchit::Router<()>);
+pub struct SignedInRoutes(matchit::Router<()>);
 
 impl SignedInRoutes {
     /// Adds route templates (`/api/jobs/{id}`), as the OpenAPI document
@@ -2302,7 +2036,7 @@ impl SignedInRoutes {
     /// # Arguments
     ///
     /// * `paths` - Route templates.
-    fn extend<'a>(&mut self, paths: impl IntoIterator<Item = &'a String>) {
+    pub fn extend<'a>(&mut self, paths: impl IntoIterator<Item = &'a String>) {
         for path in paths {
             // A second method on the same path is already covered.
             let _ = self.0.insert(path.as_str(), ());
@@ -2342,7 +2076,7 @@ impl SignedInRoutes {
 /// # Returns
 ///
 /// The parsed `traceparent`, or `None`.
-fn trusted_traceparent(headers: &axum::http::HeaderMap) -> Option<TraceParent> {
+pub fn trusted_traceparent(headers: &axum::http::HeaderMap) -> Option<TraceParent> {
     let has_session = headers
         .get_all(axum::http::header::COOKIE)
         .iter()
@@ -2398,7 +2132,7 @@ const PORTAL_TRACE_LOOKUP_BUDGET: Duration = Duration::from_secs(1);
 /// Names the request's trace on its response (`traceparent`), so the web
 /// app, a clerk or the CLI can quote it and an operator can find the
 /// request's lines in the log.
-async fn trace_response_header(request: Request, next: Next) -> Response {
+pub async fn trace_response_header(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
     if let Some(parent) = bookclerk_config::trace_context::traceparent_of(&tracing::Span::current())
     {
@@ -2420,7 +2154,7 @@ async fn trace_response_header(request: Request, next: Next) -> Response {
 /// # Returns
 ///
 /// The response, unchanged.
-async fn log_request_outcome(request: Request, next: Next) -> Response {
+pub async fn log_request_outcome(request: Request, next: Next) -> Response {
     let method = request.method().clone();
     let route = request_route(&request).to_owned();
     let routed = route != UNROUTED;
@@ -2469,7 +2203,7 @@ async fn log_request_outcome(request: Request, next: Next) -> Response {
 /// `/api/avatars/gravatar/…`), so the browser contacts no other site.
 /// `style-src` keeps `'unsafe-inline'` for style attributes in sanitized
 /// store blurbs.
-pub(crate) const SPA_CSP: &str = "default-src 'self'; script-src 'self'; \
+pub const SPA_CSP: &str = "default-src 'self'; script-src 'self'; \
      style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
      font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; \
      manifest-src 'self'; object-src 'none'; frame-src 'none'; \
@@ -2683,7 +2417,7 @@ fn same_database_target(
 }
 
 /// Compares the settings consumed by the connected adapter, allowing its verified key as an alias upgrade.
-fn same_connected_database_target(
+pub fn same_connected_database_target(
     live: &bookclerk_config::DatabaseConfig,
     candidate: &bookclerk_config::DatabaseConfig,
     active_key: &str,
@@ -2722,7 +2456,7 @@ pub async fn reload_daemon_config(state: &AppState) -> anyhow::Result<String> {
 /// republishes auth and config, and then runs one reconcile pass so the
 /// enrolled deployments come up without waiting for the next tick. Database
 /// changes require restarting onto an offline, verified destination.
-pub(crate) async fn reload_daemon_config_held(state: &AppState) -> anyhow::Result<String> {
+pub async fn reload_daemon_config_held(state: &AppState) -> anyhow::Result<String> {
     let (files_dir, config_path, old_listen, old_database, old_auth_enabled, old_token) = {
         let cfg = state.config.read().await;
         let auth = state.auth.read().await;
@@ -3034,7 +2768,7 @@ pub async fn revert_listen_after_bind_failure(state: &AppState) -> bool {
 
 /// Which store owns a Settings key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum SettingsAuthority {
+pub enum SettingsAuthority {
     /// `config.toml` (bootstrap and still-transitional tables).
     File,
     /// The `core.events` library document.
@@ -3046,12 +2780,12 @@ enum SettingsAuthority {
 }
 
 /// Authority that owns `key`.
-fn settings_authority(key: &str) -> SettingsAuthority {
+pub fn settings_authority(key: &str) -> SettingsAuthority {
     if key.starts_with("events.") {
         SettingsAuthority::Events
-    } else if bookclerk_library::control_plane::is_output_setting_key(key) {
+    } else if bookclerk_control_plane::is_output_setting_key(key) {
         SettingsAuthority::Output
-    } else if bookclerk_library::control_plane::is_cache_setting_key(key) {
+    } else if bookclerk_control_plane::is_cache_setting_key(key) {
         SettingsAuthority::Cache
     } else {
         SettingsAuthority::File
@@ -3059,7 +2793,7 @@ fn settings_authority(key: &str) -> SettingsAuthority {
 }
 
 /// True when `key` is a Settings-editable dotted path (global knobs or `kind.id.field`).
-fn allowed_setting_key(key: &str) -> bool {
+pub fn allowed_setting_key(key: &str) -> bool {
     if matches!(
         key,
         "daemon.listen"
@@ -3091,8 +2825,8 @@ fn allowed_setting_key(key: &str) -> bool {
     ) {
         return true;
     }
-    if bookclerk_library::control_plane::OUTPUT_SETTING_KEYS.contains(&key)
-        || bookclerk_library::control_plane::is_cache_setting_key(key)
+    if bookclerk_control_plane::OUTPUT_SETTING_KEYS.contains(&key)
+        || bookclerk_control_plane::is_cache_setting_key(key)
     {
         return true;
     }
@@ -3118,9 +2852,9 @@ fn allowed_setting_key(key: &str) -> bool {
 }
 
 /// Validates and canonicalizes a Settings value; returns an error string for invalid input.
-fn normalize_setting_value(key: &str, value: &str) -> Result<String, String> {
-    if bookclerk_library::control_plane::is_cache_setting_key(key) {
-        let mut body = bookclerk_library::control_plane::CacheSettingsV1::default();
+pub fn normalize_setting_value(key: &str, value: &str) -> Result<String, String> {
+    if bookclerk_control_plane::is_cache_setting_key(key) {
+        let mut body = bookclerk_control_plane::CacheSettingsV1::default();
         body.set(key, value).map_err(|err| err.to_string())?;
         return body
             .get(key)
@@ -3139,10 +2873,10 @@ fn normalize_setting_value(key: &str, value: &str) -> Result<String, String> {
             let n = value
                 .parse::<u32>()
                 .map_err(|_| format!("{key} must be an integer"))?;
-            if !(1..=bookclerk_library::control_plane::MAX_EVENTS_CONCURRENCY).contains(&n) {
+            if !(1..=bookclerk_control_plane::MAX_EVENTS_CONCURRENCY).contains(&n) {
                 return Err(format!(
                     "{key} must be 1..={}",
-                    bookclerk_library::control_plane::MAX_EVENTS_CONCURRENCY
+                    bookclerk_control_plane::MAX_EVENTS_CONCURRENCY
                 ));
             }
             Ok(n.to_string())
@@ -3151,10 +2885,10 @@ fn normalize_setting_value(key: &str, value: &str) -> Result<String, String> {
             let n = value
                 .parse::<u64>()
                 .map_err(|_| format!("{key} must be an integer"))?;
-            if !(1..=bookclerk_library::control_plane::MAX_EVENTS_RETENTION_DAYS).contains(&n) {
+            if !(1..=bookclerk_control_plane::MAX_EVENTS_RETENTION_DAYS).contains(&n) {
                 return Err(format!(
                     "{key} must be 1..={}",
-                    bookclerk_library::control_plane::MAX_EVENTS_RETENTION_DAYS
+                    bookclerk_control_plane::MAX_EVENTS_RETENTION_DAYS
                 ));
             }
             Ok(n.to_string())
@@ -3261,9 +2995,9 @@ fn normalize_setting_value(key: &str, value: &str) -> Result<String, String> {
 /// Adds every `core.output` key to a Settings map.
 fn insert_output_settings(
     settings: &mut std::collections::BTreeMap<String, String>,
-    body: &bookclerk_library::control_plane::OutputSettingsV1,
+    body: &bookclerk_control_plane::OutputSettingsV1,
 ) {
-    for key in bookclerk_library::control_plane::OUTPUT_SETTING_KEYS {
+    for key in bookclerk_control_plane::OUTPUT_SETTING_KEYS {
         if let Some(value) = body.get(key) {
             settings.insert((*key).to_string(), value);
         }
@@ -3271,7 +3005,7 @@ fn insert_output_settings(
 }
 
 /// Builds the file-backed Settings map from live `Config` (listen, isolation, jail, sources).
-fn current_settings_snapshot(config: &Config) -> std::collections::BTreeMap<String, String> {
+pub fn current_settings_snapshot(config: &Config) -> std::collections::BTreeMap<String, String> {
     let mut settings = std::collections::BTreeMap::new();
     settings.insert("daemon.listen".into(), config.daemon.listen.join_comma());
     settings.insert(
@@ -3531,7 +3265,7 @@ fn built_in_plugin_settings(config: &Config, id: &str) -> Vec<PluginSettingOptio
 }
 
 /// Settings group for a bootstrap database adapter (`database.<id>.*`).
-fn build_database_settings_group(
+pub fn build_database_settings_group(
     config: &Config,
     id: &str,
     table: toml::Table,
@@ -3757,7 +3491,7 @@ fn setting_column(column: &bookclerk_plugin_abi::SettingSpec) -> PluginSettingCo
 /// account of `plugin_key`, labelled by its label when it has one. A saved
 /// account that is not offered (revoked, removed, or only a member's) stays
 /// listed so the form shows what is stored.
-fn account_choices(
+pub fn account_choices(
     plugin_key: &str,
     accounts: &[bookclerk_library::AccountRecord],
     saved: &str,
@@ -3786,13 +3520,13 @@ fn account_choices(
 /// Option keys are the bare setting keys; the group's `plugin_instance_id`
 /// tells the client to write them with the plugin-instance config route.
 /// `accounts` are the library's accounts, offered by an `account` setting.
-fn instance_settings_group(
+pub fn instance_settings_group(
     view: &crate::config_authority::PluginInstanceView,
     plugin: Option<&bookclerk_plugin_host::DiscoveredPlugin>,
     node_id: &str,
     accounts: &[bookclerk_library::AccountRecord],
 ) -> PluginSettingsGroup {
-    use bookclerk_library::control_plane::SettingValue;
+    use bookclerk_control_plane::SettingValue;
     use bookclerk_plugin_abi::SettingKind;
 
     let stored = view.config.as_ref();
@@ -3915,7 +3649,7 @@ pub(crate) async fn discover_plugins_for_settings(
 }
 
 /// Applies `database.<id>.enabled` toggles so at most one backend remains selected.
-fn apply_database_enable_updates(
+pub fn apply_database_enable_updates(
     config: &mut Config,
     updates: &[(String, String)],
     discovered: &[bookclerk_plugin_host::DiscoveredPlugin],
@@ -3965,7 +3699,7 @@ fn apply_database_enable_updates(
 ///
 /// Returns when an enable target cannot be resolved uniquely or occupancy
 /// cannot be written (unmapped output family).
-fn stamp_settings_occupancy<'a>(
+pub fn stamp_settings_occupancy<'a>(
     cfg: &mut Config,
     discovered: &'a [bookclerk_plugin_host::DiscoveredPlugin],
     enabling: &[String],
@@ -4028,7 +3762,7 @@ fn newly_enabled_plugin_ids(
 ///
 /// Covers both `database.<id>.enabled=true` and a direct `database.plugin=<id>`
 /// override (the latter is allowlisted outside the editable-key set).
-fn database_backends_requiring_grant(
+pub fn database_backends_requiring_grant(
     updates: &[(String, String)],
     current_database_plugin: &str,
 ) -> Vec<String> {
@@ -4084,7 +3818,7 @@ fn consent_required_response(plugin_id: &str, message: String, summary: Vec<Stri
 /// `img-src data: blob:` allows sanitized embedded rasters (`allow_standard_images`);
 /// `style-src 'unsafe-inline'` covers typical SVG presentation attributes/styles.
 /// Scripts and plugins stay blocked.
-const SVG_LOGO_CSP: &str = "default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'none'; object-src 'none'; sandbox";
+pub const SVG_LOGO_CSP: &str = "default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'none'; object-src 'none'; sandbox";
 
 /// Serve an embedded `plugin.toml` `logo` file from under the plugin install root.
 #[utoipa::path(
@@ -4109,7 +3843,7 @@ async fn get_plugin_logo(
 }
 
 /// Build the HTTP response for an embedded logo (SVG gets CSP; never raw SVG).
-fn plugin_logo_response(bytes: Vec<u8>, content_type: &'static str) -> Response {
+pub fn plugin_logo_response(bytes: Vec<u8>, content_type: &'static str) -> Response {
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     headers.insert(
@@ -4130,7 +3864,7 @@ fn plugin_logo_response(bytes: Vec<u8>, content_type: &'static str) -> Response 
 }
 
 /// Discover `family`/`id` and read an embedded logo (sync; route + integration tests).
-fn plugin_logo_bytes_for(
+pub fn plugin_logo_bytes_for(
     config: &Config,
     family: &str,
     id: &str,
@@ -4189,7 +3923,12 @@ fn read_embedded_plugin_logo(
 
 /// Strip scripting and other abusable SVG features. On error, callers must not
 /// serve `input`.
-fn sanitize_svg_logo(input: &[u8]) -> Result<Vec<u8>, StatusCode> {
+///
+/// # Errors
+///
+/// Returns `UNPROCESSABLE_ENTITY` when `input` cannot be parsed and cleaned
+/// as SVG.
+pub fn sanitize_svg_logo(input: &[u8]) -> Result<Vec<u8>, StatusCode> {
     let mut filter = svg_hush::Filter::new();
     filter.set_data_url_filter(svg_hush::data_url_filter::allow_standard_images);
     let mut out = Vec::new();
@@ -4296,7 +4035,7 @@ fn plugin_consent_limits(
 }
 
 /// Merges operator overrides onto the manifest grant and rejects values outside host caps.
-fn build_approved_grant(
+pub fn build_approved_grant(
     baseline: &PluginGrant,
     grant_override: Option<PluginGrantOverride>,
 ) -> Result<PluginGrant, StatusCode> {
@@ -4394,7 +4133,7 @@ fn vec_to_set(values: Vec<String>) -> BTreeSet<String> {
 /// Optional query for provenance-qualified consent lookup.
 #[derive(Debug, Deserialize, Default, utoipa::ToSchema, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
-struct PluginConsentQuery {
+pub struct PluginConsentQuery {
     /// Canonical PluginKey; when set, wins over the path alias.
     #[serde(default)]
     plugin_key: Option<String>,
@@ -4431,7 +4170,7 @@ fn resolve_consent_plugin<'a>(
         (status = 500, description = "The grant could not be read.", body = crate::http_error::ErrorJson),
     ),
 )]
-async fn get_plugin_consent(
+pub async fn get_plugin_consent(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
     Query(query): Query<PluginConsentQuery>,
@@ -4495,8 +4234,8 @@ async fn bucket_destination_options(
     let mut options = Vec::with_capacity(deployed.len());
     for destination in deployed {
         let id = destination.id.as_str().to_string();
-        let instance = match bookclerk_library::control_plane::PluginInstanceId::parse(&id) {
-            Ok(parsed) => bookclerk_library::control_plane::load_plugin_instance(&library, &parsed)
+        let instance = match bookclerk_control_plane::PluginInstanceId::parse(&id) {
+            Ok(parsed) => bookclerk_control_plane::load_plugin_instance(&library, &parsed)
                 .await
                 .ok()
                 .flatten(),
@@ -4601,7 +4340,7 @@ fn any_setting_pending(views: &[PluginSettingDestinationView]) -> bool {
 /// # Errors
 ///
 /// `400 Bad Request` for a target that is, or is inside, a protected folder.
-fn refuse_protected_targets(
+pub fn refuse_protected_targets(
     grant: &PluginGrant,
     paths: &bookclerk_config::Paths,
 ) -> Result<(), StatusCode> {
@@ -4631,7 +4370,7 @@ fn refuse_protected_targets(
 /// Each stored target whose host file is still approved and whose path is
 /// still acceptable; every other target is dropped on its own, so one stale
 /// entry never resets the rest to their manifest locations.
-fn kept_host_file_targets(
+pub fn kept_host_file_targets(
     stored: &BTreeMap<String, String>,
     bindings: &BTreeSet<String>,
 ) -> BTreeMap<String, String> {
@@ -4658,7 +4397,7 @@ fn kept_host_file_targets(
         (status = 500, description = "The grant could not be stored.", body = crate::http_error::ErrorJson),
     ),
 )]
-async fn post_plugin_consent(
+pub async fn post_plugin_consent(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
     Query(query): Query<PluginConsentQuery>,
@@ -4780,12 +4519,12 @@ async fn post_plugin_consent(
 
 /// One diagnostics report this install sent.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct DiagnosticsReportView {
+pub struct DiagnosticsReportView {
     /// The collector's ID for the report (a UUID). The GitHub issue filed
     /// for it mentions this ID; search the issues for it or give it to a
     /// maintainer.
     #[schema(example = "0e9ced79-df3c-4dae-872b-2e5772b06e69")]
-    report_id: String,
+    pub report_id: String,
     /// Why it was sent: `crash`, `error_burst`, `slow_burst`, `job_failed`,
     /// `cli_error`, `cli_manual`, ….
     #[schema(example = "error_burst")]
@@ -4800,7 +4539,7 @@ pub(crate) struct DiagnosticsReportView {
     /// four, or null when the collector issued none. With the ID it also
     /// opens the collector's public lookup page.
     #[schema(example = "K7QM-3XRD-PW9T-H2CF")]
-    access_code: Option<String>,
+    pub access_code: Option<String>,
     /// When this install deleted the collector's stored copy, Unix
     /// milliseconds, or null while it is stored.
     #[schema(example = json!(null))]
@@ -4809,9 +4548,9 @@ pub(crate) struct DiagnosticsReportView {
 
 /// Body of `GET /api/diagnostics/reports`.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct DiagnosticsReportsResponse {
+pub struct DiagnosticsReportsResponse {
     /// Sent reports, newest first (the last 200 are kept).
-    reports: Vec<DiagnosticsReportView>,
+    pub reports: Vec<DiagnosticsReportView>,
 }
 
 /// Lists the diagnostics reports this install sent, newest first, with
@@ -4823,7 +4562,7 @@ pub(crate) struct DiagnosticsReportsResponse {
         (status = 200, description = "The install's sent reports, newest first.", body = DiagnosticsReportsResponse),
     ),
 )]
-async fn get_diagnostics_reports(
+pub async fn get_diagnostics_reports(
     State(state): State<Arc<AppState>>,
 ) -> Json<DiagnosticsReportsResponse> {
     let files_dir = state
@@ -4866,7 +4605,7 @@ async fn get_diagnostics_reports(
         (status = 500, description = "The settings could not be read.", body = crate::http_error::ErrorJson),
     ),
 )]
-async fn get_settings(
+pub async fn get_settings(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<SettingsResponse>, StatusCode> {
     let cfg = state.config.read().await.clone();
@@ -4878,7 +4617,7 @@ async fn get_settings(
         .paths
         .as_ref()
         .and_then(|paths| {
-            bookclerk_library::control_plane::load_or_create_node_identity(&paths.files_dir)
+            bookclerk_control_plane::load_or_create_node_identity(&paths.files_dir)
                 .map_err(|err| {
                     tracing::warn!(error = %err, "node identity unavailable for settings");
                 })
@@ -4890,7 +4629,7 @@ async fn get_settings(
     let mut settings = current_settings_snapshot(&cfg);
     // `output.*` comes from the `core.output` document itself, so a relative
     // `widevine_cdm` reads back as stored rather than resolved for this host.
-    let output_revision = match bookclerk_library::control_plane::load_output(&library).await {
+    let output_revision = match bookclerk_control_plane::load_output(&library).await {
         Ok(doc) => {
             insert_output_settings(&mut settings, &doc.body);
             Some(doc.revision)
@@ -4902,10 +4641,10 @@ async fn get_settings(
     };
     // `cache.*` comes from the `core.cache` document, or its defaults when
     // nobody has written one.
-    match bookclerk_library::control_plane::load_cache_settings(&library).await {
+    match bookclerk_control_plane::load_cache_settings(&library).await {
         Ok(doc) => {
             let body = doc.map(|doc| doc.body).unwrap_or_default();
-            for key in bookclerk_library::control_plane::CACHE_SETTING_KEYS {
+            for key in bookclerk_control_plane::CACHE_SETTING_KEYS {
                 if let Some(value) = body.get(key) {
                     settings.insert((*key).to_string(), value);
                 }
@@ -4919,7 +4658,7 @@ async fn get_settings(
     // stored document, which can be a revision ahead until the next wakeup.
     insert_output_settings(
         &mut effective,
-        &bookclerk_library::control_plane::OutputSettingsV1::from_seed_lenient(&cfg.output).0,
+        &bookclerk_control_plane::OutputSettingsV1::from_seed_lenient(&cfg.output).0,
     );
     effective.insert("daemon.auth.enabled".into(), auth.enabled.to_string());
     effective.insert("daemon.listen".into(), cfg.daemon.listen.join_comma());
@@ -4993,7 +4732,7 @@ async fn get_settings(
         (status = 500, description = "The settings could not be written, or the daemon could not apply them. A refused reload returns `settings_reload_failed` and puts the previous `config.toml` back unless it changed meanwhile.", body = crate::http_error::ErrorJson),
     ),
 )]
-async fn patch_settings(
+pub async fn patch_settings(
     State(state): State<Arc<AppState>>,
     Json(body): Json<PatchSettingsRequest>,
 ) -> Result<Json<SettingsResponse>, Response> {
@@ -5225,7 +4964,7 @@ async fn patch_settings(
 /// The bytes of `config.toml` as they were before a settings update wrote it.
 ///
 /// `None` means the file did not exist yet.
-struct PreviousConfigFile(Option<Vec<u8>>);
+pub struct PreviousConfigFile(Option<Vec<u8>>);
 
 impl PreviousConfigFile {
     /// Reads `path`, treating a missing file as "no previous file".
@@ -5233,7 +4972,7 @@ impl PreviousConfigFile {
     /// # Errors
     ///
     /// Returns any read error other than the file being absent.
-    fn read(path: &std::path::Path) -> std::io::Result<Self> {
+    pub fn read(path: &std::path::Path) -> std::io::Result<Self> {
         match std::fs::read(path) {
             Ok(bytes) => Ok(Self(Some(bytes))),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self(None)),
@@ -5250,7 +4989,7 @@ impl PreviousConfigFile {
     /// # Returns
     ///
     /// `true` when the previous file (or its absence) is in place again.
-    fn restore_after_failed_reload(&self, path: &std::path::Path, written: &Config) -> bool {
+    pub fn restore_after_failed_reload(&self, path: &std::path::Path, written: &Config) -> bool {
         let ours = match written.to_toml_string() {
             Ok(text) => text.into_bytes(),
             Err(err) => {
@@ -5538,7 +5277,7 @@ async fn status(State(state): State<Arc<AppState>>) -> Result<Json<StatusRespons
         (status = 500, description = "The jobs could not be queued.", body = ActionResponse, example = json!({"ok": false, "message": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection", "job_id": "", "error": "internal_error"})),
     ),
 )]
-async fn trigger_scan(
+pub async fn trigger_scan(
     State(state): State<Arc<AppState>>,
     requester: Option<axum::Extension<ScanRequester>>,
     body: Option<Json<ScanRequest>>,
@@ -5788,7 +5527,7 @@ fn plan_response(kind: &str, admits: Vec<AdmitJob>) -> Response {
         (status = 500, description = "The jobs could not be queued.", body = ActionResponse, example = json!({"ok": false, "message": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection", "job_id": "", "error": "internal_error"})),
     ),
 )]
-async fn trigger_acquire(
+pub async fn trigger_acquire(
     State(state): State<Arc<AppState>>,
     requester: Option<axum::Extension<ScanRequester>>,
     body: Option<Json<AcquireRequestBody>>,
@@ -5807,13 +5546,13 @@ async fn trigger_acquire(
     titles.extend(body.titles);
     if !body.editions.is_empty() {
         let library = state.library_snapshot().await;
-        match bookclerk_library::control_plane::acquire_titles_of_editions(
+        match bookclerk_control_plane::acquire_titles_of_editions(
             &library,
             requester,
             body.account.as_deref(),
             body.plugin_instance_id.as_deref(),
             &body.editions,
-            bookclerk_library::control_plane::TitleUse::Download,
+            bookclerk_control_plane::TitleUse::Download,
         )
         .await
         {
@@ -5894,13 +5633,13 @@ pub(crate) async fn trigger_convert(
         .collect();
     if !body.editions.is_empty() {
         let library = state.library_snapshot().await;
-        match bookclerk_library::control_plane::acquire_titles_of_editions(
+        match bookclerk_control_plane::acquire_titles_of_editions(
             &library,
             requester,
             None,
             None,
             &body.editions,
-            bookclerk_library::control_plane::TitleUse::StoredCopy,
+            bookclerk_control_plane::TitleUse::StoredCopy,
         )
         .await
         {
@@ -6016,7 +5755,7 @@ fn admit_response(kind: &str, admit: AdmitJob) -> Response {
 /// A job no node could claim ([`crate::jobs::JobUnroutable`]) is HTTP 409
 /// `unroutable` and logged as a warning; paused admission is HTTP 503
 /// `admission_paused`; anything else is HTTP 500 `internal_error`.
-fn enqueue_error_response(err: anyhow::Error) -> Response {
+pub fn enqueue_error_response(err: anyhow::Error) -> Response {
     let (status, error) = if err.downcast_ref::<crate::jobs::JobUnroutable>().is_some() {
         tracing::warn!(error = %err, "job refused: no node can run it");
         (StatusCode::CONFLICT, "unroutable")
@@ -6048,7 +5787,9 @@ fn enqueue_error_response(err: anyhow::Error) -> Response {
         (status = 500, description = "The job table could not be read.", body = crate::http_error::ErrorJson),
     ),
 )]
-async fn list_jobs(State(state): State<Arc<AppState>>) -> Result<Json<Vec<JobInfo>>, StatusCode> {
+pub async fn list_jobs(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<JobInfo>>, StatusCode> {
     let library = state.library_snapshot().await;
     let jobs = library
         .list_jobs(100)
@@ -6099,28 +5840,28 @@ struct DomainEventInfo {
 /// Operator JSON for one queue on `GET /api/queues`.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
-struct QueueInfo {
+pub struct QueueInfo {
     /// Queue name.
     #[schema(example = "core.events")]
-    name: String,
+    pub name: String,
     /// True for the domain-event bus (`core.events`).
     #[schema(example = true)]
-    core: bool,
+    pub core: bool,
     /// Deliveries waiting to be claimed (including suspended rows).
     #[schema(example = 3)]
-    pending: i64,
+    pub pending: i64,
     /// Deliveries currently claimed by a worker.
     #[schema(example = 1)]
-    running: i64,
+    pub running: i64,
     /// Deliveries acked.
     #[schema(example = 1284)]
-    acked: i64,
+    pub acked: i64,
     /// Deliveries parked for operator review.
     #[schema(example = 0)]
-    dead_letter: i64,
+    pub dead_letter: i64,
     /// Live catalog consumers (plugin keys or instance ids) of this queue.
     #[schema(example = json!(["platform:bookclerk/bookclerk-plugin-integration-audiobookshelf#audiobookshelf"]))]
-    consumers: Vec<String>,
+    pub consumers: Vec<String>,
 }
 
 /// Operator JSON for `GET /api/queues/{name}`.
@@ -6377,7 +6118,7 @@ async fn discover_status(
 }
 
 /// Delivery counters plus live consumers for one queue.
-async fn queue_info(
+pub async fn queue_info(
     library: &bookclerk_library::LibraryStore,
     catalog: &[bookclerk_library::EventSubscriberCatalogRecord],
     name: &str,
@@ -6686,7 +6427,7 @@ async fn resume_event_delivery(
         (status = 500, description = "The job could not be updated.", body = crate::http_error::ErrorJson),
     ),
 )]
-async fn cancel_job(
+pub async fn cancel_job(
     State(state): State<Arc<AppState>>,
     requester: Option<axum::Extension<ScanRequester>>,
     AxumPath(id): AxumPath<String>,
@@ -7036,6 +6777,24 @@ async fn discover_shelf(
     }))
 }
 
+/// What a feed read under this visibility carries
+/// ([`bookclerk_discover::DiscoverFeed::visibility`]).
+///
+/// # Arguments
+///
+/// * `scope_revision` - The library's scope revision for a caller with a
+///   scope, which every change to a scope, patron controls or a role moves;
+///   `None` for a caller who sees the whole library.
+/// * `prices` - Whether the caller sees prices and store links.
+fn feed_visibility(scope_revision: Option<i64>, prices: bool) -> String {
+    let scope = match scope_revision {
+        Some(revision) => format!("scope-{revision}"),
+        None => String::from("all"),
+    };
+    let prices = if prices { "prices" } else { "no-prices" };
+    format!("{scope}:{prices}")
+}
+
 /// Reads the caller's stored Discover feed for `window`, as the
 /// recommendations and shelf routes answer it.
 ///
@@ -7073,6 +6832,7 @@ async fn read_caller_feed(
             shelf_kinds: bookclerk_discover::shelf_kind_catalog(),
             state: Some(bookclerk_discover::FeedState::Ready),
             computed_at: None,
+            visibility: None,
         };
         return Ok((empty, None));
     }
@@ -7084,8 +6844,18 @@ async fn read_caller_feed(
     let disabled_shelves = library
         .get_user_preferences_or_default(&subject_key, identity_id)
         .await
-        .map(|p| p.disabled_shelves)
+        .map(|p| {
+            bookclerk_discover::hidden_shelves(p.disabled_shelves, &p.discover_excluded_sources)
+        })
         .unwrap_or_default();
+    // Read before the scope itself: a scope that changes between the two
+    // reads then answers under the earlier revision, and the page's next
+    // read replaces what it shows once more, never keeps too much.
+    let scope_revision = library
+        .taste_input_fence(&subject)
+        .await
+        .map_err(internal_err)?
+        .scope;
     // A patron sees only cards inside their scope; the feed is shared by
     // everyone with the same taste subject, so it is filtered per answer,
     // before rows are cut so a row still fills. Headings named only from
@@ -7147,6 +6917,7 @@ async fn read_caller_feed(
             shelf_kinds: bookclerk_discover::shelf_kind_catalog(),
             state: Some(bookclerk_discover::FeedState::Preparing),
             computed_at: None,
+            visibility: None,
         },
     };
     if feed.shelf_kinds.is_empty() {
@@ -7167,9 +6938,14 @@ async fn read_caller_feed(
             .iter()
             .flat_map(|shelf| shelf.items.iter().filter_map(|item| item.cover_url.clone())),
     );
-    if !caller_sees_prices(state, headers).await {
+    let prices = caller_sees_prices(state, headers).await;
+    if !prices {
         feed.hide_prices_and_links();
     }
+    feed.visibility = Some(feed_visibility(
+        scope.is_some().then_some(scope_revision),
+        prices,
+    ));
     Ok((feed, shelf_order))
 }
 
@@ -7392,7 +7168,7 @@ async fn discover_title_meta(
 /// * `state` - The daemon state, for the library.
 /// * `query` - The query answered.
 /// * `meta` - The answer, whose `cover_url` may be replaced.
-pub(crate) async fn settle_title_meta_cover(
+pub async fn settle_title_meta_cover(
     state: &AppState,
     query: &bookclerk_discover::TitleMetaQuery,
     meta: &mut bookclerk_discover::TitleMeta,
@@ -7957,7 +7733,7 @@ fn hydrate_queue_wishers(
         (status = 500, description = "The queue could not be read.", body = String, content_type = "text/plain", example = json!("ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection")),
     ),
 )]
-pub(crate) async fn list_request_queue(
+pub async fn list_request_queue(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Vec<bookclerk_discover::RankedQueueEntry>>, (StatusCode, String)> {
     let library = state.library_snapshot().await;
@@ -8235,7 +8011,7 @@ fn normalize_discover_sort_dir_pref(raw: &str) -> String {
 }
 
 /// Lowercases, trims, and de-duplicates shelf or source id lists.
-fn normalize_disabled_shelves(raw: Vec<String>) -> Vec<String> {
+pub fn normalize_disabled_shelves(raw: Vec<String>) -> Vec<String> {
     let mut out = Vec::new();
     for item in raw {
         let trimmed = item.trim().to_ascii_lowercase();
@@ -8266,3407 +8042,4 @@ fn prefs_refusal(refusal: auth::CallerRefusal) -> Response {
             status.canonical_reason().unwrap_or("error").to_string(),
         )
     })
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn request_outcomes_split_slowness_from_faults() {
-        use axum::http::StatusCode;
-        let ok = StatusCode::OK;
-        let quiet = RequestOutcome {
-            server_error: false,
-            slow: false,
-            noted: false,
-        };
-        assert_eq!(RequestOutcome::classify(ok, 10, true), quiet);
-        assert_eq!(
-            RequestOutcome::classify(ok, NOTED_MS, true),
-            RequestOutcome {
-                noted: true,
-                ..quiet
-            }
-        );
-        assert_eq!(
-            RequestOutcome::classify(ok, SLOW_ROUTED_MS, true),
-            RequestOutcome {
-                slow: true,
-                ..quiet
-            }
-        );
-        assert_eq!(
-            RequestOutcome::classify(StatusCode::NOT_MODIFIED, 2_900, false),
-            RequestOutcome {
-                noted: true,
-                ..quiet
-            },
-            "a static file gets the higher threshold"
-        );
-        assert_eq!(
-            RequestOutcome::classify(ok, SLOW_UNROUTED_MS, false),
-            RequestOutcome {
-                slow: true,
-                ..quiet
-            }
-        );
-        assert_eq!(
-            RequestOutcome::classify(StatusCode::BAD_GATEWAY, 5, true),
-            RequestOutcome {
-                server_error: true,
-                ..quiet
-            }
-        );
-    }
-
-    /// Sample routes outlast the media worker's own limit, and the
-    /// title-sample lookup outlasts its store calls.
-    #[test]
-    fn sample_routes_outlast_their_work() {
-        for path in ["/api/samples/abc.def", "/api/library/editions/e-1/sample"] {
-            assert!(super::api_timeout_for_path(path) > bookclerk_media::SAMPLE_TIMEOUT);
-        }
-        assert_eq!(
-            super::api_timeout_for_path("/api/library/editions/e-1/cover"),
-            std::time::Duration::from_secs(8)
-        );
-        assert!(
-            super::api_timeout_for_path("/api/discover/title-sample")
-                > std::time::Duration::from_secs(10)
-        );
-    }
-
-    /// Observability reads outlast the fan-out to the other nodes, so a
-    /// silent one leaves a partial answer rather than a timeout.
-    #[test]
-    fn observability_routes_outlast_the_fan_out() {
-        let fan_out = crate::observability_fanout::FAN_OUT_DEADLINE;
-        let query = super::api_timeout_for_path("/api/observability/query");
-        let trace =
-            super::api_timeout_for_path(&format!("/api/observability/traces/{}", "a".repeat(32)));
-        // A refused handoff costs a second store call, the trace a third.
-        let store_call = std::time::Duration::from_secs(30);
-        assert!(query > fan_out + 2 * store_call);
-        assert!(trace > fan_out + 3 * store_call);
-        assert_eq!(
-            super::api_timeout_for_path("/api/observability/traces/a/b"),
-            std::time::Duration::from_secs(8)
-        );
-    }
-
-    use super::{
-        allowed_setting_key, apply_database_enable_updates, build_approved_grant,
-        build_database_settings_group, current_settings_snapshot,
-        database_backends_requiring_grant, normalize_disabled_shelves, normalize_setting_value,
-        settings_authority, stamp_settings_occupancy, validate_daemon_listen,
-        validate_daemon_listen_against_auth, InviteLinkError, PluginGrantOverride, RequestOutcome,
-        SettingsAuthority, NOTED_MS, SLOW_ROUTED_MS, SLOW_UNROUTED_MS,
-    };
-    use bookclerk_config::{Config, ListenAddrs};
-
-    /// Only a streamed file PUT runs without the API deadline; the
-    /// commit and every other upload request keep it.
-    #[test]
-    fn only_streamed_upload_puts_skip_the_api_deadline() {
-        use super::is_streamed_upload;
-        use axum::http::Method;
-        assert!(is_streamed_upload(
-            &Method::PUT,
-            "/api/node/v1/uploads/u-1/files/0"
-        ));
-        assert!(!is_streamed_upload(
-            &Method::POST,
-            "/api/node/v1/uploads/u-1/commit"
-        ));
-        assert!(!is_streamed_upload(
-            &Method::PUT,
-            "/api/node/v1/uploads/u-1/commit"
-        ));
-        assert!(!is_streamed_upload(
-            &Method::POST,
-            "/api/node/v1/uploads/u-1/files/0"
-        ));
-        assert!(!is_streamed_upload(&Method::PUT, "/api/library/upload"));
-    }
-
-    /// An acquire whose `local` outputs share no node is a 409 `unroutable`
-    /// refusal, not a 500; other admission failures keep their codes.
-    #[tokio::test]
-    async fn unroutable_acquire_is_conflict_not_internal_error() {
-        use axum::http::StatusCode;
-        use bookclerk_library::control_plane::{
-            create_plugin_instance, ensure_plugin_deployment, resolve_job_requirements,
-            ConfigActor, DesiredState,
-        };
-        use bookclerk_library::{JobKind, JobPayload, LibraryStore};
-
-        const LOCAL: &str = "platform:bookclerk/bookclerk-plugin-destination-local";
-        let store = LibraryStore::from_connection(
-            bookclerk_plugin_database_sqlite::open_memory()
-                .await
-                .unwrap(),
-        );
-        let operator = ConfigActor::Operator {
-            id: "operator".into(),
-        };
-        for (name, node) in [("", "node-a"), ("second", "node-b")] {
-            let instance = create_plugin_instance(&store, &operator, LOCAL, name)
-                .await
-                .unwrap();
-            ensure_plugin_deployment(
-                &store,
-                &ConfigActor::Bootstrap,
-                &instance.id,
-                node,
-                DesiredState::Present,
-            )
-            .await
-            .unwrap();
-        }
-        let bound = std::collections::BTreeSet::from([LOCAL.to_string()]);
-        let err =
-            resolve_job_requirements(&store, JobKind::Acquire, &JobPayload::default(), &bound)
-                .await
-                .expect_err("no node runs both outputs");
-
-        let response = super::enqueue_error_response(crate::jobs::requirements_error(err));
-        assert_eq!(response.status(), StatusCode::CONFLICT);
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(body["error"], "unroutable", "{body}");
-        assert_eq!(body["ok"], false, "{body}");
-
-        let other = super::enqueue_error_response(crate::jobs::requirements_error(
-            bookclerk_library::LibraryError::Invalid("bad row".into()),
-        ));
-        assert_eq!(other.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    }
-
-    #[test]
-    fn invite_link_error_classifies_missing_invalid_expired_redeemed() {
-        use chrono::{Duration, Utc};
-
-        use super::invite_link_error;
-        use bookclerk_library::ClaimTicketRecord;
-
-        let now = Utc::now();
-        let live = ClaimTicketRecord {
-            id: 1,
-            token_hash: "x".into(),
-            identity_id: Some(1),
-            expires_at: now + Duration::hours(1),
-            redeemed_at: None,
-            created_by: "test".into(),
-            created_at: now,
-            emailed_to: None,
-        };
-        assert_eq!(
-            invite_link_error(None, None, now),
-            Some(InviteLinkError::MissingTicket)
-        );
-        assert_eq!(
-            invite_link_error(Some("  "), None, now),
-            Some(InviteLinkError::MissingTicket)
-        );
-        assert_eq!(
-            invite_link_error(Some("nope"), None, now),
-            Some(InviteLinkError::Invalid)
-        );
-        assert_eq!(invite_link_error(Some("ok"), Some(&live), now), None);
-        let expired = ClaimTicketRecord {
-            expires_at: now - Duration::minutes(1),
-            ..live.clone()
-        };
-        assert_eq!(
-            invite_link_error(Some("ok"), Some(&expired), now),
-            Some(InviteLinkError::Expired)
-        );
-        let redeemed = ClaimTicketRecord {
-            redeemed_at: Some(now),
-            ..live
-        };
-        assert_eq!(
-            invite_link_error(Some("ok"), Some(&redeemed), now),
-            Some(InviteLinkError::AlreadyRedeemed)
-        );
-    }
-
-    #[test]
-    fn settings_allowlist_accepts_expected_keys() {
-        assert!(allowed_setting_key("daemon.listen"));
-        assert!(allowed_setting_key("daemon.auth.enabled"));
-        assert!(allowed_setting_key("library.auto_acquire"));
-        assert!(allowed_setting_key("library.scan_interval_minutes"));
-        assert!(allowed_setting_key("jobs.max_pending"));
-        assert!(allowed_setting_key("jobs.concurrency.network"));
-        assert!(allowed_setting_key("events.retention_days"));
-        assert!(allowed_setting_key("events.dead_letter_retention_days"));
-        assert!(allowed_setting_key("events.concurrency"));
-        assert!(
-            !allowed_setting_key("sources.audible.region"),
-            "plugin settings are edited on the plugin instance, not in config.toml"
-        );
-        assert!(!allowed_setting_key("sources.audible.enabled"));
-        assert!(!allowed_setting_key("integrations.audiobookshelf.enabled"));
-        assert!(!allowed_setting_key("output.s3.bucket"));
-        assert!(allowed_setting_key("database.plugin"));
-        assert!(allowed_setting_key("database.sqlite.path"));
-        assert!(!allowed_setting_key("database.sqlite.path.extra"));
-        assert!(allowed_setting_key("database.sqlite.enabled"));
-        assert!(!allowed_setting_key("database"));
-        assert!(!allowed_setting_key("database..enabled"));
-        assert!(allowed_setting_key("plugins.isolation"));
-        assert!(allowed_setting_key("media.isolation"));
-        assert!(allowed_setting_key("plugins.jail.memory_mib"));
-        assert!(allowed_setting_key("plugins.jail.cpu_cores"));
-        assert!(allowed_setting_key("plugins.jail.cpu_rate_percent"));
-        assert!(allowed_setting_key("plugins.jail.extra_processes"));
-        assert!(!allowed_setting_key("plugins.jail"));
-    }
-
-    #[test]
-    fn event_queue_status_json_uses_snake_case() {
-        let json = serde_json::to_value(super::EventQueueStatus {
-            pending: 1,
-            running: 2,
-            suspended: 3,
-            dead_letter: 4,
-            acked: 5,
-            oldest_pending_age_secs: Some(9),
-            retries_total: 6,
-            suspensions_total: 7,
-            dead_letters_total: 8,
-            dispatch_latency_ms_avg: Some(10),
-            handler_latency_ms_avg: Some(11),
-        })
-        .unwrap();
-        assert_eq!(json["pending"], 1);
-        assert_eq!(json["running"], 2);
-        assert_eq!(json["suspended"], 3);
-        assert_eq!(json["dead_letter"], 4);
-        assert_eq!(json["acked"], 5);
-        assert_eq!(json["oldest_pending_age_secs"], 9);
-        assert_eq!(json["retries_total"], 6);
-        assert_eq!(json["suspensions_total"], 7);
-        assert_eq!(json["dead_letters_total"], 8);
-        assert_eq!(json["dispatch_latency_ms_avg"], 10);
-        assert_eq!(json["handler_latency_ms_avg"], 11);
-    }
-
-    #[test]
-    fn settings_snapshot_includes_event_retention_keys() {
-        let cfg = Config::default();
-        let snapshot = current_settings_snapshot(&cfg);
-        assert_eq!(
-            snapshot.get("events.retention_days").map(String::as_str),
-            Some("7")
-        );
-        assert_eq!(
-            snapshot
-                .get("events.dead_letter_retention_days")
-                .map(String::as_str),
-            Some("30")
-        );
-        assert_eq!(
-            snapshot.get("events.concurrency").map(String::as_str),
-            Some("1")
-        );
-    }
-
-    #[test]
-    fn settings_snapshot_includes_confinement_keys() {
-        let mut cfg = Config::default();
-        cfg.plugins.jail.memory_mib = Some(512);
-        cfg.plugins.jail.cpu_rate_percent = Some(55);
-        let snapshot = current_settings_snapshot(&cfg);
-        assert_eq!(
-            snapshot.get("plugins.isolation").map(String::as_str),
-            Some("required")
-        );
-        assert_eq!(
-            snapshot.get("media.isolation").map(String::as_str),
-            Some("required")
-        );
-        assert_eq!(
-            snapshot.get("plugins.jail.memory_mib").map(String::as_str),
-            Some("512")
-        );
-        assert_eq!(
-            snapshot.get("plugins.jail.cpu_cores").map(String::as_str),
-            Some("0.55")
-        );
-        assert_eq!(
-            snapshot
-                .get("plugins.jail.extra_processes")
-                .map(String::as_str),
-            Some("2")
-        );
-    }
-
-    #[test]
-    fn build_approved_grant_accepts_widen_and_narrow() {
-        use bookclerk_plugin_host::PluginGrant;
-        use std::collections::BTreeSet;
-
-        let baseline = PluginGrant {
-            schema_version: bookclerk_plugin_host::GRANT_SCHEMA_VERSION,
-            plugin_key: String::new(),
-            plugin_id: "demo".into(),
-            entrypoints: BTreeSet::from(["storefront".into()]),
-            producers: BTreeSet::new(),
-            consumers: Default::default(),
-            jobs: Default::default(),
-            network_mode: "outbound".into(),
-            domains: BTreeSet::from(["a.example".into(), "b.example".into()]),
-            manifest_domains: BTreeSet::from(["a.example".into(), "b.example".into()]),
-            operator_added_domains: BTreeSet::new(),
-            operator_denied_domains: BTreeSet::new(),
-            bindings: BTreeSet::from(["config".into(), "secrets".into()]),
-            compatibility_flags: BTreeSet::new(),
-            cpu_ms: Some(30_000),
-            subrequests: Some(50),
-            disk_mib: Some(512),
-            memory_mib: Some(512),
-            cpu_rate_percent: Some(80),
-            extra_processes: Some(2),
-            approved_at: "2026-01-01T00:00:00Z".into(),
-            ..PluginGrant::empty()
-        };
-        let approved = build_approved_grant(
-            &baseline,
-            Some(PluginGrantOverride {
-                network_mode: Some("deny".into()),
-                domains: Some(vec!["a.example".into()]),
-                bindings: Some(vec!["config".into()]),
-                compatibility_flags: None,
-                cpu_ms: Some(12_000),
-                subrequests: Some(10),
-                disk_mib: Some(1024),
-                memory_mib: Some(256),
-                cpu_cores: Some(0.40),
-                extra_processes: Some(1),
-                ..PluginGrantOverride::default()
-            }),
-        )
-        .expect("narrow");
-        assert_eq!(approved.network_mode, "deny");
-        assert_eq!(
-            approved.domains.iter().cloned().collect::<Vec<_>>(),
-            vec!["a.example".to_string()]
-        );
-        assert_eq!(approved.cpu_ms, Some(12_000));
-        assert_eq!(approved.disk_mib, Some(1024));
-        assert_eq!(approved.memory_mib, Some(256));
-        assert_eq!(approved.cpu_rate_percent, Some(40));
-        assert_eq!(approved.extra_processes, Some(1));
-
-        let widen = build_approved_grant(
-            &baseline,
-            Some(PluginGrantOverride {
-                network_mode: None,
-                domains: Some(vec!["a.example".into(), "evil.example".into()]),
-                bindings: Some(vec!["config".into(), "secrets".into()]),
-                compatibility_flags: None,
-                cpu_ms: Some(60_000),
-                subrequests: None,
-                disk_mib: Some(2048),
-                memory_mib: Some(1024),
-                cpu_cores: Some(0.90),
-                extra_processes: Some(8),
-                ..PluginGrantOverride::default()
-            }),
-        )
-        .expect("network widen beyond baseline");
-        assert!(widen.domains.contains("evil.example"));
-        assert!(widen.operator_added_domains.contains("evil.example"));
-        assert!(!widen.bindings.contains("oauth"));
-        assert_eq!(widen.cpu_ms, Some(60_000));
-        assert_eq!(widen.disk_mib, Some(2048));
-        assert_eq!(widen.memory_mib, Some(1024));
-        assert_eq!(widen.cpu_rate_percent, Some(90));
-        assert_eq!(widen.extra_processes, Some(8));
-
-        let steal = build_approved_grant(
-            &baseline,
-            Some(PluginGrantOverride {
-                network_mode: None,
-                domains: None,
-                bindings: Some(vec!["config".into(), "secrets".into(), "oauth".into()]),
-                compatibility_flags: None,
-                cpu_ms: None,
-                subrequests: None,
-                disk_mib: None,
-                memory_mib: None,
-                cpu_cores: None,
-                extra_processes: None,
-                ..PluginGrantOverride::default()
-            }),
-        );
-        assert!(steal.is_err(), "operator must not invent oauth binding");
-    }
-
-    #[test]
-    fn host_file_targets_reach_the_approval_and_protected_ones_are_refused() {
-        use bookclerk_plugin_host::PluginGrant;
-
-        let baseline = PluginGrant {
-            plugin_id: "s3".into(),
-            network_mode: "outbound".into(),
-            bindings: ["config".to_string(), "host_file:~/.aws".to_string()].into(),
-            ..PluginGrant::empty()
-        };
-        let with = |targets: &[(&str, &str)]| {
-            build_approved_grant(
-                &baseline,
-                Some(PluginGrantOverride {
-                    host_file_targets: Some(
-                        targets
-                            .iter()
-                            .map(|(path, target)| ((*path).to_string(), (*target).to_string()))
-                            .collect(),
-                    ),
-                    ..PluginGrantOverride::default()
-                }),
-            )
-        };
-        let approved = with(&[("~/.aws", " /mnt/secrets/aws ")]).expect("approved");
-        assert_eq!(
-            approved.host_file_targets.get("~/.aws").map(String::as_str),
-            Some("/mnt/secrets/aws")
-        );
-        assert_eq!(
-            super::PluginGrantView::from_grant(&approved)
-                .host_file_targets
-                .get("~/.aws")
-                .map(String::as_str),
-            Some("/mnt/secrets/aws")
-        );
-        assert!(with(&[("~/.aws", "")])
-            .expect("cleared")
-            .host_file_targets
-            .is_empty());
-        assert!(
-            with(&[("~/.ssh", "/mnt/x")]).is_err(),
-            "not an approved path"
-        );
-        assert!(with(&[("~/.aws", "relative/aws")]).is_err(), "not absolute");
-
-        let files = tempfile::tempdir().expect("files");
-        let elsewhere = tempfile::tempdir().expect("elsewhere");
-        let mut paths = bookclerk_config::Paths::from_files_dir(files.path().to_path_buf());
-        // A database the configuration keeps elsewhere is protected there.
-        paths.library_db = elsewhere.path().join("books.sqlite");
-        let refused = |target: std::path::PathBuf| {
-            let mut grant = approved.clone();
-            grant
-                .host_file_targets
-                .insert("~/.aws".into(), target.display().to_string());
-            super::refuse_protected_targets(&grant, &paths)
-        };
-        let bad = Err(axum::http::StatusCode::BAD_REQUEST);
-        assert_eq!(refused(files.path().join("master.key")), bad);
-        assert_eq!(refused(elsewhere.path().join("books.sqlite")), bad);
-        assert_eq!(refused(elsewhere.path().join("books.sqlite-wal")), bad);
-        assert_eq!(refused(elsewhere.path().join("other")), Ok(()));
-        // A target is judged as a path of this host: a POSIX one is not
-        // absolute on Windows, where only a drive path is.
-        let posix = super::refuse_protected_targets(&approved, &paths);
-        if cfg!(windows) {
-            assert_eq!(posix, bad);
-        } else {
-            assert_eq!(posix, Ok(()));
-        }
-    }
-
-    #[test]
-    fn narrowing_a_grant_keeps_the_targets_of_the_files_it_still_approves() {
-        let stored: std::collections::BTreeMap<String, String> = [
-            ("~/.aws", "/mnt/secrets/aws"),
-            ("~/.config/gcloud", "/mnt/secrets/gcloud"),
-            ("~/.netrc", "/etc/shadow"),
-        ]
-        .into_iter()
-        .map(|(path, target)| (path.to_string(), target.to_string()))
-        .collect();
-        // `~/.config/gcloud` is no longer approved and `~/.netrc` points into
-        // a protected folder; neither resets the target for `~/.aws`.
-        let bindings: std::collections::BTreeSet<String> = ["~/.aws", "~/.netrc"]
-            .into_iter()
-            .map(bookclerk_plugin_host::host_file_grant)
-            .collect();
-        let kept = super::kept_host_file_targets(&stored, &bindings);
-        assert_eq!(
-            kept.into_iter().collect::<Vec<_>>(),
-            vec![("~/.aws".to_string(), "/mnt/secrets/aws".to_string())]
-        );
-    }
-
-    #[test]
-    fn own_user_agent_hosts_reach_the_approval_and_the_consent_view() {
-        use bookclerk_plugin_host::PluginGrant;
-
-        let baseline = PluginGrant {
-            plugin_id: "libro".into(),
-            network_mode: "outbound".into(),
-            own_user_agent_hosts: Some(
-                ["*.libro.fm".to_string(), "api.example.com".to_string()].into(),
-            ),
-            own_user_agent_reason: Some("App API.".into()),
-            ..PluginGrant::empty()
-        };
-        let approved = build_approved_grant(
-            &baseline,
-            Some(PluginGrantOverride {
-                own_user_agent_hosts: Some(vec!["*.libro.fm".into()]),
-                ..PluginGrantOverride::default()
-            }),
-        )
-        .expect("narrow own-agent hosts");
-        assert_eq!(
-            approved.own_user_agent_hosts,
-            Some(["*.libro.fm".to_string()].into())
-        );
-
-        let view = serde_json::to_value(super::PluginGrantView::from_grant(&approved)).unwrap();
-        assert_eq!(view["ownUserAgentHosts"], serde_json::json!(["*.libro.fm"]));
-        assert_eq!(view["ownUserAgentReason"], "App API.");
-        let legacy = PluginGrant {
-            own_user_agent_hosts: None,
-            ..baseline
-        };
-        let view = serde_json::to_value(super::PluginGrantView::from_grant(&legacy)).unwrap();
-        assert!(view.get("ownUserAgentHosts").is_none(), "{view}");
-    }
-
-    #[test]
-    fn echoing_the_redirect_default_is_not_an_operator_answer() {
-        use bookclerk_plugin_host::{pending_structural, PluginGrant};
-
-        let baseline = PluginGrant {
-            plugin_id: "demo".into(),
-            network_mode: "outbound".into(),
-            ..PluginGrant::empty()
-        };
-        let echoed = build_approved_grant(
-            &baseline,
-            Some(PluginGrantOverride {
-                allow_undeclared_public_redirects: Some(false),
-                ..PluginGrantOverride::default()
-            }),
-        )
-        .expect("echo the default");
-        assert_eq!(echoed.operator_allow_undeclared_public_redirects, None);
-
-        // A later version asking for redirects still waits for consent.
-        let upgrade = PluginGrant {
-            allow_undeclared_public_redirects: true,
-            ..baseline.clone()
-        };
-        assert!(pending_structural(&echoed, &upgrade).undeclared_public_redirects);
-
-        // Refusing what the manifest asks for is recorded as a refusal.
-        let refused = build_approved_grant(
-            &upgrade,
-            Some(PluginGrantOverride {
-                allow_undeclared_public_redirects: Some(false),
-                ..PluginGrantOverride::default()
-            }),
-        )
-        .expect("refuse redirects");
-        assert_eq!(
-            refused.operator_allow_undeclared_public_redirects,
-            Some(false)
-        );
-        assert!(!pending_structural(&refused, &upgrade).undeclared_public_redirects);
-    }
-
-    #[test]
-    fn listen_validation_uses_effective_auth_flag() {
-        let mut cfg = Config::default();
-        cfg.daemon.listen = ListenAddrs::parse_list("0.0.0.0:8787").unwrap();
-        cfg.daemon.auth.enabled = true;
-        assert!(validate_daemon_listen(&cfg).is_ok());
-        assert!(validate_daemon_listen_against_auth(&cfg, true).is_ok());
-        assert!(validate_daemon_listen_against_auth(&cfg, false).is_err());
-
-        cfg.daemon.listen = ListenAddrs::parse_list("127.0.0.1:8787").unwrap();
-        cfg.daemon.auth.enabled = false;
-        assert!(validate_daemon_listen(&cfg).is_ok());
-        assert!(validate_daemon_listen_against_auth(&cfg, false).is_ok());
-    }
-
-    /// The node API's TLS listener serves the web app, so with auth off it
-    /// must be loopback too; with auth on any address is fine.
-    #[test]
-    fn listen_validation_covers_the_node_api_tls_listener() {
-        let mut cfg = Config::default();
-        cfg.daemon.listen = ListenAddrs::parse_list("127.0.0.1:8787").unwrap();
-        cfg.daemon.node_api.mode = bookclerk_config::NodeApiMode::SelfSigned;
-        cfg.daemon.node_api.tls_listen = Some("0.0.0.0:8443".into());
-        assert!(validate_daemon_listen_against_auth(&cfg, true).is_ok());
-        let err = validate_daemon_listen_against_auth(&cfg, false).unwrap_err();
-        assert!(err.to_string().contains("tls_listen"), "{err}");
-        cfg.daemon.node_api.tls_listen = Some("127.0.0.1:8443".into());
-        assert!(validate_daemon_listen_against_auth(&cfg, false).is_ok());
-        // Without a TLS listener of its own the address is not served.
-        cfg.daemon.node_api.mode = bookclerk_config::NodeApiMode::Proxy;
-        cfg.daemon.node_api.tls_listen = Some("0.0.0.0:8443".into());
-        assert!(validate_daemon_listen_against_auth(&cfg, false).is_ok());
-    }
-
-    #[test]
-    fn database_plugin_override_requires_grant() {
-        assert_eq!(
-            database_backends_requiring_grant(&[("database.plugin".into(), "d1".into())], "sqlite"),
-            vec!["d1".to_string()]
-        );
-        assert!(database_backends_requiring_grant(
-            &[("database.plugin".into(), "sqlite".into())],
-            "sqlite"
-        )
-        .is_empty());
-        assert!(database_backends_requiring_grant(
-            &[("database.plugin".into(), "".into())],
-            "sqlite"
-        )
-        .is_empty());
-        assert_eq!(
-            database_backends_requiring_grant(
-                &[("database.postgres.enabled".into(), "true".into())],
-                "sqlite"
-            ),
-            vec!["postgres".to_string()]
-        );
-        assert!(database_backends_requiring_grant(
-            &[("database.sqlite.enabled".into(), "true".into())],
-            "sqlite"
-        )
-        .is_empty());
-        assert!(database_backends_requiring_grant(
-            &[("database.sqlite.enabled".into(), "true".into())],
-            "platform:bookclerk/bookclerk-plugin-database-sqlite"
-        )
-        .is_empty());
-        assert_eq!(
-            database_backends_requiring_grant(
-                &[("database.plugin".into(), "d1".into())],
-                "platform:bookclerk/bookclerk-plugin-database-sqlite"
-            ),
-            vec!["d1".to_string()]
-        );
-        assert_eq!(
-            database_backends_requiring_grant(
-                &[(
-                    "database.plugin".into(),
-                    "platform:bookclerk/bookclerk-plugin-database-sqlite".into()
-                )],
-                "sqlite"
-            ),
-            vec!["platform:bookclerk/bookclerk-plugin-database-sqlite".to_string()]
-        );
-    }
-
-    #[test]
-    fn cutover_guard_compares_the_verified_active_adapters_target() {
-        use super::same_connected_database_target;
-        use bookclerk_config::{DatabaseConfig, DatabasePluginKind};
-
-        for kind in [DatabasePluginKind::Sqlite, DatabasePluginKind::Postgres] {
-            let live = DatabaseConfig {
-                plugin: kind.as_str().into(),
-                ..Default::default()
-            };
-            let verified = format!(
-                "platform:bookclerk/bookclerk-plugin-database-{}",
-                kind.as_str()
-            );
-            let accepts = |candidate: &DatabaseConfig| {
-                same_connected_database_target(&live, candidate, &verified, Some(kind))
-            };
-            let mut candidate = live.clone();
-            candidate.plugin.clone_from(&verified);
-            // Editing an inactive adapter is allowed, including when normalizing an alias.
-            candidate
-                .plugins
-                .insert("other".into(), toml::Value::Table(toml::Table::new()));
-            assert!(accepts(&candidate));
-            match kind {
-                DatabasePluginKind::Sqlite => candidate.sqlite.path = Some("different.db".into()),
-                DatabasePluginKind::Postgres => {
-                    candidate.postgres.url = Some("postgres://different/library".into())
-                }
-            }
-            assert!(!accepts(&candidate));
-            let other = DatabaseConfig {
-                plugin: "unrelated".into(),
-                ..live.clone()
-            };
-            assert!(!accepts(&other));
-        }
-
-        // An opaque adapter can consume any of its granted settings.
-        let live = DatabaseConfig {
-            plugin: "custom".into(),
-            ..Default::default()
-        };
-        let mut candidate = live.clone();
-        candidate.plugin = "local:custom".into();
-        assert!(same_connected_database_target(
-            &live,
-            &candidate,
-            &candidate.plugin,
-            None
-        ));
-        candidate
-            .plugins
-            .insert("custom".into(), toml::Value::Table(toml::Table::new()));
-        assert!(!same_connected_database_target(
-            &live,
-            &candidate,
-            &candidate.plugin,
-            None
-        ));
-    }
-
-    #[test]
-    fn database_groups_keep_their_bootstrap_settings() {
-        let cfg = Config::default();
-
-        let postgres = build_database_settings_group(&cfg, "postgres", toml::Table::new());
-        assert!(postgres
-            .settings
-            .iter()
-            .any(|option| option.key == "database.postgres.url"));
-        assert!(postgres
-            .settings
-            .iter()
-            .any(|option| option.key == "database.postgres.url_file"));
-    }
-
-    #[test]
-    fn normalize_setting_value_validates_core_fields() {
-        assert_eq!(
-            normalize_setting_value("library.scan_interval_minutes", "15").expect("int"),
-            "15"
-        );
-        assert!(normalize_setting_value("library.scan_interval_minutes", "nope").is_err());
-
-        assert_eq!(
-            normalize_setting_value("daemon.auth.enabled", "true").expect("bool"),
-            "true"
-        );
-        assert_eq!(
-            normalize_setting_value("library.auto_acquire", "0").expect("bool"),
-            "0"
-        );
-        assert!(normalize_setting_value("daemon.auth.enabled", "maybe").is_err());
-
-        assert_eq!(
-            normalize_setting_value("daemon.listen", " 127.0.0.1:8787 ").expect("listen"),
-            "127.0.0.1:8787"
-        );
-        assert_eq!(
-            normalize_setting_value("daemon.listen", "127.0.0.1:1,[::1]:1").expect("multi"),
-            "127.0.0.1:1,[::1]:1"
-        );
-        assert!(normalize_setting_value("daemon.listen", "   ").is_err());
-        assert!(normalize_setting_value("daemon.listen", "not-a-socket").is_err());
-
-        assert_eq!(
-            normalize_setting_value("sources.audible.region", " us ").expect("plugin"),
-            "us"
-        );
-        assert_eq!(
-            normalize_setting_value("sources.audible.enabled", "yes").expect("enabled bool"),
-            "true"
-        );
-        assert!(normalize_setting_value("sources.audible.enabled", "sometimes").is_err());
-    }
-
-    #[test]
-    fn database_enable_updates_clear_active_on_disable() {
-        let mut cfg = Config::default();
-        assert_eq!(cfg.database.plugin, "sqlite");
-        apply_database_enable_updates(
-            &mut cfg,
-            &[("database.sqlite.enabled".into(), "false".into())],
-            &[],
-        )
-        .expect("disable");
-        assert_eq!(cfg.database.plugin, "");
-
-        apply_database_enable_updates(
-            &mut cfg,
-            &[("database.postgres.enabled".into(), "true".into())],
-            &[],
-        )
-        .expect("enable postgres");
-        assert_eq!(cfg.database.plugin, "postgres");
-
-        apply_database_enable_updates(
-            &mut cfg,
-            &[
-                ("database.postgres.enabled".into(), "false".into()),
-                ("database.sqlite.enabled".into(), "true".into()),
-            ],
-            &[],
-        )
-        .expect("switch");
-        assert_eq!(cfg.database.plugin, "sqlite");
-    }
-
-    #[test]
-    fn database_enabled_toggle_follows_plugin_key_occupancy() {
-        let mut cfg = Config::default();
-        cfg.database.plugin = "platform:bookclerk/bookclerk-plugin-database-sqlite".into();
-        let sqlite = build_database_settings_group(&cfg, "sqlite", toml::Table::new());
-        assert_eq!(
-            sqlite
-                .settings
-                .iter()
-                .find(|option| option.key == "database.sqlite.enabled")
-                .map(|option| option.value.as_str()),
-            Some("true"),
-            "first-party PluginKey occupancy must still show sqlite as enabled"
-        );
-        let postgres = build_database_settings_group(&cfg, "postgres", toml::Table::new());
-        assert_eq!(
-            postgres
-                .settings
-                .iter()
-                .find(|option| option.key == "database.postgres.enabled")
-                .map(|option| option.value.as_str()),
-            Some("false")
-        );
-    }
-
-    #[test]
-    fn database_enable_updates_clear_plugin_key_occupancy() {
-        let mut cfg = Config::default();
-        cfg.database.plugin = "platform:bookclerk/bookclerk-plugin-database-sqlite".into();
-        apply_database_enable_updates(
-            &mut cfg,
-            &[("database.sqlite.enabled".into(), "false".into())],
-            &[],
-        )
-        .expect("disable keyed sqlite");
-        assert_eq!(cfg.database.plugin, "");
-    }
-
-    #[test]
-    fn stamp_settings_occupancy_fail_closed_when_missing() {
-        let mut cfg = Config::default();
-        cfg.database.plugin = "postgres".into();
-        let err = stamp_settings_occupancy(&mut cfg, &[], &["postgres".into()]).unwrap_err();
-        assert!(
-            err.contains("not installed") || err.contains("postgres"),
-            "{err}"
-        );
-        assert_eq!(cfg.database.plugin, "postgres");
-    }
-
-    #[test]
-    fn normalize_disabled_shelves_trims_dedupes_and_lowercases() {
-        let normalized = normalize_disabled_shelves(vec![
-            "  Requests ".into(),
-            "requests".into(),
-            " Continue-Series ".into(),
-            "".into(),
-            "   ".into(),
-            "continue-series".into(),
-        ]);
-        assert_eq!(normalized, vec!["requests", "continue-series"]);
-    }
-
-    fn stage_logo_plugin(files: &std::path::Path, logo_line: &str) -> std::path::PathBuf {
-        let root = files.join("plugins").join("logo_echo");
-        std::fs::create_dir_all(root.join("assets")).unwrap();
-        let bin = root.join("guest");
-        std::fs::write(&bin, b"#!/bin/sh\nexit 0\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        // Minimal 1x1 PNG
-        let png: &[u8] = &[
-            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
-            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
-            0x00, 0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x08,
-            0xd7, 0x63, 0xf8, 0xcf, 0xc0, 0x00, 0x00, 0x00, 0x03, 0x00, 0x01, 0x00, 0x05, 0xfe,
-            0xd4, 0xef, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
-        ];
-        std::fs::write(root.join("assets/logo.png"), png).unwrap();
-        std::fs::write(
-            root.join("plugin.toml"),
-            format!(
-                r#"
-api_version = 3
-id = "logo_echo"
-version = "0.1.0"
-{logo_line}
-runtime = "native"
-command = "./guest"
-entrypoints = ["cli"]
-
-[capabilities.network]
-mode = "deny"
-"#
-            ),
-        )
-        .unwrap();
-        root
-    }
-
-    /// Stages a native plugin asking for `tcp` (a TOML array of TCP grants).
-    fn stage_network_plugin(files: &std::path::Path, tcp: &str) {
-        let root = files.join("plugins").join("net_echo");
-        std::fs::create_dir_all(&root).unwrap();
-        let bin = root.join("guest");
-        std::fs::write(&bin, b"#!/bin/sh\nexit 0\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        std::fs::write(
-            root.join("plugin.toml"),
-            format!(
-                r#"
-api_version = 3
-id = "net_echo"
-version = "0.1.0"
-runtime = "native"
-command = "./guest"
-entrypoints = ["cli"]
-
-[capabilities.network]
-mode = "outbound"
-tcp = {tcp}
-"#
-            ),
-        )
-        .unwrap();
-    }
-
-    /// An `AppState` over `cfg` with an in-memory library and auth off.
-    async fn consent_test_state(cfg: Config) -> std::sync::Arc<super::AppState> {
-        use bookclerk_integrations::IntegrationRegistry;
-        use bookclerk_library::LibraryStore;
-        use bookclerk_plugin_host::{DatabaseRegistry, DestinationRegistry};
-        use bookclerk_source::SourceRegistry;
-        use std::sync::Arc;
-        use tokio::sync::{Mutex, Notify, RwLock, Semaphore};
-
-        let library = LibraryStore::from_connection(
-            bookclerk_plugin_database_sqlite::open_memory()
-                .await
-                .expect("sqlite memory"),
-        );
-        Arc::new(super::AppState {
-            config: Arc::new(RwLock::new(cfg)),
-            library: Arc::new(RwLock::new(library)),
-            database_registry: Arc::new(RwLock::new(DatabaseRegistry::default())),
-            job_notify: Arc::new(Notify::new()),
-            capacity: Arc::new(crate::library_link::capacity::CapacityShares::new()),
-            job_runtime: Arc::new(RwLock::new(())),
-            work_lock: Mutex::new(()),
-            discover_gate: Arc::new(Semaphore::new(1)),
-            work_vectors: Arc::default(),
-            integrations: Arc::new(RwLock::new(IntegrationRegistry::new())),
-            sources: Arc::new(RwLock::new(SourceRegistry::new())),
-            destinations: Arc::new(RwLock::new(DestinationRegistry::default())),
-            auth: Arc::new(RwLock::new(Arc::new(crate::auth::OperatorAuthState::new(
-                String::new(),
-                12,
-                false,
-                5,
-                30,
-            )))),
-            reload_lock: Mutex::new(()),
-            listen_reload: Arc::new(Notify::new()),
-            last_bound_listen: RwLock::new(None),
-            tray: RwLock::new(None),
-            tray_handoff: Mutex::new(None),
-            deployment_runtime: std::sync::OnceLock::new(),
-            node_api_tls_bound: std::sync::OnceLock::new(),
-            in_window: std::sync::OnceLock::new(),
-            catalog_lease: Default::default(),
-            library_swaps: tokio::sync::watch::Sender::new(0),
-            covers: Arc::new(crate::covers::CoverService::detached()),
-            samples: Arc::new(crate::samples::SampleService::detached()),
-            hooks: std::sync::OnceLock::new(),
-        })
-    }
-
-    /// An upgrade that adds a TCP port is reported as pending (#700), and
-    /// approving it clears that.
-    #[tokio::test]
-    async fn plugin_consent_reports_what_an_upgrade_adds() {
-        use axum::extract::{Path, Query, State};
-        use axum::Json;
-
-        let files = tempfile::tempdir().unwrap();
-        stage_network_plugin(
-            files.path(),
-            r#"[{ host = "db.store.example", ports = [5432] }]"#,
-        );
-        let cfg = Config::load(Some(files.path().to_path_buf()), None).unwrap();
-        let plugin = bookclerk_plugin_host::discover_plugins(&cfg)
-            .unwrap()
-            .into_iter()
-            .find(|p| p.manifest.id == "net_echo")
-            .expect("staged plugin");
-        let approved =
-            bookclerk_plugin_host::consent_request(&plugin.manifest, plugin.plugin_key());
-        let mut store = bookclerk_plugin_host::PluginGrantStore::default();
-        store.upsert(approved);
-        store.save(files.path()).unwrap();
-
-        // The upgrade asks for another port on the same host.
-        stage_network_plugin(
-            files.path(),
-            r#"[{ host = "db.store.example", ports = [5432, 6432] }]"#,
-        );
-        let state = consent_test_state(cfg).await;
-        let Json(before) = super::get_plugin_consent(
-            State(state.clone()),
-            Path("net_echo".to_string()),
-            Query(super::PluginConsentQuery::default()),
-        )
-        .await
-        .expect("consent");
-        let body = serde_json::to_value(&before).unwrap();
-        assert_eq!(body["covered"], false, "{body}");
-        assert_eq!(
-            body["pending"]["tcp"],
-            serde_json::json!([{ "host": "db.store.example", "ports": [6432] }])
-        );
-        assert!(body["pending"]["lines"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|l| l == "  raw TCP connect: db.store.example:[6432]"));
-
-        let Json(after) = super::post_plugin_consent(
-            State(state.clone()),
-            Path("net_echo".to_string()),
-            Query(super::PluginConsentQuery::default()),
-            Json(super::PluginConsentApproveRequest {
-                approve: true,
-                grant: None,
-                setting_destinations: Vec::new(),
-            }),
-        )
-        .await
-        .expect("approve");
-        let body = serde_json::to_value(&after).unwrap();
-        assert_eq!(body["covered"], true, "{body}");
-        assert_eq!(body["pending"]["lines"], serde_json::json!([]));
-    }
-
-    /// A bucket binding's destination and folder are approved with the
-    /// grant, normalized, and kept by a later approval that sends none.
-    #[tokio::test]
-    async fn plugin_consent_maps_bucket_bindings_to_a_folder() {
-        use axum::extract::{Path, Query, State};
-        use axum::Json;
-
-        const DEST: &str = "6f1c2c43-6e43-4a43-9a43-4b1c2c436e43";
-        let files = tempfile::tempdir().unwrap();
-        let root = files.path().join("plugins").join("bucket_echo");
-        std::fs::create_dir_all(&root).unwrap();
-        let bin = root.join("guest");
-        std::fs::write(&bin, b"#!/bin/sh\nexit 0\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        std::fs::write(
-            root.join("plugin.toml"),
-            r#"
-api_version = 3
-id = "bucket_echo"
-version = "0.1.0"
-runtime = "native"
-command = "./guest"
-entrypoints = ["cli"]
-
-[[buckets]]
-binding = "FILES"
-
-[capabilities.network]
-mode = "deny"
-"#,
-        )
-        .unwrap();
-        let cfg = Config::load(Some(files.path().to_path_buf()), None).unwrap();
-        let state = consent_test_state(cfg).await;
-        let Json(view) = super::get_plugin_consent(
-            State(state.clone()),
-            Path("bucket_echo".to_string()),
-            Query(super::PluginConsentQuery::default()),
-        )
-        .await
-        .expect("consent");
-        let body = serde_json::to_value(&view).unwrap();
-        assert!(body["request"]["bindings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|b| b == "bucket:FILES"));
-        // No storage destination is deployed in this state.
-        assert!(body.get("bucket_destinations").is_none(), "{body}");
-
-        let approve = |grant: Option<super::PluginGrantOverride>| {
-            super::post_plugin_consent(
-                State(state.clone()),
-                Path("bucket_echo".to_string()),
-                Query(super::PluginConsentQuery::default()),
-                Json(super::PluginConsentApproveRequest {
-                    approve: true,
-                    grant,
-                    setting_destinations: Vec::new(),
-                }),
-            )
-        };
-        let target = |prefix: &str| super::BucketTargetView {
-            destination: DEST.into(),
-            prefix: prefix.into(),
-        };
-        let refused = approve(Some(super::PluginGrantOverride {
-            bucket_targets: Some(std::collections::BTreeMap::from([(
-                "FILES".to_string(),
-                target("../escape"),
-            )])),
-            ..super::PluginGrantOverride::default()
-        }))
-        .await;
-        assert!(
-            refused.is_err(),
-            "a folder outside the destination is refused"
-        );
-
-        let Json(after) = approve(Some(super::PluginGrantOverride {
-            bucket_targets: Some(std::collections::BTreeMap::from([(
-                "FILES".to_string(),
-                target("obs/logs"),
-            )])),
-            ..super::PluginGrantOverride::default()
-        }))
-        .await
-        .expect("approve");
-        let body = serde_json::to_value(&after).unwrap();
-        assert_eq!(body["covered"], true, "{body}");
-        let expected =
-            serde_json::json!({ "FILES": { "destination": DEST, "prefix": "obs/logs/" } });
-        assert_eq!(body["existing"]["bucketTargets"], expected, "{body}");
-
-        // An approval without targets (the CLI) keeps the stored mapping.
-        let Json(again) = approve(None).await.expect("re-approve");
-        let body = serde_json::to_value(&again).unwrap();
-        assert_eq!(body["existing"]["bucketTargets"], expected, "{body}");
-    }
-
-    /// Stages a native plugin whose `server_url` setting names a fetch
-    /// destination (default `default_url`) and whose `db` setting names a
-    /// TCP one.
-    fn stage_setting_network_plugin(files: &std::path::Path, default_url: &str) {
-        let root = files.join("plugins").join("abs_echo");
-        std::fs::create_dir_all(&root).unwrap();
-        let bin = root.join("guest");
-        std::fs::write(&bin, b"#!/bin/sh\nexit 0\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        std::fs::write(
-            root.join("plugin.toml"),
-            format!(
-                r#"
-api_version = 3
-id = "abs_echo"
-version = "0.1.0"
-runtime = "native"
-command = "./guest"
-entrypoints = ["cli"]
-
-[vars]
-
-[capabilities.network]
-mode = "outbound"
-
-[[settings]]
-key = "server_url"
-label = "Server URL"
-type = "string"
-network = "fetch"
-default = "{default_url}"
-
-[[settings]]
-key = "db"
-type = "string"
-network = "tcp"
-default_port = 5432
-"#
-            ),
-        )
-        .unwrap();
-    }
-
-    /// A setting's destination shows as pending, approving it stores it per
-    /// setting, a stale approval is ignored, and a changed value withdraws
-    /// the old destination.
-    #[tokio::test]
-    async fn plugin_consent_lists_and_approves_setting_destinations() {
-        use axum::extract::{Path, Query, State};
-        use axum::Json;
-        use bookclerk_library::control_plane::{
-            create_plugin_instance, import_instance_config_if_absent, ConfigActor,
-            PluginInstanceConfigV1, SettingValue,
-        };
-
-        let files = tempfile::tempdir().unwrap();
-        stage_setting_network_plugin(files.path(), "http://abs.home.lan:13378");
-        let cfg = Config::load(Some(files.path().to_path_buf()), None).unwrap();
-        let plugin = bookclerk_plugin_host::discover_plugins(&cfg)
-            .unwrap()
-            .into_iter()
-            .find(|p| p.manifest.id == "abs_echo")
-            .expect("staged plugin");
-        let mut store = bookclerk_plugin_host::PluginGrantStore::default();
-        store.upsert(bookclerk_plugin_host::consent_request(
-            &plugin.manifest,
-            plugin.plugin_key(),
-        ));
-        store.save(files.path()).unwrap();
-        let state = consent_test_state(cfg).await;
-        let get = || {
-            super::get_plugin_consent(
-                State(state.clone()),
-                Path("abs_echo".to_string()),
-                Query(super::PluginConsentQuery::default()),
-            )
-        };
-        let approve = |items: Vec<(&str, &str)>| {
-            super::post_plugin_consent(
-                State(state.clone()),
-                Path("abs_echo".to_string()),
-                Query(super::PluginConsentQuery::default()),
-                Json(super::PluginConsentApproveRequest {
-                    approve: true,
-                    grant: None,
-                    setting_destinations: items
-                        .into_iter()
-                        .map(
-                            |(setting, destination)| super::PluginSettingDestinationApproval {
-                                setting: setting.into(),
-                                destination: destination.into(),
-                            },
-                        )
-                        .collect(),
-                }),
-            )
-        };
-
-        // No instance yet: the default is judged, and it awaits consent.
-        let Json(before) = get().await.expect("consent");
-        let body = serde_json::to_value(&before).unwrap();
-        assert_eq!(body["covered"], false, "{body}");
-        assert_eq!(
-            body["setting_destinations"],
-            serde_json::json!([
-                {
-                    "setting": "server_url",
-                    "label": "Server URL",
-                    "network": "fetch",
-                    "destination": "http://abs.home.lan:13378",
-                    "scope": "name",
-                    "tls": false,
-                    "state": "pending",
-                },
-                { "setting": "db", "label": "db", "network": "tcp", "state": "unset" },
-            ])
-        );
-
-        // A destination no setting names is not approved.
-        let Json(stale) = approve(vec![("server_url", "https://abs.evil.example:443")])
-            .await
-            .expect("approve");
-        let body = serde_json::to_value(&stale).unwrap();
-        assert_eq!(body["covered"], false, "{body}");
-        assert_eq!(body["setting_destinations"][0]["state"], "pending");
-
-        let Json(after) = approve(vec![("server_url", "http://abs.home.lan:13378")])
-            .await
-            .expect("approve");
-        let body = serde_json::to_value(&after).unwrap();
-        assert_eq!(body["covered"], true, "{body}");
-        assert_eq!(body["setting_destinations"][0]["state"], "approved");
-        let grants = bookclerk_plugin_host::PluginGrantStore::load(files.path()).unwrap();
-        let stored = grants
-            .get_by_plugin_key(plugin.plugin_key().canonical())
-            .unwrap();
-        assert_eq!(
-            stored.setting_destinations["server_url"]
-                .iter()
-                .map(bookclerk_plugin_manifest::SettingDestination::display)
-                .collect::<Vec<_>>(),
-            vec!["http://abs.home.lan:13378".to_string()]
-        );
-
-        // The instance now names another server and an invalid database.
-        let library = state.library_snapshot().await;
-        let instance = create_plugin_instance(
-            &library,
-            &ConfigActor::Bootstrap,
-            plugin.plugin_key().canonical(),
-            "",
-        )
-        .await
-        .unwrap();
-        let mut body = PluginInstanceConfigV1::empty();
-        body.settings.insert(
-            "server_url".into(),
-            SettingValue::String("https://192.168.1.20".into()),
-        );
-        body.settings
-            .insert("db".into(), SettingValue::String("user@db.lan".into()));
-        import_instance_config_if_absent(
-            &library,
-            &ConfigActor::Bootstrap,
-            &instance.id,
-            &plugin.manifest.settings_schema(),
-            &body,
-            "test-import",
-        )
-        .await
-        .unwrap();
-        let Json(changed) = get().await.expect("consent");
-        let body = serde_json::to_value(&changed).unwrap();
-        assert_eq!(body["covered"], false, "{body}");
-        let rows = &body["setting_destinations"];
-        assert_eq!(rows[0]["instanceId"], instance.id.to_string());
-        assert_eq!(rows[0]["destination"], "https://192.168.1.20:443");
-        assert_eq!(rows[0]["scope"], "localAddress");
-        assert_eq!(rows[0]["tls"], true);
-        assert_eq!(rows[0]["state"], "pending");
-        assert_eq!(rows[1]["state"], "invalid");
-        assert!(rows[1]["error"].as_str().unwrap().contains("user name"));
-
-        // Answering the dialog again drops the old server's approval.
-        let Json(_) = approve(Vec::new()).await.expect("approve");
-        let grants = bookclerk_plugin_host::PluginGrantStore::load(files.path()).unwrap();
-        let stored = grants
-            .get_by_plugin_key(plugin.plugin_key().canonical())
-            .unwrap();
-        assert!(stored.setting_destinations.is_empty(), "{stored:?}");
-    }
-
-    fn write_logo_svg(root: &std::path::Path, svg: &str) {
-        std::fs::write(root.join("assets/logo.svg"), svg.as_bytes()).unwrap();
-    }
-
-    #[test]
-    fn embedded_logo_route_bytes_via_discovery() {
-        let files = tempfile::tempdir().unwrap();
-        stage_logo_plugin(files.path(), r#"logo = "assets/logo.png""#);
-        let cfg = Config::load(Some(files.path().to_path_buf()), None).unwrap();
-        let (bytes, ctype) =
-            super::plugin_logo_bytes_for(&cfg, "integration", "logo_echo").expect("logo bytes");
-        assert_eq!(ctype, "image/png");
-        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
-    }
-
-    #[test]
-    fn remote_logo_url_is_not_served_by_embed_route() {
-        let files = tempfile::tempdir().unwrap();
-        stage_logo_plugin(
-            files.path(),
-            r#"logo = "https://www.google.com/s2/favicons?domain=example.com&sz=128""#,
-        );
-        let cfg = Config::load(Some(files.path().to_path_buf()), None).unwrap();
-        let err = super::plugin_logo_bytes_for(&cfg, "integration", "logo_echo").unwrap_err();
-        assert_eq!(err, axum::http::StatusCode::NOT_FOUND);
-    }
-
-    #[test]
-    fn embedded_svg_logo_is_sanitized_stripping_script() {
-        let files = tempfile::tempdir().unwrap();
-        let root = stage_logo_plugin(files.path(), r#"logo = "assets/logo.svg""#);
-        write_logo_svg(
-            &root,
-            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
-  <script>alert(1)</script>
-  <circle cx="5" cy="5" r="4" fill="#333" onclick="alert(2)"/>
-</svg>"##,
-        );
-        let cfg = Config::load(Some(files.path().to_path_buf()), None).unwrap();
-        let (bytes, ctype) =
-            super::plugin_logo_bytes_for(&cfg, "integration", "logo_echo").expect("sanitized svg");
-        assert_eq!(ctype, "image/svg+xml");
-        let body = String::from_utf8(bytes).expect("utf-8 svg");
-        assert!(
-            !body.to_ascii_lowercase().contains("<script"),
-            "script element must be stripped: {body}"
-        );
-        assert!(
-            !body.to_ascii_lowercase().contains("onclick"),
-            "onclick must be stripped: {body}"
-        );
-        assert!(
-            body.contains("circle") || body.contains("<svg"),
-            "benign markup should remain: {body}"
-        );
-    }
-
-    #[test]
-    fn malformed_svg_logo_is_rejected_not_served_raw() {
-        let files = tempfile::tempdir().unwrap();
-        let root = stage_logo_plugin(files.path(), r#"logo = "assets/logo.svg""#);
-        // Not well-formed XML — svg-hush must fail closed (no raw bytes).
-        write_logo_svg(&root, "<svg><script>alert(1)</script><not-closed>");
-        let cfg = Config::load(Some(files.path().to_path_buf()), None).unwrap();
-        let err = super::plugin_logo_bytes_for(&cfg, "integration", "logo_echo").unwrap_err();
-        assert_eq!(err, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
-    }
-
-    #[tokio::test]
-    async fn queue_info_counts_deliveries_and_lists_live_consumers() {
-        let store = bookclerk_library::LibraryStore::from_connection(
-            bookclerk_plugin_database_sqlite::open_memory()
-                .await
-                .expect("memory store"),
-        );
-        store
-            .upsert_event_subscriber(
-                "node-a",
-                "path:file:///tmp/a#qecho",
-                &[bookclerk_library::EventCatalogSubscription::queue("echo")],
-                true,
-            )
-            .await
-            .expect("catalog");
-        store
-            .upsert_event_subscriber(
-                "node-a",
-                "path:file:///tmp/b#disabled",
-                &[bookclerk_library::EventCatalogSubscription::queue("echo")],
-                false,
-            )
-            .await
-            .expect("catalog");
-        let event_id = match store
-            .publish_domain_event(bookclerk_library::PublishDomainEventSpec {
-                schema_version: 1,
-                dedup_key: "m1".into(),
-                payload: "{}".into(),
-                queue_name: "echo".into(),
-                ..bookclerk_library::PublishDomainEventSpec::default()
-            })
-            .await
-            .expect("publish")
-        {
-            bookclerk_library::PublishDomainEventOutcome::Created { id } => id,
-            other => panic!("unexpected publish outcome {other:?}"),
-        };
-        let catalog = store
-            .list_live_event_subscribers()
-            .await
-            .expect("live catalog");
-        let event = store
-            .get_domain_event(&event_id)
-            .await
-            .expect("query")
-            .expect("row");
-        let subscribers = bookclerk_library::catalog_subscribers_for_event(&catalog, &event);
-        assert_eq!(subscribers.len(), 1, "only the enabled consumer subscribes");
-        store
-            .dispatch_event_deliveries(&event_id, &subscribers, "op-1")
-            .await
-            .expect("dispatch");
-        let info = super::queue_info(&store, &catalog, "echo")
-            .await
-            .expect("queue info");
-        assert_eq!(info.name, "echo");
-        assert!(!info.core);
-        assert_eq!(info.pending, 1, "{info:?}");
-        assert_eq!(info.running, 0);
-        assert_eq!(info.acked, 0);
-        assert_eq!(info.dead_letter, 0);
-        assert_eq!(info.consumers, vec!["path:file:///tmp/a#qecho".to_string()]);
-        let core = super::queue_info(&store, &catalog, bookclerk_library::CORE_EVENTS_QUEUE)
-            .await
-            .expect("core info");
-        assert!(core.core);
-        assert_eq!(core.pending, 0);
-        assert!(core.consumers.is_empty());
-    }
-
-    /// A request span never records an unsubscribe token from the path.
-    #[test]
-    fn request_spans_leave_unsubscribe_tokens_out_of_the_path() {
-        assert_eq!(
-            super::traced_path("/unsubscribe/AQID"),
-            "/unsubscribe/{token}"
-        );
-        assert_eq!(super::traced_path("/unsubscribe/"), "/unsubscribe/{token}");
-        assert_eq!(super::traced_path("/api/status"), "/api/status");
-        assert_eq!(super::traced_path("/unsubscribed"), "/unsubscribed");
-        assert_eq!(
-            super::traced_path("/hooks/q3J9Xb2LmN8vR4tY7wZ1aC5dE0fG6hJ2kL9mN3pQ7rS/events"),
-            "/hooks/{token}/{name}"
-        );
-    }
-
-    /// A response names its request's trace; a request with credentials
-    /// continues the caller's trace, and one without starts its own.
-    #[test]
-    fn sign_in_tokens_stay_out_of_traced_paths() {
-        assert!(super::TRACED_SIGN_IN_PATH.starts_with(bookclerk_integrations::SIGN_IN_MOUNT));
-        let page = format!(
-            "{}/0123456789abcdef0123456789abcdef/ap/signin",
-            bookclerk_integrations::SIGN_IN_MOUNT
-        );
-        assert_eq!(super::traced_path(&page), super::TRACED_SIGN_IN_PATH);
-        assert_eq!(super::traced_path("/api/status"), "/api/status");
-    }
-
-    #[tokio::test]
-    async fn a_response_names_the_trace_a_trusted_caller_continues() {
-        use axum::body::Body;
-        use axum::http::{Request, StatusCode};
-        use tower::ServiceExt;
-        use tracing_subscriber::layer::SubscriberExt as _;
-
-        const CALLER: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
-        let subscriber = tracing_subscriber::registry()
-            .with(bookclerk_config::trace_context::otel_layer())
-            .with(bookclerk_config::trace_context::trace_id_layer());
-        let _default = tracing::subscriber::set_default(subscriber);
-        let mut signed_in = super::SignedInRoutes::default();
-        signed_in.extend(&["/ping".to_owned(), "/ping".to_owned()]);
-        let signed_in = std::sync::Arc::new(signed_in);
-        let no_content = || async { StatusCode::NO_CONTENT };
-        let app = axum::Router::new()
-            .route("/ping", axum::routing::get(no_content))
-            .route("/hooks/{token}", axum::routing::post(no_content))
-            .layer(axum::middleware::from_fn(super::trace_response_header))
-            .layer(
-                tower_http::trace::TraceLayer::new_for_http().make_span_with(
-                    move |request: &axum::extract::Request| {
-                        super::request_span(request, &signed_in)
-                    },
-                ),
-            );
-        let answer = |uri: &'static str, authorization: Option<&str>| {
-            let mut request = Request::builder()
-                .method(if uri == "/ping" { "GET" } else { "POST" })
-                .uri(uri)
-                .header("traceparent", CALLER);
-            if let Some(value) = authorization {
-                request = request.header(axum::http::header::AUTHORIZATION, value);
-            }
-            let app = app.clone();
-            async move {
-                let response = app
-                    .oneshot(request.body(Body::empty()).unwrap())
-                    .await
-                    .unwrap();
-                let header = response
-                    .headers()
-                    .get("traceparent")
-                    .expect("named")
-                    .to_str()
-                    .unwrap()
-                    .to_owned();
-                bookclerk_config::trace_context::TraceParent::parse(header.as_bytes())
-                    .expect("valid")
-            }
-        };
-        let trusted = answer("/ping", Some("Bearer t")).await;
-        assert_eq!(trusted.trace_id_hex(), "4bf92f3577b34da6a3ce929d0e0e4736");
-        assert_ne!(trusted.parent_id_hex(), "00f067aa0ba902b7");
-        let slash = answer("/ping/", Some("Bearer t")).await;
-        assert_eq!(slash.trace_id_hex(), "4bf92f3577b34da6a3ce929d0e0e4736");
-        let anonymous = answer("/ping", None).await;
-        assert_ne!(anonymous.trace_id_hex(), "4bf92f3577b34da6a3ce929d0e0e4736");
-        // A public route, such as a webhook, ignores an Authorization header
-        // it does not check, so it starts fresh whatever the caller sends.
-        let webhook = answer("/hooks/abc", Some("Bearer forged")).await;
-        assert_ne!(webhook.trace_id_hex(), "4bf92f3577b34da6a3ce929d0e0e4736");
-
-        let mut headers = axum::http::HeaderMap::new();
-        headers.insert(
-            axum::http::header::COOKIE,
-            "a=b; bookclerk_portal_session=x".parse().unwrap(),
-        );
-        headers.append("traceparent", CALLER.parse().unwrap());
-        assert!(
-            super::trusted_traceparent(&headers).is_some(),
-            "a session cookie counts"
-        );
-        headers.append("traceparent", CALLER.parse().unwrap());
-        assert!(
-            super::trusted_traceparent(&headers).is_none(),
-            "two headers are refused"
-        );
-    }
-
-    /// Records the name of every span opened while it is installed.
-    #[derive(Clone, Default)]
-    struct OpenedSpans(std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>);
-
-    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for OpenedSpans {
-        fn on_new_span(
-            &self,
-            attrs: &tracing::span::Attributes<'_>,
-            _id: &tracing::span::Id,
-            _ctx: tracing_subscriber::layer::Context<'_, S>,
-        ) {
-            self.0.lock().unwrap().push(attrs.metadata().name());
-        }
-    }
-
-    /// Work admitted by its handler continues the caller's trace and names
-    /// the request's own; without a `traceparent` it stays in the request's.
-    #[tokio::test]
-    async fn admitted_work_continues_the_callers_trace() {
-        use tracing::Instrument as _;
-        use tracing_subscriber::layer::SubscriberExt as _;
-
-        const CALLER: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
-        let subscriber = tracing_subscriber::registry()
-            .with(bookclerk_config::trace_context::otel_layer())
-            .with(bookclerk_config::trace_context::trace_id_layer());
-        let _default = tracing::subscriber::set_default(subscriber);
-        let current = || async {
-            bookclerk_config::trace_context::traceparent_of(&tracing::Span::current())
-                .expect("traced")
-        };
-        let request = tracing::info_span!(parent: None, "http.request");
-        let own = bookclerk_config::trace_context::traceparent_of(&request).expect("traced");
-        assert_ne!(own.trace_id_hex(), "4bf92f3577b34da6a3ce929d0e0e4736");
-
-        let caller = bookclerk_config::trace_context::TraceParent::parse(CALLER.as_bytes());
-        let admitted = super::in_callers_trace(caller, current())
-            .instrument(request.clone())
-            .await;
-        assert_eq!(admitted.trace_id_hex(), "4bf92f3577b34da6a3ce929d0e0e4736");
-        assert_ne!(admitted.parent_id_hex(), "00f067aa0ba902b7");
-
-        let fresh = super::in_callers_trace(None, current())
-            .instrument(request.clone())
-            .await;
-        assert_eq!(fresh.trace_id_hex(), own.trace_id_hex());
-
-        let mut headers = axum::http::HeaderMap::new();
-        assert!(super::single_traceparent(&headers).is_none());
-        headers.append("traceparent", "00-bad".parse().unwrap());
-        assert!(super::single_traceparent(&headers).is_none(), "malformed");
-        let mut headers = axum::http::HeaderMap::new();
-        headers.append("traceparent", CALLER.parse().unwrap());
-        assert!(super::single_traceparent(&headers).is_some());
-        headers.append("traceparent", CALLER.parse().unwrap());
-        assert!(super::single_traceparent(&headers).is_none(), "two");
-    }
-
-    /// An Accounts request continues the caller's trace only with a live
-    /// portal session; a missing or unknown session starts fresh.
-    #[tokio::test]
-    async fn a_portal_request_continues_a_trace_only_with_a_live_session() {
-        use axum::body::Body;
-        use axum::http::Request;
-        use tower::ServiceExt;
-        use tracing_subscriber::layer::SubscriberExt as _;
-
-        const CALLER: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
-        let (_state, app, library) =
-            crate::auth::tests::phase2_harness("op-token-portal-trace").await;
-        let user = library
-            .create_user(bookclerk_library::UserRole::Member, Some("Pat"), None)
-            .await
-            .unwrap();
-        let identity = library
-            .ensure_local_portal_identity(user.id, None)
-            .await
-            .unwrap();
-        let raw = uuid::Uuid::new_v4().to_string();
-        library
-            .insert_portal_session(
-                &bookclerk_library::hash_token(&raw),
-                identity.id,
-                chrono::Utc::now() + chrono::Duration::hours(1),
-            )
-            .await
-            .unwrap();
-
-        let opened = OpenedSpans::default();
-        let subscriber = tracing_subscriber::registry()
-            .with(bookclerk_config::trace_context::otel_layer())
-            .with(bookclerk_config::trace_context::trace_id_layer())
-            .with(opened.clone());
-        let _default = tracing::subscriber::set_default(subscriber);
-        let continued = |cookie: Option<String>, traceparent: bool| {
-            let app = app.clone();
-            let opened = opened.clone();
-            async move {
-                opened.0.lock().unwrap().clear();
-                let mut request = Request::builder().method("GET").uri("/api/portal/me");
-                if let Some(cookie) = cookie {
-                    request = request.header(axum::http::header::COOKIE, cookie);
-                }
-                if traceparent {
-                    request = request.header("traceparent", CALLER);
-                }
-                let _ = app
-                    .oneshot(request.body(Body::empty()).unwrap())
-                    .await
-                    .unwrap();
-                let names = opened.0.lock().unwrap().clone();
-                names.contains(&"http.authenticated")
-            }
-        };
-        let live = format!("{}={raw}", crate::auth::PORTAL_SESSION_COOKIE);
-        assert!(continued(Some(live.clone()), true).await, "live session");
-        assert!(!continued(Some(live), false).await, "no traceparent");
-        let unknown = format!("{}=not-a-session", crate::auth::PORTAL_SESSION_COOKIE);
-        assert!(!continued(Some(unknown), true).await, "unknown session");
-        assert!(!continued(None, true).await, "anonymous");
-    }
-
-    #[tokio::test]
-    async fn plugin_logo_http_route_serves_png() {
-        use axum::body::Body;
-        use axum::http::{Request, StatusCode};
-        use http_body_util::BodyExt;
-        use tower::ServiceExt;
-
-        let files = tempfile::tempdir().unwrap();
-        stage_logo_plugin(files.path(), r#"logo = "assets/logo.png""#);
-        let cfg = Config::load(Some(files.path().to_path_buf()), None).unwrap();
-
-        async fn logo_handler(
-            axum::extract::State(cfg): axum::extract::State<Config>,
-            axum::extract::Path((kind, id)): axum::extract::Path<(String, String)>,
-        ) -> Result<axum::response::Response, StatusCode> {
-            let (bytes, content_type) = super::plugin_logo_bytes_for(&cfg, &kind, &id)?;
-            Ok(super::plugin_logo_response(bytes, content_type))
-        }
-
-        let app = axum::Router::new()
-            .route(
-                "/api/plugins/{kind}/{id}/logo",
-                axum::routing::get(logo_handler),
-            )
-            .with_state(cfg);
-
-        let res = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/plugins/integration/logo_echo/logo")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::OK);
-        assert_eq!(
-            res.headers().get(axum::http::header::CONTENT_TYPE).unwrap(),
-            "image/png"
-        );
-        assert_eq!(
-            res.headers()
-                .get(axum::http::header::X_CONTENT_TYPE_OPTIONS)
-                .unwrap(),
-            "nosniff"
-        );
-        assert!(res
-            .headers()
-            .get(axum::http::header::CONTENT_SECURITY_POLICY)
-            .is_none());
-        let body = res.into_body().collect().await.unwrap().to_bytes();
-        assert_eq!(&body[..8], b"\x89PNG\r\n\x1a\n");
-    }
-
-    #[tokio::test]
-    async fn plugin_logo_http_route_serves_benign_svg_with_csp() {
-        use axum::body::Body;
-        use axum::http::{Request, StatusCode};
-        use http_body_util::BodyExt;
-        use tower::ServiceExt;
-
-        let files = tempfile::tempdir().unwrap();
-        let root = stage_logo_plugin(files.path(), r#"logo = "assets/logo.svg""#);
-        write_logo_svg(
-            &root,
-            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8">
-  <rect width="8" height="8" fill="#abc"/>
-</svg>"##,
-        );
-        let cfg = Config::load(Some(files.path().to_path_buf()), None).unwrap();
-
-        async fn logo_handler(
-            axum::extract::State(cfg): axum::extract::State<Config>,
-            axum::extract::Path((kind, id)): axum::extract::Path<(String, String)>,
-        ) -> Result<axum::response::Response, StatusCode> {
-            let (bytes, content_type) = super::plugin_logo_bytes_for(&cfg, &kind, &id)?;
-            Ok(super::plugin_logo_response(bytes, content_type))
-        }
-
-        let app = axum::Router::new()
-            .route(
-                "/api/plugins/{kind}/{id}/logo",
-                axum::routing::get(logo_handler),
-            )
-            .with_state(cfg);
-
-        let res = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/plugins/integration/logo_echo/logo")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::OK);
-        assert_eq!(
-            res.headers().get(axum::http::header::CONTENT_TYPE).unwrap(),
-            "image/svg+xml"
-        );
-        assert_eq!(
-            res.headers()
-                .get(axum::http::header::X_CONTENT_TYPE_OPTIONS)
-                .unwrap(),
-            "nosniff"
-        );
-        assert_eq!(
-            res.headers()
-                .get(axum::http::header::CONTENT_SECURITY_POLICY)
-                .unwrap(),
-            super::SVG_LOGO_CSP
-        );
-        let body = res.into_body().collect().await.unwrap().to_bytes();
-        let text = String::from_utf8(body.to_vec()).unwrap();
-        assert!(text.contains("rect") || text.contains("<svg"), "{text}");
-        assert!(!text.to_ascii_lowercase().contains("<script"), "{text}");
-    }
-
-    #[tokio::test]
-    async fn plugin_logo_http_route_rejects_malicious_unparseable_svg() {
-        use axum::body::Body;
-        use axum::http::{Request, StatusCode};
-        use http_body_util::BodyExt;
-        use tower::ServiceExt;
-
-        let files = tempfile::tempdir().unwrap();
-        let root = stage_logo_plugin(files.path(), r#"logo = "assets/logo.svg""#);
-        write_logo_svg(&root, "<svg><script>alert(1)</script><broken");
-        let cfg = Config::load(Some(files.path().to_path_buf()), None).unwrap();
-
-        async fn logo_handler(
-            axum::extract::State(cfg): axum::extract::State<Config>,
-            axum::extract::Path((kind, id)): axum::extract::Path<(String, String)>,
-        ) -> Result<axum::response::Response, StatusCode> {
-            let (bytes, content_type) = super::plugin_logo_bytes_for(&cfg, &kind, &id)?;
-            Ok(super::plugin_logo_response(bytes, content_type))
-        }
-
-        let app = axum::Router::new()
-            .route(
-                "/api/plugins/{kind}/{id}/logo",
-                axum::routing::get(logo_handler),
-            )
-            .with_state(cfg);
-
-        let res = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/plugins/integration/logo_echo/logo")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
-        let body = res.into_body().collect().await.unwrap().to_bytes();
-        let text = String::from_utf8_lossy(&body);
-        assert!(
-            !text.contains("<script") && !text.contains("alert"),
-            "must not leak raw svg: {text}"
-        );
-    }
-
-    /// #116: after swapping auth-disabled → auth-enabled (as reload does before
-    /// advertising a public listen), protected routes must reject anonymous calls.
-    #[tokio::test]
-    async fn auth_reload_enables_middleware_before_public_listen() {
-        use std::sync::Arc;
-
-        use axum::body::Body;
-        use axum::http::{Request, StatusCode};
-        use axum::middleware;
-        use axum::routing::get;
-        use axum::Router;
-        use bookclerk_integrations::IntegrationRegistry;
-        use bookclerk_library::LibraryStore;
-        use bookclerk_plugin_host::{DatabaseRegistry, DestinationRegistry};
-        use bookclerk_source::SourceRegistry;
-        use tokio::sync::{Mutex, Notify, RwLock, Semaphore};
-        use tower::ServiceExt;
-
-        use crate::api::AppState;
-        use crate::auth::{require_operator_auth, OperatorAuthState};
-
-        let library = LibraryStore::from_connection(
-            bookclerk_plugin_database_sqlite::open_memory()
-                .await
-                .expect("sqlite memory"),
-        );
-        let mut cfg = Config::default();
-        cfg.daemon.listen = ListenAddrs::parse_list("127.0.0.1:8787").unwrap();
-        cfg.daemon.auth.enabled = false;
-
-        let state = Arc::new(AppState {
-            config: Arc::new(RwLock::new(cfg)),
-            library: Arc::new(RwLock::new(library)),
-            database_registry: Arc::new(RwLock::new(DatabaseRegistry::default())),
-            job_notify: Arc::new(Notify::new()),
-            capacity: Arc::new(crate::library_link::capacity::CapacityShares::new()),
-            job_runtime: Arc::new(RwLock::new(())),
-            work_lock: Mutex::new(()),
-            discover_gate: Arc::new(Semaphore::new(1)),
-            work_vectors: Arc::default(),
-            integrations: Arc::new(RwLock::new(IntegrationRegistry::new())),
-            sources: Arc::new(RwLock::new(SourceRegistry::new())),
-            destinations: Arc::new(RwLock::new(DestinationRegistry::default())),
-            auth: Arc::new(RwLock::new(Arc::new(OperatorAuthState::new(
-                String::new(),
-                12,
-                false,
-                5,
-                30,
-            )))),
-            reload_lock: Mutex::new(()),
-            listen_reload: Arc::new(Notify::new()),
-            last_bound_listen: RwLock::new(None),
-            tray: RwLock::new(None),
-            tray_handoff: Mutex::new(None),
-            deployment_runtime: std::sync::OnceLock::new(),
-            node_api_tls_bound: std::sync::OnceLock::new(),
-            in_window: std::sync::OnceLock::new(),
-            catalog_lease: Default::default(),
-            library_swaps: tokio::sync::watch::Sender::new(0),
-            covers: Arc::new(crate::covers::CoverService::detached()),
-            samples: Arc::new(crate::samples::SampleService::detached()),
-            hooks: std::sync::OnceLock::new(),
-        });
-
-        let app = Router::new()
-            .route("/api/status", get(|| async { StatusCode::OK }))
-            .route_layer(middleware::from_fn_with_state(
-                state.clone(),
-                require_operator_auth,
-            ))
-            .with_state(state.clone());
-
-        let open = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/status")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(open.status(), StatusCode::OK);
-
-        // Simulate reload publish: enable auth (and conceptually move listen public)
-        // before any unauthenticated request can slip through.
-        {
-            let mut auth = state.auth.write().await;
-            let previous = auth.clone();
-            let mut next = OperatorAuthState::new("reload-token-value-001".into(), 12, true, 5, 30);
-            next.install_token_grace_from(&previous, crate::auth::OPERATOR_TOKEN_GRACE);
-            next.take_session_state_from(&previous).await;
-            *auth = Arc::new(next);
-        }
-        state.config.write().await.daemon.listen = ListenAddrs::parse_list("0.0.0.0:8787").unwrap();
-        state.config.write().await.daemon.auth.enabled = true;
-
-        let denied = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/status")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
-    }
-
-    #[tokio::test]
-    async fn scan_admit_returns_200_then_409_and_cancel() {
-        use std::sync::Arc;
-
-        use axum::body::Body;
-        use axum::http::{header, Request, StatusCode};
-        use axum::routing::{get, post};
-        use axum::Router;
-        use bookclerk_integrations::IntegrationRegistry;
-        use bookclerk_library::LibraryStore;
-        use bookclerk_plugin_host::{DatabaseRegistry, DestinationRegistry};
-        use bookclerk_source::SourceRegistry;
-        use http_body_util::BodyExt;
-        use tokio::sync::{Mutex, Notify, RwLock, Semaphore};
-        use tower::ServiceExt;
-
-        use crate::api::AppState;
-        use crate::auth::OperatorAuthState;
-
-        let library = LibraryStore::from_connection(
-            bookclerk_plugin_database_sqlite::open_memory()
-                .await
-                .expect("sqlite memory"),
-        );
-        let mut cfg = Config::default();
-        cfg.daemon.auth.enabled = false;
-        cfg.jobs.max_pending = 1;
-
-        let state = Arc::new(AppState {
-            config: Arc::new(RwLock::new(cfg)),
-            library: Arc::new(RwLock::new(library)),
-            database_registry: Arc::new(RwLock::new(DatabaseRegistry::default())),
-            job_notify: Arc::new(Notify::new()),
-            capacity: Arc::new(crate::library_link::capacity::CapacityShares::new()),
-            job_runtime: Arc::new(RwLock::new(())),
-            work_lock: Mutex::new(()),
-            discover_gate: Arc::new(Semaphore::new(1)),
-            work_vectors: Arc::default(),
-            integrations: Arc::new(RwLock::new(IntegrationRegistry::new())),
-            sources: Arc::new(RwLock::new(SourceRegistry::new())),
-            destinations: Arc::new(RwLock::new(DestinationRegistry::default())),
-            auth: Arc::new(RwLock::new(Arc::new(OperatorAuthState::new(
-                String::new(),
-                12,
-                false,
-                5,
-                30,
-            )))),
-            reload_lock: Mutex::new(()),
-            listen_reload: Arc::new(Notify::new()),
-            last_bound_listen: RwLock::new(None),
-            tray: RwLock::new(None),
-            tray_handoff: Mutex::new(None),
-            deployment_runtime: std::sync::OnceLock::new(),
-            node_api_tls_bound: std::sync::OnceLock::new(),
-            in_window: std::sync::OnceLock::new(),
-            catalog_lease: Default::default(),
-            library_swaps: tokio::sync::watch::Sender::new(0),
-            covers: Arc::new(crate::covers::CoverService::detached()),
-            samples: Arc::new(crate::samples::SampleService::detached()),
-            hooks: std::sync::OnceLock::new(),
-        });
-
-        let app = Router::new()
-            .route("/api/library/scan", post(super::trigger_scan))
-            .route("/api/library/acquire", post(super::trigger_acquire))
-            .route("/api/jobs", get(super::list_jobs))
-            .route("/api/jobs/{id}/cancel", post(super::cancel_job))
-            .layer(axum::Extension(super::ScanRequester::Operator))
-            .with_state(state);
-
-        let first = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/library/scan")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from("{}"))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(first.status(), StatusCode::OK);
-        let first_body = first.into_body().collect().await.unwrap().to_bytes();
-        let first_json: serde_json::Value = serde_json::from_slice(&first_body).unwrap();
-        let job_id = first_json["job_id"].as_str().unwrap().to_string();
-        assert!(first_json["ok"].as_bool().unwrap());
-
-        let dup = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/library/scan")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from("{}"))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(dup.status(), StatusCode::CONFLICT);
-        let dup_body = dup.into_body().collect().await.unwrap().to_bytes();
-        let dup_json: serde_json::Value = serde_json::from_slice(&dup_body).unwrap();
-        assert_eq!(dup_json["job_id"], job_id);
-        assert_eq!(dup_json["error"], "conflict");
-
-        let full = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/library/acquire")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from("{}"))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(full.status(), StatusCode::TOO_MANY_REQUESTS);
-        let full_json: serde_json::Value =
-            serde_json::from_slice(&full.into_body().collect().await.unwrap().to_bytes()).unwrap();
-        assert_eq!(full_json["error"], "queue_full");
-
-        let listed = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/jobs")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(listed.status(), StatusCode::OK);
-        let jobs: Vec<serde_json::Value> =
-            serde_json::from_slice(&listed.into_body().collect().await.unwrap().to_bytes())
-                .unwrap();
-        assert_eq!(jobs.len(), 1);
-        assert_eq!(jobs[0]["id"], job_id);
-        assert_eq!(jobs[0]["status"], "pending");
-
-        let cancel = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(format!("/api/jobs/{job_id}/cancel"))
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from("{}"))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(cancel.status(), StatusCode::OK);
-    }
-
-    #[tokio::test]
-    async fn scan_all_is_planned_per_account_and_needs_a_requester() {
-        use std::sync::Arc;
-
-        use axum::body::Body;
-        use axum::http::{header, Request, StatusCode};
-        use axum::routing::post;
-        use axum::Router;
-        use bookclerk_integrations::IntegrationRegistry;
-        use bookclerk_library::LibraryStore;
-        use bookclerk_plugin_host::{DatabaseRegistry, DestinationRegistry};
-        use bookclerk_source::SourceRegistry;
-        use http_body_util::BodyExt;
-        use tokio::sync::{Mutex, Notify, RwLock, Semaphore};
-        use tower::ServiceExt;
-
-        use crate::api::AppState;
-        use crate::auth::OperatorAuthState;
-
-        let library = LibraryStore::from_connection(
-            bookclerk_plugin_database_sqlite::open_memory()
-                .await
-                .expect("sqlite memory"),
-        );
-        for (account, scan) in [("a1", true), ("a2", true), ("a3", false)] {
-            library
-                .upsert_account("pk", account, "us", None, scan, "test")
-                .await
-                .unwrap();
-        }
-        let member = library
-            .create_user(bookclerk_library::UserRole::Member, Some("Riley"), None)
-            .await
-            .unwrap()
-            .id;
-        let mut cfg = Config::default();
-        cfg.daemon.auth.enabled = false;
-        cfg.jobs.max_pending = 8;
-        let state = Arc::new(AppState {
-            config: Arc::new(RwLock::new(cfg)),
-            library: Arc::new(RwLock::new(library)),
-            database_registry: Arc::new(RwLock::new(DatabaseRegistry::default())),
-            job_notify: Arc::new(Notify::new()),
-            capacity: Arc::new(crate::library_link::capacity::CapacityShares::new()),
-            job_runtime: Arc::new(RwLock::new(())),
-            work_lock: Mutex::new(()),
-            discover_gate: Arc::new(Semaphore::new(1)),
-            work_vectors: Arc::default(),
-            integrations: Arc::new(RwLock::new(IntegrationRegistry::new())),
-            sources: Arc::new(RwLock::new(SourceRegistry::new())),
-            destinations: Arc::new(RwLock::new(DestinationRegistry::default())),
-            auth: Arc::new(RwLock::new(Arc::new(OperatorAuthState::new(
-                String::new(),
-                12,
-                false,
-                5,
-                30,
-            )))),
-            reload_lock: Mutex::new(()),
-            listen_reload: Arc::new(Notify::new()),
-            last_bound_listen: RwLock::new(None),
-            tray: RwLock::new(None),
-            tray_handoff: Mutex::new(None),
-            deployment_runtime: std::sync::OnceLock::new(),
-            node_api_tls_bound: std::sync::OnceLock::new(),
-            in_window: std::sync::OnceLock::new(),
-            catalog_lease: Default::default(),
-            library_swaps: tokio::sync::watch::Sender::new(0),
-            covers: Arc::new(crate::covers::CoverService::detached()),
-            samples: Arc::new(crate::samples::SampleService::detached()),
-            hooks: std::sync::OnceLock::new(),
-        });
-        let scan = || {
-            Request::builder()
-                .method("POST")
-                .uri("/api/library/scan")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from("{}"))
-                .unwrap()
-        };
-
-        // Without the auth layer's requester the handler refuses.
-        let bare = Router::new()
-            .route("/api/library/scan", post(super::trigger_scan))
-            .with_state(state.clone());
-        let refused = bare.oneshot(scan()).await.unwrap();
-        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
-
-        let app = Router::new()
-            .route("/api/library/scan", post(super::trigger_scan))
-            .route("/api/library/acquire", post(super::trigger_acquire))
-            .layer(axum::Extension(super::ScanRequester::Operator))
-            .with_state(state.clone());
-        let acquire = |body: serde_json::Value| {
-            Request::builder()
-                .method("POST")
-                .uri("/api/library/acquire")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(body.to_string()))
-                .unwrap()
-        };
-        // Each named title is its own acquire job.
-        let titles = app
-            .clone()
-            .oneshot(acquire(serde_json::json!({ "titles": ["T1", "T2", "t1"] })))
-            .await
-            .unwrap();
-        assert_eq!(titles.status(), StatusCode::OK);
-        let body: serde_json::Value =
-            serde_json::from_slice(&titles.into_body().collect().await.unwrap().to_bytes())
-                .unwrap();
-        assert_eq!(body["job_ids"].as_array().unwrap().len(), 2, "{body}");
-        // A Member may not acquire an account that is not theirs, and owning
-        // nothing has nothing to acquire.
-        let as_member = Router::new()
-            .route("/api/library/acquire", post(super::trigger_acquire))
-            .layer(axum::Extension(super::ScanRequester::User(member)))
-            .with_state(state.clone());
-        let refused = as_member
-            .clone()
-            .oneshot(acquire(serde_json::json!({ "account": "a1" })))
-            .await
-            .unwrap();
-        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
-        let nothing = as_member
-            .oneshot(acquire(serde_json::json!({})))
-            .await
-            .unwrap();
-        assert_eq!(nothing.status(), StatusCode::UNPROCESSABLE_ENTITY);
-        let body: serde_json::Value =
-            serde_json::from_slice(&nothing.into_body().collect().await.unwrap().to_bytes())
-                .unwrap();
-        assert_eq!(body["error"], "nothing_to_acquire");
-
-        let first = app.clone().oneshot(scan()).await.unwrap();
-        assert_eq!(first.status(), StatusCode::OK);
-        let body: serde_json::Value =
-            serde_json::from_slice(&first.into_body().collect().await.unwrap().to_bytes()).unwrap();
-        let ids = body["job_ids"].as_array().unwrap().clone();
-        assert_eq!(ids.len(), 2, "one job per scan-enabled account: {body}");
-        assert_eq!(body["job_id"], ids[0]);
-
-        let again = app.oneshot(scan()).await.unwrap();
-        assert_eq!(again.status(), StatusCode::CONFLICT);
-        let body: serde_json::Value =
-            serde_json::from_slice(&again.into_body().collect().await.unwrap().to_bytes()).unwrap();
-        assert_eq!(body["error"], "conflict");
-        assert_eq!(body["job_ids"].as_array().unwrap(), &ids);
-    }
-
-    #[tokio::test]
-    async fn mixed_settings_request_does_not_commit_events() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
-        use axum::extract::State;
-        use axum::http::StatusCode;
-        use axum::Json;
-        use bookclerk_library::control_plane::{
-            audit_count, bootstrap_control_plane, change_count, load_events, overlay_events,
-            EVENTS_NAMESPACE,
-        };
-        use bookclerk_library::LibraryStore;
-
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("config.toml"),
-            "[daemon]\nlisten = \"127.0.0.1:8787\"\n\n[daemon.auth]\nenabled = true\n",
-        )
-        .unwrap();
-        let mut cfg = bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
-        let db = bookclerk_plugin_database_sqlite::open(&dir.path().join("library.db"))
-            .await
-            .unwrap();
-        bookclerk_library::apply_host_schema(&db).await.unwrap();
-        let store = LibraryStore::from_connection(db);
-        let scratch = dir.path().join("cache");
-        let session = bootstrap_control_plane(&store, dir.path(), &scratch, None, &cfg)
-            .await
-            .unwrap();
-        overlay_events(&mut cfg, &session.events, &session.library_id);
-        let original_retention = session.events.body.retention_days;
-        let requested = if original_retention == 14 { 15 } else { 14 };
-        let audits = audit_count(&store, EVENTS_NAMESPACE).await.unwrap();
-        let changes = change_count(&store, EVENTS_NAMESPACE).await.unwrap();
-        let toml_before = std::fs::read(dir.path().join("config.toml")).unwrap();
-        let state = std::sync::Arc::new(crate::config_authority::control_plane_test_state(
-            store.clone(),
-            cfg,
-        ));
-
-        let err = super::patch_settings(
-            State(state.clone()),
-            Json(super::PatchSettingsRequest {
-                settings: vec![
-                    super::SettingsUpdate {
-                        key: "events.retention_days".into(),
-                        value: requested.to_string(),
-                    },
-                    super::SettingsUpdate {
-                        key: "daemon.listen".into(),
-                        value: "0.0.0.0:8787".into(),
-                    },
-                    super::SettingsUpdate {
-                        key: "daemon.auth.enabled".into(),
-                        value: "false".into(),
-                    },
-                ],
-                expected_output_revision: None,
-            }),
-        )
-        .await
-        .expect_err("mixed authorities");
-        assert_eq!(err.status(), StatusCode::BAD_REQUEST);
-        use http_body_util::BodyExt;
-        let bytes = err.into_body().collect().await.unwrap().to_bytes();
-        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(body["error"], "mixed_configuration_authorities");
-
-        let loaded = load_events(&store).await.unwrap();
-        assert_eq!(loaded.revision, session.events.revision);
-        assert_eq!(loaded.body.retention_days, original_retention);
-        assert_eq!(audit_count(&store, EVENTS_NAMESPACE).await.unwrap(), audits);
-        assert_eq!(
-            change_count(&store, EVENTS_NAMESPACE).await.unwrap(),
-            changes
-        );
-        assert_eq!(
-            std::fs::read(dir.path().join("config.toml")).unwrap(),
-            toml_before
-        );
-        let live = state.config.read().await;
-        assert_eq!(live.events.retention_days, original_retention);
-        assert_eq!(live.events_revision, Some(session.events.revision));
-        assert!(!live.daemon.listen.join_comma().contains("0.0.0.0"));
-        assert!(live.daemon.auth.enabled);
-    }
-
-    /// A file-backed update the daemon refuses during reload answers
-    /// `settings_reload_failed` and leaves the previous `config.toml`, the
-    /// live settings, and what a restart would load unchanged; an accepted
-    /// update still reaches the file.
-    #[tokio::test]
-    async fn refused_settings_reload_keeps_the_previous_config() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
-        use axum::extract::State;
-        use axum::http::StatusCode;
-        use axum::Json;
-        use bookclerk_library::control_plane::{bootstrap_control_plane, overlay_events};
-        use bookclerk_library::LibraryStore;
-        use http_body_util::BodyExt;
-
-        let dir = tempfile::tempdir().unwrap();
-        let config_path = dir.path().join("config.toml");
-        std::fs::write(
-            &config_path,
-            "[daemon]\nlisten = \"127.0.0.1:8787\"\n\n[daemon.auth]\nenabled = true\n",
-        )
-        .unwrap();
-        let mut cfg = bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
-        let db = bookclerk_plugin_database_sqlite::open(&dir.path().join("library.db"))
-            .await
-            .unwrap();
-        bookclerk_library::apply_host_schema(&db).await.unwrap();
-        let store = LibraryStore::from_connection(db);
-        let scratch = dir.path().join("cache");
-        let session = bootstrap_control_plane(&store, dir.path(), &scratch, None, &cfg)
-            .await
-            .unwrap();
-        overlay_events(&mut cfg, &session.events, &session.library_id);
-        let state = std::sync::Arc::new(crate::config_authority::control_plane_test_state(
-            store.clone(),
-            cfg,
-        ));
-        let toml_before = std::fs::read(&config_path).unwrap();
-        let listen_before = state.config.read().await.daemon.listen.clone();
-
-        // A valid address that is already taken fails the reload's bind preflight.
-        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let taken_addr = taken.local_addr().unwrap().to_string();
-        let err = super::patch_settings(
-            State(state.clone()),
-            Json(super::PatchSettingsRequest {
-                settings: vec![super::SettingsUpdate {
-                    key: "daemon.listen".into(),
-                    value: taken_addr.clone(),
-                }],
-                expected_output_revision: None,
-            }),
-        )
-        .await
-        .expect_err("held listen address");
-        assert_eq!(err.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        let bytes = err.into_body().collect().await.unwrap().to_bytes();
-        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(body["error"], "settings_reload_failed");
-        assert!(
-            body["message"].as_str().unwrap().contains("previous"),
-            "{body}"
-        );
-        assert_eq!(std::fs::read(&config_path).unwrap(), toml_before);
-        assert_eq!(state.config.read().await.daemon.listen, listen_before);
-        let on_restart =
-            bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
-        assert_eq!(on_restart.daemon.listen, listen_before);
-        assert!(!on_restart.daemon.listen.join_comma().contains(&taken_addr));
-        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .filter_map(Result::ok)
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .filter(|name| name.contains("restore"))
-            .collect();
-        assert!(leftovers.is_empty(), "{leftovers:?}");
-        drop(taken);
-
-        let ok = super::patch_settings(
-            State(state.clone()),
-            Json(super::PatchSettingsRequest {
-                settings: vec![super::SettingsUpdate {
-                    key: "library.scan_interval_minutes".into(),
-                    value: "45".into(),
-                }],
-                expected_output_revision: None,
-            }),
-        )
-        .await
-        .expect("accepted file-backed update");
-        assert_eq!(
-            ok.0.settings
-                .get("library.scan_interval_minutes")
-                .map(String::as_str),
-            Some("45")
-        );
-        let saved = bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
-        assert_eq!(saved.library.scan_interval_minutes, 45);
-        assert_eq!(saved.daemon.listen, listen_before);
-    }
-
-    /// When `config.toml` changes while a refused update is reloading, the
-    /// change is kept rather than overwritten with the older file.
-    #[test]
-    fn failed_reload_restore_leaves_a_concurrent_edit() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        std::fs::write(&path, "# working\n").unwrap();
-        let previous = super::PreviousConfigFile::read(&path).unwrap();
-        let written = bookclerk_config::Config::default();
-        written.write_toml_file(&path).unwrap();
-
-        std::fs::write(&path, "# edited meanwhile\n").unwrap();
-        assert!(!previous.restore_after_failed_reload(&path, &written));
-        assert_eq!(std::fs::read(&path).unwrap(), b"# edited meanwhile\n");
-
-        written.write_toml_file(&path).unwrap();
-        assert!(previous.restore_after_failed_reload(&path, &written));
-        assert_eq!(std::fs::read(&path).unwrap(), b"# working\n");
-
-        let fresh = dir.path().join("absent.toml");
-        let none = super::PreviousConfigFile::read(&fresh).unwrap();
-        written.write_toml_file(&fresh).unwrap();
-        assert!(none.restore_after_failed_reload(&fresh, &written));
-        assert!(!fresh.exists());
-    }
-
-    #[tokio::test]
-    async fn events_only_settings_patch_commits() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
-        use axum::extract::State;
-        use axum::Json;
-        use bookclerk_library::control_plane::{
-            bootstrap_control_plane, load_events, overlay_events,
-        };
-        use bookclerk_library::LibraryStore;
-
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("config.toml"),
-            "[daemon]\nlisten = \"127.0.0.1:8787\"\n\n[daemon.auth]\nenabled = true\n",
-        )
-        .unwrap();
-        let mut cfg = bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
-        let db = bookclerk_plugin_database_sqlite::open(&dir.path().join("library.db"))
-            .await
-            .unwrap();
-        bookclerk_library::apply_host_schema(&db).await.unwrap();
-        let store = LibraryStore::from_connection(db);
-        let scratch = dir.path().join("cache");
-        let session = bootstrap_control_plane(&store, dir.path(), &scratch, None, &cfg)
-            .await
-            .unwrap();
-        overlay_events(&mut cfg, &session.events, &session.library_id);
-        let requested = if session.events.body.retention_days == 14 {
-            15
-        } else {
-            14
-        };
-        let state = std::sync::Arc::new(crate::config_authority::control_plane_test_state(
-            store.clone(),
-            cfg,
-        ));
-        let ok = super::patch_settings(
-            State(state.clone()),
-            Json(super::PatchSettingsRequest {
-                settings: vec![super::SettingsUpdate {
-                    key: "events.retention_days".into(),
-                    value: requested.to_string(),
-                }],
-                expected_output_revision: None,
-            }),
-        )
-        .await
-        .expect("events-only patch");
-        assert_eq!(
-            ok.0.effective
-                .get("events.retention_days")
-                .map(String::as_str),
-            Some(requested.to_string()).as_deref()
-        );
-        let loaded = load_events(&store).await.unwrap();
-        assert_eq!(loaded.body.retention_days, requested);
-        assert_eq!(loaded.revision, session.events.revision + 1);
-        let live = state.config.read().await;
-        assert_eq!(live.events.retention_days, requested);
-        assert_eq!(live.events_revision, Some(loaded.revision));
-    }
-
-    #[test]
-    fn diagnostics_sharing_is_a_settings_toggle() {
-        for key in ["diagnostics.share_reports", "diagnostics.share_usage"] {
-            assert!(allowed_setting_key(key));
-            assert!(matches!(settings_authority(key), SettingsAuthority::File));
-            assert_eq!(normalize_setting_value(key, " On ").as_deref(), Ok("true"));
-            assert_eq!(normalize_setting_value(key, "0").as_deref(), Ok("false"));
-            assert!(normalize_setting_value(key, "sometimes").is_err());
-        }
-        let mut cfg = Config::default();
-        cfg.diagnostics.share_usage = true;
-        let snapshot = current_settings_snapshot(&cfg);
-        assert_eq!(
-            snapshot
-                .get("diagnostics.share_reports")
-                .map(String::as_str),
-            Some("false")
-        );
-        assert_eq!(
-            snapshot.get("diagnostics.share_usage").map(String::as_str),
-            Some("true")
-        );
-    }
-
-    #[tokio::test]
-    async fn diagnostics_reports_list_newest_first() {
-        use axum::extract::State;
-        use bookclerk_library::LibraryStore;
-
-        let dir = tempfile::tempdir().unwrap();
-        let cfg = bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
-        let db = bookclerk_plugin_database_sqlite::open(&dir.path().join("library.db"))
-            .await
-            .unwrap();
-        let store = LibraryStore::from_connection(db);
-        let state = std::sync::Arc::new(crate::config_authority::control_plane_test_state(
-            store, cfg,
-        ));
-        let empty = super::get_diagnostics_reports(State(state.clone())).await;
-        assert!(empty.0.reports.is_empty());
-        for n in 1..=2_u64 {
-            bookclerk_config::record_report(
-                dir.path(),
-                bookclerk_config::ReportRecord {
-                    report_id: bookclerk_config::ReportId::parse(&format!(
-                        "0e9ced79-df3c-4dae-872b-2e5772b0000{n}"
-                    ))
-                    .unwrap(),
-                    trigger: "crash".into(),
-                    version: "1".into(),
-                    sent_at_unix_ms: n,
-                    access_code: bookclerk_config::AccessCode::parse("K7QM3XRDPW9TH2CF")
-                        .filter(|_| n == 2),
-                    deleted_at_unix_ms: None,
-                },
-            )
-            .unwrap();
-        }
-        let listed = super::get_diagnostics_reports(State(state)).await;
-        assert_eq!(
-            listed
-                .0
-                .reports
-                .iter()
-                .map(|r| r.report_id.as_str())
-                .collect::<Vec<_>>(),
-            vec![
-                "0e9ced79-df3c-4dae-872b-2e5772b00002",
-                "0e9ced79-df3c-4dae-872b-2e5772b00001"
-            ]
-        );
-        assert_eq!(
-            listed.0.reports[0].access_code.as_deref(),
-            Some("K7QM-3XRD-PW9T-H2CF")
-        );
-        assert_eq!(listed.0.reports[1].access_code, None);
-    }
-
-    #[tokio::test]
-    async fn cache_settings_patch_commits_to_the_database_only() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
-        use axum::extract::State;
-        use axum::Json;
-        use bookclerk_library::control_plane::{bootstrap_control_plane, load_cache_settings};
-        use bookclerk_library::LibraryStore;
-
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("config.toml"),
-            "[daemon]\nlisten = \"127.0.0.1:8787\"\n",
-        )
-        .unwrap();
-        let cfg = bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
-        let db = bookclerk_plugin_database_sqlite::open(&dir.path().join("library.db"))
-            .await
-            .unwrap();
-        bookclerk_library::apply_host_schema(&db).await.unwrap();
-        let store = LibraryStore::from_connection(db);
-        bootstrap_control_plane(&store, dir.path(), &dir.path().join("cache"), None, &cfg)
-            .await
-            .unwrap();
-        let toml_before = std::fs::read(dir.path().join("config.toml")).unwrap();
-        let state = std::sync::Arc::new(crate::config_authority::control_plane_test_state(
-            store.clone(),
-            cfg,
-        ));
-        let patch = |settings: Vec<(&str, &str)>| super::PatchSettingsRequest {
-            settings: settings
-                .into_iter()
-                .map(|(key, value)| super::SettingsUpdate {
-                    key: key.into(),
-                    value: value.into(),
-                })
-                .collect(),
-            expected_output_revision: None,
-        };
-
-        let before = super::get_settings(State(state.clone())).await.unwrap();
-        assert_eq!(
-            before
-                .0
-                .settings
-                .get("cache.budget_bytes")
-                .map(String::as_str),
-            Some("1073741824")
-        );
-
-        let ok = super::patch_settings(
-            State(state.clone()),
-            Json(patch(vec![
-                ("cache.unviewed_days", "30"),
-                ("cache.budget_bytes", "536870912"),
-            ])),
-        )
-        .await
-        .expect("cache-only patch");
-        assert_eq!(
-            ok.0.effective
-                .get("cache.unviewed_days")
-                .map(String::as_str),
-            Some("30")
-        );
-        let stored = load_cache_settings(&store).await.unwrap().expect("stored");
-        assert_eq!(stored.body.unviewed_days, 30);
-        assert_eq!(stored.body.budget_bytes, 512 << 20);
-        assert_eq!(
-            std::fs::read(dir.path().join("config.toml")).unwrap(),
-            toml_before,
-            "cache settings never reach config.toml"
-        );
-
-        for bad in [
-            patch(vec![("cache.budget_bytes", "12")]),
-            patch(vec![
-                ("cache.unviewed_days", "31"),
-                ("events.concurrency", "2"),
-            ]),
-        ] {
-            let err = super::patch_settings(State(state.clone()), Json(bad))
-                .await
-                .expect_err("rejected");
-            assert_eq!(err.status(), axum::http::StatusCode::BAD_REQUEST);
-        }
-        let unchanged = load_cache_settings(&store).await.unwrap().expect("stored");
-        assert_eq!(unchanged.revision, stored.revision);
-    }
-
-    /// After another host commits a newer `core.output`, `settings` shows
-    /// the stored document while `effective` keeps the values this host has
-    /// applied, next to the revision they came from.
-    #[tokio::test]
-    async fn effective_output_values_are_the_applied_revision() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
-        use axum::extract::State;
-        use bookclerk_config::NamingProfile;
-        use bookclerk_library::control_plane::{
-            bootstrap_control_plane, overlay_core_documents, replace_output, ConfigActor,
-            OutputReplace,
-        };
-        use bookclerk_library::LibraryStore;
-
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("config.toml"),
-            "[daemon]\nlisten = \"127.0.0.1:8787\"\n",
-        )
-        .unwrap();
-        let mut cfg = bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
-        let db = bookclerk_plugin_database_sqlite::open(&dir.path().join("library.db"))
-            .await
-            .unwrap();
-        bookclerk_library::apply_host_schema(&db).await.unwrap();
-        let store = LibraryStore::from_connection(db);
-        let session =
-            bootstrap_control_plane(&store, dir.path(), &dir.path().join("cache"), None, &cfg)
-                .await
-                .unwrap();
-        overlay_core_documents(&mut cfg, &session);
-        let applied = session.output.body.naming_profile;
-        let other = match applied {
-            NamingProfile::Audiobookshelf => NamingProfile::Classic,
-            NamingProfile::Classic => NamingProfile::Audiobookshelf,
-        };
-        let state = std::sync::Arc::new(crate::config_authority::control_plane_test_state(
-            store.clone(),
-            cfg,
-        ));
-
-        // Another host commits the next revision; this one has not reconciled.
-        let mut body = session.output.body.clone();
-        body.naming_profile = other;
-        let OutputReplace::Applied(stored) = replace_output(
-            &store,
-            &ConfigActor::Operator {
-                id: "operator".into(),
-            },
-            session.output.revision,
-            &body,
-            "other-host-output",
-        )
-        .await
-        .unwrap() else {
-            panic!("output replace did not apply");
-        };
-
-        let spelled = |profile: NamingProfile| profile.as_str().to_string();
-        let got = super::get_settings(State(state)).await.unwrap().0;
-        assert_eq!(got.output_revision, Some(stored.revision));
-        assert_eq!(
-            got.settings.get("output.naming_profile"),
-            Some(&spelled(other))
-        );
-        assert_eq!(
-            got.effective.get("output.naming_profile"),
-            Some(&spelled(applied))
-        );
-        assert_eq!(
-            got.effective.get("output.revision"),
-            Some(&session.output.revision.to_string())
-        );
-    }
-
-    #[tokio::test]
-    async fn output_settings_patch_commits_and_rejects_mixed_or_invalid_requests() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
-        use axum::extract::State;
-        use axum::http::StatusCode;
-        use axum::Json;
-        use bookclerk_library::control_plane::{
-            audit_count, bootstrap_control_plane, load_output, overlay_core_documents,
-            OUTPUT_NAMESPACE,
-        };
-        use bookclerk_library::LibraryStore;
-
-        let dir = tempfile::tempdir().unwrap();
-        // The TOML seed: imported once, then ignored.
-        std::fs::write(
-            dir.path().join("config.toml"),
-            "[daemon]\nlisten = \"127.0.0.1:8787\"\n\n[daemon.auth]\nenabled = true\n\n\
-             [output]\nwidevine = true\nnaming_profile = \"classic\"\n",
-        )
-        .unwrap();
-        let mut cfg = bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
-        let db = bookclerk_plugin_database_sqlite::open(&dir.path().join("library.db"))
-            .await
-            .unwrap();
-        bookclerk_library::apply_host_schema(&db).await.unwrap();
-        let store = LibraryStore::from_connection(db);
-        let scratch = dir.path().join("cache");
-        let session = bootstrap_control_plane(&store, dir.path(), &scratch, None, &cfg)
-            .await
-            .unwrap();
-        assert!(session.output.body.widevine);
-        overlay_core_documents(&mut cfg, &session);
-        let state = std::sync::Arc::new(crate::config_authority::control_plane_test_state(
-            store.clone(),
-            cfg,
-        ));
-        let patch = |settings: Vec<(&str, &str)>| {
-            super::patch_settings(
-                State(state.clone()),
-                Json(super::PatchSettingsRequest {
-                    settings: settings
-                        .into_iter()
-                        .map(|(key, value)| super::SettingsUpdate {
-                            key: key.into(),
-                            value: value.into(),
-                        })
-                        .collect(),
-                    expected_output_revision: None,
-                }),
-            )
-        };
-
-        let shown = super::get_settings(State(state.clone())).await.unwrap();
-        assert_eq!(
-            shown
-                .0
-                .settings
-                .get("output.naming_profile")
-                .map(String::as_str),
-            Some("classic")
-        );
-        assert_eq!(
-            shown.0.effective.get("output.revision").map(String::as_str),
-            Some("1")
-        );
-
-        let ok = patch(vec![
-            ("output.format", "single_mp3"),
-            ("output.multi_destination", "refetch_all"),
-        ])
-        .await
-        .expect("output-only patch");
-        assert_eq!(
-            ok.0.settings.get("output.format").map(String::as_str),
-            Some("single_mp3")
-        );
-        let loaded = load_output(&store).await.unwrap();
-        assert_eq!(loaded.revision, session.output.revision + 1);
-        assert_eq!(
-            loaded.body.format,
-            bookclerk_config::OutputFormat::SingleMp3
-        );
-        {
-            let live = state.config.read().await;
-            assert_eq!(
-                live.output.format,
-                bookclerk_config::OutputFormat::SingleMp3
-            );
-            assert_eq!(
-                live.output.multi_destination,
-                bookclerk_config::MultiDestinationMode::RefetchAll
-            );
-            assert_eq!(live.output_revision, Some(loaded.revision));
-        }
-        let audits = audit_count(&store, OUTPUT_NAMESPACE).await.unwrap();
-
-        // A client that read an older revision gets 409 and writes nothing.
-        let stale = super::patch_settings(
-            State(state.clone()),
-            Json(super::PatchSettingsRequest {
-                settings: vec![super::SettingsUpdate {
-                    key: "output.create_cue".into(),
-                    value: "true".into(),
-                }],
-                expected_output_revision: Some(session.output.revision),
-            }),
-        )
-        .await
-        .expect_err("stale expected revision");
-        assert_eq!(stale.status(), StatusCode::CONFLICT);
-        assert_eq!(load_output(&store).await.unwrap(), loaded);
-        assert_eq!(audit_count(&store, OUTPUT_NAMESPACE).await.unwrap(), audits);
-
-        let mixed = patch(vec![
-            ("output.create_cue", "true"),
-            ("library.auto_acquire", "true"),
-        ])
-        .await
-        .expect_err("mixed authorities");
-        assert_eq!(mixed.status(), StatusCode::BAD_REQUEST);
-        let invalid = patch(vec![("output.cover_size", "huge")])
-            .await
-            .expect_err("invalid value");
-        assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(load_output(&store).await.unwrap(), loaded);
-        assert_eq!(audit_count(&store, OUTPUT_NAMESPACE).await.unwrap(), audits);
-    }
-
-    #[tokio::test]
-    async fn output_settings_revision_tracks_the_document_not_the_applied_runtime() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
-        use axum::extract::State;
-        use axum::Json;
-        use bookclerk_library::control_plane::{
-            bootstrap_control_plane, load_output, overlay_core_documents, replace_output,
-            ConfigActor, OutputReplace,
-        };
-        use bookclerk_library::LibraryStore;
-
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("config.toml"),
-            "[daemon]\nlisten = \"127.0.0.1:8787\"\n\n[daemon.auth]\nenabled = true\n",
-        )
-        .unwrap();
-        let mut cfg = bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
-        let db = bookclerk_plugin_database_sqlite::open(&dir.path().join("library.db"))
-            .await
-            .unwrap();
-        bookclerk_library::apply_host_schema(&db).await.unwrap();
-        let store = LibraryStore::from_connection(db);
-        let scratch = dir.path().join("cache");
-        let session = bootstrap_control_plane(&store, dir.path(), &scratch, None, &cfg)
-            .await
-            .unwrap();
-        overlay_core_documents(&mut cfg, &session);
-        let state = std::sync::Arc::new(crate::config_authority::control_plane_test_state(
-            store.clone(),
-            cfg,
-        ));
-
-        // Another host commits a new revision; this host has not applied it.
-        let mut body = session.output.body.clone();
-        body.set("output.create_cue", "true").unwrap();
-        let written = match replace_output(
-            &store,
-            &ConfigActor::Operator { id: "peer".into() },
-            session.output.revision,
-            &body,
-            "peer-write",
-        )
-        .await
-        .unwrap()
-        {
-            OutputReplace::Applied(doc) => doc,
-            other => panic!("unexpected outcome: {other:?}"),
-        };
-
-        let shown = super::get_settings(State(state.clone())).await.unwrap().0;
-        assert_eq!(
-            shown.settings.get("output.create_cue").map(String::as_str),
-            Some("true")
-        );
-        assert_eq!(shown.output_revision, Some(written.revision));
-        assert_eq!(
-            shown.effective.get("output.revision").map(String::as_str),
-            Some(session.output.revision.to_string()).as_deref()
-        );
-
-        // The document revision the panel echoes back is accepted.
-        let saved = super::patch_settings(
-            State(state.clone()),
-            Json(super::PatchSettingsRequest {
-                settings: vec![super::SettingsUpdate {
-                    key: "output.download_pdf".into(),
-                    value: (!written.body.download_pdf).to_string(),
-                }],
-                expected_output_revision: shown.output_revision,
-            }),
-        )
-        .await
-        .expect("document revision is current")
-        .0;
-        let loaded = load_output(&store).await.unwrap();
-        assert_eq!(loaded.revision, written.revision + 1);
-        assert_eq!(saved.output_revision, Some(loaded.revision));
-        assert_ne!(loaded.body.download_pdf, written.body.download_pdf);
-        assert!(loaded.body.create_cue);
-    }
-
-    #[tokio::test]
-    async fn reload_events_read_failure_keeps_the_previous_runtime() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::Arc;
-
-        use async_trait::async_trait;
-        use bookclerk_integrations::{
-            DomainEvent, EventResult, Integration, IntegrationContext, IntegrationHealth,
-            IntegrationRegistry,
-        };
-        use bookclerk_library::control_plane::{
-            bootstrap_control_plane, load_events, overlay_events,
-        };
-        use bookclerk_library::LibraryStore;
-
-        struct StopProbe {
-            stopped: Arc<AtomicBool>,
-        }
-
-        #[async_trait]
-        impl Integration for StopProbe {
-            fn id(&self) -> &str {
-                "stop-probe"
-            }
-
-            async fn start(&self, _ctx: IntegrationContext) -> bookclerk_integrations::Result<()> {
-                Ok(())
-            }
-
-            async fn stop(&self) -> bookclerk_integrations::Result<()> {
-                self.stopped.store(true, Ordering::SeqCst);
-                Ok(())
-            }
-
-            async fn health(&self) -> bookclerk_integrations::Result<IntegrationHealth> {
-                Ok(IntegrationHealth {
-                    id: "stop-probe".into(),
-                    enabled: true,
-                    ok: true,
-                    detail: None,
-                })
-            }
-
-            async fn deliver_domain_event(
-                &self,
-                _event: DomainEvent,
-            ) -> bookclerk_integrations::Result<EventResult> {
-                Ok(EventResult::Ack)
-            }
-        }
-
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("config.toml"),
-            "[daemon]\nlisten = \"127.0.0.1:8787\"\n\n[daemon.auth]\nenabled = false\n",
-        )
-        .unwrap();
-        let mut cfg = bookclerk_config::Config::load(Some(dir.path().to_path_buf()), None).unwrap();
-        let db = bookclerk_plugin_database_sqlite::open(&dir.path().join("library.db"))
-            .await
-            .unwrap();
-        bookclerk_library::apply_host_schema(&db).await.unwrap();
-        let store = LibraryStore::from_connection(db);
-        let scratch = dir.path().join("cache");
-        let session = bootstrap_control_plane(&store, dir.path(), &scratch, None, &cfg)
-            .await
-            .unwrap();
-        overlay_events(&mut cfg, &session.events, &session.library_id);
-        let revision = session.events.revision;
-        let retention = session.events.body.retention_days;
-        let stopped = Arc::new(AtomicBool::new(false));
-        let mut app = crate::config_authority::control_plane_test_state(store.clone(), cfg);
-        app.integrations = Arc::new(tokio::sync::RwLock::new(IntegrationRegistry::new()));
-        app.integrations.write().await.register(Arc::new(StopProbe {
-            stopped: Arc::clone(&stopped),
-        }));
-        let state = Arc::new(app);
-        let auth_before = state.auth.read().await.token.clone();
-        let err = crate::config_authority::FAIL_EVENTS_PUBLICATION_READ
-            .scope((), super::reload_daemon_config_held(&state))
-            .await
-            .expect_err("injected read must fail the reload");
-        assert!(
-            err.to_string()
-                .contains("injected events publication read failure"),
-            "{err}"
-        );
-        assert!(
-            !stopped.load(Ordering::SeqCst),
-            "old integration was stopped"
-        );
-        assert_eq!(state.integrations.read().await.all().len(), 1);
-        assert_eq!(state.integrations.read().await.all()[0].id(), "stop-probe");
-        assert_eq!(state.auth.read().await.token, auth_before);
-        let live = state.config.read().await;
-        assert_eq!(live.events_revision, Some(revision));
-        assert_eq!(live.events.retention_days, retention);
-        assert_eq!(
-            live.events_authority.as_deref(),
-            Some(session.library_id.as_str())
-        );
-        let loaded = load_events(&store).await.unwrap();
-        assert_eq!(loaded.revision, revision);
-        assert_eq!(loaded.body.retention_days, retention);
-    }
-
-    /// A live invite serves the app's document under its policy, and a
-    /// missing build is a 404.
-    #[tokio::test]
-    async fn the_invite_page_serves_the_app_under_its_policy() {
-        let dist = tempfile::tempdir().unwrap();
-        let index = dist.path().join("index.html");
-        std::fs::write(&index, "<!doctype html><title>SPA</title>").unwrap();
-        let res = super::serve_invite_spa(&index).await;
-        assert_eq!(res.status(), axum::http::StatusCode::OK);
-        assert_eq!(
-            res.headers()[axum::http::header::CONTENT_SECURITY_POLICY],
-            super::SPA_CSP
-        );
-        let missing = super::serve_invite_spa(&dist.path().join("gone.html")).await;
-        assert_eq!(missing.status(), axum::http::StatusCode::NOT_FOUND);
-    }
-}
-
-#[cfg(test)]
-mod instance_settings_tests {
-    use bookclerk_plugin_abi::SettingSpec;
-
-    use crate::config_authority::PluginInstanceView;
-
-    /// An instance with one table setting whose default rows omit a
-    /// defaulted column.
-    // A fixed, valid literal.
-    #[allow(clippy::expect_used)]
-    fn view() -> PluginInstanceView {
-        let table: SettingSpec = serde_json::from_value(serde_json::json!({
-            "key": "mappings",
-            "type": "table",
-            "default": [{ "library": "main" }],
-            "columns": [
-                { "key": "library", "type": "string", "required": true },
-                { "key": "watch", "type": "bool", "default": true }
-            ]
-        }))
-        .expect("spec");
-        PluginInstanceView {
-            plugin_instance_id: "3f9c2b7e-1d4a-4c8e-9b2f-6a7d8e9f0a1b".into(),
-            plugin_key: "example".into(),
-            alias: "example".into(),
-            display_name: String::new(),
-            is_default: true,
-            created_at: "2026-11-18T00:00:00Z".into(),
-            schema: vec![table],
-            families: vec!["integration".into()],
-            config: None,
-            deployments: Vec::new(),
-            placement: None,
-            storage_sync: None,
-        }
-    }
-
-    #[test]
-    // The test's own literal value.
-    #[allow(clippy::expect_used)]
-    fn an_unset_table_shows_its_default_rows_with_column_defaults() {
-        let group = super::instance_settings_group(&view(), None, "node-1", &[]);
-        let option = group
-            .settings
-            .iter()
-            .find(|option| option.key == "mappings")
-            .expect("the table");
-        let rows: serde_json::Value = serde_json::from_str(&option.value).expect("rows");
-        assert_eq!(
-            rows,
-            serde_json::json!([{ "library": "main", "watch": true }])
-        );
-    }
-
-    #[test]
-    // The test's own literal values.
-    #[allow(clippy::expect_used)]
-    fn an_account_setting_offers_the_plugins_active_accounts() {
-        let account = |plugin_key: &str, id: &str, label: Option<&str>, status: &str| {
-            bookclerk_library::AccountRecord {
-                id: 1,
-                plugin_key: plugin_key.into(),
-                account_id: id.into(),
-                source: "example".into(),
-                marketplace: String::new(),
-                label: label.map(Into::into),
-                scan_enabled: false,
-                connection_status: status.into(),
-                created_at: chrono::Utc::now(),
-                updated_at: chrono::Utc::now(),
-            }
-        };
-        let accounts = [
-            account("example", "reader-1", Some("Front desk"), "active"),
-            account("example", "gone", None, "revoked"),
-            account("other", "elsewhere", None, "active"),
-        ];
-        let choices = |saved: &str| {
-            super::account_choices("example", &accounts, saved)
-                .into_iter()
-                .map(|choice| (choice.value, choice.label))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            choices(""),
-            vec![
-                (String::new(), "None".to_string()),
-                ("reader-1".to_string(), "Front desk (reader-1)".to_string()),
-            ]
-        );
-        assert_eq!(
-            choices("gone").last(),
-            Some(&("gone".to_string(), "gone (not available)".to_string()))
-        );
-
-        let spec: SettingSpec = serde_json::from_value(serde_json::json!({
-            "key": "lookup_account",
-            "type": "account",
-        }))
-        .expect("spec");
-        let group = super::instance_settings_group(
-            &PluginInstanceView {
-                schema: vec![spec],
-                ..view()
-            },
-            None,
-            "node-1",
-            &accounts,
-        );
-        let option = group
-            .settings
-            .iter()
-            .find(|option| option.key == "lookup_account")
-            .expect("the account setting");
-        assert_eq!(option.value_type, "string");
-        assert_eq!(option.choices.as_ref().map(Vec::len), Some(2));
-    }
-
-    #[test]
-    fn model_status_carries_cost_fit_and_state() {
-        use bookclerk_plugin_host::{ModelState, ModelStatus, PluginModels};
-
-        let offer = |label: &str, download: u64, memory: u64| {
-            serde_json::json!({
-                "label": label,
-                "summary": "A model.",
-                "model_json": { "bytes": 1296, "sha256": "ab".repeat(32) },
-                "download_bytes": download,
-                "memory_bytes": memory,
-            })
-        };
-        let offers = bookclerk_plugin_catalog::ModelOffers::parse(
-            &serde_json::to_vec(&serde_json::json!({
-                "registry": "ghcr.io/bookclerk/models",
-                "default": "bekko-a8m",
-                "models": {
-                    "bekko-a8m": offer("Bekko (fast)", 140_609_206, 220 << 20),
-                    "harrier-270m-q4": offer("Harrier (most accurate)", 217_276_472, 380 << 20),
-                },
-            }))
-            .expect("json"),
-        )
-        .expect("a model list");
-        let status = |id: &str, state: ModelState| ModelStatus {
-            model_id: id.to_owned(),
-            offer: offers.get(id).expect("offered").clone(),
-            state,
-        };
-        let view = super::PluginModelsView::from(PluginModels {
-            plugin_instance_id: "pi_1".into(),
-            plugin_key: "embedder".into(),
-            chosen: "bekko-a8m".into(),
-            // Room for the default model, not for the larger one.
-            memory_ceiling_bytes: 256 << 20,
-            models: vec![
-                status(
-                    "bekko-a8m",
-                    ModelState::Downloading {
-                        received_bytes: 1024,
-                        total_bytes: 140_609_206,
-                    },
-                ),
-                status("harrier-270m-q4", ModelState::NotInstalled),
-            ],
-        });
-        let json = serde_json::to_value(&view).expect("json");
-        assert_eq!(json["setting"], "model");
-        assert_eq!(json["chosen"], "bekko-a8m");
-        assert_eq!(json["memory_ceiling_bytes"], 256 << 20);
-        let bekko = &json["models"][0];
-        assert_eq!(bekko["id"], "bekko-a8m");
-        assert_eq!(bekko["label"], "Bekko (fast)");
-        assert_eq!(bekko["download_bytes"], 140_609_206);
-        assert_eq!(bekko["fits"], true);
-        assert_eq!(bekko["state"], "downloading");
-        assert_eq!(bekko["received_bytes"], 1024);
-        assert!(bekko.get("detail").is_none());
-        let harrier = &json["models"][1];
-        assert_eq!(harrier["fits"], false);
-        assert_eq!(harrier["state"], "not_installed");
-        assert!(harrier.get("received_bytes").is_none());
-
-        let state_of = |state: ModelState| {
-            let view = super::PluginModelsView::from(PluginModels {
-                plugin_instance_id: "pi_1".into(),
-                plugin_key: "embedder".into(),
-                chosen: "bekko-a8m".into(),
-                memory_ceiling_bytes: 512 << 20,
-                models: vec![status("bekko-a8m", state)],
-            });
-            serde_json::to_value(&view).expect("json")["models"][0].clone()
-        };
-        assert_eq!(state_of(ModelState::Checking)["state"], "checking");
-        assert_eq!(state_of(ModelState::Installed)["state"], "installed");
-        assert_eq!(state_of(ModelState::DownloadsOff)["state"], "downloads_off");
-        let waiting = state_of(ModelState::Waiting {
-            detail: "the registry answered 503".into(),
-        });
-        assert_eq!(waiting["state"], "waiting");
-        assert_eq!(waiting["detail"], "the registry answered 503");
-    }
 }

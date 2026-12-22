@@ -23,11 +23,11 @@ use sha2::{Digest, Sha256};
 use super::discover::DiscoverSubject;
 use super::person_records::subject_change;
 use super::{now_str, parse_dt, LibraryStore};
-use crate::control_plane::batch;
 use crate::entities::{
     discover_taste_axis_choices, discover_taste_exclusions, discover_taste_settings,
 };
 use crate::error::{LibraryError, Result};
+use crate::store_support::batch;
 use bookclerk_node_proto::PersonKind;
 
 /// Most characters a patron's name for an axis may have.
@@ -287,7 +287,7 @@ pub struct TasteAxisChange {
 ///
 /// [`LibraryError::Invalid`] when nothing is left or it is longer than
 /// [`MAX_TASTE_AXIS_NAME_CHARS`].
-pub(super) fn clean_name(name: &str) -> Result<String> {
+pub fn clean_name(name: &str) -> Result<String> {
     let cleaned = name.split_whitespace().collect::<Vec<_>>().join(" ");
     if cleaned.is_empty() {
         return Err(LibraryError::Invalid(
@@ -828,7 +828,3 @@ pub(crate) fn imported_exclusion(
     };
     (statements, landed)
 }
-
-#[cfg(test)]
-#[path = "taste_choices_tests.rs"]
-mod tests;

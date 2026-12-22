@@ -369,12 +369,7 @@ async fn reconcile_one(
         TitleUpdate::Unchanged => summary.unchanged += 1,
         TitleUpdate::Acquired(key) => {
             library
-                .set_holding_acquire_status(
-                    &title.holding_id,
-                    AcquireStatus::Acquired,
-                    Some(&key),
-                    None,
-                )
+                .write_title_acquire_status(&title, AcquireStatus::Acquired, Some(&key), None)
                 .await?;
             walk.record_match(&title);
             summary.matched += 1;
@@ -394,12 +389,7 @@ async fn reconcile_one(
                 return Ok(summary);
             }
             library
-                .set_holding_acquire_status(
-                    &title.holding_id,
-                    AcquireStatus::NotAcquired,
-                    None,
-                    None,
-                )
+                .write_title_acquire_status(&title, AcquireStatus::NotAcquired, None, None)
                 .await?;
             walk.record_clear(&title);
             summary.cleared += 1;
@@ -839,6 +829,7 @@ pub(crate) fn request_from_title(
         library_copies: crate::LibraryCopySource::default(),
         destination_keys: crate::DestinationKeys::default(),
         record_as: None,
+        edition: None,
     }
 }
 
@@ -846,7 +837,9 @@ pub(crate) fn request_from_title(
 fn planned_extensions() -> &'static [&'static str] {
     // Prefer packaged outputs first; include plain passthrough containers that
     // Chirp / GraphicAudio may store under noop/`as_is` output.
-    &["m4b", "m4a", "mp3", "opus", "flac", "aac", "ogg", "oga"]
+    &[
+        "m4b", "m4a", "mp3", "opus", "flac", "aac", "ogg", "oga", "mka", "mkv", "webm",
+    ]
 }
 
 /// Extract Audible-like ASINs and ISBN-13 tokens from a storage key / file path.
@@ -935,7 +928,7 @@ pub(crate) fn media_rank(key: &str) -> u8 {
         "mp3" => 2,
         "flac" => 3,
         "aac" => 4,
-        "ogg" | "oga" | "opus" => 5,
+        "ogg" | "oga" | "opus" | "mka" | "mkv" | "webm" => 5,
         "aaxc" | "aax" => 9,
         _ => 6,
     }
@@ -1013,7 +1006,7 @@ mod reconcile_integration {
             .await
             .unwrap();
 
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         library
@@ -1060,7 +1053,7 @@ mod reconcile_integration {
             .await
             .unwrap();
 
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         library
@@ -1115,7 +1108,7 @@ mod reconcile_integration {
             .await
             .unwrap();
 
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         library
@@ -1156,7 +1149,7 @@ mod reconcile_integration {
 
     #[tokio::test]
     async fn storage_errors_do_not_clear_acquired_status() {
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         library
@@ -1202,7 +1195,7 @@ mod reconcile_integration {
 
     /// A library where two accounts hold the same Audible product.
     async fn two_holders() -> LibraryStore {
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         for account in ["acct", "other"] {
@@ -1463,7 +1456,7 @@ mod reconcile_integration {
             )
             .await
             .unwrap();
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         library
@@ -1665,7 +1658,7 @@ mod reconcile_integration {
     #[tokio::test]
     async fn a_named_acquire_keeps_adopted_moved_and_planned_keys_on_their_destinations() {
         use std::sync::atomic::Ordering;
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         library
@@ -1793,7 +1786,7 @@ mod reconcile_integration {
         let dir = tempdir().unwrap();
         let inner = LocalFsBackend::new(dir.path().join("books")).unwrap();
         let lists = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         library

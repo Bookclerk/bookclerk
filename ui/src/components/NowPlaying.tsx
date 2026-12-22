@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { BookmarkPlus, Check, ChevronDown, SkipBack, SkipForward, Trash2 } from "lucide-react";
 import { CoverThumb } from "@/components/CoverThumb";
-import { Scrubber, SleepSelect, SpeedSelect, TransportButtons } from "@/components/PlayerControls";
+import {
+  LanguageSelect,
+  Scrubber,
+  SleepSelect,
+  SpeedSelect,
+  TransportButtons,
+} from "@/components/PlayerControls";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { userFacingApiError } from "@/lib/api";
@@ -13,6 +19,7 @@ import {
   nextChapterStart,
   previousChapterStart,
 } from "@/lib/playerTimeline";
+import { languageName } from "@/lib/recording";
 import { usePlayerState, webPlayer } from "@/lib/webPlayer";
 
 /** What Tab stops at inside the now-playing view. */
@@ -169,6 +176,7 @@ export function NowPlayingView({
             <TransportButtons player={player} state={state} large />
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2">
+            <LanguageSelect player={player} state={state} />
             <SpeedSelect player={player} state={state} />
             <SleepSelect player={player} state={state} />
             <Button
@@ -182,6 +190,13 @@ export function NowPlayingView({
             </Button>
           </div>
 
+          {state.movedFrom !== null && state.language ? (
+            <p className="text-center text-sm text-ink/70" role="status">
+              {state.movedFrom
+                ? `${languageName(state.language)} starts from the beginning: its chapters don't line up with ${languageName(state.movedFrom)}, where you were.`
+                : `${languageName(state.language)} starts from the beginning: your place was saved in another reading.`}
+            </p>
+          ) : null}
           {state.finished ? (
             <p className="text-center text-sm font-medium text-ink" role="status">
               You finished this book.

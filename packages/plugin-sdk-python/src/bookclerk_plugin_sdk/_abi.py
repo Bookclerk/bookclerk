@@ -38,6 +38,26 @@ MAX_SCAN_PAGE_BOOKS: int = 500
 MAX_SCAN_CURSOR_BYTES: int = 4096
 """Maximum bytes of a scan cursor or sync token."""
 
+MAX_PERSONAL_STATE_BATCH: int = 50
+"""Maximum store product ids in one `ContentSource.readPersonalState` call,
+changes in one `writePersonalState` call, and entries or outcomes in one
+reply to either.
+"""
+
+MAX_REVIEW_TITLE_BYTES: int = 256
+"""Maximum bytes of a patron's review title (`PersonalStateEntry.reviewTitle`)."""
+
+MAX_REVIEW_TEXT_BYTES: int = 8192
+"""Maximum bytes of a patron's review text (`PersonalStateEntry.reviewText`)."""
+
+MAX_PERSONAL_TITLE_IDENTIFIERS: int = 16
+"""Maximum identifiers on one `PersonalTitleRef`."""
+
+MAX_PERSONAL_STORE_REF_BYTES: int = 256
+"""Maximum bytes of a store's own reference for a title
+(`PersonalStateEntry.storeRef`, `PersonalTitleRef.storeRef`).
+"""
+
 MAX_REFRESHED_CREDENTIAL_BYTES: int = 65536
 """Maximum bytes of refreshed credentials a storefront hands back
 (`ScanPage.refreshedCredentials`, `PlainFetch.refreshedCredentials`,
@@ -205,6 +225,11 @@ each).
 MAX_OBSERVABILITY_QUERY_SKIP_KEYS: int = 512
 """Most `ObservabilityQuery.skipKeys` (32 stores' `skipKeys`)."""
 
+MAX_OBSERVABILITY_QUERY_PAGED_OUT_KEYS: int = 512
+"""Most `ObservabilityQuery.pagedOutKeys` (32 stores' `pagedOutFiles`), and
+so most `ObservabilityRows.omittedKeys`.
+"""
+
 MAX_DATA_POINT_BLOBS: int = 20
 """Most blobs one `DataPoint` carries (Workers Analytics Engine's limit)."""
 
@@ -246,7 +271,9 @@ then asks again without them and names those replicas partial.
 OBSERVABILITY_HOT_ROWS_AFTER: str = "after:"
 """The `ObservabilityHotRows.skipKeys` prefix that names files a replica
 writes after it answered: `after:<writer as 16 hex digits>-<sequence>`
-skips that writer's unmerged files with this sequence or a later one.
+skips that writer's files with this sequence or a later one. In
+`ObservabilityPagedOutFiles.keys` it names the same files as the ones the
+replica wrote its rows to.
 """
 
 OBSERVABILITY_DATA_POINT_EVENT: str = "bookclerk.data_point"
@@ -592,6 +619,24 @@ the default entrypoint (`event`, `job`) are declared separately.
 Ordinal-ordered ``Entrypoint`` wire names (index = Cap'n Proto ordinal).
 """
 
+PERSONAL_MATCHS: tuple[str, ...] = ("products", "identifiers")
+"""How `readPersonalState` and `writePersonalState` name titles.
+
+Ordinal-ordered ``PersonalMatch`` wire names (index = Cap'n Proto ordinal).
+"""
+
+RATING_SCALE_KINDS: tuple[str, ...] = ("wholeStars", "halfStars", "points", "thumbs")
+"""What kind of scale a store rates titles on.
+
+Ordinal-ordered ``RatingScaleKind`` wire names (index = Cap'n Proto ordinal).
+"""
+
+READING_STATUSS: tuple[str, ...] = ("unknown", "none", "wantToRead", "reading", "read", "didNotFinish")
+"""Where the account holder is with a title on a store that tracks reading.
+
+Ordinal-ordered ``ReadingStatus`` wire names (index = Cap'n Proto ordinal).
+"""
+
 PORTAL_AUTH_MODES: tuple[str, ...] = ("unspecified", "password", "oauth", "none")
 """Portal Accounts connect mode for storefronts.
 
@@ -631,7 +676,7 @@ alone. `unspecified` is refused.
 Ordinal-ordered ``MediaKind`` wire names (index = Cap'n Proto ordinal).
 """
 
-IDENTIFIER_SCHEMES: tuple[str, ...] = ("isbn", "asin", "openLibraryEdition", "openLibraryWork")
+IDENTIFIER_SCHEMES: tuple[str, ...] = ("isbn", "asin", "openLibraryEdition", "openLibraryWork", "hardcoverBook", "hardcoverEdition")
 """Scheme of an external identifier. The scheme fixes whether the id names a
 work or an edition, and whether it is strong (unique) or weak (shared).
 
@@ -823,6 +868,18 @@ METRICS_TEMPORALITYS: tuple[str, ...] = ("cumulative", "delta")
 Ordinal-ordered ``MetricsTemporality`` wire names (index = Cap'n Proto ordinal).
 """
 
+FINISHED_STATES: tuple[str, ...] = ("unknown", "unfinished", "finished")
+"""Whether the account holder marked a title finished on the store.
+
+Ordinal-ordered ``FinishedState`` wire names (index = Cap'n Proto ordinal).
+"""
+
+PERSONAL_WRITE_STATUSS: tuple[str, ...] = ("unknown", "applied", "refused", "failed")
+"""What happened to one change of `ContentSource.writePersonalState`.
+
+Ordinal-ordered ``PersonalWriteStatus`` wire names (index = Cap'n Proto ordinal).
+"""
+
 DB_TYPES: tuple[str, ...] = ("unspecified", "bool", "int64", "float64", "text", "bytes")
 """Universal database cell/parameter domain. Engine-native arrays, enums,
 unsigned integers, and JSON text sentinels are not baseline ABI values.
@@ -871,6 +928,11 @@ __all__ = [
     "MAX_CHECKPOINT_BYTES",
     "MAX_SCAN_PAGE_BOOKS",
     "MAX_SCAN_CURSOR_BYTES",
+    "MAX_PERSONAL_STATE_BATCH",
+    "MAX_REVIEW_TITLE_BYTES",
+    "MAX_REVIEW_TEXT_BYTES",
+    "MAX_PERSONAL_TITLE_IDENTIFIERS",
+    "MAX_PERSONAL_STORE_REF_BYTES",
     "MAX_REFRESHED_CREDENTIAL_BYTES",
     "MAX_EVENT_CURSOR_BYTES",
     "MAX_IDENTIFIER_BYTES",
@@ -911,6 +973,7 @@ __all__ = [
     "MAX_OBSERVABILITY_HOT_SKIP_KEYS",
     "MAX_OBSERVABILITY_QUERY_EXTRA_TABLES",
     "MAX_OBSERVABILITY_QUERY_SKIP_KEYS",
+    "MAX_OBSERVABILITY_QUERY_PAGED_OUT_KEYS",
     "MAX_DATA_POINT_BLOBS",
     "MAX_DATA_POINT_DOUBLES",
     "MAX_DATA_POINT_INDEXES",
@@ -1009,6 +1072,9 @@ __all__ = [
     "SETTING_GRANT_STATES",
     "PLUGIN_ERROR_CODES",
     "ENTRYPOINTS",
+    "PERSONAL_MATCHS",
+    "RATING_SCALE_KINDS",
+    "READING_STATUSS",
     "PORTAL_AUTH_MODES",
     "CLI_ARG_KINDS",
     "WORK_KINDS",
@@ -1044,6 +1110,8 @@ __all__ = [
     "OBSERVABILITY_SIGNALS",
     "OBSERVABILITY_ENCODINGS",
     "METRICS_TEMPORALITYS",
+    "FINISHED_STATES",
+    "PERSONAL_WRITE_STATUSS",
     "DB_TYPES",
     "DB_STATEMENT_KINDS",
     "DB_RESULT_SELECTIONS",

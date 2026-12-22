@@ -21,7 +21,7 @@ use tracing::Instrument as _;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{FromRequestParts as _, Request, State};
 use axum::response::{IntoResponse, Response};
-use bookclerk_library::control_plane::{changed_topics, LiveTopic};
+use bookclerk_control_plane::{changed_topics, LiveTopic};
 use bookclerk_library::{WorkPageQuery, WorkSort};
 use bookclerk_player_api::socket::{
     bare_event_frame, connect_error_frame, connect_frame, event_frame, open_frame,

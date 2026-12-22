@@ -60,6 +60,7 @@ import {
 } from "@/lib/api";
 import { assertPasskey, createPasskey, passkeysSupported } from "@/lib/webauthn";
 import { isOptionalEmailValid } from "@/lib/email";
+import { announceOnReturn } from "@/lib/sessionSync";
 import { cn } from "@/lib/utils";
 import { useKeyChanged, useStoredDraft } from "@/lib/hooks";
 
@@ -1007,6 +1008,7 @@ export function AccountSettingsPanel({
                               name={p.name}
                               disabled={elevateBusy}
                               onClick={() => {
+                                announceOnReturn("elevation");
                                 window.location.href = `/api/auth/oidc/elevate?provider=${encodeURIComponent(p.id)}`;
                               }}
                             />

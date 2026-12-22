@@ -11,9 +11,11 @@
 //! `ObservabilityDestination.hotRows` and publishes the answer back on the
 //! asker's queue: the rows themselves when they fit
 //! `maxObservabilityHotRowsBytes`, so one queue message carries them, or
-//! `pagedOut` once the replica wrote them to its files, where the asking
-//! store reads them. A node that has not answered by the deadline, or
-//! could not, is named in the query's answer as partial.
+//! `pagedOutFiles` once the replica wrote them to its files, where the
+//! asking store reads them. A node that has not answered by the deadline,
+//! or could not, is named in the query's answer as partial. A node whose
+//! replica is being stopped is asked too until it reports the stop, since
+//! it writes its last rows out as it stops.
 //!
 //! Branches keep their own library and their own store, so only shared
 //! nodes are asked.
@@ -22,15 +24,16 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     is_node_consumer_id, list_deployments_for_instance, list_node_statuses, list_nodes,
-    publish_node_message, NodeKind, NodeMessage, PluginInstanceId,
+    load_observation, publish_node_message, DeploymentStatus, NodeKind, NodeMessage,
+    PluginDeployment, PluginInstanceId,
 };
 use bookclerk_library::{DomainEventRecord, EventDeliveryRecord, LibraryStore};
 use bookclerk_plugin_abi::observability::{checked_hot_rows, CheckedHotRows};
 use bookclerk_plugin_abi::{
     ObservabilityHotReply, ObservabilityHotRequest, ObservabilityHotRows, ObservabilityHotTable,
-    PluginError, MAX_OBSERVABILITY_HOT_ROWS_BYTES,
+    ObservabilityPagedOutFiles, ObservabilityQuery, PluginError, MAX_OBSERVABILITY_HOT_ROWS_BYTES,
 };
 use serde::Serialize;
 use tokio::sync::mpsc;
@@ -38,7 +41,7 @@ use tracing::{debug, warn};
 
 use crate::api::AppState;
 
-pub(crate) use bookclerkd_core::route_budgets::FAN_OUT_DEADLINE;
+pub use bookclerkd_core::route_budgets::FAN_OUT_DEADLINE;
 /// Most other replicas one query asks (three tables each fill
 /// `maxObservabilityQueryExtraTables`); the rest are named partial.
 pub(crate) const MAX_REPLICAS: usize = 32;
@@ -60,8 +63,20 @@ pub(crate) const ASK_CLOCK_SLACK_MS: i64 = 60_000;
 /// hold the delivery worker.
 const CLEAR_BUDGET: Duration = Duration::from_secs(5);
 
+/// One node's answer on its way to the query waiting for it.
+#[derive(Debug, PartialEq)]
+struct Arrival {
+    /// The node that answered.
+    node: String,
+    /// What it answered.
+    reply: ObservabilityHotReply,
+    /// When this process took the answer from its queue. The query judges
+    /// its deadline by this, not by when it gets round to reading it.
+    at: tokio::time::Instant,
+}
+
 /// Answers on their way to the queries waiting for them, by request id.
-type Waiters = HashMap<String, mpsc::UnboundedSender<(String, ObservabilityHotReply)>>;
+type Waiters = HashMap<String, mpsc::UnboundedSender<Arrival>>;
 
 /// The queries waiting for answers now.
 static WAITERS: LazyLock<Mutex<Waiters>> = LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -85,17 +100,108 @@ pub(crate) struct PartialNode {
     pub(crate) reason: String,
 }
 
-/// What the other replicas handed over for one query.
+/// What one other replica handed over.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct Contribution {
+    /// The node it runs on.
+    pub(crate) node: String,
+    /// Its rows in memory, one entry per table that had any.
+    pub(crate) tables: Vec<ObservabilityHotTable>,
+    /// Files those rows already cover.
+    pub(crate) skip_keys: Vec<String>,
+    /// Files it wrote its rows to instead of handing them over.
+    pub(crate) paged_out_keys: Vec<String>,
+}
+
+/// What the other replicas handed over for one request, which may run
+/// more than one query over it.
 #[derive(Debug, Default)]
 pub(crate) struct FanOut {
-    /// Their rows in memory, one entry per node and table.
-    pub(crate) extra_rows: Vec<ObservabilityHotTable>,
-    /// Files their rows already cover.
-    pub(crate) skip_keys: Vec<String>,
-    /// Nodes whose rows are missing.
+    /// What each replica that answered handed over.
+    pub(crate) contributions: Vec<Contribution>,
+    /// Nodes whose rows are missing, each once.
     pub(crate) partial: Vec<PartialNode>,
-    /// Nodes whose rows are in `extra_rows`.
-    pub(crate) rows_from: Vec<String>,
+}
+
+impl FanOut {
+    /// Puts what the replicas handed over for `tables` into `request`: the
+    /// rows of those tables, the files to skip of the replicas that sent
+    /// any (a replica that sent none for this query has no rows in it that
+    /// its files would repeat), and every replica's files to read.
+    ///
+    /// # Returns
+    ///
+    /// Whether `request` now carries rows, which the store may refuse.
+    pub(crate) fn fill(&self, request: &mut ObservabilityQuery, tables: &[String]) -> bool {
+        request.extra_rows = self
+            .contributions
+            .iter()
+            .flat_map(|from| &from.tables)
+            .filter(|rows| tables.contains(&rows.table))
+            .cloned()
+            .collect();
+        request.skip_keys = self
+            .contributions
+            .iter()
+            .filter(|from| from.tables.iter().any(|rows| tables.contains(&rows.table)))
+            .flat_map(|from| from.skip_keys.iter().cloned())
+            .collect();
+        request.paged_out_keys = self
+            .contributions
+            .iter()
+            .flat_map(|from| from.paged_out_keys.iter().cloned())
+            .collect();
+        !request.extra_rows.is_empty()
+    }
+
+    /// Drops the replicas' rows of `tables`, which the store refused with
+    /// `reason`, and names the nodes that sent any partial. A replica that
+    /// sent rows of other tables alone keeps them, and is not named.
+    pub(crate) fn drop_rows(&mut self, tables: &[String], reason: &str) {
+        let (dropped, kept): (Vec<Contribution>, Vec<Contribution>) =
+            std::mem::take(&mut self.contributions)
+                .into_iter()
+                .partition(|from| from.tables.iter().any(|rows| tables.contains(&rows.table)));
+        self.contributions = kept;
+        for mut from in dropped {
+            self.add_partial(&from.node, reason);
+            from.tables.retain(|rows| !tables.contains(&rows.table));
+            // Without its rows, the files it has written since are read
+            // like any other; its rows of another table still need them
+            // skipped.
+            if !from.tables.is_empty() {
+                self.contributions.push(from);
+            }
+        }
+    }
+
+    /// Names the nodes whose files the store left out of an answer
+    /// (`omitted` entries of the query's `pagedOutKeys`) partial. An entry
+    /// no replica named is ignored.
+    pub(crate) fn name_omitted(&mut self, omitted: &[String]) {
+        let nodes: Vec<String> = self
+            .contributions
+            .iter()
+            .filter(|from| from.paged_out_keys.iter().any(|key| omitted.contains(key)))
+            .map(|from| from.node.clone())
+            .collect();
+        for node in nodes {
+            self.add_partial(
+                &node,
+                "its last minutes did not fit what one query may read",
+            );
+        }
+    }
+
+    /// Names `node` partial, unless it already is.
+    fn add_partial(&mut self, node: &str, reason: &str) {
+        if self.partial.iter().all(|partial| partial.node != node) {
+            self.partial.push(PartialNode {
+                node: node.to_string(),
+                reason: reason.to_string(),
+            });
+        }
+    }
 }
 
 /// The store tables a query's SQL reads, so other replicas send their
@@ -108,9 +214,31 @@ pub(crate) fn tables_named(sql: &str) -> Vec<String> {
         .collect()
 }
 
-/// The other live shared nodes running `instance`: those to ask (at most
-/// [`MAX_REPLICAS`], all on this node's Bookclerk version) and those left
-/// out, with why.
+/// Whether `deployment`'s node may still hold rows it has not written: the
+/// deployment runs there, or it is meant to stop and the node has not
+/// reported the stop yet. A node reports it once the store has stopped, and
+/// a store writes its last rows out as it stops.
+///
+/// # Errors
+///
+/// When the node's report cannot be read.
+async fn may_hold_rows(
+    library: &LibraryStore,
+    deployment: &PluginDeployment,
+) -> anyhow::Result<bool> {
+    if deployment.desired.runs() {
+        return Ok(true);
+    }
+    Ok(
+        load_observation(library, &deployment.deployment_id, &deployment.node_id)
+            .await?
+            .is_some_and(|seen| seen.status != DeploymentStatus::Retired),
+    )
+}
+
+/// The other live shared nodes whose replica of `instance` may hold rows
+/// ([`may_hold_rows`]): those to ask (at most [`MAX_REPLICAS`], all on this
+/// node's Bookclerk version) and those left out, with why.
 async fn other_replicas(
     library: &LibraryStore,
     instance: &str,
@@ -134,13 +262,13 @@ async fn other_replicas(
         .filter(|status| status.is_live(now_ms))
         .map(|status| status.node_id)
         .collect();
-    let running: BTreeSet<String> = list_deployments_for_instance(library, &instance)
-        .await?
-        .into_iter()
-        .filter(|deployment| deployment.desired.runs())
-        .map(|deployment| deployment.node_id)
-        .filter(|node| node != me && live.contains(node))
-        .collect();
+    let mut running: BTreeSet<String> = BTreeSet::new();
+    for deployment in list_deployments_for_instance(library, &instance).await? {
+        let node = &deployment.node_id;
+        if node != me && live.contains(node) && may_hold_rows(library, &deployment).await? {
+            running.insert(deployment.node_id);
+        }
+    }
     let mut ask = Vec::new();
     let mut left_out = Vec::new();
     for node in running {
@@ -184,7 +312,7 @@ impl Drop for WaiterGuard {
 }
 
 /// Asks every other live replica of `instance` for its rows in memory and
-/// waits up to `deadline` for the answers.
+/// waits for the answers.
 ///
 /// # Arguments
 ///
@@ -192,11 +320,12 @@ impl Drop for WaiterGuard {
 /// * `instance` - The store's plugin instance id.
 /// * `request` - The tables and range to ask for (`max_bytes` is set
 ///   here).
-/// * `deadline` - How long to wait.
+/// * `until` - When the whole request must be done; the wait is
+///   [`FAN_OUT_DEADLINE`], or what is left until then when that is less.
 ///
 /// # Returns
 ///
-/// The rows, the files they cover and the nodes missing. When the other
+/// What each replica handed over and the nodes missing. When the other
 /// replicas cannot be listed, none is asked and the answer names node
 /// [`ANY_NODE`] as partial, with the reason; so does a node whose own
 /// identity cannot be read.
@@ -204,12 +333,15 @@ pub(crate) async fn ask_replicas(
     state: &AppState,
     instance: &str,
     mut request: ObservabilityHotRequest,
-    deadline: Duration,
+    until: tokio::time::Instant,
 ) -> FanOut {
     // One clock for listing, asking and waiting: slow publication eats
     // into the wait rather than adding to it, so the fan-out never
-    // outlasts `deadline`.
+    // outlasts its deadline.
     let started = tokio::time::Instant::now();
+    let deadline = until
+        .saturating_duration_since(started)
+        .min(FAN_OUT_DEADLINE);
     let until = started.checked_add(deadline).unwrap_or(started);
     let library = state.library_snapshot().await;
     let files_dir = state.config.read().await.paths().files_dir.clone();
@@ -294,15 +426,16 @@ pub(crate) async fn ask_replicas(
 ///
 /// # Arguments
 ///
-/// * `rx` - The answers, as `(node, reply)`.
+/// * `rx` - The answers.
 /// * `waiting` - The nodes still owed an answer; an answer from any other
 ///   node is ignored.
-/// * `until` - When to stop waiting. Answers already queued are read even
-///   when it has passed.
+/// * `until` - When to stop waiting. An answer that arrived by then
+///   counts, even when it is read later; one that arrived later does not,
+///   even when the wait has not been polled since.
 /// * `max_bytes` - The share each answer must fit.
-/// * `out` - Where rows, skip keys and refused answers go.
+/// * `out` - Where what they handed over and refused answers go.
 async fn gather(
-    rx: &mut mpsc::UnboundedReceiver<(String, ObservabilityHotReply)>,
+    rx: &mut mpsc::UnboundedReceiver<Arrival>,
     waiting: &mut BTreeSet<String>,
     until: tokio::time::Instant,
     max_bytes: u32,
@@ -319,40 +452,44 @@ async fn gather(
             // asking used up the time, a node that answered early counts.
             () = &mut wait => rx.try_recv().ok(),
         };
-        let Some((node, reply)) = answer else { break };
-        if !waiting.remove(&node) {
+        let Some(Arrival { node, reply, at }) = answer else {
+            break;
+        };
+        if at > until || !waiting.remove(&node) {
             continue;
         }
-        match checked_hot_rows(reply, max_bytes) {
-            Ok(CheckedHotRows::Rows { tables, skip_keys }) => {
-                let size = tables
-                    .iter()
-                    .map(|t| t.parquet.len())
-                    .chain(skip_keys.iter().map(String::len))
-                    .sum::<usize>();
-                // Each answer fits its share, so this holds unless
-                // a node answered past it; such an answer is left
-                // out whole, keys too.
-                if carried.saturating_add(size) > budget {
-                    out.partial.push(PartialNode {
-                        node,
-                        reason: "its rows did not fit the query".into(),
-                    });
-                    continue;
-                }
-                carried = carried.saturating_add(size);
-                if !tables.is_empty() {
-                    out.rows_from.push(node);
-                }
-                out.extra_rows.extend(tables);
-                out.skip_keys.extend(skip_keys);
-            }
-            Ok(CheckedHotRows::PagedOut) => {}
-            Err(err) => out.partial.push(PartialNode {
+        let from = match checked_hot_rows(reply, max_bytes) {
+            Ok(CheckedHotRows::Rows { tables, skip_keys }) => Contribution {
                 node,
-                reason: err.to_string(),
-            }),
+                tables,
+                skip_keys,
+                paged_out_keys: Vec::new(),
+            },
+            Ok(CheckedHotRows::PagedOut { keys }) => Contribution {
+                node,
+                paged_out_keys: keys,
+                ..Contribution::default()
+            },
+            Err(err) => {
+                out.add_partial(&node, &err.to_string());
+                continue;
+            }
+        };
+        let size = from
+            .tables
+            .iter()
+            .map(|t| t.parquet.len())
+            .chain(from.skip_keys.iter().map(String::len))
+            .chain(from.paged_out_keys.iter().map(String::len))
+            .sum::<usize>();
+        // Each answer fits its share, so this holds unless a node answered
+        // past it; such an answer is left out whole, keys too.
+        if carried.saturating_add(size) > budget {
+            out.add_partial(&from.node, "its rows did not fit the query");
+            continue;
         }
+        carried = carried.saturating_add(size);
+        out.contributions.push(from);
     }
 }
 
@@ -457,9 +594,14 @@ pub(crate) async fn run_message(
             node_id,
             reply,
         } => {
+            let at = tokio::time::Instant::now();
             let waiter = waiters().get(&request_id).cloned();
             if let Some(waiter) = waiter {
-                let _ = waiter.send((node_id, reply));
+                let _ = waiter.send(Arrival {
+                    node: node_id,
+                    reply,
+                    at,
+                });
             }
             true
         }
@@ -502,8 +644,11 @@ async fn answer_ask(
     // One deadline covers the store's answer and both publications, so a
     // stalled database never holds the delivery worker past it.
     let deadline = tokio::time::Instant::now() + left;
-    let Ok(reply) =
-        tokio::time::timeout_at(deadline, local_hot_rows(state, instance_id, request)).await
+    let Ok(reply) = tokio::time::timeout_at(
+        deadline,
+        local_hot_rows(state, instance_id, request, deadline),
+    )
+    .await
     else {
         debug!(%request_id, "the observability store answered after the ask's deadline");
         return;
@@ -536,11 +681,13 @@ async fn answer_ask(
     }
 }
 
-/// What this node's replica of `instance_id` answers to `request`.
+/// What this node's replica of `instance_id` answers to `request` by
+/// `until`, when the call to it ends too.
 async fn local_hot_rows(
     state: &AppState,
     instance_id: &str,
     request: ObservabilityHotRequest,
+    until: tokio::time::Instant,
 ) -> ObservabilityHotReply {
     let integration = {
         let integrations = state.integrations.read().await;
@@ -555,11 +702,16 @@ async fn local_hot_rows(
             "the observability store does not run on this node now",
         ));
     };
-    match integration.observability_hot_rows(request).await {
+    match integration.observability_hot_rows(request, until).await {
         Ok(Ok(CheckedHotRows::Rows { tables, skip_keys })) => {
             ObservabilityHotReply::Rows(ObservabilityHotRows { tables, skip_keys })
         }
-        Ok(Ok(CheckedHotRows::PagedOut)) => ObservabilityHotReply::PagedOut,
+        Ok(Ok(CheckedHotRows::PagedOut { keys })) if keys.is_empty() => {
+            ObservabilityHotReply::PagedOut
+        }
+        Ok(Ok(CheckedHotRows::PagedOut { keys })) => {
+            ObservabilityHotReply::PagedOutFiles(ObservabilityPagedOutFiles { keys })
+        }
         Ok(Err(err)) => ObservabilityHotReply::Err(err),
         Err(err) => ObservabilityHotReply::Err(PluginError::unavailable(err.to_string())),
     }
@@ -593,18 +745,101 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         waiters().insert("r1".into(), tx);
         let waiter = waiters().get("r1").cloned().expect("waiter");
-        waiter
-            .send(("n1".into(), ObservabilityHotReply::PagedOut))
-            .expect("send");
+        let answer = || {
+            arrival(
+                "n1",
+                ObservabilityHotReply::PagedOut,
+                tokio::time::Instant::now(),
+            )
+        };
+        waiter.send(answer()).expect("send");
         waiters().remove("r1");
-        assert_eq!(
-            rx.recv().await,
-            Some(("n1".to_string(), ObservabilityHotReply::PagedOut))
+        let got = rx.recv().await.expect("answer");
+        assert_eq!((got.node, got.reply), (answer().node, answer().reply));
+    }
+
+    /// `node`'s answer `reply`, taken from the queue at `at`.
+    fn arrival(node: &str, reply: ObservabilityHotReply, at: tokio::time::Instant) -> Arrival {
+        Arrival {
+            node: node.into(),
+            reply,
+            at,
+        }
+    }
+
+    /// The nodes that handed rows over.
+    fn rows_from(out: &FanOut) -> Vec<&str> {
+        out.contributions
+            .iter()
+            .filter(|from| !from.tables.is_empty())
+            .map(|from| from.node.as_str())
+            .collect()
+    }
+
+    /// Rows of `table` with one key to skip.
+    fn handed(node: &str, tables: &[&str]) -> Contribution {
+        Contribution {
+            node: node.into(),
+            tables: tables
+                .iter()
+                .map(|table| ObservabilityHotTable {
+                    table: (*table).into(),
+                    parquet: parquet(),
+                })
+                .collect(),
+            skip_keys: vec![format!("after:{node}-1")],
+            paged_out_keys: vec![],
+        }
+    }
+
+    #[test]
+    fn a_refused_table_drops_only_the_replicas_that_sent_it() {
+        let paged = Contribution {
+            node: "paged".into(),
+            paged_out_keys: vec!["after:paged-4".into()],
+            ..Contribution::default()
+        };
+        let mut out = FanOut {
+            contributions: vec![
+                handed("spans-only", &["spans"]),
+                handed("both", &["spans", "logs"]),
+                handed("logs-only", &["logs"]),
+                paged,
+            ],
+            partial: Vec::new(),
+        };
+        let logs = ["logs".to_string()];
+        let mut request = ObservabilityQuery::default();
+        assert!(out.fill(&mut request, &logs));
+        assert_eq!(request.extra_rows.len(), 2, "only the query's table goes");
+        assert_eq!(request.skip_keys, ["after:both-1", "after:logs-only-1"]);
+        assert_eq!(request.paged_out_keys, ["after:paged-4"]);
+
+        out.drop_rows(&logs, "refused");
+        let named =
+            |out: &FanOut| -> Vec<String> { out.partial.iter().map(|p| p.node.clone()).collect() };
+        assert_eq!(named(&out), ["both", "logs-only"]);
+        assert!(!out.fill(&mut request, &logs));
+        assert!(
+            request.skip_keys.is_empty(),
+            "the files of a replica whose rows were refused are read"
         );
+        assert!(out.fill(&mut request, &["spans".to_string()]));
+        assert_eq!(request.extra_rows.len(), 2, "the spans still go");
+        assert_eq!(request.skip_keys, ["after:spans-only-1", "after:both-1"]);
+
+        // A node is named once, for the first reason.
+        out.drop_rows(&["spans".to_string()], "refused again");
+        assert_eq!(named(&out), ["both", "logs-only", "spans-only"]);
+        out.name_omitted(&["after:nobody-1".into()]);
+        assert_eq!(out.partial.len(), 3, "a key nobody named is ignored");
+        out.name_omitted(&["after:paged-4".into()]);
+        assert_eq!(out.partial[3].node, "paged");
+        assert!(out.partial[3].reason.contains("did not fit"));
     }
 
     use crate::observability_query::tests::{daemon, run_store};
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         ensure_plugin_deployment, record_node_heartbeat, ConfigActor, DesiredState, NodeSampler,
     };
 
@@ -639,20 +874,28 @@ mod tests {
             }],
             skip_keys: vec![],
         });
-        tx.send(("early".into(), rows)).expect("send");
-        let mut waiting: BTreeSet<String> = ["early".into(), "late".into()].into();
-        let mut out = FanOut::default();
         let until = tokio::time::Instant::now();
+        tx.send(arrival("early", rows.clone(), until))
+            .expect("send");
+        // `overdue` answered after the deadline, but before anything read
+        // the queue: it does not count.
+        let after = until + Duration::from_millis(1);
+        tx.send(arrival("overdue", rows, after)).expect("send");
+        let mut waiting: BTreeSet<String> =
+            ["early".into(), "late".into(), "overdue".into()].into();
+        let mut out = FanOut::default();
         tokio::time::sleep(Duration::from_millis(5)).await;
         gather(&mut rx, &mut waiting, until, 1024, &mut out).await;
-        assert_eq!(out.rows_from, ["early"]);
-        assert_eq!(out.extra_rows.len(), 1);
-        assert_eq!(waiting, BTreeSet::from(["late".to_string()]));
+        assert_eq!(rows_from(&out), ["early"]);
+        assert_eq!(
+            waiting,
+            BTreeSet::from(["late".to_string(), "overdue".to_string()])
+        );
     }
 
     #[tokio::test]
     async fn asks_and_answers_run_on_the_asked_node() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let (state, library, files) = daemon().await;
         let store = run_store(&state, &library, "aa", Err(PluginError::internal("unused"))).await;
         let me = crate::node_queue::node_id(files.path()).expect("node id");
@@ -667,7 +910,10 @@ mod tests {
         // A stopped store, a paged-out answer, rows, and the store's error.
         assert!(run_message(&state, &library, ask(later)).await);
         for answer in [
-            Ok(CheckedHotRows::PagedOut),
+            Ok(CheckedHotRows::PagedOut { keys: vec![] }),
+            Ok(CheckedHotRows::PagedOut {
+                keys: vec!["after:0a-1".into()],
+            }),
             Ok(CheckedHotRows::Rows {
                 tables: vec![],
                 skip_keys: vec![],
@@ -685,7 +931,8 @@ mod tests {
             local_hot_rows(
                 &state,
                 "no-such-instance",
-                ObservabilityHotRequest::default()
+                ObservabilityHotRequest::default(),
+                soon(60_000),
             )
             .await,
             ObservabilityHotReply::Err(_)
@@ -702,15 +949,15 @@ mod tests {
             &state,
             &store.instance,
             ObservabilityHotRequest::default(),
-            Duration::from_millis(10),
+            soon(10),
         )
         .await;
-        assert!(out.extra_rows.is_empty() && out.partial.is_empty());
+        assert!(out.contributions.is_empty() && out.partial.is_empty());
         let bad = ask_replicas(
             &state,
             "not an instance",
             ObservabilityHotRequest::default(),
-            Duration::from_millis(10),
+            soon(10),
         )
         .await;
         // The replicas of an instance that cannot be parsed cannot be
@@ -724,7 +971,7 @@ mod tests {
 
     #[tokio::test]
     async fn replicas_are_asked_and_the_silent_ones_named() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let (state, library, files) = daemon().await;
         let store = run_store(&state, &library, "aa", Err(PluginError::internal("unused"))).await;
         let instance = PluginInstanceId::parse(&store.instance).expect("instance");
@@ -772,7 +1019,7 @@ mod tests {
         // other tests share.
         let asked = library.clone();
         let answers = bookclerk_config::task::spawn(async move {
-            let queue = bookclerk_library::control_plane::node_queue_name(answering);
+            let queue = bookclerk_control_plane::node_queue_name(answering);
             for _ in 0..1000 {
                 let mut asked_id = None;
                 let rows = {
@@ -819,7 +1066,9 @@ mod tests {
                         ),
                     ] {
                         let waiter = waiters().get(&id).cloned().expect("waiter");
-                        waiter.send((node.to_string(), reply)).expect("send");
+                        waiter
+                            .send(arrival(node, reply, tokio::time::Instant::now()))
+                            .expect("send");
                     }
                     return;
                 }
@@ -833,12 +1082,12 @@ mod tests {
         };
         let deadline = Duration::from_millis(500);
         let started = std::time::Instant::now();
-        let out = ask_replicas(&state, &store.instance, request.clone(), deadline).await;
+        let out = ask_replicas(&state, &store.instance, request.clone(), soon(500)).await;
         // Listing, asking and waiting share the one deadline.
         assert!(started.elapsed() < deadline * 3, "{:?}", started.elapsed());
         answers.await.expect("answers");
-        assert_eq!(out.extra_rows.len(), 1);
-        assert_eq!(out.skip_keys, ["logs/k.parquet"]);
+        assert_eq!(out.contributions.len(), 1);
+        assert_eq!(out.contributions[0].skip_keys, ["logs/k.parquet"]);
         let mut partial: Vec<(String, &str)> = out
             .partial
             .iter()
@@ -862,18 +1111,93 @@ mod tests {
                 (older.to_string(), "version"),
             ]
         );
-        assert_eq!(out.rows_from, [answering]);
+        assert_eq!(rows_from(&out), [answering]);
 
         // With no time left, nobody is waited for: the fan-out returns at
         // once, with no rows.
         let started = std::time::Instant::now();
-        let none = ask_replicas(&state, &store.instance, request, Duration::ZERO).await;
+        let none = ask_replicas(&state, &store.instance, request, soon(0)).await;
         assert!(
             started.elapsed() < Duration::from_secs(2),
             "{:?}",
             started.elapsed()
         );
-        assert!(none.extra_rows.is_empty());
-        assert!(none.rows_from.is_empty());
+        assert!(none.contributions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_stopping_replica_is_asked_until_it_reports_the_stop() {
+        use bookclerk_control_plane::{
+            replace_plugin_deployment, upsert_observation, DeploymentObservation, DeploymentReplace,
+        };
+
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
+        let (state, library, files) = daemon().await;
+        let store = run_store(&state, &library, "aa", Err(PluginError::internal("unused"))).await;
+        let instance = PluginInstanceId::parse(&store.instance).expect("instance");
+        let node = "0b6f8e8a-0000-4000-8000-000000000001";
+        bookclerk_library::test_support::register_test_node(&library, node).await;
+        record_node_heartbeat(&library, node, &NodeSampler::new(files.path()).sample())
+            .await
+            .expect("heartbeat");
+        let operator = ConfigActor::Operator {
+            id: "operator".into(),
+        };
+        let absent = DesiredState::Absent;
+        let deployment = ensure_plugin_deployment(&library, &operator, &instance, node, absent)
+            .await
+            .expect("absent");
+        // Sets the desired state of the row at `revision`.
+        let deploy = |revision, desired| {
+            let (library, operator) = (&library, &operator);
+            let id = deployment.deployment_id.clone();
+            async move {
+                let operation = uuid::Uuid::new_v4().to_string();
+                let replaced = replace_plugin_deployment(
+                    library, operator, &id, revision, desired, &operation,
+                )
+                .await
+                .expect("replace");
+                match replaced {
+                    DeploymentReplace::Applied(row) => row.revision,
+                    other => panic!("not applied: {other:?}"),
+                }
+            }
+        };
+        let replicas = || async {
+            let me = "0b6f8e8a-0000-4000-8000-0000000000ff";
+            other_replicas(&library, &store.instance, me)
+                .await
+                .expect("replicas")
+                .0
+        };
+        // Never ran there: nothing to ask.
+        assert!(replicas().await.is_empty());
+        let revision = deploy(deployment.revision, DesiredState::Present).await;
+        assert_eq!(replicas().await, [node]);
+        let observe = |status| {
+            let seen = DeploymentObservation {
+                deployment_id: deployment.deployment_id.clone(),
+                node_id: node.into(),
+                incarnation: "incarnation".into(),
+                status,
+                detail: String::new(),
+                applied_config_revision: None,
+                observed_at: chrono::Utc::now().to_rfc3339(),
+            };
+            let library = &library;
+            async move { upsert_observation(library, &seen).await }
+        };
+        observe(DeploymentStatus::Healthy).await.expect("healthy");
+        // Undeployed, but the node has not stopped the store yet.
+        deploy(revision, absent).await;
+        assert_eq!(replicas().await, [node], "its rows are still in memory");
+        observe(DeploymentStatus::Retired).await.expect("retired");
+        assert!(replicas().await.is_empty(), "stopped, its rows are written");
+    }
+
+    /// The instant `ms` milliseconds from now.
+    fn soon(ms: u64) -> tokio::time::Instant {
+        tokio::time::Instant::now() + Duration::from_millis(ms)
     }
 }

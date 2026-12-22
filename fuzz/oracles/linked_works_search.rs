@@ -5,9 +5,7 @@
 use std::ops::Range;
 use std::sync::LazyLock;
 
-use bookclerk_library::control_plane::{
-    WindowEntry, WindowEntryEdition, WindowSearch, WindowSnapshot,
-};
+use bookclerk_control_plane::{WindowEntry, WindowEntryEdition, WindowSearch, WindowSnapshot};
 use bookclerk_library::WorkSort;
 use bookclerk_node_proto::{Availability, CatalogMetadata, LookupEdition};
 use regex::Regex;

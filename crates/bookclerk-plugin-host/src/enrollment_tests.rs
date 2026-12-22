@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use bookclerk_config::Config;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     find_plugin_instance_by_key, list_plugin_schemas, load_deployment_for_node,
     load_instance_config, DesiredState,
 };
@@ -64,7 +64,7 @@ async fn open_host(files: &Path) -> (Config, LibraryStore, String) {
     }
     let config = Config::load(Some(files.to_path_buf()), Some(files.join("config.toml"))).unwrap();
     let store = file_store(&files.join("library.db")).await;
-    let session = bookclerk_library::control_plane::bootstrap_control_plane(
+    let session = bookclerk_control_plane::bootstrap_control_plane(
         &store,
         files,
         &files.join("cache"),
@@ -134,7 +134,7 @@ async fn enrollment_is_idempotent_across_restarts() {
         bookclerk_library::master_key_path(other_files.path()),
     )
     .unwrap();
-    let other_session = bookclerk_library::control_plane::bootstrap_control_plane(
+    let other_session = bookclerk_control_plane::bootstrap_control_plane(
         &store,
         other_files.path(),
         &other_files.path().join("cache"),
@@ -225,7 +225,7 @@ async fn granted_plugins_enroll_present_and_database_adapters_are_not_enrolled()
 
 #[tokio::test]
 async fn a_scheduler_placed_instance_enrolls_unplaced_even_with_a_grant() {
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         ensure_plugin_instance, put_plugin_placement, ConfigActor, PlacementSpec,
     };
 
@@ -254,7 +254,7 @@ async fn a_scheduler_placed_instance_enrolls_unplaced_even_with_a_grant() {
         &ConfigActor::Operator { id: "cli".into() },
         &instance.id,
         &PlacementSpec {
-            replicas: bookclerk_library::control_plane::Replicas::Count(1),
+            replicas: bookclerk_control_plane::Replicas::Count(1),
             constraints: vec!["nas".into()],
         },
         None,
@@ -285,7 +285,7 @@ async fn a_scheduler_placed_instance_enrolls_unplaced_even_with_a_grant() {
 #[test]
 fn library_host_target_matches_the_catalog_target() {
     assert_eq!(
-        bookclerk_library::control_plane::node_target(),
+        bookclerk_control_plane::node_target(),
         bookclerk_plugin_catalog::host_bookclerk_target(),
         "hosts.target and release artifact targets must use one vocabulary"
     );
@@ -309,7 +309,7 @@ fn versioned_manifest(id: &str, version: &str, keys: &[&str]) -> String {
 
 #[tokio::test]
 async fn a_newer_package_upgrades_the_pin_and_an_older_one_is_not_enrolled() {
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         load_observation, replace_instance_config, ConfigActor, DeploymentStatus,
         InstanceConfigReplace, PluginInstanceConfigV1, SettingValue,
     };

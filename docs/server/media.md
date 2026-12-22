@@ -55,6 +55,7 @@ It reads these files:
 | ADTS (`.aac`) | AAC |
 | FLAC | FLAC |
 | Ogg (`.opus`, `.ogg`, `.oga`) | Opus, Vorbis |
+| Matroska (`.mka`, `.mkv`), WebM (`.webm`) | AAC, ALAC, FLAC, MP3, Opus, Vorbis |
 | WAV, AIFF, CAF | PCM, IMA ADPCM |
 | ASF (`.wma`), release builds | WMA 1, WMA 2, WMA 9 Pro, WMA 9 Lossless |
 | Raw Dolby (`.ac3`, `.eac3`), release builds | AC-3, E-AC-3 |
@@ -65,6 +66,8 @@ xHE-AAC (USAC). An HE-AAC book is reported and converted at the rate it
 plays at, not the half rate an MP4 header states for it. Opus decodes
 through libopus at 48 kHz, mono or stereo; a surround Opus stream (more
 than one stream in the file) fails to open. AC-4 isn't read by any build.
+A Matroska or WebM file with several audio tracks decodes its default
+track, as a player without a track picker would.
 
 The rows marked release builds decode through FFmpeg's decoders. Every
 release archive and the Docker image carry them; a plain `cargo build`
@@ -81,7 +84,8 @@ The worker writes AAC-LC M4B, MP3 and Ogg Opus. With
 `dOps`), FLAC (`fLaC` with `dfLa`), ALAC, E-AC-3 or AC-4 audio copied
 unchanged from the source, with the Opus pre-skip as an edit list (see
 [Keeping unusual audio in M4B](output.md#keeping-unusual-audio-in-m4b)).
-It writes tags, covers
+It reads Matroska and WebM but doesn't write tags into them: a delivery
+in one is stored with the tags it came with. It writes tags, covers
 and chapters into MP4 and MP3 files, and into FLAC, Ogg Opus and Ogg
 Vorbis files as Vorbis comments: `TITLE`, `ALBUM`, `ARTIST`,
 `ALBUMARTIST`, `COMPOSER` (the narrator), `DATE`, `GENRE`, `PUBLISHER`,
@@ -97,7 +101,8 @@ cover and chapters, so adding them later never moves the audio.
 When an output re-encodes or repackages audio, the acquire takes another
 store's copy from a library only if the worker reads its kind of file and
 the tag reader names its codec. That means AAC or ALAC in MP4, MP3,
-FLAC, Opus or Vorbis in Ogg, and in release builds E-AC-3 in MP4. WAV,
+FLAC, Opus or Vorbis in Ogg, those codecs in Matroska or WebM, and in
+release builds E-AC-3 in MP4. WAV,
 AIFF, CAF, ADTS, WMA, raw AC-3 and AMR files decode, but a copy in one of
 them isn't taken, because its codec isn't recorded.
 The lists the acquire checks are in `bookclerk_media::capabilities`. The
@@ -107,7 +112,7 @@ daemon serves the same report at `GET /api/status/media`, and
 ```sh
 $ bookclerk media capabilities
 decodes: aac, alac, flac, mp3, opus, vorbis
-reads:   audio/mp4, audio/mpeg, audio/flac, audio/aac, audio/wav, audio/aiff, audio/x-caf, audio/ogg, audio/opus
+reads:   audio/mp4, audio/mpeg, audio/flac, audio/aac, audio/wav, audio/aiff, audio/x-caf, audio/ogg, audio/opus, audio/x-matroska, audio/webm
 encodes: m4b, mp3, opus (advanced)
 ```
 
@@ -133,7 +138,10 @@ covers` process turns each download into the JPEGs Bookclerk serves:
    WebP (no SVG, GIF or HTML).
 2. It decodes with pure-Rust codecs under limits: at most 10 MiB in,
    5000 px a side and 128 MiB of decode memory.
-3. It resizes with a Lanczos filter and writes three 4:4:4 JPEGs: 128 px
+3. It computes the image's 64-bit perceptual hash, which Bookclerk
+   stores to tell whether two covers show the same artwork (see
+   [Cover fingerprints](../adr/cover-fingerprints.md)).
+4. It resizes with a Lanczos filter and writes three 4:4:4 JPEGs: 128 px
    and 360 px (quality 85) and the full image up to 2400 px (quality 90,
    progressive).
 
@@ -156,8 +164,8 @@ to see the time on your hardware.
 ### Embedded tags
 
 Files already on storage carry their own metadata: MP4 `ilst` items and
-chapter tracks, ID3 tags in MP3s, and Vorbis comments in FLAC and Ogg
-files.
+chapter tracks, ID3 tags in MP3s, Vorbis comments in FLAC and Ogg
+files, and Matroska and WebM tags, chapters and attachments.
 Anyone who can put a file on storage controls those bytes, so they are
 read by one long-lived `bookclerk-media-worker tags` process, never by the
 daemon. For each file it reports:
@@ -166,12 +174,14 @@ daemon. For each file it reports:
   such as `com.pilabor.tone:AUDIBLE_ASIN` and `TXXX:ASIN`, and so on), as
   the file holds them;
 - the chapters, from the QuickTime chapter track, Nero `chpl`, ID3 `CHAP`
-  frames or Vorbis `CHAPTERnnn` comments;
+  frames, Vorbis `CHAPTERnnn` comments or a Matroska chapter edition (the
+  default one, skipping hidden and ordered editions, each chapter titled
+  in the language of the stream that hears it);
 - the running time, and whether the container states it or it was
   estimated;
 - the audio encoding (AAC, ALAC, FLAC, MP3, Opus, Vorbis, E-AC-3 or
-  AC-4), from the audio track's sample description in an MP4 file or the
-  first packet of an Ogg stream;
+  AC-4), from the audio track's sample description in an MP4 file, the
+  first packet of an Ogg stream or a Matroska track's codec id;
 - where the cover picture lies in the file, its format and its SHA-256,
   without the picture itself;
 - a SHA-256 digest of the metadata region (versioned), which changes when
@@ -181,7 +191,8 @@ The worker opens no file. It asks the daemon for the byte ranges it needs,
 and the daemon fetches them from wherever the file lives, so a file on S3
 is read with ranged `GET`s, just like a local one. Only box and frame
 headers and the metadata region are fetched, never the audio: the sample
-tables of a long book's audio track are skipped by size. Files are read in
+tables of a long book's audio track are skipped by size, and a Matroska
+file's tags and cover after its audio are found through its seek index. Files are read in
 pages, up to 16 at once, and don't wait for a job slot.
 
 Like the cover process, the tag process is confined to no path and no
@@ -193,8 +204,8 @@ fetched bytes at once, stops the process when a round takes longer than
 the reader's limits before using it. A file the reader can't parse fails
 alone. With `media.isolation = "off"` tags are read in the daemon.
 
-The reader lives in `bookclerk-tags` and is fuzzed by the `tags_read` and
-`tags_wire` targets (see [Fuzzing](../contributing/fuzzing.md)).
+The reader lives in `bookclerk-tags` and is fuzzed by the `tags_read`,
+`tags_matroska` and `tags_wire` targets (see [Fuzzing](../contributing/fuzzing.md)).
 
 ### Audio for the desktop player
 
@@ -291,32 +302,60 @@ file's row in the database (`edition_files`):
 
 | Value | Meaning |
 | --- | --- |
-| Media type | `audio/mp4`, `audio/mpeg` or `audio/flac`, from the container the reader found, not from the file name |
+| Media type | `audio/mp4`, `audio/mpeg`, `audio/flac`, `audio/ogg`, `audio/x-matroska` or `audio/webm`, from the container the reader found, not from the file name |
 | Bitrate | The file's size over its running time, in kbps: an average that includes the cover and tags. Empty when the running time is unknown |
 | Lossless | Whether the audio track's encoding is lossless (FLAC, or ALAC in an MP4 file) |
 | Source store | The store the copy was downloaded from, such as `audible` or `libro` |
 | Copy | Which of the library's copies the file belongs to, by format and quality (`mp3` and `64k-mono`); see [Keeping several copies](output.md#keeping-several-copies) |
+
+A file can hold more than one audio stream: an MP4 can carry a track per
+language, a commentary or a second quality, an Ogg file can multiplex
+several Opus or Vorbis streams, and a Matroska or WebM file can hold
+any number of audio tracks. MP3 and FLAC hold one. Each stream gets a
+row of its own (`edition_file_streams`), in the order the container lists
+them (see the [audio streams ADR](../adr/audio-streams.md)):
+
+| Value | Meaning |
+| --- | --- |
+| Track | The container's own id for the stream: the MP4 track id, the Ogg serial number, the Matroska track number, 0 for MP3 and FLAC |
+| Language | The language the stream reads in, as a primary code such as `en` or `es` (from `mdhd` or `elng` in MP4, the `LANGUAGE` comment in Ogg, `LanguageBCP47` or `Language` in Matroska). Empty when the file says none or "undetermined" |
+| Name | The stream's own title, when the MP4 track (`udta/name`) or the Matroska track (`Name`) names one |
+| Role | `main` (a reading of the book), `dub`, `commentary`, `description` (audio description) or `other`, from the MP4 track's MPEG-DASH role (`udta/kind`) or the Matroska track's flags (commentary, visual impaired, and a track not flagged original beside one that is, a dub); `main` when the file names none |
+| Default | The one stream a player without a track picker plays: the enabled MP4 track, the first enabled Matroska track flagged default, else the first stream |
+| Alternate group | MP4 tracks in one group are alternatives of each other |
 | Codec | The audio encoding: `aac`, `alac`, `flac`, `mp3`, `opus`, `vorbis`, `eac3` or `ac4` |
 | AAC profile | For AAC, the profile the decoder configuration names: `lc`, `he`, `he_v2` or `xhe`. HE-AAC that is signalled only inside the audio frames reads as `lc` |
 | Channels and sample rate | As the stream's headers state them; for HE-AAC, the rate after band replication |
-| Duration | The running time a player sees, in milliseconds: an MP4's movie duration (which edit lists shape), an Opus stream's samples past its pre-skip, an MP3's frame count. Empty when the file states none, never 0 |
+| Bitrate | The stream's own average bitrate in kbps, when the MP4 track states one (`btrt` or the decoder configuration's average) or the Matroska track has a `BPS` statistics tag. Empty otherwise |
+| Duration | The running time a player sees, in milliseconds: for a file's only stream, an MP4's movie duration (which edit lists shape), an Opus stream's samples past its pre-skip, an MP3's frame count; for each of several streams, its own (an MP4 track's duration after edits, an Ogg stream's last granule, a Matroska track's `DURATION` statistics tag). Empty when the stream states none, never 0 |
+| Expression | The reading of the book the stream is (`expression_id`); see [A file in several languages](#a-file-in-several-languages). Empty for a commentary, a description or another extra |
 
-Nothing is decoded to find these values. The codec, profile, channels,
-sample rate and duration are stored only for files a node probed itself
-(an acquire on that node, or the daily `file_probe` job described next);
-an upload's row carries the sender's media type, bitrate,
-lossless flag and store, and the rest stays empty.
+Nothing is decoded to find these values. A node stores them for every
+audio file it probes: an acquire on that node, a library upload, or the
+daily `file_probe` job described next. The file's probe and its streams are written in one
+batch; each stream row carries the probe's time, and a file is read back
+only with the streams of its latest probe, so a file written again at the
+same key has none until it is probed again.
+
+When a delivered file has more than one audio stream and the library
+keeps no `original` copy, the acquire stores the delivered file as an
+`original` copy anyway, in a folder of its own, on each destination
+whose filter takes that copy, and logs that it did: the
+library's other copies are packaged from one stream, and this keeps the
+others until copies keep every stream (see [Keeping several
+copies](output.md#keeping-several-copies)).
 
 A file stored before probes were recorded, or one whose probe failed (no
 media worker, or a file the tag reader could not parse), has no probe.
 Each node looks for such files on its own destinations once a day and,
 when it finds one, queues a `file_probe` job pinned to itself. The job
 reads each file's tags through the destination's ranged reads (the file
-is not downloaded whole), stores the probe and the stream values in one
+is not downloaded whole), stores the probe and the streams in one
 write, and takes the source store from the edition's holdings when they
 are all through one store. It leaves a row written in the last hour for
 a later job, since an acquire records a key before it writes the file and
-probes the file itself. It reads each file while no acquire is running on
+probes the file itself. A file whose write was never marked finished is
+taken as finished a day after it began, and probed then. It reads each file while no acquire is running on
 the node (it waits for the one that is), and a file written again since
 the job read its row keeps no probe from the old one. An acquire's own
 probe, taken once its write is done, replaces whatever a job on another
@@ -327,7 +366,10 @@ after it, and the next job reads the new file. If the database takes
 neither the probe nor the clear, the write fails and the acquire's retry
 records the file again, which drops any probe of the old one. A file it still cannot read is tried again by the
 next day's job; until then, comparing copies treats it as unknown
-quality.
+quality. The same job links every reading stream probed before streams
+named their expression (see [A file in several
+languages](#a-file-in-several-languages)), and a node queues it for that
+even when every file is probed.
 
 The row answers "what copy do we hold?" without opening the file again,
 so comparing two copies of one edition, or telling another install what
@@ -339,14 +381,80 @@ the file, the file is stored as before and its row stays unprobed.
 
 A branch that acquires a book probes it the same way before offering
 its copy, and sends the bitrate, lossless flag and source store beside
-each audio file's media type. The library checks them with the offer (a
-bitrate up to 20,000 kbps, a plain store id), and its own acquire takes
+each audio file's media type, with a summary of each audio stream:
+its track, language, role, codec, bitrate and running time, and which
+one is the default. The library checks them with the offer (a bitrate
+up to 20,000 kbps, a plain store id, at most 32 streams with distinct
+tracks and at most one default), and its own acquire takes
 the copy and records what it stores. An offer that never reaches
 that acquire's write describes nothing; a copy the acquire already wrote
 stays held, whether the offer is aborted afterwards or its commit never
 finishes. The values are the sender's word about its own file. They come
 from a node the library already trusts with the title, and they are only
-used to choose between two copies of the same edition.
+used to choose between two copies of the same edition, which are compared
+by the file's average bitrate on both sides, as this install measures its
+own download. The library sends the same summary with the files of a copy
+it grants a branch, and a branch asks for its copy in the languages it
+keeps (`output.languages`), so a copy written once per language comes in
+the one it plays.
+
+### A file in several languages
+
+In the library's book model a reading in another language is another
+expression of the work, so the library links each stream that reads the
+book (role `main` or `dub`) to the expression it reads when it stores the
+probe:
+
+- A stream in the edition's own language, or one that states no
+  language, reads the edition's expression. When the edition's language
+  is unknown, a stream in the default stream's language (the first
+  stream marked default, else the first stream) reads it too.
+- A stream in another language reads the work's expression in that
+  language: the only one of the right kind (a narration, or a
+  dramatisation or podcast like the edition), else the only one of those
+  with the edition's abridgement. Titles are never compared.
+- When the work has none that fits, or several that fit equally, the
+  library creates one: that kind and language, the edition's
+  abridgement, no credits. Its id is derived from the work, kind,
+  abridgement and language, so every node and every later probe finds
+  the same one. A store listing never joins it, since a listing only
+  joins an expression whose narrators match its own.
+
+A book's page then lists every language its stored files read in
+(`languages` on each edition of `GET /api/library/works/{id}`), and a
+search hit for a book the library holds names the languages it holds it
+in (see [Discover](../guide/discover.md)). Streams probed before links
+were recorded are linked by the daily `file_probe` job.
+
+A player plays one language of such a file at a time. For a session in
+one language, the `stream_view` job builds the header of a file holding
+that language's audio track alone: the host reads the stored file's
+`ftyp` and `moov` boxes (at most 64 MiB, found by walking the top-level
+box headers with ranged reads, never the audio) into a scratch file, and
+the worker rebuilds the `moov` around the one track, enabled and with
+the movie's duration set to the track's own. The host keeps the
+header under `cache/stream-views/` and serves it followed by the byte
+range of the stored file that holds the track's samples (see
+[Books in several languages](playback.md#books-in-several-languages)).
+
+A delivered or uploaded copy of one file whose streams each carry their
+own chapter track gives the library a chapter list per language: each
+language's reading (the default stream when it reads in that language,
+else the first reading in it; commentary is left out) claims its own
+track's list in its language. The list in the edition's language (the
+listing's, else the default stream's) is the edition's own, whichever
+track the file names first, and a reading that names its language goes
+before one that names none. When the edition's language is unknown, every
+list is the edition's own and the default reading's wins.
+
+A copy in several files claims only the file-wide list, since each file
+is its own timeline. An upload whose edition's language can't be read
+records no chapters rather than guess which list is the edition's own.
+
+The tag reader gives every stream of a multi-stream file the list it
+names; a stream that names the file-wide list is marked as playing it, so
+that list counts once toward the 4,096-chapter limit. A stream past the
+32-stream limit is dropped, and its chapter track is not read.
 
 ### Chapters an acquire records
 
@@ -572,6 +680,7 @@ through `bookclerk-jail`, the launcher plugins use:
 | `fixup` | The input file and cover art | The output's folder |
 | `package_m4b` | Every part | The output's folder |
 | `align_chapters` | The input file | Nothing |
+| `stream_view` | The stored file's `ftyp` and `moov`, copied to a scratch file | The header's folder |
 | `covers` | Nothing (images arrive on stdin) | Nothing |
 | `tags` | Nothing (file ranges arrive on stdin) | Nothing |
 | `pcm` | Nothing (track ranges arrive on stdin) | Nothing |
@@ -643,6 +752,42 @@ passes in:
   untouched.
 - The Audible plugin passes a decryptor that holds the content key and
   CENC metadata. The remuxer never sees either.
+
+The remuxer keeps every audio track of a progressive input: a second
+language or a second quality comes out beside the first. It reads at most
+32 audio tracks, and leaves out a later track that does not parse, whose
+samples lie outside the file, whose sample tables would take the file's
+samples past the single-track limit, or whose boxes use the 64-bit or
+to-end header form. A fragmented (DASH) Audible download still comes out
+with its one track, and the Audible plugin refuses a track whose samples
+use more than its first sample description. Each track's samples are
+written in one run of `mdat`, the tracks one after another, so a reader
+that wants one stream reads one range of bytes. A trim cuts every track at
+the same moment, and a later track it leaves empty is dropped. The kept
+tracks share an alternate group, with only the first enabled one left
+enabled (a lone track left is always enabled), so a player plays one language at a time and lets the listener
+switch. Each call to the `SampleTransform` names the track it is for, so
+a decryptor holds one cipher per track: the Audible plugin decrypts each
+CENC track under its own `tenc`, and refuses a file with a track under
+another key rather than copy ciphertext out as clear.
+
+A remux can also keep one audio track alone, named by its `tkhd` id. The
+media worker's `keep_stream` job does that for each language of a
+delivery whose MP3 or Opus copy is written once per language (see
+[One file per language](output.md#one-file-per-language)); the track
+comes out enabled, with the same checks as any kept track. An id no
+audio track has, or one two tracks share, is refused.
+
+The Audible plugin repackages a download in place: the samples are
+decrypted and moved within the file they arrived in, and the new header is
+written around them, so a title needs scratch room for its download and
+its header, not for two copies. The result is byte for byte what the
+two-file remux writes.
+
+Any track that is not audio, such as the chapter `text` track in an
+Audible download, is left out along with the audio tracks' references to
+it, because the output's `mdat` holds only audio samples. Chapters go back
+in afterwards, from the store's own chapter list.
 
 No cipher, key or license code links into the shared crate, so leaving
 the plugin out of a build still leaves out every part of decryption. See

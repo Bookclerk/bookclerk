@@ -12,9 +12,10 @@
 //!   or `_` and whose time leads the receiver's clock by at most the
 //!   allowed lead; every reference names a catalog id or at least one
 //!   identifier and at most the identifier limit; no record's kind and key
-//!   repeat; positions, ratings, tags and wished titles and people are
-//!   within their limits. These are
-//!   checked here rather than through the parser's own rule;
+//!   repeat; positions, languages, ratings, tags, reading days, reviews and
+//!   wished titles and people are within their limits, and no field changed
+//!   later than its record's version. These are checked here rather than
+//!   through the parser's own rule;
 //! - an accepted batch serializes and parses back to an equal batch.
 
 use std::collections::BTreeSet;
@@ -23,7 +24,8 @@ use bookclerk_node_proto::{
     parse_person_records, PersonState, MAX_BOOKMARK_TITLE_BYTES, MAX_HLC_LEAD_MS,
     MAX_HLC_ORIGIN_BYTES, MAX_PERSON_BATCH_BYTES, MAX_PERSON_MS, MAX_PERSON_RECORDS,
     MAX_PERSON_TAGS, MAX_PERSON_TAG_BYTES, MAX_RATING_TENTHS, MAX_REF_IDENTIFIERS,
-    MAX_WISH_AUTHORS, MAX_WISH_AUTHOR_BYTES, MAX_WISH_TITLE_BYTES,
+    MAX_REVIEW_TEXT_BYTES, MAX_REVIEW_TITLE_BYTES, MAX_WISH_AUTHORS, MAX_WISH_AUTHOR_BYTES,
+    MAX_WISH_TITLE_BYTES,
 };
 
 /// The receiver's clock the oracle parses at, in milliseconds (seeds stay
@@ -50,6 +52,49 @@ fn assert_reference(catalog: Option<&String>, identifiers: usize) {
             "catalog id {catalog:?} accepted"
         );
     }
+}
+
+/// Panics unless `day` is a real `YYYY-MM-DD` day: it must read back from
+/// its count of days since the year 0 as the same text.
+fn assert_day(day: &str) {
+    let parts: Vec<i64> = day
+        .split('-')
+        .map(|part| {
+            part.parse()
+                .unwrap_or_else(|_| panic!("day {day:?} accepted"))
+        })
+        .collect();
+    let [year, month, date] = parts[..] else {
+        panic!("day {day:?} accepted");
+    };
+    assert!(
+        (1..=12).contains(&month) && year > 0,
+        "day {day:?} accepted"
+    );
+    // Days before `date` in a calendar whose year starts in March, and back.
+    let (y, m) = if month > 2 {
+        (year, month - 3)
+    } else {
+        (year - 1, month + 9)
+    };
+    let days = 365 * y + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + date - 1;
+    let era = days / 146_097;
+    let of_era = days % 146_097;
+    let year_of_era = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
+    let of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted = (5 * of_year + 2) / 153;
+    let back_date = of_year - (153 * shifted + 2) / 5 + 1;
+    let back_month = if shifted < 10 {
+        shifted + 3
+    } else {
+        shifted - 9
+    };
+    let back_year = year_of_era + era * 400 + i64::from(back_month <= 2);
+    assert_eq!(
+        format!("{back_year:04}-{back_month:02}-{back_date:02}"),
+        day,
+        "day {day:?} accepted"
+    );
 }
 
 /// Checks one input against every invariant.
@@ -93,6 +138,13 @@ pub fn check(data: &[u8]) {
                         state.duration_ms.unwrap_or(0) <= MAX_PERSON_MS,
                         "runtime accepted"
                     );
+                    if let Some(language) = &state.language {
+                        assert!(
+                            (2..=3).contains(&language.len())
+                                && language.chars().all(|c| c.is_ascii_lowercase()),
+                            "language {language:?} accepted"
+                        );
+                    }
                 }
             }
             PersonState::Bookmark {
@@ -149,6 +201,50 @@ pub fn check(data: &[u8]) {
                         );
                         assert!(tags.insert(tag), "repeated tag accepted");
                     }
+                    for day in [&state.started_on, &state.finished_on]
+                        .into_iter()
+                        .flatten()
+                    {
+                        assert_day(day);
+                    }
+                    let changed = &state.changed_at_ms;
+                    for at in [
+                        changed.finished,
+                        changed.ratings,
+                        changed.reading_status,
+                        changed.reading_dates,
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        assert!(at <= record.hlc.ms, "change after its version accepted");
+                    }
+                }
+            }
+            PersonState::Review { work, state } => {
+                assert_reference(work.catalog.as_ref(), work.ids.len());
+                if let Some(state) = state {
+                    if let Some(title) = &state.title {
+                        assert!(
+                            !title.is_empty()
+                                && title.len() <= MAX_REVIEW_TITLE_BYTES
+                                && title.trim() == title
+                                && !title.chars().any(char::is_control),
+                            "review headline {title:?} accepted"
+                        );
+                    }
+                    let controls = state.text.replace(['\n', '\r', '\t'], "");
+                    assert!(
+                        !state.text.is_empty()
+                            && state.text.len() <= MAX_REVIEW_TEXT_BYTES
+                            && state.text.trim() == state.text
+                            && !controls.chars().any(char::is_control),
+                        "review text accepted"
+                    );
+                    assert!(
+                        state.changed_at_ms.unwrap_or(0) <= record.hlc.ms,
+                        "review change after its version accepted"
+                    );
                 }
             }
             PersonState::Follow { entity, .. } => {

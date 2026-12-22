@@ -365,7 +365,7 @@ side = "host"
 artifacts = ["bookclerk"]
 
 [targets.linked_works_page]
-crate = "bookclerk-library"
+crate = "bookclerk-control-plane"
 boundary = "The q search grammar and matching, after cursor, filtered keyset pages, and exact work_ids attachment selection of GET /api/config/join/window"
 input_from = "signed-in operator or owner"
 side = "host"
@@ -379,7 +379,7 @@ side = "host"
 artifacts = ["bookclerk"]
 
 [targets.local_wake_request]
-crate = "bookclerk-library"
+crate = "bookclerk-library-schema"
 boundary = "The body of the daemon's local wake route POST /api/local/wake: which topics' workers a local CLI wakes"
 input_from = "any process on the daemon's machine (direct loopback)"
 side = "host"
@@ -542,7 +542,14 @@ artifacts = ["bookclerk"]
 
 [targets.tags_read]
 crate = "bookclerk-tags"
-boundary = "Embedded tags of media files on storage (MP4 ilst and chapter tracks, ID3v2/ID3v1, FLAC metadata, Ogg Opus/Vorbis comments), read in the tag worker"
+boundary = "Embedded tags of media files on storage (MP4 ilst and chapter tracks, ID3v2/ID3v1, FLAC metadata, Ogg Opus/Vorbis comments, Matroska and WebM), read in the tag worker"
+input_from = "storage"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.tags_matroska]
+crate = "bookclerk-tags"
+boundary = "Matroska and WebM files on storage (EBML header, seek index, audio tracks, chapter editions, tags and attached cover), read in the tag worker"
 input_from = "storage"
 side = "host"
 artifacts = ["bookclerk"]
@@ -620,6 +627,13 @@ artifacts = ["bookclerk"]
 [targets.output_copies]
 crate = "bookclerk-config"
 boundary = "A library's extra copies as an operator sends them: the copies array of PUT /api/config/domains/core.output and the stored core.output document"
+input_from = "operator"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.output_languages]
+crate = "bookclerk-config"
+boundary = "The languages a library keeps from a delivery with several audio streams: the languages array of PUT /api/config/domains/core.output and the stored core.output document, and the output.languages setting"
 input_from = "operator"
 side = "host"
 artifacts = ["bookclerk"]
@@ -723,28 +737,28 @@ side = "host"
 artifacts = ["bookclerk"]
 
 [targets.instance_config]
-crate = "bookclerk-library"
+crate = "bookclerk-control-plane"
 boundary = "A plugin instance's settings, including table rows, from PUT /api/config/plugin-instances/{id}/config and bookclerk plugins config set"
 input_from = "operator"
 side = "host"
 artifacts = ["bookclerk"]
 
 [targets.job_cap_request]
-crate = "bookclerk-library"
+crate = "bookclerk-control-plane"
 boundary = "A branch's job cap for one library, from POST /api/config/join/capacity"
 input_from = "operator"
 side = "host"
 artifacts = ["bookclerk"]
 
 [targets.sharing_request]
-crate = "bookclerk-library"
+crate = "bookclerk-control-plane"
 boundary = "A branch's sharing and work settings for one library, from POST /api/config/join/sharing"
 input_from = "operator"
 side = "host"
 artifacts = ["bookclerk"]
 
 [targets.branch_request]
-crate = "bookclerk-library"
+crate = "bookclerk-control-plane"
 boundary = "A user's request for a book a branch listed, from POST /api/branch-requests"
 input_from = "signed-in user"
 side = "host"
@@ -786,21 +800,21 @@ side = "host"
 artifacts = ["bookclerk"]
 
 [targets.members_books_request]
-crate = "bookclerk-library"
+crate = "bookclerk-control-plane"
 boundary = "A library operator's \"Acquire all of this branch's members' books\" choice, from PUT /api/config/branches/members-books"
 input_from = "Owner or operator"
 side = "host"
 artifacts = ["bookclerk"]
 
 [targets.upload_manifest]
-crate = "bookclerk-library"
+crate = "bookclerk-control-plane"
 boundary = "What a patron sends to start and fill an upload: the POST /api/uploads manifest and each PATCH's Upload-Offset header"
 input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
 
 [targets.member_controls_request]
-crate = "bookclerk-library"
+crate = "bookclerk-control-plane"
 boundary = "Member controls an Owner or Administrator changes, from PATCH /api/users/default-controls and PATCH /api/users/{id}/controls"
 input_from = "Owner, Administrator or operator"
 side = "host"
@@ -863,7 +877,7 @@ side = "host"
 artifacts = ["bookclerk"]
 
 [targets.connections_request]
-crate = "bookclerk-library"
+crate = "bookclerk-control-plane"
 boundary = "A branch Owner's store connections to add to one library, or one to disconnect, from POST /api/config/join/connections and POST /api/config/join/connections/disconnect"
 input_from = "signed-in user"
 side = "host"
@@ -918,6 +932,13 @@ input_from = "web page"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.audible_decrypt]
+crate = "bookclerk-plugin-source-audible"
+boundary = "The Audible plugin's progressive decrypt of a download: each audio track's tenc, auxiliary IV tables and sample tables"
+input_from = "store"
+side = "guest"
+artifacts = ["bookclerk"]
+
 [targets.audible_catalog]
 crate = "bookclerk-audible-catalog"
 boundary = "Audible public catalog answers: search results and a title's similar titles"
@@ -925,6 +946,14 @@ input_from = "store"
 # The audible guest parses them for Discover, and host enrichment links the
 # same crate.
 side = "host"
+artifacts = ["bookclerk"]
+
+[targets.audible_personal]
+crate = "bookclerk-audible-catalog"
+boundary = "Audible's signed replies about the account holder's own state: last positions, finished marks, their own review and a review save's answer"
+input_from = "store"
+# Only the audible guest's readPersonalState and writePersonalState parse it.
+side = "guest"
 artifacts = ["bookclerk"]
 
 [targets.audible_series]
@@ -996,7 +1025,7 @@ side = "host"
 artifacts = ["bookclerk"]
 
 [targets.plan_authz]
-crate = "bookclerk-library"
+crate = "bookclerk-control-plane"
 boundary = "Scan and acquire requests a Member sends (over HTTP or through their Host), authorized against the store accounts linked to them"
 input_from = "signed-in user"
 side = "host"
@@ -1039,8 +1068,22 @@ side = "host"
 artifacts = ["bookclerk"]
 
 [targets.guest_read_relay]
-crate = "bookclerk-library"
+crate = "bookclerk-library-schema"
 boundary = "A plugin binding read relayed frame by frame, each adapter frame checked against the receipt-wrapped request"
 input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.personal_state_reply]
+crate = "bookclerk-plugin-abi"
+boundary = "A storefront's readPersonalState / writePersonalState reply: an account holder's position, finished flag, ratings, review and per-change outcomes"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.personal_request]
+crate = "bookclerk-library"
+boundary = "What a patron sends about their store sync and reviews: the review of PUT /api/library/works/{id}/state (left out, null or an object) and the body of POST /api/portal/sources/{source}/connections/{account_id}/personal-sync"
+input_from = "signed-in patron"
 side = "host"
 artifacts = ["bookclerk"]

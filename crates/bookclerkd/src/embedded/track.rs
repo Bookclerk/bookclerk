@@ -129,7 +129,7 @@ pub(crate) fn content_range_size(value: &str) -> Option<u64> {
 /// answers for the first byte; [`TrackError::UnknownSize`] when its answer
 /// states no size; [`TrackError::Media`] when the worker cannot start or
 /// decode the track.
-pub(crate) async fn open_track(
+pub async fn open_track(
     app: Router,
     credential: super::OwnedCredential,
     path: &str,

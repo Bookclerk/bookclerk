@@ -1,11 +1,12 @@
 //! The daemon's OpenAPI document, served at `GET /api/openapi.json`.
 //!
 //! Every route the daemon documents is registered through a utoipa-axum
-//! [`OpenApiRouter`] from its handler's `#[utoipa::path]`, so a documented
-//! route and its spec entry cannot drift apart. The route groups carry no
-//! state or auth layers ([`RouteGroup`]): [`crate::api::router`]
-//! layers them for serving, and [`document`] reads their paths, adding each
-//! group's [`Access`] as the operation's security requirements.
+//! [`OpenApiRouter`](utoipa_axum::router::OpenApiRouter) from its handler's
+//! `#[utoipa::path]`, so a documented route and its spec entry cannot drift
+//! apart. The route groups carry no state or auth layers ([`RouteGroup`]):
+//! [`crate::api::router`] layers them for serving, and [`document`] reads
+//! their paths, adding each group's [`Access`] as the operation's security
+//! requirements.
 //!
 //! Routes registered with a plain `.route(…)` (the SPA documents, the
 //! static assets, the invite page) are left out of the document on purpose;
@@ -298,7 +299,66 @@ fn operations_mut(item: &mut PathItem) -> Vec<&mut Operation> {
     .collect()
 }
 
-/// Takes a route group's paths into the document, stating its access.
+/// Shows the operator-only layer's own words on the operation's 401
+/// ([`crate::http_error::OPERATOR_SIGN_IN_MESSAGE`]); every other 401 the
+/// error middleware words gets the general ones from
+/// [`add_middleware_error_examples`]. A 401 with a body of its own is left
+/// as it is.
+///
+/// # Arguments
+///
+/// * `op` - An operation behind [`Access::Operator`], with its 401 stated.
+fn add_operator_sign_in_example(op: &mut Operation) {
+    use axum::http::StatusCode;
+    use utoipa::openapi::{ContentBuilder, Ref, RefOr};
+    let Some(RefOr::T(response)) = op.responses.responses.get_mut("401") else {
+        return;
+    };
+    if !response.content.is_empty() {
+        return;
+    }
+    let body = crate::http_error::ErrorJson::new(
+        StatusCode::UNAUTHORIZED,
+        "unauthorized",
+        crate::http_error::OPERATOR_SIGN_IN_MESSAGE,
+    );
+    response.content.insert(
+        "application/json".to_string(),
+        RefOr::T(
+            ContentBuilder::new()
+                .schema(Some(Ref::from_schema_name(API_ERROR)))
+                .example(serde_json::to_value(body).ok())
+                .build(),
+        ),
+    );
+}
+
+/// True when the access layer looks a session up in the library, and so
+/// answers `session_check_unavailable` when the library does not answer.
+///
+/// # Arguments
+///
+/// * `access` - The group's access.
+///
+/// # Returns
+///
+/// True for every layer but the public one and the player's, which states
+/// its own plain-text 503.
+fn checks_session(access: Access) -> bool {
+    match access {
+        Access::Public | Access::Player => false,
+        Access::Operator
+        | Access::OperatorOrAdministrator
+        | Access::OperatorOrOwner
+        | Access::OperatorOrNodeOwner
+        | Access::OperatorOrUser
+        | Access::OperatorOrPortal => true,
+    }
+}
+
+/// Takes a route group's paths into the document, stating its access. A
+/// route whose handler admits fewer callers than the layer says so in its
+/// own `x-bookclerk-access`, which is kept.
 ///
 /// # Arguments
 ///
@@ -379,7 +439,10 @@ fn add_group(doc: &mut OpenApi, mut group: OpenApi, access: Access, prefix: &str
                 let generic_forbidden = access != Access::OperatorOrPortal || !method.is_safe();
                 add_enrollment_refusal(op, generic_forbidden);
             }
-            if access.gates_enrollment() || states_session_check(op) {
+            if access == Access::Operator {
+                add_operator_sign_in_example(op);
+            }
+            if checks_session(access) || states_session_check(op) {
                 add_session_check_refusal(op);
             }
             if access == Access::OperatorOrPortal {
@@ -404,7 +467,9 @@ fn add_group(doc: &mut OpenApi, mut group: OpenApi, access: Access, prefix: &str
     for item in group.paths.paths.values_mut() {
         for op in operations_mut(item) {
             let extensions = op.extensions.get_or_insert_with(Default::default);
-            extensions.insert("x-bookclerk-access".to_string(), access.rule().into());
+            extensions
+                .entry("x-bookclerk-access".to_string())
+                .or_insert_with(|| access.rule().into());
         }
     }
     if prefix.is_empty() {
@@ -573,7 +638,7 @@ fn add_middleware_error_examples(doc: &mut OpenApi) {
 
 /// Schemas nested in `OutputSettingsV1` whose unknown keys the daemon
 /// rejects: its deserializer checks `lame` and each `replacement_characters`
-/// rule itself (`reject_unknown_keys` in `bookclerk_library::control_plane::output`),
+/// rule itself (`reject_unknown_keys` in `bookclerk_control_plane::output`),
 /// while the same `bookclerk_config` types parsed from `config.toml` keep
 /// ignoring unknown keys, so the `additionalProperties: false` the published
 /// contract needs cannot come from a serde attribute on the types.
@@ -649,6 +714,7 @@ const MANUAL_JSON_BODIES: &[&str] = &[
     "/api/auth/clerk-consent",
     "/api/clerk/v1/token",
     "/api/portal/sources/{source}/connections/{account_id}/pace",
+    "/api/portal/sources/{source}/connections/{account_id}/personal-sync",
     "/api/auth/password-reset",
     "/api/auth/password-reset/check",
     "/api/auth/password-reset/passkey",
@@ -661,14 +727,19 @@ const MANUAL_JSON_BODIES: &[&str] = &[
     "/api/me/linked-libraries/unlink",
 ];
 
-/// The three refusals axum's `Json` extractor writes before a handler
+/// The four refusals axum's `Json` extractor writes before a handler
 /// runs, as `(status, description, how the route's description is
 /// extended when it already states the status)`.
-const EXTRACTOR_REJECTIONS: [(&str, &str, &str); 3] = [
+const EXTRACTOR_REJECTIONS: [(&str, &str, &str); 4] = [
     (
         "400",
         "The body is not syntactically valid JSON.",
         "As `text/plain`, when the body is not syntactically valid JSON.",
+    ),
+    (
+        "413",
+        "The body is larger than 2 MB.",
+        "As `text/plain`, when the body is larger than 2 MB.",
     ),
     (
         "415",
@@ -682,6 +753,14 @@ const EXTRACTOR_REJECTIONS: [(&str, &str, &str); 3] = [
     ),
 ];
 
+/// The 415 of a route whose body is optional, as `(description, how the
+/// route's description is extended)`: a request without a `Content-Type`
+/// has no body there, so only one that declares another type is refused.
+const OPTIONAL_BODY_UNSUPPORTED: (&str, &str) = (
+    "The request declared a `Content-Type` other than JSON; one without the header is read as having no body.",
+    "As `text/plain`, when the request declared a `Content-Type` other than JSON; one without the header is read as having no body.",
+);
+
 /// A request body's `application/json` schema resolved to the object serde
 /// deserializes: the schema's name when it is a component (`$ref`), and
 /// the object itself.
@@ -693,7 +772,7 @@ struct BodyObject<'a> {
 }
 
 /// The text axum's `Json` extractor answers with for each of
-/// [`EXTRACTOR_REJECTIONS`]: the 400 and 415 are the extractor's fixed
+/// [`EXTRACTOR_REJECTIONS`]: the 400, 413 and 415 are the extractor's fixed
 /// messages; the 422 is the message serde writes for `{}` when the body has
 /// a required field, for a wrong type in its first string, boolean or array
 /// field, or for `null` when every field is optional and none of those
@@ -701,7 +780,7 @@ struct BodyObject<'a> {
 ///
 /// # Arguments
 ///
-/// * `status` - One of `400`, `415` or `422`.
+/// * `status` - One of `400`, `413`, `415` or `422`.
 /// * `body` - The request body's schema, resolved to its object form.
 ///
 /// # Returns
@@ -715,6 +794,7 @@ fn extractor_rejection_text(status: &str, body: Option<&BodyObject<'_>>) -> Stri
         "400" => {
             "Failed to parse the request body as JSON: expected value at line 1 column 1".into()
         }
+        "413" => "Failed to buffer the request body: length limit exceeded".into(),
         "415" => "Expected request with `Content-Type: application/json`".into(),
         _ => {
             let Some(BodyObject { name, object: body }) = body else {
@@ -799,7 +879,8 @@ fn body_object<'a>(
 
 /// The extractor's message prefixes, by which a route's own `text/plain`
 /// example is told from one that already documents the extractor.
-const EXTRACTOR_PREFIXES: [&str; 3] = [
+const EXTRACTOR_PREFIXES: [&str; 4] = [
+    "Failed to buffer the request body",
     "Failed to parse the request body as JSON",
     "Expected request with `Content-Type: application/json`",
     "Failed to deserialize the JSON body into the target type",
@@ -863,10 +944,11 @@ fn add_extractor_example(content: &mut utoipa::openapi::Content, text: &str) -> 
 
 /// States the refusals axum's `Json` extractor writes for every route that
 /// reads a JSON body, as the `text/plain` responses it sends: 400 for a
-/// body that is not JSON, 415 for a request without
-/// `Content-Type: application/json` (not on a route whose body is optional,
-/// where the extractor yields no body instead) and 422 for JSON that does
-/// not fit. A route that already states a status keeps its own body and
+/// body that is not JSON, 413 for one over axum's default limit (2 MB, which
+/// no route changes), 415 for a request without
+/// `Content-Type: application/json` (on a route whose body is optional, for
+/// one that declares another type: [`OPTIONAL_BODY_UNSUPPORTED`]) and 422
+/// for JSON that does not fit. A route that already states a status keeps its own body and
 /// gets the `text/plain` one beside it; a route whose own `text/plain`
 /// text is not the extractor's keeps it as a named example beside the
 /// extractor's; [`MANUAL_JSON_BODIES`] are skipped.
@@ -902,9 +984,11 @@ fn add_extractor_rejections(doc: &mut OpenApi) {
                 .as_ref()
                 .and_then(|schema| body_object(schema, &components));
             for (status, description, extension) in EXTRACTOR_REJECTIONS {
-                if status == "415" && optional {
-                    continue;
-                }
+                let (description, extension) = if status == "415" && optional {
+                    OPTIONAL_BODY_UNSUPPORTED
+                } else {
+                    (description, extension)
+                };
                 let text = extractor_rejection_text(status, object.as_ref());
                 let content = ContentBuilder::new()
                     .schema(Some(ObjectBuilder::new().schema_type(Type::String)))
@@ -1752,6 +1836,59 @@ mod tests {
         }
     }
 
+    /// The keys of a document's `paths` object, in the order the text lists
+    /// them.
+    ///
+    /// `serde_json::Value` sorts object keys in this build, so a comparison of
+    /// values cannot see path order; the rendered reference follows it.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - The document's JSON text.
+    ///
+    /// # Returns
+    ///
+    /// The paths in document order, empty when the text does not parse.
+    fn path_order(text: &str) -> Vec<String> {
+        /// The keys of a JSON object, in order, with their values skipped.
+        #[derive(Default)]
+        struct Keys(Vec<String>);
+        impl<'de> serde::Deserialize<'de> for Keys {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                /// Collects the keys of one object.
+                struct Visit;
+                impl<'de> serde::de::Visitor<'de> for Visit {
+                    type Value = Keys;
+                    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                        f.write_str("an object")
+                    }
+                    fn visit_map<A: serde::de::MapAccess<'de>>(
+                        self,
+                        mut map: A,
+                    ) -> Result<Keys, A::Error> {
+                        let mut keys = Vec::new();
+                        while let Some(key) = map.next_key::<String>()? {
+                            map.next_value::<serde::de::IgnoredAny>()?;
+                            keys.push(key);
+                        }
+                        Ok(Keys(keys))
+                    }
+                }
+                d.deserialize_map(Visit)
+            }
+        }
+        /// The one member read.
+        #[derive(serde::Deserialize)]
+        struct Doc {
+            /// The `paths` object's keys.
+            #[serde(default)]
+            paths: Keys,
+        }
+        serde_json::from_str::<Doc>(text)
+            .map(|doc| doc.paths.0)
+            .unwrap_or_default()
+    }
+
     /// `crates/bookclerkd/openapi.json` matches the code, so reviewers see
     /// API changes in the diff and the docs pipeline renders the real API.
     #[test]
@@ -1773,6 +1910,14 @@ mod tests {
              `cargo run -p bookclerkd -- --print-openapi > crates/bookclerkd/openapi.json`",
             path.display()
         );
+        // The rendered reference lists operations in path order.
+        assert_eq!(
+            path_order(&committed),
+            path_order(&current),
+            "{} lists its paths in another order; regenerate it with \
+             `cargo run -p bookclerkd -- --print-openapi > crates/bookclerkd/openapi.json`",
+            path.display()
+        );
     }
 
     /// `crates/bookclerkd/openapi-3.0.json` matches the code too.
@@ -1791,6 +1936,14 @@ mod tests {
         assert!(
             without_version(&committed) == without_version(&current),
             "{} is stale; regenerate it with \
+             `cargo run -p bookclerkd -- --print-openapi 3.0 > crates/bookclerkd/openapi-3.0.json`",
+            path.display()
+        );
+        // The rendered reference lists operations in path order.
+        assert_eq!(
+            path_order(&committed),
+            path_order(&current),
+            "{} lists its paths in another order; regenerate it with \
              `cargo run -p bookclerkd -- --print-openapi 3.0 > crates/bookclerkd/openapi-3.0.json`",
             path.display()
         );
@@ -2758,15 +2911,7 @@ mod tests {
             if !reads_json || MANUAL_JSON_BODIES.contains(&path.as_str()) {
                 continue;
             }
-            let optional = op["requestBody"]["required"] != serde_json::json!(true);
             for (status, _, _) in EXTRACTOR_REJECTIONS {
-                if status == "415" && optional {
-                    assert!(
-                        op["responses"].get(status).is_none(),
-                        "{method} {path} states a 415 its optional body never produces"
-                    );
-                    continue;
-                }
                 let text = &op["responses"][status]["content"]["text/plain"];
                 let stated = text["example"].is_string()
                     || text["examples"]["extractor"]["value"].is_string();
@@ -2799,7 +2944,15 @@ mod tests {
             )
         );
         let scan = &doc["paths"]["/api/library/scan"]["post"]["responses"];
-        assert!(scan.get("415").is_none(), "an optional body has no 415");
+        assert_eq!(
+            scan["415"]["description"],
+            serde_json::json!(OPTIONAL_BODY_UNSUPPORTED.0),
+            "an optional body is refused only under another content type"
+        );
+        assert_eq!(
+            scan["413"]["content"]["text/plain"]["example"],
+            serde_json::json!("Failed to buffer the request body: length limit exceeded")
+        );
         assert!(scan["422"]["content"]["text/plain"]["example"].is_string());
         let preferences = &doc["paths"]["/api/preferences"]["patch"]["responses"];
         assert_eq!(
@@ -3032,9 +3185,24 @@ mod tests {
             users["401"]["content"]["application/json"]["example"],
             serde_json::json!({
                 "error": "unauthorized",
-                "message": "Operator authentication is required. Sign in with your operator token.",
+                "message": "Sign in to use this, or check the credentials you sent.",
                 "status": 401
             })
+        );
+        // Only the operator-only layer asks for the operator token.
+        for (method, path, op) in operations(&doc) {
+            let names_operator = op["responses"]["401"]
+                .to_string()
+                .contains(crate::http_error::OPERATOR_SIGN_IN_MESSAGE);
+            assert!(
+                !names_operator || op["x-bookclerk-access"] == Access::Operator.rule(),
+                "{method} {path} asks for the operator token"
+            );
+        }
+        let reload = &doc["paths"]["/api/config/reload"]["post"]["responses"]["401"];
+        assert_eq!(
+            reload["content"]["application/json"]["example"]["message"],
+            serde_json::json!(crate::http_error::OPERATOR_SIGN_IN_MESSAGE)
         );
         assert_eq!(
             users["504"]["content"]["text/plain"]["example"],
@@ -3163,6 +3331,30 @@ mod tests {
             reload["x-bookclerk-access"],
             serde_json::json!(Access::Operator.rule())
         );
+        // A handler that admits fewer callers than its layer says so.
+        for (method, path, rule) in [
+            (
+                "get",
+                "/api/notifications/channels",
+                bookclerkd_core::openapi::ADMINISTRATORS_RULE,
+            ),
+            (
+                "put",
+                "/api/library/collections",
+                bookclerkd_core::openapi::SWITCHED_ADMINISTRATORS_RULE,
+            ),
+            (
+                "get",
+                "/api/me/notifications",
+                Access::OperatorOrUser.rule(),
+            ),
+        ] {
+            assert_eq!(
+                find(method, path)["x-bookclerk-access"],
+                serde_json::json!(rule),
+                "{method} {path}"
+            );
+        }
         let works = find("get", "/api/library/works");
         assert!(works["security"]
             .as_array()
@@ -3307,9 +3499,9 @@ mod tests {
         use http_body_util::BodyExt;
         use tower::ServiceExt;
 
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let (_state, app, _library) =
-            crate::auth::tests::phase2_harness_unseeded("op-token-openapi").await;
+            crate::test_support::phase2_harness_unseeded("op-token-openapi").await;
         let response = app
             .clone()
             .oneshot(

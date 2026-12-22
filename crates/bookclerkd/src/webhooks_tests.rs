@@ -62,9 +62,7 @@ mod route {
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use bookclerk_config::{Config, WebhooksExposure};
-    use bookclerk_library::control_plane::{
-        bootstrap_control_plane, webhook_url_token, PluginInstanceId,
-    };
+    use bookclerk_control_plane::{bootstrap_control_plane, webhook_url_token, PluginInstanceId};
     use tower::ServiceExt;
 
     use crate::api::AppState;
@@ -107,7 +105,7 @@ mod route {
 
     #[tokio::test]
     async fn requests_are_refused_until_a_node_runs_the_instance() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let files = tempfile::tempdir().unwrap();
         let (state, app) = app(files.path()).await;
 

@@ -177,6 +177,17 @@ impl ListenAddrs {
         })
     }
 
+    /// The `http://localhost:<port>` origin a browser on this machine uses:
+    /// the port of [`Self::loopback_addr`], or of the first bind when the
+    /// daemon has no loopback bind.
+    #[must_use]
+    pub fn localhost_origin(&self) -> String {
+        let port = self
+            .loopback_addr()
+            .map_or_else(|| self.ui_port(), |addr| addr.port());
+        format!("http://localhost:{port}")
+    }
+
     /// The URL the tray opens in a browser: `http://localhost:<port>` on the
     /// port of [`Self::loopback_addr`] when there is one; else the first
     /// concrete bind (bracketed IPv6 as needed).
@@ -185,12 +196,12 @@ impl ListenAddrs {
     /// only when this is a `localhost` URL.
     #[must_use]
     pub fn tray_base_url(&self) -> String {
-        if let Some(addr) = self.loopback_addr() {
-            return format!("http://localhost:{}", addr.port());
+        if self.loopback_addr().is_some() {
+            return self.localhost_origin();
         }
         match self.socket_addrs().ok().and_then(|a| a.into_iter().next()) {
             Some(addr) => format!("http://{addr}"),
-            None => format!("http://localhost:{}", self.ui_port()),
+            None => self.localhost_origin(),
         }
     }
 }
@@ -314,6 +325,21 @@ mod tests {
             addr("192.168.1.5:9000,[::]:9001").as_deref(),
             Some("[::1]:9001")
         );
+    }
+
+    #[test]
+    fn the_localhost_origin_names_the_loopback_port() {
+        let origin = |list: &str| ListenAddrs::from(list).localhost_origin();
+        assert_eq!(
+            origin("192.168.1.5:9000,127.0.0.1:8787"),
+            "http://localhost:8787"
+        );
+        assert_eq!(
+            origin("192.168.1.5:9000,0.0.0.0:9001"),
+            "http://localhost:9001"
+        );
+        // Nothing listens on loopback: the first bind's port, as before.
+        assert_eq!(origin("192.168.1.5:9000"), "http://localhost:9000");
     }
 
     #[test]

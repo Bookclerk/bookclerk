@@ -14,6 +14,7 @@ chrono.workspace = true
 bookclerk-config.workspace = true
 bookclerk-naming.workspace = true
 bookclerk-library.workspace = true
+bookclerk-control-plane.workspace = true
 bookclerk-plugin-host.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
@@ -26,7 +27,7 @@ tar.workspace = true
 flate2.workspace = true
 
 [dev-dependencies]
-bookclerk-plugin-database-sqlite = { workspace = true, features = ["host-helpers"] }
+bookclerk-db-testkit-store.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 

@@ -287,7 +287,7 @@ async fn catalog(
         })
         .unwrap_or_default()
     };
-    let instances = bookclerk_library::control_plane::list_all_plugin_instances(library)
+    let instances = bookclerk_control_plane::list_all_plugin_instances(library)
         .await
         .map_err(|err| store_error("notification_catalog", err))?;
     let mut plugin_types = Vec::new();
@@ -354,6 +354,7 @@ async fn catalog(
 #[utoipa::path(
     get,
     path = "/api/notifications/catalog",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::ADMINISTRATORS_RULE))),
     responses(
         (status = 200, description = "The types and notifiers.", body = NotificationCatalog),
         (status = 401, description = "No one is signed in.", body = ErrorMessage, example = json!({"error": "sign in first"})),
@@ -524,6 +525,7 @@ pub async fn channel(library: &LibraryStore, id: &str) -> Result<Destination, Ap
 #[utoipa::path(
     get,
     path = "/api/notifications/channels",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::ADMINISTRATORS_RULE))),
     responses(
         (status = 200, description = "The channels.", body = ChannelList),
         (status = 401, description = "No one is signed in.", body = ErrorMessage, example = json!({"error": "sign in first"})),
@@ -554,6 +556,7 @@ pub async fn list_channels(
 #[utoipa::path(
     post,
     path = "/api/notifications/channels",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::ADMINISTRATORS_RULE))),
     request_body = NewChannelBody,
     responses(
         (status = 201, description = "The channel.", body = DestinationJson),
@@ -602,6 +605,7 @@ pub async fn post_channel(
 #[utoipa::path(
     patch,
     path = "/api/notifications/channels/{id}",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::ADMINISTRATORS_RULE))),
     params(("id" = String, Path, description = "Channel id.")),
     request_body = RenameBody,
     responses(
@@ -637,6 +641,7 @@ pub async fn patch_channel(
 #[utoipa::path(
     delete,
     path = "/api/notifications/channels/{id}",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::ADMINISTRATORS_RULE))),
     params(("id" = String, Path, description = "Channel id.")),
     responses(
         (status = 204, description = "The channel is gone."),
@@ -671,6 +676,7 @@ pub async fn delete_channel(
 #[utoipa::path(
     post,
     path = "/api/notifications/channels/{id}/resume",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::ADMINISTRATORS_RULE))),
     params(("id" = String, Path, description = "Channel id.")),
     responses(
         (status = 200, description = "The channel.", body = DestinationJson),
@@ -717,6 +723,7 @@ pub struct TestSent {
 #[utoipa::path(
     post,
     path = "/api/notifications/channels/{id}/test",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::ADMINISTRATORS_RULE))),
     params(("id" = String, Path, description = "Channel id.")),
     responses(
         (status = 202, description = "The test is accepted. Its send job is queued, or, when the queue is full or enqueueing fails, may be queued by a later sweep.", body = TestSent),
@@ -911,6 +918,7 @@ impl From<NotifyDeliverabilityReport> for DeliverabilityReportJson {
 #[utoipa::path(
     post,
     path = "/api/notifications/notifiers/{id}/deliverability",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::ADMINISTRATORS_RULE))),
     params(("id" = String, Path, description = "Plugin instance id of the notifier.")),
     responses(
         (status = 200, description = "The checks and the merged advice.", body = DeliverabilityReportJson),
@@ -1123,6 +1131,7 @@ pub fn replaceable_type(
 #[utoipa::path(
     get,
     path = "/api/notifications/routes",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::ADMINISTRATORS_RULE))),
     responses(
         (status = 200, description = "The routes, by type.", body = RouteTable),
         (status = 401, description = "No one is signed in.", body = ErrorMessage, example = json!({"error": "sign in first"})),
@@ -1166,6 +1175,7 @@ pub async fn get_routes(
 #[utoipa::path(
     put,
     path = "/api/notifications/routes/{type}",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::ADMINISTRATORS_RULE))),
     params(("type" = String, Path, description = "Notification type id.")),
     request_body = RoutesBody,
     responses(
@@ -1251,6 +1261,7 @@ pub struct OffersBody {
 #[utoipa::path(
     get,
     path = "/api/notifications/offers",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::ADMINISTRATORS_RULE))),
     responses(
         (status = 200, description = "The offers, by type.", body = OfferTable),
         (status = 401, description = "No one is signed in.", body = ErrorMessage, example = json!({"error": "sign in first"})),
@@ -1293,6 +1304,7 @@ pub fn offer_json(o: PatronOffer) -> OfferJson {
 #[utoipa::path(
     put,
     path = "/api/notifications/offers/{type}",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::ADMINISTRATORS_RULE))),
     params(("type" = String, Path, description = "Notification type id.")),
     request_body = OffersBody,
     responses(
@@ -1444,6 +1456,7 @@ pub struct DeliveryPage {
 #[utoipa::path(
     get,
     path = "/api/notifications/deliveries",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::ADMINISTRATORS_RULE))),
     params(DeliveryQuery),
     responses(
         (status = 200, description = "One page of deliveries.", body = DeliveryPage),

@@ -23,10 +23,10 @@ use chrono::{DateTime, Utc};
 use sea_orm::Value;
 
 use super::{orm, text_col, LibraryStore};
-use crate::control_plane::batch;
 use crate::error::Result;
 use crate::store::catalog_listings::{CatalogListing, ListingDetail, ListingOffer, OfferAudience};
 use crate::store::{CandidateRef, CandidateStore, DiscoverSubject, SeedScope};
+use crate::store_support::batch;
 
 /// Store key prefix of a person's candidates that came from a linked
 /// install.

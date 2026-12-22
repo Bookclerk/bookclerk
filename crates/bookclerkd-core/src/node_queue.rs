@@ -12,9 +12,10 @@ use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::Duration;
 use tracing::Instrument as _;
 
-use bookclerk_library::control_plane::{node_consumer_id, node_queue_name, NodeMessage};
+use bookclerk_control_plane::{node_consumer_id, node_queue_name, NodeMessage};
 use bookclerk_library::{
-    DomainEventRecord, EventCatalogSubscription, EventDeliveryRecord, LibraryStore,
+    cleared_node_message, DomainEventRecord, EventCatalogSubscription, EventDeliveryRecord,
+    LibraryStore,
 };
 use tokio::sync::Notify;
 use tracing::{debug, warn};
@@ -123,7 +124,7 @@ pub fn node_id(files_dir: &std::path::Path) -> Option<String> {
     if let Some((_, id)) = NODE_ID.get().filter(|(path, _)| path == files_dir) {
         return Some(id.clone());
     }
-    match bookclerk_library::control_plane::load_or_create_node_identity(files_dir) {
+    match bookclerk_control_plane::load_or_create_node_identity(files_dir) {
         Ok(identity) => {
             NODE_ID.get_or_init(|| (files_dir.to_owned(), identity.node_id.clone()));
             Some(identity.node_id)
@@ -157,13 +158,22 @@ pub async fn upsert_catalog_row(library: &LibraryStore, files_dir: &std::path::P
 /// Handles one claimed delivery for this node's consumer: wake the matching
 /// reconciler and ack. A body that is not a [`NodeMessage`] is dead-lettered
 /// (a newer node may publish a type this one does not know; the backstop
-/// pass still converges).
+/// pass still converges). A message whose payload the outbox has since
+/// cleared is expired: reconciliation read it before the clear and
+/// dispatched it after, and what it carried was only useful in flight.
 pub async fn run_node_delivery(
     library: &LibraryStore,
     event: &DomainEventRecord,
     delivery: &EventDeliveryRecord,
 ) {
     let fence = delivery.fence();
+    if cleared_node_message(event) {
+        debug!(event_id = %event.id, "a cleared node message was delivered late");
+        if let Err(err) = library.expire_event_delivery(&fence).await {
+            warn!(delivery_id = %delivery.id, error = %err, "node queue expiry failed");
+        }
+        return;
+    }
     match serde_json::from_str::<NodeMessage>(&event.payload) {
         Ok(message) => {
             debug!(event_id = %event.id, ?message, "node queue wakeup");
@@ -222,7 +232,7 @@ pub fn config_wait() -> WakeFuture {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bookclerk_library::control_plane::publish_node_message;
+    use bookclerk_control_plane::publish_node_message;
     use bookclerk_library::{catalog_subscribers_for_event, PublishDomainEventSpec};
 
     async fn memory_store() -> LibraryStore {
@@ -334,6 +344,59 @@ mod tests {
             .await
             .expect("deliveries");
         assert_eq!(parked.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_message_cleared_before_its_late_dispatch_is_expired() {
+        let store = memory_store().await;
+        let node = "3f2b8c1e-7a4d-4e5f-9b0a-1c2d3e4f5a6b";
+        let queue = node_queue_name(node);
+        let consumer = node_consumer_id(node);
+        publish_node_message(
+            &store,
+            node,
+            &NodeMessage::ObservabilityHotAsk {
+                request_id: "r1".into(),
+                reply_node: node.into(),
+                instance_id: "inst-1".into(),
+                request: bookclerk_plugin_abi::ObservabilityHotRequest::default(),
+                deadline_unix_ms: 0,
+            },
+        )
+        .await
+        .expect("publish");
+        // Reconciliation reads the message while it still has its payload,
+        let read = store
+            .list_domain_events_for_queue(&queue, 10)
+            .await
+            .expect("rows")
+            .pop()
+            .expect("one message");
+        assert!(!cleared_node_message(&read));
+        // the hourly pass clears it,
+        assert!(store
+            .clear_event_payload(&read.id, &queue)
+            .await
+            .expect("clear"));
+        // and only then does the late delivery go out.
+        store
+            .upsert_event_subscriber(
+                "node-a",
+                &consumer,
+                &[EventCatalogSubscription::queue(queue.clone())],
+                true,
+            )
+            .await
+            .expect("catalog");
+        let (event, delivery) = dispatch_and_claim(&store, &read.id, &consumer).await;
+        run_node_delivery(&store, &event, &delivery).await;
+        for (state, count) in [("expired", 1), ("dead_letter", 0), ("running", 0)] {
+            let held = store
+                .list_event_deliveries_for_queue(&queue, Some(state), 10)
+                .await
+                .expect("deliveries");
+            assert_eq!(held.len(), count, "{state}");
+        }
     }
 
     #[tokio::test]

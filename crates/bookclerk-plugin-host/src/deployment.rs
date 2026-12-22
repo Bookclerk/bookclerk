@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use bookclerk_config::Config;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     bounded_observation_detail, current_process_incarnation, default_instance_for_key,
     list_deployments_for_node, load_active_version, load_instance_config, load_observation,
     load_plugin_instance, resolve_instance_bindings, stale_against_pin, upsert_observation,
@@ -394,9 +394,7 @@ async fn sweep_unreferenced_versions(
     }
     // Owner trees have no local deployment row; the operator's approvals
     // keep them while they are consented.
-    let mut keep = match bookclerk_library::control_plane::approved_remote_payload_digests(store)
-        .await
-    {
+    let mut keep = match bookclerk_control_plane::approved_remote_payload_digests(store).await {
         Ok(digests) => digests,
         Err(err) => {
             tracing::warn!(error = %err, "owner approvals unreadable; skipping the version cache sweep");
@@ -404,7 +402,7 @@ async fn sweep_unreferenced_versions(
         }
     };
     for instance_id in present {
-        let Ok(id) = bookclerk_library::control_plane::PluginInstanceId::parse(instance_id) else {
+        let Ok(id) = bookclerk_control_plane::PluginInstanceId::parse(instance_id) else {
             continue;
         };
         let Ok(Some(instance)) = load_plugin_instance(store, &id).await else {
@@ -437,7 +435,7 @@ async fn reconcile_one(
     store: &LibraryStore,
     config: &Config,
     node_id: &str,
-    deployment: &bookclerk_library::control_plane::PluginDeployment,
+    deployment: &bookclerk_control_plane::PluginDeployment,
     packages: &AuthorizedLocalPackages,
     runtime: &dyn DeploymentRuntime,
     discovered: &mut SharedPlugins<'_>,
@@ -724,13 +722,12 @@ async fn reconcile_one(
                 Some(request.config_revision),
             )
             .await;
-            if let Err(err) = bookclerk_library::control_plane::record_deployment_reservation(
+            if let Err(err) = bookclerk_control_plane::record_deployment_reservation(
                 store,
                 &deployment.deployment_id,
                 node_id,
-                reservation.unwrap_or_else(
-                    bookclerk_library::control_plane::GuestReservation::default_guest,
-                ),
+                reservation
+                    .unwrap_or_else(bookclerk_control_plane::GuestReservation::default_guest),
             )
             .await
             {
@@ -755,7 +752,7 @@ async fn reconcile_one(
 /// Resolves `CONFIG` / `SECRETS` for `instance` against `schema` into a spawn request.
 async fn resolve_spawn(
     store: &LibraryStore,
-    instance: &bookclerk_library::control_plane::PluginInstance,
+    instance: &bookclerk_control_plane::PluginInstance,
     grant: &crate::PluginGrant,
     schema: &bookclerk_plugin_abi::SettingsSchema,
 ) -> std::result::Result<DeploymentSpawn, String> {
@@ -1465,8 +1462,7 @@ impl DeploymentRuntime for LiveDeploymentRuntime {
         services.ai = Some(Arc::clone(&self.ai));
         services.buckets = Some(Arc::new(Arc::downgrade(&self.destinations)));
         services.webhooks =
-            bookclerk_library::control_plane::PluginInstanceId::parse(&request.plugin_instance_id)
-                .ok();
+            bookclerk_control_plane::PluginInstanceId::parse(&request.plugin_instance_id).ok();
         let Some(root) = request.plugin_root.as_deref() else {
             return SpawnHealth::SpawnFailed {
                 detail: "installed plugin was not discovered".into(),
@@ -2240,7 +2236,7 @@ struct StorageStarter {
     /// Resolved `open` bindings for the instance's applied revision.
     prepared: crate::PreparedOpen,
     /// Deployed instance whose webhooks back the guest's `WEBHOOKS` binding.
-    instance_id: Option<bookclerk_library::control_plane::PluginInstanceId>,
+    instance_id: Option<bookclerk_control_plane::PluginInstanceId>,
     /// Node destinations behind the guest's `[[buckets]]` bindings, kept so
     /// a guest woken on demand gets the same buckets as its first spawn.
     buckets: Option<Arc<dyn crate::BucketBackends>>,
@@ -2298,7 +2294,7 @@ async fn spawn_storage(
     let allow_credential_login =
         crate::host_control_plane::allow_credential_login(&prepared.granted_config);
     let instance_id =
-        bookclerk_library::control_plane::PluginInstanceId::parse(&request.plugin_instance_id).ok();
+        bookclerk_control_plane::PluginInstanceId::parse(&request.plugin_instance_id).ok();
     let starter = crate::storage_activates_on_demand(&plugin.manifest).then(|| StorageStarter {
         plugin: plugin.clone(),
         config: config.clone(),

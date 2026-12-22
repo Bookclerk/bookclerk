@@ -60,8 +60,8 @@
 //! [`Body::CatalogQuestions`] and answers with [`Body::CatalogFound`].
 //!
 //! A branch Owner's own state (listening progress, bookmarks, finished
-//! marks, ratings, tags, follows, taste exclusions) follows them to the
-//! library: the branch pushes [`PersonRecord`]s with [`Body::PersonPush`]
+//! marks, reading status, ratings, reviews, tags, follows, taste
+//! exclusions) follows them to the library: the branch pushes [`PersonRecord`]s with [`Body::PersonPush`]
 //! and pulls the library's with [`Body::PersonPull`], versioned so that
 //! links of any shape converge.
 //!
@@ -151,22 +151,23 @@ pub use clerk_socket::{
 };
 pub use copies::{
     catalog_offer_problem, copy_answer_head_end, copy_grant_problem, copy_granted_problem,
-    copy_offer_problem, copy_tracks_problem, is_copy_id, parse_copy_answer, parse_copy_range,
-    CopyAnswer, CopyFile, CopyGrantedFrame, CopyRange, CopyRole, OfferedFile, COPIES_PATH,
-    COPY_AUTH_SCHEME, MAX_COPY_ANSWER_HEAD_BYTES, MAX_COPY_FILES, MAX_COPY_FILE_BYTES,
-    MAX_COPY_NAME_BYTES, MAX_COPY_TOKEN_SECS,
+    copy_languages_problem, copy_offer_problem, copy_tracks_problem, is_copy_id, parse_copy_answer,
+    parse_copy_range, CopyAnswer, CopyFile, CopyGrantedFrame, CopyRange, CopyRole, OfferedFile,
+    COPIES_PATH, COPY_AUTH_SCHEME, MAX_COPY_ANSWER_HEAD_BYTES, MAX_COPY_FILES, MAX_COPY_FILE_BYTES,
+    MAX_COPY_LANGUAGES, MAX_COPY_NAME_BYTES, MAX_COPY_TOKEN_SECS,
 };
 pub use ed25519_dalek::SigningKey;
 pub use frames::{
-    deployments_page_problem, is_destination_id, is_storage_key, scan_pass_end_problem,
-    scan_removed_problem, target_destinations_problem, AcquireTarget, Body, CallNumber,
-    ClaimFilter, ClaimScope, Frame, FrameError, HeldFence, JobStatusEntry, KeeperOutcome,
-    PlanDestination, RemoteArtifact, RemoteDeployment, RemoteVersion, ScanImport, ScanToken,
-    TargetTitle, UploadAnswer, UploadCommitRequest, UploadProbe, WorkJob, ITEM_JOB,
-    MAX_CALL_NUMBER_BYTES, MAX_DESTINATION_ID_BYTES, MAX_PROBE_BITRATE_KBPS, MAX_SCAN_BATCH_ROWS,
-    MAX_SCAN_PRODUCT_ID_BYTES, MAX_SCAN_REMOVED_IDS, MAX_SCAN_ROW_BYTES, MAX_SCAN_SYNC_TOKEN_BYTES,
-    MAX_SCAN_TOKENS, MAX_STATUS_JOBS, MAX_UPLOAD_FILES, MAX_UPLOAD_FILE_BYTES,
-    MAX_UPLOAD_KEY_BYTES, REFRESH_KEPT_ELSEWHERE,
+    deployments_page_problem, is_destination_id, is_probe_language, is_storage_key,
+    scan_pass_end_problem, scan_removed_problem, target_destinations_problem, AcquireTarget, Body,
+    CallNumber, ClaimFilter, ClaimScope, Frame, FrameError, HeldFence, JobStatusEntry,
+    KeeperOutcome, PlanDestination, ProbeStream, RemoteArtifact, RemoteDeployment, RemoteVersion,
+    ScanImport, ScanToken, TargetTitle, UploadAnswer, UploadCommitRequest, UploadProbe, WorkJob,
+    ITEM_JOB, MAX_CALL_NUMBER_BYTES, MAX_DESTINATION_ID_BYTES, MAX_PROBE_BITRATE_KBPS,
+    MAX_PROBE_DURATION_MS, MAX_PROBE_LANGUAGE_BYTES, MAX_PROBE_NAME_BYTES, MAX_PROBE_STREAMS,
+    MAX_SCAN_BATCH_ROWS, MAX_SCAN_PRODUCT_ID_BYTES, MAX_SCAN_REMOVED_IDS, MAX_SCAN_ROW_BYTES,
+    MAX_SCAN_SYNC_TOKEN_BYTES, MAX_SCAN_TOKENS, MAX_STATUS_JOBS, MAX_UPLOAD_FILES,
+    MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_KEY_BYTES, REFRESH_KEPT_ELSEWHERE,
 };
 pub use join::{
     is_branch_name, is_branch_redirect_uri, is_library_name, pkce_challenge, OAuthEnrollAnswer,
@@ -195,13 +196,15 @@ pub use patron_link::{
     MAX_PATRON_LINK_BODY_BYTES,
 };
 pub use person::{
-    is_catalog_id, is_hlc_origin, parse_person_records, person_records_problem, BookmarkState,
-    EntityIdentifier, EntityKind, EntityRef, FollowState, Hlc, ItemRef, PersonBatchError,
-    PersonKind, PersonRecord, PersonState, Present, ProgressState, TitleState, WishState,
-    CATALOG_ID_LEN, MAX_BOOKMARK_ID_BYTES, MAX_BOOKMARK_TITLE_BYTES, MAX_ENTITY_ID_BYTES,
-    MAX_HLC_LEAD_MS, MAX_HLC_ORIGIN_BYTES, MAX_PERSON_BATCH_BYTES, MAX_PERSON_MS,
-    MAX_PERSON_RECORDS, MAX_PERSON_TAGS, MAX_PERSON_TAG_BYTES, MAX_RATING_TENTHS,
-    MAX_REF_IDENTIFIERS, MAX_WISH_AUTHORS, MAX_WISH_AUTHOR_BYTES, MAX_WISH_TITLE_BYTES,
+    is_calendar_day, is_catalog_id, is_hlc_origin, is_language_code, parse_person_records,
+    person_records_problem, BookmarkState, EntityIdentifier, EntityKind, EntityRef, FollowState,
+    Hlc, ItemRef, PersonBatchError, PersonKind, PersonRecord, PersonState, Present, ProgressState,
+    ReadingStatus, ReviewState, TitleChangeTimes, TitleState, WishState, CATALOG_ID_LEN,
+    MAX_BOOKMARK_ID_BYTES, MAX_BOOKMARK_TITLE_BYTES, MAX_ENTITY_ID_BYTES, MAX_HLC_LEAD_MS,
+    MAX_HLC_ORIGIN_BYTES, MAX_PERSON_BATCH_BYTES, MAX_PERSON_MS, MAX_PERSON_RECORDS,
+    MAX_PERSON_TAGS, MAX_PERSON_TAG_BYTES, MAX_RATING_TENTHS, MAX_REF_IDENTIFIERS,
+    MAX_REVIEW_TEXT_BYTES, MAX_REVIEW_TITLE_BYTES, MAX_WISH_AUTHORS, MAX_WISH_AUTHOR_BYTES,
+    MAX_WISH_TITLE_BYTES,
 };
 pub use requests::{
     claimed_problem, finish_problem, is_request_job, BranchRequest, RequestOutcome, ITEM_REQUEST,

@@ -328,7 +328,7 @@ impl LookupAccount {
         // Nodes of one library share the account: a library lease makes one
         // of them refresh at a time, since the lock above is per process.
         let lease_name = refresh_lease_name(&self.plugin_key, &self.account_id);
-        let lease = match bookclerk_library::control_plane::acquire_lease(
+        let lease = match bookclerk_control_plane::acquire_lease(
             store,
             &lease_name,
             refresh_holder(),
@@ -367,9 +367,7 @@ impl LookupAccount {
             let answer = source
                 .refresh_credentials(&scope, &account_id, LOOKUP_REFRESH_AHEAD)
                 .await;
-            if let Err(err) =
-                bookclerk_library::control_plane::release_lease(&lease_store, &lease).await
-            {
+            if let Err(err) = bookclerk_control_plane::release_lease(&lease_store, &lease).await {
                 tracing::warn!(error = %err, "lookup account refresh lease not released");
             }
             answer
@@ -774,7 +772,7 @@ mode = "deny"
     #[tokio::test]
     async fn another_node_refreshing_holds_this_one_back() {
         let (_dek, store) = store().await;
-        bookclerk_library::control_plane::acquire_lease(
+        bookclerk_control_plane::acquire_lease(
             &store,
             &super::refresh_lease_name(KEY, "reader"),
             "node-elsewhere",

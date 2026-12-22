@@ -2,7 +2,9 @@
 
 - **Status:** Accepted (decisions made with the maintainer on 2026-11-20).
   Decisions 1, 2, 4, 5, 6 and 8 are built, including the per-copy runtime
-  guard of 1 and file claims recorded by uploads; 3 is built at acquire,
+  guard of 1 and file claims recorded by uploads and by acquires (the
+  delivered files' own chapters, before packaging rewrites them; see
+  [audio streams](audio-streams.md), decision 5); 3 is built at acquire,
   for uploads that name an ASIN and on an Administrator's request (the
   `chapter_align` job); 7 is built for the
   playback manifest, the web player and `/player`, and the Audiobookshelf
@@ -77,7 +79,9 @@ may not.
    most 512 bytes and depths of at most 7.
 6. **The claims tables are built now, with chapters as the only field.**
    Chapters are edition-only and need no work matcher, so they come before
-   the rest of the claims work.
+   the rest of the claims work. (The covers a book's files carry became
+   the second field, `cover`; see [audio streams](audio-streams.md),
+   decision 6.)
 7. **Players read the database.** The playback manifest and `/player`
    serve the resolved tree, `/player` flattened in pre-order with each end
    at the next start, as Audiobookshelf does. The Audiobookshelf

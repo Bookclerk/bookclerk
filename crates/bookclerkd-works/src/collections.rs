@@ -11,7 +11,7 @@ use std::sync::Arc;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     library_collections, set_library_collections, verify_patron_administrator, AdminControl,
     ConfigActor, LibraryCollections,
 };
@@ -78,6 +78,7 @@ fn library_error(route: &str, err: LibraryError) -> CollectionsError {
 #[utoipa::path(
     get,
     path = "/api/library/collections",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::ADMINISTRATORS_RULE))),
     responses(
         (status = 200, description = "The collections, in the order shown.", body = LibraryCollections),
         (status = 401, description = "No one is signed in.", body = ErrorMessage, example = json!({"error": "sign in first"})),
@@ -85,8 +86,7 @@ fn library_error(route: &str, err: LibraryError) -> CollectionsError {
         (status = 500, description = "The collections could not be read.", body = ErrorMessage, example = json!({"error": "the collections could not be read or saved"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn get_collections(
+pub(crate) async fn get_collections(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<LibraryCollections>, CollectionsError> {
@@ -108,6 +108,7 @@ pub async fn get_collections(
 #[utoipa::path(
     put,
     path = "/api/library/collections",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::SWITCHED_ADMINISTRATORS_RULE))),
     request_body = LibraryCollections,
     responses(
         (status = 200, description = "The collections after the change.", body = LibraryCollections),
@@ -118,8 +119,7 @@ pub async fn get_collections(
         (status = 500, description = "The collections could not be saved.", body = ErrorMessage, example = json!({"error": "the collections could not be read or saved"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn put_collections(
+pub(crate) async fn put_collections(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(body): Json<LibraryCollections>,

@@ -1227,9 +1227,11 @@ fn record_names_card(record: &bookclerk_source::CatalogHit, query: &PurchaseHint
         bookclerk_source::records::IdentifierScheme::Asin => asin
             .as_deref()
             .is_some_and(|asin| id.value.trim().eq_ignore_ascii_case(asin)),
-        // A card names no Open Library id to compare.
+        // A card names no Open Library or Hardcover id to compare.
         bookclerk_source::records::IdentifierScheme::OpenLibraryEdition
-        | bookclerk_source::records::IdentifierScheme::OpenLibraryWork => false,
+        | bookclerk_source::records::IdentifierScheme::OpenLibraryWork
+        | bookclerk_source::records::IdentifierScheme::HardcoverBook
+        | bookclerk_source::records::IdentifierScheme::HardcoverEdition => false,
     })
 }
 
@@ -2159,7 +2161,7 @@ mod tests {
     /// stays.
     #[tokio::test]
     async fn prices_for_another_recording_are_dropped() {
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         let hit = |product: &str, kind| bookclerk_source::CatalogHit {
@@ -2501,7 +2503,7 @@ mod tests {
         // With a pool: the card is a narration the pool already lists at
         // another store; a record with no shared identifier is kept because
         // the pool places it in that narration, and the dramatisation goes.
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         let card = sunlit_record("L1", ExpressionKind::Narration, None, 0);

@@ -7,7 +7,9 @@
 //! were recorded, and rows whose probe failed (no confined media worker
 //! while `media.isolation = "required"`, or a file the tag reader could not
 //! parse), have no `probed_at`; comparing two copies of an edition treats
-//! such a row as unknown quality.
+//! such a row as unknown quality. A row whose write never cleared its
+//! unfinished mark (the update after the write failed, or the node stopped)
+//! joins them a day after the write began.
 //!
 //! Every other heartbeat (once a minute), at most once per `PROBE_INTERVAL`, checks whether a
 //! destination deployed on this node has such a row and, when one does,
@@ -23,6 +25,11 @@
 //! part way (cancelled, or its node restarted) resumes where it left off
 //! when the next one runs. A file that still cannot be probed is skipped
 //! and tried again by the next job.
+//!
+//! The same walk links the reading streams of files probed before each
+//! stream named the expression it reads
+//! ([`LibraryStore::link_unlinked_streams`]); a node queues it when such a
+//! stream is left even if every file is probed.
 
 use bookclerk_library::{
     AudioStream, EnqueueJobSpec, FileProbe, JobKind, JobPayload, JobTrigger, LibraryStore,
@@ -146,7 +153,14 @@ async fn queue_file_probe_settled(state: &AppState, node_id: &str, settle: std::
         )
         .await
     {
-        Ok(rows) if rows.is_empty() => return,
+        Ok(rows) if rows.is_empty() => match library.has_unlinked_streams().await {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(err) => {
+                warn!(error = %err, "could not look for unlinked audio streams");
+                return;
+            }
+        },
         Ok(_) => {}
         Err(err) => {
             warn!(error = %err, "could not look for unprobed audio files");
@@ -212,13 +226,9 @@ async fn probe_one(
         lossless: probed.lossless,
         source_store: library.sole_store_of_edition(file.owner.id()).await?,
     };
-    let stream = AudioStream {
-        codec: probed.codec,
-        format: probed.format,
-        duration_ms: probed.duration_ms,
-    };
+    let streams = AudioStream::all_from_tags(&probed.streams, probed.duration_ms);
     if !library
-        .set_backfilled_file_probe(file, &probe, &stream)
+        .set_backfilled_file_probe(file, &probe, &streams)
         .await?
     {
         return Ok(Probed::Moved);
@@ -302,9 +312,39 @@ async fn walk_file_probes(
                 .await;
         }
     }
+    let linked = link_streams(&library, ctx).await?;
     Ok(format!(
-        "{stored} file(s) probed, {unreadable} could not be read, {moved} changed hands"
+        "{stored} file(s) probed, {unreadable} could not be read, {moved} changed hands, \
+         {linked} stream(s) linked"
     ))
+}
+
+/// Links every reading stream probed before streams named their
+/// expression ([`LibraryStore::link_unlinked_streams`]), page by page.
+///
+/// # Returns
+///
+/// How many streams now name their expression.
+///
+/// # Errors
+///
+/// Fails when the job is cancelled or a read or write fails.
+async fn link_streams(library: &LibraryStore, ctx: Option<&JobExecCtx>) -> anyhow::Result<u64> {
+    let mut after = None;
+    let mut linked = 0;
+    loop {
+        if job_cancelled(ctx, library).await {
+            anyhow::bail!("cancelled");
+        }
+        let page = library
+            .link_unlinked_streams(after.as_ref(), PROBE_PAGE)
+            .await?;
+        linked += page.linked;
+        let Some(last) = page.last else {
+            return Ok(linked);
+        };
+        after = Some(last);
+    }
 }
 
 #[cfg(test)]

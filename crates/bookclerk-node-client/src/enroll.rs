@@ -1,7 +1,7 @@
 //! Joining a library with an enrollment link (H-4 design, section 2).
 
 use base64::Engine as _;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     join_cycle, join_overflows_ancestry, parse_enrollment_token, record_library_link,
     set_library_link_ancestry, LibraryLink, LibraryLinkKeys, NewLibraryLink,
 };

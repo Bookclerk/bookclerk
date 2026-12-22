@@ -16,7 +16,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use bookclerk_config::Config;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     load_plugin_instance, resolve_instance_bindings_with, PluginInstanceId, RequiredSettings,
 };
 use bookclerk_library::LibraryStore;
@@ -546,9 +546,9 @@ type = "secret"
         );
 
         let removes = plugin(dir.path(), true, true);
-        let other = bookclerk_library::control_plane::create_plugin_instance(
+        let other = bookclerk_control_plane::create_plugin_instance(
             &store,
-            &bookclerk_library::control_plane::ConfigActor::Bootstrap,
+            &bookclerk_control_plane::ConfigActor::Bootstrap,
             "other",
             "",
         )

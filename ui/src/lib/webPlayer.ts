@@ -137,7 +137,8 @@ export function webPlayer(): Player {
       return audio;
     },
     manifest: fetchPlaybackManifest,
-    open: (editionId) => openPlaybackSession(editionId, name),
+    open: (editionId, language) =>
+      openPlaybackSession(editionId, name, language, navigator.languages ?? []),
     sync: syncPlaybackSession,
     close: closePlaybackSession,
     addBookmark,

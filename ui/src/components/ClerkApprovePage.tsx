@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { JoinShell } from "@/components/JoinShell";
 import { Button } from "@/components/ui/button";
+import { SIGN_OUT_FAILED } from "@/lib/api";
 import {
   answerClerkConsent,
   fetchClerkConsent,
@@ -75,8 +76,8 @@ export function ClerkApprovePage({ onSignOut }: ClerkApprovePageProps) {
     setError(null);
     try {
       await onSignOut();
-    } catch (err) {
-      setError(joinErrorMessage(err, "Could not sign out."));
+    } catch {
+      setError(SIGN_OUT_FAILED);
     } finally {
       setBusy(false);
     }
@@ -114,10 +115,10 @@ export function ClerkApprovePage({ onSignOut }: ClerkApprovePageProps) {
       {link ? (
         <div className="space-y-2 text-sm text-ink/75">
           <p>
-            Linking keeps your listening, bookmarks, finished books, ratings, tags, follows, wishes,
-            the books you left out of your taste and which books your store accounts hold in step
-            between this library and {view.clerk_name}, and trades your Discover picks between them.
-            Whoever runs each server can read them there.
+            Linking keeps your listening, bookmarks, finished books, reading status and dates,
+            ratings, reviews, tags, follows, wishes, the books you left out of your taste and which
+            books your store accounts hold in step between this library and {view.clerk_name}, and
+            trades your Discover picks between them. Whoever runs each server can read them there.
           </p>
           <p>
             It can't show your books from this library, take copies of them, or change anything else
@@ -136,10 +137,11 @@ export function ClerkApprovePage({ onSignOut }: ClerkApprovePageProps) {
             <li>Show your books, Discover and your wishlist from this library.</li>
             <li>Change your own preferences and profile here.</li>
             <li>
-              Keep your listening, bookmarks, finished books, ratings, tags, follows, wishes, the
-              books you left out of your taste and the books on your linked store accounts in step
-              between this library and that clerk, and trade your Discover picks with it, until the
-              card is signed out. Whoever runs each server can read them there.
+              Keep your listening, bookmarks, finished books, reading status and dates, ratings,
+              reviews, tags, follows, wishes, the books you left out of your taste and the books on
+              your linked store accounts in step between this library and that clerk, and trade your
+              Discover picks with it, until the card is signed out. Whoever runs each server can
+              read them there.
             </li>
           </ul>
           <p>It can't change this library's settings, and this library sends it no work.</p>
