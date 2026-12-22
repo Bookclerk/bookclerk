@@ -1825,7 +1825,9 @@ with `unsupported`.
 A storefront can publish feeds and nothing else: a **catalog-only**
 storefront. It answers `portalAuthMode = none` in `describe()`, so the
 Accounts page does not offer it and the sign-in routes refuse it (it never
-holds an account to scan or fetch from), and it implements `health`,
+holds an account to scan or fetch from). Discover still names it among its
+stores, with its brand, and a patron can hide it in Preferences
+(`GET /api/portal/sources?include_catalog_only=true`). It implements `health`,
 `listFeeds` and `readFeed`;
 the SDK defaults answer `unsupported` for the rest. `listDeals` is
 superseded by a `deals` feed.

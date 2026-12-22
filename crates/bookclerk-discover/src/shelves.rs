@@ -63,6 +63,15 @@ pub struct DiscoverFeed {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = "2026-11-06T00:30:00Z")]
     pub computed_at: Option<String>,
+    /// Names what the caller may see, set by the daemon's read: it changes
+    /// when the caller's scope or patron controls may have changed, or
+    /// whether they see prices. Compare it for equality only. A page that
+    /// keeps cards on screen replaces them when it differs from the one
+    /// they were read under. Absent when there was nothing to recommend
+    /// from, in a stored feed and from the CLI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "scope-12:prices")]
+    pub visibility: Option<String>,
 }
 
 /// How current a stored Discover feed is.
@@ -837,6 +846,7 @@ pub fn build_discover_feed_with(
         shelf_kinds: shelf_kind_catalog(),
         state: None,
         computed_at: None,
+        visibility: None,
     }
 }
 
@@ -2355,6 +2365,7 @@ mod tests {
             shelf_kinds: Vec::new(),
             state: None,
             computed_at: None,
+            visibility: None,
         };
         let json = encode_feed_within(&mut feed, 6_000).unwrap();
         assert!(json.len() <= 6_000, "{} bytes", json.len());
@@ -2377,6 +2388,7 @@ mod tests {
             shelf_kinds: Vec::new(),
             state: None,
             computed_at: None,
+            visibility: None,
         };
         let whole = serde_json::to_string(&roomy).unwrap().len();
         encode_feed_within(&mut roomy, whole * 2 / 3).unwrap();
@@ -2424,6 +2436,7 @@ mod tests {
             shelf_kinds: Vec::new(),
             state: None,
             computed_at: None,
+            visibility: None,
         };
         let budget = 192 * 1024;
         let whole = serde_json::to_string(&serde_json::to_string(&feed).unwrap())
@@ -2465,6 +2478,7 @@ mod tests {
             shelf_kinds: Vec::new(),
             state: None,
             computed_at: None,
+            visibility: None,
         };
         let whole = serde_json::to_string(&feed).unwrap().len();
         encode_feed_within(&mut feed, whole / 2).unwrap();
@@ -2483,6 +2497,7 @@ mod tests {
             shelf_kinds: Vec::new(),
             state: None,
             computed_at: None,
+            visibility: None,
         };
         let budget = 16_000;
         let json = encode_feed_within(&mut feed, budget).unwrap();

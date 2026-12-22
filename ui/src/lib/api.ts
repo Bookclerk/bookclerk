@@ -4137,12 +4137,18 @@ export async function portalMe(): Promise<PortalMe> {
 }
 
 /**
- * Lists connectable storefronts for Accounts.
+ * Lists storefronts: those Accounts can connect, or every one.
  *
+ * @param options - `includeCatalogOnly` adds storefronts with no sign-in
+ *   (`auth: "none"`), which publish lists and prices but have nothing to
+ *   connect.
  * @returns Source descriptors including brand metadata.
  */
-export async function portalSources(): Promise<PortalSource[]> {
-  const res = await fetch("/api/portal/sources", { credentials: "include" });
+export async function portalSources(
+  options: { includeCatalogOnly?: boolean } = {},
+): Promise<PortalSource[]> {
+  const query = options.includeCatalogOnly ? "?include_catalog_only=true" : "";
+  const res = await fetch(`/api/portal/sources${query}`, { credentials: "include" });
   const body = await parseJson<{ sources: PortalSource[] }>(res);
   return body.sources;
 }
@@ -5552,6 +5558,11 @@ export interface DiscoverFeed {
   state?: DiscoverFeedState;
   /** RFC 3339 time the stored shelves were ranked. */
   computed_at?: string;
+  /**
+   * Names what the viewer may see; a read whose value differs from the one
+   * on screen was made after their scope, controls or prices changed.
+   */
+  visibility?: string;
 }
 
 /** How current a stored Discover feed is. */

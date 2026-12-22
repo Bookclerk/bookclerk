@@ -584,6 +584,47 @@ pub struct SeedTitle {
     pub seed: ExpandSeed,
     /// The seed's genres or subjects, copied onto candidates that lack their own.
     pub categories: Option<String>,
+    /// The work a wishlist seed wishes for; `None` for a book, which its
+    /// own store names by product id, and for a wish no work is known of.
+    pub wished: Option<WishedWork>,
+}
+
+/// The library's work behind a wishlist seed, by which the seed is found
+/// at a store without searching for its title.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WishedWork {
+    /// The work (`works.id`).
+    pub work_id: String,
+    /// The kind of recording wished for; `None` when any will do.
+    pub recording: Option<bookclerk_library::RecordingTrack>,
+    /// The edition the wish named (`editions.id`), when it named one.
+    pub edition_id: Option<String>,
+}
+
+impl WishedWork {
+    /// Whether a recording of the work answers this wish: one of the kind
+    /// wished for, or any audio when the wish names none.
+    ///
+    /// # Arguments
+    ///
+    /// * `track` - The recording's track; `None` for a kind this version
+    ///   does not know, which answers no wish.
+    #[must_use]
+    pub fn accepts(&self, track: Option<&bookclerk_library::RecordingTrack>) -> bool {
+        let Some(track) = track else {
+            return false;
+        };
+        match &self.recording {
+            Some(wished) => wished.accepts(track),
+            None => match track.kind {
+                bookclerk_library::RecordingKind::Narration
+                | bookclerk_library::RecordingKind::Dramatisation
+                | bookclerk_library::RecordingKind::OriginalAudio => true,
+                bookclerk_library::RecordingKind::Text
+                | bookclerk_library::RecordingKind::Graphic => false,
+            },
+        }
+    }
 }
 
 impl SeedTitle {
@@ -609,6 +650,32 @@ impl SeedTitle {
                 .or(book.subjects.as_ref())
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
+            wished: None,
+        }
+    }
+
+    /// This seed, of a wish for `work_id`; a blank id leaves it a title to
+    /// search for.
+    ///
+    /// # Arguments
+    ///
+    /// * `work_id` - The wish's work.
+    /// * `recording` - The kind of recording wished for, when named.
+    /// * `edition_id` - The edition wished for, when named.
+    #[must_use]
+    pub fn wishing_for(
+        self,
+        work_id: &str,
+        recording: Option<bookclerk_library::RecordingTrack>,
+        edition_id: Option<String>,
+    ) -> Self {
+        Self {
+            wished: (!work_id.is_empty()).then(|| WishedWork {
+                work_id: work_id.to_string(),
+                recording,
+                edition_id,
+            }),
+            ..self
         }
     }
 
@@ -635,6 +702,7 @@ impl SeedTitle {
                 region: String::from("us"),
             },
             categories: None,
+            wished: None,
         }
     }
 }

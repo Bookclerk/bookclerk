@@ -510,6 +510,71 @@ async fn the_caller_check_follows_the_callers_controls() {
 }
 
 #[tokio::test]
+async fn a_discover_answer_names_what_the_patron_may_see() {
+    let (_state, app, library) = phase2_harness("op-token-feed-visibility").await;
+    let admin = portal_cookie_for(&library, "test", "administrator-ext").await;
+    let member_cookie = portal_cookie_for(&library, "test", "member-ext").await;
+    let member = library
+        .get_portal_identity("test", "member-ext")
+        .await
+        .expect("read")
+        .and_then(|identity| identity.user_id)
+        .expect("member user");
+    let seen = |cookie: &str| {
+        let (app, cookie) = (app.clone(), cookie.to_string());
+        async move {
+            let (status, body) =
+                send(&app, "GET", "/api/discover/recommendations", &cookie, None).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            body["visibility"].as_str().map(str::to_owned)
+        }
+    };
+    // Nothing to recommend from yet, so nothing to replace.
+    assert_eq!(seen(&member_cookie).await, None);
+    let wish = r#"{"title":"The Left Hand of Darkness","isbn":"9780441478125"}"#;
+    let (status, body) = send(&app, "POST", "/api/wishlist", &member_cookie, Some(wish)).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let everything = seen(&member_cookie).await.expect("visibility");
+    assert_eq!(everything, "all:prices");
+
+    // Each change to the scope is another visibility for the patron it
+    // applies to, and none for an administrator, who has no scope.
+    let mut named = vec![everything];
+    for genre in ["Horror", "Erotica"] {
+        let uri = format!("/api/users/{member}/scope");
+        let (_, body) = send(&app, "GET", &uri, &admin, None).await;
+        let version = body["version"].as_str().expect("version");
+        let scope = format!(
+            r#"{{"expected_version":"{version}","scope":{{"rules":[{{"field":"genre","value":"{genre}","effect":"exclude"}}]}}}}"#
+        );
+        let (status, body) = send(&app, "PUT", &uri, &admin, Some(&scope)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let now = seen(&member_cookie).await.expect("visibility");
+        assert!(
+            now.starts_with("scope-") && !named.contains(&now),
+            "{named:?} {now}"
+        );
+        assert_eq!(seen(&member_cookie).await.as_ref(), Some(&now), "settled");
+        named.push(now);
+    }
+    assert_eq!(seen(&admin).await.as_deref(), Some("all:prices"));
+
+    // So is losing sight of prices.
+    bookclerk_control_plane::set_member_control_overrides(
+        &library,
+        member,
+        bookclerk_control_plane::ControlOverrides {
+            see_prices: Some(false),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let unpriced = seen(&member_cookie).await.expect("visibility");
+    assert!(unpriced.ends_with(":no-prices"), "{unpriced}");
+}
+
+#[tokio::test]
 async fn discover_answers_drop_prices_for_a_patron_who_may_not_see_them() {
     let (_state, app, library) = phase2_harness("op-token-hide-prices").await;
     let member_cookie = portal_cookie_for(&library, "test", "member-ext").await;

@@ -8055,8 +8055,8 @@ pub use destination_objects::{
 };
 pub use discover::{
     CandidateRef, CandidateStore, DiscoverSubject, FeedGuard, SeedScope, StoreCallHit,
-    StoredCandidate, StoredDiscoverTaste, StoredFeed, TasteBase, TasteGeneration, TasteInputDigest,
-    TasteInputFence, TastePublication, TastePublished, TasteRevision,
+    StoreCallKind, StoredCandidate, StoredDiscoverTaste, StoredFeed, TasteBase, TasteGeneration,
+    TasteInputDigest, TasteInputFence, TastePublication, TastePublished, TasteRevision,
 };
 pub use edition_copies::{
     copy_retry_delay, CopyState, EditionCopy, COPY_RETRY_BASE_DELAY, COPY_RETRY_MAX_DELAY,
