@@ -95,14 +95,12 @@ pub async fn sweep_orphan_temp_dirs(
     let mut active_keep = HashSet::new();
     for row in library.list_all_job_temp_paths().await? {
         // A failed lookup aborts the sweep: a directory is never deleted
-        // because its job could not be read.
-        if let Some(job) = library.get_job(&row.job_id).await? {
-            if job.state.is_active() {
-                // Same representation as [`sweep_dir`]: prefer canonicalize so a
-                // lexical DB path and a symlink-resolved DirEntry still match.
-                let path = PathBuf::from(&row.path);
-                active_keep.insert(normalize_existing_path(&path));
-            }
+        // because its owner could not be read.
+        if scratch_owner_live(library, &row.job_id).await? {
+            // Same representation as [`sweep_dir`]: prefer canonicalize so a
+            // lexical DB path and a symlink-resolved DirEntry still match.
+            let path = PathBuf::from(&row.path);
+            active_keep.insert(normalize_existing_path(&path));
         }
     }
     let mut swept = 0u32;
@@ -118,13 +116,28 @@ pub async fn sweep_orphan_temp_dirs(
     Ok(swept)
 }
 
+/// Whether the owner of a scratch reservation still works in it: a job that
+/// is pending or running, or the upload of a branch's offered copy that is
+/// open (its commit ends it once the copy is taken).
+///
+/// # Errors
+///
+/// Returns the library error when the job or the upload cannot be read.
+async fn scratch_owner_live(library: &LibraryStore, owner: &str) -> anyhow::Result<bool> {
+    Ok(match library.get_job(owner).await? {
+        Some(job) => job.state.is_active(),
+        None => bookclerk_control_plane::load_upload(library, owner)
+            .await?
+            .is_some_and(|upload| upload.state == "open"),
+    })
+}
+
 /// Drops the scratch reservations whose owner is done, so an acquire that
 /// ended without cleaning up (a crash, a deleted job) does not take part of
 /// `jobs.temp_quota_bytes` for good.
 ///
-/// An owner is a job, or the upload of a branch's offered copy. A
-/// reservation stays while its job is pending or running, while its upload
-/// is open, and while its folder is still on this disk: such a folder is
+/// A reservation stays while its owner is live ([`scratch_owner_live`]) and
+/// while its folder is still on this disk: such a folder is
 /// swept first, and its room is given back on the next pass. A fetch's
 /// resume folder is the exception, since one without a reservation counts
 /// at its size on disk.
@@ -135,12 +148,7 @@ pub async fn sweep_orphan_temp_dirs(
 /// be read.
 async fn release_dead_reservations(library: &LibraryStore) -> anyhow::Result<()> {
     for row in library.list_all_job_temp_paths().await? {
-        let live = match library.get_job(&row.job_id).await? {
-            Some(job) => job.state.is_active(),
-            None => bookclerk_control_plane::load_upload(library, &row.job_id)
-                .await?
-                .is_some_and(|upload| upload.state == "open"),
-        };
+        let live = scratch_owner_live(library, &row.job_id).await?;
         let path = Path::new(&row.path);
         if live || (path.exists() && !bookclerk_acquire::is_resume_dir(path)) {
             continue;
@@ -812,8 +820,28 @@ mod tests {
         // Outside the swept roots, so the sweep leaves it on disk.
         let staged = tmp.path().join("offers").join("u-1");
         tokio::fs::create_dir_all(&staged).await.unwrap();
+        // The take of an offered copy that has written nothing for a while.
+        use sea_orm::ConnectionTrait as _;
+        store
+            .db()
+            .execute_unprepared(
+                "INSERT INTO nodes (node_id, library_id, created_at, incarnation, \
+                   heartbeat_at, software_version, schema_state, compatible) VALUES \
+                   ('branch-1', 'c1', '2026-01-01T00:00:00Z', 'i', \
+                    '2026-01-01T00:00:00Z', 'v', 's', 1); \
+                 INSERT INTO node_upload_sessions (upload_id, token_hash, node_id, job_id, \
+                   lease_generation, receiving_node_id, holding_id, primary_key, \
+                   manifest_json, state, created_at, expires_at) VALUES \
+                   ('u-open', 't', 'branch-1', 'catalog', 0, 'here', 'h', '', '[]', \
+                    'open', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            )
+            .await
+            .unwrap();
+        let taking = cache.join("acquire").join("taking");
+        tokio::fs::create_dir_all(&taking).await.unwrap();
         for (owner, path) in [
             (id.as_str(), cache.join("acquire").join("queued")),
+            ("u-open", taking.clone()),
             ("gone", cache.join("acquire").join("crashed")),
             ("gone", resume.clone()),
             ("u-1", staged.clone()),
@@ -836,16 +864,17 @@ mod tests {
         left.sort();
         assert_eq!(
             left,
-            [id.as_str(), "u-1"],
-            "a queued job's and one still on disk"
+            [id.as_str(), "u-1", "u-open"],
+            "a queued job's, one still on disk and a running take's"
         );
+        assert!(taking.exists(), "a running take keeps its files");
         assert!(resume.exists(), "a download kept for a retry stays");
 
         tokio::fs::remove_dir_all(&staged).await.unwrap();
         sweep_orphan_temp_dirs(&store, &cache, Duration::ZERO)
             .await
             .unwrap();
-        assert_eq!(store.reserved_temp_bytes().await.unwrap(), 10);
+        assert_eq!(store.reserved_temp_bytes().await.unwrap(), 20);
     }
 
     #[tokio::test]

@@ -1433,13 +1433,15 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         ON jobs(dedup_key) WHERE state IN ('pending', 'running')",
     ),
     MigrationOp::Schema(
+        // `job_id` is a job, or the upload of a branch's offered copy, so it
+        // references neither table; the scratch sweep drops the rows of
+        // owners that are gone.
         r"CREATE TABLE IF NOT EXISTS job_temp_paths (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         job_id TEXT NOT NULL,
         path TEXT NOT NULL,
         created_at TEXT NOT NULL,
-        reserved_bytes INTEGER NOT NULL DEFAULT 0,
-        FOREIGN KEY(job_id) REFERENCES jobs(id) ON DELETE CASCADE
+        reserved_bytes INTEGER NOT NULL DEFAULT 0
     )",
     ),
     MigrationOp::Schema(

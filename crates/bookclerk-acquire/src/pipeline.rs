@@ -3435,17 +3435,12 @@ async fn store_copies_from(
             // Boxed: the packaging future is large, and an acquire already
             // runs deep in its caller's stack.
             None => {
-                // Every later target that applies may still need the files,
-                // even one that turns out to have nothing to write.
-                let fetched = if copies
-                    .iter()
-                    .skip(at + 1)
-                    .any(|later| later.when.applies(several_streams))
-                {
-                    FetchedFiles::Kept
-                } else {
-                    FetchedFiles::LastUse
-                };
+                let fetched = FetchedFiles::of_copy(
+                    at,
+                    copies
+                        .iter()
+                        .map(|target| target.when.applies(several_streams)),
+                );
                 Box::pin(store_plain_fetch(
                     library,
                     &target.destinations,
@@ -4278,10 +4273,26 @@ async fn read_delivery(
 /// made of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FetchedFiles {
-    /// Another copy is made from them.
+    /// Another copy is made from them, or was: a destination on the same
+    /// disk may hold them as hard links, which a change in place would
+    /// change too.
     Kept,
     /// No other copy is.
     LastUse,
+}
+
+impl FetchedFiles {
+    /// What copy `at` of a plan may do with the files, where `applies` says
+    /// of each copy whether it is made: one that is may read them even when
+    /// it turns out to have nothing to write.
+    fn of_copy(at: usize, applies: impl Iterator<Item = bool>) -> Self {
+        let mut others = applies.enumerate().filter(|(other, _)| *other != at);
+        if others.any(|(_, applies)| applies) {
+            Self::Kept
+        } else {
+            Self::LastUse
+        }
+    }
 }
 
 /// The file to write tags into, on its way to `output` in `work_dir`:
@@ -7439,6 +7450,24 @@ pub(crate) mod tests {
         .await
         .expect_err("a scratch byte past the exact quota must fail");
         assert!(err.to_string().contains("quota"), "unexpected error: {err}");
+    }
+
+    /// An earlier copy may be a hard link to the download, so only the one
+    /// copy made from it may change it.
+    #[test]
+    fn only_the_sole_copy_of_a_download_may_use_it_up() {
+        for (at, applies, expected) in [
+            (0, vec![true], FetchedFiles::LastUse),
+            (0, vec![true, true], FetchedFiles::Kept),
+            (1, vec![true, true], FetchedFiles::Kept),
+            (1, vec![false, true], FetchedFiles::LastUse),
+        ] {
+            assert_eq!(
+                FetchedFiles::of_copy(at, applies.iter().copied()),
+                expected,
+                "copy {at} of {applies:?}"
+            );
+        }
     }
 
     #[tokio::test]

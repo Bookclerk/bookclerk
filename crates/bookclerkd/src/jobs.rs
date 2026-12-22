@@ -585,7 +585,8 @@ const TAKE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(6 * 60
 ///
 /// As [`take_offered_copy`].
 #[allow(clippy::too_many_arguments)] // The take's inputs and the deadline tests shorten.
-pub(crate) async fn take_offered_copy_within(
+#[doc(hidden)]
+pub async fn take_offered_copy_within(
     state: &AppState,
     library: &bookclerk_library::LibraryStore,
     upload_id: &str,
@@ -1215,7 +1216,9 @@ pub async fn run_acquire(
             } else {
                 None
             },
-            edition: Some(book.edition_id.clone()),
+            // The one the title sells when its turn comes: the list was read
+            // before the run's first download.
+            edition: None,
         };
         let mut attempts = 0u32;
         loop {

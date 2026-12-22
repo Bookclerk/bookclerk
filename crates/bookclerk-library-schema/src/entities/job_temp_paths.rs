@@ -1,4 +1,5 @@
-//! SeaORM entity for scratch directories associated with a durable job.
+//! SeaORM entity for scratch directories associated with a durable job or
+//! with the upload of a branch's offered copy.
 
 use sea_orm::entity::prelude::*;
 
@@ -9,7 +10,9 @@ pub struct Model {
     /// Surrogate primary key assigned by the database.
     #[sea_orm(primary_key)]
     pub id: i64,
-    /// Owning job id (`jobs.id`).
+    /// Owner: a job (`jobs.id`), or the upload of a branch's offered copy
+    /// (`node_upload_sessions.upload_id`). Not a foreign key; the scratch
+    /// sweep drops the rows of owners that are gone.
     pub job_id: String,
     /// Absolute filesystem path of a scratch directory or file.
     pub path: String,
@@ -19,7 +22,7 @@ pub struct Model {
     pub reserved_bytes: i64,
 }
 
-/// Declared SeaORM relations (queried by `job_id`, not modeled as an FK edge).
+/// Declared SeaORM relations (none: `job_id` names a job or an upload).
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
 pub enum Relation {}
 
