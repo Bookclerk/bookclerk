@@ -28,6 +28,7 @@ const {
   productScanBook,
   readAuth,
   runningTimeMinutes,
+  runningTimeSeconds,
   scan,
   storeBaseUrl,
 } = await import("../src/library.ts");
@@ -279,6 +280,25 @@ test("access app dates and running times read as the app writes them", () => {
   assert.equal(runningTimeMinutes("x:30"), undefined);
   assert.equal(runningTimeMinutes(" 630 "), 630);
   assert.equal(runningTimeMinutes("-5"), undefined);
+  // The live API's form: a scan row lists whole minutes.
+  assert.equal(runningTimeMinutes("4:29:11"), 269);
+  assert.equal(runningTimeMinutes("0:59:59"), 59);
+});
+
+test("a running time keeps its seconds", () => {
+  assert.equal(runningTimeSeconds("4:29:11"), 16_151);
+  assert.equal(runningTimeSeconds("0:45:59"), 2_759);
+  assert.equal(runningTimeSeconds("0:00:07"), 7);
+  assert.equal(runningTimeSeconds("10:30"), 37_800);
+  assert.equal(runningTimeSeconds("10 hrs 30 mins"), 37_800);
+  assert.equal(runningTimeSeconds("630"), 37_800);
+  // Seconds that do not read leave the minutes.
+  for (const raw of ["1:02:", "1:02:60", "1:02:-5", "1:02:x", "1:02:1.5", "1:02:003"]) {
+    assert.equal(runningTimeSeconds(raw), 3_720, raw);
+  }
+  for (const raw of ["", ":", "::", "x:02:03", "1:x:03", "-1:00:03", "9999999999:00:00"]) {
+    assert.equal(runningTimeSeconds(raw), undefined, raw);
+  }
 });
 
 test("scan rows are dramatisations", () => {

@@ -13,7 +13,7 @@
  */
 import { MAX_PERSONAL_STATE_BATCH, PluginError, } from "@bookclerk/plugin-sdk/workerd";
 import { AccessClient, isSample } from "./client.js";
-import { accessBaseUrl, hasDeviceToken, readAuth, runningTimeMinutes, } from "./library.js";
+import { accessBaseUrl, hasDeviceToken, readAuth, runningTimeSeconds, } from "./library.js";
 import { asObject, storeError } from "./util.js";
 /** The fields GraphicAudio reads and writes: the position only. */
 export const PERSONAL_FIELDS = {
@@ -105,17 +105,18 @@ export function bookmarkUnread(value, bookmark) {
 }
 /**
  * A product's runtime in milliseconds, from the running time the products
- * list shows.
+ * list shows, to the second: the host refuses a position whose runtime is
+ * more than 1% off the copy's, which dropped seconds can be on a short title.
  *
  * @param product - The product.
  * @returns The runtime, or `undefined` when unknown, zero or out of range.
  */
 export function runtimeMs(product) {
     const raw = product?.runningTime;
-    const minutes = raw === undefined ? undefined : runningTimeMinutes(raw);
-    if (minutes === undefined || minutes <= 0)
+    const seconds = raw === undefined ? undefined : runningTimeSeconds(raw);
+    if (seconds === undefined || seconds <= 0)
         return undefined;
-    const ms = minutes * 60_000;
+    const ms = seconds * 1000;
     return ms <= MAX_TIMELINE_MS ? ms : undefined;
 }
 /**
