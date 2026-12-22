@@ -786,9 +786,9 @@ pub(crate) struct RankedCandidates {
 ///
 /// * `library` - Library store (wishlist queue, stored embeddings).
 /// * `registry` - Storefronts, used only for live purchase hints when asked.
-/// * `languages` - Normalized codes the reader listens in
-///   ([`reader_languages`] of the taste books); candidates in another
-///   language are dropped.
+/// * `languages` - The languages the shelves are in: the one the person
+///   chose, or those they listen in ([`reader_languages`] of the taste
+///   books); candidates in another language are dropped.
 /// * `taste` - The taste ranked against: what it likes, its profile and
 ///   its wishes ([`TasteToRank`]).
 /// * `candidates` - Unowned storefront candidates, already merged by identity;
@@ -806,7 +806,7 @@ pub(crate) struct RankedCandidates {
 pub(crate) async fn rank_candidates(
     library: &LibraryStore,
     registry: &SourceRegistry,
-    languages: &HashSet<String>,
+    languages: &ShelfLanguages,
     taste: TasteToRank<'_>,
     candidates: Vec<crate::candidates::StorefrontCandidate>,
     opts: &RecommendOptions,
@@ -1867,6 +1867,57 @@ pub(crate) async fn retain_unowned_works(
         .collect())
 }
 
+/// `discover_language` in a person's preferences when they chose every
+/// language.
+const EVERY_LANGUAGE: &str = "__all__";
+
+/// The languages a person's shelves suggest titles in.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ShelfLanguages {
+    /// Every language: the person chose "All languages".
+    Every,
+    /// These normalized codes (`en`, `es`, …) alone.
+    Only(std::collections::BTreeSet<String>),
+}
+
+impl Default for ShelfLanguages {
+    /// No language named yet.
+    fn default() -> Self {
+        Self::Only(std::collections::BTreeSet::new())
+    }
+}
+
+impl ShelfLanguages {
+    /// The languages a stored preference names.
+    ///
+    /// # Arguments
+    ///
+    /// * `preference` - `discover_language` as stored.
+    ///
+    /// # Returns
+    ///
+    /// `None` when the person chose no language (the browser default), or
+    /// one [`bookclerk_source::normalize_language`] does not know: the
+    /// languages then come from their books ([`reader_languages`]).
+    pub(crate) fn of_preference(preference: Option<&str>) -> Option<Self> {
+        let preference = preference?.trim();
+        if preference == EVERY_LANGUAGE {
+            return Some(Self::Every);
+        }
+        bookclerk_source::normalize_language(preference)
+            .map(|code| Self::Only(std::collections::BTreeSet::from([code])))
+    }
+
+    /// Whether a title in the language `code` (normalized) may be suggested.
+    fn allows(&self, code: &str) -> bool {
+        match self {
+            Self::Every => true,
+            Self::Only(codes) => codes.contains(code),
+        }
+    }
+}
+
 /// The share of the books that shape a taste a language needs before owning
 /// books in it, none of them finished or liked, says the reader listens in
 /// it. One edition among many (a title that came with a subscription, a
@@ -1894,18 +1945,18 @@ const READER_LANGUAGE_MIN_SHARE: f64 = 0.1;
 ///
 /// # Returns
 ///
-/// Normalized language codes (`en`, `es`, …), never empty.
+/// [`ShelfLanguages::Only`] of at least one language.
 pub(crate) fn reader_languages(
     books: &[TasteTitle],
     weights: &TasteWeights,
     listening: &[ListeningSignal],
-) -> HashSet<String> {
+) -> ShelfLanguages {
     let finished: HashSet<&str> = listening
         .iter()
         .filter(|row| row.is_finished)
         .filter_map(|row| row.work_id.as_deref())
         .collect();
-    let mut languages: HashSet<String> = HashSet::new();
+    let mut languages = std::collections::BTreeSet::new();
     let mut own: HashMap<String, f64> = HashMap::new();
     let mut all: HashMap<String, f64> = HashMap::new();
     for book in books {
@@ -1947,10 +1998,10 @@ pub(crate) fn reader_languages(
     if languages.is_empty() {
         languages.insert(bookclerk_source::default_preferred_language().to_owned());
     }
-    languages
+    ShelfLanguages::Only(languages)
 }
 
-/// Drops candidates in a language the reader does not listen in.
+/// Drops candidates in a language the person's shelves are not in.
 ///
 /// A candidate whose language the store did not give (or gave in a form
 /// [`bookclerk_source::normalize_language`] does not know) is kept, so a
@@ -1959,20 +2010,20 @@ pub(crate) fn reader_languages(
 /// # Arguments
 ///
 /// * `candidates` - Storefront candidates, in rank order.
-/// * `languages` - Normalized codes from [`reader_languages`].
+/// * `languages` - The languages the person's shelves are in.
 ///
 /// # Returns
 ///
-/// The candidates in one of `languages` or of unknown language, in order.
+/// The candidates `languages` allows or of unknown language, in order.
 pub(crate) fn retain_reader_languages(
     mut candidates: Vec<crate::candidates::StorefrontCandidate>,
-    languages: &HashSet<String>,
+    languages: &ShelfLanguages,
 ) -> Vec<crate::candidates::StorefrontCandidate> {
     candidates.retain(|c| {
         c.language
             .as_deref()
             .and_then(bookclerk_source::normalize_language)
-            .is_none_or(|code| languages.contains(&code))
+            .is_none_or(|code| languages.allows(&code))
     });
     candidates
 }
@@ -3293,6 +3344,21 @@ mod tests {
         );
     }
 
+    /// A chosen language, or every language, stands in for the detected
+    /// ones; no choice, or one that names no language, does not.
+    #[test]
+    fn a_language_preference_names_the_shelf_languages() {
+        let of = ShelfLanguages::of_preference;
+        assert_eq!(of(None), None);
+        assert_eq!(of(Some(" ")), None);
+        assert_eq!(of(Some("not a language")), None);
+        assert_eq!(of(Some("__all__")), Some(ShelfLanguages::Every));
+        let spanish = of(Some("es")).unwrap();
+        assert_eq!(of(Some("Spanish")), Some(spanish.clone()));
+        assert!(spanish.allows("es") && !spanish.allows("en"));
+        assert!(ShelfLanguages::Every.allows("en"));
+    }
+
     /// One edition in another language among many books does not open the
     /// shelves to that language; finishing or liking a book in it, or
     /// owning a real share of books in it, does.
@@ -3308,10 +3374,10 @@ mod tests {
             book
         };
         let codes = |books: &[TasteTitle], weights: &TasteWeights, rows: &[ListeningSignal]| {
-            let mut codes: Vec<String> =
-                reader_languages(books, weights, rows).into_iter().collect();
-            codes.sort();
-            codes
+            match reader_languages(books, weights, rows) {
+                ShelfLanguages::Only(codes) => codes.into_iter().collect::<Vec<String>>(),
+                ShelfLanguages::Every => panic!("books never name every language"),
+            }
         };
         let none = TasteWeights::new();
         let mut library: Vec<TasteTitle> = (0..40).map(|n| title(n, "english")).collect();

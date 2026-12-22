@@ -489,8 +489,8 @@ export function DiscoverPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional
   }, [prefsReady]);
 
-  useRegisterShelvesChangeListener(() => {
-    void refreshFeed();
+  useRegisterShelvesChangeListener((read) => {
+    void refreshFeed(read);
   });
 
   // Suggestions follow the typed query once it has two characters, and not

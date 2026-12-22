@@ -80971,7 +80971,7 @@
               "string",
               "null"
             ],
-            "description": "Present with a value sets the language; present as `null` clears\nit to the browser's; left out leaves it unchanged.",
+            "description": "Language of catalog search and the Discover shelves. Present with a\nvalue (a code, or `__all__` for every language) sets it; present as\n`null` clears it, so search uses the browser's and the shelves the\nlanguages of the caller's books; left out leaves it unchanged.",
             "example": "de"
           },
           "discover_excluded_sources": {
@@ -84739,7 +84739,7 @@
               "string",
               "null"
             ],
-            "description": "`null` = use browser language on the client.",
+            "description": "Language of catalog search and the Discover shelves (`en`), or\n`__all__` for every language. `null` = the browser's language in\nsearch, and the languages of the caller's books on the shelves.",
             "example": "en"
           },
           "discover_excluded_sources": {

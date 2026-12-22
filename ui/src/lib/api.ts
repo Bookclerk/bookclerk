@@ -2391,7 +2391,10 @@ export interface UserPreferences {
   disabled_shelves: string[];
   discover_sort: CatalogSearchSort;
   discover_sort_dir: "asc" | "desc";
-  /** `null` / omitted = browser language; `__all__` = no hard filter. */
+  /**
+   * For search and the Discover shelves. `null` / omitted = browser language in
+   * search and the listened-to languages on the shelves; `__all__` = no filter.
+   */
   discover_language: string | null;
   /** Store ids hidden in Discover. Empty = all sources including future. */
   discover_excluded_sources: string[];

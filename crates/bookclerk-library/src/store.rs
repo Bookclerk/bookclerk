@@ -6752,6 +6752,9 @@ impl LibraryStore {
 
     /// Insert or replace preferences for a subject (operator or portal identity).
     ///
+    /// A new Discover language moves the subject's taste input revision,
+    /// so their stored shelves are ranked again.
+    ///
     /// # Errors
     ///
     /// Returns an error when the operation fails.
@@ -6786,6 +6789,8 @@ impl LibraryStore {
             .one(&self.db)
             .await
             .map_err(LibraryError::Orm)?;
+        let language_moved =
+            existing.as_ref().and_then(|p| p.discover_language.as_ref()) != language.as_ref();
         let model = if let Some(existing) = existing {
             let mut am: user_preferences::ActiveModel = existing.clone().into();
             if identity_id.is_some() {
@@ -6818,6 +6823,10 @@ impl LibraryStore {
             };
             am.insert(&self.db).await.map_err(LibraryError::Orm)?
         };
+        if language_moved {
+            self.bump_taste_inputs(taste_inputs::TasteInputKey::Subject(subject_key))
+                .await?;
+        }
         Ok(map_user_preferences(model))
     }
 }

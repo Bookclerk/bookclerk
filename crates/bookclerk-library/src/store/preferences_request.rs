@@ -32,8 +32,10 @@ pub struct PatchPreferencesBody {
     /// Replacement Discover sort direction when set.
     #[schema(example = "desc")]
     pub discover_sort_dir: Option<String>,
-    /// Present with a value sets the language; present as `null` clears
-    /// it to the browser's; left out leaves it unchanged.
+    /// Language of catalog search and the Discover shelves. Present with a
+    /// value (a code, or `__all__` for every language) sets it; present as
+    /// `null` clears it, so search uses the browser's and the shelves the
+    /// languages of the caller's books; left out leaves it unchanged.
     #[schema(example = "de")]
     pub discover_language: Option<Option<String>>,
     /// Replacement excluded-store list when set.

@@ -45,8 +45,13 @@ your library owns yet. The more you rate and finish, the better they get.
 Rows only suggest books in the languages you listen in: the ones you finished
 or liked a book in, and the ones a good part of your library is in. A single
 book in another language that you haven't finished doesn't add its language.
-When none of your books says its language, rows use English. A book whose store
-does not give its language can still appear.
+When none of your books says its language, rows use English.
+
+To choose the language yourself, open **Preferences** in the top bar and set
+**Preferred language**. Rows and search then keep to that language, or to none
+with **All languages**. Your wishes stay in their row whatever their language,
+and a book whose store does not give its language can still appear.
+
 Until you have a few books or listens of your own, your household's library
 shapes your rows too.
 

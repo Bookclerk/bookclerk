@@ -1432,7 +1432,7 @@ reads and moves the same rows.
 
 | Revision | Moves with | Checked |
 | --- | --- | --- |
-| The subject's (`user:7`) | A work left out or taken back, the library setting, an axis renamed or weighed, the choices reset or forgotten | In the activating statement, when a feed is stored, and on each read |
+| The subject's (`user:7`) | A work left out or taken back, the library setting, an axis renamed or weighed, the choices reset or forgotten, another preferred language | In the activating statement, when a feed is stored, and on each read |
 | `*scope` | A patron's visibility rules, a membership or a role change | The same |
 | `*evidence` | A finish (marked by hand or by the player reaching the end), a rating, a tag, a wish, a change to the series, genres or synopsis a store gave for a wish, listening, a store account linked or unlinked | The same |
 | `*held` | A held work's title record added, removed or changed ([the held works' titles](#the-held-works-titles)); a refresh that finds the same checksum moves nothing | By readers of the taste |
@@ -1462,7 +1462,7 @@ the next ranking, and its digest is compared again at step 2.
 > store account's sign-in and a patron scope. A write that is a single
 > statement on the store connection or a named operation (a listening
 > batch, a wish and its store details, an account link, a role change,
-> a work vector, a metadata fill) moves it right after it commits. A build between the
+> a preferred language, a work vector, a metadata fill) moves it right after it commits. A build between the
 > two can publish a taste from before the write; the revision then marks
 > it as such and the next ranking builds it again. A scan's own writes
 > move the `library` revision when its job ends.
@@ -2087,8 +2087,11 @@ Candidates are **unowned** storefront hits (plus open wishlist items), scored by
 7. Purchase hints resolved at view time (see below)
 
 Before scoring, a candidate in a language the reader does not listen in is
-dropped (`retain_reader_languages` in `bookclerk-discover`). The reader's
-languages (`reader_languages`) come from the taste books (the subject's own,
+dropped (`retain_reader_languages` in `bookclerk-discover`). When the
+person chose a **Preferred language** in Preferences (`discover_language`),
+that language is the only one, and **All languages** (`__all__`) drops
+nothing. With the browser default (`null`), the reader's languages
+(`reader_languages`) come from the taste books (the subject's own,
 with the household's blended in while those are few). A language counts when:
 
 - the reader finished a book in it, or rated one three stars or more (a
@@ -2099,9 +2102,13 @@ with the household's blended in while those are few). A language counts when:
 
 So one edition nobody started, such as a title included with a subscription,
 does not open the shelves to its language. When no taste book has a language,
-the default preferred language (`en`) is used. The preferred language set for
-search does not change these shelves. A stored taste keeps the languages, and
-`RANKING_POLICY_VERSION` covers the rule.
+the default preferred language (`en`) is used; the server does not know the
+browser's language when it ranks. Open wishes stay whatever their language.
+
+A stored taste keeps the languages. A new choice moves the person's
+[input revision](#input-revisions), so the next ranking builds the taste
+again, and the web app asks for the new shelves as soon as it is saved.
+Titles fetched before are filtered again; stores are not asked in a language.
 
 A candidate whose store gave no language, or one `normalize_language` does not
 recognize, stays, as in catalog search, so a store's related titles should carry their language.
@@ -2855,8 +2862,9 @@ as before, when:
   the search box, which are asked for while the person types.
 
 Per-user Discover defaults live on `GET`/`PATCH /api/preferences`:
-`discover_sort`, `discover_sort_dir`, `discover_language` (`null` = browser
-language), `discover_excluded_sources` (empty = all stores including future; the
+`discover_sort`, `discover_sort_dir`, `discover_language` (the language of
+search and the shelves; `null` = the browser's in search and the
+[reader's](#recommendation-ranking) on the shelves), `discover_excluded_sources` (empty = all stores including future; the
 shelves of a listed store's feeds are hidden with it),
 `taste_chart` (how [My Taste](#my-taste) draws the taste: `treemap`, the
 default, `sunburst` or `bubbles`).
