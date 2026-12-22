@@ -257,6 +257,11 @@ understands it can group the lines without extra setup.
   player stream are filed under it. The long-lived cover and tag
   workers serve many jobs, so their stderr goes to a service trace of its
   own (`media.cover_worker.stderr`, `media.tag_worker.stderr`). Paths are left out, since they can name a book.
+- **Store downloads.** Each book a store's plugin fetches runs in a
+  `store.download` span (with `plugin` and `outcome`, and `bytes` and
+  `format` once it finished) inside the plugin call. It ends with the
+  last byte, before an archive is unpacked, and feeds the
+  [download metrics](observability.md#store-downloads).
 - **Following a request.** Every response from the daemon names its
   trace in a `traceparent` header (for example
   `00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01`; the second

@@ -76,6 +76,19 @@ struct Manifest {
     files: BTreeMap<String, Held>,
 }
 
+/// What one finished drain brought in.
+#[derive(Debug)]
+pub(crate) struct Drained {
+    /// Each file's final path, by key.
+    pub(crate) paths: BTreeMap<String, PathBuf>,
+    /// Bytes that arrived in this drain, across files; the bytes a resumed
+    /// file already held are not counted.
+    pub(crate) received: u64,
+    /// The download's format, from
+    /// [`download_format`](super::store_download::download_format).
+    pub(crate) format: &'static str,
+}
+
 /// Where one `fetchTitle` drains its files, and what bounds the drain.
 #[derive(Debug, Clone)]
 pub(crate) struct FetchDrain {
@@ -233,6 +246,10 @@ impl FetchDrain {
     /// * `resume` - The entries [`Self::prepare`] returned and the guest was
     ///   sent.
     ///
+    /// # Returns
+    ///
+    /// Where each file is, how many bytes arrived and in which format.
+    ///
     /// # Errors
     ///
     /// * `cancelled` when the acquire's cancel flag is set; one set before
@@ -252,7 +269,7 @@ impl FetchDrain {
         &self,
         files: &mut [FetchedStream],
         resume: &[FetchResume],
-    ) -> std::result::Result<BTreeMap<String, PathBuf>, PluginError> {
+    ) -> std::result::Result<Drained, PluginError> {
         let mut paths = BTreeMap::new();
         let mut manifest = if self.resumable {
             self.read_manifest()
@@ -299,7 +316,8 @@ impl FetchDrain {
         self.clear_expansions()?;
         // The budget covers what the folder holds (the files being resumed)
         // plus what arrives.
-        let mut written = self.held_bytes();
+        let held = self.held_bytes();
+        let mut written = held;
         let max = self.max_bytes;
         for file in files.iter_mut() {
             self.check_cancel()?;
@@ -339,7 +357,19 @@ impl FetchDrain {
                 Err(DrainFailure::Kept(err)) => return Err(err),
             }
         }
-        Ok(paths)
+        let format = super::store_download::download_format(files.iter().map(|file| {
+            let ext = paths
+                .get(&file.key)
+                .and_then(|path| path.extension())
+                .and_then(|ext| ext.to_str())
+                .and_then(known_extension);
+            (file.role, ext)
+        }));
+        Ok(Drained {
+            paths,
+            received: written.saturating_sub(held),
+            format,
+        })
     }
 
     /// The final path of a fully drained file: as named, or, when no
