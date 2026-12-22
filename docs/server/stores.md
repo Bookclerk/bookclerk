@@ -189,7 +189,8 @@ patron's wishlist, both ways. There is nothing to set up.
 - A book you move to another shelf on the store, such as *Read*, is no
   longer wanted, so its wish goes. A book already on another shelf stays
   there when you wish for it.
-- A book the library gets stays on the store's list.
+- A book the library gets stays on the store's list, also when you remove
+  its wish.
 - Books coming in are matched by their identifiers (ISBN, ASIN and the
   store's own book id), of any edition. A book no identifier places is
   matched by title and authors, as a wish made by hand is.

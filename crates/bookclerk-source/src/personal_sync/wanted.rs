@@ -16,7 +16,10 @@ use bookclerk_plugin_abi::{
     PersonalWriteStatus, ReadingStatus, WantedTitle, MAX_PERSONAL_STATE_BATCH,
 };
 
-use super::{library_error, paced, still_on, PersonalSyncSummary, MAX_READ_PAGES};
+use super::{
+    library_error, paced, still_on, wait_out, PersonalSyncSummary, MAX_PACED_RETRIES,
+    MAX_READ_PAGES,
+};
 use crate::{ContentSource, PersonalStateQuery, PersonalStateSupport, Result, SourceError};
 
 /// Most pages of a want-to-read list one sync follows (at most
@@ -312,8 +315,9 @@ impl WantedSync<'_> {
     }
 
     /// Carries the patron's own changes to the store: cancelled wishes come
-    /// off its list and new ones go on it. Does nothing for a store that
-    /// takes no shelf.
+    /// off its list and new ones go on it. A cancelled wish for a work the
+    /// library holds leaves the store's list as it is. Does nothing for a
+    /// store that takes no shelf.
     ///
     /// # Arguments
     ///
@@ -336,7 +340,7 @@ impl WantedSync<'_> {
         }
         // Read anew: the first half of the run changed them.
         let links = self.links().await?;
-        let mut taken_back: Vec<(&String, Option<u64>)> = Vec::new();
+        let mut cancelled: Vec<(&String, &String, Option<u64>)> = Vec::new();
         let mut never_listed = Vec::new();
         for (store_ref, link) in &links {
             let LinkedWish::Cancelled {
@@ -349,12 +353,28 @@ impl WantedSync<'_> {
                 continue;
             }
             if link.listed {
-                taken_back.push((store_ref, *at_ms));
+                cancelled.push((store_ref, of, *at_ms));
             } else {
                 never_listed.push(store_ref.clone());
             }
         }
         self.forget(&never_listed).await?;
+        let works: Vec<String> = cancelled.iter().map(|(_, of, _)| (*of).clone()).collect();
+        let held = self
+            .library
+            .held_works(&works)
+            .await
+            .map_err(library_error)?;
+        let mut taken_back: Vec<(&String, Option<u64>)> = Vec::new();
+        for (store_ref, of, at_ms) in cancelled {
+            if held.contains(of) {
+                // From now on an entry that made no wish, so it is not
+                // taken off either once the library no longer holds it.
+                self.record(store_ref, None, true).await?;
+            } else {
+                taken_back.push((store_ref, at_ms));
+            }
+        }
         for part in taken_back.chunks(MAX_PERSONAL_STATE_BATCH) {
             if !self.take_off(part, listed, summary).await? {
                 return Ok(false);
@@ -530,7 +550,9 @@ impl WantedSync<'_> {
         )))
     }
 
-    /// Sends shelf changes and records each outcome.
+    /// Sends shelf changes and records each outcome. When the store stops
+    /// part-way to slow the sync down, what it did not save is sent again
+    /// after the wait it named, as `send_batch` does.
     ///
     /// # Arguments
     ///
@@ -554,52 +576,71 @@ impl WantedSync<'_> {
         summary: &mut PersonalSyncSummary,
         wish_of: impl Fn(&str) -> Option<&'w str>,
     ) -> Result<bool> {
-        if changes.is_empty() {
-            return Ok(true);
-        }
-        if !self.still_on().await? {
-            return Ok(false);
-        }
-        let reply = paced(|| {
-            self.source
-                .write_personal_state(self.scope, self.account_id, changes)
-        })
-        .await?;
-        let outcomes: HashMap<&str, PersonalWriteStatus> = reply
-            .outcomes
-            .iter()
-            .map(|outcome| (outcome.product_id.as_str(), outcome.status))
-            .collect();
         summary.pushed += changes.len();
-        for change in changes {
-            let product_id = change.entry.product_id.as_str();
-            let store_ref = change.entry.store_ref.as_deref().unwrap_or_default();
-            let wish = wish_of(product_id);
-            match outcomes
-                .get(product_id)
-                .copied()
-                .unwrap_or(PersonalWriteStatus::Unknown)
-            {
-                PersonalWriteStatus::Applied => {
-                    summary.applied += 1;
-                    match wish {
-                        Some(uuid) => self.record(store_ref, Some(uuid), true).await?,
-                        None => self.forget(&[store_ref.to_owned()]).await?,
+        let mut left = changes.to_vec();
+        let mut waits = 0;
+        while !left.is_empty() {
+            if !self.still_on().await? {
+                return Ok(false);
+            }
+            let reply = paced(|| {
+                self.source
+                    .write_personal_state(self.scope, self.account_id, &left)
+            })
+            .await?;
+            let outcomes: HashMap<&str, PersonalWriteStatus> = reply
+                .outcomes
+                .iter()
+                .map(|outcome| (outcome.product_id.as_str(), outcome.status))
+                .collect();
+            let sent = left.len();
+            let mut unsaved = Vec::new();
+            for change in left {
+                let product_id = change.entry.product_id.as_str();
+                let store_ref = change.entry.store_ref.as_deref().unwrap_or_default();
+                let wish = wish_of(product_id);
+                match outcomes
+                    .get(product_id)
+                    .copied()
+                    .unwrap_or(PersonalWriteStatus::Unknown)
+                {
+                    PersonalWriteStatus::Applied => {
+                        summary.applied += 1;
+                        match wish {
+                            Some(uuid) => self.record(store_ref, Some(uuid), true).await?,
+                            None => self.forget(&[store_ref.to_owned()]).await?,
+                        }
+                    }
+                    // Not sent again until the patron changes the wish: a
+                    // title the store keeps listed stands for no wish from
+                    // now on.
+                    PersonalWriteStatus::Refused => {
+                        summary.refused += 1;
+                        self.record(store_ref, wish, wish.is_none()).await?;
+                    }
+                    PersonalWriteStatus::Failed | PersonalWriteStatus::Unknown => {
+                        unsaved.push(change);
                     }
                 }
-                // Not sent again until the patron changes the wish: a title
-                // the store keeps listed stands for no wish from now on.
-                PersonalWriteStatus::Refused => {
-                    summary.refused += 1;
-                    self.record(store_ref, wish, wish.is_none()).await?;
+            }
+            if unsaved.len() < sent {
+                waits = 0;
+            }
+            match reply.stop {
+                Some(SourceError::RateLimited(wait))
+                    if !unsaved.is_empty() && waits < MAX_PACED_RETRIES =>
+                {
+                    waits += 1;
+                    wait_out(wait, waits).await;
+                    left = unsaved;
                 }
-                PersonalWriteStatus::Failed | PersonalWriteStatus::Unknown => summary.failed += 1,
+                stop => {
+                    summary.failed += unsaved.len();
+                    return stop.map_or(Ok(true), Err);
+                }
             }
         }
-        match reply.stop {
-            Some(stop) => Err(stop),
-            None => Ok(true),
-        }
+        Ok(true)
     }
 }
 

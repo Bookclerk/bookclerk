@@ -251,7 +251,8 @@ Constraints:
       cancelled wish takes the title off only while it is still on *want to
       read*. A wish is matched by identifiers alone, never by title, since a
       wrong guess would change the patron's account. Wishes for books the
-      library holds are not sent.
+      library holds are not sent, and taking such a wish back clears the
+      wishlist alone.
     - *Both sides changed.* A cancelled wish carries its time and the store
       reports when the shelf changed; when the store's is later the title is
       wished for again, else it comes off the list. A title that is gone

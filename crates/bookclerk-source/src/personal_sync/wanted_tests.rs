@@ -41,6 +41,8 @@ struct Tracker {
     answer: Mutex<Option<PersonalWriteStatus>>,
     /// Stop the next write after this many changes.
     stop_after: Mutex<Option<usize>>,
+    /// That stop asks the sync to slow down.
+    slow_down: Mutex<bool>,
     /// Every shelf written, as `(book, shelf)`.
     writes: Mutex<Vec<(String, ReadingStatus)>>,
 }
@@ -181,7 +183,13 @@ impl ContentSource for Tracker {
         }
         Ok(PersonalWriteReply {
             outcomes,
-            stop: stop_after.map(|_| SourceError::Api("the tracker stopped".into())),
+            stop: stop_after.map(|_| {
+                if *self.slow_down.lock().unwrap() {
+                    SourceError::RateLimited(Some(std::time::Duration::from_millis(1)))
+                } else {
+                    SourceError::Api("the tracker stopped".into())
+                }
+            }),
         })
     }
 
@@ -337,6 +345,20 @@ impl Setup {
         self.wishes().await.into_iter().map(|w| w.title).collect()
     }
 
+    /// Puts book 1, which Riley wishes for, in the library.
+    async fn acquire_book_one(&self) {
+        self.store
+            .upsert_account("audible", "riley-acct", "us", None, true, "audible")
+            .await
+            .unwrap();
+        let mut book = NewBook::minimal("B0TRACK001", "riley-acct", "us", "Book 1");
+        book.length_minutes = Some(600);
+        self.store.upsert_book(&book).await.unwrap();
+        let work = self.wishes().await[0].work_id.clone();
+        let held = self.store.held_works(&[work]).await.unwrap();
+        assert_eq!(held.len(), 1);
+    }
+
     /// Takes back the wish for "Book `n`" here.
     async fn unwish(&self, n: usize) -> TitleRequestRecord {
         let title = format!("Book {n}");
@@ -446,22 +468,29 @@ async fn an_acquired_book_stays_on_the_list() {
     let s = Setup::new().await;
     s.wish(1).await;
     s.sync().await;
-    s.store
-        .upsert_account("audible", "riley-acct", "us", None, true, "audible")
-        .await
-        .unwrap();
-    let mut book = NewBook::minimal("B0TRACK001", "riley-acct", "us", "Book 1");
-    book.length_minutes = Some(600);
-    s.store.upsert_book(&book).await.unwrap();
-    let work = s.wishes().await[0].work_id.clone();
-    let held = s.store.held_works(&[work]).await.unwrap();
-    assert_eq!(held.len(), 1);
+    s.acquire_book_one().await;
     let synced = s.sync().await;
     assert_eq!((synced.pushed, synced.unwished), (0, 0));
     assert_eq!(s.tracker.wanted(), ["1"]);
     s.tracker.shelve("1", Some(ReadingStatus::Read), 6);
     assert_eq!(s.sync().await.unwished, 0);
     assert_eq!(s.titles().await, ["Book 1"]);
+}
+
+/// Taking back the wish for a book the library acquired clears the wishlist
+/// and leaves the book on the store's list.
+#[tokio::test]
+async fn an_acquired_books_wish_is_taken_back_here_alone() {
+    let s = Setup::new().await;
+    s.wish(1).await;
+    s.sync().await;
+    s.acquire_book_one().await;
+    s.unwish(1).await;
+    assert_eq!(s.sync().await.pushed, 0);
+    let again = s.sync().await;
+    assert_eq!((again.pushed, again.wished), (0, 0));
+    assert!(s.titles().await.is_empty());
+    assert_eq!(s.tracker.wanted(), ["1"]);
 }
 
 /// A title the store's list leaves out, though it is still on the shelf,
@@ -548,6 +577,21 @@ async fn a_stop_part_way_keeps_the_answers() {
     assert!(s.try_sync(None).await.is_err());
     assert_eq!(s.tracker.wanted().len(), 1);
     assert_eq!(s.sync().await.applied, 1);
+    assert_eq!(s.tracker.wanted(), ["1", "2"]);
+    assert_eq!(s.tracker.writes.lock().unwrap().len(), 2);
+}
+
+/// A store that asks the sync to slow down part-way gets the rest in the
+/// same run, and nothing twice.
+#[tokio::test]
+async fn a_slow_down_part_way_sends_the_rest_after_the_wait() {
+    let s = Setup::new().await;
+    s.wish(1).await;
+    s.wish(2).await;
+    *s.tracker.stop_after.lock().unwrap() = Some(1);
+    *s.tracker.slow_down.lock().unwrap() = true;
+    let synced = s.sync().await;
+    assert_eq!((synced.pushed, synced.applied, synced.failed), (2, 2, 0));
     assert_eq!(s.tracker.wanted(), ["1", "2"]);
     assert_eq!(s.tracker.writes.lock().unwrap().len(), 2);
 }
