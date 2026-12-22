@@ -1132,6 +1132,8 @@ pub async fn post_join_callback(
     let auth = state.auth_snapshot().await;
     let elevated = crate::auth::resolve_operator_session(&state, &auth, &headers)
         .await
+        .ok()
+        .flatten()
         .and_then(|session| session.elevated_from_user_id);
     let bound = bookclerk_node_client::bind_join_person(&store, elevated, &redeemed).await;
     if let Some(person) = bound {

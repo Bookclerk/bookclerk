@@ -86,6 +86,7 @@ fn store_error(route: &str, err: LibraryError) -> TagError {
 #[utoipa::path(
     get,
     path = "/api/library/works/{id}/tags",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::ADMINISTRATORS_RULE))),
     params(("id" = String, Path, description = "A top-level work id.")),
     responses(
         (status = 200, description = "The work's tags.", body = WorkTagsJson),
@@ -117,6 +118,7 @@ pub(crate) async fn get_work_tags(
 #[utoipa::path(
     put,
     path = "/api/library/works/{id}/tags",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::SWITCHED_ADMINISTRATORS_RULE))),
     params(("id" = String, Path, description = "A top-level work id.")),
     request_body = WorkTagsBody,
     responses(

@@ -2,6 +2,7 @@ import { normalizeThemePreference, type ThemePreference } from "@/lib/theme";
 import { coversSettled } from "@/lib/coverLoads";
 import { createLookupBatcher } from "@/lib/lookupBatcher";
 import { clearLookupCaches, createLookupCache, lookupGeneration } from "@/lib/lookupCache";
+import { announceSessionChange } from "@/lib/sessionSync";
 import { parseInboxPage, type InboxPageView } from "@/lib/notifications";
 import { languageName } from "@/lib/recording";
 
@@ -1075,6 +1076,7 @@ export async function logout(): Promise<void> {
   if (!res.ok) {
     throw new ApiError(res.status, `Sign-out failed (${res.status})`);
   }
+  announceSessionChange("identity");
 }
 
 /**
@@ -1091,6 +1093,7 @@ export async function elevate(password: string): Promise<void> {
     body: JSON.stringify({ password }),
   });
   await parseJson(res);
+  announceSessionChange("elevation");
 }
 
 /**
@@ -1106,6 +1109,7 @@ export async function endElevation(): Promise<void> {
     body: "{}",
   });
   await parseJson(res);
+  announceSessionChange("elevation");
 }
 
 /** Alias used by Settings RBAC controls. */
@@ -1513,6 +1517,7 @@ export async function passkeyElevateFinish(body: {
     body: JSON.stringify(body),
   });
   await parseJson(res);
+  announceSessionChange("elevation");
 }
 
 /**
@@ -1532,6 +1537,7 @@ export async function startImpersonate(userId: number): Promise<void> {
       body: JSON.stringify({ user_id: userId }),
     });
     await parseJson(res);
+    announceSessionChange("identity");
   });
 }
 
@@ -1551,6 +1557,7 @@ export async function stopImpersonate(): Promise<void> {
       body: "{}",
     });
     await parseJson(res);
+    announceSessionChange("identity");
   });
 }
 
@@ -4115,12 +4122,13 @@ export async function portalLogout(): Promise<void> {
   // again once the library answers (see `logout`).
   clearLookupCaches();
   try {
-    await fetch("/api/portal/logout", {
+    const res = await fetch("/api/portal/logout", {
       method: "POST",
       credentials: "include",
       headers: { "Content-Type": "application/json" },
       body: "{}",
     });
+    if (res.ok) announceSessionChange("identity");
   } finally {
     clearLookupCaches();
   }
@@ -4326,6 +4334,18 @@ async function changeIdentity<T>(change: () => Promise<T>): Promise<T> {
       }
     }
   }
+}
+
+/**
+ * Leaves an identity that another tab already changed: forgets the prices
+ * looked up for it and ends the work registered with {@link beforeSignOut},
+ * so a book it was playing here stops.
+ *
+ * @returns Resolves when that work settled or its wait ran out.
+ */
+export async function leaveIdentity(): Promise<void> {
+  clearLookupCaches();
+  await changeIdentity(() => Promise.resolve());
 }
 
 /**

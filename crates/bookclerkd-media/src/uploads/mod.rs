@@ -837,6 +837,7 @@ pub struct ReviewPage {
 #[utoipa::path(
     get,
     path = "/api/uploads/review",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::ADMINISTRATORS_RULE))),
     params(ReviewQuery),
     responses(
         (status = 200, description = "One page of books to review.", body = ReviewPage),

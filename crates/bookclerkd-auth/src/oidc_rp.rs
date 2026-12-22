@@ -1150,7 +1150,7 @@ pub async fn list_identities(
 ) -> Result<Json<LinkedIdentitiesResponse>, CallerRefusal> {
     let library = state.library_snapshot().await;
     let identity = require_portal_identity(&library, &headers).await?;
-    let (_, _, user, _) = resolve_portal_caller_identity(&library, &identity).await;
+    let (_, _, user, _) = resolve_portal_caller_identity(&library, &identity).await?;
     let user = user.ok_or(StatusCode::UNAUTHORIZED)?;
     let rows = library
         .list_portal_identities_for_user(user.id)
@@ -1275,8 +1275,12 @@ pub async fn elevate_start(
     Query(q): Query<ProviderQuery>,
 ) -> Result<Response, CallerRefusal> {
     let library = state.library_snapshot().await;
-    let identity = match require_portal_identity(&library, &headers).await {
-        Ok(identity) => identity,
+    let caller = match require_portal_identity(&library, &headers).await {
+        Ok(identity) => resolve_portal_caller_identity(&library, &identity).await,
+        Err(refusal) => Err(refusal),
+    };
+    let (role, _, user, _) = match caller {
+        Ok(caller) => caller,
         // A browser reaches this route by navigating, so it gets the
         // branded page (with `Retry-After`) rather than a JSON body.
         Err(CallerRefusal::SessionCheckUnavailable)
@@ -1294,7 +1298,6 @@ pub async fn elevate_start(
         }
         Err(refusal) => return Err(refusal),
     };
-    let (role, _, user, _) = resolve_portal_caller_identity(&library, &identity).await;
     if role != "owner" {
         return Err(StatusCode::FORBIDDEN.into());
     }

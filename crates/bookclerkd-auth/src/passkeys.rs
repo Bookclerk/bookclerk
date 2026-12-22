@@ -296,8 +296,8 @@ pub fn normalize_passkey_name(name: Option<&str>) -> String {
 ///
 /// # Errors
 ///
-/// 401 when nobody is signed in, 500 when the user cannot be read, and
-/// the session-check 503 when the session could not be checked.
+/// 401 when nobody is signed in or the user is gone, and the session-check
+/// 503 when the session or its user could not be read.
 #[doc(hidden)]
 pub async fn require_user(
     state: &AppState,
@@ -305,14 +305,14 @@ pub async fn require_user(
 ) -> Result<bookclerk_library::UserRecord, CallerRefusal> {
     let library = state.library_snapshot().await;
     let identity = require_portal_identity(&library, headers).await?;
-    let (_, _, user, _) = resolve_portal_caller_identity(&library, &identity).await;
+    let (_, _, user, _) = resolve_portal_caller_identity(&library, &identity).await?;
     let Some(me) = user else {
         return Err(StatusCode::UNAUTHORIZED.into());
     };
     Ok(library
         .get_user(me.id)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| CallerRefusal::SessionCheckUnavailable)?
         .ok_or(StatusCode::UNAUTHORIZED)?)
 }
 

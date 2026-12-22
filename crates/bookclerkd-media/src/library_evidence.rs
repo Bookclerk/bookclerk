@@ -184,6 +184,7 @@ async fn require_edition(
 #[utoipa::path(
     get,
     path = "/api/library/editions/{id}/evidence",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::ADMINISTRATORS_RULE))),
     params(("id" = String, Path, description = "Edition id.")),
     responses(
         (status = 200, description = "The checks and embedded covers.", body = EditionEvidenceJson),
@@ -227,6 +228,7 @@ pub(crate) async fn get_edition_evidence(
 #[utoipa::path(
     get,
     path = "/api/library/evidence/review",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::ADMINISTRATORS_RULE))),
     params(ReviewQuery),
     responses(
         (status = 200, description = "The flagged checks.", body = EvidenceReviewJson),
@@ -258,6 +260,7 @@ pub(crate) async fn get_evidence_review(
 #[utoipa::path(
     post,
     path = "/api/library/editions/{id}/evidence/reviewed",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::ADMINISTRATORS_RULE))),
     params(("id" = String, Path, description = "Edition id.")),
     responses(
         (status = 200, description = "The mismatches were marked.", body = EvidenceReviewedJson),

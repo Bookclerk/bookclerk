@@ -1802,6 +1802,15 @@ says only the session-check refusal carries `Retry-After`. A public route
 whose handler checks the session itself declares a bare `503` that names
 `session_check_unavailable`, and the builder adds the body and the header.
 
+The builder also writes each route's `x-bookclerk-access` sentence from the
+router group it is in. A route whose handler admits fewer callers than its
+group states its own rule, from the constants in
+`crates/bookclerkd-core/src/openapi.rs`:
+
+```rust
+extensions(("x-bookclerk-access" = json!(crate::openapi::ADMINISTRATORS_RULE)))
+```
+
 To see the report locally, start it empty (each test process appends a
 file of its own, so an old run's hits would otherwise stay in it), run
 the daemon's tests and the script:

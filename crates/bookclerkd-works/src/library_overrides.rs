@@ -164,6 +164,7 @@ fn not_found(kind: EntityKind, id: &str) -> OverrideError {
 #[utoipa::path(
     put,
     path = "/api/library/listings/{id}/pin",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::SWITCHED_ADMINISTRATORS_RULE))),
     params(("id" = String, Path, description = "Listing id.")),
     request_body = PinBody,
     responses(
@@ -207,6 +208,7 @@ pub(crate) async fn put_listing_pin(
 #[utoipa::path(
     delete,
     path = "/api/library/listings/{id}/pin",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::SWITCHED_ADMINISTRATORS_RULE))),
     params(("id" = String, Path, description = "Listing id.")),
     responses(
         (status = 204, description = "The pin is removed."),
@@ -243,6 +245,7 @@ pub(crate) async fn delete_listing_pin(
 #[utoipa::path(
     get,
     path = "/api/library/conflicts",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::ADMINISTRATORS_RULE))),
     params(ConflictQuery),
     responses(
         (status = 200, description = "One page of conflicts.", body = ConflictPage),
@@ -311,6 +314,7 @@ pub struct SplitJson {
 #[utoipa::path(
     post,
     path = "/api/library/works/{id}/split",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::SWITCHED_ADMINISTRATORS_RULE))),
     params(("id" = String, Path, description = "Work id.")),
     request_body = WorkSplitBody,
     responses(

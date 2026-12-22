@@ -1766,6 +1766,75 @@ for (const p of PAGES) {
   }
 }
 
+for (const change of ["a sign-out", "an ended elevation"] as const) {
+  test(`${change} that leaves nobody signed in takes the other tabs to the sign-in page`, async ({
+    page,
+    context,
+  }, testInfo) => {
+    // The phone's header keeps Sign out inside its menu.
+    const signedIn = testInfo.project.name === "phone" ? "Open menu" : "Sign out";
+    const other = await context.newPage();
+    let signedOut = false;
+    for (const tab of [page, other]) {
+      await serveSamples(tab, "owner");
+      let dropped = false;
+      await tab.route("**/api/auth/me", async (route) => {
+        if (!signedOut) return route.fallback();
+        // A connection that drops is asked again, not taken as an answer.
+        if (!dropped) {
+          dropped = true;
+          return route.abort();
+        }
+        const me = answer("signed-out", "GET", "/api/auth/me", null);
+        await route.fulfill({ status: me?.status ?? 200, json: me?.json });
+      });
+      await tab.route("**/api/portal/logout", async (route) => {
+        signedOut = true;
+        await route.fulfill({ json: { ok: true } });
+      });
+      await tab.goto(APP_ORIGIN + "/wishlist");
+      await expect(tab.getByRole("button", { name: signedIn })).toBeVisible();
+    }
+    if (change === "an ended elevation") {
+      // What `endElevation` sends once the library has ended it.
+      signedOut = true;
+      await page.evaluate(() => new BroadcastChannel("bookclerk.session").postMessage("elevation"));
+    } else {
+      await page.getByRole("button", { name: signedIn }).click();
+    }
+    if (change === "a sign-out" && signedIn !== "Sign out")
+      await page.getByRole("button", { name: "Sign out" }).click();
+    for (const tab of [page, other]) {
+      await expect(tab.getByRole("button", { name: signedIn })).toHaveCount(0);
+      await expect(tab.getByLabel("Password", { exact: true })).toBeVisible();
+    }
+  });
+}
+
+test("an older session check cannot undo a newer elevation change", async ({ page }) => {
+  await serveSamples(page, "owner");
+  await page.goto(APP_ORIGIN + "/wishlist");
+  const signedIn = page.getByRole("button", { name: /^(Sign out|Open menu)$/ });
+  await expect(signedIn.first()).toBeVisible();
+  const held: Route[] = [];
+  await page.route("**/api/auth/me", (route) => {
+    held.push(route);
+  });
+  await page.evaluate(() => {
+    const other = new BroadcastChannel("bookclerk.session");
+    other.postMessage("elevation");
+    other.postMessage("elevation");
+  });
+  await expect.poll(() => held.length).toBe(2);
+  // The newer check answers first; the older one says nobody is signed in.
+  await held[1].fallback();
+  await page.waitForTimeout(300);
+  const stale = answer("signed-out", "GET", "/api/auth/me", null);
+  await held[0].fulfill({ status: stale?.status ?? 200, json: stale?.json });
+  await page.waitForTimeout(300);
+  await expect(signedIn.first()).toBeVisible();
+});
+
 test("an Owner retries a failed linked read and reconciles even on a healthy socket", async ({
   page,
 }) => {

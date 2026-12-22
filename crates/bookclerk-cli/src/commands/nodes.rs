@@ -203,10 +203,7 @@ async fn invite_origin(config: &Config, store: &bookclerk_library::LibraryStore)
     };
     match configured.or(ingress) {
         Some(origin) => (origin.trim_end_matches('/').to_string(), true),
-        None => (
-            format!("http://localhost:{}", config.daemon.listen.ui_port()),
-            false,
-        ),
+        None => (config.daemon.listen.localhost_origin(), false),
     }
 }
 
@@ -694,8 +691,8 @@ mod tests {
     use bookclerk_library::{LibraryStore, UserRole};
 
     use super::{
-        cache_line, heartbeat_lines, invite_spki_pin, parse_ttl, relationship_text, resolve_user,
-        NodeKind,
+        cache_line, heartbeat_lines, invite_origin, invite_spki_pin, parse_ttl, relationship_text,
+        resolve_user, NodeKind,
     };
 
     #[test]
@@ -804,6 +801,21 @@ mod tests {
         // Other modes carry no pin and need none.
         std::fs::write(&config_path, "").unwrap();
         assert_eq!(invite_spki_pin(&load()).unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn invites_without_an_origin_name_the_loopback_binds_port() {
+        let store = LibraryStore::from_connection(
+            bookclerk_plugin_database_sqlite::open_memory()
+                .await
+                .expect("sqlite memory"),
+        );
+        let mut config = bookclerk_config::Config::default();
+        config.daemon.listen = "192.168.1.5:9000,127.0.0.1:8787".into();
+        assert_eq!(
+            invite_origin(&config, &store).await,
+            ("http://localhost:8787".to_string(), false)
+        );
     }
 
     #[tokio::test]
