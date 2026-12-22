@@ -20,7 +20,6 @@ import { ACCESS, installFake, type FakeStore, type Seen } from "./fake-ga.ts";
 
 const personal = await import("../src/personal.ts");
 const {
-  MAX_EXACT_LOOKUPS,
   entryFor,
   outcomeMessage,
   parseBookmark,
@@ -28,7 +27,7 @@ const {
   runtimeMs,
   writePersonalState,
 } = personal;
-const { BOOKMARK_PATH, LINKS_PATH, PRODUCTS_PATH } = await import("../src/client.ts");
+const { BOOKMARK_PATH, PRODUCTS_PATH } = await import("../src/client.ts");
 const { Storefront } = await import("../src/index.ts");
 
 /** The fake of the running test. */
@@ -233,146 +232,6 @@ test("a read by id maps owned products' bookmarks and runtimes", async () => {
   });
   const auth = fake.seen.find((s) => s.path.endsWith(BOOKMARK_PATH))?.headers["authorization"];
   assert.equal(auth, "dev-tok");
-});
-
-/** Bytes of the tag {@link shortTitles} puts before the audio. */
-const TAG_BYTES = 300;
-
-/**
- * An MP3 that starts with a tag and counts its frames.
- *
- * @param durationMs - The length its frame count gives.
- * @returns The file's first bytes.
- */
-function mp3(durationMs: number): Uint8Array<ArrayBuffer> {
-  const file = new Uint8Array(TAG_BYTES + 400);
-  const body = TAG_BYTES - 10;
-  file.set([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, body >> 7, body & 0x7f]);
-  file.set([0xff, 0xfb, 0xd0, 0x64], TAG_BYTES);
-  file.set(new TextEncoder().encode("Info"), TAG_BYTES + 36);
-  const view = new DataView(file.buffer);
-  view.setUint32(TAG_BYTES + 40, 15);
-  view.setUint32(TAG_BYTES + 44, Math.round((durationMs * 44.1) / 1152));
-  return file;
-}
-
-/**
- * A fake with titles listed at 30 minutes, each with a bookmark.
- *
- * @param ids - The titles.
- * @param media - Answers a read of a title's audio file.
- * @returns The fake.
- */
-function shortTitles(ids: string[], media: (seen: Seen) => Response): FakeStore {
-  return installFake((seen: Seen) => {
-    if (seen.path.endsWith(PRODUCTS_PATH)) {
-      return ids.map((id) => ({ Id: id, Type: "owned", "Running Time": "0 hrs 30 mins" }));
-    }
-    if (seen.path.endsWith(BOOKMARK_PATH)) return { bookmark: "1000", timestamp: "5" };
-    if (seen.path.endsWith(LINKS_PATH)) {
-      const id = seen.query.get("product") ?? "";
-      return { Hi: `https://media.ga.test/${id}-hi.mp3`, Lo: `https://media.ga.test/${id}-lo.mp3` };
-    }
-    return media(seen);
-  });
-}
-
-/**
- * Answers a ranged read of a file.
- *
- * @param file - The file.
- * @param seen - The request.
- * @returns The 206.
- */
-function ranged(file: Uint8Array<ArrayBuffer>, seen: Seen): Response {
-  const [, from, to] = /^bytes=(\d+)-(\d+)$/.exec(seen.headers["range"] ?? "") ?? [];
-  const start = Number(from);
-  const part = file.slice(start, Number(to) + 1);
-  return new Response(part, {
-    status: 206,
-    headers: { "content-range": `bytes ${start}-${start + part.length - 1}/${file.length}` },
-  });
-}
-
-/**
- * The runtimes a read of `ids` reports.
- *
- * @param ids - The titles.
- * @returns Runtime by title.
- */
-async function runtimes(ids: string[]): Promise<Record<string, number | undefined>> {
-  const out = await readPersonalState(CONFIG, readParams({ productIds: ids }));
-  return Object.fromEntries(out.entries.map((e) => [e.productId, e.runtimeMs]));
-}
-
-test("a short title's runtime comes from its audio file, looked up once", async () => {
-  fake = shortTitles(["s1"], (seen) => ranged(mp3(1_845_000), seen));
-  // Off the listed 1,800,000 ms by 2.5 percent.
-  const exact = (await runtimes(["s1"]))["s1"] ?? 0;
-  assert.ok(Math.abs(exact - 1_845_000) <= 14, String(exact));
-  const media = fake.seen.filter((s) => s.path.endsWith(".mp3"));
-  assert.deepEqual(
-    media.map((s) => [s.path, s.headers["range"], s.headers["authorization"]]),
-    [
-      ["/s1-lo.mp3", "bytes=0-9", undefined],
-      ["/s1-lo.mp3", `bytes=${TAG_BYTES}-${TAG_BYTES + 63}`, undefined],
-    ],
-  );
-  assert.equal((await runtimes(["s1"]))["s1"], exact);
-  assert.equal(fake.seen.filter((s) => s.path.endsWith(".mp3")).length, 2);
-});
-
-test("a short title keeps the listed runtime when its file gives none that fits", async () => {
-  const answers: Record<string, (seen: Seen) => Response> = {
-    whole: () => new Response(mp3(1_845_000)),
-    shifted: () =>
-      new Response(mp3(1_845_000), { status: 206, headers: { "content-range": "bytes 5-9/700" } }),
-    missing: () => new Response("no", { status: 404 }),
-    other: (seen) => ranged(mp3(2_400_000), seen),
-    unread: (seen) => ranged(new Uint8Array(400), seen),
-    broken: () => {
-      throw new TypeError("connection lost");
-    },
-  };
-  for (const [id, answer] of Object.entries(answers)) {
-    fake = shortTitles([id], answer);
-    assert.equal((await runtimes([id]))[id], 1_800_000, id);
-    fake.restore();
-  }
-});
-
-test("a rate limit from the media server stops the read", async () => {
-  fake = shortTitles(["r1"], () => new Response("slow", { status: 429 }));
-  await assert.rejects(runtimes(["r1"]), { code: "rate_limited" });
-});
-
-test("one read looks up a bounded number of files, and the next the rest", async () => {
-  const ids = Array.from({ length: 50 }, (_, i) => `many${i}`);
-  fake = shortTitles(ids, (seen) => ranged(mp3(1_845_000), seen));
-  const exact = (all: Record<string, number | undefined>): number =>
-    Object.values(all).filter((ms) => ms !== 1_800_000).length;
-  assert.equal(exact(await runtimes(ids)), MAX_EXACT_LOOKUPS);
-  assert.ok(fake.seen.length <= 200, `${fake.seen.length} requests`);
-  assert.equal(exact(await runtimes(ids)), ids.length);
-});
-
-test("a long or unplayed title's file is not read", async () => {
-  fake = installFake((seen) => {
-    if (seen.path.endsWith(PRODUCTS_PATH)) {
-      return [
-        { Id: "long", Type: "owned", "Running Time": "1 hrs 40 mins" },
-        { Id: "unplayed", Type: "owned", "Running Time": "0 hrs 30 mins" },
-      ];
-    }
-    return seen.query.get("product") === "long"
-      ? { bookmark: "1000", timestamp: "5" }
-      : { bookmark: null, timestamp: null };
-  });
-  assert.deepEqual(await runtimes(["long", "unplayed"]), {
-    long: 6_000_000,
-    unplayed: 1_800_000,
-  });
-  assert.ok(fake.paths().every((p) => !p.endsWith(LINKS_PATH)));
 });
 
 test("a product whose bookmark does not read is left out", async () => {

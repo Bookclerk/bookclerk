@@ -145,12 +145,6 @@ the app's streams, since that sign-in is what GraphicAudio keeps it for.
 Its app works out finished books on your phone, and it has no ratings or
 reviews, so those stay in Bookclerk.
 
-GraphicAudio lists how long a title runs in whole minutes. For a title under
-100 minutes that you have started there, Bookclerk also reads the exact
-length from the first bytes of its audio file, so it can tell that your copy
-is the same recording. This is not a download, and it uses no download
-attempt.
-
 ## More stores
 
 Other stores may come later, as plugins. Anyone can write a store plugin;

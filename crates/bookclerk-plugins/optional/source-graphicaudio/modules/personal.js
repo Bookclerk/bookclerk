@@ -14,7 +14,7 @@
 import { MAX_PERSONAL_STATE_BATCH, PluginError, } from "@bookclerk/plugin-sdk/workerd";
 import { AccessClient, isSample } from "./client.js";
 import { accessBaseUrl, hasDeviceToken, readAuth, runningTimeMinutes, } from "./library.js";
-import { asObject, isRateLimited, storeError } from "./util.js";
+import { asObject, storeError } from "./util.js";
 /** The fields GraphicAudio reads and writes: the position only. */
 export const PERSONAL_FIELDS = {
     position: true,
@@ -48,30 +48,6 @@ const MAX_UNIX_SECONDS = 253_402_300_799;
 const MAX_OUTCOME_MESSAGE_BYTES = 1024;
 /** Products looked up at once. */
 const CONCURRENCY = 4;
-/**
- * Listed runtimes below this many milliseconds (100 minutes) are looked up
- * exactly: from here on, the minute a listing may be off is within the 1%
- * the host allows between two runtimes.
- */
-const EXACT_BELOW_MS = 100 * 60_000;
-/**
- * How far an exact runtime may be from the listed one, in milliseconds: the
- * minute lost to rounding, and a second for what an encoder pads.
- */
-const LISTING_SLACK_MS = 61_000;
-/**
- * Most products whose exact runtime one read looks up. Each takes three
- * requests, and the isolate has 200 for one call, which also asks for up to
- * {@link MAX_PERSONAL_STATE_BATCH} bookmarks.
- */
-export const MAX_EXACT_LOOKUPS = 40;
-/** Most exact runtimes kept in memory. */
-const MAX_KEPT_RUNTIMES = 1000;
-/**
- * Exact runtimes this isolate has looked up, in milliseconds, by API origin
- * and product: a recording's length does not change between syncs.
- */
-const exactRuntimes = new Map();
 /** UTF-8 encoding, for byte bounds. */
 const UTF8 = new TextEncoder();
 /**
@@ -143,67 +119,24 @@ export function runtimeMs(product) {
     return ms <= MAX_TIMELINE_MS ? ms : undefined;
 }
 /**
- * Whether a bookmark tells a position. An unplayed product has no bookmark,
- * so a stored 0 with its time is a restart; a 0 without a time tells
- * nothing.
- *
- * @param bookmark - The bookmark, when there is one.
- * @returns True when the host is sent a position.
- */
-function tellsPosition(bookmark) {
-    return bookmark !== undefined && (bookmark.positionMs > 0 || bookmark.atMs > 0);
-}
-/**
- * The runtime to report for a product with a position. The products list
- * rounds to minutes, which for a short title can be more than the 1% the
- * host allows, so a short one's comes from its audio file.
- *
- * @param client - A signed-in client.
- * @param product - The product.
- * @param mayLookUp - Claims one of the read's lookups; false when none is left.
- * @returns The exact runtime for a short title when the file gives one that
- *   fits the listing, else the listed one.
- * @throws `rate_limited` when the store asks to slow down.
- */
-async function reportedRuntimeMs(client, product, mayLookUp) {
-    const listed = runtimeMs(product);
-    if (listed === undefined || listed >= EXACT_BELOW_MS)
-        return listed;
-    const key = `${client.base} ${product.id}`;
-    let exact = exactRuntimes.get(key);
-    if (exact === undefined && mayLookUp()) {
-        try {
-            exact = await client.streamDurationMs(product.id);
-        }
-        catch (err) {
-            // The position is still worth reporting with the listed runtime.
-            if (isRateLimited(err))
-                throw err;
-        }
-        if (exact !== undefined) {
-            if (exactRuntimes.size >= MAX_KEPT_RUNTIMES)
-                exactRuntimes.clear();
-            exactRuntimes.set(key, exact);
-        }
-    }
-    return exact !== undefined && Math.abs(exact - listed) <= LISTING_SLACK_MS ? exact : listed;
-}
-/**
  * One product's state as the host reads it.
  *
  * @param productId - The product.
  * @param bookmark - Its bookmark, when it has one.
- * @param runtime - Its runtime in milliseconds, when known.
+ * @param product - Its products-list row, for the runtime.
  * @param fields - The fields asked.
  * @returns The entry.
  */
-export function entryFor(productId, bookmark, runtime, fields) {
+export function entryFor(productId, bookmark, product, fields) {
     const entry = { productId, finished: "unknown", readingStatus: "none" };
     if (!fields.position)
         return entry;
+    const runtime = runtimeMs(product);
     if (runtime !== undefined)
         entry.runtimeMs = runtime;
-    if (tellsPosition(bookmark)) {
+    // An unplayed product has no bookmark, so a stored 0 with its time is a
+    // restart; a 0 without a time tells nothing.
+    if (bookmark !== undefined && (bookmark.positionMs > 0 || bookmark.atMs > 0)) {
         entry.positionMs = bookmark.positionMs;
         if (bookmark.atMs > 0)
             entry.positionChangedAtUnixMs = bookmark.atMs;
@@ -342,23 +275,12 @@ export async function readPersonalState(config, params) {
             nextCursor = String(offset + MAX_PERSONAL_STATE_BATCH);
         }
     }
-    let lookups = 0;
-    const mayLookUp = () => {
-        if (lookups >= MAX_EXACT_LOOKUPS)
-            return false;
-        lookups += 1;
-        return true;
-    };
     const entries = await pooled(ids, async (id) => {
         const answer = await client.bookmark(id);
         const bookmark = parseBookmark(answer);
         if (bookmarkUnread(answer, bookmark))
             return undefined;
-        const product = owned.get(id);
-        const runtime = product !== undefined && tellsPosition(bookmark)
-            ? await reportedRuntimeMs(client, product, mayLookUp)
-            : runtimeMs(product);
-        return entryFor(id, bookmark, runtime, params.fields);
+        return entryFor(id, bookmark, owned.get(id), params.fields);
     });
     return { entries: entries.filter((e) => e !== undefined), nextCursor, syncToken: "" };
 }

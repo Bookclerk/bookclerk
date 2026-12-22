@@ -48,11 +48,6 @@ path = "magento.js"
 type = "js"
 
 [[modules]]
-name = "mp3.js"
-path = "mp3.js"
-type = "js"
-
-[[modules]]
 name = "personal.js"
 path = "personal.js"
 type = "js"
