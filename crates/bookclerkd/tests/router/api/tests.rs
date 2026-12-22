@@ -989,11 +989,13 @@ async fn consent_test_state(cfg: Config) -> std::sync::Arc<super::AppState> {
     use std::sync::Arc;
     use tokio::sync::{Mutex, Notify, RwLock, Semaphore};
 
-    let library = LibraryStore::from_connection(
-        bookclerk_plugin_database_sqlite::open_memory()
-            .await
-            .expect("sqlite memory"),
-    );
+    let db = bookclerk_plugin_database_sqlite::open_memory()
+        .await
+        .expect("sqlite memory");
+    bookclerk_library::apply_host_schema(&db)
+        .await
+        .expect("schema");
+    let library = LibraryStore::from_connection(db);
     Arc::new(super::AppState {
         config: Arc::new(RwLock::new(cfg)),
         library: Arc::new(RwLock::new(library)),
@@ -1196,6 +1198,128 @@ mode = "deny"
     let Json(again) = approve(None).await.expect("re-approve");
     let body = serde_json::to_value(&again).unwrap();
     assert_eq!(body["existing"]["bucketTargets"], expected, "{body}");
+}
+
+/// Storage plugins whose buckets lead into each other would wait for one
+/// another, so the approval that closes the loop is refused and not stored.
+#[tokio::test]
+async fn plugin_consent_refuses_buckets_that_form_a_loop() {
+    use axum::extract::{Path, Query, State};
+    use axum::response::IntoResponse;
+    use axum::Json;
+    use bookclerk_control_plane::{create_plugin_instance, ConfigActor};
+
+    let files = tempfile::tempdir().unwrap();
+    for id in ["first", "second", "third"] {
+        let root = files.path().join("plugins").join(id);
+        std::fs::create_dir_all(&root).unwrap();
+        let bin = root.join("guest");
+        std::fs::write(&bin, b"#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::write(
+            root.join("plugin.toml"),
+            format!(
+                r#"
+api_version = 3
+id = "{id}"
+version = "0.1.0"
+runtime = "native"
+command = "./guest"
+entrypoints = ["storage"]
+
+[[buckets]]
+binding = "FILES"
+
+[capabilities.network]
+mode = "deny"
+"#
+            ),
+        )
+        .unwrap();
+    }
+    let cfg = Config::load(Some(files.path().to_path_buf()), None).unwrap();
+    let discovered = bookclerk_plugin_host::discover_plugins(&cfg).unwrap();
+    let state = consent_test_state(cfg).await;
+    let library = state.library_snapshot().await;
+    let mut ids = std::collections::BTreeMap::new();
+    for plugin in &discovered {
+        let instance = create_plugin_instance(
+            &library,
+            &ConfigActor::Bootstrap,
+            plugin.plugin_key().canonical(),
+            &format!("The {} one", plugin.manifest.id),
+        )
+        .await
+        .expect("instance");
+        ids.insert(plugin.manifest.id.clone(), instance.id.as_str().to_string());
+    }
+    let map = |plugin: &str, destination: &str| {
+        super::post_plugin_consent(
+            State(state.clone()),
+            Path(plugin.to_string()),
+            Query(super::PluginConsentQuery::default()),
+            Json(super::PluginConsentApproveRequest {
+                approve: true,
+                grant: Some(super::PluginGrantOverride {
+                    bucket_targets: Some(std::collections::BTreeMap::from([(
+                        "FILES".to_string(),
+                        super::BucketTargetView {
+                            destination: ids[destination].clone(),
+                            prefix: "store".into(),
+                        },
+                    )])),
+                    ..super::PluginGrantOverride::default()
+                }),
+                setting_destinations: Vec::new(),
+            }),
+        )
+    };
+    let _ = map("first", "second").await.expect("no loop yet");
+    let refused = map("second", "first")
+        .await
+        .expect_err("the loop is refused")
+        .into_response();
+    assert_eq!(refused.status(), axum::http::StatusCode::CONFLICT);
+    let bytes = axum::body::to_bytes(refused.into_body(), 4096)
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["error"], "bucket_cycle", "{body}");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("The second one → The first one → The second one"),
+        "{body}"
+    );
+    let stored = bookclerk_plugin_host::PluginGrantStore::load(files.path()).unwrap();
+    assert!(
+        stored
+            .grants
+            .iter()
+            .all(|grant| grant.plugin_id != "second"),
+        "a refused grant is not stored"
+    );
+    let _ = map("second", "third")
+        .await
+        .expect("an independent destination is fine");
+
+    // Once the first plugin no longer declares the bucket, its stored
+    // mapping leads nowhere.
+    let manifest = files.path().join("plugins/first/plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        text.replace("[[buckets]]\nbinding = \"FILES\"\n", ""),
+    )
+    .unwrap();
+    let _ = map("second", "first")
+        .await
+        .expect("no loop through a bucket that is gone");
 }
 
 /// Stages a native plugin whose `server_url` setting names a fetch

@@ -37,15 +37,16 @@ This vendored tree is identical to the pinned upstream revision except:
 5. `auth/authfile.rs` unit test `wrong_password_fails` derives its mismatch
    from the literal fixture password at runtime (analyzer hygiene for a
    second hard-coded secret). This is not a security improvement.
-6. RSA private-key blinding (RUSTSEC-2023-0071 / `rsa` 0.9.10). Defense in
-   depth only — not a substitute for a patched `rsa` release:
-   - Widevine `Cdm::parse_license` unwraps `SignedMessage.session_key` with
-     `RsaPrivateKey::decrypt_blinded` (same RSA-OAEP/SHA-1 as `decrypt`).
-   - Audible request signing uses `pkcs1v15::SigningKey::sign_with_rng`.
-     PKCS#1 v1.5 stays deterministic; the RNG is blinding only.
-   - Widevine challenge signing uses `pss::BlindedSigningKey` (SHA-1, salt
-     length = digest length). `pss::SigningKey::sign_with_rng` leaves the
-     private operation unblinded.
+6. `rsa` 0.10 instead of upstream's 0.9, for its constant-time private-key
+   operations (the fix for RUSTSEC-2023-0071, the Marvin attack). It uses
+   the digest-0.11 hashes, so `sha1` is 0.11 and request signing takes
+   SHA-256 from `rsa::sha2`; the rest of the crate stays on digest 0.10.
+   The three private-key operations keep their algorithms, and `rsa`
+   blinds each of them:
+   - Audible request signing: PKCS#1 v1.5 with SHA-256 (deterministic).
+   - Widevine challenge signing: PSS with SHA-1, salt length = digest
+     length.
+   - Widevine session-key unwrap in `Cdm::parse_license`: OAEP with SHA-1.
 7. `downloader` lib tests import `url::Url` (used by the annotation-base
    lockstep test; the type was previously unresolved under `--lib` tests).
 8. `scraper` 0.29 (login-page HTML) and `protox` 0.10 (build-time Widevine
