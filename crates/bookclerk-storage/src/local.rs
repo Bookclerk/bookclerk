@@ -277,7 +277,8 @@ impl LocalFsBackend {
         }
     }
 
-    /// Maps a key to an absolute path, rejecting `..` and escapes above `root`.
+    /// Maps a key to an absolute path, rejecting `..`, escapes above `root`
+    /// and paths through a symbolic link (see [`refuse_links`]).
     fn resolve(&self, key: &str) -> Result<PathBuf> {
         validate_key(key)?;
         let full = self.full_key(key);
@@ -288,6 +289,7 @@ impl LocalFsBackend {
             return Err(StorageError::InvalidKey(key.into()));
         }
         let path = self.root.join(&full);
+        refuse_links(&self.root, &full, key)?;
         let canonical_root = self
             .root
             .canonicalize()
@@ -532,6 +534,44 @@ async fn metadata_if_present(path: &Path) -> Result<Option<std::fs::Metadata>> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(err) => Err(StorageError::Io(err)),
     }
+}
+
+/// Refuses a key whose path below `root` passes through or ends at a symbolic
+/// link (or a Windows junction), wherever the link points.
+///
+/// A key names the file at its own path. Following a link would let a key
+/// under one folder read, replace or delete a file in another, which a caller
+/// confined to a folder (a plugin's bucket, a destination prefix) must never
+/// reach, and listings leave links out anyway. `root` itself may be reached
+/// through links; it is resolved when the backend is built.
+///
+/// # Arguments
+///
+/// * `root` - The canonical storage root.
+/// * `full` - The key with the storage prefix, already free of `..`.
+/// * `key` - The caller's key, for the error.
+///
+/// # Errors
+///
+/// Returns [`StorageError::InvalidKey`] when a component is a link, and
+/// the I/O error when one can't be inspected.
+fn refuse_links(root: &Path, full: &str, key: &str) -> Result<()> {
+    let mut path = root.to_path_buf();
+    for part in Path::new(full).components() {
+        path.push(part);
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(StorageError::InvalidKey(format!(
+                    "refusing symlink in key path: {key}"
+                )));
+            }
+            Ok(_) => {}
+            // Nothing below a missing component exists either.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(StorageError::Io(err)),
+        }
+    }
+    Ok(())
 }
 
 /// Rejects empty keys, absolute keys, and any `ParentDir` segment.
@@ -1499,6 +1539,79 @@ mod tests {
         assert!(
             !target.exists(),
             "dangling symlink must not create the outside target"
+        );
+    }
+
+    /// A link inside the root must not let a key in one folder reach a file
+    /// in another, whichever operation asks.
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn keys_through_a_link_inside_the_root_are_refused() {
+        let dir = tempdir().unwrap();
+        let backend = LocalFsBackend::new(dir.path().to_path_buf()).unwrap();
+        for key in ["books/a.m4b", "bucket/own.txt"] {
+            backend
+                .put(key, Bytes::from_static(b"kept"), ObjectMeta::default())
+                .await
+                .unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink("../books", dir.path().join("bucket/dir")).unwrap();
+            symlink("../books/a.m4b", dir.path().join("bucket/file")).unwrap();
+            // A link that stays inside its folder is refused too.
+            symlink("own.txt", dir.path().join("bucket/self")).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::{symlink_dir, symlink_file};
+            symlink_dir(dir.path().join("books"), dir.path().join("bucket/dir")).unwrap();
+            symlink_file(
+                dir.path().join("books/a.m4b"),
+                dir.path().join("bucket/file"),
+            )
+            .unwrap();
+            symlink_file(
+                dir.path().join("bucket/own.txt"),
+                dir.path().join("bucket/self"),
+            )
+            .unwrap();
+        }
+        for key in [
+            "bucket/dir/a.m4b",
+            "bucket/dir/new.m4b",
+            "bucket/file",
+            "bucket/self",
+        ] {
+            let refused = |err: StorageError| {
+                assert!(matches!(err, StorageError::InvalidKey(_)), "{key}: {err}");
+            };
+            refused(backend.head(key).await.unwrap_err());
+            refused(backend.get_stream(key, None).await.map(drop).unwrap_err());
+            refused(
+                backend
+                    .put(key, Bytes::from_static(b"new"), ObjectMeta::default())
+                    .await
+                    .unwrap_err(),
+            );
+            refused(backend.delete(key).await.unwrap_err());
+            refused(backend.copy(key, "bucket/copy").await.unwrap_err());
+            refused(
+                backend
+                    .move_object("bucket/own.txt", key, &MoveOptions::default())
+                    .await
+                    .unwrap_err(),
+            );
+        }
+        assert_eq!(
+            std::fs::read(dir.path().join("books/a.m4b")).unwrap(),
+            b"kept"
+        );
+        assert!(!dir.path().join("books/new.m4b").exists());
+        assert_eq!(
+            std::fs::read(dir.path().join("bucket/own.txt")).unwrap(),
+            b"kept"
         );
     }
 

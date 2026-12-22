@@ -4220,6 +4220,16 @@ pub async fn get_plugin_consent(
     }))
 }
 
+/// What the consent dialog calls a storage destination: its display name,
+/// or its plugin key when it has none.
+fn bucket_instance_label(instance: &bookclerk_control_plane::PluginInstance) -> String {
+    if instance.display_name.is_empty() {
+        instance.plugin_key.clone()
+    } else {
+        instance.display_name.clone()
+    }
+}
+
 /// The storage destinations deployed on this node that `plugin`'s bucket
 /// bindings can be mapped to; empty when it declares no `[[buckets]]`.
 async fn bucket_destination_options(
@@ -4242,13 +4252,8 @@ async fn bucket_destination_options(
             Err(_) => None,
         };
         let label = instance
-            .map(|instance| {
-                if instance.display_name.is_empty() {
-                    instance.plugin_key
-                } else {
-                    instance.display_name
-                }
-            })
+            .as_ref()
+            .map(bucket_instance_label)
             .unwrap_or_else(|| id.clone());
         options.push(BucketDestinationOption { id, label });
     }
@@ -4384,6 +4389,108 @@ pub fn kept_host_file_targets(
         .collect()
 }
 
+/// Why an approval was not stored.
+#[derive(Debug)]
+pub enum ConsentRefusal {
+    /// The generic answer for this status.
+    Status(StatusCode),
+    /// The bucket mappings would lead back to the plugin's own storage.
+    BucketCycle {
+        /// Display names of the instances along the loop, in order; the
+        /// last one leads back to the first.
+        names: Vec<String>,
+    },
+}
+
+impl From<StatusCode> for ConsentRefusal {
+    fn from(status: StatusCode) -> Self {
+        Self::Status(status)
+    }
+}
+
+impl IntoResponse for ConsentRefusal {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Status(status) => status.into_response(),
+            Self::BucketCycle { names } => {
+                let status = StatusCode::CONFLICT;
+                let first = names.first().cloned().unwrap_or_default();
+                let message = format!(
+                    "These bucket mappings form a loop: {} → {first}. Each storage plugin in it \
+                     would wait for the next one. Choose another destination for one of them.",
+                    names.join(" → "),
+                );
+                (
+                    status,
+                    Json(crate::http_error::ErrorJson::new(
+                        status,
+                        "bucket_cycle",
+                        message,
+                    )),
+                )
+                    .into_response()
+            }
+        }
+    }
+}
+
+/// Refuses bucket mappings through which storage plugins would wait for
+/// each other.
+///
+/// # Arguments
+///
+/// * `state` - The daemon; its library holds the plugin instances.
+/// * `store` - The stored grants, `approved` not yet among them.
+/// * `approved` - The grant about to be saved.
+///
+/// # Errors
+///
+/// [`ConsentRefusal::BucketCycle`] when the mappings lead back to an
+/// instance of the approved plugin, and a 500 when the instances cannot be
+/// read.
+async fn refuse_bucket_cycle(
+    state: &AppState,
+    store: &PluginGrantStore,
+    approved: &PluginGrant,
+) -> Result<(), ConsentRefusal> {
+    if approved.bucket_targets.is_empty() {
+        return Ok(());
+    }
+    let library = state.library_snapshot().await;
+    let instances = bookclerk_control_plane::list_all_plugin_instances(&library)
+        .await
+        .map_err(|err| {
+            tracing::error!(error = %err, "failed to list plugin instances");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    let nodes: Vec<bookclerk_plugin_host::BucketInstance> = instances
+        .iter()
+        .map(|instance| bookclerk_plugin_host::BucketInstance {
+            id: instance.id.as_str().to_string(),
+            plugin_key: instance.plugin_key.clone(),
+        })
+        .collect();
+    let Some(cycle) = bookclerk_plugin_host::bucket_cycle(store, approved, &nodes) else {
+        return Ok(());
+    };
+    tracing::warn!(
+        plugin_key = %approved.plugin_key,
+        instances = ?cycle,
+        "refused bucket mappings that form a loop"
+    );
+    let names = cycle
+        .into_iter()
+        .map(|id| {
+            instances
+                .iter()
+                .find(|instance| instance.id.as_str() == id)
+                .map(bucket_instance_label)
+                .unwrap_or(id)
+        })
+        .collect();
+    Err(ConsentRefusal::BucketCycle { names })
+}
+
 /// Persists an approved plugin grant after validating operator overrides.
 #[utoipa::path(
     post,
@@ -4394,6 +4501,7 @@ pub fn kept_host_file_targets(
         (status = 200, description = "The grant was stored.", body = PluginConsentResponse),
         (status = 400, description = "An override is not allowed.", body = crate::http_error::ErrorJson),
         (status = 404, description = "No such plugin.", body = crate::http_error::ErrorJson),
+        (status = 409, description = "The plugin id is ambiguous (`conflict`), or the bucket mappings form a loop of storage plugins (`bucket_cycle`).", body = crate::http_error::ErrorJson),
         (status = 500, description = "The grant could not be stored.", body = crate::http_error::ErrorJson),
     ),
 )]
@@ -4402,9 +4510,9 @@ pub async fn post_plugin_consent(
     AxumPath(id): AxumPath<String>,
     Query(query): Query<PluginConsentQuery>,
     Json(body): Json<PluginConsentApproveRequest>,
-) -> Result<Json<PluginConsentResponse>, StatusCode> {
+) -> Result<Json<PluginConsentResponse>, ConsentRefusal> {
     if !body.approve {
-        return Err(StatusCode::BAD_REQUEST);
+        return Err(StatusCode::BAD_REQUEST.into());
     }
     let cfg = state.config.read().await.clone();
     let discovered = discover_plugins_for_settings(&cfg).await;
@@ -4457,6 +4565,7 @@ pub async fn post_plugin_consent(
             .unwrap_or_default();
     }
     refuse_protected_targets(&approved, cfg.paths())?;
+    refuse_bucket_cycle(&state, &store, &approved).await?;
     let (_, in_use) = plugin_setting_destinations(&state, plugin, existing).await?;
     let mut approve = bookclerk_plugin_host::SettingDestinationMap::new();
     for item in &body.setting_destinations {

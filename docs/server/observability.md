@@ -462,12 +462,11 @@ decode is dropped and read from the destination again.
 > [!IMPORTANT]
 > The cache lives in the plugin's own state folder, which counts toward
 > the plugin's disk grant (512 MiB by default; you may have approved
-> more or less). The daemon refuses to start a plugin whose folder is
-> already past its grant, so keep `cache_mib` well below the grant: check
-> the grant you approved before keeping the default of 256, which leaves
-> room only in a grant of 512 MiB or more.
-> If the store won't start for that reason, delete the `cache` folder in
-> its state folder.
+> more or less). When the folder is past its grant as the store starts, the
+> daemon empties the cache rather than refuse to start it, so a `cache_mib`
+> near or above the grant means the cache is lost at each start. Keep it
+> well below the grant: check the grant you approved before keeping the
+> default of 256, which leaves room only in a grant of 512 MiB or more.
 
 A store stays running rather than sleep, so what it holds in memory is
 not lost. When the daemon stops it on Linux or macOS, the store spends up

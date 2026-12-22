@@ -7,22 +7,34 @@
 //! workerd author isolate. Every branch here mirrors one branch of the
 //! JavaScript fixtures so the three paths must agree byte-for-byte on
 //! defaults, optional results, and typed errors.
+//!
+//! The plugin host's deployment tests install it too, under a `plugin.toml`
+//! that may also declare `storage`: the guest then serves an in-memory
+//! destination beside its storefront.
 
 #![allow(clippy::missing_docs_in_private_items)]
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::pin::Pin;
+
 use async_trait::async_trait;
 use bookclerk_plugin_abi::{
-    serve_plugin_stdio, Bindings, CatalogDetailParams, CatalogHit, CliCommandSpec, CliInvokeParams,
-    CliInvokeResult, CliSchema, ContentSource, Entrypoints, HealthOk, Invocation, JobController,
-    JobOutcome, JobRunner, LoginParams, LoginResult, PluginCli, PluginDescribe, PluginError,
-    PluginErrorCode, PluginWorker, PurchaseHint, PurchaseHintParams, Result, RevokeAccountParams,
-    ScalarLimits, SearchCatalogParams, SourceAccount, WriteOptions, FEATURE_SCALAR_LIMITS,
-    FEATURE_STREAMS, MAX_STREAM_WINDOW_BYTES, PRODUCT_API_VERSION,
+    serve_plugin_stdio, Bindings, ByteRange, CatalogDetailParams, CatalogHit, CliCommandSpec,
+    CliInvokeParams, CliInvokeResult, CliSchema, ContentSource, CopyResult, Destination,
+    Entrypoint, Entrypoints, HealthOk, Invocation, JobController, JobOutcome, JobRunner,
+    ListOptions, ListPage, LoginParams, LoginResult, ObjectInfo, ObjectMetadata, PluginCli,
+    PluginDescribe, PluginError, PluginErrorCode, PluginWorker, PurchaseHint, PurchaseHintParams,
+    PutResult, ReadResult, Result, RevokeAccountParams, ScalarLimits, SearchCatalogParams,
+    SourceAccount, WriteOptions, FEATURE_SCALAR_LIMITS, FEATURE_STREAMS, MAX_STREAM_WINDOW_BYTES,
+    PRODUCT_API_VERSION,
 };
 use bookclerk_plugin_manifest::PluginManifest;
 use serde::Deserialize;
+use tokio::io::{AsyncRead, AsyncReadExt};
 
-/// Manifest shipped beside this fixture; `describe()` must echo its capabilities.
+/// Manifest shipped beside this fixture, used when the working directory holds
+/// none for it.
 const MANIFEST: &str = include_str!("plugin.toml");
 
 /// Manifest id (the launcher and the tests pin `describe().id` to it).
@@ -30,11 +42,24 @@ const PLUGIN_ID: &str = "native_fixture";
 
 struct FixtureRoot;
 
+/// The manifest this guest was installed under; `describe()` must echo its
+/// capabilities. A host starts the guest in its install directory.
+fn installed_manifest() -> Result<PluginManifest> {
+    let installed = std::fs::read_to_string("plugin.toml")
+        .ok()
+        .and_then(|text| PluginManifest::parse(&text).ok())
+        .filter(|manifest| manifest.id == PLUGIN_ID);
+    match installed {
+        Some(manifest) => Ok(manifest),
+        None => PluginManifest::parse(MANIFEST)
+            .map_err(|err| PluginError::internal(format!("plugin.toml: {err}"))),
+    }
+}
+
 #[async_trait(?Send)]
 impl PluginWorker for FixtureRoot {
     async fn describe(&self) -> Result<PluginDescribe> {
-        let manifest = PluginManifest::parse(MANIFEST)
-            .map_err(|err| PluginError::internal(format!("plugin.toml: {err}")))?;
+        let manifest = installed_manifest()?;
         Ok(PluginDescribe {
             api_version: PRODUCT_API_VERSION,
             id: PLUGIN_ID.into(),
@@ -48,7 +73,11 @@ impl PluginWorker for FixtureRoot {
     }
 
     async fn open(&self, _invocation: Invocation, bindings: Bindings) -> Result<Entrypoints> {
+        let storage = installed_manifest()?
+            .has_entrypoint(Entrypoint::Storage)
+            .then(|| Box::new(FixtureStorage::default()) as Box<dyn Destination>);
         Ok(Entrypoints {
+            storage,
             storefront: Some(Box::new(FixtureStorefront {
                 env: granted_env(&bindings),
             })),
@@ -71,6 +100,88 @@ fn granted_env(bindings: &Bindings) -> String {
     names.extend(bindings.databases.iter().map(|(name, _)| name.clone()));
     names.sort();
     names.join(",")
+}
+
+/// A destination kept in memory for as long as the guest runs.
+#[derive(Default)]
+struct FixtureStorage {
+    objects: RefCell<BTreeMap<String, Vec<u8>>>,
+}
+
+impl FixtureStorage {
+    fn metadata(key: &str, bytes: &[u8]) -> ObjectMetadata {
+        ObjectMetadata {
+            key: key.to_string(),
+            size: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+            ..ObjectMetadata::default()
+        }
+    }
+}
+
+#[async_trait(?Send)]
+impl Destination for FixtureStorage {
+    async fn head(&self, key: &str) -> Result<Option<ObjectMetadata>> {
+        let objects = self.objects.borrow();
+        Ok(objects.get(key).map(|bytes| Self::metadata(key, bytes)))
+    }
+
+    async fn list(&self, options: ListOptions) -> Result<ListPage> {
+        let objects = self.objects.borrow();
+        Ok(ListPage {
+            objects: objects
+                .iter()
+                .filter(|(key, _)| key.starts_with(&options.prefix))
+                .map(|(key, bytes)| ObjectInfo {
+                    key: key.clone(),
+                    size: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+                    ..ObjectInfo::default()
+                })
+                .collect(),
+            ..ListPage::default()
+        })
+    }
+
+    async fn get(&self, key: &str, range: Option<ByteRange>) -> Result<ReadResult> {
+        if range.is_some() {
+            return Err(PluginError::unsupported("a byte range"));
+        }
+        let objects = self.objects.borrow();
+        let bytes = objects
+            .get(key)
+            .ok_or_else(|| PluginError::not_found(key))?;
+        Ok(ReadResult {
+            meta: Self::metadata(key, bytes),
+            body: Box::pin(std::io::Cursor::new(bytes.clone())),
+        })
+    }
+
+    async fn put(
+        &self,
+        key: &str,
+        mut body: Pin<Box<dyn AsyncRead + Send>>,
+        _options: WriteOptions,
+    ) -> Result<PutResult> {
+        let mut bytes = Vec::new();
+        body.read_to_end(&mut bytes)
+            .await
+            .map_err(|err| PluginError::internal(err.to_string()))?;
+        let bytes_written = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        self.objects.borrow_mut().insert(key.to_string(), bytes);
+        Ok(PutResult {
+            key: key.to_string(),
+            bytes_written,
+            ..PutResult::default()
+        })
+    }
+
+    async fn copy(&self, _from: &str, _to: &str) -> Result<CopyResult> {
+        Err(PluginError::unsupported("copy"))
+    }
+
+    async fn delete(&self, key: &str) -> Result<()> {
+        self.objects.borrow_mut().remove(key);
+        Ok(())
+    }
 }
 
 struct FixtureStorefront {

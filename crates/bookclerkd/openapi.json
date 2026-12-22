@@ -13302,6 +13302,21 @@
               }
             }
           },
+          "409": {
+            "description": "The plugin id is ambiguous (`conflict`), or the bucket mappings form a loop of storage plugins (`bucket_cycle`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "example": {
+                  "error": "conflict",
+                  "message": "Conflict",
+                  "status": 409
+                }
+              }
+            }
+          },
           "415": {
             "description": "The request did not declare a JSON body.",
             "content": {

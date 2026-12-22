@@ -134,6 +134,13 @@ pub(crate) const PLUGIN_STATE_DIR: &str = "plugin-state";
 pub(crate) const PLUGIN_STATE_BUDGET_BYTES: u64 =
     (crate::consent::PLUGIN_STATE_BUDGET_MIB_DEFAULT as u64) * 1024 * 1024;
 
+/// Folder inside a guest's `data` that holds nothing the guest can't make
+/// again: the XDG cache location under its `HOME`.
+///
+/// The host empties it rather than refuse to start a guest whose `data` is
+/// over its disk budget.
+const DISPOSABLE_CACHE_DIR: &str = ".cache";
+
 /// Shallow recursive size used for availability budgets (best-effort).
 ///
 /// Uses `symlink_metadata` so a guest cannot force the host to walk outside
@@ -166,6 +173,51 @@ fn dir_size_bytes(root: &Path) -> std::io::Result<u64> {
     Ok(total)
 }
 
+/// [`dir_size_bytes`] of a state directory, counting a missing one as empty.
+///
+/// # Errors
+///
+/// Returns an error naming the directory when it cannot be measured.
+fn state_dir_bytes(plugin_id: &str, dir: &Path) -> Result<u64> {
+    match dir_size_bytes(dir) {
+        Ok(n) => Ok(n),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        Err(err) => Err(PluginError::message(format!(
+            "could not measure plugin `{plugin_id}` state directory {}: {err}",
+            dir.display()
+        ))),
+    }
+}
+
+/// Deletes the guest's [`DISPOSABLE_CACHE_DIR`] under `data`.
+///
+/// Only a real directory is deleted. The guest owns `data`, so a link there
+/// is left alone, and [`std::fs::remove_dir_all`] follows no link below it,
+/// not even one swapped in while it runs.
+///
+/// # Returns
+///
+/// Whether there was a cache folder and it is gone. A failed delete is
+/// logged; what it left behind still counts toward the budget.
+fn clear_disposable_cache(plugin_id: &str, data: &Path) -> bool {
+    let cache = data.join(DISPOSABLE_CACHE_DIR);
+    if !std::fs::symlink_metadata(&cache).is_ok_and(|meta| meta.file_type().is_dir()) {
+        return false;
+    }
+    match std::fs::remove_dir_all(&cache) {
+        Ok(()) => true,
+        Err(err) => {
+            tracing::warn!(
+                plugin = %plugin_id,
+                path = %cache.display(),
+                error = %err,
+                "could not empty the plugin's cache folder"
+            );
+            false
+        }
+    }
+}
+
 /// Fail closed when `data` or `scratch` exceeds the default host disk budget.
 #[allow(dead_code)] // retained for callers/tests that want the default ceiling
 pub(crate) fn ensure_plugin_state_within_budget(
@@ -178,6 +230,14 @@ pub(crate) fn ensure_plugin_state_within_budget(
 
 /// Same as [`ensure_plugin_state_within_budget`] with an explicit byte limit
 /// (tests use a tiny ceiling so they need not grow past 512 MiB).
+///
+/// A `data` directory over the limit first loses its disposable cache
+/// (`data/.cache`), so a cache alone never keeps a guest from starting.
+///
+/// # Errors
+///
+/// Returns an error when a directory cannot be measured or is still over
+/// the limit.
 pub(crate) fn ensure_plugin_state_within_budget_limit(
     plugin_id: &str,
     data: &Path,
@@ -185,17 +245,17 @@ pub(crate) fn ensure_plugin_state_within_budget_limit(
     limit_bytes: u64,
 ) -> Result<()> {
     for dir in [data, scratch] {
-        // Missing dirs count as empty; plan creates them before this runs.
-        let used = match dir_size_bytes(dir) {
-            Ok(n) => n,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => 0,
-            Err(err) => {
-                return Err(PluginError::message(format!(
-                    "could not measure plugin `{plugin_id}` state directory {}: {err}",
-                    dir.display()
-                )));
-            }
-        };
+        let mut used = state_dir_bytes(plugin_id, dir)?;
+        if used > limit_bytes && dir == data && clear_disposable_cache(plugin_id, data) {
+            tracing::warn!(
+                plugin = %plugin_id,
+                path = %dir.display(),
+                used_bytes = used,
+                limit_bytes,
+                "plugin state directory exceeds host disk budget; emptied its cache folder"
+            );
+            used = state_dir_bytes(plugin_id, dir)?;
+        }
         if used > limit_bytes {
             tracing::error!(
                 plugin = %plugin_id,
@@ -2649,6 +2709,69 @@ entrypoints = ["{entrypoint}"]
         // Clear growth → subsequent check succeeds again (reload path).
         std::fs::remove_file(data.join("fat.bin")).unwrap();
         ensure_plugin_state_within_budget_limit("echo", &data, &scratch, 64).expect("cleared");
+    }
+
+    #[test]
+    fn an_over_budget_guest_loses_its_cache_folder_before_it_is_refused() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let data = root.path().join("data");
+        let scratch = root.path().join("tmp");
+        let cache = data.join(".cache");
+        std::fs::create_dir_all(cache.join("files")).unwrap();
+        std::fs::create_dir_all(&scratch).unwrap();
+        std::fs::write(data.join("state.db"), vec![0u8; 40]).unwrap();
+        let copy = cache.join("files/copy");
+
+        // Within the budget the cache is left alone.
+        std::fs::write(&copy, vec![0u8; 10]).unwrap();
+        ensure_plugin_state_within_budget_limit("echo", &data, &scratch, 64).expect("fits");
+        assert!(copy.is_file());
+
+        // Over it only the cache goes.
+        std::fs::write(&copy, vec![0u8; 100]).unwrap();
+        ensure_plugin_state_within_budget_limit("echo", &data, &scratch, 64).expect("cache gone");
+        assert!(!cache.exists());
+        assert!(data.join("state.db").is_file());
+
+        // What is not a cache still counts, and `tmp` has no cache folder.
+        std::fs::write(data.join("state.db"), vec![0u8; 100]).unwrap();
+        std::fs::create_dir_all(&cache).unwrap();
+        ensure_plugin_state_within_budget_limit("echo", &data, &scratch, 64)
+            .expect_err("still over budget");
+        std::fs::remove_file(data.join("state.db")).unwrap();
+        std::fs::create_dir_all(scratch.join(".cache")).unwrap();
+        std::fs::write(scratch.join(".cache/fat"), vec![0u8; 100]).unwrap();
+        ensure_plugin_state_within_budget_limit("echo", &data, &scratch, 64)
+            .expect_err("tmp is over budget");
+        assert!(scratch.join(".cache/fat").is_file());
+    }
+
+    /// The guest owns `data`, so it can plant links where the host deletes.
+    #[cfg(unix)]
+    #[test]
+    fn emptying_the_cache_folder_follows_no_link_out_of_it() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let data = root.path().join("data");
+        let scratch = root.path().join("tmp");
+        let outside = root.path().join("outside");
+        for dir in [&data, &scratch, &outside] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(outside.join("keep"), b"keep").unwrap();
+        std::fs::write(data.join("fat"), vec![0u8; 100]).unwrap();
+        std::os::unix::fs::symlink(&outside, data.join(".cache")).unwrap();
+        ensure_plugin_state_within_budget_limit("echo", &data, &scratch, 64)
+            .expect_err("a linked cache folder frees nothing");
+        assert!(outside.join("keep").is_file());
+
+        std::fs::remove_file(data.join(".cache")).unwrap();
+        std::fs::remove_file(data.join("fat")).unwrap();
+        std::fs::create_dir_all(data.join(".cache")).unwrap();
+        std::fs::write(data.join(".cache/fat"), vec![0u8; 100]).unwrap();
+        std::os::unix::fs::symlink(&outside, data.join(".cache/link")).unwrap();
+        ensure_plugin_state_within_budget_limit("echo", &data, &scratch, 64).expect("emptied");
+        assert!(!data.join(".cache").exists());
+        assert!(outside.join("keep").is_file());
     }
 
     #[test]

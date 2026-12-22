@@ -158,6 +158,11 @@ A native guest gets three paths and nothing else:
 | `…/plugin-state/<PluginKey fs-id>/data` | read/write | `HOME`, and `plugin_data_dir` on the wire |
 | `…/plugin-state/<PluginKey fs-id>/tmp` | read/write | `TMPDIR` / `TEMP` / `TMP` |
 
+`data` and `tmp` are measured against the plugin's disk grant before every
+spawn, and a guest over it is refused. `data/.cache` is the exception: the
+host deletes it first when `data` is over (only a real folder, never
+following a link, since the guest owns `data`), then measures again.
+
 On a branch, a guest that runs for a library the branch joined gets that
 library's own subtree instead, `…/plugin-state/link-<32 hex>/<PluginKey fs-id>/`,
 so two libraries' copies of one plugin never share a `HOME` (see

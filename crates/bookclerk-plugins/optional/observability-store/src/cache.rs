@@ -4,8 +4,9 @@
 //! Files never change once written (a merge writes a new key), so a copy is
 //! good for as long as its key exists. The cache keeps at most its cap in
 //! bytes and evicts the least recently used copy first. It lives in the
-//! guest's own folder (`$HOME/cache`); it is only a cache, so every failure
-//! to read or write it falls back to the bucket.
+//! guest's own folder (`$HOME/.cache`, which the host empties when the
+//! plugin is over its disk grant); it is only a cache, so every failure to
+//! read or write it falls back to the bucket.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;

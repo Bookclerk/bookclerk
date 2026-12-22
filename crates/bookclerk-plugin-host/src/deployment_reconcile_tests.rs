@@ -2935,6 +2935,153 @@ async fn storage_and_storefront_consumers_share_one_guest_in_the_daemon_and_the_
     assert_eq!(cp.shared.lock().await.len(), 2);
 }
 
+/// Installs the native contract fixture, which can be a storefront and a
+/// storage destination, with `entrypoints`; returns its install directory.
+fn stage_native_fixture(files: &Path, entrypoints: &str) -> PathBuf {
+    let install = files.join("plugins").join("native_fixture");
+    std::fs::create_dir_all(&install).unwrap();
+    let media = if entrypoints.contains("storefront") {
+        "\n[media]\nworks = [\"book\"]\nlists = [\"audio\"]\nfetches = [\"audio\"]\n"
+    } else {
+        ""
+    };
+    std::fs::write(
+        install.join("plugin.toml"),
+        format!(
+            "api_version = 3\nid = \"native_fixture\"\nversion = \"1.0.0\"\n\
+             runtime = \"native\"\ncommand = \"./guest\"\nentrypoints = [{entrypoints}]\n\n\
+             [vars]\n\n[capabilities.network]\nmode = \"deny\"\n{media}"
+        ),
+    )
+    .unwrap();
+    place_guest_binary(
+        &workspace_binary("bookclerk-workerd-native-fixture"),
+        &install.join("guest"),
+    );
+    install
+}
+
+#[tokio::test]
+async fn a_storefront_with_storage_serves_both_registries_from_one_guest() {
+    const BOTH: &str = "\"storefront\", \"storage\"";
+    let _guard = crate::PROCESS_DEK_TEST_LOCK.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let files = dir.path();
+    let install = stage_native_fixture(files, BOTH);
+    std::fs::write(files.join("config.toml"), "").unwrap();
+    let mut config =
+        Config::load(Some(files.to_path_buf()), Some(files.join("config.toml"))).unwrap();
+    config.plugins.isolation = Isolation::Off;
+    let plugin = discover_plugins(&config)
+        .unwrap()
+        .into_iter()
+        .find(|plugin| plugin.manifest.id == "native_fixture")
+        .expect("staged fixture");
+    save_manifest_grant(files, &plugin).await;
+    let store = file_store(&files.join("library.db")).await;
+    let cp = crate::host_control_plane::open_host_control_plane_with_store(
+        &config,
+        crate::DatabaseRegistry::default(),
+        store.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(cp.present.len(), 1);
+    let id = cp.present[0].instance.id.to_string();
+
+    // The daemon: the source and the destination are one process.
+    let runtime = live_runtime(&store, &cp.config);
+    reconcile_live(&store, &cp.config, cp.node_id(), &runtime).await;
+    let obs = load_observation(
+        &store,
+        &cp.present[0].deployment.deployment_id,
+        cp.node_id(),
+    )
+    .await
+    .unwrap()
+    .expect("observation");
+    assert_eq!(obs.status, DeploymentStatus::Healthy, "{}", obs.detail);
+    let daemon_pids = |runtime: &LiveDeploymentRuntime| {
+        let (sources, destinations) = (
+            Arc::clone(&runtime.sources),
+            Arc::clone(&runtime.destinations),
+        );
+        let id = id.clone();
+        async move {
+            let source = sources
+                .read()
+                .await
+                .get(&id)
+                .and_then(|source| source.guest_pid());
+            let handle = destinations
+                .read()
+                .await
+                .plugin_session(&id, crate::OPERATOR_ACCOUNT);
+            let storage = match handle {
+                Some(handle) => handle.lend().await.unwrap().session.guest_pid(),
+                None => None,
+            };
+            (source, storage)
+        }
+    };
+    let (source, storage) = daemon_pids(&runtime).await;
+    assert!(source.is_some(), "the storefront is registered");
+    assert_eq!(source, storage, "one guest serves both");
+    assert_eq!(source, runtime.tracked_guest_pid(&id));
+    let deployed = runtime.destinations.read().await.destinations();
+    assert_eq!(deployed.len(), 1);
+    let meta = bookclerk_storage::ObjectMeta::default();
+    deployed[0]
+        .backend
+        .put("a/b.m4b", bytes::Bytes::from_static(b"audio"), meta)
+        .await
+        .unwrap();
+    assert!(deployed[0].backend.exists("a/b.m4b").await.unwrap());
+
+    // A later version without storage leaves no destination behind, and one
+    // without the storefront leaves no source behind.
+    let request = DeploymentSpawn {
+        plugin_instance_id: id.clone(),
+        plugin_key: plugin.plugin_key().canonical().to_string(),
+        plugin_root: Some(install.clone()),
+        config: bookclerk_plugin_sdk::ExtensibleConfig::default(),
+        secrets: bookclerk_plugin_sdk::ExtensibleConfig::default(),
+        config_revision: 0,
+        installed: None,
+    };
+    stage_native_fixture(files, "\"storefront\"");
+    let health = runtime.spawn_and_health(&request).await;
+    assert_eq!(health, SpawnHealth::Healthy);
+    assert!(runtime.sources.read().await.get(&id).is_some());
+    assert!(runtime.destinations.read().await.destinations().is_empty());
+    stage_native_fixture(files, "\"storage\"");
+    let health = runtime.spawn_and_health(&request).await;
+    assert_eq!(health, SpawnHealth::Healthy);
+    assert!(runtime.sources.read().await.get(&id).is_none());
+    assert_eq!(runtime.destinations.read().await.destinations().len(), 1);
+    runtime.retire_plugin_instance(&id).await;
+    assert!(runtime.destinations.read().await.destinations().is_empty());
+
+    // The CLI: both loads hand back the same guest, whichever comes first.
+    stage_native_fixture(files, BOTH);
+    let destinations = cp.load_destinations().await.unwrap();
+    assert_eq!(destinations.destinations().len(), 1);
+    let sources = cp
+        .load_sources(&crate::SessionServices::default())
+        .await
+        .unwrap();
+    let handle = destinations
+        .plugin_session(&id, crate::OPERATOR_ACCOUNT)
+        .expect("the storage side is registered");
+    let storage = handle.lend().await.unwrap().session.guest_pid();
+    assert!(storage.is_some());
+    assert_eq!(
+        sources.get(&id).expect("the storefront").guest_pid(),
+        storage
+    );
+    assert_eq!(cp.shared.lock().await.len(), 1);
+}
+
 /// An integration that counts its starts and stops.
 struct CountingIntegration {
     /// Instance it is registered under.
