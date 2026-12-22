@@ -1321,6 +1321,29 @@ async fn browser_sign_in_pages_are_served_by_token() {
     panic!("the sign-in path still answers after the sign-in ended");
 }
 
+/// A second try at a store replaces the first in the list of open sign-ins,
+/// so an abandoned tab doesn't keep the store listed once the second ends;
+/// the first still answers.
+#[tokio::test]
+async fn a_newer_sign_in_replaces_the_earlier_one_in_the_list() {
+    let stub: Arc<dyn ContentSource> = Arc::new(SignInStub {
+        finish: Arc::new(tokio::sync::Notify::new()),
+        seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+    });
+    let routes = crate::portal::SignInRoutes::default();
+    let ttl = std::time::Duration::from_secs(60);
+    let (first, _) = routes.open(Arc::clone(&stub), 1, ttl, None);
+    let (other, _) = routes.open(Arc::clone(&stub), 2, ttl, None);
+    let (second, _) = routes.open(stub, 1, ttl, None);
+    assert_eq!(routes.signing_in(1), ["audible"]);
+    routes.close(&second);
+    assert!(routes.signing_in(1).is_empty());
+    assert!(routes.lookup(&first).is_some());
+    assert_eq!(routes.signing_in(2), ["audible"]);
+    routes.close(&other);
+    assert!(routes.signing_in(2).is_empty());
+}
+
 /// A key failure answers exactly as the library error it converts to: an
 /// invalid nonce is a 400 with the same text, through either error type.
 #[test]

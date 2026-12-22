@@ -128,10 +128,11 @@ export function AccountsPage({
       // The page's own reads report errors.
     }
   }
-  // Every 5 seconds instead while the live socket is down and a sign-in is
-  // open in another tab.
+  // While a sign-in is open in another tab the page also asks every 5
+  // seconds, so one missed update or failed read never leaves it waiting.
   useLiveRefresh(["accounts"], readChanged, {
     pollMs: signIn ? 5_000 : 60_000,
+    openPollMs: signIn ? 5_000 : undefined,
     enabled: canConnect,
   });
 
@@ -236,12 +237,16 @@ export function AccountsPage({
     setNotice(null);
     setSignIn(null);
     try {
-      const res = await portalSourceOauthStart(source.id);
+      // The connections as they are now, to tell a new one by; the page's own
+      // list is empty after a failed read.
+      const { answer, apply } = readConnections();
+      const [list, res] = await Promise.all([answer, portalSourceOauthStart(source.id)]);
+      apply(list);
       setSignIn({
         sourceId: source.id,
         name: source.name,
         url: res.url,
-        before: activeConnections(connections, source.id),
+        before: activeConnections(list.connections, source.id),
         startedAt: reads.current.started,
       });
       setOpenSource(null);

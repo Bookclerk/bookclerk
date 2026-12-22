@@ -63,8 +63,8 @@ Connecting an account, again or for the first time, queues one scan of
 that account alone, so its books appear without waiting for the next
 scheduled scan.
 
-- It is an ordinary scan job, shown on **Status**. One already waiting for
-  the same account is not queued twice.
+- It is an ordinary scan job, shown on **Status**. No second one is
+  queued while a scan of the same account waits or runs.
 - It downloads nothing itself. Books are downloaded afterwards only if
   `library.auto_acquire` is on.
 - An account whose scans are turned off is not scanned. That is so for a

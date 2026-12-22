@@ -84,7 +84,7 @@ fn signed_in_binds(plugin_key: &str, account_id: &str) -> Vec<DbValue> {
 /// What [`link_signed_in_account`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignInLink {
-    /// The account is now linked to the identity, active with scans on.
+    /// The account is now linked to the identity and active.
     Linked,
     /// The identity already held the link; the account is active again
     /// when its sign-in is stored.
@@ -97,8 +97,8 @@ pub enum SignInLink {
     SignInTakenBack,
 }
 
-/// Finishes an allowed store login: marks the account active with scans
-/// on and links it to `identity_id`, in one atomic batch under the
+/// Finishes an allowed store login: marks the account active, with scans
+/// on or off as the login asked, and links it to `identity_id`, in one atomic batch under the
 /// account's write lock, only while the account's sign-in is stored and
 /// no other identity holds it.
 ///
@@ -109,6 +109,8 @@ pub enum SignInLink {
 /// * `plugin_key` - The storefront's PluginKey.
 /// * `account_id` - The store account the login signed in to.
 /// * `source` - The storefront alias recorded on the link (display only).
+/// * `scan_enabled` - Whether scans include the account, as the storefront's
+///   login answered; a storefront may link one that is never scanned.
 ///
 /// # Returns
 ///
@@ -123,10 +125,12 @@ pub async fn link_signed_in_account(
     plugin_key: &str,
     account_id: &str,
     source: &str,
+    scan_enabled: bool,
 ) -> Result<SignInLink> {
     let now = Utc::now().to_rfc3339();
     let mut statements = lock_account_statements(plugin_key, account_id);
     let mut activate = vec![
+        int(i64::from(scan_enabled)),
         text(&now),
         text(plugin_key),
         text(account_id),
@@ -137,7 +141,7 @@ pub async fn link_signed_in_account(
     activate.extend(signed_in_binds(plugin_key, account_id));
     statements.push(batch::exec(
         &format!(
-            "UPDATE accounts SET connection_status = 'active', scan_enabled = 1, updated_at = ? \
+            "UPDATE accounts SET connection_status = 'active', scan_enabled = ?, updated_at = ? \
              WHERE plugin_key = ? AND account_id = ? \
              AND NOT EXISTS (SELECT 1 FROM account_links WHERE plugin_key = ? \
              AND account_id = ? AND identity_id <> ?) AND {SIGNED_IN}"

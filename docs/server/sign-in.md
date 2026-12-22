@@ -826,8 +826,8 @@ the store unlisted and logs why.
 A browser sign-in runs in a tab of its own. When it ends, **Accounts** is
 told over the [live updates](#live-updates) socket and re-reads the
 connections, so the store appears (or the page says that the sign-in
-ended without connecting it) with no reload. While the socket is down, the
-page asks every 5 seconds until the sign-in ends.
+ended without connecting it) with no reload. The page also asks every 5
+seconds until the sign-in ends, in case an update is missed.
 
 Linking an account also [queues one scan of
 it](stores.md#the-first-scan).

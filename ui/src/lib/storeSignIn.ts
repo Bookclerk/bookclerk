@@ -59,6 +59,8 @@ export function connectedLine(name: string): string {
  *
  * The library lists the stores a patron has a sign-in open for; one that is
  * gone from the list has ended, and an account it connected is listed by then.
+ * A new account ends it either way: it may have been connected in the tab of an
+ * earlier try.
  *
  * @param signIn - The sign-in the page started.
  * @param read - A connections read.
@@ -70,13 +72,12 @@ export function signInEnded(
   read: PortalConnections,
   readSeq: number,
 ): string | null {
-  if (readSeq <= signIn.startedAt || read.signing_in.includes(signIn.sourceId)) {
-    return null;
-  }
+  if (readSeq <= signIn.startedAt) return null;
   const now = activeConnections(read.connections, signIn.sourceId);
   if ([...now].some((key) => !signIn.before.has(key))) {
     return connectedLine(signIn.name);
   }
+  if (read.signing_in.includes(signIn.sourceId)) return null;
   // Signing in again to an account that was already connected ends here too,
   // and so does a sign-in that failed or ran out of time.
   return now.size > 0

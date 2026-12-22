@@ -81,7 +81,7 @@ async fn a_login_links_only_while_its_sign_in_is_stored() {
 
         // No account and no sign-in: nothing to link.
         assert_eq!(
-            link_signed_in_account(store, sam, STORE, "sam@example.com", "libro")
+            link_signed_in_account(store, sam, STORE, "sam@example.com", "libro", true)
                 .await
                 .unwrap(),
             SignInLink::SignInTakenBack,
@@ -95,7 +95,7 @@ async fn a_login_links_only_while_its_sign_in_is_stored() {
             .unwrap();
         sign_in(store, "sam@example.com").await;
         assert_eq!(
-            link_signed_in_account(store, sam, STORE, "sam@example.com", "libro")
+            link_signed_in_account(store, sam, STORE, "sam@example.com", "libro", true)
                 .await
                 .unwrap(),
             SignInLink::Linked,
@@ -108,14 +108,23 @@ async fn a_login_links_only_while_its_sign_in_is_stored() {
             "{name}"
         );
         assert_eq!(
-            link_signed_in_account(store, sam, STORE, "sam@example.com", "libro")
+            link_signed_in_account(store, sam, STORE, "sam@example.com", "libro", true)
                 .await
                 .unwrap(),
             SignInLink::AlreadyYours,
             "{name}"
         );
+        // A storefront may link an account that is never scanned.
+        link_signed_in_account(store, sam, STORE, "sam@example.com", "libro", false)
+            .await
+            .unwrap();
         assert_eq!(
-            link_signed_in_account(store, kim, STORE, "sam@example.com", "libro")
+            status(store, "sam@example.com").await,
+            ("active".to_string(), false),
+            "{name}"
+        );
+        assert_eq!(
+            link_signed_in_account(store, kim, STORE, "sam@example.com", "libro", true)
                 .await
                 .unwrap(),
             SignInLink::LinkedToSomeoneElse,
@@ -142,7 +151,7 @@ async fn links_and_revokes_move_the_accounts_topic() {
         for step in ["link", "sign in again", "revoke", "clean up"] {
             match step {
                 "link" | "sign in again" => {
-                    link_signed_in_account(store, sam, STORE, "sam@example.com", "libro")
+                    link_signed_in_account(store, sam, STORE, "sam@example.com", "libro", true)
                         .await
                         .unwrap();
                 }
@@ -186,7 +195,7 @@ async fn a_refused_logins_cleanup_and_an_allowed_login_never_interleave() {
             .await
             .unwrap();
         assert_eq!(
-            link_signed_in_account(store, sam, STORE, "both@example.com", "libro")
+            link_signed_in_account(store, sam, STORE, "both@example.com", "libro", true)
                 .await
                 .unwrap(),
             SignInLink::SignInTakenBack,
@@ -205,7 +214,7 @@ async fn a_refused_logins_cleanup_and_an_allowed_login_never_interleave() {
         // Signing in again connects it.
         sign_in(store, "both@example.com").await;
         assert_eq!(
-            link_signed_in_account(store, sam, STORE, "both@example.com", "libro")
+            link_signed_in_account(store, sam, STORE, "both@example.com", "libro", true)
                 .await
                 .unwrap(),
             SignInLink::Linked,
@@ -240,7 +249,7 @@ async fn revoking_a_link_is_one_batch_guarded_on_the_link() {
         let sam = identity(store, "Sam").await;
 
         sign_in(store, "sam@example.com").await;
-        link_signed_in_account(store, sam, STORE, "sam@example.com", "libro")
+        link_signed_in_account(store, sam, STORE, "sam@example.com", "libro", true)
             .await
             .unwrap();
         assert_eq!(
@@ -288,7 +297,7 @@ async fn revoking_a_link_is_one_batch_guarded_on_the_link() {
         // A reconnect that re-sealed the sign-in after the revoke's earlier
         // steps is revoked with the link, never left unlinked and live.
         sign_in(store, "sam@example.com").await;
-        link_signed_in_account(store, sam, STORE, "sam@example.com", "libro")
+        link_signed_in_account(store, sam, STORE, "sam@example.com", "libro", true)
             .await
             .unwrap();
         store
@@ -296,7 +305,7 @@ async fn revoking_a_link_is_one_batch_guarded_on_the_link() {
             .await
             .unwrap();
         sign_in(store, "sam@example.com").await;
-        link_signed_in_account(store, sam, STORE, "sam@example.com", "libro")
+        link_signed_in_account(store, sam, STORE, "sam@example.com", "libro", true)
             .await
             .unwrap();
         assert_eq!(

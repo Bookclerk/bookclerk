@@ -40,7 +40,12 @@ describe("signInEnded", () => {
 
   it("waits while the library lists the sign-in as open", () => {
     const read = { connections: [first], signing_in: ["audible"] };
-    expect(signInEnded(started([]), read, 4)).toBeNull();
+    expect(signInEnded(started([first]), read, 4)).toBeNull();
+  });
+
+  it("reports an account connected in the tab of an earlier try", () => {
+    const read = { connections: [first], signing_in: ["audible"] };
+    expect(signInEnded(started([]), read, 4)).toBe(connectedLine("Audible"));
   });
 
   it("ignores a read that started before the sign-in", () => {

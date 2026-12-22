@@ -674,6 +674,7 @@ async fn source_password_login(
         &plugin_key,
         &account.account_id,
         source_id,
+        account.scan_enabled,
     )
     .await?;
     (state.on_sign_in_end)(Some(ConnectedAccount {
@@ -936,6 +937,7 @@ async fn run_browser_sign_in(
         plugin_key,
         &account.account_id,
         source_id,
+        account.scan_enabled,
     )
     .await
     {
@@ -1607,6 +1609,7 @@ async fn link_after_login(
     plugin_key: &str,
     account_id: &str,
     source: &str,
+    scan_enabled: bool,
 ) -> Result<(), PortalError> {
     use bookclerk_control_plane::SignInLink;
     match bookclerk_control_plane::link_signed_in_account(
@@ -1615,6 +1618,7 @@ async fn link_after_login(
         plugin_key,
         account_id,
         source,
+        scan_enabled,
     )
     .await?
     {

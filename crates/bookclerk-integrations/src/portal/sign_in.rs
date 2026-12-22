@@ -50,6 +50,10 @@ struct SignInEntry {
     source: Arc<dyn ContentSource>,
     /// The portal identity signing in.
     identity_id: i64,
+    /// Whether the same person started another sign-in to the same store
+    /// since. This one still answers, but is no longer the one they wait
+    /// for (its tab was usually closed).
+    superseded: bool,
     /// The storefront's session id, once `loginStart` answered.
     session_id: Option<String>,
     /// The full path served, `{SIGN_IN_MOUNT}/{token}`.
@@ -92,6 +96,7 @@ impl SignInRoutes {
         let entry = SignInEntry {
             source,
             identity_id,
+            superseded: false,
             session_id: None,
             path: path.clone(),
             expires_at: Instant::now() + ttl + SIGN_IN_GRACE,
@@ -99,6 +104,10 @@ impl SignInRoutes {
         if let Ok(mut map) = self.inner.lock() {
             let now = Instant::now();
             map.retain(|_, live| live.expires_at > now);
+            for live in map.values_mut() {
+                live.superseded |= live.identity_id == identity_id
+                    && live.source.plugin_key() == entry.source.plugin_key();
+            }
             map.insert(token.clone(), entry);
         }
         (token, SignInRoute { path, origin })
@@ -120,8 +129,8 @@ impl SignInRoutes {
         }
     }
 
-    /// The ids of the storefronts `identity_id` is signing in to now, in
-    /// order, each once.
+    /// The ids of the storefronts whose newest sign-in by `identity_id` is
+    /// still open, in order.
     pub(crate) fn signing_in(&self, identity_id: i64) -> Vec<String> {
         let Ok(mut map) = self.inner.lock() else {
             return Vec::new();
@@ -129,7 +138,7 @@ impl SignInRoutes {
         let now = Instant::now();
         map.retain(|_, live| live.expires_at > now);
         map.values()
-            .filter(|entry| entry.identity_id == identity_id)
+            .filter(|entry| entry.identity_id == identity_id && !entry.superseded)
             .map(|entry| entry.source.id().to_string())
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
@@ -137,7 +146,10 @@ impl SignInRoutes {
     }
 
     /// The live sign-in for `token`: its storefront, session id and path.
-    fn lookup(&self, token: &str) -> Option<(Arc<dyn ContentSource>, Option<String>, String)> {
+    pub(crate) fn lookup(
+        &self,
+        token: &str,
+    ) -> Option<(Arc<dyn ContentSource>, Option<String>, String)> {
         let mut map = self.inner.lock().ok()?;
         let now = Instant::now();
         map.retain(|_, live| live.expires_at > now);
