@@ -52,7 +52,7 @@ use super::semaphore::{
 };
 use super::trust::{
     account_owned, accounts_named_as, claimant_may_run, job_named_account, job_trusted,
-    node_trust_in_scope, owned_job_account, Claimant, NodeTrust,
+    node_trust_in_scope, owned_job_account, remote_has_titles, Claimant, NodeTrust,
 };
 use crate::entities::accounts;
 use crate::error::{LibraryError, Result};
@@ -812,7 +812,8 @@ impl CurrentRequirements {
 ///
 /// Pages through the ready pending jobs of the class, best first
 /// ([`ROUTED_CLAIM_CANDIDATES`] per page); skips those the node is not
-/// trusted with ([`super::node_trust`]), those pinned to another node
+/// trusted with ([`super::node_trust`]), those a remote node would find no
+/// title in (`remote_has_titles`), those pinned to another node
 /// ([`crate::JobPayload::node_id`]), those whose requirements this node
 /// does not meet, and those whose account or instance semaphore is full;
 /// takes the permits of the first one left and claims it with
@@ -898,7 +899,9 @@ pub async fn claim_routed_job(
                 }
                 None => job_trusted(store, &trust, &job).await?,
             };
-            if !trusted {
+            if !trusted
+                || (request.claimant == Claimant::Remote && !remote_has_titles(store, &job).await?)
+            {
                 continue;
             }
             if let Some(filter) = request.filter {

@@ -150,12 +150,16 @@ pub fn check(input: &Path, output: &Path, bytes: &[u8]) {
             .all(|t| t.sample_entry_kind == SampleEntryKind::Mp4a)
     });
 
+    // A decrypt uses its input up, so each works on a copy.
+    let download = output.with_extension("download");
     let mut opened = 0;
     for kid in [KID, OTHER_KID] {
         let _ = std::fs::remove_file(output);
-        if decrypt_cenc_native(input, output, kid, KEY, None).is_err() {
+        std::fs::write(&download, bytes).expect("write the download");
+        if decrypt_cenc_native(&download, output, kid, KEY, None).is_err() {
             continue;
         }
+        assert!(!download.exists(), "one copy of the title is left");
         opened += 1;
         if let Some(source) = &source {
             check_output(source, output);
@@ -180,10 +184,13 @@ pub fn check(input: &Path, output: &Path, bytes: &[u8]) {
     }
 
     let _ = std::fs::remove_file(output);
-    if decrypt_adrm_native(input, output, KEY, IV, None).is_ok() {
+    std::fs::write(&download, bytes).expect("write the download");
+    if decrypt_adrm_native(&download, output, KEY, IV, None).is_ok() {
+        assert!(!download.exists(), "one copy of the title is left");
         assert!(!protected, "a CENC track passed as Adrm");
         if let Some(source) = &source {
             check_output(source, output);
         }
     }
+    let _ = std::fs::remove_file(&download);
 }

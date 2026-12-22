@@ -409,7 +409,9 @@ pub(super) async fn acquire_plan(
 
 /// The answer to a `copy.offer`: the granted upload with its token sealed
 /// to the host's box key, `lost`, or `refused`. A grant that supersedes
-/// earlier uploads of the title first deletes what they received here. `what` names the request in the log.
+/// earlier uploads of the title first deletes what they received here, then
+/// reserves the `offered` bytes of its files in the scratch quota; without
+/// room for them the upload is aborted and refused `staging_full`.
 async fn granted_frame(
     library: &LibraryStore,
     host: &HostContext,
@@ -417,7 +419,7 @@ async fn granted_frame(
     job_id: String,
     fence: i64,
     granted: UploadGrant,
-    what: &'static str,
+    offered: u64,
 ) -> Frame {
     match granted {
         UploadGrant::Granted {
@@ -431,6 +433,20 @@ async fn granted_frame(
             // except the keys the new one claimed (it writes them again).
             for session in &superseded {
                 super::uploads::discard_received(&host.state, library, session).await;
+            }
+            // The files' room is reserved before the branch sends a byte; the
+            // superseded offer above gave its own back first.
+            match super::offers::reserve_staging(&host.state, library, &upload_id, offered).await {
+                Ok(None) => {}
+                Ok(Some(reason)) => {
+                    let _ = bookclerk_control_plane::abort_upload(library, &upload_id).await;
+                    return error(id, "refused", reason);
+                }
+                Err(err) => {
+                    tracing::warn!(upload_id, error = %err, "could not reserve an offer's scratch room");
+                    let _ = bookclerk_control_plane::abort_upload(library, &upload_id).await;
+                    return error(id, "unavailable", "the scratch quota could not be checked");
+                }
             }
             let mut ephemeral = [0u8; 32];
             rand::Rng::fill_bytes(
@@ -473,8 +489,7 @@ async fn granted_frame(
                 job_id = %job_id,
                 fence,
                 reason,
-                what,
-                "refused a host's upload"
+                "refused a host's copy offer"
             );
             error(id, "refused", reason)
         }
@@ -509,7 +524,7 @@ pub(super) async fn copy_offer(
     )
     .await?
     {
-        return Ok(granted_frame(library, host, id, job_id, fence, refusal, "copy offer").await);
+        return Ok(granted_frame(library, host, id, job_id, fence, refusal, 0).await);
     }
     if let Some(title) = library.acquire_title_of_holding(holding_id).await? {
         let download_episodes = host.state.config.read().await.library.download_episodes;
@@ -530,17 +545,17 @@ pub(super) async fn copy_offer(
             return Ok(error(id, "refused", reason));
         }
     }
-    // The offered files are staged on this install's disk before its own
-    // acquire copies them into scratch, which holds at most the jobs'
-    // scratch quota: a copy larger than that could never be taken, so it
-    // is refused before a byte is written and the title fails on the host.
+    // The offered files are staged on this install's disk under the jobs'
+    // scratch quota: a copy larger than all of it could never be taken, so
+    // it is refused for good and the title fails on the host. One that only
+    // does not fit now is refused `staging_full` once granted.
     let quota = host.state.config.read().await.jobs.temp_quota_bytes;
     let offered = files
         .iter()
         .try_fold(0u64, |total, file| total.checked_add(file.size));
-    if offered.is_none_or(|total| total > quota) {
+    let Some(offered) = offered.filter(|total| *total <= quota) else {
         return Ok(error(id, "refused", "copy_too_large"));
-    }
+    };
     let granted = grant_copy_offer(
         library,
         &host.node_id,
@@ -551,7 +566,7 @@ pub(super) async fn copy_offer(
         files,
     )
     .await?;
-    Ok(granted_frame(library, host, id, job_id, fence, granted, "copy offer").await)
+    Ok(granted_frame(library, host, id, job_id, fence, granted, offered).await)
 }
 
 #[cfg(test)]

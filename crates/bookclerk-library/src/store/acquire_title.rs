@@ -138,6 +138,13 @@ impl AcquireTitle {
         self.access != HoldingAccess::Ended
     }
 
+    /// True when a branch holds the title (a node holding) and no store
+    /// account does: this library can only copy what it stores of it.
+    #[must_use]
+    pub fn held_by_branch(&self) -> bool {
+        self.account_id.is_empty()
+    }
+
     /// True when this title's holding set the edition's audio state: the
     /// one whose writes change it once acquired.
     #[must_use]
@@ -196,8 +203,8 @@ struct TitleRows {
     /// Edition acquire state by edition id.
     acquisitions: HashMap<String, edition_acquisitions::Model>,
     /// The holdings named by `acquisitions` (audio or PDF writer) that
-    /// still exist.
-    live_writers: HashSet<String>,
+    /// still exist, each with the edition its listing sells.
+    live_writers: HashSet<(String, String)>,
     /// Account display aliases by (plugin key, account).
     sources: HashMap<(String, String), String>,
 }
@@ -481,6 +488,59 @@ impl LibraryStore {
         .await?;
         let ids: Vec<String> = listings.into_iter().map(|l| l.id).collect();
         self.acquire_titles_of_listings(&ids).await
+    }
+
+    /// The titles of edition `edition_id` a stored copy may be spread for:
+    /// every account's ([`Self::held_titles_of_edition`]) and every
+    /// branch's node holding of any of its listings, in holding id order.
+    /// A destination's filter may take one of them and not another.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    pub async fn stored_titles_of_edition(&self, edition_id: &str) -> Result<Vec<AcquireTitle>> {
+        let holdings = read_keyset(
+            self,
+            super::holdings::find_holdings()
+                .filter(holdings::Column::HolderKind.is_in(["account", "node"]))
+                .filter(
+                    holdings::Column::ListingId.in_subquery(
+                        sea_orm::sea_query::Query::select()
+                            .column(store_listings::Column::Id)
+                            .from(store_listings::Entity)
+                            .and_where(store_listings::Column::EditionId.eq(edition_id))
+                            .to_owned(),
+                    ),
+                ),
+            &[holdings::Column::Id],
+        )
+        .await?;
+        self.acquire_titles_of(holdings).await
+    }
+
+    /// What an acquire job given one title visits: the accounts' titles
+    /// `id` names ([`Self::acquire_titles_named`]) or, when it names none
+    /// and no account is asked for, the title of the branch's node holding
+    /// with that id ([`AcquireTitle::held_by_branch`]), whose missing copies
+    /// are made from the one the library stores.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    pub async fn acquire_job_titles(
+        &self,
+        account_id: Option<&str>,
+        id: &str,
+    ) -> Result<Vec<AcquireTitle>> {
+        let titles = self.acquire_titles_named(account_id, id).await?;
+        if !titles.is_empty() || account_id.is_some() {
+            return Ok(titles);
+        }
+        Ok(self
+            .title_of_holding(id.trim())
+            .await?
+            .into_iter()
+            .collect())
     }
 
     /// The title of one account holding (`holdings.id`), as acquire reads
@@ -796,13 +856,38 @@ impl LibraryStore {
             distinct(rows.acquisitions.values().flat_map(|a| {
                 std::iter::once(a.holding_id.clone()).chain(a.pdf_holding_id.clone())
             }));
-        rows.live_writers = find_chunked::<holdings::Entity, _>(self, &writer_ids, |part| {
+        let writers = find_chunked::<holdings::Entity, _>(self, &writer_ids, |part| {
             super::holdings::find_holdings().filter(holdings::Column::Id.is_in(part.to_vec()))
         })
-        .await?
-        .into_iter()
-        .map(|m| m.id)
-        .collect();
+        .await?;
+        // A writer's listing may sell another edition now, which then no
+        // longer lets it write this one; most are listings read above.
+        let unread = distinct(
+            writers
+                .iter()
+                .filter(|m| !rows.listings.contains_key(&m.listing_id))
+                .map(|m| m.listing_id.clone()),
+        );
+        let others: HashMap<String, String> =
+            find_chunked::<store_listings::Entity, _>(self, &unread, |part| {
+                store_listings::Entity::find()
+                    .filter(store_listings::Column::Id.is_in(part.to_vec()))
+            })
+            .await?
+            .into_iter()
+            .map(|m| (m.id, m.edition_id))
+            .collect();
+        rows.live_writers = writers
+            .into_iter()
+            .filter_map(|m| {
+                let edition = rows
+                    .listings
+                    .get(&m.listing_id)
+                    .map(|listing| &listing.edition_id)
+                    .or_else(|| others.get(&m.listing_id))?;
+                Some((m.id, edition.clone()))
+            })
+            .collect();
         let account_ids = distinct(holdings.iter().filter_map(|h| h.account_id.clone()));
         rows.sources = find_chunked_paged::<accounts::Entity, _>(
             self,
@@ -857,6 +942,10 @@ impl TitleRows {
             .map(Vec::as_slice)
             .unwrap_or_default();
         let acquisition = self.acquisitions.get(&listing.edition_id);
+        let still_sells = |id: &String| {
+            self.live_writers
+                .contains(&(id.clone(), listing.edition_id.clone()))
+        };
 
         let asins = || identifiers.iter().filter(|m| m.scheme == "asin");
         let asin = asins()
@@ -874,12 +963,10 @@ impl TitleRows {
                 Some(row) => (
                     AcquireStatus::parse(&row.status).unwrap_or_default(),
                     row.storage_key.clone(),
-                    Some(row.holding_id.clone()).filter(|id| self.live_writers.contains(id)),
+                    Some(row.holding_id.clone()).filter(still_sells),
                     AcquireStatus::parse(&row.pdf_status).unwrap_or_default(),
                     row.pdf_storage_key.clone(),
-                    row.pdf_holding_id
-                        .clone()
-                        .filter(|id| self.live_writers.contains(id)),
+                    row.pdf_holding_id.clone().filter(still_sells),
                 ),
                 None => (
                     AcquireStatus::NotAcquired,

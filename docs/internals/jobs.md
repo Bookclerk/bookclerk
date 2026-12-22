@@ -750,19 +750,36 @@ minute. Writes that compare and swap still read the stored row.
 - Startup and each worker pass call `reclaim_expired_leases`.
 - Books left `queued` / `downloading` with **no** running acquire job are set
   to `error` (`orphaned_after_restart`). The next acquire job retries them.
-- Scratch dirs under `{cache}/acquire` and `{cache}/acquire-pdf` are reserved
-  against `jobs.temp_quota_bytes` (default 2 GiB) and unregistered only after
-  that path is deleted (or already gone). Startup sweeps unregistered orphans,
-  and each node's `cache_sweep` job sweeps those in which nothing has changed
-  for an hour.
-  Fetch, remux/transcode, and companion-PDF downloads (PDF-only and sidecars
-  discovered during audio acquire) are bounded by the remaining quota: sources
-  can call `FetchOptions::enforce_cache_budget`, the pipeline watchdog cancels
-  a stage that crosses the budget, and PDF bodies are streamed with an
-  explicit remaining-byte cap. An external guest streams its files back
+- Everything acquires keep in scratch shares one quota,
+  `jobs.temp_quota_bytes` (default 2 GiB), through the reservations in
+  `job_temp_paths`: one row per folder, owned by the job, or by the upload
+  of a branch's offer. A reservation is one atomic operation against the
+  sum of all rows, so two acquires running at once never take the same
+  room. The folders are the acquire's work folder (`{cache}/acquire`,
+  `{cache}/acquire-pdf`), its resume folder, the staging folder of an offer
+  (see [Copy offers](../server/branches.md#copy-offers))
+  and a chapter alignment's scratch. A row goes only after its folder is
+  deleted (or already gone). Startup sweeps unregistered orphans, and each
+  node's `cache_sweep` job sweeps those in which nothing has changed for an
+  hour and releases the rows of jobs and uploads that ended.
+- Every stage asks that ledger as it grows. A fetch reserves room ahead of
+  the bytes it writes (`FetchOptions::budget`, a `ScratchBudget`; up to
+  64 MiB ahead while there is room) and stops with the quota's error when
+  there is none. An archive is expanded in room for about its own size, and
+  walked again with twice as much when it runs out, so an expansion never
+  holds the whole quota. An offer is granted only while everything together
+  stays within half the quota, or when nothing else reserves any, so
+  waiting files leave running acquires room to package. While a remux or transcode runs, a watchdog covers what
+  its folder gained and cancels a stage the ledger refuses. A library's
+  copy reserves the sizes it lists before it is downloaded, and PDF bodies
+  are streamed with an explicit remaining-byte cap. A title is packaged
+  without a second full copy where one isn't needed: the Audible plugin
+  decrypts and repackages a download in its own file, and audio that is
+  only tagged is moved rather than copied when a copy doesn't fit. An
+  external guest streams its files back
   and the host writes them into a resume folder for the job and title
   (`{cache}/acquire-resume/<title>-<job>`), charging each byte against the
-  remaining quota as it arrives. Resume folders count as used for every
+  quota as it arrives. Resume folders count as used for every
   acquire, job or not, until their title is stored, so streamed input
   still counts while it is packaged; a fetch gets its own folder's bytes
   back to spend, since its drain charges them. The job's next attempt
@@ -778,7 +795,7 @@ minute. Writes that compare and swap still read the stored row.
   While the guest's `fetchTitle` runs, before it streams anything, the host
   also measures the guest's own scratch (its `TMPDIR`), where a storefront
   may download and unpack the title first: what it gains during the call
-  counts against the same remaining quota, and a stopped call has what it
+  counts against the same quota, and a stopped call has what it
   added there removed.
 - Cancelling an acquire job, or losing its fence, stops the store fetch in
   flight, not only the work between titles. The job's cancel flag reaches
