@@ -2365,6 +2365,8 @@ fn content_type(key: &str) -> Option<String> {
             "mp3" => "audio/mpeg",
             "flac" => "audio/flac",
             "ogg" | "oga" | "opus" => "audio/ogg",
+            "mka" | "mkv" => "audio/x-matroska",
+            "webm" => "audio/webm",
             "pdf" => "application/pdf",
             "jpg" | "jpeg" => "image/jpeg",
             "png" => "image/png",

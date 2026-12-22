@@ -129,7 +129,9 @@ and plays one language at a time:
   file's list in the same language, never another language's.
 
 The web player shows a language menu in its now-playing view when a book
-has more than one language. Picking one closes the session and opens one
+has more than one language. Only an MP4 file is served one language at a
+time; a copy with a Matroska or WebM file of several streams plays that
+file's default stream and offers no language to pick. Picking one closes the session and opens one
 in that language from the same place; a paused book stays paused, and a
 sleep timer keeps running. The [player apps](player-apps.md) have no
 picker: `/player` plays the language the patron last listened in, else

@@ -44,7 +44,8 @@ boundary extends it.
 | `cover_process` | Cover images from any public website: sniff, decode under limits, resize, re-encode | `bookclerk-cover::process` |
 | `cover_token` | Cover tokens in `/api/covers` and `/api/images` paths, store-sample tokens in `/api/samples` paths, and Gravatar hashes in `/api/avatars` paths: which remote URL a route may fetch | `bookclerk-cover::token` |
 | `cover_wire` | Cover worker frames: requests the worker reads, replies the host reads | `bookclerk-cover::wire` |
-| `tags_read` | Embedded tags of media files on storage: MP4 `ilst` items, chapter tracks and the audio track's sample description, ID3v2 and ID3v1, FLAC metadata blocks, Ogg Opus and Vorbis headers and comments, read by range in the tag worker | `bookclerk-tags::TagReader` |
+| `tags_read` | Embedded tags of media files on storage: MP4 `ilst` items, chapter tracks and the audio track's sample description, ID3v2 and ID3v1, FLAC metadata blocks, Ogg Opus and Vorbis headers and comments, Matroska and WebM elements, read by range in the tag worker | `bookclerk-tags::TagReader` |
+| `tags_matroska` | Matroska and WebM files on storage: the EBML header, the seek index, audio tracks, chapter editions, tags and the attached cover, read by range in the tag worker | `bookclerk-tags::TagReader` |
 | `tags_wire` | Tag worker frames: requests the worker reads, replies the host reads | `bookclerk-tags::wire` |
 | `model_pack` | Embedding model files in the embedder plugin's data directory: the model description (`model.json`) and the token-row packs | `bookclerk-model-pack::PackManifest::parse`, `Rows::parse` |
 | `model_fetch` | What the host parses while it downloads an embedding model for the embedder plugin: the registry's token reply and the plugin package's model list (`models.json`) | `bookclerk-plugin-catalog::parse_token_reply`, `ModelOffers::parse` |
@@ -492,6 +493,17 @@ The others check:
   An accepted record passes the host's `TagRecord::validate` and survives
   the worker's `Done` frame unchanged. The shared oracle is
   `fuzz/oracles/tags_read.rs`, replayed from `bookclerk-tags`.
+- **`tags_matroska`**: the input is a Matroska or WebM file; one that
+  doesn't start with the EBML magic number gets it in front, so every
+  input reaches the Matroska reader. It holds every `tags_read`
+  invariant, and an accepted file is a Matroska or WebM record with 1 to
+  32 streams whose ids are distinct track numbers that fit 32 bits, names
+  Matroska as its chapters' source exactly when it has chapters, and
+  never gives a stream chapters of its own while saying it plays the
+  file's. Seeds are two-language files with chapters per language, tags
+  and a cover before or after the audio, WebM, files cut short, and sizes
+  that run past the file or are unknown. The shared oracle is
+  `fuzz/oracles/tags_matroska.rs`, replayed from `bookclerk-tags`.
 - **`archive_extract`**: the input is an archive, walked twice into memory
   under small caps. The walk is deterministic, its report validates under
   the caps it ran with, every written path stays inside the folder by a
@@ -542,7 +554,8 @@ The others check:
   does, with the same rate and length. A plain 16-bit PCM WAV must decode
   to exactly the samples an independent parser in the oracle reads from
   it. Seeds cover every container and codec the worker reads, including
-  HE-AAC, HE-AAC v2, Ogg Opus (mono and stereo), Ogg Vorbis, and the
+  HE-AAC, HE-AAC v2, Ogg Opus (mono and stereo), Ogg Vorbis, Matroska
+  and WebM (two Opus tracks, FLAC, Vorbis), and the
   FFmpeg formats (WMA 1 and 2, raw AC-3 and E-AC-3, E-AC-3 in MP4, raw
   AMR-NB and AMR-WB, AMR-WB in 3GP). The fuzz build turns on the `libav`
   feature, so the target drives FFmpeg's demuxers and decoders through the
@@ -680,7 +693,8 @@ The others check:
   file with is exactly what an independent table gives the content type's
   essence (the text before any `;`, trimmed, compared ignoring ASCII case),
   or, for an unknown type, what an independent list of magic numbers gives
-  the first 40 bytes; bytes past them never change it. MP4 audio is `m4b`
+  the first 64 bytes (an EBML header is WebM when those bytes spell
+  `webm`, else Matroska); bytes past them never change it. MP4 audio is `m4b`
   exactly for the whole edition, and every answer is one of the host's
   fixed extensions, so acquire never reads a guest-chosen one. The shared
   oracle is `fuzz/oracles/fetch_format.rs`, replayed from

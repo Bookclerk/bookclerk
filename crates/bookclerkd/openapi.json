@@ -41618,6 +41618,16 @@
                   "$ref": "#/components/schemas/BinaryBody"
                 }
               },
+              "audio/x-matroska": {
+                "schema": {
+                  "$ref": "#/components/schemas/BinaryBody"
+                }
+              },
+              "audio/webm": {
+                "schema": {
+                  "$ref": "#/components/schemas/BinaryBody"
+                }
+              },
               "application/octet-stream": {
                 "schema": {
                   "$ref": "#/components/schemas/BinaryBody"
@@ -41654,6 +41664,16 @@
                 }
               },
               "audio/wav": {
+                "schema": {
+                  "$ref": "#/components/schemas/BinaryBody"
+                }
+              },
+              "audio/x-matroska": {
+                "schema": {
+                  "$ref": "#/components/schemas/BinaryBody"
+                }
+              },
+              "audio/webm": {
                 "schema": {
                   "$ref": "#/components/schemas/BinaryBody"
                 }
@@ -55801,6 +55821,16 @@
                   "$ref": "#/components/schemas/BinaryBody"
                 }
               },
+              "audio/x-matroska": {
+                "schema": {
+                  "$ref": "#/components/schemas/BinaryBody"
+                }
+              },
+              "audio/webm": {
+                "schema": {
+                  "$ref": "#/components/schemas/BinaryBody"
+                }
+              },
               "application/octet-stream": {
                 "schema": {
                   "$ref": "#/components/schemas/BinaryBody"
@@ -55837,6 +55867,16 @@
                 }
               },
               "audio/wav": {
+                "schema": {
+                  "$ref": "#/components/schemas/BinaryBody"
+                }
+              },
+              "audio/x-matroska": {
+                "schema": {
+                  "$ref": "#/components/schemas/BinaryBody"
+                }
+              },
+              "audio/webm": {
                 "schema": {
                   "$ref": "#/components/schemas/BinaryBody"
                 }
@@ -56008,6 +56048,16 @@
                   "$ref": "#/components/schemas/BinaryBody"
                 }
               },
+              "audio/x-matroska": {
+                "schema": {
+                  "$ref": "#/components/schemas/BinaryBody"
+                }
+              },
+              "audio/webm": {
+                "schema": {
+                  "$ref": "#/components/schemas/BinaryBody"
+                }
+              },
               "application/octet-stream": {
                 "schema": {
                   "$ref": "#/components/schemas/BinaryBody"
@@ -56044,6 +56094,16 @@
                 }
               },
               "audio/wav": {
+                "schema": {
+                  "$ref": "#/components/schemas/BinaryBody"
+                }
+              },
+              "audio/x-matroska": {
+                "schema": {
+                  "$ref": "#/components/schemas/BinaryBody"
+                }
+              },
+              "audio/webm": {
                 "schema": {
                   "$ref": "#/components/schemas/BinaryBody"
                 }
@@ -56205,6 +56265,16 @@
                   "$ref": "#/components/schemas/BinaryBody"
                 }
               },
+              "audio/x-matroska": {
+                "schema": {
+                  "$ref": "#/components/schemas/BinaryBody"
+                }
+              },
+              "audio/webm": {
+                "schema": {
+                  "$ref": "#/components/schemas/BinaryBody"
+                }
+              },
               "application/octet-stream": {
                 "schema": {
                   "$ref": "#/components/schemas/BinaryBody"
@@ -56241,6 +56311,16 @@
                 }
               },
               "audio/wav": {
+                "schema": {
+                  "$ref": "#/components/schemas/BinaryBody"
+                }
+              },
+              "audio/x-matroska": {
+                "schema": {
+                  "$ref": "#/components/schemas/BinaryBody"
+                }
+              },
+              "audio/webm": {
                 "schema": {
                   "$ref": "#/components/schemas/BinaryBody"
                 }

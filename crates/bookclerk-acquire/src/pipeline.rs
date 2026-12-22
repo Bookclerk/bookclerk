@@ -5577,6 +5577,8 @@ fn content_type_for_ext(ext: &str) -> &'static str {
         "flac" => "audio/flac",
         "aac" => "audio/aac",
         "ogg" | "oga" | "opus" => "audio/ogg",
+        "mka" | "mkv" => "audio/x-matroska",
+        "webm" => "audio/webm",
         "aaxc" | "aax" | "cenc" => "audio/mp4",
         _ => "application/octet-stream",
     }
@@ -13368,9 +13370,10 @@ mod tests {
             source_store: None,
         };
         assert!(output_can_use(&req, &probe("audio/ogg")));
-        assert!(!output_can_use(&req, &probe("audio/x-matroska")));
-        req.options.format = bookclerk_config::OutputFormat::None;
         assert!(output_can_use(&req, &probe("audio/x-matroska")));
+        assert!(!output_can_use(&req, &probe("video/quicktime")));
+        req.options.format = bookclerk_config::OutputFormat::None;
+        assert!(output_can_use(&req, &probe("video/quicktime")));
     }
 
     #[tokio::test]
