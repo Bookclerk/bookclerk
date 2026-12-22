@@ -116,6 +116,21 @@ test("a book lists its audiobook identifiers, and the others apart", () => {
       coverUrl: "https://assets.hardcover.app/x.jpg",
     },
   ]);
+  for (const [url, kept] of [
+    ["https://covers.example.com:8443/x.jpg", true],
+    ["https://[::1]/x.jpg", false],
+    ["https://[::1/x.jpg", false],
+    ["https://127.1/x.jpg", false],
+    ["https://a_b.example.com/x.jpg", false],
+    ["https://a..example.com/x.jpg", false],
+  ] as const) {
+    const [title] = wantedTitlesFromBody(
+      { data: { books: [{ id: 7, title: "Cover", cached_image: { url } }] } },
+      ["7"],
+    );
+    assert.equal(title?.title, "Cover");
+    assert.equal(title.coverUrl, kept ? url : undefined, url);
+  }
   const many = {
     id: 7,
     title: "Many",

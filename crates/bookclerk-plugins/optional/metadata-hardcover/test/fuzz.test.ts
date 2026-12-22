@@ -986,7 +986,7 @@ function checkWantedBooks(body: unknown): void {
       }
     }
     if (title.coverUrl !== undefined) {
-      assert.match(title.coverUrl, /^https:\/\/[^\s/]/);
+      assert.match(title.coverUrl, /^https:\/\/[a-z0-9.-]*[a-z-][a-z0-9-]*(?::\d+)?\//);
       assert.ok(bytes(title.coverUrl) <= 2048);
     }
   }

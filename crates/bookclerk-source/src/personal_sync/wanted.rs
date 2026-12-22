@@ -6,7 +6,7 @@
 //! one side has is new when no entry is recorded for it, and a removal by
 //! the other side when one is.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use bookclerk_library::{
     LibraryError, LibraryStore, LinkedWish, SourceScope, WantedLink, WantedTitleOutcome,
@@ -90,7 +90,12 @@ impl WantedSync<'_> {
     /// before it stays, and nothing counts as removed from a list that was
     /// not read to its end.
     pub(super) async fn whole(&self, summary: &mut PersonalSyncSummary) -> Result<bool> {
-        let seen_at = chrono::Utc::now();
+        // Before the links, so a wish made in between is never one of these.
+        let seen = self
+            .library
+            .open_wish_uuids(self.user_id)
+            .await
+            .map_err(library_error)?;
         let mut links = self.links().await?;
         let mut gone: Vec<String> = links
             .iter()
@@ -147,7 +152,7 @@ impl WantedSync<'_> {
             cursor = page.next_cursor;
         }
         if ended {
-            if !self.carry_unlisted(&gone, &links, seen_at, summary).await? {
+            if !self.carry_unlisted(&gone, &links, &seen, summary).await? {
                 return Ok(false);
             }
         } else {
@@ -271,7 +276,8 @@ impl WantedSync<'_> {
     ///
     /// * `gone` - The references that left the list.
     /// * `links` - The account's entries.
-    /// * `seen_at` - When `links` was read; a wish made since stays.
+    /// * `seen` - The patron's wishes before `links` was read; one made since
+    ///   stays.
     /// * `summary` - Counts what changed.
     ///
     /// # Returns
@@ -281,7 +287,7 @@ impl WantedSync<'_> {
         &self,
         gone: &[String],
         links: &BTreeMap<String, WantedLink>,
-        seen_at: chrono::DateTime<chrono::Utc>,
+        seen: &BTreeSet<String>,
         summary: &mut PersonalSyncSummary,
     ) -> Result<bool> {
         let support = self.source.personal_state_support();
@@ -312,7 +318,7 @@ impl WantedSync<'_> {
                 if let Some(LinkedWish::Open { uuid }) = links.get(store_ref).map(|l| &l.wish) {
                     let cancelled = self
                         .library
-                        .unwish_wanted_title(self.user_id, uuid, seen_at)
+                        .unwish_wanted_title(self.user_id, uuid, seen)
                         .await
                         .map_err(library_error)?;
                     summary.unwished += usize::from(cancelled);

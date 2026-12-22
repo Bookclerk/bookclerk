@@ -6,6 +6,7 @@
 //! fuzz target drives these functions (`fuzz/oracles/personal_state_reply.rs`)
 //! with the same code the host runs. See `docs/adr/store-personal-state.md`.
 
+use crate::feed::attribution_url_ok;
 use crate::metadata_editions::identifier_ok;
 use crate::{
     Identifier, PluginError, WantedTitle, WantedTitles, MAX_PERSONAL_STORE_REF_BYTES,
@@ -136,17 +137,14 @@ fn ids_ok(ids: &[Identifier]) -> bool {
     ids.len() <= MAX_PERSONAL_TITLE_IDENTIFIERS && ids.iter().all(identifier_ok)
 }
 
-/// Whether `url` is an `https` URL that names a host and no user, within
-/// [`MAX_WANTED_TITLE_BYTES`] and free of spaces and control characters.
+/// Whether `url` is an `https` URL that names a host by a well-formed name
+/// and no user, by the rule of a list's attribution page
+/// ([`attribution_url_ok`]), within [`MAX_WANTED_TITLE_BYTES`] and free of
+/// spaces and control characters.
 fn cover_ok(url: &str) -> bool {
     url.len() <= MAX_WANTED_TITLE_BYTES
         && !url.chars().any(|c| c.is_control() || c.is_whitespace())
-        && url
-            .strip_prefix("https://")
-            .and_then(|rest| rest.split(['/', '\\', '?', '#']).next())
-            .is_some_and(|authority| {
-                !authority.contains('@') && !authority.is_empty() && !authority.starts_with(':')
-            })
+        && attribution_url_ok(url)
 }
 
 /// The first field of `title` that breaks a bound, if any.
@@ -361,17 +359,19 @@ mod tests {
             "https://:443/c",
             "https://user@/c",
             "https://user@a.example/c",
+            "https://[::1/c",
+            "https://[::1]/c",
+            "https://192.0.2.1/c",
+            "https://a..example/c",
+            "https://a.example:99999/c",
+            "https://a.example\\c",
         ] {
             assert_eq!(
                 fault(&|t| t.cover_url = Some(url.into())),
                 Some(WantedField::CoverUrl)
             );
         }
-        for url in [
-            "https://a.example",
-            "https://a.example:8443/c?w=2#x@y",
-            "https://[::1]/c",
-        ] {
+        for url in ["https://a.example", "https://a.example:8443/c?w=2#x@y"] {
             assert_eq!(fault(&|t| t.cover_url = Some(url.into())), None);
         }
         assert_eq!(fault(&|t| t.cover_url = None), None);

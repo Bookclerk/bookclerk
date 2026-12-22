@@ -793,8 +793,8 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   when it has at most 50 titles with distinct references of 1 to 256 bytes,
   one-line titles within 2,048 bytes, at most 16 one-line authors within
   256 bytes, at most 16 valid identifiers in each of the two lists, an
-  `https` cover URL that names a host and no user within 2,048 bytes, and
-  a cursor and credentials as for a read. For the other two, byte 1 is how many
+  `https` cover URL that names a host (no IP address) and no user within
+  2,048 bytes, and a cursor and credentials as for a read. For the other two, byte 1 is how many
   product ids the host asked for or sent (`p0`, `p1`, …), and a read then
   carries one byte of cursor length and the cursor it sent; the rest is the
   reply message. A reply is accepted exactly when an independent reading

@@ -1531,6 +1531,12 @@ async fn a_wanted_entry_follows_its_wish_under_every_profile() {
         }
         assert!(to_list(None).await.is_empty(), "{name}");
 
+        let before = store.open_wish_uuids(user).await.unwrap();
+        assert_eq!(
+            before,
+            [first.clone(), second.clone()].into_iter().collect(),
+            "{name}"
+        );
         cancel(first.clone()).await;
         match link("1").await.wish {
             LinkedWish::Cancelled {
@@ -1573,11 +1579,11 @@ async fn a_wanted_entry_follows_its_wish_under_every_profile() {
             "{name}"
         );
 
-        // Read before the wish was made again, the store's removal is older.
-        let before = chrono::Utc::now() - chrono::Duration::hours(1);
+        // The sync began before the wish was made again, whatever time that
+        // wish says it was made at: the store's removal is older.
         assert!(
             !store
-                .unwish_wanted_title(user, &first, before)
+                .unwish_wanted_title(user, &first, &before)
                 .await
                 .unwrap(),
             "{name}"
@@ -1589,18 +1595,18 @@ async fn a_wanted_entry_follows_its_wish_under_every_profile() {
             },
             "{name}"
         );
-        let now = chrono::Utc::now();
+        let now = store.open_wish_uuids(user).await.unwrap();
         assert!(
-            store.unwish_wanted_title(user, &again, now).await.unwrap(),
+            store.unwish_wanted_title(user, &again, &now).await.unwrap(),
             "{name}"
         );
         assert!(
-            !store.unwish_wanted_title(user, &again, now).await.unwrap(),
+            !store.unwish_wanted_title(user, &again, &now).await.unwrap(),
             "{name}"
         );
         assert!(
             !store
-                .unwish_wanted_title(user, "no-such-wish", now)
+                .unwish_wanted_title(user, "no-such-wish", &now)
                 .await
                 .unwrap(),
             "{name}"

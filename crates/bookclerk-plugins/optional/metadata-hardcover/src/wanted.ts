@@ -191,6 +191,22 @@ function addEditions(out: Identifier[], value: unknown, withEdition: boolean): v
 }
 
 /**
+ * The cover URL a `cached_image` column names, unless its host is an IP
+ * address or no plain name: the host refuses a page with such a cover, and
+ * a title without its cover is better than no page.
+ *
+ * @param value - Untrusted JSON value.
+ * @returns The URL, or `undefined`.
+ */
+function namedCover(value: unknown): string | undefined {
+  const cover = imageUrl(value);
+  if (cover === undefined) return undefined;
+  const { hostname } = new URL(cover);
+  const named = /^(?:[a-z0-9-]{1,63}\.)*[a-z0-9-]{1,63}$/.test(hostname);
+  return named && !/(?:^|\.)[0-9]+$/.test(hostname) ? cover : undefined;
+}
+
+/**
  * The titles of one page, in shelf order. A book Hardcover no longer
  * describes, or one without a title, is left out.
  *
@@ -217,7 +233,7 @@ export function wantedTitlesFromBody(body: unknown, books: readonly string[]): W
     addEditions(identifiers, row["audio"], true);
     const otherIdentifiers: Identifier[] = [];
     addEditions(otherIdentifiers, row["other"], false);
-    const cover = imageUrl(row["cached_image"]);
+    const cover = namedCover(row["cached_image"]);
     byId.set(id, {
       storeRef: id,
       title,

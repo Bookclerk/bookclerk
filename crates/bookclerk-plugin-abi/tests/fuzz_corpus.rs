@@ -4700,8 +4700,8 @@ fn fuzz_corpus_personal_state_reply_holds_invariants() {
 
 /// Seeds for the wanted-title pages of `personal_state_reply`: a full page
 /// with a next cursor, a last page, a repeated reference, a title with a
-/// control character, a cover that is not `https`, one that names no host
-/// and a cursor that repeats the one asked. Refresh with `UPDATE_FUZZ_SEEDS=1`.
+/// control character, a cover that is not `https`, one that names no host,
+/// one with an unclosed host and a cursor that repeats the one asked. Refresh with `UPDATE_FUZZ_SEEDS=1`.
 // Test code: failed encoding is the test failing.
 #[allow(clippy::expect_used)]
 #[test]
@@ -4743,6 +4743,10 @@ fn wanted_titles_seeds_are_current() {
         cover_url: Some("https://?covers.example.com/1.jpg".into()),
         ..title("1")
     };
+    let bad_host = WantedTitle {
+        cover_url: Some("https://[::1/1.jpg".into()),
+        ..title("1")
+    };
     let pages: Vec<(&str, &str, WantedTitles, bool)> = vec![
         (
             "wanted_page.bin",
@@ -4768,6 +4772,12 @@ fn wanted_titles_seeds_are_current() {
             "wanted_cover_no_host.bin",
             "",
             page(vec![no_host], ""),
+            false,
+        ),
+        (
+            "wanted_cover_bad_host.bin",
+            "",
+            page(vec![bad_host], ""),
             false,
         ),
         (

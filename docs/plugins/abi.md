@@ -2003,9 +2003,9 @@ The host refuses a whole page that has more than 50 titles or repeats a
 control character, a `title` that is blank, over 2,048 bytes or holds a
 control character, more than 16 authors or a name that is blank, over 256
 bytes or holds a control character, more than 16 identifiers in either
-list or an invalid one, a `coverUrl` that is not an `https` address with a
-host and no user name within 2,048 bytes, a `nextCursor` over 512 bytes or equal to the cursor it sent,
-or refreshed credentials over their cap. The time limit and error codes
+list or an invalid one, a `coverUrl` that is not an `https` address within 2,048
+bytes that names its host (no IP address) and no user, a `nextCursor` over
+512 bytes or equal to the cursor it sent, or refreshed credentials over their cap. The time limit and error codes
 are those of [Personal state](#personal-state), and the SDK defaults fail
 with `unsupported`.
 

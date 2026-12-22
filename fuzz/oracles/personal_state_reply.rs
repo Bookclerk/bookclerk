@@ -185,6 +185,32 @@ fn identifier_kept(id: &Identifier) -> bool {
     !value.is_empty() && fits(value) && id.marketplace.as_deref().is_none_or(fits)
 }
 
+/// A cover's address restated with a regular expression: `https://`, a host
+/// name of dot-separated labels of 1 to 63 letters, digits and `-` whose
+/// last is not a number (decimal, or `0x` and hex digits), an optional port
+/// no greater than 65535, then the end or a `/`, `?` or `#`.
+fn cover_address_kept(url: &str) -> bool {
+    static ADDRESS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    #[allow(clippy::expect_used)] // A fixed pattern that compiles.
+    let address = ADDRESS.get_or_init(|| {
+        regex::Regex::new(
+            r"^https://(?:[A-Za-z0-9-]{1,63}\.)*([A-Za-z0-9-]{1,63})(?::([0-9]{1,5}))?(?:[/?#]|$)",
+        )
+        .expect("the address pattern compiles")
+    });
+    address.captures(url).is_some_and(|found| {
+        let last = found.get(1).map_or("", |m| m.as_str());
+        let number = match last.strip_prefix("0x").or_else(|| last.strip_prefix("0X")) {
+            Some(hex) => hex.chars().all(|c| c.is_ascii_hexdigit()),
+            None => last.chars().all(|c| c.is_ascii_digit()),
+        };
+        let port_kept = found
+            .get(2)
+            .is_none_or(|port| port.as_str().parse::<u32>().is_ok_and(|n| n < 65_536));
+        !number && port_kept
+    })
+}
+
 /// One wanted title's rules restated.
 fn wanted_title_kept(title: &WantedTitle) -> bool {
     let cover_ok = title.cover_url.as_deref().is_none_or(|url| {
@@ -192,15 +218,7 @@ fn wanted_title_kept(title: &WantedTitle) -> bool {
             && !has_control(url, &[])
             && url.split_whitespace().count() == 1
             && url.trim() == url
-            && url.split_once("//").is_some_and(|(scheme, rest)| {
-                let authority: String = rest
-                    .chars()
-                    .take_while(|c| !matches!(c, '/' | '\\' | '?' | '#'))
-                    .collect();
-                scheme == "https:"
-                    && authority.chars().next().is_some_and(|c| c != ':')
-                    && authority.chars().all(|c| c != '@')
-            })
+            && cover_address_kept(url)
     });
     line_kept(&title.store_ref, STORE_REF_BYTES)
         && line_kept(&title.title, 2048)

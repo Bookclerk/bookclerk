@@ -2622,7 +2622,6 @@ dependencies = [
  "bookclerk-resolve",
  "bookclerk-storefront",
  "bookclerk-tags",
- "chrono",
  "serde",
  "serde_json",
  "tempfile",
