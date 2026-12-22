@@ -25,6 +25,7 @@ use sea_orm::{
 
 use super::keyset::read_keyset;
 use super::{now_str, LibraryStore};
+use crate::column_read::SelectColumnExt;
 use crate::entities::{
     accounts, edition_acquisitions, edition_file_streams, edition_files, editions, holdings,
     store_listings,
@@ -1755,7 +1756,7 @@ impl LibraryStore {
             ]))
             .order_by_asc(edition_files::Column::Writer)
             .limit(2)
-            .into_tuple()
+            .into_column(edition_files::Column::Writer)
             .all(self.db())
             .await
             .map_err(LibraryError::Orm)?;

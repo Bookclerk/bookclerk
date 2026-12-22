@@ -19,6 +19,10 @@ use crate::error::{Mp4Error, Result};
 /// single larger sample is moved whole.
 const BATCH_BYTES: u64 = 4 << 20;
 
+/// Rewrites the payload of sample `index` of track `track` in place
+/// (`transform(track, index, payload)`).
+pub(crate) type Transform<'t> = &'t mut dyn FnMut(usize, usize, &mut [u8]) -> Result<()>;
+
 /// Where one kept track's payloads are in the file.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Slots<'a> {
@@ -122,7 +126,7 @@ pub(crate) fn rewrite(
     output: &Path,
     header: &[u8],
     tracks: &[Slots<'_>],
-    transform: &mut dyn FnMut(usize, usize, &mut [u8]) -> Result<()>,
+    transform: Transform<'_>,
 ) -> Result<()> {
     let mut name = output.as_os_str().to_owned();
     name.push(".rewriting");
@@ -145,7 +149,7 @@ fn rewrite_file(
     path: &Path,
     header: &[u8],
     tracks: &[Slots<'_>],
-    transform: &mut dyn FnMut(usize, usize, &mut [u8]) -> Result<()>,
+    transform: Transform<'_>,
 ) -> Result<()> {
     let mut mover = Mover {
         file: OpenOptions::new().read(true).write(true).open(path)?,
@@ -215,7 +219,7 @@ struct Mover<'t> {
     /// The bytes of the batch being moved, reused between batches.
     buf: Vec<u8>,
     /// Rewrites sample `index` of track `track` in place.
-    transform: &'t mut dyn FnMut(usize, usize, &mut [u8]) -> Result<()>,
+    transform: Transform<'t>,
 }
 
 impl Mover<'_> {

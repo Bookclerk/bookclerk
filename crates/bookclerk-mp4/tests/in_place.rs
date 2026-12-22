@@ -55,7 +55,11 @@ fn leftovers(dir: &Path) -> Vec<PathBuf> {
 /// `count` payloads of `size` bytes, each filled with its own pattern.
 fn payloads(count: usize, size: usize) -> Vec<Vec<u8>> {
     (0..count)
-        .map(|i| (0..size).map(|b| ((i * 31 + b) % 251) as u8).collect())
+        .map(|i| {
+            (0..size)
+                .map(|b| u8::try_from((i * 31 + b) % 251).unwrap())
+                .collect()
+        })
         .collect()
 }
 

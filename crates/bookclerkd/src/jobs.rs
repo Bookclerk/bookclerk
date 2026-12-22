@@ -2929,20 +2929,21 @@ mod tests {
         .await;
         // The account's holding becomes a branch's node holding.
         use sea_orm::ConnectionTrait as _;
-        store
-            .db()
-            .execute_unprepared(&format!(
-                "INSERT INTO nodes (node_id, library_id, created_at, incarnation, \
-                   heartbeat_at, software_version, schema_state, compatible) VALUES \
-                   ('branch-1', 'c1', '2026-01-01T00:00:00Z', 'i', \
-                    '2026-01-01T00:00:00Z', 'v', 's', 1); \
-                 UPDATE holdings SET holder = 'node:branch-1', holder_kind = 'node', \
+        for sql in [
+            "INSERT INTO nodes (node_id, library_id, created_at, incarnation, \
+               heartbeat_at, software_version, schema_state, compatible) VALUES \
+               ('branch-1', 'c1', '2026-01-01T00:00:00Z', 'i', \
+                '2026-01-01T00:00:00Z', 'v', 's', 1)"
+                .to_string(),
+            format!(
+                "UPDATE holdings SET holder = 'node:branch-1', holder_kind = 'node', \
                    plugin_key = NULL, account_id = NULL, node_id = 'branch-1', \
                    share_ref = 'audible:B00TEST' WHERE id = '{}'",
                 book.holding_id
-            ))
-            .await
-            .unwrap();
+            ),
+        ] {
+            store.db().execute_unprepared(&sql).await.unwrap();
+        }
         let owner = bookclerk_library::FileOwner::Edition(book.edition_id.clone());
         let delivery = bookclerk_library::AcquireWriter::for_offer("offer-1");
         store
@@ -2993,7 +2994,7 @@ mod tests {
             .into_iter()
             .map(|title| title.holding_id)
             .collect();
-        assert_eq!(retried, [book.holding_id.clone()]);
+        assert_eq!(retried, std::slice::from_ref(&book.holding_id));
         // An acquire of this library's own among the files leaves the next
         // copy its own too.
         store

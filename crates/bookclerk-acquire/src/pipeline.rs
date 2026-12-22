@@ -1726,10 +1726,9 @@ async fn fetch_title_enforcing_quota(
         work.settle().await;
     }
     if let Some(drained) = &drained {
-        // What an earlier attempt left is reserved again when it fits; when
-        // it does not, it keeps counting at its size on disk, and the
-        // drain's own first reservation says so.
-        let _ = drained.cover(own).await;
+        // What an earlier attempt left is on disk already: reserved at its
+        // size, nothing ahead, whether or not anything more fits.
+        drained.settle().await;
     }
     let cancelled = || {
         req.cancel

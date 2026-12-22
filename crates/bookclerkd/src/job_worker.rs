@@ -822,21 +822,19 @@ mod tests {
         tokio::fs::create_dir_all(&staged).await.unwrap();
         // The take of an offered copy that has written nothing for a while.
         use sea_orm::ConnectionTrait as _;
-        store
-            .db()
-            .execute_unprepared(
-                "INSERT INTO nodes (node_id, library_id, created_at, incarnation, \
-                   heartbeat_at, software_version, schema_state, compatible) VALUES \
-                   ('branch-1', 'c1', '2026-01-01T00:00:00Z', 'i', \
-                    '2026-01-01T00:00:00Z', 'v', 's', 1); \
-                 INSERT INTO node_upload_sessions (upload_id, token_hash, node_id, job_id, \
-                   lease_generation, receiving_node_id, holding_id, primary_key, \
-                   manifest_json, state, created_at, expires_at) VALUES \
-                   ('u-open', 't', 'branch-1', 'catalog', 0, 'here', 'h', '', '[]', \
-                    'open', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
-            )
-            .await
-            .unwrap();
+        for sql in [
+            "INSERT INTO nodes (node_id, library_id, created_at, incarnation, \
+               heartbeat_at, software_version, schema_state, compatible) VALUES \
+               ('branch-1', 'c1', '2026-01-01T00:00:00Z', 'i', \
+                '2026-01-01T00:00:00Z', 'v', 's', 1)",
+            "INSERT INTO node_upload_sessions (upload_id, token_hash, node_id, job_id, \
+               lease_generation, receiving_node_id, holding_id, primary_key, \
+               manifest_json, state, created_at, expires_at) VALUES \
+               ('u-open', 't', 'branch-1', 'catalog', 0, 'here', 'h', '', '[]', \
+                'open', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+        ] {
+            store.db().execute_unprepared(sql).await.unwrap();
+        }
         let taking = cache.join("acquire").join("taking");
         tokio::fs::create_dir_all(&taking).await.unwrap();
         for (owner, path) in [
