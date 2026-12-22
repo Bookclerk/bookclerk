@@ -1833,6 +1833,16 @@ test("a sign-out the library did not confirm keeps the page and says so", async 
   await expect(page.getByLabel("Password", { exact: true })).toBeVisible();
 });
 
+for (const path of ["/join/approve", "/clerk/approve", "/apps/approve"]) {
+  test(`${path} says so when the library did not confirm a sign-out`, async ({ page }) => {
+    await serveSamples(page, "owner");
+    await page.route("**/api/auth/logout", (route) => route.abort());
+    await page.goto(`${APP_ORIGIN}${path}?client_id=c&state=s1&code_challenge=c1`);
+    await page.getByRole("button", { name: /Sign out/ }).click();
+    await expect(page.getByRole("alert")).toContainText("you may still be signed in");
+  });
+}
+
 test("an older session check cannot undo a newer elevation change", async ({ page }) => {
   await serveSamples(page, "owner");
   await page.goto(APP_ORIGIN + "/wishlist");
