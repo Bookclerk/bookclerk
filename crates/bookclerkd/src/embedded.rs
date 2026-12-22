@@ -27,8 +27,9 @@
 //! **The kept session.** A sign-in in the window (a response that sets the
 //! patron's portal session while no elevation is active) seals the session
 //! for the next launch; creating the library's first Owner in the window
-//! signs the window in as that Owner; signing out forgets it. Elevating,
-//! impersonating and ending either never touch it. The router sees every
+//! signs the window in as that Owner; signing out ends and forgets it, also
+//! while impersonating. Elevating, impersonating and ending either never
+//! touch it. The router sees every
 //! request as coming from [`EMBEDDED_ORIGIN`], a loopback origin, so a join
 //! or a library card sign-in asks the library to send the window back there.
 //!
@@ -110,6 +111,41 @@ const AUTH_TRANSITION_PREFIXES: [&str; 2] = ["/api/auth/", "/api/portal/"];
 /// The route that creates the library's first Owner; in the window, its
 /// success signs the window in as that Owner.
 const BOOTSTRAP_PATH: &str = "/api/auth/bootstrap";
+
+/// The route that starts (`POST`) and stops (`DELETE`) impersonation.
+const IMPERSONATE_PATH: &str = "/api/auth/impersonate";
+
+/// The routes that sign the window out (`POST`).
+const SIGN_OUT_PATHS: [&str; 2] = ["/api/auth/logout", "/api/portal/logout"];
+
+/// What a successful request did to who the window is, beyond the cookies
+/// it set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Transition {
+    /// The window started to act as another user.
+    ImpersonationStarted,
+    /// The window acts as its own patron again.
+    ImpersonationStopped,
+    /// The window signed out.
+    SignedOut,
+    /// Anything else, a sign-in included: the cookies tell.
+    Other,
+}
+
+impl Transition {
+    /// The transition a successful `method` on `path` makes.
+    fn of(method: &Method, path: &str) -> Self {
+        if path == IMPERSONATE_PATH && method == Method::POST {
+            Self::ImpersonationStarted
+        } else if path == IMPERSONATE_PATH && method == Method::DELETE {
+            Self::ImpersonationStopped
+        } else if method == Method::POST && SIGN_OUT_PATHS.contains(&path) {
+            Self::SignedOut
+        } else {
+            Self::Other
+        }
+    }
+}
 
 /// Where the embedded host reads its files and configuration, as
 /// `bookclerkd`'s `--bookclerk-files` and `--config` do.
@@ -329,6 +365,7 @@ impl EmbeddedHost {
         let (enabled, credential) = self.credential_now().await;
         let post = request.method() == Method::POST;
         let path = request.uri().path().to_owned();
+        let transition = Transition::of(request.method(), &path);
         let (response, set_cookies) = serve(self.app.clone(), credential.borrow(), request).await;
         let ok = response.status().is_success();
         if post && ok && SIGN_IN_START_PATHS.contains(&path.as_str()) {
@@ -340,7 +377,8 @@ impl EmbeddedHost {
             if post && ok && path == BOOTSTRAP_PATH {
                 self.sign_in_bootstrapped_owner(response.body()).await;
             }
-            self.absorb(&set_cookies).await;
+            let transition = if ok { transition } else { Transition::Other };
+            self.absorb(&set_cookies, transition).await;
         }
         response
     }
@@ -405,16 +443,18 @@ impl EmbeddedHost {
     /// Applies a response's session cookies to the jar, and keeps the
     /// sealed session in step with a sign-in or a sign-out.
     ///
-    /// The kept session changes only when the patron's own session changes
-    /// while no operator session is held: impersonation and its end always
-    /// run under an elevated session, so they never rewrite it. A sign-in's
+    /// The kept session changes only on a sign-out, or when the patron's own
+    /// session changes while no operator session is held: impersonation and
+    /// its end only move that session aside and back. A sign-in's
     /// session (a web session, with the web lifetime) is swapped for a
     /// window session lasting [`session::DESKTOP_SESSION_TTL`] before it is
     /// kept.
-    async fn absorb(&self, set_cookies: &[HeaderValue]) {
-        if set_cookies.is_empty() {
-            return;
-        }
+    ///
+    /// # Arguments
+    ///
+    /// * `set_cookies` - The response's `Set-Cookie` values.
+    /// * `transition` - What the request did.
+    async fn absorb(&self, set_cookies: &[HeaderValue], transition: Transition) {
         let (before, after) = {
             let mut jar = match self.jar.lock() {
                 Ok(jar) => jar,
@@ -425,6 +465,12 @@ impl EmbeddedHost {
             jar.absorb(set_cookies);
             (before, jar.clone())
         };
+        match transition {
+            Transition::ImpersonationStarted => return self.set_aside(before).await,
+            Transition::ImpersonationStopped => return self.resume_set_aside(after).await,
+            Transition::SignedOut => return self.end_own_sessions().await,
+            Transition::Other => {}
+        }
         if before.portal == after.portal || after.operator.is_some() {
             return;
         }
@@ -433,11 +479,108 @@ impl EmbeddedHost {
             .as_deref()
             .and_then(session::WindowSession::new)
         else {
-            self.remember(None).await;
+            self.end_own_sessions().await;
             return;
         };
+        self.end_set_aside().await;
         let kept = self.as_window_session(signed_in).await;
         self.remember(Some(&kept)).await;
+    }
+
+    /// Sets the patron's own session aside once impersonation started: the
+    /// route left it alone, and the jar now holds the impersonated user's.
+    /// With one set aside already, the session replaced was an earlier
+    /// impersonation's, which is ended.
+    ///
+    /// # Arguments
+    ///
+    /// * `before` - The jar as it was before the route answered.
+    async fn set_aside(&self, before: session::WindowJar) {
+        if before.set_aside.is_none() {
+            self.update_jar(|jar| jar.set_aside = before.portal);
+            return;
+        }
+        if let Some(replaced) = before
+            .portal
+            .as_deref()
+            .and_then(session::WindowSession::new)
+        {
+            let library = self.state.library_snapshot().await;
+            session::end(&library, &replaced).await;
+        }
+    }
+
+    /// Puts the patron's own session back in the jar once impersonation
+    /// stopped, in place of the web session the route made for them, which
+    /// is ended. The route's session stays when the one set aside has ended
+    /// or signs someone else in; one that cannot be checked stays aside, so
+    /// signing out still ends it.
+    ///
+    /// # Arguments
+    ///
+    /// * `after` - The jar once the route's cookies were applied.
+    async fn resume_set_aside(&self, after: session::WindowJar) {
+        let Some(own) = after
+            .set_aside
+            .as_deref()
+            .and_then(session::WindowSession::new)
+        else {
+            return;
+        };
+        let made = after
+            .portal
+            .as_deref()
+            .and_then(session::WindowSession::new);
+        let library = self.state.library_snapshot().await;
+        let own_for = match session::patron(&library, &own).await {
+            Ok(Some(user_id)) => user_id,
+            Ok(None) => {
+                self.update_jar(|jar| jar.set_aside = None);
+                return;
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "the window's own session not checked");
+                return;
+            }
+        };
+        if let Some(made) = made {
+            if !matches!(session::patron(&library, &made).await, Ok(Some(id)) if id == own_for) {
+                return;
+            }
+            session::end(&library, &made).await;
+        }
+        self.update_jar(|jar| {
+            jar.portal = Some(own.expose().to_owned());
+            jar.set_aside = None;
+        });
+    }
+
+    /// Ends the session set aside while impersonating, if there is one.
+    async fn end_set_aside(&self) {
+        let mut own = None;
+        self.update_jar(|jar| own = jar.set_aside.take());
+        if let Some(own) = own.as_deref().and_then(session::WindowSession::new) {
+            let library = self.state.library_snapshot().await;
+            session::end(&library, &own).await;
+        }
+    }
+
+    /// Ends the patron's own sessions on sign-out and forgets the kept one.
+    /// The sign-out route ended the session the jar held, which while
+    /// impersonating is the impersonated user's.
+    async fn end_own_sessions(&self) {
+        self.end_set_aside().await;
+        if let Some(node_id) = self.node_id.as_deref() {
+            let library = self.state.library_snapshot().await;
+            match session::remembered(&library, node_id).await {
+                Ok(Some(kept)) => session::end(&library, &kept).await,
+                Ok(None) => {}
+                Err(err) => {
+                    tracing::warn!(error = %err, "window session not read; it was not ended");
+                }
+            }
+        }
+        self.remember(None).await;
     }
 
     /// Swaps a sign-in's web session for a window session of the same

@@ -153,6 +153,78 @@ async fn who(host: &EmbeddedHost) -> (StatusCode, serde_json::Value) {
     (status, body)
 }
 
+/// Whatever a sign-out clears, and whether or not this branch can seal the
+/// window's session, no session of the patron outlives it.
+#[tokio::test]
+async fn signing_the_desktop_window_out_leaves_no_session_behind() {
+    let _dek = bookclerkd_core::test_support::process_dek_lock().await;
+    let password = r#"{"login_name":"dana","password":"correct horse battery staple"}"#;
+    let elevate = r#"{"password":"correct horse battery staple"}"#;
+    for (node, impersonating, sign_out) in [
+        (None, true, "/api/auth/logout"),
+        // Leaves the operator cookie, so only the path tells it is a sign-out.
+        (Some("window-test-node"), false, "/api/portal/logout"),
+        (Some("window-test-node"), true, "/api/portal/logout"),
+    ] {
+        let case = format!("{node:?} {impersonating} {sign_out}");
+        let files = tempfile::tempdir().unwrap();
+        let parts = assemble_host(opened(&files, "").await, HostMode::Embedded)
+            .await
+            .unwrap();
+        let state = parts.state.clone();
+        let host = EmbeddedHost::from_host(parts, node.map(str::to_owned));
+        let library = state.library_snapshot().await;
+        let send = |method: &'static str, path: &'static str, body: String| {
+            let (host, case) = (&host, &case);
+            async move {
+                let answer = host.handle(window_json(method, path, &body)).await;
+                assert!(answer.status().is_success(), "{case}: {path}");
+                serde_json::from_slice::<serde_json::Value>(answer.body()).unwrap_or_default()
+            }
+        };
+        let owner = send("POST", "/api/auth/bootstrap", password.into()).await["user_id"]
+            .as_i64()
+            .expect("the Owner's id");
+        let identity = library
+            .first_portal_identity_for_user(owner)
+            .await
+            .unwrap()
+            .expect("the Owner's identity");
+        let owner_sessions = || async {
+            library
+                .list_portal_sessions_for_identity(identity.id)
+                .await
+                .unwrap()
+                .len()
+        };
+        send("POST", "/api/auth/elevate", elevate.into()).await;
+        if impersonating {
+            let mut members = Vec::new();
+            for name in ["sam", "kim"] {
+                let body =
+                    format!(r#"{{"role":"member","login_name":"{name}","mint_invite":false}}"#);
+                let made = send("POST", "/api/users", body).await;
+                members.push(made["user"]["id"].as_i64().expect("new member id"));
+            }
+            let act_as = |id: i64| format!(r#"{{"user_id":{id}}}"#);
+            send("POST", "/api/auth/impersonate", act_as(members[0])).await;
+            send("DELETE", "/api/auth/impersonate", String::new()).await;
+            assert_eq!(owner_sessions().await, 1, "{case}: stopped");
+            let (_, me) = who(&host).await;
+            assert_eq!(me["elevated"], true, "{case}: {me}");
+            send("POST", "/api/auth/impersonate", act_as(members[1])).await;
+            assert_eq!(owner_sessions().await, 1, "{case}: set aside");
+        }
+        send("POST", sign_out, "{}".into()).await;
+        assert_eq!(owner_sessions().await, 0, "{case}: signed out");
+        if let Some(node) = node {
+            let kept = crate::embedded::session::remembered(&library, node).await;
+            assert_eq!(kept.unwrap(), None, "{case}");
+        }
+        host.shutdown().await;
+    }
+}
+
 #[tokio::test]
 async fn the_desktop_window_opens_as_its_kept_patron_and_elevates_like_the_web() {
     let _dek = bookclerkd_core::test_support::process_dek_lock().await;
@@ -252,6 +324,27 @@ async fn the_desktop_window_opens_as_its_kept_patron_and_elevates_like_the_web()
         Some(first.clone()),
         "elevating and impersonating never rewrite the kept session"
     );
+    let owner_id = crate::embedded::session::patron(&library, &first)
+        .await
+        .unwrap()
+        .expect("the kept session still signs the Owner in");
+    let identity = library
+        .first_portal_identity_for_user(owner_id)
+        .await
+        .unwrap()
+        .expect("the Owner's identity");
+    let owner_sessions = || async {
+        library
+            .list_portal_sessions_for_identity(identity.id)
+            .await
+            .unwrap()
+            .len()
+    };
+    assert_eq!(
+        owner_sessions().await,
+        1,
+        "stopping leaves no spare session"
+    );
 
     // The next launch opens as the same patron, on a fresh session.
     let reopened = host.relaunched();
@@ -267,12 +360,32 @@ async fn the_desktop_window_opens_as_its_kept_patron_and_elevates_like_the_web()
     let (_, me) = who(&reopened).await;
     assert_eq!(me["role"], "owner", "{me}");
 
-    // Signing out forgets this computer, and the window asks for a sign-in.
+    // Signing out while impersonating ends the kept session with the rest,
+    // forgets this computer, and the window asks for a sign-in.
+    for (path, body) in [
+        (
+            "/api/auth/elevate",
+            String::from(r#"{"password":"correct horse battery staple"}"#),
+        ),
+        (
+            "/api/auth/impersonate",
+            format!(r#"{{"user_id":{member_id}}}"#),
+        ),
+    ] {
+        let answer = reopened.handle(window_json("POST", path, &body)).await;
+        assert_eq!(answer.status(), StatusCode::OK, "{path}");
+    }
+    assert_eq!(kept().await, Some(renewed));
     let out = reopened
         .handle(window_json("POST", "/api/auth/logout", "{}"))
         .await;
     assert!(out.status().is_success(), "{}", out.status());
     assert_eq!(kept().await, None);
+    assert_eq!(
+        owner_sessions().await,
+        0,
+        "no session outlives the sign-out"
+    );
     let (status, _) = who(&reopened).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 

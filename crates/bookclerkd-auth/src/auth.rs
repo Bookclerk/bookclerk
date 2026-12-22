@@ -11,7 +11,7 @@ use axum::http::request::Parts;
 use axum::http::uri::Authority;
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::Json;
+use axum::{Extension, Json};
 use bookclerk_config::{register_secret, session_cookie_flags};
 use bookclerk_control_plane::AdminControl;
 use bookclerk_integrations::session_for_identity;
@@ -27,6 +27,7 @@ use uuid::Uuid;
 use crate::api::{AppState, TrayHandoffTicket};
 
 pub use bookclerkd_core::auth::*;
+use bookclerkd_core::embedded::WindowRequest;
 
 /// Elevated Administrator→Operator session lifetime.
 pub const ELEVATION_TTL: Duration = Duration::from_secs(15 * 60);
@@ -1784,7 +1785,7 @@ pub async fn elevate_end(
     path = "/api/auth/impersonate",
     request_body = ImpersonateRequest,
     responses(
-        (status = 200, description = "The session now acts as the user.", body = ImpersonationStarted),
+        (status = 200, description = "The session now acts as the user. The portal session cookie is set to one of theirs, and the portal session the request carried has ended.", body = ImpersonationStarted),
         (status = 401, description = "The caller is not signed in."),
         (status = 403, description = "The session is already impersonating a user, or the target user is disabled."),
         (status = 404, description = "No such user."),
@@ -1795,6 +1796,7 @@ pub async fn elevate_end(
 #[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn impersonate(
     State(state): State<Arc<AppState>>,
+    window: Option<Extension<WindowRequest>>,
     headers: HeaderMap,
     Json(body): Json<ImpersonateRequest>,
 ) -> Result<Response, CallerRefusal> {
@@ -1803,9 +1805,9 @@ pub async fn impersonate(
         return Err(StatusCode::BAD_REQUEST.into());
     }
     let library = state.library_snapshot().await;
-    let (token_hash, set_cookie) =
+    let (token_hash, set_cookie, was_impersonating) =
         if let Some(op) = resolve_operator_session(&state, &auth, &headers).await? {
-            (op.token_hash, None)
+            (op.token_hash, None, op.impersonating_user_id.is_some())
         } else if authorize_operator_bearer_only(&auth, &headers) {
             // Mint a durable session so impersonation state can be stored.
             let session_id = Uuid::new_v4().to_string();
@@ -1824,7 +1826,7 @@ pub async fn impersonate(
             };
             let max_age = auth.session_ttl.as_secs();
             let cookie = format!("{SESSION_COOKIE}={session_id}; {flags}; Max-Age={max_age}");
-            (token_hash, Some(cookie))
+            (token_hash, Some(cookie), false)
         } else {
             return Err(StatusCode::UNAUTHORIZED.into());
         };
@@ -1865,6 +1867,18 @@ pub async fn impersonate(
             format!("{PORTAL_SESSION_COOKIE}={session_raw}; {flags}; Max-Age={max_age}");
         if let Ok(v) = HeaderValue::from_str(&portal_cookie) {
             set_cookies.push(v);
+        }
+    }
+    // The cookie above replaces the caller's own, so nothing could sign out
+    // of the session it named any more: end it now. Stopping makes a new one.
+    // The desktop window keeps the patron's own session sealed for its next
+    // launch and ends it itself on sign-out; a session from an earlier
+    // impersonation is not that one.
+    if window.is_none() || was_impersonating {
+        if let Some(raw) = cookie_value(&headers, PORTAL_SESSION_COOKIE) {
+            if let Err(err) = library.delete_portal_session(&hash_token(&raw)).await {
+                tracing::warn!(error = %err, "failed to end the session impersonation replaced");
+            }
         }
     }
     let _ = library
