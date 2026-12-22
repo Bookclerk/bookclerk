@@ -26,6 +26,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import ModuleType
 
 REPO = "cloudflare/workerd"
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,7 +48,7 @@ ARTIFACT_TO_PLATFORM = {
 DEFAULT_COOLDOWN_DAYS = 7
 
 
-def _load_script(name: str, file: str):
+def _load_script(name: str, file: str) -> ModuleType:
     """Loads ``scripts/<file>`` as the module ``name``."""
     path = ROOT / "scripts" / file
     spec = importlib.util.spec_from_file_location(name, path)
@@ -58,7 +59,7 @@ def _load_script(name: str, file: str):
     return mod
 
 
-def _load_sync():
+def _load_sync() -> ModuleType:
     return _load_script("sync_workerd_pin", "sync-workerd-pin.py")
 
 

@@ -16,7 +16,9 @@ import random
 import sys
 import unittest
 import urllib.request
+from contextlib import AbstractContextManager
 from pathlib import Path
+from types import ModuleType
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -25,7 +27,7 @@ CURRENT = "pyodide_0.28.2_2025-01-16_20.capnp.bin"
 B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 
 
-def _load(name: str, path: Path):
+def _load(name: str, path: Path) -> ModuleType:
     spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
         raise RuntimeError(path)
@@ -157,7 +159,7 @@ class FuzzTests(unittest.TestCase):
 class BumpTests(unittest.TestCase):
     """The pin bump asks the release's own source tree for the bundle."""
 
-    def answer(self, body: bytes):
+    def answer(self, body: bytes) -> AbstractContextManager[mock.MagicMock]:
         response = mock.MagicMock()
         response.__enter__.return_value.read.side_effect = lambda limit=-1: body[:limit] if limit >= 0 else body
         return mock.patch.object(urllib.request, "urlopen", return_value=response)
