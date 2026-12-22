@@ -35,8 +35,8 @@ pub use portal::{
 pub use registry::{IntegrationRegistry, MAX_REGISTERED_INTEGRATIONS};
 pub use tickets::{
     generate_token, hash_token, identity_from_session, mint_claim_ticket, redeem_ticket_to_session,
-    redeem_ticket_to_session_with_client, session_for_identity, session_for_identity_with_client,
-    ticket_portal_url, MintedClaimTicket,
+    redeem_ticket_to_session_with_client, session_for_identity, session_for_identity_until,
+    session_for_identity_with_client, ticket_portal_url, MintedClaimTicket,
 };
 pub use traits::{
     EventSubscription, ExternalUserAccepted, Integration, IntegrationContext, OnExternalUser,

@@ -918,6 +918,11 @@ banner at the top names them (`Impersonating Alex as Owner`), with
   sign out.
 - **Stop** signs an elevated Owner back in as themselves, so ending
   elevation afterwards leaves them signed in rather than signed out.
+- Impersonation ends with the operator session behind it: 15 minutes after an
+  Owner elevated. A few seconds before, the web app stops it and ends the
+  elevation, so the Owner is signed in as themselves again. When no tab was
+  open or the computer slept, the browser is signed out, never left signed in
+  as the user; the desktop app goes back to the Owner's own session.
 
 ### Several tabs
 

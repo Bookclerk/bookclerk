@@ -1732,6 +1732,8 @@ pub struct ResolvedOperatorSession {
     pub elevated_from_user_id: Option<i64>,
     /// Target `users.id` when the operator is impersonating.
     pub impersonating_user_id: Option<i64>,
+    /// When the session ends; its cookie runs out at the same time.
+    pub expires_at: chrono::DateTime<chrono::Utc>,
 }
 
 /// What looking up an operator session cookie found.
@@ -1759,6 +1761,7 @@ async fn lookup_operator_session(
             token_hash,
             elevated_from_user_id: session.elevated_from_user_id,
             impersonating_user_id: session.impersonating_user_id,
+            expires_at: session.expires_at,
         }),
         Ok(Ok(None)) => OperatorSessionLookup::Absent,
         Ok(Err(err)) => {

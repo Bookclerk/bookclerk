@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { LoginPage } from "@/components/LoginPage";
 import { NotFoundPage } from "@/components/NotFoundPage";
 import { PlayerBar } from "@/components/PlayerBar";
@@ -17,6 +17,7 @@ import {
   type AuthRole,
   type AuthSession,
 } from "@/lib/api";
+import { impersonationOverNotice, oneTabAtATime, watchImpersonation } from "@/lib/impersonation";
 import {
   dismissWelcome,
   fetchJoinStatus,
@@ -194,6 +195,8 @@ export default function App() {
   );
   // Counts the session checks asked for after the first, on page load.
   const [sessionCheck, setSessionCheck] = useState(0);
+  // Why the sign-in page is showing, when nobody pressed Sign out.
+  const [signInNotice, setSignInNotice] = useState<string | null>(null);
   const knownPath = isAppPath(window.location.pathname);
   // A mailed verification or password-reset link owns its page whether or
   // not anyone is signed in; it leaves through a full load of the app.
@@ -210,6 +213,7 @@ export default function App() {
         const me = await authMeUntilAnswered(() => cancelled);
         if (cancelled || me === null) return;
         announceReturn();
+        if (me.authenticated) setSignInNotice(null);
         if (me.authenticated && joinPage() != null) {
           if (keepsAddressAcrossSignIn(joinPage())) takeApproveReturn();
           setSession(me);
@@ -281,6 +285,7 @@ export default function App() {
           });
         return;
       }
+      setSignInNotice(null);
       setSession(null);
       setWelcome(null);
       setAuth("loading");
@@ -291,6 +296,32 @@ export default function App() {
       stop();
     };
   }, [auth]);
+
+  // Impersonation ends with the operator session behind it. Just before, its
+  // pages, which belong to the other person, are taken down and both are
+  // stopped, so an Owner is signed in as themselves again. When it is too
+  // late for that (the computer slept), the sign-in page says why.
+  const impersonating = session?.impersonating;
+  const impersonationOver = useRef<() => boolean>(() => false);
+  useEffect(() => {
+    if (!impersonating) return;
+    const watch = watchImpersonation(impersonating.expires_in_secs, () => {
+      setSignInNotice(impersonationOverNotice(impersonating));
+      setSession(null);
+      setWelcome(null);
+      setAuth("loading");
+      void oneTabAtATime(() => stopImpersonate().then(endElevate))
+        .catch(() => {
+          /* the session check below shows who is signed in */
+        })
+        .then(() => setSessionCheck((n) => n + 1));
+    });
+    impersonationOver.current = watch.over;
+    return () => {
+      watch.stop();
+      impersonationOver.current = () => false;
+    };
+  }, [impersonating]);
 
   useEffect(() => {
     if (auth !== "authed") return;
@@ -402,6 +433,7 @@ export default function App() {
   function onLoginSuccess(next: AuthSession) {
     // A tab still showing someone else now has this session's cookie.
     announceSessionChange("identity");
+    setSignInNotice(null);
     if (joinPage() != null) {
       if (keepsAddressAcrossSignIn(joinPage())) takeApproveReturn();
       setSession(next);
@@ -430,6 +462,10 @@ export default function App() {
   }
 
   function onLogout() {
+    // Pages also call this when a request finds nobody signed in.
+    const over = impersonating && impersonationOver.current();
+    setSignInNotice(over ? impersonationOverNotice(impersonating) : null);
+    if (over) void leaveIdentity();
     setSession(null);
     setAuth("anon");
   }
@@ -493,7 +529,7 @@ export default function App() {
   }
 
   if (auth === "anon" || !session) {
-    return <LoginPage onSuccess={onLoginSuccess} />;
+    return <LoginPage onSuccess={onLoginSuccess} notice={signInNotice} />;
   }
 
   // Before any join page: a consent needs an enrolled second factor, and
