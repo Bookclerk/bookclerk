@@ -323,7 +323,8 @@ pub fn run() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Runs `work` on one of `runtime`'s worker threads and waits for it.
+/// Runs `work` on one of `runtime`'s worker threads, in the caller's span,
+/// and waits for it.
 ///
 /// The window owns the process main thread, which has 1 MiB of stack on
 /// Windows. An unoptimized build's host start-up needs about 900 KiB of
@@ -346,7 +347,7 @@ fn on_worker<T: Send + 'static>(
     runtime: &Runtime,
     work: impl Future<Output = T> + Send + 'static,
 ) -> T {
-    let task = runtime.spawn(work);
+    let task = bookclerk_config::task::spawn_on(runtime.handle(), work);
     match runtime.block_on(task) {
         Ok(value) => value,
         // Nothing aborts the task, so the only error is its panic.
