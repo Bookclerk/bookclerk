@@ -2954,10 +2954,15 @@ fn stage_native_fixture(files: &Path, entrypoints: &str) -> PathBuf {
         ),
     )
     .unwrap();
-    place_guest_binary(
-        &workspace_binary("bookclerk-workerd-native-fixture"),
-        &install.join("guest"),
-    );
+    // Only the manifest changes from one version to the next, and Windows
+    // refuses to replace the program of a guest that is still running.
+    let guest = install.join("guest");
+    if !guest.exists() {
+        place_guest_binary(
+            &workspace_binary("bookclerk-workerd-native-fixture"),
+            &guest,
+        );
+    }
     install
 }
 
