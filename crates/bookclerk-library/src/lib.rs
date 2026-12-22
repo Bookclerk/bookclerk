@@ -386,10 +386,12 @@ pub use store::{
     RECOVERY_NOTICE_INTERVAL,
 };
 pub use store::{
+    FollowSeen, NotifyCursor, NotifyPage, NotifyQueueLimits, WishBacklog, MAX_NOTIFY_PAGE,
+};
+pub use store::{
     LibraryPrior, TasteAxisChange, TasteAxisChoice, TasteAxisId, TasteChoices, TasteImportance,
     TasteWorkId, MAX_TASTE_AXIS_CHOICES, MAX_TASTE_AXIS_NAME_CHARS, MAX_TASTE_EXCLUSIONS,
 };
-pub use store::{NotifyCursor, NotifyPage, NotifyQueueLimits, MAX_NOTIFY_PAGE};
 pub use token_hash::{
     derive_claim_password_fingerprint, derive_claim_session_token, hash_token,
     parse_claim_redeem_nonce, CLAIM_REDEEM_NONCE_HEX_LEN,

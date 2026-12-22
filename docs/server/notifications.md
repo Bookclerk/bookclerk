@@ -112,7 +112,9 @@ inbox with `GET /api/me/notifications/inbox`; `POST
 unread total is read together with the page, so the two always agree.
 Routing reads a patron's choice together with their addresses, so a
 choice changed while a notification is routed applies whole, old or
-new.
+new. An address turned off before the notification is stored gets no
+copy: each delivery is written only while the choice still picks its
+address, and when it no longer does, the new choice is followed instead.
 
 ### One-click unsubscribe
 

@@ -21,7 +21,7 @@ use super::library_model::find_chunked_paged;
 use super::person_records::{follow_ref, subject_change};
 use super::store_entities::StoreEntityKey;
 use super::{DiscoverSubject, LibraryStore};
-use crate::entities::{entity_merges, patron_follows, store_listings, works};
+use crate::entities::{entity_merges, patron_follows, store_listings, title_requests, works};
 use crate::error::{LibraryError, Result};
 use crate::store_support::batch;
 use bookclerk_node_proto::PersonKind;
@@ -122,17 +122,69 @@ pub struct Follow {
     pub created_at: String,
 }
 
-/// A follow as set, with what it was before.
+/// A follow as set, with the wishes it still owes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FollowSet {
     /// The follow now.
     pub follow: Follow,
-    /// Whether the person followed it already.
-    pub existed: bool,
-    /// The track the follow kept wishing in before; `None` when it was new
-    /// or wished for nothing.
-    pub previous_wish_track: Option<String>,
+    /// Set while the entries the series had when the follow started
+    /// wishing in its track are not all wished for: this change started
+    /// it, or an earlier pass over them stopped part way.
+    pub backlog: Option<WishBacklog>,
 }
+
+/// The entries a series had when a follow started wishing in a track,
+/// still to be wished for ([`LibraryStore::wish_follow_backlog`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WishBacklog {
+    /// The follower's Discover subject key.
+    pub subject_key: String,
+    /// The series id the follow is stored under.
+    pub entity_id: String,
+    /// The track key to wish in.
+    pub track: String,
+    /// When the follow started wishing in the track, as stored.
+    pub since: String,
+    /// A wish the person closed at this time or later is not made again:
+    /// `since`, or earlier when a merge joined this follow with one that
+    /// wished in the track before.
+    pub dropped_since: String,
+}
+
+/// The backlog the follow that `rows` stand for has left in `track`, if
+/// any: `rows` are one follow's rows, oldest first, more than one while a
+/// merge has not folded them yet. Any of them may owe it.
+fn backlog_of(rows: &[&patron_follows::Model], track: Option<&str>) -> Option<WishBacklog> {
+    let track = track?;
+    let wishing = || rows.iter().filter(|r| r.wish_track.as_deref() == Some(track));
+    let (row, since) =
+        wishing().find_map(|r| Some((r, r.wish_backlog_since.as_ref()?)))?;
+    let dropped_since = wishing()
+        .map(|r| r.wish_backlog_since.as_ref().unwrap_or(&r.created_at))
+        .min_by_key(|at| parse_time(at))?;
+    Some(WishBacklog {
+        subject_key: row.subject_key.clone(),
+        entity_id: row.entity_id.clone(),
+        track: track.to_string(),
+        since: since.clone(),
+        dropped_since: dropped_since.clone(),
+    })
+}
+
+/// The id of the wish for `work_id` that every pass over `backlog` makes.
+fn backlog_wish_uuid(backlog: &WishBacklog, work_id: &str) -> String {
+    let name = [
+        backlog.subject_key.as_str(),
+        &backlog.track,
+        &backlog.since,
+        work_id,
+    ]
+    .join("\n");
+    Uuid::new_v5(&BACKLOG_WISHES, name.as_bytes()).to_string()
+}
+
+/// Namespace of the ids [`backlog_wish_uuid`] makes.
+const BACKLOG_WISHES: Uuid = Uuid::from_u128(0x6f0c_9d1e_3a57_4b8e_9c42_71d5_e80b_26fa);
 
 /// How a follow is set: what the person chose.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,8 +215,32 @@ pub struct FollowRow {
     pub notify: bool,
     /// The track key a series follow keeps wishing in.
     pub wish_track: Option<String>,
+    /// The entries it started with that are still to be wished for.
+    pub backlog: Option<WishBacklog>,
     /// Titles first known after this time are new.
     pub seen_at: DateTime<Utc>,
+}
+
+/// `at` as a follow's seen time is stored.
+fn seen_stamp(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Micros, true)
+}
+
+/// The statement of [`LibraryStore::mark_follow_seen`], for a batch that
+/// also writes what the check found.
+pub(super) fn follow_seen_statement(row: &FollowRow, at: DateTime<Utc>) -> TypedDbStatement {
+    let stamp = seen_stamp(at);
+    batch::exec(
+        "UPDATE patron_follows SET seen_at = ? \
+         WHERE subject_key = ? AND entity_kind = ? AND entity_id = ? AND seen_at < ?",
+        vec![
+            batch::text(&stamp),
+            batch::text(&row.subject_key),
+            batch::text(row.kind.as_str()),
+            batch::text(&row.entity_id),
+            batch::text(&stamp),
+        ],
+    )
 }
 
 /// The works of a followed series or person, with its store ids.
@@ -236,7 +312,7 @@ impl LibraryStore {
     ///
     /// # Returns
     ///
-    /// The follow and what it was before, or `None` when no series or
+    /// The follow and its backlog, or `None` when no series or
     /// person has the id. A new follow counts titles from now on as new;
     /// a changed one keeps its time.
     ///
@@ -297,7 +373,15 @@ impl LibraryStore {
                 &now,
             )
         };
-        let (created_at, previous_wish_track) = match keeper {
+        // The entries a track starts with are owed from the change that
+        // starts it, in its own batch, until a pass over them ends.
+        let started = |previous: Option<&str>| {
+            wish_track
+                .as_ref()
+                .filter(|track| previous != Some(track.as_str()))
+                .map(|_| now.clone())
+        };
+        let (created_at, backlog_since) = match keeper {
             None => {
                 // One host batch: the upsert (UPDATE, then INSERT OR IGNORE,
                 // since canonical SQL-v1 has no `ON CONFLICT … DO UPDATE`)
@@ -305,8 +389,13 @@ impl LibraryStore {
                 // leaves a saved follow whose retry would skip wish intake.
                 // A concurrent first follow wins; this one then only
                 // changes how it wishes, and how it notifies when chosen.
-                let mut set = String::from("wish_track = ?, updated_at = ?");
-                let mut params = vec![batch::text_opt(wish_track.as_deref()), batch::text(&now)];
+                let since = started(None);
+                let mut set = String::from("wish_track = ?, wish_backlog_since = ?, updated_at = ?");
+                let mut params = vec![
+                    batch::text_opt(wish_track.as_deref()),
+                    batch::text_opt(since.as_deref()),
+                    batch::text(&now),
+                ];
                 if let Some(chosen) = choice.notify {
                     set.push_str(", notify = ?");
                     params.push(batch::int(i64::from(chosen)));
@@ -327,8 +416,8 @@ impl LibraryStore {
                     batch::exec(
                         "INSERT OR IGNORE INTO patron_follows \
                          (subject_key, identity_id, entity_kind, entity_id, notify, \
-                          wish_track, seen_at, created_at, updated_at) \
-                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                          wish_track, wish_backlog_since, seen_at, created_at, updated_at) \
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         vec![
                             batch::text(&subject_key),
                             batch::int_opt(identity_id),
@@ -336,6 +425,7 @@ impl LibraryStore {
                             batch::text(&entity.id),
                             batch::int(i64::from(notify)),
                             batch::text_opt(wish_track.as_deref()),
+                            batch::text_opt(since.as_deref()),
                             batch::text(&now),
                             batch::text(&now),
                             batch::text(&now),
@@ -346,7 +436,7 @@ impl LibraryStore {
                 let operation_id = format!("follow-set-{}", Uuid::new_v4());
                 self.execute_host_batch(batch::request(&operation_id, statements))
                     .await?;
-                (now.clone(), None)
+                (now.clone(), since)
             }
             Some(keeper) => {
                 // The oldest row's time stays the follow's.
@@ -392,6 +482,22 @@ impl LibraryStore {
                     notify_set.push_str("seen_at = ?, ");
                     params.push(batch::text(&row.seen_at));
                 }
+                // The oldest row is the follow the list showed, so its
+                // track tells whether wishing started; when it did not, what
+                // any of the rows still owes in the track is left. A kept
+                // track of a single row leaves the column alone, so a pass
+                // that ended since the read stays ended.
+                let previous = mine.first().copied().unwrap_or(keeper);
+                let same_track = previous.wish_track == wish_track;
+                let backlog_since = if same_track {
+                    backlog_of(&mine, wish_track.as_deref()).map(|b| b.dropped_since)
+                } else {
+                    started(previous.wish_track.as_deref())
+                };
+                if !same_track || mine.len() > 1 {
+                    notify_set.push_str("wish_backlog_since = ?, ");
+                    params.push(batch::text_opt(backlog_since.as_deref()));
+                }
                 let mut head = vec![
                     batch::text(&entity.id),
                     batch::int_opt(identity_id.or(keeper.identity_id)),
@@ -417,15 +523,23 @@ impl LibraryStore {
                 let operation_id = format!("follow-set-{}", Uuid::new_v4());
                 self.execute_host_batch(batch::request(&operation_id, statements))
                     .await?;
-                // The oldest row is the follow the list showed, so its
-                // track tells whether wishing started.
-                let previous = mine.first().copied().unwrap_or(keeper);
-                (created_at, Some(previous.wish_track.clone()))
+                (created_at, backlog_since)
             }
         };
         self.publish_follow_changed(&subject_key, choice.kind, &entity.id, true)
             .await;
+        let backlog = wish_track
+            .clone()
+            .zip(backlog_since)
+            .map(|(track, since)| WishBacklog {
+                subject_key,
+                entity_id: entity.id.clone(),
+                track,
+                dropped_since: since.clone(),
+                since,
+            });
         Ok(Some(FollowSet {
+            backlog,
             follow: Follow {
                 kind: choice.kind,
                 id: entity.id,
@@ -434,8 +548,6 @@ impl LibraryStore {
                 wish_track,
                 created_at,
             },
-            existed: previous_wish_track.is_some(),
-            previous_wish_track: previous_wish_track.flatten(),
         }))
     }
 
@@ -635,6 +747,7 @@ impl LibraryStore {
             .into_iter()
             .filter_map(|r| {
                 Some(FollowRow {
+                    backlog: backlog_of(&[&r], r.wish_track.as_deref()),
                     kind: FollowKind::parse(&r.entity_kind)?,
                     subject_key: r.subject_key,
                     identity_id: r.identity_id,
@@ -649,8 +762,9 @@ impl LibraryStore {
 
     /// The follow `subject_key` has of the series or person `survivor`
     /// stands for, read now: of the rows a merge has not yet folded into
-    /// one, the oldest, as [`Self::list_follows`] shows it. `None` when
-    /// the person no longer follows it.
+    /// one, the oldest, as [`Self::list_follows`] shows it, with the
+    /// backlog any of them still owes in its track. `None` when the person
+    /// no longer follows it.
     ///
     /// # Errors
     ///
@@ -662,23 +776,25 @@ impl LibraryStore {
         survivor: &str,
     ) -> Result<Option<FollowRow>> {
         let aliases = self.follow_aliases(kind, survivor).await?;
-        Ok(patron_follows::Entity::find()
+        let rows = patron_follows::Entity::find()
             .filter(patron_follows::Column::SubjectKey.eq(subject_key))
             .filter(patron_follows::Column::EntityKind.eq(kind.as_str()))
             .filter(patron_follows::Column::EntityId.is_in(aliases))
             .order_by_asc(patron_follows::Column::CreatedAt)
-            .one(&self.db)
+            .all(&self.db)
             .await
-            .map_err(LibraryError::from_db_err)?
-            .map(|r| FollowRow {
-                kind,
-                subject_key: r.subject_key,
-                identity_id: r.identity_id,
-                entity_id: r.entity_id,
-                notify: r.notify != 0,
-                wish_track: r.wish_track,
-                seen_at: parse_time(&r.seen_at),
-            }))
+            .map_err(LibraryError::from_db_err)?;
+        let rows: Vec<&patron_follows::Model> = rows.iter().collect();
+        Ok(rows.first().map(|r| FollowRow {
+            backlog: backlog_of(&rows, r.wish_track.as_deref()),
+            kind,
+            subject_key: r.subject_key.clone(),
+            identity_id: r.identity_id,
+            entity_id: r.entity_id.clone(),
+            notify: r.notify != 0,
+            wish_track: r.wish_track.clone(),
+            seen_at: parse_time(&r.seen_at),
+        }))
     }
 
     /// Moves a follow's seen time forward to `at`: titles known by then
@@ -689,7 +805,7 @@ impl LibraryStore {
     ///
     /// Returns the database error.
     pub async fn mark_follow_seen(&self, row: &FollowRow, at: DateTime<Utc>) -> Result<()> {
-        let stamp = at.to_rfc3339_opts(SecondsFormat::Micros, true);
+        let stamp = seen_stamp(at);
         patron_follows::Entity::update_many()
             .col_expr(
                 patron_follows::Column::SeenAt,
@@ -760,6 +876,169 @@ impl LibraryStore {
             .collect())
     }
 
+    /// Wishes for what is left of a follow's `backlog`, then marks it
+    /// done, so no later pass wishes for those entries again. A pass that
+    /// fails leaves the rest to the next one, and so does one that finds no
+    /// recording in the track among `work_ids`.
+    ///
+    /// An entry whose wish in the track the person closed since the follow
+    /// started wishing in it is left out: they dropped it. Two passes over
+    /// one backlog at once (a route still wishing and a check) make each
+    /// wish once.
+    ///
+    /// # Arguments
+    ///
+    /// * `identity_id` - Who wishes; `None` for the operator.
+    /// * `work_ids` - The series' works the person may wish for.
+    /// * `backlog` - The follow's backlog.
+    /// * `limit` - Most wishes to make.
+    ///
+    /// # Returns
+    ///
+    /// How many entries the person now wishes for that they did not before.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn wish_follow_backlog(
+        &self,
+        identity_id: Option<i64>,
+        work_ids: &[String],
+        backlog: &WishBacklog,
+        limit: usize,
+    ) -> Result<usize> {
+        let groups = super::group_by_track(&self.work_recordings(work_ids).await?);
+        let Some(group) = groups.iter().find(|g| g.track.key() == backlog.track) else {
+            return Ok(0);
+        };
+        let dropped = self
+            .wishes_closed_since(
+                identity_id,
+                work_ids,
+                &group.track,
+                parse_time(&backlog.dropped_since),
+            )
+            .await?;
+        let only: BTreeSet<String> = work_ids
+            .iter()
+            .filter(|w| !dropped.contains(*w))
+            .cloned()
+            .collect();
+        let made = self
+            .wish_in_track(
+                identity_id,
+                work_ids,
+                &backlog.track,
+                Some(&only),
+                limit,
+                Some(backlog),
+            )
+            .await?;
+        self.finish_follow_backlog(backlog).await?;
+        Ok(made)
+    }
+
+    /// Wishes for every entry of a series the person asked for in the
+    /// follow's track, also those they dropped before, then marks the
+    /// follow's `backlog` done.
+    ///
+    /// # Arguments
+    ///
+    /// * `identity_id` - Who wishes; `None` for the operator.
+    /// * `work_ids` - The series' works the person may wish for.
+    /// * `track_key` - The track to wish in.
+    /// * `backlog` - What the follow still owes there, if anything.
+    /// * `limit` - Most wishes to make.
+    ///
+    /// # Returns
+    ///
+    /// How many entries the person now wishes for that they did not before.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn wish_whole_series(
+        &self,
+        identity_id: Option<i64>,
+        work_ids: &[String],
+        track_key: &str,
+        backlog: Option<&WishBacklog>,
+        limit: usize,
+    ) -> Result<usize> {
+        let made = self
+            .wish_in_track(identity_id, work_ids, track_key, None, limit, backlog)
+            .await?;
+        if let Some(backlog) = backlog {
+            self.finish_follow_backlog(backlog).await?;
+        }
+        Ok(made)
+    }
+
+    /// Marks a follow's `backlog` done. One started since (in another
+    /// track, or again) stays.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn finish_follow_backlog(&self, backlog: &WishBacklog) -> Result<()> {
+        patron_follows::Entity::update_many()
+            .col_expr(
+                patron_follows::Column::WishBacklogSince,
+                sea_orm::sea_query::Expr::value(None::<String>),
+            )
+            .filter(patron_follows::Column::SubjectKey.eq(backlog.subject_key.clone()))
+            .filter(patron_follows::Column::EntityKind.eq(FollowKind::Series.as_str()))
+            .filter(patron_follows::Column::EntityId.eq(backlog.entity_id.clone()))
+            .filter(patron_follows::Column::WishTrack.eq(backlog.track.clone()))
+            .filter(patron_follows::Column::WishBacklogSince.eq(backlog.since.clone()))
+            .exec(&self.db)
+            .await
+            .map_err(LibraryError::from_db_err)?;
+        Ok(())
+    }
+
+    /// Those of `work_ids` the person had a wish for, in a recording the
+    /// followed `track` takes in or in any recording, that closed at
+    /// `since` or later.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    async fn wishes_closed_since(
+        &self,
+        identity_id: Option<i64>,
+        work_ids: &[String],
+        track: &crate::RecordingTrack,
+        since: DateTime<Utc>,
+    ) -> Result<BTreeSet<String>> {
+        let closed: Vec<title_requests::Model> =
+            find_chunked_paged(self, work_ids, &[title_requests::Column::Id], |chunk| {
+                let query = title_requests::Entity::find()
+                    .filter(title_requests::Column::WorkId.is_in(chunk.iter().cloned()))
+                    .filter(title_requests::Column::Status.ne(crate::RequestStatus::Open.as_str()));
+                match identity_id {
+                    Some(id) => query.filter(title_requests::Column::IdentityId.eq(id)),
+                    None => query.filter(title_requests::Column::IdentityId.is_null()),
+                }
+            })
+            .await?
+            .into_iter()
+            .filter(|wish| parse_time(&wish.updated_at) >= since)
+            .collect();
+        let editions: Vec<String> = closed.iter().filter_map(|w| w.edition_id.clone()).collect();
+        let tracks = self.wish_tracks(&editions).await?;
+        Ok(closed
+            .into_iter()
+            .filter(|wish| {
+                wish.edition_id
+                    .as_ref()
+                    .and_then(|edition| tracks.get(edition))
+                    .is_none_or(|wished| track.accepts(wished))
+            })
+            .map(|wish| wish.work_id)
+            .collect())
+    }
+
     /// Wishes, as `identity_id`, for the entries of a followed series in
     /// the track `track_key` that the library does not hold there.
     ///
@@ -790,6 +1069,27 @@ impl LibraryStore {
         track_key: &str,
         only: Option<&BTreeSet<String>>,
         limit: usize,
+    ) -> Result<usize> {
+        self.wish_in_track(identity_id, work_ids, track_key, only, limit, None)
+            .await
+    }
+
+    /// [`Self::wish_followed_track`], where a wish made for a `backlog` has
+    /// the id every pass over that backlog gives it. The ids are unique, so
+    /// of two passes at once only one makes each wish. Without `only`, an
+    /// entry whose wish of that id is closed is wished for afresh.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    async fn wish_in_track(
+        &self,
+        identity_id: Option<i64>,
+        work_ids: &[String],
+        track_key: &str,
+        only: Option<&BTreeSet<String>>,
+        limit: usize,
+        backlog: Option<&WishBacklog>,
     ) -> Result<usize> {
         let groups = super::group_by_track(&self.work_recordings(work_ids).await?);
         let Some(group) = groups.into_iter().find(|g| g.track.key() == track_key) else {
@@ -840,25 +1140,40 @@ impl LibraryStore {
             if before.as_ref().is_some_and(|w| w.recording.is_some()) {
                 continue;
             }
-            self.create_title_request_for(
-                &crate::NewTitleRequest {
-                    uuid: None,
-                    identity_id,
-                    title: title.clone(),
-                    authors: None,
-                    asin: None,
-                    isbn: None,
-                    notes: None,
-                    status: crate::RequestStatus::Open,
-                    resolved_edition_id: None,
-                    cover_url: None,
-                },
-                Some(&crate::WishWork {
-                    work_id: work,
-                    edition_id: Some(edition.clone()),
-                }),
-            )
-            .await?;
+            let wished = crate::WishWork {
+                work_id: work,
+                edition_id: Some(edition.clone()),
+            };
+            let mut request = crate::NewTitleRequest {
+                uuid: backlog.map(|b| backlog_wish_uuid(b, &wished.work_id)),
+                identity_id,
+                title: title.clone(),
+                authors: None,
+                asin: None,
+                isbn: None,
+                notes: None,
+                status: crate::RequestStatus::Open,
+                resolved_edition_id: None,
+                cover_url: None,
+            };
+            if let Err(err) = self.create_title_request_for(&request, Some(&wished)).await {
+                // The id is taken when another pass made this wish first.
+                let taken = match &request.uuid {
+                    Some(uuid) => self.get_title_request_by_uuid(uuid).await?,
+                    None => None,
+                };
+                match taken {
+                    None => return Err(err),
+                    Some(wish) if only.is_some() || wish.status == crate::RequestStatus::Open => {
+                        continue;
+                    }
+                    Some(_) => {
+                        request.uuid = None;
+                        self.create_title_request_for(&request, Some(&wished))
+                            .await?;
+                    }
+                }
+            }
             made += 1;
         }
         Ok(made)
