@@ -1566,3 +1566,16 @@ async fn the_window_route_answers_bad_queries_as_json_and_empty_selections_with_
         assert!(window.get("next_cursor").is_none());
     }
 }
+
+/// An Owner or a joined library makes a branch, whatever cards it holds; a
+/// card alone makes a clerk.
+#[test]
+fn an_install_is_what_it_holds() {
+    use bookclerkd_link::library_link::join::InstallKind;
+    for card in [false, true] {
+        assert_eq!(InstallKind::of(true, false, card), InstallKind::Branch);
+        assert_eq!(InstallKind::of(false, true, card), InstallKind::Branch);
+    }
+    assert_eq!(InstallKind::of(false, false, true), InstallKind::Clerk);
+    assert_eq!(InstallKind::of(false, false, false), InstallKind::Fresh);
+}

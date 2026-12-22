@@ -30,7 +30,7 @@ use std::future::Future as _;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -43,6 +43,7 @@ use rustls_acme::{is_tls_alpn_challenge, AcmeConfig, EventOk};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore};
+use tokio::task::{AbortHandle, JoinHandle};
 use tokio_rustls::rustls::crypto::CryptoProvider;
 use tokio_rustls::rustls::pki_types::pem::PemObject as _;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -50,6 +51,7 @@ use tokio_rustls::rustls::server::{Acceptor, ResolvesServerCert};
 use tokio_rustls::rustls::{ClientConfig, RootCertStore, ServerConfig};
 use tokio_rustls::server::TlsStream;
 use tokio_rustls::LazyConfigAcceptor;
+use tokio_util::sync::CancellationToken;
 
 use super::transport::{ListenerKind, LocalAddr};
 use crate::api::AppState;
@@ -76,15 +78,62 @@ const MAX_CONNECTIONS: usize = 1024;
 /// session pings well inside it, so only a stalled or idle client trips it.
 const CONNECTION_IDLE_SECS: u64 = 2 * bookclerk_node_proto::IDLE_TIMEOUT_SECS;
 
+use bookclerkd_core::cut_off::CutStream;
 pub use bookclerkd_core::node_gate::{NodeApiGate, NodeApiStatus};
 
-/// The started (or refused) TLS listener.
+/// The started (or refused) TLS listener. Dropping it leaves the listener
+/// running, for the life of the process.
 #[derive(Debug)]
 pub struct NodeApiTls {
     /// Mount state for every listener.
     pub gate: NodeApiGate,
     /// Bound address, when the listener is up.
     pub local: Option<SocketAddr>,
+    /// What runs the listener, when it is up.
+    running: Option<TlsTasks>,
+}
+
+/// What runs a bound TLS listener, for [`NodeApiTls::stop`].
+#[derive(Debug)]
+struct TlsTasks {
+    /// Accepting connections, and renewing the ACME certificate.
+    background: Vec<AbortHandle>,
+    /// The HTTP server on the accepted connections.
+    serving: JoinHandle<()>,
+    /// Cancelled to take no more requests.
+    closing: CancellationToken,
+    /// Cancelled to cut off every connection still open.
+    cut: CancellationToken,
+}
+
+impl NodeApiTls {
+    /// Closes the TLS listener and stops renewing its certificate, for a
+    /// desktop app that is no longer a branch. Requests in flight have
+    /// `drain` to finish; what is still open then is cut off. Without a
+    /// listener it does nothing.
+    pub async fn stop(self, state: &AppState, drain: Duration) {
+        let Some(running) = self.running else {
+            return;
+        };
+        for task in &running.background {
+            task.abort();
+        }
+        running.closing.cancel();
+        let mut serving = running.serving;
+        if tokio::time::timeout(drain, &mut serving).await.is_err() {
+            running.cut.cancel();
+            let _ = serving.await;
+        }
+        set_bound(state, None);
+    }
+}
+
+/// Records where the TLS listener is bound now, for config reloads.
+fn set_bound(state: &AppState, local: Option<SocketAddr>) {
+    *state
+        .node_api_tls_bound
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = local;
 }
 
 /// The hosts' one crypto provider (aws-lc-rs); see `bookclerk_tls`.
@@ -165,12 +214,17 @@ pub async fn start_with(
         NodeApiTls {
             gate: gate.clone(),
             local: None,
+            running: None,
         }
     };
     let kind = match node_api.mode {
         NodeApiMode::Loopback | NodeApiMode::Proxy | NodeApiMode::Tunnel => {
             status.send_replace(NodeApiStatus::Ready);
-            return NodeApiTls { gate, local: None };
+            return NodeApiTls {
+                gate,
+                local: None,
+                running: None,
+            };
         }
         NodeApiMode::Acme => ListenerKind::AcmeTls,
         NodeApiMode::SelfSigned => ListenerKind::SelfSignedTls,
@@ -203,17 +257,18 @@ pub async fn start_with(
     let Ok(local) = tcp.local_addr() else {
         return failed(&status, &gate);
     };
-    // A reload that turns auth off is checked against this listener, which
-    // stays bound for the process lifetime.
-    let _ = state.node_api_tls_bound.set(local);
+    // A reload that turns auth off is checked against this listener.
+    set_bound(state, Some(local));
+    let mut background = Vec::new();
     let certs = match node_api.mode {
-        NodeApiMode::Acme => start_acme(cfg, files_dir, status.clone()),
+        NodeApiMode::Acme => start_acme(cfg, files_dir, status.clone(), &mut background),
         _ => self_signed(cfg, files_dir, local),
     };
     let (server_config, challenge) = match certs {
         Ok(certs) => certs,
         Err(err) => {
             tracing::error!(error = %err, "node API unmounted: TLS setup failed");
+            set_bound(state, None);
             return failed(&status, &gate);
         }
     };
@@ -223,7 +278,7 @@ pub async fn start_with(
         .layer(Extension(LocalAddr(local)))
         .layer(Extension(gate.clone()));
     let (handshakes, accepted) = mpsc::channel(ACCEPT_QUEUE);
-    bookclerk_config::task::spawn_service(
+    let accepting = bookclerk_config::task::spawn_service(
         "node_api.accept",
         accept_loop(
             tcp,
@@ -234,13 +289,22 @@ pub async fn start_with(
             MAX_CONNECTIONS,
         ),
     );
-    bookclerk_config::task::spawn_service("node_api.serve", async move {
+    background.push(accepting.abort_handle());
+    let (closing, cut) = (CancellationToken::new(), CancellationToken::new());
+    let (closed, cut_off) = (closing.clone().cancelled_owned(), cut.clone());
+    let serving = bookclerk_config::task::spawn_service("node_api.serve", async move {
         // `tap_io` gives a custom listener axum's `ConnectInfo<SocketAddr>`.
-        let listener = TlsListener { accepted, local }.tap_io(|_| {});
+        let listener = TlsListener {
+            accepted,
+            local,
+            cut: cut_off,
+        }
+        .tap_io(|_| {});
         if let Err(err) = axum::serve(
             listener,
             app.into_make_service_with_connect_info::<SocketAddr>(),
         )
+        .with_graceful_shutdown(closed)
         .await
         {
             tracing::error!(error = %err, "node API TLS listener exited");
@@ -254,6 +318,12 @@ pub async fn start_with(
     NodeApiTls {
         gate,
         local: Some(local),
+        running: Some(TlsTasks {
+            background,
+            serving,
+            closing,
+            cut,
+        }),
     }
 }
 
@@ -269,11 +339,12 @@ fn server_config(resolver: Arc<dyn ResolvesServerCert>) -> anyhow::Result<Arc<Se
 
 /// Starts the ACME state machine. Answers the server config and the
 /// TLS-ALPN-01 challenge config; `status` turns Ready once a certificate
-/// (cached or new) is deployed.
+/// (cached or new) is deployed. The renewal task is added to `tasks`.
 fn start_acme(
     cfg: &Config,
     files_dir: &Path,
     status: watch::Sender<NodeApiStatus>,
+    tasks: &mut Vec<AbortHandle>,
 ) -> anyhow::Result<(Arc<ServerConfig>, Option<Arc<ServerConfig>>)> {
     let node_api = &cfg.daemon.node_api;
     let origin = url::Url::parse(cfg.integrations.public_origin.as_deref().unwrap_or(""))?;
@@ -297,7 +368,7 @@ fn start_acme(
     let mut acme = acme.cache(DirCache::new(cache_dir)).state();
     let resolver = acme.resolver();
     let challenge = acme.challenge_rustls_config();
-    bookclerk_config::task::spawn_service("node_api.acme", async move {
+    let renewing = bookclerk_config::task::spawn_service("node_api.acme", async move {
         while let Some(event) = acme.next().await {
             match event {
                 Ok(EventOk::DeployedCachedCert | EventOk::DeployedNewCert) => {
@@ -318,6 +389,7 @@ fn start_acme(
             }
         }
     });
+    tasks.push(renewing.abort_handle());
     Ok((server_config(resolver)?, Some(challenge)))
 }
 
@@ -664,15 +736,17 @@ struct TlsListener {
     accepted: mpsc::Receiver<(BoundedStream, SocketAddr)>,
     /// Bound address.
     local: SocketAddr,
+    /// Cancelled to cut off every connection handed out.
+    cut: CancellationToken,
 }
 
 impl axum::serve::Listener for TlsListener {
-    type Io = BoundedStream;
+    type Io = CutStream<BoundedStream>;
     type Addr = SocketAddr;
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         match self.accepted.recv().await {
-            Some(accepted) => accepted,
+            Some((stream, peer)) => (CutStream::new(stream, Some(&self.cut)), peer),
             // The accept loop never ends; if it did, stop accepting.
             None => std::future::pending().await,
         }

@@ -57,6 +57,13 @@ Changing `daemon.listen` and reloading (`POST /api/config/reload` or
 SIGHUP) **rebinds without a restart**. See
 [Changing settings without a restart](#changing-settings-without-a-restart).
 
+The desktop app serves the same addresses while its computer is a branch:
+one with a library of its own, or that joined another library as a branch.
+The server starts with the app, or as soon as you create the first Owner or
+join. Before setup, and as a clerk (only library cards), the app opens no
+port. When other programs hold every address, as a running `bookclerkd`
+does, the window still works and the app keeps trying.
+
 The tray opens `http://localhost:<port>` and leaves name resolution to the
 OS. The port is the one of the `127.0.0.1` or `[::1]` bind, or else of a
 wildcard bind (`0.0.0.0` / `[::]`), whatever order `daemon.listen` lists

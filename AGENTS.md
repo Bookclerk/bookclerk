@@ -321,7 +321,8 @@ Optional desktop window (workspace member, not a default-member):
 
 - `bookclerk-desktop` — Tauri 2 window that runs the host in-process
   (`bookclerkd::embedded`) and serves the web app over the `bookclerk`
-  custom scheme with no listener. Behind its `window` feature (needs
+  custom scheme; it also serves `daemon.listen` while the install is a
+  branch (`docs/adr/install-setup.md`). Behind its `window` feature (needs
   WebKitGTK 4.1 development files on Linux). Its gtk-rs 0.18 graph carries
   the only two OSV ignores allowed for it; see
   `docs/contributing/ui/README.md#the-desktop-window`.
