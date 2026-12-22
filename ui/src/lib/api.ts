@@ -2393,7 +2393,8 @@ export interface UserPreferences {
   discover_sort_dir: "asc" | "desc";
   /**
    * For search and the Discover shelves. `null` / omitted = browser language in
-   * search and the listened-to languages on the shelves; `__all__` = no filter.
+   * search and the languages the viewer listens in on the shelves (English when
+   * none is known); `__all__` = no filter.
    */
   discover_language: string | null;
   /** Store ids hidden in Discover. Empty = all sources including future. */

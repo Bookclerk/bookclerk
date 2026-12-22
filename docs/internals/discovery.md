@@ -517,8 +517,9 @@ are ready and shows them when the viewer presses **Refresh** or reloads.
 A change of a scope, a role or a patron control moves the topic too, so an
 open page reads its feed again and drops what the viewer may no longer see.
 Only a page with no shelves yet, or one waiting on the ranking its own
-Refresh queued, takes the new shelves as they land; a read that answers
-ahead of the Refresh read keeps the Refresh's intent. A read that finds
+Refresh or new preferred language queued, takes the new shelves as they
+land; a read that answers ahead of the Refresh read, or one made because the
+viewer hid a shelf, keeps the Refresh's intent. A read that finds
 the feed withheld (`preparing` with no shelves, after the viewer's
 visibility changed) clears the rows and the page reads again until the
 new shelves arrive.
@@ -1458,12 +1459,12 @@ the next ranking, and its digest is compared again at step 2.
 
 > [!NOTE]
 > A write made as one batch moves its revision in that batch: taste
-> choices, a person's state on a book, a finish the player reports, a
-> store account's sign-in and a patron scope. A write that is a single
+> choices, a preferred language, a person's state on a book, a finish the
+> player reports, a store account's sign-in and a patron scope. A write that is a single
 > statement on the store connection or a named operation (a listening
 > batch, a wish and its store details, an account link, a role change,
-> a preferred language, a work vector, a metadata fill) moves it right after it commits. A build between the
-> two can publish a taste from before the write; the revision then marks
+> a work vector, a metadata fill) moves it right after it commits. A build
+> between the two can publish a taste from before the write; the revision then marks
 > it as such and the next ranking builds it again. A scan's own writes
 > move the `library` revision when its job ends.
 
@@ -2107,7 +2108,9 @@ browser's language when it ranks. Open wishes stay whatever their language.
 
 A stored taste keeps the languages. A new choice moves the person's
 [input revision](#input-revisions), so the next ranking builds the taste
-again, and the web app asks for the new shelves as soon as it is saved.
+again. The web app reads the feed as soon as the choice is saved, as
+**Refresh** does: the ranking it started replaces the rows on screen when it
+lands, also when that read failed and was tried again.
 Titles fetched before are filtered again; stores are not asked in a language.
 
 A candidate whose store gave no language, or one `normalize_language` does not

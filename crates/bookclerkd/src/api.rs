@@ -7826,7 +7826,8 @@ struct PreferencesResponse {
     discover_sort_dir: String,
     /// Language of catalog search and the Discover shelves (`en`), or
     /// `__all__` for every language. `null` = the browser's language in
-    /// search, and the languages of the caller's books on the shelves.
+    /// search, and the languages the caller listens in on the shelves
+    /// (English when none is known).
     #[schema(example = "en")]
     discover_language: Option<String>,
     /// Lowercased store ids hidden from Discover results.

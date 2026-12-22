@@ -1980,7 +1980,8 @@ pub(crate) fn reader_languages(
         }
     }
     for counts in [&own, &all] {
-        let least = counts.values().sum::<f64>() * READER_LANGUAGE_MIN_SHARE;
+        // Sums of fractional weights round, so a share a hair under still counts.
+        let least = counts.values().sum::<f64>() * READER_LANGUAGE_MIN_SHARE * (1.0 - 1e-9);
         languages.extend(
             counts
                 .iter()
@@ -3422,6 +3423,16 @@ mod tests {
         // A person's only book counts beside a large household's.
         let household: TasteWeights = (0..40).map(|n| (format!("work-{n}"), 0.5)).collect();
         assert_eq!(codes(&library[..41], &household, &[]), ["en", "es"]);
+
+        // Exactly a tenth of the books counts at fractional weights too.
+        let shared = |spanish: usize| -> Vec<TasteTitle> {
+            (0..100)
+                .map(|n| title(n, if n < spanish { "spanish" } else { "english" }))
+                .collect()
+        };
+        let lent: TasteWeights = (0..100).map(|n| (format!("work-{n}"), 0.08)).collect();
+        assert_eq!(codes(&shared(10), &lent, &[]), ["en", "es"]);
+        assert_eq!(codes(&shared(9), &lent, &[]), ["en"]);
 
         // With no language at a tenth, the most common ones still count.
         let many: Vec<TasteTitle> = [

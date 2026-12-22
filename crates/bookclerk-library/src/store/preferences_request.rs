@@ -35,7 +35,8 @@ pub struct PatchPreferencesBody {
     /// Language of catalog search and the Discover shelves. Present with a
     /// value (a code, or `__all__` for every language) sets it; present as
     /// `null` clears it, so search uses the browser's and the shelves the
-    /// languages of the caller's books; left out leaves it unchanged.
+    /// languages the caller listens in (English when none is known); left
+    /// out leaves it unchanged.
     #[schema(example = "de")]
     pub discover_language: Option<Option<String>>,
     /// Replacement excluded-store list when set.

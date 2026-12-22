@@ -325,7 +325,9 @@ export function DiscoverPage({
     setExcludedSources(prefs.discover_excluded_sources ?? []);
   }
 
-  async function refreshFeed(read: FeedRead = "load") {
+  // With `retry`, a feed read that fails is tried again as a live read is,
+  // and still counts as what the viewer asked for.
+  async function refreshFeed(read: FeedRead = "load", retry = false) {
     // Every feed read (this refresh, a poll, a live update) takes a ticket,
     // so a read that answers late never replaces a newer one's shelves.
     // The feed and the wishlist are applied independently, so a failed
@@ -339,7 +341,8 @@ export function DiscoverPage({
       setFeedFailed(false);
       setVisibleShelvesCount(SHELVES_INITIAL);
     } else {
-      feedIntent.current.failed(ticket);
+      if (retry) retryLiveRead(ticket);
+      else feedIntent.current.failed(ticket);
       setFeedFailed(true);
     }
     if (w.status === "fulfilled") setWishlist(w.value);
@@ -366,6 +369,10 @@ export function DiscoverPage({
   // so an older read answering late cannot cancel it.
   const [liveRetry, setLiveRetry] = useState(0);
   const lastFailedLiveRead = useRef(0);
+  function retryLiveRead(failedTicket: number) {
+    lastFailedLiveRead.current = Math.max(lastFailedLiveRead.current, failedTicket);
+    setLiveRetry((n) => n + 1);
+  }
   const readLiveFeed = () => {
     const ticket = feedReads.current.begin();
     return fetchDiscoverFeed()
@@ -373,10 +380,7 @@ export function DiscoverPage({
         if (feedReads.current.accept(ticket)) applyAcceptedRead(ticket, next, "live");
         if (ticket > lastFailedLiveRead.current) setLiveRetry(0);
       })
-      .catch(() => {
-        lastFailedLiveRead.current = Math.max(lastFailedLiveRead.current, ticket);
-        setLiveRetry((n) => n + 1);
-      });
+      .catch(() => retryLiveRead(ticket));
   };
   const liveState = useLiveRefresh(["discover"], readLiveFeed, { pollMs: 0 });
   useEffect(() => {
@@ -490,7 +494,9 @@ export function DiscoverPage({
   }, [prefsReady]);
 
   useRegisterShelvesChangeListener((read) => {
-    void refreshFeed(read);
+    // The preference is saved and a failed feed read is retried, so there
+    // is nothing for the viewer to do about it.
+    refreshFeed(read, true).catch(() => undefined);
   });
 
   // Suggestions follow the typed query once it has two characters, and not

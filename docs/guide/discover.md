@@ -48,8 +48,9 @@ book in another language that you haven't finished doesn't add its language.
 When none of your books says its language, rows use English.
 
 To choose the language yourself, open **Preferences** in the top bar and set
-**Preferred language**. Rows and search then keep to that language, or to none
-with **All languages**. Your wishes stay in their row whatever their language,
+**Preferred language**. Rows and search then keep to that language, or show
+every language with **All languages**. Bookclerk rebuilds your rows when you
+change it, and shows the new ones as soon as they are ready. Your wishes stay in their row whatever their language,
 and a book whose store does not give its language can still appear.
 
 Until you have a few books or listens of your own, your household's library
@@ -64,8 +65,9 @@ take a minute; the page shows placeholders and fills in on its own. After
 that, the rows on screen stay where they are while you browse: wishing for
 a book marks its card without moving it, and rows rebuilt in the background
 wait until you press **Refresh** or reload the page (the page says **New
-shelves are ready** when there are some). The one exception is a change to
-what your library lets you see: then the rows are replaced at once. Rows keep their headings from one
+shelves are ready** when there are some). The exceptions are a change of your
+preferred language, and a change to what your library lets you see: then the
+rows are replaced without asking. Rows keep their headings from one
 rebuild to the next unless another author, genre or wish clearly takes over.
 **Refresh** shows new rows that are ready, or asks for a rebuild right away
 and shows its rows when it lands.
