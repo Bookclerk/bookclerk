@@ -10,10 +10,11 @@ use std::time::Duration;
 use bookclerk_config::task::JoinSetExt;
 
 use super::{
-    binding_share, Admission, Ingress, VatAdmission, VatStop, DB_CALL_LANES, DB_CALL_QUEUE,
-    DB_HANDLE_END_LANES, DB_HANDLE_LANES, DB_HANDLE_QUEUE, DB_HANDLE_REQUEST_BYTES,
-    DB_REQUEST_BYTES, DB_STREAM_LANES, DB_VIEW_OPEN_LANES, DB_VIEW_OPEN_QUEUE, VAT_CONTROL_SLOTS,
-    VAT_LOOP_SLOTS,
+    binding_share, Admission, Ingress, StreamSlots, VatAdmission, VatStop, DB_CALL_LANES,
+    DB_CALL_QUEUE, DB_HANDLE_END_LANES, DB_HANDLE_LANES, DB_HANDLE_QUEUE, DB_HANDLE_REQUEST_BYTES,
+    DB_HELD_FRAME_COPIES, DB_REQUEST_BYTES, DB_STREAM_LANES, DB_VIEW_OPEN_LANES,
+    DB_VIEW_OPEN_QUEUE, DB_WIDE_FRAME_BYTES, DB_WIDE_FRAME_COPIES, DB_WIDE_FRAME_MAX_CHARGE,
+    VAT_CONTROL_SLOTS, VAT_LOOP_SLOTS,
 };
 
 /// A flag that never rises.
@@ -533,6 +534,163 @@ async fn one_binding_never_takes_every_stream() {
     assert!(still_waits(&admission, call_with(Some("a"), 64, true)).await);
     // Another binding's streamed call still runs.
     held.push(admit_now(&admission, call_with(Some("b"), 64, true)).await);
+}
+
+/// The slots of a stream opened on `binding`.
+async fn open_stream(admission: &VatAdmission, binding: &str) -> StreamSlots {
+    admit_now(admission, call_with(Some(binding), 64, true))
+        .await
+        .take_stream_slots()
+}
+
+/// Waits for `wait` and holds its charge, or panics.
+async fn charge(slots: &mut StreamSlots, frame_len: u64) {
+    let wait = slots.widen(frame_len).expect("a wide frame is charged");
+    let held = tokio::time::timeout(Duration::from_secs(5), wait)
+        .await
+        .expect("the charge fits")
+        .expect("open");
+    slots.hold(held);
+}
+
+#[tokio::test]
+async fn only_a_frame_wider_than_the_window_is_charged_and_once() {
+    let admission = VatAdmission::new();
+    let window = u64::from(bookclerk_plugin_abi::DB_STREAM_WINDOW_BYTES);
+    let mut slots = open_stream(&admission, "a").await;
+    assert!(slots.widen(window).is_none(), "the slot covers a window");
+    charge(&mut slots, 4 * window).await;
+    let left = admission.wide_frames.available_permits();
+    assert_eq!(
+        DB_WIDE_FRAME_BYTES - left,
+        usize::try_from(4 * window).unwrap() * DB_WIDE_FRAME_COPIES
+    );
+    slots.settle();
+    let kept = admission.wide_frames.available_permits();
+    assert!(kept > left);
+    assert!(slots.widen(window + 8).is_none(), "already covered");
+    assert_eq!(admission.wide_frames.available_permits(), kept);
+    // A wider one replaces the charge rather than adding to it.
+    charge(&mut slots, 8 * window).await;
+    assert_eq!(
+        DB_WIDE_FRAME_BYTES - admission.wide_frames.available_permits(),
+        usize::try_from(8 * window).unwrap() * DB_WIDE_FRAME_COPIES
+    );
+    drop(slots);
+    assert!(admission.is_idle(), "a dropped stream frees its charge");
+}
+
+#[tokio::test]
+async fn the_widest_frames_of_one_binding_wait_for_each_other_and_not_for_others() {
+    let admission = VatAdmission::new();
+    let limits = bookclerk_plugin_abi::ExecuteStreamLimits::from_capabilities(
+        &bookclerk_plugin_abi::DbCapabilities::advertised_sqlite(),
+    );
+    // Past any budget too: a frame that costs more than one charge takes
+    // that charge instead of being refused.
+    for widest in [limits.raw_ceiling(), u64::MAX] {
+        let mut first = open_stream(&admission, "a").await;
+        charge(&mut first, widest).await;
+        let mut second = open_stream(&admission, "a").await;
+        let mut waiting = second.widen(widest).expect("charged");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut waiting)
+                .await
+                .is_err(),
+            "two of the widest do not fit one binding's share"
+        );
+        let mut other = open_stream(&admission, "b").await;
+        charge(&mut other, widest).await;
+        drop(first);
+        let held = tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .expect("the freed share goes to the waiter")
+            .expect("open");
+        second.hold(held);
+        drop((second, other));
+        assert!(admission.is_idle());
+    }
+}
+
+#[tokio::test]
+async fn streams_that_have_their_wide_frame_leave_room_to_read_another() {
+    let admission = VatAdmission::new();
+    // The widest frame under the smallest streamed budget v2 admits.
+    let widest = 18 * 1024 * 1024 + 256 * 1024;
+    let mut outer = open_stream(&admission, "a").await;
+    charge(&mut outer, widest).await;
+    outer.settle();
+    let mut middle = open_stream(&admission, "a").await;
+    charge(&mut middle, widest).await;
+    middle.settle();
+    let mut inner = open_stream(&admission, "a").await;
+    charge(&mut inner, widest).await;
+    // The next wide row of a stream is charged like the first.
+    drop(inner);
+    charge(&mut outer, widest).await;
+    outer.settle();
+    drop((outer, middle));
+    assert!(admission.is_idle(), "a lowered charge is freed whole");
+}
+
+/// The reader may still use the row before when the next wide frame's header
+/// arrives, so that row stays charged until the reader asks for more.
+#[tokio::test]
+async fn a_row_stays_charged_until_its_reader_comes_back() {
+    let admission = VatAdmission::new();
+    let widest = 18 * 1024 * 1024;
+    let mut slots = open_stream(&admission, "a").await;
+    charge(&mut slots, widest).await;
+    // The next header arrives with the end of the frame before.
+    let mut waiting = slots.widen(widest).expect("charged again");
+    assert_eq!(
+        DB_WIDE_FRAME_BYTES - admission.wide_frames.available_permits(),
+        usize::try_from(widest).unwrap() * DB_HELD_FRAME_COPIES,
+        "the row before is still charged"
+    );
+    let mut other = open_stream(&admission, "a").await;
+    charge(&mut other, u64::MAX).await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut waiting)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        DB_WIDE_FRAME_BYTES - admission.wide_frames.available_permits(),
+        DB_WIDE_FRAME_MAX_CHARGE,
+        "a stream that waits holds nothing"
+    );
+    drop(other);
+    slots.hold(waiting.await.expect("open"));
+    drop(slots);
+    assert!(admission.is_idle());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_for_a_wide_frame_ends_when_its_holders_never_finish() {
+    let admission = VatAdmission::new();
+    let mut first = open_stream(&admission, "a").await;
+    charge(&mut first, u64::MAX).await;
+    let mut second = open_stream(&admission, "a").await;
+    let err = second
+        .widen(u64::MAX)
+        .expect("charged")
+        .await
+        .err()
+        .expect("nobody frees the share");
+    assert_eq!(code(err), "unavailable");
+}
+
+#[tokio::test]
+async fn closing_answers_a_stream_waiting_for_its_wide_frame() {
+    let admission = VatAdmission::new();
+    let mut first = open_stream(&admission, "a").await;
+    charge(&mut first, u64::MAX).await;
+    let mut second = open_stream(&admission, "a").await;
+    let waiting = second.widen(u64::MAX).expect("charged");
+    admission.close();
+    let err = waiting.await.err().expect("closed");
+    assert_eq!(code(err), "unavailable");
 }
 
 #[tokio::test]

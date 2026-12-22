@@ -124,7 +124,7 @@ fn lib(err: bookclerk_library::LibraryError) -> PluginError {
     match err {
         LibraryError::Conflict(message) => PluginError::Conflict(message),
         LibraryError::NotFound(_) => PluginError::NotFound(err.to_string()),
-        LibraryError::Unavailable(message) => PluginError::Unavailable(message),
+        LibraryError::Unavailable(message) => PluginError::unavailable(message),
         other => PluginError::message(other.to_string()),
     }
 }

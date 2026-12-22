@@ -180,7 +180,7 @@ pub use discover::{
 pub use enrollment::{
     enroll_local_plugins, enroll_one, has_covering_grant, is_bootstrap_only, EnrolledPlugin,
 };
-pub use error::{PluginError, Result};
+pub use error::{ErrorDetails, PluginError, Result};
 pub use event_publisher::{
     granted_event_subscriptions, manifest_event_subscriptions, EventOutbox, EventReaders,
     OutboxEventPublisher,

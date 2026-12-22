@@ -637,7 +637,8 @@ class WorkflowContractTests(unittest.TestCase):
         action = yaml.safe_load((REPO / ".github/actions/cargo-cache/action.yml").read_text(encoding="utf-8"))
         steps = {s.get("id") or s["name"]: s for s in action["runs"]["steps"]}
         lookup = steps["current"]
-        self.assertEqual(lookup["if"], "inputs.save == 'true'")
+        self.assertEqual(lookup["if"], "inputs.save == 'true' && inputs.build-only == 'true'")
+        self.assertEqual(action["inputs"]["build-only"]["default"], "true")
         self.assertIs(lookup["with"]["lookup-only"], True)
         self.assertNotIn("restore-keys", lookup["with"])
         self.assertEqual(lookup["with"]["key"], "${{ steps.key.outputs.key }}")
@@ -646,8 +647,70 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn(f'echo "{SAVED_CACHE_CURRENT_ENV}=true" >> "$GITHUB_ENV"', skip["run"])
         self.assertEqual(steps["restore"]["if"], "steps.current.outputs.cache-hit != 'true'")
         units = steps["units"]
-        self.assertEqual(units["if"], "inputs.save == 'true' && steps.current.outputs.cache-hit != 'true'")
+        # Nothing to record when the exact key is saved: neither looked up
+        # (a build-only job) nor restored (a job that builds anyway).
+        self.assertEqual(
+            units["if"],
+            "inputs.save == 'true' && steps.current.outputs.cache-hit != 'true' && steps.restore.outputs.cache-hit != 'true'",
+        )
         self.assertIn(cargo_cache.UNITS_DIR_ENV, units["run"])
+
+    def test_every_workflow_uses_the_cache_actions(self) -> None:
+        """Outside CI, a job restores a cache CI saves, under CI's environment, or saves its own."""
+        ci_env = {k: v for k, v in self.wf["env"].items() if k.startswith(cargo_cache.ENV_PREFIXES)}
+        # Set only for an unpublished OSV remediation bump; "false" otherwise.
+        ci_env["CARGO_TERM_QUIET"] = "false"
+        own: dict[str, str] = {}
+        restoring: set[str] = set()
+        for path in sorted((REPO / ".github/workflows").glob("*.yml")):
+            text = path.read_text(encoding="utf-8")
+            self.assertNotIn("Swatinem/rust-cache", text, path.name)
+            if path == WORKFLOW:
+                continue
+            workflow = yaml.safe_load(text)
+            for name, job in workflow["jobs"].items():
+                steps = job.get("steps", [])
+                saves = [i for i, s in enumerate(steps) if s.get("uses") == SAVE_ACTION]
+                for i, step in enumerate(steps):
+                    if step.get("uses") != CACHE_ACTION:
+                        continue
+                    where = f"{path.name}: {name}"
+                    with self.subTest(where):
+                        given = step["with"]
+                        if "save" not in given:
+                            # A cache no job saves for this environment is never found.
+                            self.assertEqual(saves, [])
+                            restoring.add(path.name)
+                            self.assertIn(given["name"], {"debug", "release"})
+                            env = {**(workflow.get("env") or {}), **(job.get("env") or {})}
+                            env = {k: v for k, v in env.items() if k.startswith(cargo_cache.ENV_PREFIXES)}
+                            lto = {"CARGO_PROFILE_RELEASE_LTO": "fat"} if given["name"] == "release" else {}
+                            self.assertEqual(env, {**ci_env, **lto})
+                            continue
+                        # Its own cache, which no other workflow saves, keyed by
+                        # what the job builds, since no build plan digest covers it.
+                        self.assertNotIn(given["name"], {"lint", "debug", "release", *REPORT_CACHES})
+                        self.assertNotIn(given["name"], own)
+                        own[given["name"]] = path.name
+                        self.assertEqual(given["build-only"], "false")
+                        self.assertIn(f".github/workflows/{path.name}", given["plan-files"].split())
+                        for plan_file in given["plan-files"].split():
+                            self.assertTrue((REPO / plan_file).is_file(), plan_file)
+                        # Saved last (saving prunes `target/`), only when the job passed: an
+                        # exact key is never saved again, so a partial build must not take it.
+                        self.assertEqual(saves, [len(steps) - 1])
+                        self.assertGreater(saves[0], i)
+                        save = steps[saves[0]]
+                        self.assertEqual(save["if"], f"steps.{step['id']}.outputs.save == 'true'")
+                        self.assertEqual(save["with"].get("target-dir"), given.get("target-dir"))
+                        # Something in the job reports its units (scripts/cargo_cache.py run,
+                        # or ci-exec.py, which runs every command that way).
+                        runs = " ".join(s.get("run", "") for s in steps[i:])
+                        self.assertRegex(runs, r"cargo_cache\.py run -- |ci-exec\.py prereqs ")
+        self.assertEqual(
+            own, {"docs-markdown": "docs-publish.yml", "model-packs": "model-packs.yml", "mutants": "mutation.yml"}
+        )
+        self.assertEqual(restoring, {"envelope-calibration.yml", "sql-v1-proptest.yml", "workerd-pin-bump.yml"})
 
     def test_cache_actions_never_delete_on_restore(self) -> None:
         """Restoring runs no cleanup: only the save action prunes, from Cargo's reports."""

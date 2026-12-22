@@ -24,7 +24,34 @@ pub async fn brand_error_responses(req: Request, next: Next) -> Response {
     if res.headers().contains_key(header::CONTENT_TYPE) {
         return res;
     }
-    ErrorBody::new(status).into_response_for(prefer_json)
+    let mut body = ErrorBody::new(status);
+    if res.extensions().get::<OperatorSignIn>().is_some() {
+        body.message = OPERATOR_SIGN_IN_MESSAGE;
+    }
+    body.into_response_for(prefer_json)
+}
+
+/// What a 401 from the operator-only access layer says: no other sign-in is
+/// admitted there, so it names the operator token.
+#[doc(hidden)]
+pub const OPERATOR_SIGN_IN_MESSAGE: &str =
+    "Operator authentication is required. Sign in with your operator token.";
+
+/// Marks a bare 401 of the operator-only access layer, so
+/// [`brand_error_responses`] writes [`OPERATOR_SIGN_IN_MESSAGE`].
+#[derive(Debug, Clone, Copy)]
+struct OperatorSignIn;
+
+/// The bare 401 the operator-only access layer answers.
+///
+/// # Returns
+///
+/// A 401 without a body, which [`brand_error_responses`] words for the
+/// operator.
+pub(crate) fn operator_sign_in_required() -> Response {
+    let mut response = StatusCode::UNAUTHORIZED.into_response();
+    response.extensions_mut().insert(OperatorSignIn);
+    response
 }
 
 #[derive(Debug, Clone)]
@@ -335,7 +362,7 @@ fn describe(status: StatusCode) -> (&'static str, &'static str) {
         StatusCode::BAD_REQUEST => ("bad_request", "The request could not be understood."),
         StatusCode::UNAUTHORIZED => (
             "unauthorized",
-            "Operator authentication is required. Sign in with your operator token.",
+            "Sign in to use this, or check the credentials you sent.",
         ),
         StatusCode::FORBIDDEN => ("forbidden", "You do not have access to this resource."),
         StatusCode::NOT_FOUND => ("not_found", "That page or resource was not found."),

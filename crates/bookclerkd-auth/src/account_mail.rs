@@ -627,6 +627,7 @@ fn not_ready(why: NotReady) -> ApiError {
 #[utoipa::path(
     get,
     path = "/api/notifications/account-mail",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::ADMINISTRATORS_RULE))),
     responses(
         (status = 200, description = "The settings and status.", body = AccountMailStatus),
         (status = 401, description = "No one is signed in.", body = ErrorMessage, example = json!({"error": "sign in first"})),
@@ -662,6 +663,7 @@ pub(crate) struct AccountMailSettingsBody {
 #[utoipa::path(
     put,
     path = "/api/notifications/account-mail",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::ADMINISTRATORS_RULE))),
     request_body = AccountMailSettingsBody,
     responses(
         (status = 200, description = "The settings and status after the change.", body = AccountMailStatus),
@@ -705,6 +707,7 @@ pub async fn put_account_mail(
 #[utoipa::path(
     post,
     path = "/api/notifications/account-mail/test",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::ADMINISTRATORS_RULE))),
     responses(
         (status = 202, description = "The test is queued.", body = AccountMailQueued),
         (status = 401, description = "No one is signed in.", body = ErrorMessage, example = json!({"error": "sign in first"})),

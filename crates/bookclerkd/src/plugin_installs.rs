@@ -51,7 +51,7 @@ fn install_error(err: PluginError) -> Response {
     let status = match &err {
         PluginError::Conflict(_) => StatusCode::CONFLICT,
         PluginError::NotFound(_) => StatusCode::NOT_FOUND,
-        PluginError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+        PluginError::Unavailable { .. } => StatusCode::SERVICE_UNAVAILABLE,
         _ => StatusCode::BAD_REQUEST,
     };
     error(status, err)

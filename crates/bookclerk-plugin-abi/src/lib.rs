@@ -118,6 +118,7 @@ pub mod personal_state;
 mod plugin_migration;
 pub mod provision;
 pub mod quality_offers;
+mod reply_size;
 mod roles;
 mod rpc;
 mod rpc_types;
@@ -268,7 +269,7 @@ pub use db_rpc::{
 };
 pub use db_stream::{
     decode_execute_stream, encode_execute_stream, encode_execute_stream_error, encode_rows_frames,
-    ExecuteStream, ExecuteStreamBody, ExecuteStreamDecoder, ExecuteStreamFrame,
+    ExecuteFrameMeter, ExecuteStream, ExecuteStreamBody, ExecuteStreamDecoder, ExecuteStreamFrame,
     ExecuteStreamLimits, FINAL_ERR_ALLOWANCE_BYTES, STREAM_FRAME_TARGET_BYTES,
 };
 pub use db_stream_pipe::{
@@ -281,6 +282,8 @@ pub use entity_listing::{
     EntityListingError, ProfileField, MAX_ENTITY_DESCRIPTION_BYTES, MAX_ENTITY_NAME_BYTES,
     MAX_ENTITY_PAGE, MAX_ENTITY_URL_BYTES,
 };
+pub use reply_size::ReplySizeMeter;
+
 pub use features::{
     negotiate_rpc_features, RpcFeature, FEATURE_SCALAR_LIMITS, FEATURE_STORAGE_CHANGES,
     FEATURE_STORAGE_CHECKED_WRITE, FEATURE_STORAGE_CONDITIONAL_WRITE,

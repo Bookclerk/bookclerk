@@ -257,7 +257,8 @@ impl FileRole {
             .map(|(_, ext)| ext.to_ascii_lowercase())
             .unwrap_or_default();
         match ext.as_str() {
-            "m4b" | "m4a" | "mp3" | "mp4" | "aac" | "flac" | "ogg" | "oga" | "opus" | "wav" => {
+            "m4b" | "m4a" | "mp3" | "mp4" | "aac" | "flac" | "ogg" | "oga" | "opus" | "wav"
+            | "mka" | "mkv" | "webm" => {
                 match primary {
                     Some(primary) if primary != key => Self::Part,
                     _ => Self::Audio,

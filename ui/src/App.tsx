@@ -10,6 +10,7 @@ import {
   authMeUntilAnswered,
   endElevate,
   fetchPreferences,
+  leaveIdentity,
   logout,
   stopImpersonate,
   type AppView,
@@ -44,6 +45,7 @@ import {
 import { EntityNavContext } from "@/lib/entityNav";
 import { canListenAs } from "@/lib/desktop";
 import { showObservabilityNav, showStatusNav } from "@/lib/nav";
+import { announceReturn, announceSessionChange, onSessionChange } from "@/lib/sessionSync";
 import { setPricesVisible } from "@/lib/pricesVisible";
 import { warmPageImages } from "@/lib/pageImageWarm";
 import type { SettingsTab } from "@/components/SettingsPage";
@@ -190,6 +192,8 @@ export default function App() {
       ? entityHomeView()
       : (viewFromPath(window.location.pathname) ?? "discover"),
   );
+  // Counts the session checks asked for after the first, on page load.
+  const [sessionCheck, setSessionCheck] = useState(0);
   const knownPath = isAppPath(window.location.pathname);
   // A mailed verification or password-reset link owns its page whether or
   // not anyone is signed in; it leaves through a full load of the app.
@@ -205,6 +209,7 @@ export default function App() {
       try {
         const me = await authMeUntilAnswered(() => cancelled);
         if (cancelled || me === null) return;
+        announceReturn();
         if (me.authenticated && joinPage() != null) {
           if (keepsAddressAcrossSignIn(joinPage())) takeApproveReturn();
           setSession(me);
@@ -238,7 +243,54 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [knownPath, verifyEmailPage, resetPasswordPage, cancelRecoveryPage]);
+  }, [knownPath, verifyEmailPage, resetPasswordPage, cancelRecoveryPage, sessionCheck]);
+
+  // Another tab signed out, signed in or switched who it acts as: this
+  // tab's pages belong to someone who is no longer signed in, so they are
+  // taken down at once (with whatever they still had in flight) and the
+  // library is asked again who this is. An elevation keeps the person, so
+  // the pages stay and only the session is read again. A check still
+  // running may have read the session from before the change, so it is
+  // started over.
+  useEffect(() => {
+    if (auth === "anon") return;
+    let cancelled = false;
+    // Only the check for the latest change counts: an older one may answer
+    // after it, with the session from before.
+    let latest = 0;
+    const stop = onSessionChange((change) => {
+      const asked = ++latest;
+      if (change === "elevation") {
+        if (auth === "loading") {
+          setSessionCheck((n) => n + 1);
+          return;
+        }
+        const stale = () => cancelled || asked !== latest;
+        void authMeUntilAnswered(stale)
+          .then((me) => {
+            if (me === null || stale()) return;
+            setSession(me.authenticated ? me : null);
+            if (me.authenticated) return;
+            // Ending an elevation can leave nobody signed in: what this tab
+            // was playing or had looked up ends too.
+            setAuth("anon");
+            void leaveIdentity();
+          })
+          .catch(() => {
+            /* the next request notices */
+          });
+        return;
+      }
+      setSession(null);
+      setWelcome(null);
+      setAuth("loading");
+      void leaveIdentity().then(() => setSessionCheck((n) => n + 1));
+    });
+    return () => {
+      cancelled = true;
+      stop();
+    };
+  }, [auth]);
 
   useEffect(() => {
     if (auth !== "authed") return;
@@ -348,6 +400,8 @@ export default function App() {
   }
 
   function onLoginSuccess(next: AuthSession) {
+    // A tab still showing someone else now has this session's cookie.
+    announceSessionChange("identity");
     if (joinPage() != null) {
       if (keepsAddressAcrossSignIn(joinPage())) takeApproveReturn();
       setSession(next);

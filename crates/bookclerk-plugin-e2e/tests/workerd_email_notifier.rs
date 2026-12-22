@@ -408,7 +408,7 @@ async fn refused_certificate(security: &str) {
         .expect_err("a self-signed server must not verify");
     // The guest's `unavailable` reaches the host as a retryable failure.
     assert!(
-        matches!(&err, PluginError::Unavailable(message) if message.contains("TLS handshake failed")),
+        matches!(&err, PluginError::Unavailable { message, .. } if message.contains("TLS handshake failed")),
         "{err:?}"
     );
 

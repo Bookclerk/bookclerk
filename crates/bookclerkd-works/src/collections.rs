@@ -78,6 +78,7 @@ fn library_error(route: &str, err: LibraryError) -> CollectionsError {
 #[utoipa::path(
     get,
     path = "/api/library/collections",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::ADMINISTRATORS_RULE))),
     responses(
         (status = 200, description = "The collections, in the order shown.", body = LibraryCollections),
         (status = 401, description = "No one is signed in.", body = ErrorMessage, example = json!({"error": "sign in first"})),
@@ -107,6 +108,7 @@ pub(crate) async fn get_collections(
 #[utoipa::path(
     put,
     path = "/api/library/collections",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::SWITCHED_ADMINISTRATORS_RULE))),
     request_body = LibraryCollections,
     responses(
         (status = 200, description = "The collections after the change.", body = LibraryCollections),

@@ -106,6 +106,8 @@ fn audio_type_of_key(key: &str) -> Option<&'static str> {
         "mp3" => Some("audio/mpeg"),
         "flac" => Some("audio/flac"),
         "ogg" | "oga" | "opus" => Some("audio/ogg"),
+        "mka" | "mkv" => Some("audio/x-matroska"),
+        "webm" => Some("audio/webm"),
         _ => None,
     }
 }

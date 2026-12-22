@@ -44,7 +44,8 @@ boundary extends it.
 | `cover_process` | Cover images from any public website: sniff, decode under limits, resize, re-encode | `bookclerk-cover::process` |
 | `cover_token` | Cover tokens in `/api/covers` and `/api/images` paths, store-sample tokens in `/api/samples` paths, and Gravatar hashes in `/api/avatars` paths: which remote URL a route may fetch | `bookclerk-cover::token` |
 | `cover_wire` | Cover worker frames: requests the worker reads, replies the host reads | `bookclerk-cover::wire` |
-| `tags_read` | Embedded tags of media files on storage: MP4 `ilst` items, chapter tracks and the audio track's sample description, ID3v2 and ID3v1, FLAC metadata blocks, Ogg Opus and Vorbis headers and comments, read by range in the tag worker | `bookclerk-tags::TagReader` |
+| `tags_read` | Embedded tags of media files on storage: MP4 `ilst` items, chapter tracks and the audio track's sample description, ID3v2 and ID3v1, FLAC metadata blocks, Ogg Opus and Vorbis headers and comments, Matroska and WebM elements, read by range in the tag worker | `bookclerk-tags::TagReader` |
+| `tags_matroska` | Matroska and WebM files on storage: the EBML header, the seek index, audio tracks, chapter editions, tags and the attached cover, read by range in the tag worker | `bookclerk-tags::TagReader` |
 | `tags_wire` | Tag worker frames: requests the worker reads, replies the host reads | `bookclerk-tags::wire` |
 | `model_pack` | Embedding model files in the embedder plugin's data directory: the model description (`model.json`) and the token-row packs | `bookclerk-model-pack::PackManifest::parse`, `Rows::parse` |
 | `model_fetch` | What the host parses while it downloads an embedding model for the embedder plugin: the registry's token reply and the plugin package's model list (`models.json`) | `bookclerk-plugin-catalog::parse_token_reply`, `ModelOffers::parse` |
@@ -107,7 +108,7 @@ boundary extends it.
 | `library_resolve` | Store listings resolved into works, expressions and editions | `bookclerk-resolve` |
 | `node_frame` | Node-to-node frames on the library socket, including the public origin a branch reports in its heartbeat | `bookclerk-node-proto::Frame`, `BranchOrigin::parse` |
 | `node_account_bundle` | Store accounts and their secrets a library sends a joining branch for its person, a branch offers its library (`accounts.add`), and a sign-in a keeping branch pushes there (`accounts.update`) or the library answers its first push with (`reconcile`) | `bookclerk-node-proto::parse_account_bundle` |
-| `person_records` | Records of a person's own state a branch pushes to its library (`person.push`) and the library answers a pull with (`person.records`): versions, references, kinds and limits, checked against an independent restatement of the rules (`fuzz/oracles/person_records.rs`); an accepted batch re-encodes to the same records | `bookclerk-node-proto::parse_person_records`, `person_records_problem` |
+| `person_records` | Records of a person's own state a branch pushes to its library (`person.push`) and the library answers a pull with (`person.records`): versions, references, kinds, languages, reading days, review text, change times and limits, checked against an independent restatement of the rules (`fuzz/oracles/person_records.rs`); an accepted batch re-encodes to the same records | `bookclerk-node-proto::parse_person_records`, `person_records_problem` |
 | `linked_feed` | Recommendation cards a branch or clerk sends its library with `discover.feed` and the library answers with `discover.cards`: origins, hops, labels, links, editions, prices and limits, checked against an independent restatement of the rules (`fuzz/oracles/linked_feed.rs`); an accepted list re-encodes to the same cards | `bookclerk-node-proto::parse_linked_feed`, `linked_feed_problem` |
 | `shared_branch_bootstrap` | The bootstrap a library sends a joining shared branch: its `[database]` connection, its PostgreSQL URL and the data-encryption key, which the shared branch writes as its own and keeps in its master key store | `bookclerk-node-proto::parse_shared_branch_bootstrap` |
 | `destination_filter` | A storage destination's filter: the body of `PUT /api/config/plugin-instances/{id}/filter` and the stored `core.destination` document | `bookclerk-config::parse_destination_filter` |
@@ -343,7 +344,9 @@ The others check:
   launcher forwards an adapter's stream through) fed the same chunks
   forwards only whole frames, a prefix of its input, and what it
   forwards, ended with its `err` frame when it failed, decodes to what one
-  push decodes, or fails where it fails. The host's binding path reads
+  push decodes, or fails where it fails. A frame meter (`ExecuteFrameMeter`,
+  which charges a wide frame before the rest of it is read) fed the same
+  chunks reports the lengths of the frames the decoder takes. The host's binding path reads
   the stream with `DbStream::frames` and checks each frame with
   `GuestReadRelay`, which is the `guest_read_relay` target. The shared oracle is
   `fuzz/oracles/db_stream.rs`, replayed from `bookclerk-plugin-abi`. The
@@ -492,6 +495,17 @@ The others check:
   An accepted record passes the host's `TagRecord::validate` and survives
   the worker's `Done` frame unchanged. The shared oracle is
   `fuzz/oracles/tags_read.rs`, replayed from `bookclerk-tags`.
+- **`tags_matroska`**: the input is a Matroska or WebM file; one that
+  doesn't start with the EBML magic number gets it in front, so every
+  input reaches the Matroska reader. It holds every `tags_read`
+  invariant, and an accepted file is a Matroska or WebM record with 1 to
+  32 streams whose ids are distinct track numbers that fit 32 bits, names
+  Matroska as its chapters' source exactly when it has chapters, and
+  never gives a stream chapters of its own while saying it plays the
+  file's. Seeds are two-language files with chapters per language, tags
+  and a cover before or after the audio, WebM, files cut short, and sizes
+  that run past the file or are unknown. The shared oracle is
+  `fuzz/oracles/tags_matroska.rs`, replayed from `bookclerk-tags`.
 - **`archive_extract`**: the input is an archive, walked twice into memory
   under small caps. The walk is deterministic, its report validates under
   the caps it ran with, every written path stays inside the folder by a
@@ -542,7 +556,8 @@ The others check:
   does, with the same rate and length. A plain 16-bit PCM WAV must decode
   to exactly the samples an independent parser in the oracle reads from
   it. Seeds cover every container and codec the worker reads, including
-  HE-AAC, HE-AAC v2, Ogg Opus (mono and stereo), Ogg Vorbis, and the
+  HE-AAC, HE-AAC v2, Ogg Opus (mono and stereo), Ogg Vorbis, Matroska
+  and WebM (two Opus tracks, FLAC, Vorbis), and the
   FFmpeg formats (WMA 1 and 2, raw AC-3 and E-AC-3, E-AC-3 in MP4, raw
   AMR-NB and AMR-WB, AMR-WB in 3GP). The fuzz build turns on the `libav`
   feature, so the target drives FFmpeg's demuxers and decoders through the
@@ -680,7 +695,8 @@ The others check:
   file with is exactly what an independent table gives the content type's
   essence (the text before any `;`, trimmed, compared ignoring ASCII case),
   or, for an unknown type, what an independent list of magic numbers gives
-  the first 40 bytes; bytes past them never change it. MP4 audio is `m4b`
+  the first 64 bytes (an EBML header is WebM when those bytes spell
+  `webm`, else Matroska); bytes past them never change it. MP4 audio is `m4b`
   exactly for the whole edition, and every answer is one of the host's
   fixed extensions, so acquire never reads a guest-chosen one. The shared
   oracle is `fuzz/oracles/fetch_format.rs`, replayed from
@@ -1157,7 +1173,8 @@ The others check:
 - **`guest_read_relay`**: a binding read's frames, fed in chunks of any
   size through the streaming decoder and `GuestReadRelay`, are accepted
   exactly when decoding the whole stream and validating and unwrapping
-  it inline accepts it, and give the same guest reply; where a clean
+  it inline accepts it, under small and large byte budgets alike, and give the same
+  guest reply; where a clean
   stream is refused both report the same code, except that the relay may
   report a conflicting prior receipt first. The shared oracle is
   `fuzz/oracles/guest_read_relay.rs`, replayed from `bookclerk-library-schema`.
@@ -2001,14 +2018,15 @@ for a copy restored from the workflow's cache as for a download.
 ### Visual baselines (Python)
 
 - **Lock, screenshot set, comparison report, change list, recheck
-  targets, approval and role readers** (`parse_lock`, `png_size`,
+  targets, Playwright pin, approval and role readers** (`parse_lock`, `png_size`,
   `validate_set`, `compare_finished`, `parse_changes`, `parse_targets`,
-  `parse_approval`, `parse_command`, `parse_membership` and `parse_role` in
+  `playwright_pin`, `parse_approval`, `parse_command`, `parse_membership` and `parse_role` in
   `scripts/visual_baselines.py`).
   The `ui-visual` CI job fetches the commits a pull request's
   `ui/visual/baselines.lock` names, and the `Visual baselines` workflow
   commits the screenshots a pull request's run recorded, reads that run's
   comparison report, reads the pull requests a visual recheck run lists,
+  reads the `.tool-versions` of a pull request the recheck may pick,
   and acts on edits of its review comment.
   - Test and corpus: `scripts/tests/test_visual_baselines.py`,
     `scripts/tests/visual_baselines_corpus/` (named `<kind>__<case>`).
@@ -2016,7 +2034,8 @@ for a copy restored from the workflow's cache as for a download.
     `<path> <40 lowercase hex digits>` lines after optional comments), of
     each `Change:` line, of the report's `errors` and counts by exact JSON
     types, of the recheck targets by exact keys and JSON types with
-    commit ids checked character by character, of the PNG signature and `IHDR` header with
+    commit ids checked character by character, of the one `playwright`
+    line's three dotted numbers byte by byte, of the PNG signature and `IHDR` header with
     hand-decoded big-endian sizes, of each path piece by piece, and of
     each event by exact JSON types, accepting an edit only when ticking the
     one checkbox turns the old body into the new one (CRLF line endings

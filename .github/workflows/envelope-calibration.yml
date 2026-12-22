@@ -20,11 +20,18 @@ jobs:
       group: envelope-calibration-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: false
     env:
+      # CI's compiler environment, all of it, with the release job's fat LTO:
+      # every CARGO*, RUST* and C toolchain variable is in the cache key, so
+      # with any other this job would never find CI's `release` cache
+      # (docs/contributing/ci.md#caches).
       CARGO_TERM_COLOR: always
+      CARGO_TERM_QUIET: "false"
       CARGO_INCREMENTAL: "0"
       RUSTFLAGS: "-D warnings"
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       CARGO_PROFILE_RELEASE_LTO: fat
+      RUST_BACKTRACE: "1"
+      RUST_LIB_BACKTRACE: "0"
     steps:
       - name: Check maintainer permission for the calibration label
         if: github.event_name == 'pull_request'
@@ -60,9 +67,7 @@ jobs:
 
       - uses: ./.github/actions/install-capnproto
 
-      # Restores CI's `release` dependency cache when this job's compiler
-      # environment matches the one that saved it; never saves
-      # (docs/contributing/ci.md#caches).
+      # Restores CI's `release` dependency cache; never saves.
       - name: Restore release dependencies
         uses: ./.github/actions/cargo-cache
         with:

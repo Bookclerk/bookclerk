@@ -27,9 +27,16 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  # CI's compiler environment, all of it: every CARGO*, RUST* and C toolchain
+  # variable is in the cache key, so with any other this workflow would
+  # never find CI's `debug` cache (docs/contributing/ci.md#caches).
   CARGO_TERM_COLOR: always
+  CARGO_TERM_QUIET: "false"
   CARGO_INCREMENTAL: "0"
   RUSTFLAGS: "-D warnings"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  RUST_BACKTRACE: "1"
+  RUST_LIB_BACKTRACE: "0"
   WORKERD_PIN_COOLDOWN_DAYS: "7"
 
 jobs:
@@ -55,13 +62,6 @@ jobs:
           # The components rust-toolchain.toml lists; otherwise rustup
           # installs them on the first cargo call, racing parallel calls.
           components: rustfmt, clippy
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          env-vars: RUSTFLAGS
-          cache-on-failure: true
-          save-if: false
 
       - name: Select eligible workerd release
         id: select
@@ -99,6 +99,13 @@ jobs:
       - name: Install capnproto
         if: steps.select.outputs.bump == 'true'
         uses: ./.github/actions/install-capnproto
+
+      # Restore only: CI saves this cache on main.
+      - name: Cache cargo
+        if: steps.select.outputs.bump == 'true'
+        uses: ./.github/actions/cargo-cache
+        with:
+          name: debug
 
       - name: Build launcher + ensure workerd
         if: steps.select.outputs.bump == 'true'

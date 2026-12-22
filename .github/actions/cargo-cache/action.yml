@@ -7,11 +7,13 @@
 # See docs/contributing/ci.md#caches.
 
 name: Cargo cache
-description: Restore a Cargo dependency cache; when this job saves it and its key is already saved, skip the build instead.
+description: Restore a Cargo dependency cache; when a build-only job saves it and its key is already saved, skip the build instead.
 
 inputs:
   name:
-    description: The cache (`lint`, `debug`, `debug-tests`, `release`).
+    description: >-
+      The cache: one of CI's (`lint`, `debug`, `debug-tests`, `release`) or a
+      workflow's own (`docs-markdown`, `model-packs`, `mutants`).
     required: true
   env-vars:
     description: More environment variables, space-separated, whose values the key covers.
@@ -19,11 +21,26 @@ inputs:
     default: ""
   save:
     description: >-
-      "true" when this job saves the cache (a build-only push to main). Its
-      key already saved, the action sets CI_SAVED_CACHE_CURRENT and restores
-      nothing; otherwise it restores and records the units the job builds.
+      "true" when this job saves the cache. Unless its key is already saved,
+      the job records the units it builds and then saves them
+      (`cargo-cache-save`).
     required: false
     default: "false"
+  build-only:
+    description: >-
+      "true" when a job that saves the cache builds for nothing else (CI's
+      build-only push to main): its key already saved, the action sets
+      CI_SAVED_CACHE_CURRENT and restores nothing. "false" when the job needs
+      its build either way, so the cache is always restored.
+    required: false
+    default: "true"
+  plan-files:
+    description: >-
+      Files, space-separated, that say what the job builds (its workflow, its
+      build script); the key covers their contents. CI's caches cover their
+      build plan through `env-vars` instead.
+    required: false
+    default: ""
   target-dir:
     description: The Cargo target directory, relative to the workspace.
     required: false
@@ -53,17 +70,21 @@ runs:
         CACHE_NAME: ${{ inputs.name }}
         CACHE_ENV_VARS: ${{ inputs.env-vars }}
         CACHE_TARGET: ${{ inputs.target-dir }}
+        CACHE_PLAN_FILES: ${{ inputs.plan-files }}
       run: |
         py="$(command -v python || command -v python3)"
         args=(key --name "$CACHE_NAME" --target "$CACHE_TARGET")
         for var in $CACHE_ENV_VARS; do
           args+=(--env-var "$var")
         done
+        for file in $CACHE_PLAN_FILES; do
+          args+=(--plan-file "$file")
+        done
         "$py" scripts/cargo_cache.py "${args[@]}"
 
     - name: Look up the saved cache
       id: current
-      if: inputs.save == 'true'
+      if: inputs.save == 'true' && inputs.build-only == 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.key.outputs.paths }}
@@ -110,7 +131,7 @@ runs:
 
     - name: Record the units the build reports
       id: units
-      if: inputs.save == 'true' && steps.current.outputs.cache-hit != 'true'
+      if: inputs.save == 'true' && steps.current.outputs.cache-hit != 'true' && steps.restore.outputs.cache-hit != 'true'
       shell: bash
       env:
         CACHE_NAME: ${{ inputs.name }}

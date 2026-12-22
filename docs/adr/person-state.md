@@ -4,7 +4,8 @@
   branch links and library cards (progress, bookmarks, finished marks,
   ratings, tags, follows, taste exclusions, wishes, held evidence and
   follow notices), linked recommendations, and patron links for every
-  other patron of a branch.
+  other patron of a branch. Amended 2026-12-22: reading status and days,
+  reviews, and the language of a position cross too.
 - **Date:** 2026-12-09
 - **Related:** [Library catalog network](library-catalog-network.md)
   (libraries are boundaries), [Event delivery model](event-delivery-model.md),
@@ -81,9 +82,30 @@ as their store connections already do.
 - Each install keeps the bound person's state as **person records**
   (`person_records`): one per person, kind and record key, with a
   version and the record's body. The kinds are progress, bookmark, title
-  state (finished, ratings in tenths of a star, tags), follow, exclusion,
-  wish, held and notified. A delete is a tombstone: a record with no
-  state.
+  state (finished, reading status, the days started and finished, ratings
+  in tenths of a star, tags), review, follow, exclusion, wish, held and
+  notified. A delete is a tombstone: a record with no state.
+- A title state carries when its finished mark, reading status, days and
+  ratings last changed, and a review when its text did. The receiver
+  stores those times with the fields, not the time the record arrived, so
+  its [store sync](store-personal-state.md) orders them against the
+  store's changes as the sender's would. A change time never follows its
+  record's version: a sender lowers one that would (its clock was set
+  back), and a receiver refuses the batch. The record as a whole still
+  has one version, so the newest title state wins with all its fields.
+- A review crosses with its headline, its text and the person's choice to
+  let it post on their store account ("Also post on"), so a review
+  written on a branch reaches the library's store sync and posts there
+  only if the person ticked it. The person's other library is trusted
+  with that choice, as it is with their ratings: whoever runs it could
+  tick it for them. Removing the review crosses as a tombstone.
+- A progress record names the language of the recording its position was
+  measured on, when the files hold a stream per language. The receiver
+  keeps it with the position, so a session in another language maps the
+  place instead of taking it over; a record that names none clears the
+  language it replaces. A position saved without a duration takes the
+  edition's catalog runtime only in the edition's own language, since the
+  runtime says nothing about another stream.
 - A wish crosses as open for its work, with the work's title and
   authors; only a cancel is its tombstone. A wish fulfilled or approved
   on one library stays open as a record, so nothing is cancelled behind
@@ -119,7 +141,10 @@ as their store connections already do.
 - A finish crosses as the sender's title-state record. Progress that
   came over a link and finishes the work here marks the work finished
   but does not mark its title state as a local change, so it cannot
-  replace the ratings and tags that arrived with it.
+  replace the ratings and tags that arrived with it. When the work's title
+  state here is at least as new as the progress record (the position
+  waited for the edition's runtime, say), the finished mark and reading
+  status stay as they are.
 - A record names its book, series or person by **reference**: the global
   catalog id with its type letter when the sender has one, plus strong
   identifiers as the fallback. The receiver resolves the catalog id first
@@ -296,8 +321,9 @@ as their store connections already do.
 
 ## Consequences
 
-- A book listened to, finished, rated, tagged, bookmarked, wished for,
-  followed or left out on one install, or held on the person's linked
+- A book listened to, finished, shelved, rated, reviewed, tagged,
+  bookmarked, wished for, followed or left out on one install, or held on
+  the person's linked
   store accounts there, shows on every install the person is bound on,
   within seconds while connected; a missed wake is caught by the next
   five-minute poll, and a large backlog may take several polls.

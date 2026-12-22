@@ -19,6 +19,7 @@ path = "src/main.rs"
 # docs/contributing/ui/README.md. Without it the binary only explains that.
 default = []
 window = [
+    "dep:bookclerk-config",
     "dep:bookclerkd",
     "dep:bookclerk-player-engine",
     "dep:cpal",
@@ -35,7 +36,9 @@ window = [
 
 [dependencies]
 anyhow.workspace = true
-# The in-process host and its runtime, which only the window runs.
+# The in-process host, its task helpers and its runtime, which only the
+# window runs.
+bookclerk-config = { workspace = true, optional = true }
 bookclerkd = { path = "../bookclerkd", optional = true }
 tokio = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
