@@ -507,6 +507,12 @@ def py_type(ty: cs.TypeRef, res: Resolver) -> str:
 # optional and the codecs map the zero value both ways.
 OPTIONAL_ANNOTATION = "optional"
 
+# `$exact` marks a `UInt64` field whose values pass 2^53, the largest whole
+# number a JavaScript `number` holds exactly (nanoseconds since the Unix
+# epoch). TypeScript surfaces it as `bigint`; Rust and Python integers are
+# exact already.
+EXACT_ANNOTATION = "exact"
+
 # Open enums: the schema says an unknown ordinal (one added after this SDK
 # was built) reads as the named member instead of failing the whole reply.
 OPEN_ENUMS: dict[str, str] = {"ObjectChangeKind": "changed"}
@@ -520,6 +526,11 @@ _OPTIONAL_KINDS = frozenset(
 
 def field_is_optional(f: cs.Field) -> bool:
     return OPTIONAL_ANNOTATION in f.annotations
+
+
+def field_is_exact(f: cs.Field) -> bool:
+    """True when the schema marks the field with ``$exact``."""
+    return EXACT_ANNOTATION in f.annotations
 
 
 def field_is_interface(f: cs.Field, res: Resolver) -> bool:
@@ -539,6 +550,20 @@ def check_optional_fields(schema: cs.Schema) -> list[str]:
                 errors.append(f"{st.name}.{f.name}: $optional requires a Text, Data, or numeric field")
             if f in st.union_fields:
                 errors.append(f"{st.name}.{f.name}: $optional is not allowed on union members")
+    return errors
+
+
+def check_exact_fields(schema: cs.Schema) -> list[str]:
+    """`$exact` is only meaningful on plain, non-optional `UInt64` fields."""
+    errors: list[str] = []
+    for st in schema.structs:
+        for f in st.fields:
+            if not field_is_exact(f):
+                continue
+            if f.type.inner is not None or f.type.name != "UInt64":
+                errors.append(f"{st.name}.{f.name}: $exact requires a UInt64 field")
+            if f in st.union_fields or field_is_optional(f):
+                errors.append(f"{st.name}.{f.name}: $exact is not allowed on union members or with $optional")
     return errors
 
 
@@ -619,7 +644,8 @@ def emit_ts_generated(capnp_text: str) -> str:
         " * names are the schema names (camelCase). Cap'n Proto unions become",
         " * discriminated `{ kind, value }` unions; `Void` members carry no",
         " * `value`. `Int64` is `bigint` (exact SQL integers); `UInt64` counters,",
-        " * sizes, and unix-millisecond timestamps are `number`. `Data` is",
+        " * sizes, and unix-millisecond timestamps are `number`, and the ones",
+        " * marked `$exact` (nanosecond timestamps) `bigint`. `Data` is",
         " * `Uint8Array`. Interfaces are capabilities: their methods return",
         " * promises and the wire codecs carry them through a transport cap table.",
         " *",
@@ -673,7 +699,7 @@ def emit_ts_generated(capnp_text: str) -> str:
                         fdoc.append("Null when the guest does not export this capability.")
                     lines.extend(_ts_doc(fdoc, "  "))
                     opt = "?" if field_is_optional(f) or is_iface else ""
-                    ty = ts_type(f.type, res)
+                    ty = "bigint" if field_is_exact(f) else ts_type(f.type, res)
                     if is_iface:
                         ty = f"{ty} | null"
                     lines.append(f"  {f.name}{opt}: {ty};")
@@ -915,6 +941,13 @@ class _Ctx:
             return False
         st = self.schema.struct(layout_name)
         return any(f.name == field and field_is_optional(f) for f in st.fields)
+
+    def is_exact(self, layout_name: str, field: str) -> bool:
+        """True when the schema marks ``layout_name.field`` with ``$exact``."""
+        if "$" in layout_name:
+            return False
+        st = self.schema.struct(layout_name)
+        return any(f.name == field and field_is_exact(f) for f in st.fields)
 
     def omit_when_null(self, layout_name: str, field: dict[str, Any]) -> bool:
         """True when a missing/null value should stay a null Cap'n pointer."""
@@ -1184,7 +1217,10 @@ def _ts_struct_codec(ctx: _Ctx, layout_name: str) -> list[str]:
             for f in plain:
                 if f in optional:
                     continue
-                out.append(f"      {f['name']}: {_ts_read_expr(ctx, f['type'], f['offset'])},")
+                read = _ts_read_expr(ctx, f["type"], f["offset"])
+                if ctx.is_exact(layout_name, f["name"]):
+                    read = f"s.getUint64({f['offset']})"
+                out.append(f"      {f['name']}: {read},")
             out.append("    };")
             for f in optional:
                 # Field names may be JS reserved words (`default`); the local

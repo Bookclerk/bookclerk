@@ -10,7 +10,7 @@ use bookclerk_plugin_sdk::{
 };
 
 use crate::settings::StoreSettings;
-use crate::store::{new_writer_id, now_ms, spawn_ticker, Store, StoreEntrypoint};
+use crate::store::{now_ms, random_id, spawn_ticker, Store, StoreEntrypoint};
 
 /// The plugin id in `plugin.toml`.
 pub const PLUGIN_ID: &str = "store";
@@ -75,7 +75,7 @@ impl StoreWorker {
         let store = Rc::new(Store::new(
             bucket,
             settings,
-            new_writer_id(),
+            random_id(),
             self.cache_dir.clone(),
         ));
         spawn_ticker(Rc::downgrade(&store));

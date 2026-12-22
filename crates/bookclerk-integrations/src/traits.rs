@@ -528,6 +528,14 @@ pub trait Integration: Send + Sync {
     /// is the store's answer, already checked against the ABI's shape and
     /// size limits ([`bookclerk_plugin_abi::observability::checked_query_rows`]).
     ///
+    /// # Arguments
+    ///
+    /// * `request` - The query.
+    /// * `until` - When the caller stops waiting. The call to the store
+    ///   ends then too (or at the ABI's own call deadline, when that is
+    ///   sooner), so it does not hold the store's session for an answer
+    ///   nobody reads.
+    ///
     /// # Errors
     ///
     /// Returns an error when the call cannot be made (the guest did not
@@ -536,6 +544,7 @@ pub trait Integration: Send + Sync {
     async fn observability_query(
         &self,
         _request: bookclerk_plugin_abi::ObservabilityQuery,
+        _until: tokio::time::Instant,
     ) -> Result<
         std::result::Result<
             bookclerk_plugin_abi::observability::CheckedQueryRows,
@@ -557,6 +566,12 @@ pub trait Integration: Send + Sync {
     /// ([`bookclerk_plugin_abi::observability::checked_hot_rows`]), or its
     /// error.
     ///
+    /// # Arguments
+    ///
+    /// * `request` - The tables, the range and the byte cap.
+    /// * `until` - When the caller stops waiting, as for
+    ///   [`Self::observability_query`].
+    ///
     /// # Errors
     ///
     /// Returns an error when the call cannot be made. The default returns
@@ -564,6 +579,7 @@ pub trait Integration: Send + Sync {
     async fn observability_hot_rows(
         &self,
         _request: bookclerk_plugin_abi::ObservabilityHotRequest,
+        _until: tokio::time::Instant,
     ) -> Result<
         std::result::Result<
             bookclerk_plugin_abi::observability::CheckedHotRows,

@@ -15366,7 +15366,7 @@
       "file": "plugin.capnp",
       "dataWords": 1,
       "pointerCount": 1,
-      "discriminantCount": 3,
+      "discriminantCount": 4,
       "discriminantOffset": 0,
       "fields": [
         {
@@ -15395,6 +15395,16 @@
           "type": {
             "kind": "struct",
             "name": "PluginError"
+          },
+          "offset": 0
+        },
+        {
+          "name": "pagedOutFiles",
+          "codeOrder": 3,
+          "discriminantValue": 3,
+          "type": {
+            "kind": "struct",
+            "name": "ObservabilityPagedOutFiles"
           },
           "offset": 0
         }
@@ -15560,6 +15570,28 @@
         }
       ]
     },
+    "ObservabilityPagedOutFiles": {
+      "name": "ObservabilityPagedOutFiles",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "keys",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "text"
+            }
+          },
+          "offset": 0
+        }
+      ]
+    },
     "ObservabilityPartial": {
       "name": "ObservabilityPartial",
       "file": "plugin.capnp",
@@ -15592,7 +15624,7 @@
       "name": "ObservabilityQuery",
       "file": "plugin.capnp",
       "dataWords": 3,
-      "pointerCount": 3,
+      "pointerCount": 4,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -15656,6 +15688,18 @@
             }
           },
           "offset": 2
+        },
+        {
+          "name": "pagedOutKeys",
+          "codeOrder": 6,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "text"
+            }
+          },
+          "offset": 3
         }
       ]
     },
@@ -15751,7 +15795,7 @@
       "name": "ObservabilityRows",
       "file": "plugin.capnp",
       "dataWords": 1,
-      "pointerCount": 2,
+      "pointerCount": 3,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -15784,6 +15828,18 @@
             "kind": "bool"
           },
           "offset": 0
+        },
+        {
+          "name": "omittedKeys",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "text"
+            }
+          },
+          "offset": 2
         }
       ]
     },
@@ -25079,6 +25135,11 @@
       "name": "maxObservabilityQueryExtraTables",
       "file": "plugin.capnp",
       "value": 96
+    },
+    "maxObservabilityQueryPagedOutKeys": {
+      "name": "maxObservabilityQueryPagedOutKeys",
+      "file": "plugin.capnp",
+      "value": 512
     },
     "maxObservabilityQueryReplyBytes": {
       "name": "maxObservabilityQueryReplyBytes",

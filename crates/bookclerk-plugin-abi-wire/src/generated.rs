@@ -6524,6 +6524,14 @@ pub struct ObservabilityQuery {
     /// `maxObservabilityQuerySkipKeys`.
     #[serde(default)]
     pub skip_keys: Vec<String>,
+    /// Files other nodes' stores wrote for this query instead of handing their
+    /// rows over (`ObservabilityHotReply.pagedOutFiles`), spelled as there; at
+    /// most `maxObservabilityQueryPagedOutKeys`. The store reads them after
+    /// everything else and leaves out those that pass what one query may read,
+    /// naming them in `ObservabilityRows.omittedKeys`, rather than refuse the
+    /// query as it does for any other file.
+    #[serde(default)]
+    pub paged_out_keys: Vec<String>,
 }
 
 /// What `ObservabilityDestination.hotRows` asks a local store for.
@@ -6581,17 +6589,34 @@ pub enum ObservabilityHotReply {
     /// The rows in memory.
     Rows(ObservabilityHotRows),
     /// The rows did not fit `maxBytes`, so the store wrote them to its
-    /// files, where the asking store reads them.
+    /// files, where the asking store reads them like any other file. A store
+    /// that can name those files answers `pagedOutFiles` instead.
     PagedOut,
     /// Why the store could not answer (`unsupported` for a destination that
     /// is not a store).
     Err(crate::PluginError),
+    /// As `pagedOut`, with the files named, so the asking store can leave
+    /// them out when they pass what its query may read.
+    PagedOutFiles(ObservabilityPagedOutFiles),
 }
 
 impl Default for ObservabilityHotReply {
     fn default() -> Self {
         Self::Rows(Default::default())
     }
+}
+
+/// The files a store wrote its rows to for one query.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObservabilityPagedOutFiles {
+    /// Their keys, at most `maxObservabilityHotSkipKeys`, each 1 to 1,024
+    /// visible ASCII bytes (no space, quote or backslash), and together at
+    /// most `maxBytes`. An `observabilityHotRowsAfter` mark names every file
+    /// its writer wrote from a sequence number on. A file merged since is
+    /// named by what named the files it covers.
+    #[serde(default)]
+    pub keys: Vec<String>,
 }
 
 /// The rows a query answered.
@@ -6610,6 +6635,11 @@ pub struct ObservabilityRows {
     /// did not fit `maxObservabilityQueryReplyBytes`).
     #[serde(default)]
     pub truncated: bool,
+    /// The entries of `ObservabilityQuery.pagedOutKeys` whose files the store
+    /// left out, wholly or in part, because the query would have read too
+    /// much; the host names the nodes that wrote them partial.
+    #[serde(default)]
+    pub omitted_keys: Vec<String>,
 }
 
 /// Which parts of an account holder's own state a call or capability covers.
@@ -15342,6 +15372,14 @@ pub fn write_observability_query(
             items.set(list_len(i)?, item);
         }
     }
+    {
+        let mut items = b
+            .reborrow()
+            .init_paged_out_keys(list_len(v.paged_out_keys.len())?);
+        for (i, item) in v.paged_out_keys.iter().enumerate() {
+            items.set(list_len(i)?, item);
+        }
+    }
     Ok(())
 }
 
@@ -15364,6 +15402,7 @@ pub fn read_observability_query(
             .map(|item| read_observability_hot_table(item))
             .collect::<capnp::Result<Vec<_>>>()?,
         skip_keys: read_text_list(r.get_skip_keys()?)?,
+        paged_out_keys: read_text_list(r.get_paged_out_keys()?)?,
     })
 }
 
@@ -15491,6 +15530,9 @@ pub fn write_observability_hot_reply(
         ObservabilityHotReply::Err(value) => {
             crate::rpc::write_error(b.init_err(), value);
         }
+        ObservabilityHotReply::PagedOutFiles(value) => {
+            write_observability_paged_out_files(b.init_paged_out_files(), value)?;
+        }
     }
     Ok(())
 }
@@ -15512,6 +15554,40 @@ pub fn read_observability_hot_reply(
         plugin_capnp::observability_hot_reply::Err(value) => {
             ObservabilityHotReply::Err(crate::rpc::read_error(value?))
         }
+        plugin_capnp::observability_hot_reply::PagedOutFiles(value) => {
+            ObservabilityHotReply::PagedOutFiles(read_observability_paged_out_files(value?)?)
+        }
+    })
+}
+
+/// Encode a [`ObservabilityPagedOutFiles`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_observability_paged_out_files(
+    mut b: plugin_capnp::observability_paged_out_files::Builder<'_>,
+    v: &ObservabilityPagedOutFiles,
+) -> capnp::Result<()> {
+    {
+        let mut items = b.reborrow().init_keys(list_len(v.keys.len())?);
+        for (i, item) in v.keys.iter().enumerate() {
+            items.set(list_len(i)?, item);
+        }
+    }
+    Ok(())
+}
+
+/// Decode a [`ObservabilityPagedOutFiles`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_observability_paged_out_files(
+    r: plugin_capnp::observability_paged_out_files::Reader<'_>,
+) -> capnp::Result<ObservabilityPagedOutFiles> {
+    Ok(ObservabilityPagedOutFiles {
+        keys: read_text_list(r.get_keys()?)?,
     })
 }
 
@@ -15532,6 +15608,14 @@ pub fn write_observability_rows(
     }
     b.set_rows(&v.rows);
     b.set_truncated(v.truncated);
+    {
+        let mut items = b
+            .reborrow()
+            .init_omitted_keys(list_len(v.omitted_keys.len())?);
+        for (i, item) in v.omitted_keys.iter().enumerate() {
+            items.set(list_len(i)?, item);
+        }
+    }
     Ok(())
 }
 
@@ -15547,6 +15631,7 @@ pub fn read_observability_rows(
         columns: read_text_list(r.get_columns()?)?,
         rows: r.get_rows()?.to_vec(),
         truncated: r.get_truncated(),
+        omitted_keys: read_text_list(r.get_omitted_keys()?)?,
     })
 }
 
@@ -16028,7 +16113,7 @@ pub fn read_write_personal_state_reply(
 
 /// Number of root structs [`read_any_message`] can decode; selectors are
 /// `0..READ_ANY_COUNT` in schema order.
-pub const READ_ANY_COUNT: u8 = 242;
+pub const READ_ANY_COUNT: u8 = 243;
 
 /// Decodes `bytes` as an unpacked single-segment Cap'n Proto message whose
 /// root is the struct `selector` names, through that struct's `read_*`
@@ -17102,61 +17187,66 @@ pub fn read_any_message(selector: u8, bytes: &[u8]) -> capnp::Result<()> {
             )?;
         }
         230 => {
+            let _ = read_observability_paged_out_files(
+                reader.get_root::<plugin_capnp::observability_paged_out_files::Reader<'_>>()?,
+            )?;
+        }
+        231 => {
             let _ = read_observability_rows(
                 reader.get_root::<plugin_capnp::observability_rows::Reader<'_>>()?,
             )?;
         }
-        231 => {
+        232 => {
             let _ = read_observability_query_reply(
                 reader.get_root::<plugin_capnp::observability_query_reply::Reader<'_>>()?,
             )?;
         }
-        232 => {
+        233 => {
             let _ = read_personal_fields(
                 reader.get_root::<plugin_capnp::personal_fields::Reader<'_>>()?,
             )?;
         }
-        233 => {
+        234 => {
             let _ = read_read_personal_state_params(
                 reader.get_root::<plugin_capnp::read_personal_state_params::Reader<'_>>()?,
             )?;
         }
-        234 => {
+        235 => {
             let _ = read_personal_state_entry(
                 reader.get_root::<plugin_capnp::personal_state_entry::Reader<'_>>()?,
             )?;
         }
-        235 => {
+        236 => {
             let _ = read_read_personal_state_result(
                 reader.get_root::<plugin_capnp::read_personal_state_result::Reader<'_>>()?,
             )?;
         }
-        236 => {
+        237 => {
             let _ = read_read_personal_state_reply(
                 reader.get_root::<plugin_capnp::read_personal_state_reply::Reader<'_>>()?,
             )?;
         }
-        237 => {
+        238 => {
             let _ = read_personal_state_change(
                 reader.get_root::<plugin_capnp::personal_state_change::Reader<'_>>()?,
             )?;
         }
-        238 => {
+        239 => {
             let _ = read_write_personal_state_params(
                 reader.get_root::<plugin_capnp::write_personal_state_params::Reader<'_>>()?,
             )?;
         }
-        239 => {
+        240 => {
             let _ = read_personal_write_outcome(
                 reader.get_root::<plugin_capnp::personal_write_outcome::Reader<'_>>()?,
             )?;
         }
-        240 => {
+        241 => {
             let _ = read_write_personal_state_result(
                 reader.get_root::<plugin_capnp::write_personal_state_result::Reader<'_>>()?,
             )?;
         }
-        241 => {
+        242 => {
             let _ = read_write_personal_state_reply(
                 reader.get_root::<plugin_capnp::write_personal_state_reply::Reader<'_>>()?,
             )?;
@@ -27069,6 +27159,51 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
             }
         }
         230 => {
+            let first = read_observability_paged_out_files(
+                reader.get_root::<plugin_capnp::observability_paged_out_files::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_observability_paged_out_files(
+                message.init_root::<plugin_capnp::observability_paged_out_files::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_observability_paged_out_files(
+                    again.get_root::<plugin_capnp::observability_paged_out_files::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_observability_paged_out_files(
+                    message.init_root::<plugin_capnp::observability_paged_out_files::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded ObservabilityPagedOutFiles value"
+                            .to_string(),
+                    ));
+                }
+            }
+        }
+        231 => {
             let first = read_observability_rows(
                 reader.get_root::<plugin_capnp::observability_rows::Reader<'_>>()?,
             )?;
@@ -27112,7 +27247,7 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
                 }
             }
         }
-        231 => {
+        232 => {
             let first = read_observability_query_reply(
                 reader.get_root::<plugin_capnp::observability_query_reply::Reader<'_>>()?,
             )?;
@@ -27156,7 +27291,7 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
                 }
             }
         }
-        232 => {
+        233 => {
             let first = read_personal_fields(
                 reader.get_root::<plugin_capnp::personal_fields::Reader<'_>>()?,
             )?;
@@ -27198,7 +27333,7 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
                 }
             }
         }
-        233 => {
+        234 => {
             let first = read_read_personal_state_params(
                 reader.get_root::<plugin_capnp::read_personal_state_params::Reader<'_>>()?,
             )?;
@@ -27242,7 +27377,7 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
                 }
             }
         }
-        234 => {
+        235 => {
             let first = read_personal_state_entry(
                 reader.get_root::<plugin_capnp::personal_state_entry::Reader<'_>>()?,
             )?;
@@ -27286,7 +27421,7 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
                 }
             }
         }
-        235 => {
+        236 => {
             let first = read_read_personal_state_result(
                 reader.get_root::<plugin_capnp::read_personal_state_result::Reader<'_>>()?,
             )?;
@@ -27330,7 +27465,7 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
                 }
             }
         }
-        236 => {
+        237 => {
             let first = read_read_personal_state_reply(
                 reader.get_root::<plugin_capnp::read_personal_state_reply::Reader<'_>>()?,
             )?;
@@ -27374,7 +27509,7 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
                 }
             }
         }
-        237 => {
+        238 => {
             let first = read_personal_state_change(
                 reader.get_root::<plugin_capnp::personal_state_change::Reader<'_>>()?,
             )?;
@@ -27418,7 +27553,7 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
                 }
             }
         }
-        238 => {
+        239 => {
             let first = read_write_personal_state_params(
                 reader.get_root::<plugin_capnp::write_personal_state_params::Reader<'_>>()?,
             )?;
@@ -27462,7 +27597,7 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
                 }
             }
         }
-        239 => {
+        240 => {
             let first = read_personal_write_outcome(
                 reader.get_root::<plugin_capnp::personal_write_outcome::Reader<'_>>()?,
             )?;
@@ -27506,7 +27641,7 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
                 }
             }
         }
-        240 => {
+        241 => {
             let first = read_write_personal_state_result(
                 reader.get_root::<plugin_capnp::write_personal_state_result::Reader<'_>>()?,
             )?;
@@ -27550,7 +27685,7 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
                 }
             }
         }
-        241 => {
+        242 => {
             let first = read_write_personal_state_reply(
                 reader.get_root::<plugin_capnp::write_personal_state_reply::Reader<'_>>()?,
             )?;

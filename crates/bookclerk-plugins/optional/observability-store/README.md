@@ -17,7 +17,7 @@ network grant (`[observability] store = true`).
   a table holds `memory_mib`, then `src/files.rs` writes zstd Parquet
   files per table and hour through the `FILES` bucket (an hour too large
   to decode within one query's budget is split into several files), under
-  `<table>/<yyyy>/<mm>/<dd>/<hh>/<first>-<last>-<writer>-<seq>-<bytes>[-c|-h|-cp|-hp].parquet`.
+  `<table>/<yyyy>/<mm>/<dd>/<hh>/<first>-<last>-<writer>-<seq>-<bytes>[-<c|h><merge>[p]].parquet`.
   The key carries the file's time range, so a query lists only the days
   it reads and the store needs no index, and its length: an object of
   another size is a write that stopped short, which every store skips
@@ -43,23 +43,35 @@ network grant (`[observability] store = true`).
   rows as Parquet when they fit the request's `maxBytes` (the asking
   node's share of 256 KiB for each replica it asks, never more than
   `maxObservabilityHotRowsBytes`; the keys it lists in `skipKeys` count
-  toward it), else pages them out and answers `pagedOut`. A page-out
+  toward it), else pages them out and answers `pagedOutFiles` with an
+  `after:` key that names every file they went to. The asker reads those
+  files last (`pagedOutKeys`) and names the ones past its limits in
+  `omittedKeys` rather than refuse the query. A page-out
   that fails, or one that drops rows because memory filled meanwhile,
-  answers `unavailable`, and the asker names the node partial.
+  answers `unavailable`, and the asker names the node partial. The
+  answer is made in a task of its own, so an asker that stops waiting
+  never cuts a page-out short.
 - Maintenance (`src/maintenance.rs`, once an hour, planned sans-IO)
   deletes files past each table's retention, then the oldest hours past
   its size cap, and merges an hour's files per writer: `-c` compacted, or
   `-h` for metric points older than 7 days rolled up to one point per
-  series and hour. A merged file with sequence S covers its writer's
+  series and hour, either followed by a random id of 16 hexadecimal
+  digits that is new for every attempt, so no key is written twice. A merged file with sequence S covers its writer's
   files of that hour with sequence up to S (`files::live_files`). A merge
-  is written first under its pending key (`-cp`/`-hp`, never complete, so
+  is written first under its pending key (a trailing `p`, never complete, so
   read by nothing and covering nothing); the hour is listed again, and
-  only if no file it would cover is missing from its inputs is it written
-  under its final key. Covered files, pending ones and files of the
+  only if no file it would cover is missing from its inputs, and no input
+  from the hour, is it written
+  under its final key. The hour is listed once more after that, and the
+  file is deleted again if another store has evicted an input since; an
+  eviction for the size cap likewise lists the hour again after its
+  deletes and removes a merged file of what it deleted. Covered files, pending ones and files of the
   wrong length, are deleted by the first pass at least 10 minutes after
   a pass first saw them so. That grace is only for this cleanup:
   retention and the size cap delete files on the pass that finds them
-  due, even one a query may be reading or one just covered.
+  due, even one a query may be reading or one just covered. They delete
+  covered files first, and keep a merged file while one it covers could
+  not be deleted.
 - `src/cache.rs` keeps an LRU copy of the files on the node's disk
   (`$HOME/cache`, `cache_mib`, 256 MiB by default and at most 3072 MiB),
   inside the plugin's disk grant. A file is cached once it decodes or is

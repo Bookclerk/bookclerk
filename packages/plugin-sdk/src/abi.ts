@@ -246,6 +246,12 @@ export const MAX_OBSERVABILITY_QUERY_EXTRA_TABLES = 96 as const;
 /** Most `ObservabilityQuery.skipKeys` (32 stores' `skipKeys`). */
 export const MAX_OBSERVABILITY_QUERY_SKIP_KEYS = 512 as const;
 
+/**
+ * Most `ObservabilityQuery.pagedOutKeys` (32 stores' `pagedOutFiles`), and
+ * so most `ObservabilityRows.omittedKeys`.
+ */
+export const MAX_OBSERVABILITY_QUERY_PAGED_OUT_KEYS = 512 as const;
+
 /** Most blobs one `DataPoint` carries (Workers Analytics Engine's limit). */
 export const MAX_DATA_POINT_BLOBS = 20 as const;
 
@@ -291,7 +297,9 @@ export const OBSERVABILITY_EXTRA_ROWS_REFUSED = "extraRows" as const;
 /**
  * The `ObservabilityHotRows.skipKeys` prefix that names files a replica
  * writes after it answered: `after:<writer as 16 hex digits>-<sequence>`
- * skips that writer's unmerged files with this sequence or a later one.
+ * skips that writer's files with this sequence or a later one. In
+ * `ObservabilityPagedOutFiles.keys` it names the same files as the ones the
+ * replica wrote its rows to.
  */
 export const OBSERVABILITY_HOT_ROWS_AFTER = "after:" as const;
 

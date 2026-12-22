@@ -3878,9 +3878,24 @@ fn observability_query_reply_seeds_are_current() {
             columns: columns.iter().map(|c| (*c).to_string()).collect(),
             rows: body.as_bytes().to_vec(),
             truncated,
+            omitted_keys: Vec::new(),
+        })
+    };
+    let omitting = |keys: &[&str]| {
+        Ok(ObservabilityRows {
+            columns: vec!["n".into()],
+            rows: b"[[1]]".to_vec(),
+            truncated: false,
+            omitted_keys: keys.iter().map(|k| (*k).to_string()).collect(),
         })
     };
     let replies: Vec<(&str, u32, Result<ObservabilityRows, PluginError>)> = vec![
+        (
+            "omitted_keys.bin",
+            10,
+            omitting(&["after:00000000000000aa-7", "v1/logs/a.parquet"]),
+        ),
+        ("omitted_key_unusable.bin", 10, omitting(&["a \"b"])),
         (
             "rows.bin",
             100,

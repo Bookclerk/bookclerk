@@ -749,8 +749,8 @@ pub trait ObservabilityDestination {
     }
 
     /// Hands over the rows a local store holds in memory, or writes them to
-    /// its files and answers [`ObservabilityHotReply::PagedOut`] when they
-    /// do not fit `request.max_bytes`; a destination that is not a store
+    /// its files and answers [`ObservabilityHotReply::PagedOutFiles`] when
+    /// they do not fit `request.max_bytes`; a destination that is not a store
     /// keeps this default. An `Err` travels as
     /// [`ObservabilityHotReply::Err`].
     async fn hot_rows(&self, _request: ObservabilityHotRequest) -> Result<ObservabilityHotReply> {

@@ -40,6 +40,46 @@ const NOTIFY_DELIVERABILITY_TIMEOUT: std::time::Duration =
 const OBSERVABILITY_CALL_TIMEOUT: std::time::Duration =
     std::time::Duration::from_millis(bookclerk_plugin_abi::OBSERVABILITY_CALL_DEADLINE_MS as u64);
 
+/// Runs one call to an observability store until its caller stops waiting
+/// or [`OBSERVABILITY_CALL_TIMEOUT`] passes, whichever is sooner. It runs
+/// on the session's side, so a call given up on is cancelled there rather
+/// than hold the session.
+///
+/// # Arguments
+///
+/// * `what` - The call, as the error names it.
+/// * `until` - When the caller stops waiting. A call admitted only after
+///   that is not made.
+/// * `call` - Makes the call.
+///
+/// # Errors
+///
+/// The call's own error, or `deadline_exceeded`.
+async fn within<T, Fut>(
+    what: &str,
+    until: tokio::time::Instant,
+    call: impl FnOnce() -> Fut,
+) -> std::result::Result<T, bookclerk_plugin_abi::PluginError>
+where
+    Fut: std::future::Future<Output = std::result::Result<T, bookclerk_plugin_abi::PluginError>>,
+{
+    let now = tokio::time::Instant::now();
+    let left = until.saturating_duration_since(now);
+    if left.is_zero() {
+        return Err(bookclerk_plugin_abi::PluginError::deadline_exceeded(
+            format!("{what} was not started in time"),
+        ));
+    }
+    let left = left.min(OBSERVABILITY_CALL_TIMEOUT);
+    tokio::time::timeout(left, call())
+        .await
+        .unwrap_or_else(|_| {
+            Err(bookclerk_plugin_abi::PluginError::deadline_exceeded(
+                format!("{what} took longer than {} s", left.as_secs_f32().ceil()),
+            ))
+        })
+}
+
 /// External integration backed by a discovered plugin binary.
 pub struct ExternalIntegration {
     /// Cap'n Proto session (never given `library.db`); opened once with the
@@ -1072,6 +1112,7 @@ impl Integration for ExternalIntegration {
     async fn observability_query(
         &self,
         request: bookclerk_plugin_abi::ObservabilityQuery,
+        until: tokio::time::Instant,
     ) -> bookclerk_integrations::Result<
         std::result::Result<
             bookclerk_plugin_abi::observability::CheckedQueryRows,
@@ -1087,18 +1128,7 @@ impl Integration for ExternalIntegration {
         let answer = self
             .session
             .observability_destination(move |destination| async move {
-                Ok(
-                    tokio::time::timeout(OBSERVABILITY_CALL_TIMEOUT, destination.query(request))
-                        .await
-                        .unwrap_or_else(|_| {
-                            Err(bookclerk_plugin_abi::PluginError::deadline_exceeded(
-                                format!(
-                                    "the query took longer than {} s",
-                                    OBSERVABILITY_CALL_TIMEOUT.as_secs()
-                                ),
-                            ))
-                        }),
-                )
+                Ok(within("the query", until, || destination.query(request)).await)
             })
             .await?;
         // The rows are the plugin's: shape, size and text are checked here
@@ -1117,6 +1147,7 @@ impl Integration for ExternalIntegration {
     async fn observability_hot_rows(
         &self,
         request: bookclerk_plugin_abi::ObservabilityHotRequest,
+        until: tokio::time::Instant,
     ) -> bookclerk_integrations::Result<
         std::result::Result<
             bookclerk_plugin_abi::observability::CheckedHotRows,
@@ -1132,18 +1163,7 @@ impl Integration for ExternalIntegration {
         let answer = self
             .session
             .observability_destination(move |destination| async move {
-                Ok(
-                    tokio::time::timeout(OBSERVABILITY_CALL_TIMEOUT, destination.hot_rows(request))
-                        .await
-                        .unwrap_or_else(|_| {
-                            Err(bookclerk_plugin_abi::PluginError::deadline_exceeded(
-                                format!(
-                                    "hotRows took longer than {} s",
-                                    OBSERVABILITY_CALL_TIMEOUT.as_secs()
-                                ),
-                            ))
-                        }),
-                )
+                Ok(within("hotRows", until, || destination.hot_rows(request)).await)
             })
             .await?;
         // The answer is the plugin's: tables, sizes and keys are checked
@@ -1417,6 +1437,39 @@ fn abi_error(err: crate::PluginError) -> bookclerk_plugin_sdk::PluginError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_store_call_ends_when_its_caller_stops_waiting() {
+        use bookclerk_plugin_abi::PluginErrorCode;
+        use std::time::Duration;
+
+        let call = |takes: u64| {
+            move || async move {
+                tokio::time::sleep(Duration::from_secs(takes)).await;
+                Ok(takes)
+            }
+        };
+        let started = tokio::time::Instant::now();
+        let until = started + Duration::from_secs(8);
+        assert_eq!(within("hotRows", until, call(5)).await, Ok(5));
+        let late = within("hotRows", until, call(20)).await.expect_err("late");
+        assert_eq!(late.code, PluginErrorCode::DeadlineExceeded);
+        assert_eq!(started.elapsed().as_secs(), 8, "not the whole call limit");
+        // Admitted after the caller left: the call is not made at all.
+        let missed = within("hotRows", until, || async {
+            panic!("called");
+            #[allow(unreachable_code)]
+            Ok(())
+        })
+        .await
+        .expect_err("missed");
+        assert_eq!(missed.code, PluginErrorCode::DeadlineExceeded);
+        // A caller that waits longer still gets the ABI's own limit.
+        let started = tokio::time::Instant::now();
+        let until = started + Duration::from_secs(600);
+        assert!(within("the query", until, call(300)).await.is_err());
+        assert_eq!(started.elapsed(), OBSERVABILITY_CALL_TIMEOUT);
+    }
 
     #[test]
     fn combine_health_requires_every_report_ok() {

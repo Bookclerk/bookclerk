@@ -2,12 +2,19 @@
 //!
 //! A file holds the rows of one table from one hour, written zstd
 //! compressed, under
-//! `<table>/<yyyy>/<mm>/<dd>/<hh>/<first>-<last>-<writer>-<seq>-<bytes>[-<level>[p]].parquet`,
+//! `<table>/<yyyy>/<mm>/<dd>/<hh>/<first>-<last>-<writer>-<seq>-<bytes>[-<level><merge>[p]].parquet`,
 //! where `first` and `last` are the oldest and newest row times in
 //! nanoseconds (20 digits, so keys sort by time), `writer` and `seq`
 //! keep two processes' files apart and `bytes` is the file's length. A
-//! query lists only the days it reads and skips files whose range misses
-//! it, so the store needs no index.
+//! merged file also names its level and `merge`, a random id of 16
+//! hexadecimal digits, new for every attempt. A query lists only the days
+//! it reads and skips files whose range misses it, so the store needs no
+//! index.
+//!
+//! No key is ever written twice: a page-out takes a new sequence number
+//! for every file it tries to write and a merge a new id. So an object a
+//! listing showed as short is still that object when it is deleted, never
+//! a whole one another store has put in its place.
 //!
 //! Buckets have no rename, so a write that stops short can leave an object
 //! under its final key. Its listed size then differs from the length its
@@ -35,7 +42,7 @@ use bytes::Bytes;
 use chrono::{DateTime, Datelike, Timelike, Utc};
 use datafusion::arrow::array::{AsArray, BooleanArray, UInt32Array};
 use datafusion::arrow::compute::{concat_batches, filter_record_batch, take_record_batch};
-use datafusion::arrow::datatypes::TimestampNanosecondType;
+use datafusion::arrow::datatypes::{SchemaRef, TimestampNanosecondType};
 use datafusion::arrow::error::ArrowError;
 use datafusion::arrow::record_batch::RecordBatch;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -159,6 +166,8 @@ pub struct FileName {
     pub seq: u64,
     /// How far its rows were merged.
     pub level: Level,
+    /// The id of the attempt that wrote a merged file; 0 for a raw one.
+    pub merge: u64,
     /// The file's length in bytes, as written.
     pub bytes: u64,
     /// Whether this is a merge written under its pending key, before the
@@ -215,7 +224,8 @@ fn hour_folder(table: Table, ns: i64) -> String {
 }
 
 /// The key of a file of `rows` written by `writer` as its `seq`th, at
-/// `level`, `bytes` long.
+/// `level`, `bytes` long. `merge` is the id of the attempt that writes a
+/// merged file; a raw file's key does not name it.
 #[must_use]
 pub fn file_key(
     table: Table,
@@ -223,11 +233,12 @@ pub fn file_key(
     writer: u64,
     seq: u64,
     level: Level,
+    merge: u64,
     bytes: u64,
 ) -> String {
     let level = level
         .suffix()
-        .map_or_else(String::new, |suffix| format!("-{suffix}"));
+        .map_or_else(String::new, |suffix| format!("-{suffix}{merge:016x}"));
     format!(
         "{}{:020}-{:020}-{writer:016x}-{seq:08}-{bytes}{level}{SUFFIX}",
         hour_folder(table, rows.hour_ns),
@@ -237,7 +248,7 @@ pub fn file_key(
 }
 
 /// The pending key of the merged file whose final key is `key`: its level
-/// followed by `p` ([`FileName::pending`]).
+/// and merge id followed by `p` ([`FileName::pending`]).
 ///
 /// # Returns
 ///
@@ -264,12 +275,16 @@ pub fn parse_key(key: &str) -> Option<FileName> {
     let writer = u64::from_str_radix(parts.next()?, 16).ok()?;
     let seq = parts.next()?.parse().ok()?;
     let bytes = parts.next()?.parse().ok()?;
-    let (level, pending) = match parts.next() {
-        None => (Level::Raw, false),
-        Some(suffix) => match suffix.strip_suffix('p') {
-            Some(level) => (Level::from_suffix(level)?, true),
-            None => (Level::from_suffix(suffix)?, false),
-        },
+    let (level, merge, pending) = match parts.next() {
+        None => (Level::Raw, 0, false),
+        Some(suffix) => {
+            let (suffix, pending) = match suffix.strip_suffix('p') {
+                Some(rest) => (rest, true),
+                None => (suffix, false),
+            };
+            let (level, merge) = suffix.split_at_checked(1)?;
+            (Level::from_suffix(level)?, merge_id(merge)?, pending)
+        }
     };
     if parts.next().is_some() {
         return None;
@@ -281,9 +296,16 @@ pub fn parse_key(key: &str) -> Option<FileName> {
         writer,
         seq,
         level,
+        merge,
         bytes,
         pending,
     })
+}
+
+/// Reads a merge id: exactly 16 hexadecimal digits.
+fn merge_id(text: &str) -> Option<u64> {
+    let digits = text.len() == 16 && text.bytes().all(|b| b.is_ascii_hexdigit());
+    digits.then(|| u64::from_str_radix(text, 16).ok()).flatten()
 }
 
 /// Which listed files a query reads and which a merged file covers.
@@ -298,8 +320,9 @@ pub struct Coverage {
 /// How a file ranks among its writer's files of the hour: by sequence
 /// number, then level, then (between two merged files of the same number
 /// and level, which two stores merging at once can write) the one reaching
-/// back furthest, then its last row and length, so exactly one wins.
-type Rank = (u64, Level, std::cmp::Reverse<i64>, i64, u64);
+/// back furthest, then its last row, length and merge id, so exactly one
+/// wins.
+type Rank = (u64, Level, std::cmp::Reverse<i64>, i64, u64, u64);
 
 /// The rank of `name`.
 fn rank(name: &FileName) -> Rank {
@@ -309,13 +332,21 @@ fn rank(name: &FileName) -> Rank {
         std::cmp::Reverse(name.first_ns),
         name.last_ns,
         name.bytes,
+        name.merge,
     )
+}
+
+/// Orders two files of one writer and hour so that every file comes after
+/// all the files it covers ([`covers`]).
+#[must_use]
+pub fn covered_first(a: &FileName, b: &FileName) -> std::cmp::Ordering {
+    rank(a).cmp(&rank(b))
 }
 
 /// Splits `names` into the files to read and the files merged files
 /// cover: within one writer and hour, the merged file with the highest
 /// rank (sequence number, then level, then the earliest first time, the
-/// latest last time and the length) covers every other file ranked lower,
+/// latest last time, the length and the merge id) covers every other file ranked lower,
 /// so of two merged files with the same sequence number and level only one
 /// is read. A pending merge covers nothing (callers leave it out anyway,
 /// as incomplete).
@@ -516,8 +547,9 @@ pub fn reader_page_bytes(file: &Bytes) -> Option<usize> {
     Some(total)
 }
 
-/// What the page headers of `file` declare, as [`read_parquet`] checks it
-/// against `budget` before decoding.
+/// What the page headers of `file` declare, checked against `budget` the
+/// way [`read_parquet`] checks it against [`MAX_ROW_GROUP_DECODED_BYTES`]
+/// before decoding.
 ///
 /// # Errors
 ///
@@ -537,6 +569,13 @@ pub fn declared_pages(
 /// groups that hold them, within the smallest `query_memory_mib`.
 pub const ROW_GROUP_BYTES: usize = 2 * 1024 * 1024;
 
+/// Most decoded bytes the page headers of one row group may declare: room
+/// for a group of [`ROW_GROUP_BYTES`] whose largest row is several times
+/// that. It bounds what the reader may reserve for any one file, whatever
+/// is left of the caller's budget, which only the rows it keeps count
+/// against.
+pub const MAX_ROW_GROUP_DECODED_BYTES: usize = 32 * 1024 * 1024;
+
 /// Encodes one batch as a zstd-compressed Parquet file, in row groups of
 /// at most [`ROW_GROUP_BYTES`] of values each, measured row by row (text
 /// lengths plus fixed widths; a row larger than that gets a group of its
@@ -546,35 +585,78 @@ pub const ROW_GROUP_BYTES: usize = 2 * 1024 * 1024;
 ///
 /// [`FileError::Parquet`] when the writer fails.
 pub fn write_parquet(batch: &RecordBatch) -> Result<Vec<u8>, FileError> {
+    encode(batch.schema(), [Ok(batch.clone())], usize::MAX)?.ok_or(FileError::TooLarge)
+}
+
+/// Encodes `batches` of `table`, taken one at a time, as one Parquet file
+/// like [`write_parquet`]'s, giving up once the file is past `max_bytes`:
+/// after each row group, so at most [`ROW_GROUP_BYTES`] of values (or one
+/// larger row) are encoded past the point where the file no longer fits.
+///
+/// # Returns
+///
+/// The file, or `None` when it would be longer than `max_bytes`.
+///
+/// # Errors
+///
+/// [`FileError::Parquet`] when the writer fails, and the first error
+/// `batches` answers.
+pub fn write_parquet_within(
+    table: Table,
+    batches: impl IntoIterator<Item = Result<RecordBatch, FileError>>,
+    max_bytes: usize,
+) -> Result<Option<Vec<u8>>, FileError> {
+    encode(table.schema(), batches, max_bytes)
+}
+
+/// The encoder behind [`write_parquet`] and [`write_parquet_within`].
+///
+/// # Errors
+///
+/// As [`write_parquet_within`].
+fn encode(
+    schema: SchemaRef,
+    batches: impl IntoIterator<Item = Result<RecordBatch, FileError>>,
+    max_bytes: usize,
+) -> Result<Option<Vec<u8>>, FileError> {
     let properties = WriterProperties::builder()
         .set_compression(Compression::ZSTD(ZstdLevel::try_new(3)?))
         .build();
     let mut out = Vec::new();
-    let mut writer = ArrowWriter::try_new(&mut out, batch.schema(), Some(properties))?;
-    let mut start = 0;
+    let mut writer = ArrowWriter::try_new(&mut out, schema, Some(properties))?;
     let mut group_bytes = 0usize;
-    for (row, size) in row_sizes(batch).into_iter().enumerate() {
-        if row > start && group_bytes.saturating_add(size) > ROW_GROUP_BYTES {
-            writer.write(&batch.slice(start, row - start))?;
-            writer.flush()?;
-            start = row;
-            group_bytes = 0;
+    for batch in batches {
+        let batch = batch?;
+        let mut start = 0;
+        for (row, size) in row_sizes(&batch).into_iter().enumerate() {
+            if group_bytes > 0 && group_bytes.saturating_add(size) > ROW_GROUP_BYTES {
+                if row > start {
+                    writer.write(&batch.slice(start, row - start))?;
+                }
+                writer.flush()?;
+                if writer.bytes_written() > max_bytes {
+                    return Ok(None);
+                }
+                start = row;
+                group_bytes = 0;
+            }
+            group_bytes = group_bytes.saturating_add(size);
         }
-        group_bytes = group_bytes.saturating_add(size);
-    }
-    if batch.num_rows() > start {
-        writer.write(&batch.slice(start, batch.num_rows() - start))?;
+        if batch.num_rows() > start {
+            writer.write(&batch.slice(start, batch.num_rows() - start))?;
+        }
     }
     writer.close()?;
-    Ok(out)
+    Ok((out.len() <= max_bytes).then_some(out))
 }
 
 /// Most rows in one decoded batch.
 const BATCH_ROWS: usize = 1024;
 
 /// Decodes a Parquet file of `table`, holding at most `budget` bytes of
-/// decoded rows: the page headers are checked against it before anything
-/// is decoded ([`crate::pages`]), batches are kept small enough that one
+/// decoded rows: the page headers are checked before anything is decoded
+/// ([`crate::pages`]), each row group against
+/// [`MAX_ROW_GROUP_DECODED_BYTES`], batches are kept small enough that one
 /// cannot pass it by much (a row of a dictionary page may repeat its
 /// largest value), and decoding stops at the first batch that passes it.
 /// `budget` is left with what remains.
@@ -605,8 +687,10 @@ pub fn read_parquet(
 /// page check covers only the row groups read, so a narrow query over a
 /// large file decodes only the row groups that may hold its rows. Each
 /// batch is cut to its kept rows before it counts against `budget`, so
-/// the query holds only what it keeps (one batch at a time is decoded
-/// whole).
+/// the query holds only what it keeps. What is decoded on the way (one
+/// row group's pages and one batch at a time) is bounded by the fixed
+/// [`MAX_ROW_GROUP_DECODED_BYTES`] instead, so a query that has little of
+/// its budget left still reads the few rows it needs from a larger group.
 ///
 /// # Errors
 ///
@@ -644,8 +728,13 @@ pub fn read_parquet_in(
         .filter(|(_, group)| keep.is_none_or(|range| may_hold(table, group, range)))
         .map(|(index, _)| index)
         .collect();
-    let declared = crate::pages::check_pages(&bytes, builder.metadata(), &row_groups, *budget)
-        .map_err(FileError::Pages)?;
+    let declared = crate::pages::check_pages(
+        &bytes,
+        builder.metadata(),
+        &row_groups,
+        MAX_ROW_GROUP_DECODED_BYTES,
+    )
+    .map_err(FileError::Pages)?;
     // Each column may repeat its whole dictionary in every row, so the
     // rows of one batch, times every dictionary together, fit the budget.
     let batch_rows = match declared.dictionary_bytes {
@@ -847,12 +936,12 @@ mod tests {
         assert_eq!(parts[0].batch.num_rows(), 2);
         assert_eq!(parts[0].first_ns, 1_796_810_400_000_000_003);
         assert_eq!(parts[0].last_ns, 1_796_810_400_000_000_007);
-        let key = file_key(Table::Logs, &parts[0], 0xbeef, 3, Level::Raw, 812);
+        let key = file_key(Table::Logs, &parts[0], 0xbeef, 3, Level::Raw, 0, 812);
         assert_eq!(
             key,
             "logs/2026/12/09/10/01796810400000000003-01796810400000000007-000000000000beef-00000003-812.parquet"
         );
-        let later = file_key(Table::Logs, &parts[1], 0xbeef, 4, Level::Raw, 9);
+        let later = file_key(Table::Logs, &parts[1], 0xbeef, 4, Level::Raw, 0, 9);
         assert!(later > key);
         assert!(later.starts_with("logs/2026/12/09/11/"));
         let name = parse_key(&key).expect("parse");
@@ -873,7 +962,11 @@ mod tests {
             "logs/2026/12/09/10/1-2-a-1.parquet",
             "logs/2026/12/09/10/1-2-a-1-c.parquet",
             "logs/2026/12/09/10/1-2-a-1-9-x.parquet",
-            "logs/2026/12/09/10/1-2-a-1-9-c-c.parquet",
+            "logs/2026/12/09/10/1-2-a-1-9-c.parquet",
+            "logs/2026/12/09/10/1-2-a-1-9-c1.parquet",
+            "logs/2026/12/09/10/1-2-a-1-9-c+00000000000000a.parquet",
+            "logs/2026/12/09/10/1-2-a-1-9-x000000000000000a.parquet",
+            "logs/2026/12/09/10/1-2-a-1-9-c000000000000000a-c.parquet",
         ] {
             assert_eq!(parse_key(bad), None, "{bad}");
         }
@@ -894,6 +987,7 @@ mod tests {
                 writer,
                 seq,
                 level,
+                7,
                 100,
             );
             let parsed = parse_key(&key).expect("parse");
@@ -939,12 +1033,21 @@ mod tests {
                 covered: vec![1]
             }
         );
+        // Of two merges alike in everything but their attempt's id, one
+        // is read too, and the read order puts it last.
+        let twin = FileName {
+            merge: 8,
+            ..names[3].clone()
+        };
+        assert_eq!(live_files(&[twin.clone(), names[3].clone()]).live, vec![0]);
+        assert!(covers(&twin, &names[3]) && !covers(&names[3], &twin));
+        assert_eq!(covered_first(&names[3], &twin), std::cmp::Ordering::Less);
         assert_eq!(Level::Raw.suffix(), None);
-        let merged = "logs/2026/12/09/10/1-2-00000000000000ab-00000001-9-c.parquet";
+        let merged = "logs/2026/12/09/10/1-2-00000000000000ab-00000001-9-c000000000000000a.parquet";
         let pending = pending_key(merged).expect("a merged key has a pending key");
         assert_eq!(
             pending,
-            "logs/2026/12/09/10/1-2-00000000000000ab-00000001-9-cp.parquet"
+            "logs/2026/12/09/10/1-2-00000000000000ab-00000001-9-c000000000000000ap.parquet"
         );
         let name = parse_key(&pending).expect("parse");
         assert!(name.pending && name.level == Level::Compacted);
@@ -956,7 +1059,10 @@ mod tests {
             "a raw file has no pending key"
         );
         assert_eq!(parse_key("logs/2026/12/09/10/1-2-ab-1-9-p.parquet"), None);
-        assert_eq!(parse_key("logs/2026/12/09/10/1-2-ab-1-9-cpp.parquet"), None);
+        assert_eq!(
+            parse_key("logs/2026/12/09/10/1-2-ab-1-9-c000000000000000app.parquet"),
+            None
+        );
         // A pending merge covers nothing.
         let mut sibling = name.clone();
         sibling.pending = false;
@@ -1004,7 +1110,13 @@ mod tests {
         .expect_err("schema");
         assert!(err.to_string().contains("spans/k"));
         assert!(read_parquet(Table::Logs, "k", Bytes::from_static(b"nope"), &mut budget).is_err());
-        // Past the budget: refused for its size, by the pages or the rows.
+        // Written within a limit: whole or not at all.
+        let within = |max| {
+            write_parquet_within(Table::Logs, [Ok(batch.clone())], max).expect("write within")
+        };
+        assert_eq!(within(bytes.len()), Some(bytes.clone()));
+        assert_eq!(within(bytes.len() - 1), None);
+        // Past the budget: refused for its size.
         for tight in [1, used - 1] {
             let mut budget = tight;
             let err = read_parquet(Table::Logs, "k", Bytes::from(bytes.clone()), &mut budget)
@@ -1063,6 +1175,60 @@ mod tests {
             ),
             "{err}"
         );
+    }
+
+    #[test]
+    fn encoding_within_a_limit_stops_at_the_first_row_group_past_it() {
+        // Bodies that do not compress away, a third of a row group each.
+        let body = |seed: u64| -> String {
+            let mut state = seed;
+            (0..ROW_GROUP_BYTES / 3)
+                .map(|_| {
+                    state = state
+                        .wrapping_mul(6_364_136_223_846_793_005)
+                        .wrapping_add(1_442_695_040_888_963_407);
+                    char::from(b'a' + u8::try_from((state >> 33) % 26).expect("letter"))
+                })
+                .collect()
+        };
+        let taken = std::cell::Cell::new(0);
+        let batches = (0..30).map(|i| {
+            taken.set(taken.get() + 1);
+            decode(Table::Logs, &logs_request(&[(TEN + i, &body(i + 1))]))
+                .map_err(|err| FileError::Schema(err.to_string()))
+        });
+        let written = write_parquet_within(Table::Logs, batches, 40 * 1024).expect("encode");
+        assert_eq!(written, None);
+        assert!(taken.get() <= 4, "{} batches were encoded", taken.get());
+    }
+
+    #[test]
+    fn a_row_group_larger_than_the_budget_left_still_gives_up_its_few_rows() {
+        let big = "x".repeat(256 * 1024);
+        let bodies: Vec<String> = (0..4).map(|i| format!("{i}{big}")).collect();
+        let mut records: Vec<(u64, &str)> = (0..4)
+            .zip(&bodies)
+            .map(|(i, body)| (TEN + i, body.as_str()))
+            .collect();
+        records.push((TEN + 9, "small"));
+        let batch = decode(Table::Logs, &logs_request(&records)).expect("decode");
+        let file = Bytes::from(write_parquet(&batch).expect("write"));
+        let start = i64::try_from(TEN + 9).expect("time");
+        let mut budget = 64 * 1024;
+        let kept = read_parquet_in(
+            Table::Logs,
+            "k",
+            file.clone(),
+            &mut budget,
+            Some((start, start + 1)),
+        )
+        .expect("one small row fits what is left");
+        assert_eq!(row_count(&kept), 1);
+        assert!(budget > 0);
+        let mut budget = 64 * 1024;
+        assert!(read_parquet(Table::Logs, "k", file, &mut budget)
+            .expect_err("the whole group does not")
+            .is_too_large());
     }
 
     #[test]

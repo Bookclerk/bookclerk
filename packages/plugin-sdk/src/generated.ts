@@ -6,7 +6,8 @@
  * names are the schema names (camelCase). Cap'n Proto unions become
  * discriminated `{ kind, value }` unions; `Void` members carry no
  * `value`. `Int64` is `bigint` (exact SQL integers); `UInt64` counters,
- * sizes, and unix-millisecond timestamps are `number`. `Data` is
+ * sizes, and unix-millisecond timestamps are `number`, and the ones
+ * marked `$exact` (nanosecond timestamps) `bigint`. `Data` is
  * `Uint8Array`. Interfaces are capabilities: their methods return
  * promises and the wire codecs carry them through a transport cap table.
  *
@@ -6121,9 +6122,9 @@ export interface ObservabilityBatch {
    * Time of the batch's oldest record (a log's time, a span's start, a
    * data point's time), in nanoseconds since the Unix epoch.
    */
-  firstTimeUnixNano: number;
+  firstTimeUnixNano: bigint;
   /** Time of the batch's newest record, in nanoseconds since the Unix epoch. */
-  lastTimeUnixNano: number;
+  lastTimeUnixNano: bigint;
 }
 
 /** Some records of a batch were refused for good (OTLP partial success). */
@@ -6176,12 +6177,12 @@ export interface ObservabilityQuery {
    * Oldest record time the query reads, in nanoseconds since the Unix
    * epoch; the store skips files wholly older.
    */
-  startTimeUnixNano: number;
+  startTimeUnixNano: bigint;
   /**
    * Record time the query reads up to (exclusive), in nanoseconds since the
    * Unix epoch; the store skips files wholly newer.
    */
-  endTimeUnixNano: number;
+  endTimeUnixNano: bigint;
   /** Most rows to answer, 1 to `maxObservabilityQueryRows`. */
   maxRows: number;
   /**
@@ -6195,6 +6196,15 @@ export interface ObservabilityQuery {
    * `maxObservabilityQuerySkipKeys`.
    */
   skipKeys: string[];
+  /**
+   * Files other nodes' stores wrote for this query instead of handing their
+   * rows over (`ObservabilityHotReply.pagedOutFiles`), spelled as there; at
+   * most `maxObservabilityQueryPagedOutKeys`. The store reads them after
+   * everything else and leaves out those that pass what one query may read,
+   * naming them in `ObservabilityRows.omittedKeys`, rather than refuse the
+   * query as it does for any other file.
+   */
+  pagedOutKeys: string[];
 }
 
 /** What `ObservabilityDestination.hotRows` asks a local store for. */
@@ -6202,12 +6212,12 @@ export interface ObservabilityHotRequest {
   /** Table names (`logs`, `spans`, `metrics`) whose rows to hand over. */
   tables: string[];
   /** Oldest record time wanted, in nanoseconds since the Unix epoch. */
-  startTimeUnixNano: number;
+  startTimeUnixNano: bigint;
   /**
    * Record time wanted up to (exclusive), in nanoseconds since the Unix
    * epoch; 0 for no end.
    */
-  endTimeUnixNano: number;
+  endTimeUnixNano: bigint;
   /**
    * Most bytes the answer may carry, Parquet and `skipKeys` together, at
    * most `maxObservabilityHotRowsBytes`.
@@ -6242,8 +6252,21 @@ export interface ObservabilityHotRows {
 /** What `ObservabilityDestination.hotRows` answered. */
 export type ObservabilityHotReply =
   | { kind: "rows"; value: ObservabilityHotRows } // The rows in memory.
-  | { kind: "pagedOut" } // The rows did not fit `maxBytes`, so the store wrote them to its files, where the asking store reads them.
-  | { kind: "err"; value: PluginError }; // Why the store could not answer (`unsupported` for a destination that is not a store).
+  | { kind: "pagedOut" } // The rows did not fit `maxBytes`, so the store wrote them to its files, where the asking store reads them like any other file. A store that can name those files answers `pagedOutFiles` instead.
+  | { kind: "err"; value: PluginError } // Why the store could not answer (`unsupported` for a destination that is not a store).
+  | { kind: "pagedOutFiles"; value: ObservabilityPagedOutFiles }; // As `pagedOut`, with the files named, so the asking store can leave them out when they pass what its query may read.
+
+/** The files a store wrote its rows to for one query. */
+export interface ObservabilityPagedOutFiles {
+  /**
+   * Their keys, at most `maxObservabilityHotSkipKeys`, each 1 to 1,024
+   * visible ASCII bytes (no space, quote or backslash), and together at
+   * most `maxBytes`. An `observabilityHotRowsAfter` mark names every file
+   * its writer wrote from a sequence number on. A file merged since is
+   * named by what named the files it covers.
+   */
+  keys: string[];
+}
 
 /** The rows a query answered. */
 export interface ObservabilityRows {
@@ -6260,6 +6283,12 @@ export interface ObservabilityRows {
    * did not fit `maxObservabilityQueryReplyBytes`).
    */
   truncated: boolean;
+  /**
+   * The entries of `ObservabilityQuery.pagedOutKeys` whose files the store
+   * left out, wholly or in part, because the query would have read too
+   * much; the host names the nodes that wrote them partial.
+   */
+  omittedKeys: string[];
 }
 
 /** What a query answered. */
