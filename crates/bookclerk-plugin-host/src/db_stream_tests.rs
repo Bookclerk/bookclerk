@@ -72,6 +72,11 @@ fn limits() -> ExecuteStreamLimits {
 
 /// A reply of one row holding `cells` values of 100 KiB, one frame wide.
 fn wide_reply(cells: usize) -> ExecuteReply {
+    wide_rows(cells, 1)
+}
+
+/// A reply of `rows` rows like the one of [`wide_reply`], a frame each.
+fn wide_rows(cells: usize, rows: usize) -> ExecuteReply {
     let columns = (0..cells)
         .map(|i| DbColumn {
             name: format!("c{i}"),
@@ -85,7 +90,7 @@ fn wide_reply(cells: usize) -> ExecuteReply {
     };
     ExecuteReply {
         operation_id: "wide".into(),
-        statements: vec![StatementResult::from_rows(columns, vec![row]).expect("rows")],
+        statements: vec![StatementResult::from_rows(columns, vec![row; rows]).expect("rows")],
         timing: DbTiming::default(),
     }
 }
@@ -165,8 +170,9 @@ async fn a_wide_frame_is_pulled_only_once_its_charge_is_held() {
 #[tokio::test]
 async fn a_stream_read_inside_the_loop_over_another_is_not_blocked() {
     let admission = VatAdmission::new();
-    // About 17 MiB a row, so two charges for reading one do not fit.
-    let reply = wide_reply(175);
+    // About 17 MiB a row, so two charges for reading one do not fit. The
+    // outer stream reads its second row's header with the end of the first.
+    let reply = wide_rows(175, 2);
     let (outer, _, _) = open(&admission, &reply).await;
     let mut outer = outer.frames();
     loop {

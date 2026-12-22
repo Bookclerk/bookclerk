@@ -340,6 +340,16 @@ impl ExecuteFrameMeter {
     }
 }
 
+/// Gives back the memory a wide frame left in `buf` once at most a window of
+/// it is in use, so a buffer never keeps the size of the widest frame that
+/// passed through it.
+pub(crate) fn release_wide_buffer(buf: &mut Vec<u8>) {
+    let window = usize::try_from(MAX_SCALAR_BYTES).unwrap_or(usize::MAX);
+    if buf.len() <= window && buf.capacity() > window {
+        buf.shrink_to(window);
+    }
+}
+
 /// Bytes past [`ExecuteStreamLimits::raw_ceiling`] a final `Err` frame may
 /// end at (an error frame is a code and a short message).
 pub const FINAL_ERR_ALLOWANCE_BYTES: u64 = 16 * 1024;
@@ -519,6 +529,7 @@ impl ExecuteStreamDecoder {
                 return self.fail(err);
             }
             self.buf.drain(..frame_len);
+            release_wide_buffer(&mut self.buf);
             // Rows a retaining decoder keeps are copied out; a streaming
             // decoder hands its rows back from `apply` instead.
             let echo = (out.is_some()
@@ -1177,6 +1188,37 @@ mod tests {
             err.limit().map(|limit| limit.limit),
             Some("maxStreamedResultBytes".to_string())
         );
+    }
+
+    /// A decoder gives the memory of a wide frame back once it is decoded,
+    /// also when the next frame has begun, so what is charged for the frame
+    /// can be released.
+    #[test]
+    fn a_wide_frame_leaves_no_memory_in_the_receive_buffer() {
+        let window = usize::try_from(MAX_SCALAR_BYTES).unwrap_or(usize::MAX);
+        let bytes =
+            encode_execute_stream(&reply(2, 2 * window)).unwrap_or_else(|err| panic!("{err}"));
+        let mut decoder = ExecuteStreamDecoder::streaming(limits());
+        let mut widest = 0;
+        for piece in bytes.chunks(64 * 1024) {
+            let mut out = Vec::new();
+            decoder
+                .push_frames(piece, &mut out)
+                .unwrap_or_else(|err| panic!("{err}"));
+            widest = widest.max(decoder.buf.capacity());
+            if out
+                .iter()
+                .any(|frame| matches!(frame, ExecuteStreamFrame::Rows(_)))
+            {
+                assert!(
+                    decoder.buf.capacity() <= window,
+                    "{} bytes kept",
+                    decoder.buf.capacity()
+                );
+            }
+        }
+        assert!(widest > window, "the rows were wide frames");
+        assert!(decoder.is_finished());
     }
 
     #[test]

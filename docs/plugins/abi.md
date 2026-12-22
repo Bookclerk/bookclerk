@@ -3482,7 +3482,8 @@ an adapter must not assume one call ends before the next begins.
     (one row with several large values, which is never split) is charged
     8 bytes of host memory for each of its own, as soon as its header
     arrives and before the rest is pulled, and 3 bytes once it is in, until
-    the stream ends. A frame is charged at most 146 MiB. One binding's open
+    the reader asks for the stream's next wide frame or the stream ends. A
+    frame is charged at most 146 MiB. One binding's open
     streams may hold 256 MiB of such charges and a guest's 402 MiB. Past
     that a stream waits for others to end, for up to 30 seconds or its own
     deadline, then fails with `unavailable`.

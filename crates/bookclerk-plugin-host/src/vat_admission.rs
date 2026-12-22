@@ -100,8 +100,9 @@ pub(crate) const DB_STREAM_LANES: usize = 16;
 pub(crate) const DB_WIDE_FRAME_COPIES: usize = 8;
 
 /// Bytes of host memory reckoned for each byte of a wide frame once it is
-/// in: the buffer, which keeps its size, and the row until its reader is
-/// done with it.
+/// in, until its reader is done with it: the row's values, or the encoded
+/// frame a relay passes on, in a buffer up to twice its size. The receive
+/// buffers give a wide frame's memory back as soon as it is decoded.
 pub(crate) const DB_HELD_FRAME_COPIES: usize = 3;
 
 /// Most bytes one frame is charged: what the widest frame costs under the
@@ -267,9 +268,9 @@ pub(crate) struct StreamSlots {
     _permits: Vec<OwnedSemaphorePermit>,
     /// Where wide frames are charged.
     wide: Option<WideFrameBudget>,
-    /// Length of the widest frame charged so far.
-    widest: usize,
-    /// The charge held for the widest frame.
+    /// Length of the last wide frame, the one `held` is for.
+    frame: usize,
+    /// The charge held for the last wide frame.
     held: WideFrameCharge,
 }
 
@@ -295,9 +296,12 @@ impl StreamSlots {
     /// Starts charging a frame of `frame_len` bytes, before the rest of it
     /// is read.
     ///
-    /// A frame within one window is covered by the stream's slot. What the
-    /// stream holds from an earlier frame is given up before the wait, so
-    /// two streams that both read a wide frame never wait for each other.
+    /// A frame within one window is covered by the stream's slot. The charge
+    /// for the frame before is lowered to what its row takes, and given up
+    /// when the wait is first polled: only then has the reader come back for
+    /// more, so it is done with that row. A stream that waits so holds
+    /// nothing, and two streams that both read a wide frame never wait for
+    /// each other.
     ///
     /// # Returns
     ///
@@ -309,16 +313,17 @@ impl StreamSlots {
         if frame_len <= u64::from(bookclerk_plugin_abi::DB_STREAM_WINDOW_BYTES) {
             return None;
         }
-        let len = usize::try_from(frame_len).unwrap_or(usize::MAX);
-        self.widest = self.widest.max(len);
-        let bytes = frame_charge(len, DB_WIDE_FRAME_COPIES)
-            .max(frame_charge(self.widest, DB_HELD_FRAME_COPIES));
+        // The frame before has ended, or this one's header could not follow.
+        self.settle();
+        self.frame = usize::try_from(frame_len).unwrap_or(usize::MAX);
+        let bytes = frame_charge(self.frame, DB_WIDE_FRAME_COPIES);
         if bytes <= self.held.bytes {
             return None;
         }
         let budget = self.wide.clone()?;
-        self.held = WideFrameCharge::default();
+        let previous = std::mem::take(&mut self.held);
         Some(Box::pin(async move {
+            drop(previous);
             // The binding's share first, so a binding at its share holds
             // nothing of the vat's budget while it waits.
             let charge = async {
@@ -345,13 +350,13 @@ impl StreamSlots {
         self.held = charge;
     }
 
-    /// Lowers the charge to what the stream keeps of its widest frame once
-    /// no wide frame is being read.
+    /// Lowers the charge to what the last wide frame still takes once no
+    /// wide frame is being read.
     ///
     /// The frame's last bytes are decoded right after this, in the same
     /// poll, so that short peak is not covered.
     pub(crate) fn settle(&mut self) {
-        let keep = frame_charge(self.widest, DB_HELD_FRAME_COPIES);
+        let keep = frame_charge(self.frame, DB_HELD_FRAME_COPIES);
         let Some(excess) = self.held.bytes.checked_sub(keep).filter(|n| *n > 0) else {
             return;
         };
@@ -369,7 +374,7 @@ impl Admission {
         StreamSlots {
             _permits: std::mem::take(&mut self.stream),
             wide: self.wide.take(),
-            widest: 0,
+            frame: 0,
             held: WideFrameCharge::default(),
         }
     }
