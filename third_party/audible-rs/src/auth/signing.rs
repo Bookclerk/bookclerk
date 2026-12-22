@@ -10,12 +10,11 @@ use std::fmt;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use chacha20poly1305::aead::OsRng;
-use rsa::RsaPrivateKey;
+use rsa::PrivateKey;
 use rsa::pkcs1::DecodeRsaPrivateKey;
 use rsa::pkcs1v15::SigningKey;
-use rsa::signature::{RandomizedSigner, SignatureEncoding};
-use sha2::Sha256;
+use rsa::sha2::Sha256;
+use rsa::signature::{SignatureEncoding, Signer};
 
 /// Value of the `x-adp-alg` header.
 pub const ADP_ALG: &str = "SHA256withRSA:1.0";
@@ -73,7 +72,7 @@ impl RequestSigner {
     /// Creates a signer from a PKCS#1 PEM private key (the
     /// `device_private_key` of an auth file) and the matching adp_token.
     pub fn new(private_key_pem: &str, adp_token: impl Into<String>) -> Result<Self, SigningError> {
-        let key = RsaPrivateKey::from_pkcs1_pem(private_key_pem)?;
+        let key = PrivateKey::from_pkcs1_pem(private_key_pem)?;
         Ok(Self {
             signing_key: SigningKey::new(key),
             adp_token: adp_token.into(),
@@ -115,11 +114,9 @@ impl RequestSigner {
         data.push(b'\n');
         data.extend_from_slice(self.adp_token.as_bytes());
 
-        // PKCS#1 v1.5 is deterministic. `sign()` runs the private operation
-        // unblinded (`rng = None`). `sign_with_rng` passes this RNG only as
-        // RSA blinding (rsa 0.9.10 `pkcs1v15::sign`); it does not randomize
-        // the signature. Not a patched `rsa` release — see osv-scanner.toml.
-        let signature = self.signing_key.sign_with_rng(&mut OsRng, &data);
+        // PKCS#1 v1.5 is deterministic; rsa 0.10 blinds the private operation
+        // with the system RNG, which does not change the signature.
+        let signature = self.signing_key.sign(&data);
         let encoded = BASE64.encode(signature.to_bytes());
 
         SignedHeaders {
@@ -148,13 +145,13 @@ fn signing_timestamp_now() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rsa::RsaPublicKey;
+    use rsa::PublicKey;
     use rsa::pkcs1::{EncodeRsaPrivateKey, LineEnding};
     use rsa::pkcs1v15::VerifyingKey;
-    use rsa::signature::{Signer, Verifier};
+    use rsa::signature::Verifier;
 
-    fn signer() -> (RequestSigner, RsaPrivateKey) {
-        let key = RsaPrivateKey::new(&mut OsRng, 1024).expect("test RSA keygen");
+    fn signer() -> (RequestSigner, PrivateKey) {
+        let key = PrivateKey::new(&mut rand::rng(), 2048).expect("test RSA keygen");
         let pem = key
             .to_pkcs1_pem(LineEnding::LF)
             .expect("pkcs1 pem")
@@ -163,7 +160,7 @@ mod tests {
     }
 
     #[test]
-    fn blinded_pkcs1v15_signature_matches_unblinded_and_verifies() {
+    fn pkcs1v15_signature_is_deterministic_and_verifies() {
         let (signer, key) = signer();
         let headers = signer.sign_request_at(
             "GET",
@@ -178,12 +175,12 @@ mod tests {
         let signature_bytes = BASE64.decode(encoded).expect("base64 signature");
 
         let data = b"GET\n/1.0/library\n2026-01-02T03:04:05.000000+00:00Z\n\nadp-token";
-        let unblinded = SigningKey::<Sha256>::new(key.clone()).sign(data);
-        assert_eq!(signature_bytes, unblinded.to_bytes().to_vec());
+        let again = SigningKey::<Sha256>::new(key.clone()).sign(data);
+        assert_eq!(signature_bytes, again.to_bytes().to_vec());
 
-        let verifying = VerifyingKey::<Sha256>::new(RsaPublicKey::from(key));
+        let verifying = VerifyingKey::<Sha256>::new(PublicKey::from(key));
         verifying
-            .verify(data, &unblinded)
+            .verify(data, &again)
             .expect("PKCS#1 v1.5 signature verifies");
     }
 

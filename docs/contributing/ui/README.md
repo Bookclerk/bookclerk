@@ -291,30 +291,24 @@ release builds all three platforms and attaches the packages. Nothing is signed 
 
 ### Advisories the desktop window brings in
 
-On Linux, Tauri 2 (tao, wry, webkit2gtk and muda) is built on gtk-rs 0.18,
-which adds two OSV findings to the root `Cargo.lock`. Both are ignored in
-[`osv-scanner.toml`](../../../osv-scanner.toml) with their reasons, until
-2026-12-23 like the other entries:
+On Linux, Tauri 2 (tao, wry, webkit2gtk and muda) is built on gtk-rs 0.19,
+which has no open advisories. The window has no exceptions of its own in
+[`osv-scanner.toml`](../../../osv-scanner.toml).
 
-- `RUSTSEC-2024-0429` (alias `GHSA-wrw7-89jp-8q8g`): unsound iterators on
-  `glib::VariantStrIter`. Nothing in the graph calls
-  `Variant::array_iter_str()`, the only way to get one.
-- `RUSTSEC-2024-0370`: `proc-macro-error` is unmaintained. It is a build-time
-  dependency of `glib-macros` 0.18 and is not linked into any binary.
+It shares three with the tray and the keyring: `zvariant`, `zbus_names` and
+`zvariant_derive` (`RUSTSEC-2026-0370` to `RUSTSEC-2026-0372`) are
+unmaintained since they were folded into zbus 6. The window reaches them
+through `souvlaki` and `notify-rust`, which stay on zbus 5 with the rest
+([#382](https://github.com/Bookclerk/bookclerk/issues/382)).
 
-The gtk-rs 0.18 "unmaintained" advisories that used to block this window
-were withdrawn on 2026-08-14. Take both entries out once tao, wry,
-webkit2gtk and muda move to gtk 0.19, or the window moves to Tauri's GTK4 /
-WebKitGTK 6 backend
+Tauri's GTK4 / WebKitGTK 6 backend is still the preferred target
 ([tauri#12563](https://github.com/tauri-apps/tauri/issues/12563),
-[tauri#14684](https://github.com/tauri-apps/tauri/pull/14684)), which is the
-preferred target.
+[tauri#14684](https://github.com/tauri-apps/tauri/pull/14684)).
 
 > [!NOTE]
-> This reverses the earlier rule of no advisory ignores for the window. That
-> exception covers only these two findings. The desktop window stays in the
-> root lockfile, and OSV path excludes are still not allowed: a lockfile kept
-> out of OSV hides its findings rather than explaining them.
+> The desktop window stays in the root lockfile, and OSV path excludes are not
+> allowed: a lockfile kept out of OSV hides its findings rather than
+> explaining them.
 
 ## The tray
 
