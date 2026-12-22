@@ -1153,7 +1153,7 @@ async fn a_copy_written_per_language_is_offered_in_the_asked_language() {
         ] {
             let copy = (role != FileRole::Cover).then_some(&opus);
             store
-                .record_run_edition_file("local", key, &owner, role, copy, language, &writer)
+                .record_run_edition_file("local", key, &owner, role, copy, language, None, &writer)
                 .await
                 .unwrap();
         }
@@ -1166,6 +1166,7 @@ async fn a_copy_written_per_language_is_offered_in_the_asked_language() {
                 FileRole::Audio,
                 Some(&opus),
                 Some("en"),
+                None,
                 &writer,
             )
             .await
@@ -1197,6 +1198,7 @@ async fn a_copy_written_per_language_is_offered_in_the_asked_language() {
                     role,
                     Some(&extra),
                     Some(language),
+                    None,
                     &writer,
                 )
                 .await
@@ -1336,5 +1338,100 @@ async fn a_copy_written_per_language_is_offered_in_the_asked_language() {
             .unwrap()
             .expect("a live grant");
         assert_eq!(download.files[0].key, ES, "{name}");
+    }
+}
+
+/// An edition's parts play, and are listed for a copy, in the places their
+/// writer recorded, whatever their names; without places, numbers in names
+/// count as numbers. A key recorded again takes its new place. Under every
+/// database profile.
+#[tokio::test]
+async fn parts_are_listed_in_their_recorded_places_under_every_profile() {
+    use bookclerk_library::PlayingPosition;
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let riley = library_with_a_copy(&store).await;
+        let record = store.held_title(ASIN, "riley-acct").await.unwrap().unwrap();
+        let owner = store
+            .file_owner_of_holding(&record.holding_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let place = |place: Option<usize>| place.map(|n| PlayingPosition::from_index(n).unwrap());
+        // `(key, place)`; the primary is recorded first of all.
+        let zebra = "Ann Author/Title/Zebra.m4b";
+        let apple = "Ann Author/Title/Apple.m4b";
+        let ten = "Ann Author/Title/Part 10.m4b";
+        let two = "Ann Author/Title/Part 2.m4b";
+        // A chapter file is no part, but its place counts among the copy's.
+        let chapter = "Ann Author/Title/Chapters/01.mp3";
+        for (records, order) in [
+            (vec![(ten, None), (two, None)], vec![PRIMARY, two, ten]),
+            (
+                vec![
+                    (PRIMARY, Some(0)),
+                    (ten, Some(1)),
+                    (two, Some(2)),
+                    (chapter, Some(9)),
+                ],
+                vec![PRIMARY, ten, two],
+            ),
+            (
+                vec![(zebra, Some(3)), (apple, Some(4))],
+                vec![PRIMARY, ten, two, zebra, apple],
+            ),
+            // One file without a place leaves the names to decide.
+            (vec![(ten, None)], vec![PRIMARY, apple, two, ten, zebra]),
+        ] {
+            let recorded = records.iter().all(|(_, at)| at.is_some());
+            for (key, at) in records {
+                let role = if key == chapter {
+                    FileRole::Chapter
+                } else {
+                    FileRole::for_key(key, Some(PRIMARY))
+                };
+                assert!(store
+                    .record_placed_edition_file("local", key, &owner, role, place(at))
+                    .await
+                    .unwrap());
+            }
+            let files = stored_copy_files(&store, owner.id(), "local", PRIMARY)
+                .await
+                .unwrap()
+                .unwrap();
+            let listed: Vec<&str> = files
+                .iter()
+                .filter(|file| file.track.is_some())
+                .map(|file| file.key.as_str())
+                .collect();
+            assert_eq!(listed, order, "{name}");
+            let tracks: Vec<u32> = files.iter().filter_map(|file| file.track).collect();
+            assert_eq!(
+                tracks,
+                (1..).take(order.len()).collect::<Vec<u32>>(),
+                "{name}"
+            );
+            let plan = plan_playback(&store, riley, owner.id())
+                .await
+                .unwrap()
+                .unwrap();
+            let played: Vec<&str> = plan.destinations["local"]
+                .iter()
+                .map(|track| track.key.as_str())
+                .collect();
+            assert_eq!(played, order, "{name}");
+            // By name, the primary has no first place among the keys alone.
+            if !recorded {
+                continue;
+            }
+            let held = store.audio_keys_of("local", &owner).await.unwrap();
+            let held: Vec<&str> = held
+                .iter()
+                .map(String::as_str)
+                .filter(|key| order.contains(key))
+                .collect();
+            assert_eq!(held, order, "{name}");
+        }
     }
 }

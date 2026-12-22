@@ -1263,7 +1263,11 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   track, every one of them numbered 1 to n when the copy has parts. A
   `copy.offer` that passes its validator names a holding id of 1 to 128
   bytes with no control character and 1 to 512 files under the same name
-  and track rules, each at most 8 GiB with a lowercase hex SHA-256. The
+  and track rules, each at most 8 GiB with a lowercase hex SHA-256; only
+  the primary audio (of a `catalog.offer` too) lists chapters, at most
+  2000, each with a title of 1 to 512 bytes that is not blank and has no
+  control character and a start of at most 1,000 hours, never before the
+  chapter above it, with at most 64 KiB of titles together. The
   `copy_*` seeds' names say whether the receiver takes
   the frame, and the replay test checks each against its name. An
   `accounts.refresh_wanted` that passes its validator names at most 256

@@ -5,7 +5,9 @@
 use std::path::{Path, PathBuf};
 
 use bookclerk_config::{CopyFormat, OutputCopy};
-use bookclerk_library::{AcquireStatus, FileOwner, FileRole, LibraryStore, ProbedAudioFile};
+use bookclerk_library::{
+    sort_audio_files, AcquireStatus, FileOwner, FileRole, LibraryStore, ProbedAudioFile,
+};
 use bookclerk_source::{PlainAudioPart, PlainFetch};
 use bookclerk_storage::StorageBackend;
 use tokio::io::AsyncWriteExt;
@@ -13,7 +15,7 @@ use tokio::io::AsyncWriteExt;
 use super::{
     cleanup_work_dir, placed_destinations, prepare_work_dir, record_copies, remaining_for_new_file,
     resolve_title, status_key, store_copies, stored_copies, AcquireRequest, AcquireResult,
-    CopyOutcome, CopyResult, CopyTarget, CopyWhen,
+    AudioFrom, CopyOutcome, CopyResult, CopyTarget, CopyWhen,
 };
 use crate::destinations::AcquireDestinations;
 use crate::error::{AcquireError, Result};
@@ -218,7 +220,16 @@ pub async fn convert_copy(
             when: CopyWhen::Always,
             language,
         }];
-        store_copies(library, &targets, &req, &work_dir, fetch, None).await
+        store_copies(
+            library,
+            &targets,
+            &req,
+            &work_dir,
+            fetch,
+            None,
+            AudioFrom::Copy,
+        )
+        .await
     }
     .await;
     cleanup_work_dir(library, req.job_id.as_deref(), &work_dir).await;
@@ -299,8 +310,10 @@ fn source_copy<'a>(
         .iter()
         .filter(|file| file.destination == dest.id.as_str() && file.copy.as_ref() == copy)
         .collect();
-    // The primary audio file first; parts and chapter files keep key order.
-    chosen.sort_by_key(|file| (file.role != FileRole::Audio, file.storage_key.clone()));
+    // The primary audio file first; parts and chapter files in playing
+    // order.
+    sort_audio_files(&mut chosen);
+    chosen.sort_by_key(|file| file.role != FileRole::Audio);
     if chosen.iter().any(|file| file.role == FileRole::Audio) {
         chosen.truncate(1);
     }

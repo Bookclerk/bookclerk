@@ -102,10 +102,32 @@ choose between copies, and the receiver probes what it stores.
 - The library-to-branch path takes editions held in parts and the store's
   catalog record now; a copy listing chapter files beside a whole-book
   file still comes from the store.
-- Playing order is the holder's key order, the order its player already
-  uses. A naming template that does not sort parts by number orders both
-  the player and copies wrongly, and a later recorded track number fixes
-  both at once.
+- Playing order is recorded, not read from names: an acquire notes each
+  audio file's place among the title's files on a destination
+  (`edition_files.play_order`), and the player, copy offers, copies within
+  the node, a convert and chapter alignment all use it. A row without a
+  place (a file from before the column, or one Bookclerk didn't write)
+  orders its copy by name, with numbers in names compared as numbers, so
+  `Part 2` plays before `Part 10`.
+- A same-store copy with no catalog record is not taken when a destination
+  the acquire writes keeps the record (`save_metadata_json`) and the store
+  can be asked, since the record then has no other way in. A node's own
+  stored copy and an offered copy are taken as they are: the plan of the
+  first already weighed the record, and the second's acquire asks no
+  store.
+- A title is downloaded from its store at most once per acquire. When a
+  copy from another store beats the download, the download stays in
+  scratch until the copy is stored, and is used if the copy fails to
+  package. Without the room for that, the download is kept instead of the
+  copy.
+- A copy's single MP3 or Opus file bound for the same format is never
+  encoded again to place a provider's chapters: they are written as tags.
+- An offer carries the chapters the store listed for the title beside the
+  files (`chapters` on the primary audio). A branch whose own destination
+  keeps the store's files untouched may offer audio that embeds none, and
+  the library then has them all the same. It uses them only for such
+  audio. The branch does not tag its own `original` copy to carry them,
+  since that copy keeps the store's bytes.
 - Copies within a node use the same path: with `sync_missing`, a
   destination that lacks a title stored in parts, or that takes another
   copy or the catalog record, is filled through the acquire from another

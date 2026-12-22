@@ -306,6 +306,63 @@ pub struct OfferedFile {
     /// [`CopyFile::track`] ([`copy_tracks_problem`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track: Option<u32>,
+    /// On the primary audio only: the chapters its store listed, for the
+    /// whole copy, under the rules of [`offered_chapters_problem`]. The
+    /// library uses them when the audio embeds none of its own (a branch
+    /// that keeps the store's files untouched sends such audio). Empty when
+    /// the branch knows none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chapters: Vec<OfferedChapter>,
+}
+
+/// One chapter of an offered copy ([`OfferedFile::chapters`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OfferedChapter {
+    /// The chapter's title: 1 to [`MAX_CHAPTER_TITLE_BYTES`] bytes, not
+    /// blank, no control characters.
+    pub title: String,
+    /// Where it starts, in milliseconds from the start of the copy's audio
+    /// (its parts end to end), at most [`crate::MAX_PROBE_DURATION_MS`].
+    pub start_ms: u64,
+}
+
+/// Most chapters an offer lists, as many as a library's chapter list holds.
+pub const MAX_OFFERED_CHAPTERS: usize = 2000;
+
+/// Longest [`OfferedChapter::title`], in bytes.
+pub const MAX_CHAPTER_TITLE_BYTES: usize = 512;
+
+/// Most bytes the titles of an offer's chapters have together, so the list
+/// never crowds the files out of a frame ([`crate::MAX_FRAME_BYTES`]).
+pub const MAX_OFFERED_CHAPTER_BYTES: usize = 64 * 1024;
+
+/// Why an offer's chapter list is malformed, or `None`: at most
+/// [`MAX_OFFERED_CHAPTERS`] chapters whose titles have at most
+/// [`MAX_OFFERED_CHAPTER_BYTES`] together, each well-formed
+/// ([`OfferedChapter`]), none starting before the one listed before it. An
+/// empty list is well-formed.
+#[must_use]
+pub fn offered_chapters_problem(chapters: &[OfferedChapter]) -> Option<&'static str> {
+    if chapters.len() > MAX_OFFERED_CHAPTERS {
+        return Some("invalid_chapters");
+    }
+    let mut titles = 0usize;
+    let mut after = 0u64;
+    for chapter in chapters {
+        let title = chapter.title.as_str();
+        titles = titles.saturating_add(title.len());
+        let well_formed = title.len() <= MAX_CHAPTER_TITLE_BYTES
+            && !title.trim().is_empty()
+            && !title.chars().any(char::is_control)
+            && chapter.start_ms <= crate::MAX_PROBE_DURATION_MS
+            && chapter.start_ms >= after;
+        if !well_formed || titles > MAX_OFFERED_CHAPTER_BYTES {
+            return Some("invalid_chapters");
+        }
+        after = chapter.start_ms;
+    }
+    None
 }
 
 impl OfferedFile {
@@ -345,7 +402,8 @@ impl OfferedFile {
 /// holding id of at most 128 bytes with no control character, and
 /// well-formed files: 1 to [`crate::MAX_UPLOAD_FILES`] of them
 /// ([`OfferedFile::is_well_formed`]) with distinct names, exactly one the
-/// primary audio, in a well-formed playing order.
+/// primary audio, in a well-formed playing order, with well-formed chapters
+/// if any ([`offered_chapters_problem`]).
 #[must_use]
 pub fn copy_offer_problem(holding_id: &str, files: &[OfferedFile]) -> Option<&'static str> {
     if holding_id.is_empty() || holding_id.len() > 128 || holding_id.chars().any(char::is_control) {
@@ -372,7 +430,8 @@ pub fn catalog_offer_problem(
 /// [`crate::MAX_UPLOAD_FILES`] well-formed files
 /// ([`OfferedFile::is_well_formed`]) with distinct names, exactly one of
 /// them the primary audio ([`CopyRole::Audio`]), in a well-formed playing
-/// order ([`copy_tracks_problem`]).
+/// order ([`copy_tracks_problem`]), and only the primary audio with
+/// chapters, well-formed ones ([`offered_chapters_problem`]).
 fn offered_files_problem(files: &[OfferedFile]) -> Option<&'static str> {
     if files.is_empty() || files.len() > crate::MAX_UPLOAD_FILES {
         return Some("invalid_files");
@@ -384,6 +443,12 @@ fn offered_files_problem(files: &[OfferedFile]) -> Option<&'static str> {
             return Some("invalid_files");
         }
         primaries += usize::from(file.role == CopyRole::Audio);
+        if file.role != CopyRole::Audio && !file.chapters.is_empty() {
+            return Some("invalid_chapters");
+        }
+        if let Some(problem) = offered_chapters_problem(&file.chapters) {
+            return Some(problem);
+        }
     }
     if primaries != 1 {
         return Some("invalid_files");
@@ -680,7 +745,57 @@ mod tests {
             content_type: None,
             probe: None,
             track,
+            chapters: Vec::new(),
         }
+    }
+
+    /// An offer's chapters go on the primary audio, in order, each with a
+    /// title, within the caps.
+    #[test]
+    fn offered_chapters_are_checked() {
+        let chapter = |title: &str, start_ms: u64| OfferedChapter {
+            title: title.into(),
+            start_ms,
+        };
+        let with = |chapters: Vec<OfferedChapter>| {
+            let audio = OfferedFile {
+                chapters,
+                ..offered("T.m4b", CopyRole::Audio, Some(1))
+            };
+            copy_offer_problem("h", &[audio])
+        };
+        assert_eq!(
+            with(vec![
+                chapter("One", 0),
+                chapter("One, again", 0),
+                chapter(&"é".repeat(256), crate::MAX_PROBE_DURATION_MS),
+            ]),
+            None
+        );
+        for bad in [
+            vec![chapter("Two", 5), chapter("One", 4)],
+            vec![chapter(" ", 0)],
+            vec![chapter("a\nb", 0)],
+            vec![chapter(&"x".repeat(513), 0)],
+            vec![chapter("Late", crate::MAX_PROBE_DURATION_MS + 1)],
+            vec![chapter("x", 0); MAX_OFFERED_CHAPTERS + 1],
+            vec![chapter(&"x".repeat(512), 0); 129],
+        ] {
+            assert_eq!(with(bad), Some("invalid_chapters"));
+        }
+        assert_eq!(with(vec![chapter(&"x".repeat(512), 0); 128]), None);
+        assert_eq!(with(vec![chapter("x", 0); MAX_OFFERED_CHAPTERS]), None);
+        let on_cover = OfferedFile {
+            chapters: vec![chapter("One", 0)],
+            ..offered("T.jpg", CopyRole::Cover, None)
+        };
+        assert_eq!(
+            copy_offer_problem("h", &[offered("T.m4b", CopyRole::Audio, None), on_cover]),
+            Some("invalid_chapters")
+        );
+        // Without chapters the field is left out, as before it existed.
+        let plain = serde_json::to_string(&offered("T.m4b", CopyRole::Audio, None)).unwrap();
+        assert!(!plain.contains("chapters"));
     }
 
     /// An offer needs a holding, one primary audio, distinct well-formed
