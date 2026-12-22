@@ -19,8 +19,9 @@ Each person connects their own store accounts, on the **Accounts** page.
    - For **Audible**, you go to Amazon's own sign-in page. Enter your
      two-step verification code there if Amazon asks for one.
    - For the other stores, type your email and password for that store.
-3. The store appears under **Connections**. Its books show up in the
-   library after the next scan.
+3. The store appears under **Connections** by itself once the sign-in is
+   done. Bookclerk then reads the list of books you own there, and they
+   show up in the library shortly after.
 
 If a store is missing from Accounts, the operator has not turned it on yet.
 See [Turn on your stores](getting-started.md#4-turn-on-your-stores).

@@ -27,6 +27,7 @@ use super::batch::{self, int, text};
 use crate::error::Result;
 use crate::secrets::secret_account_type;
 use crate::store::LibraryStore;
+use crate::LiveTopic;
 
 /// The `bookclerk_slots` key that serializes writes to one store account's
 /// sign-in and link.
@@ -177,6 +178,8 @@ pub async fn link_signed_in_account(
     statements.extend(crate::store::taste_inputs::taste_input_bump(
         crate::store::taste_inputs::TasteInputKey::Evidence,
     ));
+    // Last, so every batch locks the data rows before the counter row.
+    statements.push(super::live::bump(LiveTopic::Accounts));
     let operation_id = format!("link-sign-in-{}", uuid::Uuid::new_v4());
     let reply = store
         .execute_host_batch(batch::request(&operation_id, statements))
@@ -287,6 +290,8 @@ pub async fn revoke_account_link(
     statements.extend(crate::store::taste_inputs::taste_input_bump(
         crate::store::taste_inputs::TasteInputKey::Evidence,
     ));
+    // Last, so every batch locks the data rows before the counter row.
+    statements.push(super::live::bump(LiveTopic::Accounts));
     let operation_id = format!("revoke-link-{}", uuid::Uuid::new_v4());
     let committed = store
         .execute_host_batch(batch::request(&operation_id, statements))

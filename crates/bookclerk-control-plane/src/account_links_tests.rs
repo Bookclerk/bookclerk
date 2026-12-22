@@ -9,6 +9,7 @@ use crate::secrets::{
 };
 use crate::store::LibraryStore;
 use crate::test_support::{sqlite, Profile};
+use crate::{changed_topics, live_revisions, LiveTopic};
 
 /// The storefront the tests sign in to.
 const STORE: &str = "platform:bookclerk/bookclerk-plugin-source-libro#libro";
@@ -121,6 +122,46 @@ async fn a_login_links_only_while_its_sign_in_is_stored() {
             "{name}"
         );
         assert_eq!(kit.refused_begins(), 0, "{name}");
+    }
+}
+
+/// Connecting, signing in again and disconnecting each move the `accounts`
+/// live topic, so an open Accounts page re-reads its connections.
+#[tokio::test]
+async fn links_and_revokes_move_the_accounts_topic() {
+    let _lock = master_key_test_lock_async().await;
+    let dir = tempfile::tempdir().unwrap();
+    crate::configure_master_key(dir.path()).expect("master key");
+    for profile in Profile::ALL {
+        let kit = sqlite::memory(profile).await;
+        let store = kit.store();
+        let name = profile.name();
+        let sam = identity(store, "Sam").await;
+        sign_in(store, "sam@example.com").await;
+        let mut before = live_revisions(store).await.unwrap();
+        for step in ["link", "sign in again", "revoke", "clean up"] {
+            match step {
+                "link" | "sign in again" => {
+                    link_signed_in_account(store, sam, STORE, "sam@example.com", "libro")
+                        .await
+                        .unwrap();
+                }
+                "revoke" => {
+                    revoke_account_link(store, sam, STORE, "sam@example.com")
+                        .await
+                        .unwrap();
+                }
+                _ => crate::revoke_unlinked_account(store, STORE, "sam@example.com")
+                    .await
+                    .unwrap(),
+            }
+            let after = live_revisions(store).await.unwrap();
+            assert!(
+                changed_topics(&before, &after).contains(&LiveTopic::Accounts),
+                "{name}: {step}"
+            );
+            before = after;
+        }
     }
 }
 

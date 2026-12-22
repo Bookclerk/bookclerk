@@ -172,7 +172,7 @@ export async function warmPageImages(
     fetchWishlist(),
     fetchRequestQueue(),
     portalSources(),
-    portalConnections(),
+    portalConnections().then((read) => read.connections),
   ]);
   if (cancelled()) return;
   const urls = pageImageUrls({

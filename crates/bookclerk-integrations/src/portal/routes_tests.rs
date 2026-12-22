@@ -18,7 +18,9 @@ use serde_json::{json, Value};
 use tokio::sync::RwLock;
 use tower::ServiceExt;
 
-use super::{portal_spa_router, PortalState, MAX_PACE_BODY_BYTES, SESSION_COOKIE};
+use super::{
+    portal_spa_router, ConnectedAccount, PortalState, MAX_PACE_BODY_BYTES, SESSION_COOKIE,
+};
 use crate::registry::IntegrationRegistry;
 use crate::tickets::session_for_identity;
 
@@ -182,6 +184,17 @@ fn stores() -> Vec<Arc<dyn ContentSource>> {
 ///
 /// The router, the library, and the `Cookie` header value of a live session.
 async fn harness(sources: Vec<Arc<dyn ContentSource>>) -> (Router, LibraryStore, String) {
+    let (app, library, cookie, _) = harness_with_ends(sources).await;
+    (app, library, cookie)
+}
+
+/// What the portal's sign-in end hook was called with, in order.
+type SignInEnds = Arc<std::sync::Mutex<Vec<Option<ConnectedAccount>>>>;
+
+/// [`harness`], with the calls of the sign-in end hook.
+async fn harness_with_ends(
+    sources: Vec<Arc<dyn ContentSource>>,
+) -> (Router, LibraryStore, String, SignInEnds) {
     // Logins seal their sign-in; a test that reads it back configures (and
     // holds) its own key first.
     if bookclerk_library::require_master_key(None).is_err() {
@@ -209,6 +222,7 @@ async fn harness(sources: Vec<Arc<dyn ContentSource>>) -> (Router, LibraryStore,
     for source in sources {
         registry.register(source);
     }
+    let ends = SignInEnds::default();
     let state = PortalState {
         config: Arc::new(RwLock::new(Config::default())),
         library: Arc::new(RwLock::new(library.clone())),
@@ -216,9 +230,83 @@ async fn harness(sources: Vec<Arc<dyn ContentSource>>) -> (Router, LibraryStore,
         sources: Arc::new(RwLock::new(registry)),
         image_src: Arc::new(|url: &str| Some(format!("/signed/{url}"))),
         sign_ins: crate::portal::SignInRoutes::default(),
+        on_sign_in_end: {
+            let ends = Arc::clone(&ends);
+            Arc::new(move |end| ends.lock().unwrap().push(end))
+        },
     };
     let app = portal_spa_router(state);
-    (app, library, format!("{SESSION_COOKIE}={session}"))
+    (app, library, format!("{SESSION_COOKIE}={session}"), ends)
+}
+
+/// Waits until the sign-in end hook ran, and answers its calls.
+async fn wait_for_end(ends: &SignInEnds) -> Vec<Option<ConnectedAccount>> {
+    for _ in 0..500 {
+        let calls = ends.lock().unwrap().clone();
+        if !calls.is_empty() {
+            return calls;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the sign-in never ended");
+}
+
+/// A finished login hands its account to the end hook, a password login and
+/// a browser one alike, and a refused password login hands it nothing.
+#[tokio::test]
+async fn a_connected_account_reaches_the_sign_in_end_hook() {
+    let (app, _library, cookie, ends) = harness_with_ends(stores()).await;
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        "/sources/libro/login",
+        Some(&cookie),
+        Some(credentials()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        std::mem::take(&mut *ends.lock().unwrap()),
+        vec![Some(ConnectedAccount {
+            plugin_key: "test:source-libro".into(),
+            account_id: "reader@example.com".into(),
+        })]
+    );
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/sources/audible/login",
+        Some(&cookie),
+        Some(credentials()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(ends.lock().unwrap().is_empty());
+
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        "/sources/audible/oauth/start",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        wait_for_end(&ends).await,
+        vec![Some(ConnectedAccount {
+            plugin_key: "test:source-audible".into(),
+            account_id: "oauth-user".into(),
+        })]
+    );
+    // The page that hears of the end finds the account and no open sign-in.
+    let (_, _, body) = call(&app, "GET", "/connections", Some(&cookie), None).await;
+    assert_eq!(body["signing_in"], json!([]));
+    assert!(body["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["account_id"] == "oauth-user"));
 }
 
 /// Sends one request and decodes its JSON body.
@@ -1127,7 +1215,7 @@ async fn browser_sign_in_pages_are_served_by_token() {
         finish: Arc::clone(&finish),
         seen: Arc::clone(&seen),
     });
-    let (app, _library, cookie) = harness(vec![stub]).await;
+    let (app, library, cookie, ends) = harness_with_ends(vec![stub]).await;
 
     let (status, _, body) = call(
         &app,
@@ -1199,8 +1287,30 @@ async fn browser_sign_in_pages_are_served_by_token() {
     let (status, _, _) = sign_in_page(&app, "GET", &other, None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
-    // Once the sign-in ends, its path stops answering.
+    // The person it belongs to sees it open; another person does not.
+    let (_, _, body) = call(&app, "GET", "/connections", Some(&cookie), None).await;
+    assert_eq!(body["signing_in"], json!(["audible"]));
+    let other = library
+        .create_user(UserRole::Member, Some("Other"), None)
+        .await
+        .unwrap();
+    let other = library
+        .ensure_local_portal_identity(other.id, None)
+        .await
+        .unwrap();
+    let other = session_for_identity(&library, &IntegrationsConfig::default(), &other)
+        .await
+        .unwrap();
+    let other = format!("{SESSION_COOKIE}={other}");
+    let (_, _, body) = call(&app, "GET", "/connections", Some(&other), None).await;
+    assert_eq!(body["signing_in"], json!([]));
+
+    // Once the sign-in ends, its path stops answering, and a failed one
+    // reports no account.
     finish.notify_one();
+    assert_eq!(wait_for_end(&ends).await, vec![None]);
+    let (_, _, body) = call(&app, "GET", "/connections", Some(&cookie), None).await;
+    assert_eq!(body["signing_in"], json!([]));
     for _ in 0..200 {
         let (status, _, _) = sign_in_page(&app, "GET", &page, None).await;
         if status == StatusCode::NOT_FOUND {

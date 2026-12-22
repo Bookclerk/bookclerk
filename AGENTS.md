@@ -438,7 +438,8 @@ When exercising real store credentials in this cloud environment:
   Guests receive the stored password as a sealed secret; no
   `BOOKCLERK_*_PASSWORD` env var is read by Bookclerk or forwarded to a guest.
 - Keep `library.auto_acquire = false` in `$BOOKCLERK_FILES_DIR/config.toml`.
-- After login, **disable the account for scans**:
+- Connecting an account queues one scan of that account, which downloads
+  nothing. After login, **disable the account for scans**:
   `bookclerk library set-scan <account> --scan false`.
   (Scan inclusion is per-account in SQLite, not a TOML key.)
 - Do **not** acquire the full library. Cap at **one** book:
