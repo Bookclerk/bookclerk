@@ -225,6 +225,82 @@ async fn signing_the_desktop_window_out_leaves_no_session_behind() {
     }
 }
 
+/// The window never puts back a session that ended meanwhile, nor one that
+/// signs in someone other than the user who stopped impersonating.
+#[tokio::test]
+async fn stopping_impersonation_in_the_window_restores_only_the_same_live_patron() {
+    let _dek = bookclerkd_core::test_support::process_dek_lock().await;
+    let files = tempfile::tempdir().unwrap();
+    let parts = assemble_host(opened(&files, "").await, HostMode::Embedded)
+        .await
+        .unwrap();
+    let state = parts.state.clone();
+    let host = EmbeddedHost::from_host(parts, None);
+    let library = state.library_snapshot().await;
+    let send = |method: &'static str, path: &'static str, body: String| {
+        let host = &host;
+        async move {
+            let answer = host.handle(window_json(method, path, &body)).await;
+            assert!(answer.status().is_success(), "{method} {path}");
+            serde_json::from_slice::<serde_json::Value>(answer.body()).unwrap_or_default()
+        }
+    };
+    let sessions = |user: i64| {
+        let library = &library;
+        async move {
+            let identity = library
+                .first_portal_identity_for_user(user)
+                .await
+                .unwrap()
+                .expect("the user's identity");
+            let rows = library.list_portal_sessions_for_identity(identity.id).await;
+            rows.unwrap().len()
+        }
+    };
+    let act_as = |id: i64| format!(r#"{{"user_id":{id}}}"#);
+    let elevate = || String::from(r#"{"password":"correct horse battery staple"}"#);
+    let bootstrap = r#"{"login_name":"dana","password":"correct horse battery staple"}"#;
+    let dana = send("POST", "/api/auth/bootstrap", bootstrap.into()).await["user_id"]
+        .as_i64()
+        .expect("the Owner's id");
+    send("POST", "/api/auth/elevate", elevate()).await;
+    let mut others = Vec::new();
+    for (name, role) in [("sam", "owner"), ("kim", "member")] {
+        let body = format!(
+            r#"{{"role":"{role}","login_name":"{name}","password":"correct horse battery staple","mint_invite":false}}"#
+        );
+        let made = send("POST", "/api/users", body).await;
+        others.push(made["user"]["id"].as_i64().expect("new user id"));
+    }
+    let (sam, kim) = (others[0], others[1]);
+
+    // The patron's session was revoked from another device meanwhile: the
+    // window keeps the one the route made.
+    send("POST", "/api/auth/impersonate", act_as(kim)).await;
+    library.delete_portal_sessions_for_user(dana).await.unwrap();
+    send("DELETE", "/api/auth/impersonate", String::new()).await;
+    assert_eq!(sessions(dana).await, 1);
+    let (_, me) = who(&host).await;
+    assert_eq!(me["user"]["id"], dana, "{me}");
+
+    // The elevation runs out while acting as Sam, another Owner, who
+    // elevates and impersonates in turn: stopping goes back to Sam.
+    send("POST", "/api/auth/impersonate", act_as(sam)).await;
+    host.expire_elevation();
+    send("POST", "/api/auth/elevate", elevate()).await;
+    send("POST", "/api/auth/impersonate", act_as(kim)).await;
+    assert_eq!(sessions(sam).await, 0, "the session replaced has ended");
+    send("DELETE", "/api/auth/impersonate", String::new()).await;
+    let (_, me) = who(&host).await;
+    assert_eq!(me["user"]["id"], sam, "{me}");
+
+    send("POST", "/api/auth/logout", "{}".into()).await;
+    for user in [dana, sam, kim] {
+        assert_eq!(sessions(user).await, 0, "user {user}");
+    }
+    host.shutdown().await;
+}
+
 #[tokio::test]
 async fn the_desktop_window_opens_as_its_kept_patron_and_elevates_like_the_web() {
     let _dek = bookclerkd_core::test_support::process_dek_lock().await;

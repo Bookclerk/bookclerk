@@ -321,6 +321,15 @@ impl EmbeddedHost {
         }
     }
 
+    /// Drops the operator cookie, as when an elevation runs out.
+    #[cfg(test)]
+    pub(crate) fn expire_elevation(&self) {
+        self.update_jar(|jar| {
+            jar.operator = None;
+            jar.operator_until = None;
+        });
+    }
+
     /// Changes the jar under its lock.
     fn update_jar(&self, change: impl FnOnce(&mut session::WindowJar)) {
         match self.jar.lock() {
@@ -489,8 +498,9 @@ impl EmbeddedHost {
 
     /// Sets the patron's own session aside once impersonation started: the
     /// route left it alone, and the jar now holds the impersonated user's.
-    /// With one set aside already, the session replaced was an earlier
-    /// impersonation's, which is ended.
+    /// With one set aside already, the elevation of an earlier impersonation
+    /// ran out and that user elevated in turn: the session replaced is
+    /// theirs, not the patron's, and is ended.
     ///
     /// # Arguments
     ///

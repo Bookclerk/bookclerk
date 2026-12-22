@@ -1805,9 +1805,9 @@ pub async fn impersonate(
         return Err(StatusCode::BAD_REQUEST.into());
     }
     let library = state.library_snapshot().await;
-    let (token_hash, set_cookie, was_impersonating) =
+    let (token_hash, set_cookie) =
         if let Some(op) = resolve_operator_session(&state, &auth, &headers).await? {
-            (op.token_hash, None, op.impersonating_user_id.is_some())
+            (op.token_hash, None)
         } else if authorize_operator_bearer_only(&auth, &headers) {
             // Mint a durable session so impersonation state can be stored.
             let session_id = Uuid::new_v4().to_string();
@@ -1826,7 +1826,7 @@ pub async fn impersonate(
             };
             let max_age = auth.session_ttl.as_secs();
             let cookie = format!("{SESSION_COOKIE}={session_id}; {flags}; Max-Age={max_age}");
-            (token_hash, Some(cookie), false)
+            (token_hash, Some(cookie))
         } else {
             return Err(StatusCode::UNAUTHORIZED.into());
         };
@@ -1872,9 +1872,8 @@ pub async fn impersonate(
     // The cookie above replaces the caller's own, so nothing could sign out
     // of the session it named any more: end it now. Stopping makes a new one.
     // The desktop window keeps the patron's own session sealed for its next
-    // launch and ends it itself on sign-out; a session from an earlier
-    // impersonation is not that one.
-    if window.is_none() || was_impersonating {
+    // launch and ends it itself on sign-out.
+    if window.is_none() {
         if let Some(raw) = cookie_value(&headers, PORTAL_SESSION_COOKIE) {
             if let Err(err) = library.delete_portal_session(&hash_token(&raw)).await {
                 tracing::warn!(error = %err, "failed to end the session impersonation replaced");
