@@ -1176,85 +1176,26 @@ pub(crate) struct SpokeGenres<'a> {
 }
 
 impl SpokeGenres<'_> {
-    /// The share of `axis`'s weight whose works carry the genre path `key`.
-    fn carried(&self, axis: &ProfileAxis, key: &str) -> f64 {
-        let total: f64 = axis.members.iter().map(|m| m.weight.max(0.0)).sum();
-        if total <= 0.0 {
-            return 0.0;
-        }
-        axis.members
-            .iter()
-            .filter(|member| {
-                self.works
-                    .get(&member.work_id)
-                    .is_some_and(|keys| keys.iter().any(|carried| carried == key))
-            })
-            .map(|member| member.weight.max(0.0))
-            .sum::<f64>()
-            / total
-    }
-
-    /// The share of the whole taste's weight (each work once) whose works
-    /// carry the genre path `key`.
-    fn in_taste(&self, profile: &SemanticProfile, key: &str) -> f64 {
-        let mut seen: HashSet<&str> = HashSet::new();
-        let (mut carrying, mut total) = (0.0_f64, 0.0_f64);
-        for member in profile.axes.iter().flat_map(|axis| axis.members.iter()) {
-            if !seen.insert(member.work_id.as_str()) {
-                continue;
-            }
-            let weight = member.weight.max(0.0);
-            total += weight;
-            if self
-                .works
-                .get(&member.work_id)
-                .is_some_and(|keys| keys.iter().any(|carried| carried == key))
-            {
-                carrying += weight;
-            }
-        }
-        if total > 0.0 {
-            carrying / total
-        } else {
-            0.0
-        }
-    }
-
     /// How much each of `profile`'s interests stands for each of the
     /// book's own genres, by interest then by genre in [`Self::book`]'s
     /// order: the share of its weight carrying the genre, where that
     /// share is at least [`CARRIES_GENRE`] and [`GENRE_LIFT`] times the
     /// genre's share of the whole taste; 0 otherwise. A genre most of the
     /// taste carries ("Science Fiction" in a reader of science fiction)
-    /// says nothing of which of its interests the book belongs to. Each
-    /// genre's share of the taste is counted once.
+    /// says nothing of which of its interests the book belongs to. The
+    /// members are read once ([`GenreWeights`]), not once per genre.
     fn stands_for(&self, profile: &SemanticProfile) -> Vec<Vec<f64>> {
         let paths: Vec<String> = self
             .book
             .iter()
             .map(bookclerk_discover::GenreRung::path)
             .collect();
-        let common: Vec<f64> = paths
-            .iter()
-            .map(|path| self.in_taste(profile, path))
-            .collect();
-        profile
-            .axes
-            .iter()
-            .map(|axis| {
+        let weights = GenreWeights::of(profile, self.works);
+        (0..profile.axes.len())
+            .map(|at| {
                 paths
                     .iter()
-                    .zip(&common)
-                    .map(|(path, common)| {
-                        let share = self.carried(axis, path);
-                        if share * CARRIES_GENRE.1 >= CARRIES_GENRE.0
-                            && share >= common * GENRE_LIFT
-                        {
-                            share
-                        } else {
-                            0.0
-                        }
-                    })
+                    .map(|path| weights.carried(at, std::slice::from_ref(path)))
                     .collect()
             })
             .collect()

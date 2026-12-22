@@ -858,6 +858,9 @@ node whose plugin serves the model. It is queued when:
   without a vector that the model no longer covered nearly all of them,
   and the radar and search by meaning answered `embedding` until the
   next hourly look or restart.
+  When the job is already queued, running or parked, the fill asks it to
+  walk every work once more when it ends: it goes on from the last work
+  it read, by id, and would pass over new works behind it.
 
 The job walks `works` in id order, 128 at a time. Each page costs one
 read of the works, one read of their stored text hashes, and model runs

@@ -525,8 +525,13 @@ pub(crate) async fn embed_if_needed(
 /// model change or hourly recheck. Without it a large fill left so many
 /// works without a vector that the model's space no longer covered
 /// nearly all of them, and the radar and search by meaning answered
-/// "embedding" until the daemon restarted. A job already waiting takes
-/// this one's place. Does nothing on a node without a model.
+/// "embedding" until the daemon restarted. A job already queued, running
+/// or parked takes this one's place, and is asked to walk the library
+/// once more when it ends ([`WorkVectors::embed_again`]): it goes by work
+/// id from where it was, and would pass over new works behind it. Does
+/// nothing on a node without a model.
+///
+/// [`WorkVectors::embed_again`]: crate::work_vectors::WorkVectors::embed_again
 ///
 /// # Arguments
 ///
@@ -537,7 +542,13 @@ pub(crate) async fn embed_added_works(state: &AppState) {
         return;
     }
     match enqueue_discover_embed(state, JobTrigger::Scheduler).await {
-        Ok(AdmitJob::Created(_) | AdmitJob::Duplicate(_)) => {}
+        Ok(AdmitJob::Created(_)) => {}
+        Ok(AdmitJob::Duplicate(_)) => {
+            state
+                .work_vectors
+                .embed_again
+                .store(true, Ordering::Release);
+        }
         // The next fill that pools books asks again, and a ranking's
         // hourly recheck ([`embed_if_needed`]) catches up besides.
         Ok(AdmitJob::QueueFull) => {
@@ -650,6 +661,13 @@ async fn run_embed_turn(
         let previous = serving_space(&library, &space).await?;
         (None, 0, Some((previous.model, previous.revision)))
     };
+    if resume.is_none() {
+        // A walk from the first work sees every work added before now.
+        state
+            .work_vectors
+            .embed_again
+            .store(false, Ordering::Release);
+    }
     let turn_ends = Instant::now() + turn_duration;
     loop {
         if job_cancelled(ctx, &library).await {
@@ -672,6 +690,11 @@ async fn run_embed_turn(
         };
         written = written.saturating_add(pass.written);
         if pass.finished {
+            // Works added while the walk was under way may sit behind it.
+            if state.work_vectors.embed_again.swap(false, Ordering::AcqRel) {
+                resume = None;
+                continue;
+            }
             break;
         }
         let turn = EmbedTurn {
@@ -1280,6 +1303,70 @@ pub(crate) mod tests {
             before.max(1),
             "one waiting job covers every fill"
         );
+    }
+
+    /// A walk that goes on from a checkpoint passes over works behind it;
+    /// a fill that found it already queued has it look at every work again
+    /// once it ends.
+    #[tokio::test]
+    async fn works_added_behind_a_parked_walk_are_embedded_before_it_ends() {
+        let files = tempfile::tempdir().unwrap();
+        let model = FakeModel::new();
+        let (state, library) = daemon(&files, &["Dune", "Quiet Rivers"], Some(&model)).await;
+        let space = node_embedder(&state).await.space().clone();
+        let AdmitJob::Created(id) = enqueue_discover_embed(&state, JobTrigger::Api)
+            .await
+            .unwrap()
+        else {
+            panic!("expected a fresh embedding job");
+        };
+        let pending = library.get_job(&id).await.unwrap().unwrap();
+        let job = library
+            .claim_job_by_id(&id, pending.lease_generation, "worker", 300)
+            .await
+            .unwrap()
+            .unwrap();
+        // Parked past every work, as if both were added behind it.
+        let parked = EmbedTurn {
+            model: space.model.clone(),
+            revision: space.revision.clone(),
+            after: String::from("\u{10ffff}"),
+            written: 0,
+            served_before: Some((space.model.clone(), space.revision.clone())),
+        };
+        let ctx = JobExecCtx {
+            fence: job.fence().unwrap(),
+            cancel: Arc::default(),
+            attempt_count: job.attempt_count,
+            dedup_key: job.dedup_key.clone(),
+            lease_expires_at: job.lease_expires_at,
+            checkpoint: Some(parked.checkpoint().unwrap()),
+            invocation_sequence: 2,
+            host: None,
+            host_bindings: None,
+        };
+        let walk = || {
+            run_embed_turn(
+                &state,
+                &job.payload,
+                Some(&ctx),
+                EMBED_SLICE,
+                EMBED_TURN,
+                bookclerk_discover::serving_space,
+            )
+        };
+        let detail = walk().await.unwrap();
+        assert!(detail.contains("written=0"), "{detail}");
+
+        // A fill finds the job already there.
+        assert!(matches!(
+            enqueue_discover_embed(&state, JobTrigger::Scheduler).await,
+            Ok(AdmitJob::Duplicate(_))
+        ));
+        embed_added_works(&state).await;
+        let detail = walk().await.unwrap();
+        assert!(detail.contains("written=2"), "{detail}");
+        assert!(!state.work_vectors.embed_again.load(Ordering::Acquire));
     }
 
     #[tokio::test]
