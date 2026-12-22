@@ -778,17 +778,33 @@ async fn workerd_author_storefront_vectors_on_an_old_compatibility_date() {
 ///
 /// The temporary plugin root holding `plugin.toml` and `modules/`.
 fn old_compatibility_date_copy(name: &str) -> tempfile::TempDir {
+    fixture_copy(name, |manifest| {
+        manifest.replace(
+            "compatibility_date = \"2026-08-01\"",
+            "compatibility_date = \"2025-01-01\"",
+        )
+    })
+}
+
+/// Copies a workerd fixture with its `plugin.toml` changed by `edit`.
+///
+/// # Arguments
+///
+/// * `name` - Fixture directory under `tests/fixtures`.
+/// * `edit` - Returns the changed manifest text.
+///
+/// # Returns
+///
+/// The temporary plugin root holding `plugin.toml` and `modules/`.
+fn fixture_copy(name: &str, edit: impl FnOnce(&str) -> String) -> tempfile::TempDir {
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
         .join(name);
     let copy = tempfile::tempdir().expect("fixture copy");
     let manifest = std::fs::read_to_string(source.join("plugin.toml")).expect("plugin.toml");
-    let old = manifest.replace(
-        "compatibility_date = \"2026-08-01\"",
-        "compatibility_date = \"2025-01-01\"",
-    );
-    assert_ne!(old, manifest, "fixture pins the date this test rewrites");
-    std::fs::write(copy.path().join("plugin.toml"), old).expect("write plugin.toml");
+    let edited = edit(&manifest);
+    assert_ne!(edited, manifest, "the fixture holds what this test changes");
+    std::fs::write(copy.path().join("plugin.toml"), edited).expect("write plugin.toml");
     let modules = copy.path().join("modules");
     std::fs::create_dir(&modules).expect("modules dir");
     for entry in std::fs::read_dir(source.join("modules")).expect("fixture modules") {
@@ -2469,13 +2485,13 @@ impl Sockets for RecordingSockets {
 #[tokio::test(flavor = "current_thread")]
 async fn workerd_author_socket_message_vectors() {
     let workerd = require_workerd();
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sockets");
+    let copy = fixture_copy("sockets", |manifest| format!("{manifest}\n[sockets]\n"));
     let tmp = tempfile::tempdir().expect("tmpdir");
     let local = tokio::task::LocalSet::new();
     local
         .run_until(async {
             let (mut child, client) =
-                spawn_author(&workerd, &fixture, tmp.path(), "sockets_fixture").await;
+                spawn_author(&workerd, copy.path(), tmp.path(), "sockets_fixture").await;
             let host = Arc::new(RecordingSockets::default());
             let opened = client
                 .open(

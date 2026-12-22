@@ -27,6 +27,4 @@ domains = ["127.0.0.1"]
 tcp = [{ host = "127.0.0.1", ports = [1] }]
 address_cidrs = ["127.0.0.1/32"]
 
-[sockets]
-
 [vars]
