@@ -133,6 +133,14 @@ pub(crate) fn fixup_audiobook_sync(req: &FixupRequest) -> Result<()> {
         Some(bookclerk_tags::Container::Flac | bookclerk_tags::Container::Ogg) => {
             crate::vorbis_tags::fixup_vorbis(req)
         }
+        // Read, not written: a Matroska copy keeps the tags it came with,
+        // and the caller stores it as it is.
+        Some(bookclerk_tags::Container::Matroska | bookclerk_tags::Container::Webm) => {
+            Err(MediaError::Native(format!(
+                "cannot write tags into {}: Bookclerk reads Matroska tags but does not write them",
+                req.output.display()
+            )))
+        }
         None => Err(MediaError::Native(format!(
             "cannot write tags into {}: not a container this build reads",
             req.output.display()

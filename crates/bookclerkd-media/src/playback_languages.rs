@@ -7,7 +7,9 @@
 //! view of that language's stream ([`crate::stream_views`]), and the
 //! listener's position is measured on that language's timeline. A copy
 //! with one stream per file plays as it always did, in no language in
-//! particular.
+//! particular, and so does a copy with a file of several streams in a
+//! container that has no single-stream view yet (Matroska, WebM): it plays
+//! that file's default stream.
 
 use bookclerk_library::{
     AudioStream, ChapterLanguage, EditionChapters, LibraryError, LibraryStore, PlaybackEdition,
@@ -55,7 +57,19 @@ impl CopyLanguages {
                     .cloned()
             })
             .collect();
-        let several = files.iter().flatten().any(|file| file.streams.len() > 1);
+        // Only an MP4 has a single-stream view to serve, so a copy with a
+        // file of several streams in another container (Matroska, WebM)
+        // plays its default stream and offers no choice.
+        let several = files.iter().flatten().any(|file| file.streams.len() > 1)
+            && files
+                .iter()
+                .flatten()
+                .filter(|file| file.streams.len() > 1)
+                .all(|file| {
+                    file.probe
+                        .as_ref()
+                        .is_some_and(|probe| probe.content_type == "audio/mp4")
+                });
         let mut languages: Vec<String> = Vec::new();
         if several {
             for file in files.iter().flatten() {
@@ -156,14 +170,27 @@ impl CopyLanguages {
     /// The chapter timeline `language` plays on: the edition's own when it
     /// is the edition's language, or, when the edition's is unknown, the
     /// language of the first file's default stream (which the edition's
-    /// chapters were measured on).
+    /// chapters were measured on). With no language, a copy that holds a
+    /// file of several streams but offers no choice (a Matroska or WebM
+    /// file, served whole) plays its default stream, so it plays that
+    /// stream's language's chapters.
     #[must_use]
     pub fn chapter_language(
         &self,
         language: Option<&str>,
         edition: &PlaybackEdition,
     ) -> ChapterLanguage {
-        let Some(language) = language else {
+        let whole_default = || {
+            let several = self
+                .files
+                .iter()
+                .flatten()
+                .any(|file| file.streams.len() > 1);
+            (self.languages.is_empty() && several)
+                .then(|| self.default_language())
+                .flatten()
+        };
+        let Some(language) = language.or_else(whole_default) else {
             return ChapterLanguage::Edition;
         };
         let own = edition

@@ -17,7 +17,7 @@ use bookclerk_source::{PlainAudioPart, SourceFetch};
 
 /// Extensions of archive entries taken as audio parts (lower case, no dot).
 const AUDIO_EXTENSIONS: &[&str] = &[
-    "mp3", "m4a", "m4b", "aac", "flac", "ogg", "opus", "wav", "wma",
+    "mp3", "m4a", "m4b", "aac", "flac", "ogg", "opus", "wav", "wma", "mka", "mkv", "webm",
 ];
 
 /// One `archive` file of a reply, waiting to be expanded.

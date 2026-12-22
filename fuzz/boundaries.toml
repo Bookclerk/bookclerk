@@ -542,7 +542,14 @@ artifacts = ["bookclerk"]
 
 [targets.tags_read]
 crate = "bookclerk-tags"
-boundary = "Embedded tags of media files on storage (MP4 ilst and chapter tracks, ID3v2/ID3v1, FLAC metadata, Ogg Opus/Vorbis comments), read in the tag worker"
+boundary = "Embedded tags of media files on storage (MP4 ilst and chapter tracks, ID3v2/ID3v1, FLAC metadata, Ogg Opus/Vorbis comments, Matroska and WebM), read in the tag worker"
+input_from = "storage"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.tags_matroska]
+crate = "bookclerk-tags"
+boundary = "Matroska and WebM files on storage (EBML header, seek index, audio tracks, chapter editions, tags and attached cover), read in the tag worker"
 input_from = "storage"
 side = "host"
 artifacts = ["bookclerk"]

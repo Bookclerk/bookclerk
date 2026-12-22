@@ -386,7 +386,7 @@ fn identify(packet: &[u8]) -> Step<Codec> {
 /// the encoder's input rate, which is zero when unknown (Opus itself always
 /// decodes at 48 kHz). The Vorbis header carries a 4-byte version, the
 /// channel count and the rate.
-fn head_format(packet: &[u8]) -> AudioFormat {
+pub(crate) fn head_format(packet: &[u8]) -> AudioFormat {
     let rate_at = |head: &[u8], at: usize| {
         head.get(at..at + 4)
             .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
