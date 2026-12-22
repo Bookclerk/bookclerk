@@ -255,7 +255,11 @@ export default function App() {
   useEffect(() => {
     if (auth === "anon") return;
     let cancelled = false;
+    // Only the check for the latest change counts: an older one may answer
+    // after it, with the session from before.
+    let latest = 0;
     const stop = onSessionChange((change) => {
+      const asked = ++latest;
       if (change === "elevation") {
         if (auth === "loading") {
           setSessionCheck((n) => n + 1);
@@ -263,7 +267,7 @@ export default function App() {
         }
         void authMe()
           .then((me) => {
-            if (cancelled) return;
+            if (cancelled || asked !== latest) return;
             setSession(me.authenticated ? me : null);
             if (me.authenticated) return;
             // Ending an elevation can leave nobody signed in: what this tab

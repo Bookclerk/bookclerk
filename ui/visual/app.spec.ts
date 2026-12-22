@@ -1678,6 +1678,30 @@ for (const change of ["a sign-out", "an ended elevation"] as const) {
   });
 }
 
+test("an older session check cannot undo a newer elevation change", async ({ page }) => {
+  await serveSamples(page, "owner");
+  await page.goto(APP_ORIGIN + "/wishlist");
+  const signedIn = page.getByRole("button", { name: /^(Sign out|Open menu)$/ });
+  await expect(signedIn.first()).toBeVisible();
+  const held: Route[] = [];
+  await page.route("**/api/auth/me", (route) => {
+    held.push(route);
+  });
+  await page.evaluate(() => {
+    const other = new BroadcastChannel("bookclerk.session");
+    other.postMessage("elevation");
+    other.postMessage("elevation");
+  });
+  await expect.poll(() => held.length).toBe(2);
+  // The newer check answers first; the older one says nobody is signed in.
+  await held[1].fallback();
+  await page.waitForTimeout(300);
+  const stale = answer("signed-out", "GET", "/api/auth/me", null);
+  await held[0].fulfill({ status: stale?.status ?? 200, json: stale?.json });
+  await page.waitForTimeout(300);
+  await expect(signedIn.first()).toBeVisible();
+});
+
 test("an Owner retries a failed linked read and reconciles even on a healthy socket", async ({
   page,
 }) => {
