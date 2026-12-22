@@ -15,13 +15,15 @@
 //!   equal (same kind, same bytes) to a declared heartbeat, with that
 //!   pair's response, or to the matcher a guest's heartbeat asks for a beat
 //!   with, with that heartbeat's current frame, so heartbeats never wake the
-//!   guest; one equal to the heartbeat's acknowledgement is swallowed; it
+//!   guest; one equal to the heartbeat's acknowledgement counts as one even
+//!   when a declared heartbeat answers it, and is otherwise swallowed; it
 //!   closes the socket with 1009 exactly when it is over `MAX_SOCKET_FRAME_BYTES`;
 //!   otherwise it is delivered with the socket's current attachment;
 //! - a heartbeat is accepted exactly on an open WebSocket and sends its
 //!   newest frame when a beat is due, once however late; the socket is
 //!   called lost exactly when a beat is due, the last one had no
-//!   acknowledgement, and the broker was reading throughout;
+//!   acknowledgement, the acknowledgements it expects did not change since,
+//!   and the broker was reading throughout;
 //! - nothing reaches the guest for a pending or ended socket, and a socket
 //!   is reported closed exactly once, with its last attachment;
 //! - the listing is the open sockets, oldest first, as the model has them.
@@ -312,8 +314,10 @@ impl Run {
             }
             _ => "ignore".to_string(),
         };
-        if expected == "acknowledged" {
-            if let Some(beat) = self.beat_mut(&id) {
+        // An acknowledgement counts whatever else the frame is, a declared
+        // heartbeat included.
+        if acks {
+            if let Some(beat) = self.beat_mut(&id).filter(|beat| beat.checked) {
                 beat.judged = false;
             }
         }
@@ -455,6 +459,8 @@ impl Run {
             _ if interval == 0 => model.beat = None,
             Some(beat) if beat.interval == interval => {
                 beat.frame = frame;
+                // The beat already sent went out under the old matchers.
+                beat.judged &= beat.checked == checked;
                 beat.checked = checked;
             }
             other => {

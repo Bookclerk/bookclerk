@@ -235,11 +235,17 @@ impl SocketTable {
         if socket_frame_len(&frame) > MAX_SOCKET_FRAME_BYTES as usize {
             return Inbound::TooBig;
         }
+        // The heartbeat reads every frame first: an automatic reply may
+        // answer the same frame that acknowledges a beat.
+        let beat = entry
+            .heartbeat
+            .as_mut()
+            .map(|heartbeat| heartbeat.inbound(&frame));
         if let Some(reply) = auto_response_for(&frame, &entry.auto_responses) {
             return Inbound::Reply(reply.clone());
         }
-        if let Some(heartbeat) = &mut entry.heartbeat {
-            match heartbeat.inbound(&frame) {
+        if let Some(beat) = beat {
+            match beat {
                 BeatFrame::Requested(beat) => return Inbound::Reply(beat),
                 BeatFrame::Acknowledged => return Inbound::Acknowledged,
                 BeatFrame::Other => {}

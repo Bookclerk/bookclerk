@@ -242,3 +242,23 @@ fn heartbeats_need_an_open_websocket() {
         bookclerk_plugin_abi::PluginErrorCode::InvalidParams
     );
 }
+
+#[test]
+fn a_frame_with_an_automatic_reply_still_acknowledges_a_beat() {
+    let (mut table, id) = open_one();
+    let two = SocketFrame::Text("2".into());
+    let mut same = heartbeat("2");
+    same.acks = vec![bookclerk_plugin_abi::SocketFrameMatch::Exact(two.clone())];
+    let at = Duration::from_millis;
+    table.set_heartbeat(&id, same, at(0), 0).unwrap();
+    for beat in 0..3 {
+        assert_eq!(
+            table.beat(&id, at(beat * 1_000), true),
+            Beat::Send(two.clone())
+        );
+        assert_eq!(
+            table.inbound(&id, two.clone()),
+            Inbound::Reply(SocketFrame::Text("3".into()))
+        );
+    }
+}

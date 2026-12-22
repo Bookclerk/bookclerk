@@ -83,7 +83,8 @@ impl Heartbeat {
     }
 
     /// Replaces what a running heartbeat sends and matches, keeping its
-    /// timer.
+    /// timer. With other `acks`, the beat already sent is no longer judged:
+    /// its answer may have come before they could match it.
     ///
     /// # Returns
     ///
@@ -92,6 +93,9 @@ impl Heartbeat {
     pub fn replace(&mut self, spec: SocketHeartbeat) -> bool {
         if spec.interval_ms != self.spec.interval_ms {
             return false;
+        }
+        if spec.acks != self.spec.acks {
+            self.unacknowledged = false;
         }
         self.spec = spec;
         true
@@ -243,6 +247,20 @@ mod tests {
         assert_eq!(beat.due(), ms(10_250));
         // The answer to a request is not judged, so the next beat goes out.
         assert_eq!(beat.beat(ms(10_250), true), Beat::Send(text("a")));
+    }
+
+    #[test]
+    fn a_beat_is_not_judged_by_acks_set_after_it() {
+        let mut quiet = spec("a");
+        quiet.acks.clear();
+        let mut beat = started();
+        assert!(beat.replace(quiet));
+        assert_eq!(beat.beat(ms(10_250), true), Beat::Send(text("a")));
+        // The answer reached the guest, which only now names it.
+        assert_eq!(beat.inbound(&text("pong")), BeatFrame::Other);
+        assert!(beat.replace(spec("a")));
+        assert_eq!(beat.beat(ms(11_250), true), Beat::Send(text("a")));
+        assert_eq!(beat.beat(ms(12_250), true), Beat::Lost);
     }
 
     #[test]

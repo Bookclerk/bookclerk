@@ -258,11 +258,16 @@ enum Work {
         /// Typed call; replies through the sender it captured.
         call: SocketHandlerCall,
     },
-    /// One `webhookHandler` call (`delivered` or `respond`) on the opened
-    /// primary entrypoints.
+    /// One `WebhookHandler.delivered` wake on the opened primary entrypoints.
     WebhookHandler {
         /// Typed call; replies through the sender it captured.
         call: WebhookHandlerCall,
+    },
+    /// A webhook request to answer that found no usable open: opens the
+    /// primary entrypoints in turn, then answers beside the queue.
+    WebhookAnswer {
+        /// The request and its reply channel.
+        ask: WebhookAsk,
     },
     /// One typed `remoteLibrary` method on the opened primary entrypoints.
     RemoteLibrary {
@@ -421,6 +426,7 @@ impl Work {
             Work::Ingress { .. } => "ingress",
             Work::SocketHandler { .. } => "socket_handler",
             Work::WebhookHandler { .. } => "webhook_handler",
+            Work::WebhookAnswer { .. } => WEBHOOK_ANSWER_LABEL,
             Work::RemoteLibrary { .. } => "remote_library",
             Work::DeliverEvents { .. } => "deliver_events",
             Work::DeliverQueue { .. } => "deliver_queue",
@@ -914,6 +920,9 @@ pub struct PluginSession {
     tx: mpsc::Sender<Admitted<Work>>,
     /// Database calls the vat runs beside its loop, bounded by `admission`.
     db_tx: mpsc::Sender<Admitted<DbWork>>,
+    /// Webhook requests the guest answers beside the vat's loop, bounded by
+    /// `admission`.
+    ask_tx: mpsc::Sender<Admitted<WebhookAsk>>,
     /// Asks the vat to stop, apart from the queues.
     stop: Arc<VatStop>,
     /// The vat's admission slots, taken before a call is queued.
@@ -1218,10 +1227,12 @@ impl PluginSession {
         // only after that handshake.
         note_test_hold_file("BOOKCLERK_TEST_GRANT_REGISTER_HOLD_DIR", "validated");
         wait_test_hold("BOOKCLERK_TEST_GRANT_REGISTER_HOLD_DIR", None).await;
-        // Both queues hold only admitted calls, so their capacity is every
+        // The queues hold only admitted calls, so their capacity is every
         // admission slot and a send never waits or fails while the vat runs.
         let (tx, rx) = mpsc::channel(VatAdmission::loop_channel_capacity());
         let (db_tx, db_rx) = mpsc::channel(VatAdmission::db_channel_capacity());
+        // A request to answer holds a loop slot too.
+        let (ask_tx, ask_rx) = mpsc::channel(VatAdmission::loop_channel_capacity());
         let stop = Arc::new(VatStop::default());
         let admission = Arc::new(VatAdmission::new());
         let (ready_tx, mut ready_rx) =
@@ -1271,6 +1282,7 @@ impl PluginSession {
         let vat_queues = VatQueues {
             rx,
             db_rx,
+            ask_rx,
             stop: Arc::clone(&stop),
             admission: Arc::clone(&admission),
         };
@@ -1342,6 +1354,7 @@ impl PluginSession {
         Ok(Self {
             tx,
             db_tx,
+            ask_tx,
             stop,
             admission,
             id,
@@ -2029,6 +2042,10 @@ impl PluginSession {
     /// Has the guest's `webhookHandler` entrypoint answer one verified
     /// request, for a `[[webhooks]]` row with `respond = true`.
     ///
+    /// The call runs beside the session's queue, so a long job, copy or
+    /// queue batch does not use up the sender's time, and a slow answer
+    /// holds nothing else back. Dropping the returned future cancels it.
+    ///
     /// # Returns
     ///
     /// The checked response the sender gets.
@@ -2042,12 +2059,15 @@ impl PluginSession {
         &self,
         request: bookclerk_plugin_abi::WebhookRequest,
     ) -> Result<bookclerk_plugin_abi::WebhookResponse> {
-        self.entrypoint_call(
-            move |handler: Box<dyn bookclerk_plugin_abi::WebhookHandler>| async move {
-                handler.respond(request).await
-            },
-            |call| Work::WebhookHandler { call },
-        )
+        self.fence_check()?;
+        let admission = self
+            .admission
+            .admit(Ingress::Loop, &self.authority_fence)
+            .await?;
+        self.send_admitted(&self.ask_tx, admission, |reply| WebhookAsk {
+            request,
+            reply,
+        })
         .await
     }
 
@@ -3636,6 +3656,104 @@ fn negotiate_describe(
     Ok((limits, features))
 }
 
+/// `method` on the span of a [`WebhookAsk`]'s call.
+const WEBHOOK_ANSWER_LABEL: &str = "webhook_answer";
+
+/// One webhook request the guest answers itself.
+struct WebhookAsk {
+    /// The verified request.
+    request: bookclerk_plugin_abi::WebhookRequest,
+    /// Reply channel; closed once the sender stopped waiting.
+    reply: oneshot::Sender<Result<bookclerk_plugin_abi::WebhookResponse>>,
+}
+
+/// The webhook handler of the current primary open, shared between the vat's
+/// loop (which opens) and its dispatcher (which answers requests beside it).
+#[derive(Clone, Default)]
+struct WebhookAnswerer(std::rc::Rc<std::cell::RefCell<Option<OpenedAnswerer>>>);
+
+/// What [`WebhookAnswerer`] holds of one primary open.
+struct OpenedAnswerer {
+    /// The guest's handler; `None` when it exports none.
+    handler: Option<bookclerk_plugin_abi::WebhookHandlerClient>,
+    /// Host variables the open carried.
+    host_env: bookclerk_plugin_abi::HostValues,
+    /// Host files the open carried.
+    host_files: bookclerk_plugin_abi::HostValues,
+}
+
+impl WebhookAnswerer {
+    /// Remembers the handler of a new primary open.
+    fn opened(&self, values: &BindingValues, entrypoints: &OpenedEntrypoints) {
+        *self.0.borrow_mut() = Some(OpenedAnswerer {
+            handler: entrypoints.webhook_handler.clone(),
+            host_env: values.host_env.clone(),
+            host_files: values.host_files.clone(),
+        });
+    }
+
+    /// The handler to ask, or the missing-entrypoint error; `None` when the
+    /// guest must be opened first, because nothing is open yet or an
+    /// approved host value changed since.
+    fn current(&self, host: Option<&crate::HostGrants>) -> Option<Result<WebhookResponder>> {
+        let opened = self.0.borrow();
+        let opened = opened.as_ref()?;
+        let (host_env, host_files) = host.map(crate::HostGrants::read).unwrap_or_default();
+        (opened.host_env == host_env && opened.host_files == host_files)
+            .then(|| webhook_responder(opened.handler.as_ref()))
+    }
+}
+
+/// A guest's webhook handler, ready to answer one request.
+type WebhookResponder = Box<dyn bookclerk_plugin_abi::WebhookHandler>;
+
+/// The opened webhook handler, or the missing-entrypoint error.
+fn webhook_responder(
+    handler: Option<&bookclerk_plugin_abi::WebhookHandlerClient>,
+) -> Result<WebhookResponder> {
+    handler
+        .map(|handler| Box::new(handler.clone()) as WebhookResponder)
+        .ok_or_else(|| missing_entrypoint("webhookHandler"))
+}
+
+/// Answers one webhook request on a task of its own beside the vat's loop.
+///
+/// The guest call ends with the sender's wait: once `ask.reply` is closed
+/// the call is dropped, which cancels it, so a handler that never returns
+/// holds nothing.
+///
+/// # Arguments
+///
+/// * `handler` - The guest's handler, or why there is none.
+/// * `ask` - The request and its reply channel.
+/// * `held` - Freed when the call ends (its admission and call scope).
+/// * `session_cancel` - The session's fence.
+/// * `span` - The call's `plugin.call` span.
+fn spawn_webhook_answer(
+    handler: Result<WebhookResponder>,
+    ask: WebhookAsk,
+    held: impl Sized + 'static,
+    session_cancel: Arc<AtomicBool>,
+    span: tracing::Span,
+) {
+    let WebhookAsk { request, mut reply } = ask;
+    let call = async move {
+        let _held = held;
+        let out = tokio::select! {
+            biased;
+            () = reply.closed() => {
+                tracing::Span::current().record("outcome", "canceled");
+                return;
+            }
+            () = wait_flag(session_cancel) => Err(crate::authority::fenced_error()),
+            out = async { handler?.respond(request).await.map_err(map_abi) } => out,
+        };
+        record_outcome(&tracing::Span::current(), &out);
+        let _ = reply.send(out);
+    };
+    bookclerk_config::task::spawn_local(tracing::Instrument::instrument(call, span));
+}
+
 /// Primary entrypoints opened for the session plus the values they were
 /// opened with (re-open when values change).
 struct PrimaryOpen {
@@ -3648,6 +3766,8 @@ struct PrimaryOpen {
 struct PrimaryState {
     /// Current primary open, if any.
     open: Option<PrimaryOpen>,
+    /// Where the open's webhook handler is shared with the dispatcher.
+    answerer: WebhookAnswerer,
     /// `EVENTS` outbox hook; `None` when no producer is declared and granted.
     events: Option<EventOutbox>,
     /// `[[queues.producers]]` outbox hook; `None` when no row is granted.
@@ -3709,6 +3829,7 @@ impl PrimaryState {
     fn new(hooks: BindingHooks) -> Self {
         Self {
             open: None,
+            answerer: WebhookAnswerer::default(),
             events: hooks.events,
             queues: hooks.queues,
             kv: hooks.kv,
@@ -3907,6 +4028,7 @@ async fn primary_entrypoints<'a>(
             )
             .await
             .map_err(map_abi)?;
+        primary.answerer.opened(&want, &entrypoints);
         primary.open = Some(PrimaryOpen {
             values: want,
             entrypoints,
@@ -4544,13 +4666,15 @@ fn publish_test_hold_facts(
     }
 }
 
-/// What a vat receives from its session: two bounded queues of admitted
+/// What a vat receives from its session: three bounded queues of admitted
 /// calls, the stop signal, and the admission it closes when it ends.
 struct VatQueues {
     /// Loop calls.
     rx: mpsc::Receiver<Admitted<Work>>,
     /// Database calls run beside the loop.
     db_rx: mpsc::Receiver<Admitted<DbWork>>,
+    /// Webhook requests answered beside the loop.
+    ask_rx: mpsc::Receiver<Admitted<WebhookAsk>>,
     /// Asks the vat to stop.
     stop: Arc<VatStop>,
     /// Closed when the vat ends, so waiting callers fail at once.
@@ -4697,6 +4821,52 @@ fn begin_batch(
         StatementTrace::start(request, in_transaction)
     };
     Batch { span, trace }
+}
+
+/// Has the guest answer one webhook request beside the vat's loop, or hands
+/// it to the loop when the guest must be opened first.
+///
+/// # Arguments
+///
+/// * `asked` - The request and the slot its admission holds.
+/// * `answerer` - The current open's webhook handler.
+/// * `host` - The plugin's approved host values, to notice a changed one.
+/// * `reopen` - The loop's queue for requests that need an open.
+/// * `scope` - The calls the plugin process is serving.
+/// * `session_cancel` - The session's fence.
+/// * `plugin` - The plugin key, named on the call's span.
+fn dispatch_webhook_ask(
+    asked: Admitted<WebhookAsk>,
+    answerer: &WebhookAnswerer,
+    host: Option<&crate::HostGrants>,
+    reopen: &mpsc::UnboundedSender<Admitted<Work>>,
+    scope: &crate::call_scope::CallScope,
+    session_cancel: &Arc<AtomicBool>,
+    plugin: &str,
+) {
+    let Admitted {
+        work: ask,
+        admission,
+        caller,
+    } = asked;
+    let Some(handler) = answerer.current(host) else {
+        // Fails only when the loop has ended, which drops the reply.
+        let _ = reopen.send(Admitted {
+            work: Work::WebhookAnswer { ask },
+            admission,
+            caller,
+        });
+        return;
+    };
+    let call_span = tracing::info_span!(
+        parent: &caller,
+        "plugin.call",
+        method = WEBHOOK_ANSWER_LABEL,
+        plugin = %plugin,
+        outcome = tracing::field::Empty
+    );
+    let held = (admission, scope.begin(call_span.clone()));
+    spawn_webhook_answer(handler, ask, held, Arc::clone(session_cancel), call_span);
 }
 
 /// Starts one admitted database call beside the vat's loop.
@@ -4921,6 +5091,7 @@ fn vat_thread(
     let VatQueues {
         mut rx,
         mut db_rx,
+        mut ask_rx,
         stop,
         admission,
     } = queues;
@@ -5059,7 +5230,11 @@ fn vat_thread(
                         return;
                     }
                 };
+                let host_grants = hooks.host.clone();
                 let mut primary = PrimaryState::new(hooks);
+                // Requests that found no usable open go through the loop,
+                // which opens the guest and then answers them.
+                let (reopen_tx, mut reopen_rx) = mpsc::unbounded_channel::<Admitted<Work>>();
                 // Shared with the database dispatcher, so autocommit
                 // statements (library and bindings) run beside the loop (see
                 // `spawn_db_call`) instead of one at a time, and never wait
@@ -5073,12 +5248,25 @@ fn vat_thread(
                     let session_cancel = Arc::clone(&session_cancel);
                     let stop = Arc::clone(&stop);
                     let plugin_label = plugin_label.clone();
+                    let answerer = primary.answerer.clone();
                     async move {
                         loop {
                             let admitted = tokio::select! {
                                 biased;
                                 () = stop.requested() => break,
                                 admitted = db_rx.recv() => admitted,
+                                Some(asked) = ask_rx.recv() => {
+                                    dispatch_webhook_ask(
+                                        asked,
+                                        &answerer,
+                                        host_grants.as_ref(),
+                                        &reopen_tx,
+                                        &calls,
+                                        &session_cancel,
+                                        &plugin_label,
+                                    );
+                                    continue;
+                                }
                             };
                             let Some(admitted) = admitted else { break };
                             dispatch_db_call(
@@ -5139,6 +5327,7 @@ fn vat_thread(
                             tracing::info!("sibling exited while idle; ending plugin vat");
                             break;
                         }
+                        Some(admitted) = reopen_rx.recv() => Some(admitted),
                         admitted = rx.recv() => admitted,
                     };
                     let Some(Admitted {
@@ -5624,6 +5813,23 @@ fn vat_thread(
                             );
                             let _ = with_session(&session_cancel, &mut child, &mut guest, open)
                                 .await;
+                        }
+                        Work::WebhookAnswer { ask } => {
+                            let handler = with_session(
+                                &session_cancel,
+                                &mut child,
+                                &mut guest,
+                                primary_entrypoints(&client, &account_id, &mut primary, None),
+                            )
+                            .await
+                            .and_then(|eps| webhook_responder(eps.webhook_handler.as_ref()));
+                            spawn_webhook_answer(
+                                handler,
+                                ask,
+                                (admission.take(), in_flight.clone()),
+                                Arc::clone(&session_cancel),
+                                call_span.clone(),
+                            );
                         }
                         Work::RemoteLibrary { call, cancel } => {
                             tokio::select! {
@@ -7083,6 +7289,12 @@ mod tests {
             Work::Ingress { call: noop() },
             Work::SocketHandler { call: noop() },
             Work::WebhookHandler { call: noop() },
+            Work::WebhookAnswer {
+                ask: super::WebhookAsk {
+                    request: Default::default(),
+                    reply: reply(),
+                },
+            },
             Work::RemoteLibrary {
                 call: Box::new(|_| Box::pin(async {})),
                 cancel: Default::default(),

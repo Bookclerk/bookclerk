@@ -83,9 +83,10 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 /// stopped reading.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// A frame write at least this long counts as time the broker did not read
-/// the socket, so a heartbeat's answer may be waiting unread.
-const SLOW_WRITE: Duration = Duration::from_millis(500);
+/// A frame write at least this long, or a beat taken this late, counts as
+/// time the broker did not read the socket, so a heartbeat's answer may be
+/// waiting unread.
+const READING_GAP: Duration = Duration::from_millis(500);
 
 /// Close reason reported when a heartbeat went unanswered.
 const HEARTBEAT_LOST: &str = "heartbeat not acknowledged";
@@ -795,7 +796,7 @@ async fn write(socket: &mut Socket, message: Message) -> bool {
 async fn write_noting(shared: &Shared, id: &str, socket: &mut Socket, frame: SocketFrame) -> bool {
     let begun = tokio::time::Instant::now();
     let written = write(socket, to_message(frame)).await;
-    if begun.elapsed() >= SLOW_WRITE {
+    if begun.elapsed() >= READING_GAP {
         shared.table.borrow_mut().missed_reading(id);
     }
     written
@@ -844,11 +845,13 @@ async fn pump(
                 (Err(_), _) => break (CLOSE_GOING_AWAY, String::new(), false),
             },
             () = tokio::time::sleep_until(beat_at), if due.is_some() => {
-                let beat = shared.table.borrow_mut().beat(
-                    &id,
-                    shared.started.elapsed(),
-                    held.is_none(),
-                );
+                let now = shared.started.elapsed();
+                if due.is_some_and(|due| now.saturating_sub(due) >= READING_GAP) {
+                    // The process was paused or starved: an answer may have
+                    // come meanwhile.
+                    shared.table.borrow_mut().missed_reading(&id);
+                }
+                let beat = shared.table.borrow_mut().beat(&id, now, held.is_none());
                 match beat {
                     Beat::Wait => {}
                     Beat::Send(frame) => {

@@ -42,8 +42,10 @@ use bookclerk_plugin_abi::{
     JobInvocation, JobOutcome, ListOptions, ListPage, LoginParams, ObjectMetadata, PluginCli,
     PluginClient, PluginError, PluginErrorCode, PluginEvent, ProgressSink, PublishOk,
     PurchaseHintParams, PutResult, ReadResult, ResolvedStatement, RevokeAccountParams,
-    SearchCatalogParams, Source, StatementResult, TypedDbStatement, WebhookHandler, WebhookHeader,
-    WebhookRequest, WriteOptions, MAX_EVENT_PAYLOAD_BYTES, MAX_SCALAR_BYTES, PRODUCT_API_VERSION,
+    SearchCatalogParams, SocketClosed, SocketConnectRequest, SocketFrame, SocketFrameMatch,
+    SocketHeartbeat, SocketInfo, SocketMessage, Sockets, Source, StatementResult, TypedDbStatement,
+    WebhookHandler, WebhookHeader, WebhookRequest, WriteOptions, MAX_EVENT_PAYLOAD_BYTES,
+    MAX_SCALAR_BYTES, PRODUCT_API_VERSION,
 };
 use bookclerk_workerd::pin::binary_name;
 use tokio::io::AsyncReadExt;
@@ -2404,6 +2406,119 @@ async fn job_vectors(client: &PluginClient) {
         progress.reports.lock().expect("reports")[0],
         (0, "waiting for cancel".to_string())
     );
+}
+
+/// Host half of `env.SOCKETS` that records what the guest asks for.
+#[derive(Default)]
+struct RecordingSockets {
+    calls: Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait(?Send)]
+impl Sockets for RecordingSockets {
+    async fn connect(
+        &self,
+        _request: SocketConnectRequest,
+    ) -> bookclerk_plugin_abi::Result<SocketInfo> {
+        Err(PluginError::unsupported("connect"))
+    }
+
+    async fn send(&self, socket: String, frame: SocketFrame) -> bookclerk_plugin_abi::Result<()> {
+        let call = format!("send {socket} {frame:?}");
+        self.calls.lock().expect("calls").push(call);
+        Ok(())
+    }
+
+    async fn close(
+        &self,
+        _socket: String,
+        _code: u16,
+        _reason: String,
+    ) -> bookclerk_plugin_abi::Result<()> {
+        Ok(())
+    }
+
+    async fn set_attachment(
+        &self,
+        _socket: String,
+        _attachment: Vec<u8>,
+    ) -> bookclerk_plugin_abi::Result<()> {
+        Ok(())
+    }
+
+    async fn list(&self) -> bookclerk_plugin_abi::Result<Vec<SocketInfo>> {
+        Ok(Vec::new())
+    }
+
+    async fn set_heartbeat(
+        &self,
+        socket: String,
+        heartbeat: SocketHeartbeat,
+    ) -> bookclerk_plugin_abi::Result<()> {
+        let call = format!(
+            "beat {socket} {} {:?} {:?} {:?}",
+            heartbeat.interval_ms, heartbeat.frame, heartbeat.acks, heartbeat.requests
+        );
+        self.calls.lock().expect("calls").push(call);
+        Ok(())
+    }
+}
+
+/// A message on a pushed socket wakes the author's `webSocketMessage`, and
+/// the heartbeat it sets there reaches the host.
+#[tokio::test(flavor = "current_thread")]
+async fn workerd_author_socket_message_vectors() {
+    let workerd = require_workerd();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sockets");
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let (mut child, client) =
+                spawn_author(&workerd, &fixture, tmp.path(), "sockets_fixture").await;
+            let host = Arc::new(RecordingSockets::default());
+            let opened = client
+                .open(
+                    &Invocation {
+                        id: "socket".into(),
+                        ..Default::default()
+                    },
+                    HostBindings {
+                        sockets: Some(Arc::clone(&host) as Arc<dyn Sockets>),
+                        ..HostBindings::default()
+                    },
+                )
+                .await
+                .expect("open");
+            let handler = opened.socket_handler.expect("socket handler");
+            handler
+                .message(SocketMessage {
+                    socket: "g1_a".into(),
+                    frame: SocketFrame::Text("7".into()),
+                    attachment: Vec::new(),
+                })
+                .await
+                .expect("message");
+            handler
+                .closed(SocketClosed {
+                    socket: "g1_a".into(),
+                    ..Default::default()
+                })
+                .await
+                .expect("closed");
+            let beat = SocketFrame::Text(r#"{"type":"beat","seen":"7"}"#.into());
+            let ack = SocketFrameMatch::Json(r#"{"type":"beat-ack"}"#.into());
+            let calls = host.calls.lock().expect("calls").clone();
+            assert_eq!(
+                calls,
+                vec![
+                    format!("beat g1_a 30000 {beat:?} [{ack:?}] []"),
+                    format!("send g1_a {:?}", SocketFrame::Text("echo 7".into())),
+                ]
+            );
+            let _ = child.kill().await;
+        })
+        .await;
 }
 
 /// One `EventConsumer.event` call with a batch keeps one result per event in

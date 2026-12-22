@@ -146,6 +146,7 @@ function fakeSockets(refuseAfter = Infinity): {
         return Promise.resolve();
       },
       serializeAttachment: () => Promise.resolve(),
+      setHeartbeat: () => Promise.resolve(),
       deserializeAttachment: () => attachment,
     };
     return ws;
