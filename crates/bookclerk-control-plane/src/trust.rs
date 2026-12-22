@@ -289,8 +289,9 @@ async fn job_pin_plugin(store: &LibraryStore, job: &JobRecord) -> Result<Option<
 /// interlibrary request ([`JobKind::BranchRequest`]) is never run through
 /// the routed claim: only its branch claims it, over `requests.claim`
 /// (`super::claim_branch_requests`). An ingest batch and a notification
-/// send run only on a node that holds the library database, as does a
-/// chapter alignment, which records claims in it.
+/// send run only on a node that holds the library database, as do a
+/// chapter alignment, which records claims in it, and a store sync, which
+/// reads and writes a patron's reading state there.
 #[must_use]
 pub fn claimant_may_run(claimant: Claimant, job: &JobRecord) -> bool {
     if job.kind == JobKind::BranchRequest {
@@ -313,6 +314,11 @@ pub fn claimant_may_run(claimant: Claimant, job: &JobRecord) -> bool {
     }
     // A probe walk reads the library's file rows and writes their probes.
     if job.kind == JobKind::FileProbe {
+        return claimant == Claimant::Local;
+    }
+    // A store sync merges the patron's reading state in the library
+    // database with the store's.
+    if job.kind == JobKind::PersonalSync {
         return claimant == Claimant::Local;
     }
     claimant == Claimant::Local

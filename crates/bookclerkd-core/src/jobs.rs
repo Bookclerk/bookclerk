@@ -38,6 +38,29 @@ impl From<EnqueueOutcome> for AdmitJob {
     }
 }
 
+/// True when an admission did not leave a job that will see a change made
+/// before it: the queue was full, or the duplicate it folded into is no
+/// longer pending (running, finished between admission and this read, or
+/// gone), so it may have read its inputs before the change.
+///
+/// # Errors
+///
+/// Returns the library error.
+#[doc(hidden)]
+pub async fn starts_too_soon(
+    library: &bookclerk_library::LibraryStore,
+    admitted: &AdmitJob,
+) -> anyhow::Result<bool> {
+    match admitted {
+        AdmitJob::Created(_) => Ok(false),
+        AdmitJob::QueueFull => Ok(true),
+        AdmitJob::Duplicate(id) => Ok(!library
+            .get_job(id)
+            .await?
+            .is_some_and(|job| job.state == bookclerk_library::JobState::Pending)),
+    }
+}
+
 /// Wakes the event dispatcher after a successful acquire or storage match.
 #[doc(hidden)]
 pub async fn notify_integrations(state: &AppState) {

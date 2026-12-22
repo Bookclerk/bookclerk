@@ -2,8 +2,8 @@
 //! stores the ranking, so `GET /api/request-queue` only reads.
 //!
 //! The queue is not personalized, so one job serves everyone. Discover's
-//! taste-event consumer queues it on `wishlist_changed`, `book_acquired` and
-//! `listening_synced` (debounced, deduplicated, so a burst folds into one
+//! taste-event consumer queues it on `wishlist_*`, `book_acquired` and
+//! `progress_synced` (debounced, deduplicated, so a burst folds into one
 //! pass), and a read queues it when the stored ranking is missing an entry
 //! or older than a day. See `docs/internals/discovery.md`, *Request queue*.
 

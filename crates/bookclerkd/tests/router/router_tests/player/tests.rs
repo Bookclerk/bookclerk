@@ -717,7 +717,7 @@ async fn play_sync_close_and_progress() {
         .unwrap();
     let stored = world
         .store
-        .playback_progress(user.id, &world.item)
+        .edition_progress(user.id, &world.item)
         .await
         .unwrap()
         .unwrap();

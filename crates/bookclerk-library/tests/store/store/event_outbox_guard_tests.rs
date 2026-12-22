@@ -819,7 +819,7 @@ async fn postgres_an_acquire_waiting_on_a_reset_announces_again() {
     wait_for_a_lock_waiter(&resetter).await;
     // The reset: the edition queued again, announced as a change that
     // starts the edition's next announce round.
-    let changed = format!("{}:{edition}:reset", crate::EDITION_ACQUIRE_CHANGED);
+    let changed = format!("{}:{edition}:reset", crate::BOOK_QUEUED);
     resetter
         .execute_unprepared(&format!(
             "UPDATE edition_acquisitions SET status = 'queued', announce_round = 'reset-evt' \
@@ -829,7 +829,7 @@ async fn postgres_an_acquire_waiting_on_a_reset_announces_again() {
                dispatch_state, created_at, wake_pending) \
              VALUES ('reset-evt', '{kind}', 1, '9999-01-01T00:00:00Z', 'b-acct', 'audible', '', '', \
                '{changed}', '{{}}', '', 'pending', '9999-01-01T00:00:00Z', 1)",
-            kind = crate::EDITION_ACQUIRE_CHANGED,
+            kind = crate::BOOK_QUEUED,
         ))
         .await
         .unwrap();
@@ -891,6 +891,7 @@ async fn prepare(
         edition,
         status,
         key,
+        None,
     )
     .unwrap()
 }
@@ -964,6 +965,7 @@ async fn a_delayed_acquire_event_keeps_its_delivery_time() {
             &edition,
             status,
             key,
+            None,
         )
         .unwrap();
         event.delay_seconds = 3600;

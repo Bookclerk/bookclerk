@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use super::catalog_listings::{CatalogListingRecord, ListedProduct};
 use super::keyset::{read_keyset_limit, KeyOrder};
+use super::wish_events::WishChange;
 use super::LibraryStore;
 use crate::entities::{catalog_intake, store_listings, title_requests};
 use crate::error::{LibraryError, Result};
@@ -271,7 +272,7 @@ impl LibraryStore {
     /// this wish's track), this wish is cancelled instead, since wishing
     /// twice for one work in one recording is one wish. That holds when
     /// only the edition changes, too.
-    /// A change publishes `wishlist_changed` for the wish. When the person
+    /// A change publishes `wishlist_updated` for the wish. When the person
     /// changed the wish while the lookups ran, their change stands and this
     /// returns [`Repointed::Changed`].
     ///
@@ -397,17 +398,13 @@ impl LibraryStore {
                 .await?
             {
                 Fold::Done => {
-                    self.publish_wishlist_changed(
-                        uuid,
-                        row.identity_id,
-                        RequestStatus::Cancelled.as_str(),
-                    )
-                    .await;
+                    self.after_wish_change(uuid, row.identity_id, Some(WishChange::Removed))
+                        .await;
                     if refine_to.is_some() {
-                        self.publish_wishlist_changed(
+                        self.after_wish_change(
                             &existing.uuid,
                             existing.identity_id,
-                            RequestStatus::Open.as_str(),
+                            Some(WishChange::Updated),
                         )
                         .await;
                     }
@@ -435,7 +432,7 @@ impl LibraryStore {
         if !self.exec_on_read_wish(update, &row).await? {
             return Ok(Repointed::Changed);
         }
-        self.publish_wishlist_changed(uuid, row.identity_id, RequestStatus::Open.as_str())
+        self.after_wish_change(uuid, row.identity_id, Some(WishChange::Updated))
             .await;
         Ok(Repointed::Moved)
     }
@@ -635,7 +632,7 @@ impl LibraryStore {
 }
 
 impl LibraryStore {
-    /// Publishes `wishlist_changed` for an open wish whose store lookups
+    /// Publishes `wishlist_updated` for an open wish whose store lookups
     /// were just drained, so the wishlist and Discover read its new sources
     /// and prices. A wish that is gone or closed publishes nothing.
     ///
@@ -652,7 +649,7 @@ impl LibraryStore {
             return Ok(());
         };
         if row.status == RequestStatus::Open.as_str() {
-            self.publish_wishlist_changed(uuid, row.identity_id, &row.status)
+            self.after_wish_change(uuid, row.identity_id, Some(WishChange::Updated))
                 .await;
         }
         Ok(())

@@ -1795,41 +1795,62 @@ impl EventsManifest {
 
 /// Domain event types only the host emits.
 ///
-/// `book_acquired` is written by the host's acquire pipeline in the same
-/// transaction as the library row once a source plugin's acquire handler
-/// returns; the source never publishes it. `edition_linked`,
-/// `edition_updated` and `holding_added` are written by the library model
-/// resolver in the same batch as the listing they describe, and
-/// `holding_removed` in the batch that deletes the holding (a scan no
-/// longer lists it, or its account was revoked or remapped).
-/// `holding_access_changed` is written by the resolver when the store
-/// starts or ends a holder's access to a listing it still holds.
-/// `edition_acquire_changed` is written with an edition's acquire state
-/// when it moves to anything other than acquired (queued, in progress,
-/// failed); becoming acquired publishes `book_acquired` instead.
-/// `ingest_batch_finished` is written when an upload or storage intake
-/// batch reaches a final state.
-/// `wishlist_changed` is written when a wishlist entry is added or changes
-/// status, and `listening_synced` when a listening sync changed what someone
-/// has started or finished. `playback_started` is written when someone
-/// opens a play session in the built-in player, `playback_progress` when a
-/// session closes or progress is set outright, and `playback_finished`
-/// when a listener reaches the end of an edition. Plugins consume these
-/// types but cannot declare them under `[[events.producers]]`.
-pub const HOST_EVENT_TYPES: [&str; 13] = [
+/// Each type is one fact:
+///
+/// - `book_queued`, `book_download_started`, `book_acquired`,
+///   `book_acquire_failed` and `book_acquire_reset` follow an edition's
+///   acquire state, each written with it. `book_acquired` is written by the
+///   host once a source plugin's acquire handler returns, or when an upload
+///   is stored; the source never publishes it.
+/// - `edition_linked`, `edition_updated` and `holding_added` are written by
+///   the library model resolver in the same batch as the listing they
+///   describe, `holding_removed` in the batch that deletes the holding (a
+///   scan no longer lists it, or its account was revoked or remapped), and
+///   `holding_access_ended` and `holding_access_restored` when a store ends
+///   or renews a holder's access to a listing it still holds.
+/// - `ingest_batch_finished` is written when an upload or storage intake
+///   batch reaches a final state.
+/// - `wishlist_added`, `wishlist_updated`, `wishlist_removed`,
+///   `follow_added`, `follow_updated` and `follow_removed` report a
+///   patron's wishlist and the series and people they follow.
+/// - `progress_started`, `progress_updated` and `progress_finished` report
+///   how far a patron got in an edition or that they finished a work, and
+///   `progress_synced` that a listening sync changed what someone has
+///   started or finished.
+/// - `reading_status_changed`, `rating_saved`, `rating_removed`,
+///   `review_saved` and `review_removed` report a patron's shelf, ratings
+///   and review of a work.
+///
+/// Plugins consume these types but cannot declare them under
+/// `[[events.producers]]`.
+pub const HOST_EVENT_TYPES: [&str; 27] = [
+    "book_queued",
+    "book_download_started",
     "book_acquired",
-    "edition_acquire_changed",
+    "book_acquire_failed",
+    "book_acquire_reset",
     "edition_linked",
     "edition_updated",
     "holding_added",
     "holding_removed",
-    "holding_access_changed",
+    "holding_access_ended",
+    "holding_access_restored",
     "ingest_batch_finished",
-    "wishlist_changed",
-    "listening_synced",
-    "playback_started",
-    "playback_progress",
-    "playback_finished",
+    "wishlist_added",
+    "wishlist_updated",
+    "wishlist_removed",
+    "follow_added",
+    "follow_updated",
+    "follow_removed",
+    "progress_started",
+    "progress_updated",
+    "progress_finished",
+    "progress_synced",
+    "reading_status_changed",
+    "rating_saved",
+    "rating_removed",
+    "review_saved",
+    "review_removed",
 ];
 
 /// True when `event_type` is in [`HOST_EVENT_TYPES`].

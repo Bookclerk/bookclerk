@@ -1088,6 +1088,8 @@ mod cron_fires_tests;
 #[cfg(test)]
 mod enrollment_tests;
 #[cfg(test)]
+mod host_event_tests;
+#[cfg(test)]
 mod instance_tests;
 #[cfg(test)]
 mod job_routing_tests;

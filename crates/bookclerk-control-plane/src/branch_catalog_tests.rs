@@ -542,7 +542,7 @@ async fn stopping_sharing_or_leaving_removes_the_branchs_holdings() {
 /// `holding_removed` events published so far.
 async fn removed_events(store: &LibraryStore) -> usize {
     crate::entities::domain_events::Entity::find()
-        .filter(crate::entities::domain_events::Column::EventType.eq(crate::store::HOLDING_REMOVED))
+        .filter(crate::entities::domain_events::Column::EventType.eq(crate::HOLDING_REMOVED))
         .count(store.db())
         .await
         .unwrap()

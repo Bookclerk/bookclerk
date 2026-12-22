@@ -337,8 +337,8 @@ pub enum Event {
         holder: Holder,
     },
     /// The store started or ended a holder's access to a listing it still
-    /// holds (`holding_access_changed`), such as a membership title
-    /// leaving the catalog.
+    /// holds (`holding_access_restored`, `holding_access_ended`), such as a
+    /// membership title leaving the catalog.
     HoldingAccessChanged {
         /// The listing.
         listing_id: String,
@@ -357,7 +357,10 @@ impl Event {
             Self::EditionLinked { .. } => "edition_linked",
             Self::EditionUpdated { .. } => "edition_updated",
             Self::HoldingAdded { .. } => "holding_added",
-            Self::HoldingAccessChanged { .. } => "holding_access_changed",
+            Self::HoldingAccessChanged { access, .. } => match access {
+                HoldingAccess::Available => "holding_access_restored",
+                HoldingAccess::Ended => "holding_access_ended",
+            },
         }
     }
 }

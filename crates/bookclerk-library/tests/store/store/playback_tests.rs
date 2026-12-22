@@ -133,7 +133,7 @@ async fn a_session_moves_progress_and_finishes_the_work_under_every_profile() {
         let store = memory(profile).await.into_store();
         let (user, edition, work) = listener(&store, "B0PLAY0001").await;
         assert!(store
-            .playback_progress(user, &edition)
+            .edition_progress(user, &edition)
             .await
             .unwrap()
             .is_none());
@@ -235,7 +235,7 @@ async fn a_session_moves_progress_and_finishes_the_work_under_every_profile() {
         }
         assert_eq!(
             store
-                .playback_progress(user, &edition)
+                .edition_progress(user, &edition)
                 .await
                 .unwrap()
                 .unwrap()
@@ -247,7 +247,7 @@ async fn a_session_moves_progress_and_finishes_the_work_under_every_profile() {
         let again = open(&store, user, &edition).await;
         assert_eq!(again.start_position, PlaybackMs::ZERO, "{name}");
         let restarted = store
-            .playback_progress(user, &edition)
+            .edition_progress(user, &edition)
             .await
             .unwrap()
             .unwrap();
@@ -320,10 +320,7 @@ async fn overlapping_reports_add_up_and_a_late_one_finishes_nothing_under_every_
             .await
             .unwrap()
             .unwrap();
-        store
-            .delete_playback_progress(user, &edition)
-            .await
-            .unwrap();
+        store.delete_edition_progress(user, &edition).await.unwrap();
         assert!(
             store
                 .sync_playback_session(&read_once, Some(&work), &report(3_599_000, 0, false))
@@ -334,7 +331,7 @@ async fn overlapping_reports_add_up_and_a_late_one_finishes_nothing_under_every_
         );
         assert!(
             store
-                .playback_progress(user, &edition)
+                .edition_progress(user, &edition)
                 .await
                 .unwrap()
                 .is_none(),
@@ -377,18 +374,15 @@ async fn the_finished_rule_in_sql_matches_reaches_end_under_every_profile() {
         let store = memory(profile).await.into_store();
         let (user, edition, _work) = listener(&store, "B0PLAY0009").await;
         for &(position, duration) in cases {
-            store
-                .delete_playback_progress(user, &edition)
-                .await
-                .unwrap();
+            store.delete_edition_progress(user, &edition).await.unwrap();
             // The runtime goes in first, so the finishing edit decides
             // from the row's runtime alone.
             let runtime = store
-                .set_playback_progress(
+                .set_edition_progress(
                     user,
                     &edition,
                     None,
-                    &PlaybackProgressEdit {
+                    &EditionProgressEdit {
                         position: Some(PlaybackMs::ZERO),
                         duration: Some(ms(duration)),
                         finished: None,
@@ -398,11 +392,11 @@ async fn the_finished_rule_in_sql_matches_reaches_end_under_every_profile() {
                 .unwrap();
             assert!(!runtime.became_finished, "{name}: {duration} at 0");
             let change = store
-                .set_playback_progress(
+                .set_edition_progress(
                     user,
                     &edition,
                     None,
-                    &PlaybackProgressEdit {
+                    &EditionProgressEdit {
                         position: Some(ms(position)),
                         duration: None,
                         finished: None,
@@ -521,11 +515,11 @@ async fn progress_is_set_and_forgotten_outright_under_every_profile() {
         let (user, edition, work) = listener(&store, "B0PLAY0002").await;
         let hour = ms(3_600_000);
         let set = store
-            .set_playback_progress(
+            .set_edition_progress(
                 user,
                 &edition,
                 Some(&work),
-                &PlaybackProgressEdit {
+                &EditionProgressEdit {
                     position: Some(ms(120_000)),
                     duration: Some(hour),
                     finished: None,
@@ -538,11 +532,11 @@ async fn progress_is_set_and_forgotten_outright_under_every_profile() {
         let heard = evidence(&store).await;
 
         let marked = store
-            .set_playback_progress(
+            .set_edition_progress(
                 user,
                 &edition,
                 Some(&work),
-                &PlaybackProgressEdit {
+                &EditionProgressEdit {
                     position: None,
                     duration: None,
                     finished: Some(true),
@@ -568,11 +562,11 @@ async fn progress_is_set_and_forgotten_outright_under_every_profile() {
         );
 
         let cleared = store
-            .set_playback_progress(
+            .set_edition_progress(
                 user,
                 &edition,
                 Some(&work),
-                &PlaybackProgressEdit {
+                &EditionProgressEdit {
                     position: Some(PlaybackMs::ZERO),
                     duration: None,
                     finished: Some(false),
@@ -584,11 +578,11 @@ async fn progress_is_set_and_forgotten_outright_under_every_profile() {
         assert!(!cleared.became_finished, "{name}");
 
         let by_position = store
-            .set_playback_progress(
+            .set_edition_progress(
                 user,
                 &edition,
                 None,
-                &PlaybackProgressEdit {
+                &EditionProgressEdit {
                     position: Some(ms(3_599_000)),
                     duration: None,
                     finished: None,
@@ -598,16 +592,10 @@ async fn progress_is_set_and_forgotten_outright_under_every_profile() {
             .unwrap();
         assert!(by_position.became_finished, "{name}");
 
+        assert!(store.delete_edition_progress(user, &edition).await.unwrap());
+        assert!(!store.delete_edition_progress(user, &edition).await.unwrap());
         assert!(store
-            .delete_playback_progress(user, &edition)
-            .await
-            .unwrap());
-        assert!(!store
-            .delete_playback_progress(user, &edition)
-            .await
-            .unwrap());
-        assert!(store
-            .playback_progress(user, &edition)
+            .edition_progress(user, &edition)
             .await
             .unwrap()
             .is_none());
@@ -644,11 +632,11 @@ async fn progress_pages_most_recent_first_under_every_profile() {
             let position = u64::try_from(index).unwrap() * 1000 + 1000;
             for person in [user, other] {
                 store
-                    .set_playback_progress(
+                    .set_edition_progress(
                         person,
                         edition,
                         None,
-                        &PlaybackProgressEdit {
+                        &EditionProgressEdit {
                             position: Some(ms(position)),
                             duration: None,
                             // The second edition is finished for Riley.
@@ -662,21 +650,21 @@ async fn progress_pages_most_recent_first_under_every_profile() {
             tokio::time::sleep(std::time::Duration::from_millis(3)).await;
         }
         let (page, next) = store
-            .list_playback_progress(user, false, None, 2)
+            .list_edition_progress(user, false, None, 2)
             .await
             .unwrap();
         let ids: Vec<&str> = page.iter().map(|p| p.edition_id.as_str()).collect();
         assert_eq!(ids, [editions[3].as_str(), editions[2].as_str()], "{name}");
         let next = next.expect("a third unfinished edition remains");
         let (page, next) = store
-            .list_playback_progress(user, false, Some(&next), 2)
+            .list_edition_progress(user, false, Some(&next), 2)
             .await
             .unwrap();
         let ids: Vec<&str> = page.iter().map(|p| p.edition_id.as_str()).collect();
         assert_eq!(ids, [editions[0].as_str()], "{name}");
         assert!(next.is_none(), "{name}");
         let (all, next) = store
-            .list_playback_progress(user, true, None, 10)
+            .list_edition_progress(user, true, None, 10)
             .await
             .unwrap();
         assert_eq!(all.len(), 4, "{name}");
@@ -780,7 +768,7 @@ async fn a_deleted_person_leaves_no_listening_state() {
         .unwrap();
     store.delete_user(user).await.unwrap();
     assert!(store
-        .playback_progress(user, &edition)
+        .edition_progress(user, &edition)
         .await
         .unwrap()
         .is_none());
@@ -813,11 +801,11 @@ async fn lists_read_whole_when_a_reply_holds_one_row() {
     }
     for edition in &editions {
         store
-            .set_playback_progress(
+            .set_edition_progress(
                 user,
                 edition,
                 None,
-                &PlaybackProgressEdit {
+                &EditionProgressEdit {
                     position: Some(ms(1000)),
                     duration: None,
                     finished: Some(false),
@@ -841,14 +829,14 @@ async fn lists_read_whole_when_a_reply_holds_one_row() {
 
     let newest_first: Vec<&str> = editions.iter().rev().map(String::as_str).collect();
     let (page, next) = store
-        .list_playback_progress(user, false, None, 3)
+        .list_edition_progress(user, false, None, 3)
         .await
         .unwrap();
     let ids: Vec<&str> = page.iter().map(|p| p.edition_id.as_str()).collect();
     assert_eq!(ids, newest_first[..3]);
     let next = next.expect("a fourth edition remains");
     let (page, next) = store
-        .list_playback_progress(user, false, Some(&next), 3)
+        .list_edition_progress(user, false, Some(&next), 3)
         .await
         .unwrap();
     let ids: Vec<&str> = page.iter().map(|p| p.edition_id.as_str()).collect();
@@ -1022,7 +1010,7 @@ async fn a_position_keeps_the_language_it_was_measured_in_under_every_profile() 
             .unwrap()
             .unwrap();
         let kept = store
-            .playback_progress(user, &edition)
+            .edition_progress(user, &edition)
             .await
             .unwrap()
             .unwrap();
@@ -1035,7 +1023,7 @@ async fn a_position_keeps_the_language_it_was_measured_in_under_every_profile() 
         assert_eq!(spanish.start_position, ms(540_000), "{name}");
         assert_eq!(spanish.position, ms(540_000), "{name}");
         let stored = store
-            .playback_progress(user, &edition)
+            .edition_progress(user, &edition)
             .await
             .unwrap()
             .unwrap();
@@ -1116,7 +1104,7 @@ async fn an_unlabelled_place_is_kept_from_a_language_only_looked_at_under_every_
             .unwrap()
             .unwrap();
         let kept = store
-            .playback_progress(user, &edition)
+            .edition_progress(user, &edition)
             .await
             .unwrap()
             .unwrap();
@@ -1129,7 +1117,7 @@ async fn an_unlabelled_place_is_kept_from_a_language_only_looked_at_under_every_
             .await
             .unwrap();
         let labelled = store
-            .playback_progress(user, &edition)
+            .edition_progress(user, &edition)
             .await
             .unwrap()
             .unwrap();
@@ -1141,7 +1129,7 @@ async fn an_unlabelled_place_is_kept_from_a_language_only_looked_at_under_every_
             .unwrap()
             .unwrap();
         let kept = store
-            .playback_progress(user, &edition)
+            .edition_progress(user, &edition)
             .await
             .unwrap()
             .unwrap();

@@ -1,6 +1,8 @@
 # ADR: Playback is a host feature with one core
 
 - **Status:** Accepted (decisions made with the maintainer on 2026-11-19).
+  Amended 2026-12-22: the events and the progress table have names that fit
+  every kind of book ([Host event names](host-event-names.md)).
   Decisions 1 to 8 are built (8 in the [player API ADR](player-api.md));
   9 is planned
 - **Date:** 2026-11-19
@@ -46,7 +48,7 @@ HTTP handling or routes a plugin was not designed around.
 
 Everything a player needs comes from one core:
 
-- the tables `playback_progress`, `playback_sessions` and `bookmarks`;
+- the tables `edition_progress`, `playback_sessions` and `bookmarks`;
 - the routes under `/api/playback` and `/api/library/editions/{id}`;
 - one stream route that serves an edition file by `Range`;
 - three host events and one live topic.
@@ -58,7 +60,7 @@ files of its own.
 
 ### 3. Progress belongs to a patron and an edition
 
-`playback_progress` is keyed `(user_id, edition_id)`. An abridged and an
+`edition_progress` is keyed `(user_id, edition_id)`. An abridged and an
 unabridged recording, or two narrators, are different editions with
 different timelines, so a position in one means nothing in the other.
 
@@ -73,7 +75,7 @@ Opening a finished edition again starts it over and clears
 the edition's flag; the work stays finished.
 
 `listening_progress` is unchanged. It holds what other servers report,
-per provider; `playback_progress` holds what Bookclerk's own players
+per provider; `edition_progress` holds what Bookclerk's own players
 report.
 
 ### 4. One check decides who may play what
@@ -128,9 +130,9 @@ The host publishes, best effort after the write:
 
 | Event | When |
 | --- | --- |
-| `playback_started` | A session opens |
-| `playback_progress` | A session closes, or progress is set outright |
-| `playback_finished` | A listener reaches the end of an edition |
+| `progress_started` | A session opens |
+| `progress_updated` | A session closes, or progress is set outright |
+| `progress_finished` | A listener reaches the end of an edition |
 
 They are host event types: a plugin can consume them and cannot produce
 them. The `playback` live topic moves on a session opening or closing, a

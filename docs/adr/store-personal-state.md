@@ -14,7 +14,8 @@
   title the store holds none for and the products of one work merge
   together (decision 3), a store can stop a batch part-way
   (decision 12), and a book's sync waits for the branch that keeps the
-  sign-in (decision 7).
+  sign-in (decision 7). Also amended 2026-12-22: a patron's change is
+  carried by an event and a job (decision 7).
 - **Date:** 2026-12-16
 - **Related:** [State that follows the person](person-state.md),
   [Library catalog network](library-catalog-network.md),
@@ -62,7 +63,7 @@ Constraints:
    (`store_personal_baseline`). A side that differs from that baseline
    changed; when only one side changed its value wins, and when both
    changed the newer timestamp wins, Bookclerk on a tie. Bookclerk dates
-   each field by its own change time (`playback_progress.position_changed_at`,
+   each field by its own change time (`edition_progress.position_changed_at`,
    `user_title_state.finished_changed_at` and `ratings_changed_at`,
    `user_reviews.changed_at`), so an edit of another field never makes an
    older rating look newer. A pulled value keeps the store's change time
@@ -94,7 +95,7 @@ Constraints:
    made again with it), and the merge adds
    the cut intro to a position it sends and takes it off one it pulls. A
    position keeps the cut of the copy it was measured on
-   (`playback_progress`, `playback_sessions`), and it is that cut the
+   (`edition_progress`, `playback_sessions`), and it is that cut the
    merge uses, since two destinations may hold differently trimmed audio;
    a person with no position yet gets the first destination's. When a
    copy with another cut replaces the one it was measured on, or is
@@ -138,10 +139,15 @@ Constraints:
    playback (a run still going when the session opens no longer pulls
    the position, which keeps its old baseline for the next run). Runs of one account never overlap (one lock per account,
    shared by scans and these syncs), and a run re-checks the switch and
-   the review's consent before it writes. The sync runs on a
-   node whose registry holds the storefront; elsewhere the next scan
-   carries it. Pending syncs live in memory, so a restart loses them and
-   the next scan catches up. When another branch keeps the account's
+   the review's consent before it writes. A patron's
+   change reaches the sync as a [reading event](../plugins/abi.md#reading-events)
+   whose `origin` is `patron`: the library-wide consumer `host:store-sync`
+   queues one `personal_sync` job per account, which requires the
+   storefront's instance and so runs on a node that has it, survives a
+   restart and retries. A change a store, an import or a linked library
+   made is left to the next scan, so nothing echoes. The syncs while a
+   book plays, and before it opens, stay in memory on the node that plays
+   it. When another branch keeps the account's
    sign-in and it has expired, the host asks that branch to refresh it
    and runs the book's sync again after 2, 5 and 20 minutes; the first
    run that finds a fresh sign-in ends the wait.

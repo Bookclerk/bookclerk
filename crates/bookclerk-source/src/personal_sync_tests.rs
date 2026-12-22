@@ -566,13 +566,13 @@ async fn listen_to(library: &LibraryStore, user: i64, ms: u64) {
         .personal_sync_titles("audible", "riley-acct", user, None)
         .await
         .unwrap()[0];
-    let edit = bookclerk_library::PlaybackProgressEdit {
+    let edit = bookclerk_library::EditionProgressEdit {
         position: Some(bookclerk_library::PlaybackMs::new(ms).unwrap()),
         duration: Some(bookclerk_library::PlaybackMs::new(36_020_000).unwrap()),
         finished: Some(false),
     };
     library
-        .set_playback_progress(user, &title.edition_id, None, &edit)
+        .set_edition_progress(user, &title.edition_id, None, &edit)
         .await
         .unwrap();
 }

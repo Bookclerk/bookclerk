@@ -90,11 +90,11 @@ async fn progress_crosses_once_and_does_not_echo_under_every_profile() {
         assert!(lib.bind_person_link("node:n1", l_user).await.unwrap());
 
         branch
-            .set_playback_progress(
+            .set_edition_progress(
                 b_user,
                 &b_edition,
                 Some(&b_work),
-                &PlaybackProgressEdit {
+                &EditionProgressEdit {
                     position: Some(ms(120_000)),
                     duration: None,
                     finished: Some(false),
@@ -150,7 +150,7 @@ async fn progress_crosses_once_and_does_not_echo_under_every_profile() {
             "{name}"
         );
         let progress = lib
-            .playback_progress(l_user, &l_edition)
+            .edition_progress(l_user, &l_edition)
             .await
             .unwrap()
             .expect("progress applied");
@@ -162,11 +162,11 @@ async fn progress_crosses_once_and_does_not_echo_under_every_profile() {
         assert!(echo.records.is_empty(), "{name}: {echo:?}");
 
         // A later change on the library goes back to the branch.
-        lib.set_playback_progress(
+        lib.set_edition_progress(
             l_user,
             &l_edition,
             None,
-            &PlaybackProgressEdit {
+            &EditionProgressEdit {
                 position: Some(ms(240_000)),
                 duration: None,
                 finished: None,
@@ -185,7 +185,7 @@ async fn progress_crosses_once_and_does_not_echo_under_every_profile() {
             .await
             .unwrap();
         let moved = branch
-            .playback_progress(b_user, &b_edition)
+            .edition_progress(b_user, &b_edition)
             .await
             .unwrap()
             .unwrap();
@@ -411,11 +411,11 @@ async fn follows_and_their_removal_cross_under_every_profile() {
             .await
             .unwrap());
         branch
-            .set_playback_progress(
+            .set_edition_progress(
                 b_user,
                 &b_edition,
                 Some(&b_work),
-                &PlaybackProgressEdit {
+                &EditionProgressEdit {
                     position: Some(ms(1_000)),
                     duration: None,
                     finished: Some(true),
@@ -545,13 +545,13 @@ async fn a_pass_pages_past_records_that_wait_for_their_book() {
     // so the next pass reaches the one that lands.
     assert_eq!(lib.apply_pending_person_records(None).await.unwrap(), 0);
     assert!(lib
-        .playback_progress(l_user, &l_edition)
+        .edition_progress(l_user, &l_edition)
         .await
         .unwrap()
         .is_none());
     assert_eq!(lib.apply_pending_person_records(None).await.unwrap(), 1);
     let landed = lib
-        .playback_progress(l_user, &l_edition)
+        .edition_progress(l_user, &l_edition)
         .await
         .unwrap()
         .unwrap();
@@ -613,7 +613,7 @@ async fn an_unknown_book_waits_and_a_catalog_id_is_matched_first() {
         .is_err());
     assert_eq!(lib.apply_pending_person_records(None).await.unwrap(), 1);
     let progress = lib
-        .playback_progress(l_user, &l_edition)
+        .edition_progress(l_user, &l_edition)
         .await
         .unwrap()
         .unwrap();
@@ -655,19 +655,19 @@ async fn marker(store: &LibraryStore, user: i64, local_ref: &str) -> Vec<(String
 async fn a_write_during_a_pass_keeps_its_marker() {
     let (lib, user, edition, _) = library(Profile::FirstParty, "B0PERSON07").await;
     lib.bind_person_link("node:n1", user).await.unwrap();
-    let edit = |position| PlaybackProgressEdit {
+    let edit = |position| EditionProgressEdit {
         position: Some(ms(position)),
         duration: None,
         finished: None,
     };
-    lib.set_playback_progress(user, &edition, None, &edit(1_000))
+    lib.set_edition_progress(user, &edition, None, &edit(1_000))
         .await
         .unwrap();
     let first = marker(&lib, user, &edition).await;
     assert_eq!(first.len(), 1, "{first:?}");
     // A second write gives the one marker a new token, so a pass that
     // read the first deletes nothing.
-    lib.set_playback_progress(user, &edition, None, &edit(2_000))
+    lib.set_edition_progress(user, &edition, None, &edit(2_000))
         .await
         .unwrap();
     let second = marker(&lib, user, &edition).await;
@@ -705,7 +705,7 @@ async fn a_local_write_and_a_received_record_settle_by_time() {
         let edition = edition.clone();
         let lib = lib.clone();
         async move {
-            lib.playback_progress(user, &edition)
+            lib.edition_progress(user, &edition)
                 .await
                 .unwrap()
                 .map(|p| p.position.get())
@@ -734,11 +734,11 @@ async fn a_local_write_and_a_received_record_settle_by_time() {
             }),
         },
     };
-    lib.set_playback_progress(
+    lib.set_edition_progress(
         user,
         &edition,
         None,
-        &PlaybackProgressEdit {
+        &EditionProgressEdit {
             position: Some(ms(7_000)),
             duration: None,
             finished: None,
@@ -757,11 +757,11 @@ async fn a_local_write_and_a_received_record_settle_by_time() {
 
     // A newer record received while a local write is not yet a record
     // waits for it; the record then wins as the newer of the two.
-    lib.set_playback_progress(
+    lib.set_edition_progress(
         user,
         &edition,
         None,
-        &PlaybackProgressEdit {
+        &EditionProgressEdit {
             position: Some(ms(8_000)),
             duration: None,
             finished: None,
@@ -963,11 +963,11 @@ async fn a_position_waits_while_the_edition_length_is_unknown() {
         .unwrap();
     lib.bind_person_link("node:n1", l_user).await.unwrap();
     branch
-        .set_playback_progress(
+        .set_edition_progress(
             b_user,
             &b_edition,
             Some(&b_work),
-            &PlaybackProgressEdit {
+            &EditionProgressEdit {
                 position: Some(ms(120_000)),
                 duration: None,
                 finished: Some(false),
@@ -989,7 +989,7 @@ async fn a_position_waits_while_the_edition_length_is_unknown() {
         .unwrap();
     assert_eq!(lib.apply_pending_person_records(None).await.unwrap(), 0);
     assert!(lib
-        .playback_progress(l_user, &l_edition)
+        .edition_progress(l_user, &l_edition)
         .await
         .unwrap()
         .is_none());
@@ -1004,7 +1004,7 @@ async fn a_position_waits_while_the_edition_length_is_unknown() {
     lib.upsert_book(&book).await.unwrap();
     assert_eq!(lib.apply_pending_person_records(None).await.unwrap(), 1);
     assert!(lib
-        .playback_progress(l_user, &l_edition)
+        .edition_progress(l_user, &l_edition)
         .await
         .unwrap()
         .is_some());
@@ -1152,11 +1152,11 @@ async fn an_imported_finish_keeps_the_ratings_that_came_with_it() {
         .unwrap();
     lib.bind_person_link("node:n1", l_user).await.unwrap();
     branch
-        .set_playback_progress(
+        .set_edition_progress(
             b_user,
             &b_edition,
             Some(&b_work),
-            &PlaybackProgressEdit {
+            &EditionProgressEdit {
                 position: Some(ms(36_000_000)),
                 duration: Some(ms(36_000_000)),
                 finished: Some(true),
@@ -1192,7 +1192,7 @@ async fn an_imported_finish_keeps_the_ratings_that_came_with_it() {
         .unwrap();
     lib.apply_pending_person_records(None).await.unwrap();
     assert!(lib
-        .playback_progress(l_user, &l_edition)
+        .edition_progress(l_user, &l_edition)
         .await
         .unwrap()
         .is_some_and(|p| p.is_finished));
@@ -1221,11 +1221,11 @@ async fn sent_progress(
     position_ms: u64,
 ) -> PersonRecord {
     branch
-        .set_playback_progress(
+        .set_edition_progress(
             user,
             edition,
             None,
-            &PlaybackProgressEdit {
+            &EditionProgressEdit {
                 position: Some(ms(position_ms)),
                 duration: None,
                 finished: Some(false),
@@ -1287,11 +1287,11 @@ async fn a_local_write_after_the_pass_read_its_markers_is_not_overwritten() {
         // The pass reads the markers (none), then the person seeks here
         // before the record is written.
         let marked = lib.marked_rows(None).await.unwrap();
-        lib.set_playback_progress(
+        lib.set_edition_progress(
             l_user,
             &l_edition,
             None,
-            &PlaybackProgressEdit {
+            &EditionProgressEdit {
                 position: Some(ms(50_000)),
                 duration: None,
                 finished: None,
@@ -1307,7 +1307,7 @@ async fn a_local_write_after_the_pass_read_its_markers_is_not_overwritten() {
             .unwrap();
         assert_eq!(written, 0, "{name}");
         let progress = lib
-            .playback_progress(l_user, &l_edition)
+            .edition_progress(l_user, &l_edition)
             .await
             .unwrap()
             .unwrap();
@@ -1352,7 +1352,7 @@ async fn leaving_takes_back_a_write_whose_newer_record_was_not_carried() {
         .unwrap();
         assert_eq!(lib.apply_pending_person_records(None).await.unwrap(), 0);
         let progress = lib
-            .playback_progress(l_user, &l_edition)
+            .edition_progress(l_user, &l_edition)
             .await
             .unwrap()
             .unwrap();
@@ -1360,7 +1360,7 @@ async fn leaving_takes_back_a_write_whose_newer_record_was_not_carried() {
         // Leaving still finds what the link wrote, and takes it back.
         lib.forget_person_link("node:n1").await.unwrap();
         assert!(
-            lib.playback_progress(l_user, &l_edition)
+            lib.edition_progress(l_user, &l_edition)
                 .await
                 .unwrap()
                 .is_none(),
@@ -1380,11 +1380,11 @@ async fn leaving_returns_a_held_record_to_the_local_write_it_waited_on() {
             .await
             .unwrap();
         lib.bind_person_link("node:n1", l_user).await.unwrap();
-        lib.set_playback_progress(
+        lib.set_edition_progress(
             l_user,
             &l_edition,
             None,
-            &PlaybackProgressEdit {
+            &EditionProgressEdit {
                 position: Some(ms(50_000)),
                 duration: None,
                 finished: None,
@@ -1404,7 +1404,7 @@ async fn leaving_returns_a_held_record_to_the_local_write_it_waited_on() {
         assert_eq!(lib.apply_pending_person_records(None).await.unwrap(), 0);
         lib.forget_person_link("node:n1").await.unwrap();
         let progress = lib
-            .playback_progress(l_user, &l_edition)
+            .edition_progress(l_user, &l_edition)
             .await
             .unwrap()
             .unwrap();
@@ -1433,7 +1433,7 @@ async fn removals_are_swept_after_their_keep_time_under_every_profile() {
             .unwrap();
         sent_progress(&branch, b_user, &b_edition, 120_000).await;
         branch
-            .delete_playback_progress(b_user, &b_edition)
+            .delete_edition_progress(b_user, &b_edition)
             .await
             .unwrap();
         outgoing(&branch, "lib-b", "library:lib-l").await;
@@ -1850,7 +1850,7 @@ async fn leaving_keeps_a_row_a_newer_record_of_another_key_wrote() {
         // Leaving the first link does not take back the second's write.
         lib.forget_person_link("node:n1").await.unwrap();
         let progress = lib
-            .playback_progress(l_user, &l_edition)
+            .edition_progress(l_user, &l_edition)
             .await
             .unwrap()
             .unwrap();
@@ -1899,7 +1899,7 @@ async fn an_idle_card_link_is_let_go_and_keeps_what_it_brought_under_every_profi
         );
         // What the card brought stays.
         let progress = lib
-            .playback_progress(l_user, &l_edition)
+            .edition_progress(l_user, &l_edition)
             .await
             .unwrap()
             .unwrap();
@@ -2236,14 +2236,14 @@ async fn a_position_carries_its_language_under_every_profile() {
     for profile in Profile::ALL {
         let name = profile.name();
         let (branch, lib) = linked(profile, "B0PERSON43").await;
-        let place = |position, duration| PlaybackProgressEdit {
+        let place = |position, duration| EditionProgressEdit {
             position: Some(ms(position)),
             duration,
             finished: Some(false),
         };
         // The library was on another language's timeline.
         lib.0
-            .set_playback_progress(lib.1, &lib.2, None, &place(5_000, Some(ms(36_000_000))))
+            .set_edition_progress(lib.1, &lib.2, None, &place(5_000, Some(ms(36_000_000))))
             .await
             .unwrap();
         lib.0
@@ -2255,7 +2255,7 @@ async fn a_position_carries_its_language_under_every_profile() {
         cross(&branch, &lib).await;
         let copied = lib
             .0
-            .playback_progress(lib.1, &lib.2)
+            .edition_progress(lib.1, &lib.2)
             .await
             .unwrap()
             .unwrap();
@@ -2266,7 +2266,7 @@ async fn a_position_carries_its_language_under_every_profile() {
         cross(&branch, &lib).await;
         let copied = lib
             .0
-            .playback_progress(lib.1, &lib.2)
+            .edition_progress(lib.1, &lib.2)
             .await
             .unwrap()
             .unwrap();
@@ -2280,7 +2280,7 @@ async fn set_language(side: &Side, language: &str) {
     side.0
         .db()
         .execute_unprepared(&format!(
-            "UPDATE playback_progress SET language = '{language}' \
+            "UPDATE edition_progress SET language = '{language}' \
              WHERE user_id = {} AND edition_id = '{}'",
             side.1, side.2
         ))
@@ -2289,9 +2289,9 @@ async fn set_language(side: &Side, language: &str) {
 }
 
 /// Stores a new place measured in `language`.
-async fn set_language_of_a_new_place(side: &Side, edit: &PlaybackProgressEdit, language: &str) {
+async fn set_language_of_a_new_place(side: &Side, edit: &EditionProgressEdit, language: &str) {
     side.0
-        .set_playback_progress(side.1, &side.2, None, edit)
+        .set_edition_progress(side.1, &side.2, None, edit)
         .await
         .unwrap();
     set_language(side, language).await;
@@ -2303,11 +2303,11 @@ async fn a_waiting_finish_does_not_undo_a_newer_reading_status() {
     let (branch, lib) = linked(Profile::FirstParty, "B0PERSON44").await;
     branch
         .0
-        .set_playback_progress(
+        .set_edition_progress(
             branch.1,
             &branch.2,
             Some(&branch.3),
-            &PlaybackProgressEdit {
+            &EditionProgressEdit {
                 position: Some(ms(36_000_000)),
                 duration: Some(ms(36_000_000)),
                 finished: Some(true),
@@ -2369,7 +2369,7 @@ async fn a_waiting_finish_does_not_undo_a_newer_reading_status() {
     }
     assert!(lib
         .0
-        .playback_progress(lib.1, &lib.2)
+        .edition_progress(lib.1, &lib.2)
         .await
         .unwrap()
         .is_some_and(|p| p.is_finished));
@@ -2400,7 +2400,7 @@ async fn a_review_pulled_from_a_store_crosses_and_so_does_its_removal() {
         };
         let written = branch
             .0
-            .apply_personal_pull(branch.1, &titles[0], &pull)
+            .apply_personal_pull(branch.1, "audible", &titles[0], &pull)
             .await
             .unwrap();
         assert!(written.review, "{review:?}");
@@ -2419,7 +2419,7 @@ async fn a_place_in_another_language_does_not_claim_the_catalog_runtime() {
         .execute_unprepared("UPDATE expressions SET language = 'en'")
         .await
         .unwrap();
-    let place = PlaybackProgressEdit {
+    let place = EditionProgressEdit {
         position: Some(ms(120_000)),
         duration: None,
         finished: Some(false),

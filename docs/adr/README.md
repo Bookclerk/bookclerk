@@ -45,6 +45,8 @@ a later change supersedes one, its **Status** says so.
 - [Event delivery model](event-delivery-model.md): events fan out to
   every subscriber, jobs have one handler, and subscriptions follow
   deployments.
+- [Host event names](host-event-names.md): one event states one fact,
+  names fit every kind of book, and the host consumes its own events.
 - [Library catalog network](library-catalog-network.md): a branch of
   several libraries, what each library owns, and how libraries list and
   lend books.

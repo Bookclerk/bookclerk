@@ -5,7 +5,7 @@
 //! first-party user and a portal identity without a user can each follow.
 //! It names the series or person by the id it had when followed; a merge
 //! since is resolved when the follow is read. Each change publishes
-//! [`crate::FOLLOW_CHANGED`], which refreshes the person's Discover. The
+//! a follow event, which refreshes the person's Discover. The
 //! daemon's `follow_check` job reads every follow to notify about new
 //! titles and to keep wishing for a followed series' track.
 
@@ -381,6 +381,10 @@ impl LibraryStore {
                 .filter(|track| previous != Some(track.as_str()))
                 .map(|_| now.clone())
         };
+        let followed = match keeper {
+            Some(_) => crate::FOLLOW_UPDATED,
+            None => crate::FOLLOW_ADDED,
+        };
         let (created_at, backlog_since) = match keeper {
             None => {
                 // One host batch: the upsert (UPDATE, then INSERT OR IGNORE,
@@ -526,7 +530,7 @@ impl LibraryStore {
                 (created_at, backlog_since)
             }
         };
-        self.publish_follow_changed(&subject_key, choice.kind, &entity.id, true)
+        self.publish_follow_event(followed, &subject_key, choice.kind, &entity.id)
             .await;
         let backlog = wish_track
             .clone()
@@ -641,7 +645,7 @@ impl LibraryStore {
             self.note_person_change(markers).await?;
         }
         if removed > 0 {
-            self.publish_follow_changed(&subject_key, kind, &survivor, false)
+            self.publish_follow_event(crate::FOLLOW_REMOVED, &subject_key, kind, &survivor)
                 .await;
         }
         Ok(removed > 0)
@@ -1179,32 +1183,41 @@ impl LibraryStore {
         Ok(made)
     }
 
-    /// Publishes [`crate::FOLLOW_CHANGED`]. Best effort: the follow is
-    /// written, and Discover's daily refresh catches a missed event.
-    pub(crate) async fn publish_follow_changed(
+    /// Publishes a follow event ([`crate::FOLLOW_ADDED`],
+    /// [`crate::FOLLOW_UPDATED`] or [`crate::FOLLOW_REMOVED`]). Best
+    /// effort: the follow is written, and Discover's daily refresh catches
+    /// a missed event.
+    pub(crate) async fn publish_follow_event(
         &self,
+        event_type: &'static str,
         subject_key: &str,
         kind: FollowKind,
         id: &str,
-        following: bool,
     ) {
+        let name = match self.resolve_followed(kind, id).await {
+            Ok(entity) => entity.map(|e| e.name),
+            Err(err) => {
+                tracing::warn!(entity = %id, error = %err, "could not read what a follow names");
+                None
+            }
+        };
         let payload = serde_json::json!({
             "subjectKey": subject_key,
             "entityKind": kind.as_str(),
             "entityId": id,
-            "following": following,
+            "name": name,
         });
         let spec = crate::PublishDomainEventSpec {
-            event_type: crate::FOLLOW_CHANGED.into(),
+            event_type: event_type.into(),
             schema_version: 1,
             correlation_id: format!("{subject_key}:{}:{id}", kind.as_str()),
-            dedup_key: format!("{}:{}", crate::FOLLOW_CHANGED, Uuid::new_v4()),
+            dedup_key: format!("{event_type}:{}", Uuid::new_v4()),
             payload: payload.to_string(),
             ordering_key: subject_key.to_string(),
             ..crate::PublishDomainEventSpec::default()
         };
         if let Err(err) = self.publish_domain_event(spec).await {
-            tracing::warn!(subject = %subject_key, error = %err, "could not publish follow_changed");
+            tracing::warn!(subject = %subject_key, event = event_type, error = %err, "could not publish a follow event");
         }
     }
 }

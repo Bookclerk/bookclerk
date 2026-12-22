@@ -38,7 +38,7 @@ pub enum LiveTopic {
     /// dropped someone's shelves, or a role, a scope or a patron control
     /// changed what someone may see on them.
     Discover,
-    /// Listening progress and bookmarks (`playback_progress`, `bookmarks`):
+    /// Listening progress and bookmarks (`edition_progress`, `bookmarks`):
     /// someone started, stopped or finished an edition, or changed a
     /// bookmark. Position syncs while a session plays do not move it.
     Playback,

@@ -390,7 +390,7 @@ async fn sync_account(
                 pull.position = None;
             }
             written = library
-                .apply_personal_pull(user_id, title, &pull)
+                .apply_personal_pull(user_id, scope.plugin_key(), title, &pull)
                 .await
                 .map_err(library_error)?;
             if written.any() {
