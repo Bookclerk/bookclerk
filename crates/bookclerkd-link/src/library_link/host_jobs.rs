@@ -1404,14 +1404,16 @@ pub async fn outbox_copy(
 /// One stored file of a copy, in outbox `outbox`, as a copy offer lists
 /// it.
 fn outbox_file(file: control_plane::StoredCopyFile, outbox: usize) -> OutboxCopyFile {
-    let probe =
-        (file.bitrate_kbps.is_some() || file.lossless || file.source_store.is_some()).then(|| {
-            UploadProbe {
-                bitrate_kbps: file.bitrate_kbps,
-                lossless: file.lossless,
-                source_store: file.source_store.clone(),
-            }
-        });
+    let probe = (file.bitrate_kbps.is_some()
+        || file.lossless
+        || file.source_store.is_some()
+        || !file.streams.is_empty())
+    .then(|| UploadProbe {
+        bitrate_kbps: file.bitrate_kbps,
+        lossless: file.lossless,
+        source_store: file.source_store.clone(),
+        streams: file.streams.clone(),
+    });
     OutboxCopyFile {
         file: bookclerk_node_proto::CopyFile {
             name: file.name,
@@ -2747,6 +2749,7 @@ mod tests {
                     bitrate_kbps,
                     lossless,
                     source_store: None,
+                    streams: Vec::new(),
                 },
             ),
             track: Some(1),

@@ -42,6 +42,7 @@ async-trait.workspace = true
 bookclerk-db-exec = { workspace = true, features = ["test-support"] }
 bookclerk-library = { workspace = true, features = ["test-support"] }
 bookclerk-plugin-database-sqlite = { workspace = true, features = ["host-helpers"] }
+bookclerk-tags.workspace = true
 log = "0.4"
 regex.workspace = true
 rusqlite.workspace = true

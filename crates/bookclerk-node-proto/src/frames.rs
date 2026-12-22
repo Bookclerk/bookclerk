@@ -817,6 +817,13 @@ pub enum Body {
         marketplace: String,
         /// The listing's product id.
         product_id: String,
+        /// The languages the reader keeps, best first
+        /// ([`crate::copy_languages_problem`]): a library that wrote the
+        /// copy once per language lists the first of them it holds
+        /// instead of the language it plays. Empty (or absent) for the
+        /// copy as the library plays it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        languages: Vec<String>,
     },
     /// Library → reader: the copy may be downloaded.
     #[serde(rename = "copy.granted")]
@@ -1450,6 +1457,105 @@ pub struct UploadProbe {
     /// ([`crate::is_store_id`]), when the sender knows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_store: Option<String>,
+    /// The file's audio streams, in the order the container lists them, at
+    /// most [`MAX_PROBE_STREAMS`]; empty when the sender recorded none (a
+    /// probe from before streams were recorded, or an older sender).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub streams: Vec<ProbeStream>,
+}
+
+/// Most streams an [`UploadProbe`] may list: the tag reader's own limit.
+pub const MAX_PROBE_STREAMS: usize = 32;
+
+/// Longest [`ProbeStream::language`], in bytes: a BCP 47 tag of the
+/// length the tag reader keeps.
+pub const MAX_PROBE_LANGUAGE_BYTES: usize = 35;
+
+/// Longest [`ProbeStream::role`] or [`ProbeStream::codec`] name, in bytes.
+pub const MAX_PROBE_NAME_BYTES: usize = 16;
+
+/// Longest running time a [`ProbeStream`] may state, in milliseconds
+/// (1,000 hours): above any audiobook.
+pub const MAX_PROBE_DURATION_MS: u64 = 1_000 * 60 * 60 * 1_000;
+
+/// One audio stream of a probed file, as the sender's probe recorded it
+/// ([`UploadProbe::streams`]).
+///
+/// Like the rest of the probe it is the sender's word, used only to choose
+/// between copies; the receiver probes what it stores. Names the receiver
+/// does not know (a role or codec added later) are kept as stated and read
+/// as unknown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProbeStream {
+    /// The container's own id for the stream (an MP4 track id, an Ogg
+    /// serial number, a Matroska track number; 0 for a container with one
+    /// stream); distinct within the file.
+    pub track: u32,
+    /// The stream's language as a code of ASCII letters, digits and `-`
+    /// (`en`, `es-MX`), at most [`MAX_PROBE_LANGUAGE_BYTES`]; absent when
+    /// the file says none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    /// What the stream is to a listener: `main`, `dub`, `commentary`,
+    /// `description` or `other` (a lowercase name of at most
+    /// [`MAX_PROBE_NAME_BYTES`]).
+    pub role: String,
+    /// True for the one stream a player without a track picker plays.
+    #[serde(default)]
+    pub default: bool,
+    /// The audio encoding (`aac`, `opus`, ...), a lowercase name of at most
+    /// [`MAX_PROBE_NAME_BYTES`]; absent when the probe named none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codec: Option<String>,
+    /// The stream's own average bitrate in kilobits per second, 1 to
+    /// [`MAX_PROBE_BITRATE_KBPS`]; absent when the file states none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bitrate_kbps: Option<u32>,
+    /// The stream's running time in milliseconds, 1 to
+    /// [`MAX_PROBE_DURATION_MS`]; absent when the file states none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+}
+
+/// True for a role or codec name: 1 to [`MAX_PROBE_NAME_BYTES`] lowercase
+/// ASCII letters and digits, with `_` after the first.
+fn is_probe_name(name: &str) -> bool {
+    name.len() <= MAX_PROBE_NAME_BYTES
+        && name.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// True for a stream language: 1 to [`MAX_PROBE_LANGUAGE_BYTES`] ASCII
+/// letters, digits and `-`, starting with a letter.
+#[must_use]
+pub fn is_probe_language(language: &str) -> bool {
+    language.len() <= MAX_PROBE_LANGUAGE_BYTES
+        && language
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic())
+        && language
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+impl ProbeStream {
+    /// True when every field is within its documented shape.
+    #[must_use]
+    pub fn is_well_formed(&self) -> bool {
+        self.language.as_deref().is_none_or(is_probe_language)
+            && is_probe_name(&self.role)
+            && self.codec.as_deref().is_none_or(is_probe_name)
+            && self
+                .bitrate_kbps
+                .is_none_or(|kbps| (1..=MAX_PROBE_BITRATE_KBPS).contains(&kbps))
+            && self
+                .duration_ms
+                .is_none_or(|ms| (1..=MAX_PROBE_DURATION_MS).contains(&ms))
+    }
 }
 
 /// Highest bitrate an [`UploadProbe`] may state, in kilobits per second:
@@ -1458,16 +1564,46 @@ pub const MAX_PROBE_BITRATE_KBPS: u32 = 20_000;
 
 impl UploadProbe {
     /// True when the bitrate, if stated, is 1 to
-    /// [`MAX_PROBE_BITRATE_KBPS`] and the storefront, if named, is a store
-    /// id ([`crate::is_store_id`]).
+    /// [`MAX_PROBE_BITRATE_KBPS`], the storefront, if named, is a store
+    /// id ([`crate::is_store_id`]), and the streams are at most
+    /// [`MAX_PROBE_STREAMS`] well-formed ones with distinct tracks and at
+    /// most one default.
     #[must_use]
     pub fn is_well_formed(&self) -> bool {
+        let mut tracks: Vec<u32> = self.streams.iter().map(|s| s.track).collect();
+        tracks.sort_unstable();
+        tracks.dedup();
         self.bitrate_kbps
             .is_none_or(|kbps| (1..=MAX_PROBE_BITRATE_KBPS).contains(&kbps))
             && self
                 .source_store
                 .as_deref()
                 .is_none_or(crate::catalog::is_store_id)
+            && self.streams.len() <= MAX_PROBE_STREAMS
+            && tracks.len() == self.streams.len()
+            && self.streams.iter().filter(|s| s.default).count() <= 1
+            && self.streams.iter().all(ProbeStream::is_well_formed)
+    }
+
+    /// The stream a reader in `language` hears: the first main stream
+    /// whose language has the same primary subtag (case ignored), else
+    /// the first stream in it of any role; `None` when no stream is in
+    /// that language.
+    ///
+    /// # Arguments
+    ///
+    /// * `language` - A code such as `es` or `es-MX`; only its primary
+    ///   subtag is compared.
+    #[must_use]
+    pub fn stream_in(&self, language: &str) -> Option<&ProbeStream> {
+        let primary = |code: &str| code.split('-').next().unwrap_or(code).to_ascii_lowercase();
+        let wanted = primary(language);
+        let mut in_language = self
+            .streams
+            .iter()
+            .filter(|s| s.language.as_deref().is_some_and(|l| primary(l) == wanted));
+        let first = in_language.clone().next();
+        in_language.find(|s| s.role == "main").or(first)
     }
 }
 
@@ -1759,12 +1895,14 @@ mod tests {
             bitrate_kbps: Some(125),
             lossless: false,
             source_store: Some("audible".into()),
+            streams: Vec::new(),
         };
         assert!(good.is_well_formed());
         assert!(UploadProbe {
             bitrate_kbps: None,
             lossless: true,
             source_store: None,
+            streams: Vec::new(),
         }
         .is_well_formed());
         for bitrate_kbps in [0, MAX_PROBE_BITRATE_KBPS + 1] {
@@ -1790,6 +1928,65 @@ mod tests {
         assert!(
             serde_json::from_str::<UploadProbe>(r#"{"lossless":false,"codec":"aac"}"#).is_err()
         );
+    }
+
+    #[test]
+    fn probe_streams_are_bounded_and_found_by_language() {
+        let stream = |track: u32, language: &str, role: &str| ProbeStream {
+            track,
+            language: Some(language.into()),
+            role: role.into(),
+            default: false,
+            codec: Some("aac".into()),
+            bitrate_kbps: Some(64),
+            duration_ms: Some(36_000_000),
+        };
+        let mut probe = UploadProbe {
+            bitrate_kbps: Some(128),
+            lossless: false,
+            source_store: None,
+            streams: vec![
+                ProbeStream {
+                    default: true,
+                    ..stream(1, "en", "main")
+                },
+                stream(2, "es-MX", "commentary"),
+                stream(3, "es", "main"),
+            ],
+        };
+        assert!(probe.is_well_formed());
+        assert_eq!(probe.stream_in("es").map(|s| s.track), Some(3));
+        assert_eq!(probe.stream_in("ES-ES").map(|s| s.track), Some(3));
+        assert_eq!(probe.stream_in("de"), None);
+        let text = serde_json::to_string(&probe).unwrap();
+        assert_eq!(serde_json::from_str::<UploadProbe>(&text).unwrap(), probe);
+        // A newer sender's role or codec reads as stated.
+        probe.streams[1].role = "sign_language".into();
+        probe.streams[1].codec = Some("lc3".into());
+        assert!(probe.is_well_formed());
+        let broken: [fn(&mut UploadProbe); 9] = [
+            |p| p.streams[1].track = 1,
+            |p| p.streams[1].default = true,
+            |p| p.streams[0].language = Some("-en".into()),
+            |p| p.streams[0].language = Some("x".repeat(MAX_PROBE_LANGUAGE_BYTES + 1)),
+            |p| p.streams[0].role = "Main".into(),
+            |p| p.streams[0].codec = Some(String::new()),
+            |p| p.streams[0].bitrate_kbps = Some(0),
+            |p| p.streams[0].duration_ms = Some(MAX_PROBE_DURATION_MS + 1),
+            |p| {
+                p.streams = (0..=u32::try_from(MAX_PROBE_STREAMS).unwrap())
+                    .map(|track| ProbeStream {
+                        track,
+                        ..p.streams[2].clone()
+                    })
+                    .collect();
+            },
+        ];
+        for (at, breaks) in broken.iter().enumerate() {
+            let mut bad = probe.clone();
+            breaks(&mut bad);
+            assert!(!bad.is_well_formed(), "case {at}");
+        }
     }
 
     #[test]

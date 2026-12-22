@@ -962,7 +962,10 @@ destination as it was delivered.
 1. **Offer.** The host sends `copy.offer` over the node socket with the
    title's holding id from the plan and every file of each copy: its name
    below the copy's folder, its role (`audio`, `part`, `cover`, `pdf`,
-   `sidecar` and so on), its size and SHA-256, the probe of the audio, and
+   `sidecar` and so on), its size and SHA-256, the probe of the audio
+   (bitrate, lossless flag, source store and a summary of each audio
+   stream: track, language, role, codec, bitrate and running time; see
+   [what a stored file's row says](media.md#what-a-stored-files-row-says)), and
    for the primary audio and parts their place in playing order
    (`track`, the primary 1 and its parts 2 to n). A copy whose parts
    can't be numbered that way fails on the host. The library answers
@@ -1081,7 +1084,14 @@ branch belongs to.
 
 1. **Grant.** The branch sends `copy.grant` over the node socket, naming
    the edition by its store listing (`store`, `marketplace`,
-   `product_id`). The library answers `copy.granted` with a copy id, what
+   `product_id`) and the languages it keeps (`languages`, its
+   `output.languages` as primary language codes, so `spa` and `es-MX`
+   are both `es`, at most 16; empty for every language). When the
+   library wrote the copy once per language (an MP3 or Opus copy of a
+   book with a stream per language), it lists the recording in the first
+   of those languages it holds, starting at that recording's first file;
+   otherwise it lists the copy as it plays it, and the branch keeps its
+   languages from that. The library answers `copy.granted` with a copy id, what
    the copy is (media type, bitrate, source store, version, as the
    [list of books in other libraries](#books-in-other-libraries) states it), the list of files with their
    sizes, and a bearer token **sealed to the branch's box key**. Only the

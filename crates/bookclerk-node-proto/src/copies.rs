@@ -148,6 +148,27 @@ pub fn copy_grant_problem(
     None
 }
 
+/// Most languages one [`crate::Body::CopyGrant`] may name: as many as
+/// `output.languages` keeps.
+pub const MAX_COPY_LANGUAGES: usize = 16;
+
+/// Why the languages of a [`crate::Body::CopyGrant`] are malformed, or
+/// `None`: at most [`MAX_COPY_LANGUAGES`], each a language code
+/// ([`crate::is_probe_language`]).
+#[must_use]
+pub fn copy_languages_problem(languages: &[String]) -> Option<&'static str> {
+    if languages.len() > MAX_COPY_LANGUAGES {
+        return Some("too_many_languages");
+    }
+    if !languages
+        .iter()
+        .all(|language| crate::frames::is_probe_language(language))
+    {
+        return Some("invalid_language");
+    }
+    None
+}
+
 /// The fields of a [`crate::Body::CopyGranted`], borrowed for
 /// [`copy_granted_problem`].
 #[derive(Debug, Clone, Copy)]
@@ -791,6 +812,7 @@ mod tests {
                 bitrate_kbps: Some(125),
                 lossless: false,
                 source_store: Some("audible".into()),
+                streams: Vec::new(),
             }),
         }
     }
@@ -1035,6 +1057,7 @@ mod tests {
                 store: "libro".into(),
                 marketplace: String::new(),
                 product_id: "9780000000001".into(),
+                languages: Vec::new(),
             },
         );
         let text = grant.to_text();
@@ -1043,6 +1066,34 @@ mod tests {
             r#"{"v":1,"id":"1","type":"copy.grant","store":"libro","product_id":"9780000000001"}"#
         );
         assert_eq!(crate::Frame::parse(&text).unwrap(), grant);
+        // Languages travel only when named, and are bounded.
+        let asking = crate::Frame::new(
+            "2",
+            crate::Body::CopyGrant {
+                store: "libro".into(),
+                marketplace: String::new(),
+                product_id: "9780000000001".into(),
+                languages: vec!["es-MX".into(), "en".into()],
+            },
+        );
+        let text = asking.to_text();
+        assert!(text.ends_with(r#""languages":["es-MX","en"]}"#), "{text}");
+        assert_eq!(crate::Frame::parse(&text).unwrap(), asking);
+        assert_eq!(
+            copy_languages_problem(&["es-MX".into(), "spa".into()]),
+            None
+        );
+        for bad in ["", "-en", "e n", "é", &"x".repeat(36)] {
+            assert_eq!(
+                copy_languages_problem(&[bad.into()]),
+                Some("invalid_language"),
+                "{bad:?}"
+            );
+        }
+        assert_eq!(
+            copy_languages_problem(&vec!["en".to_string(); MAX_COPY_LANGUAGES + 1]),
+            Some("too_many_languages")
+        );
         let granted = crate::Frame::new(
             "1",
             crate::Body::CopyGranted {

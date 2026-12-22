@@ -23,8 +23,13 @@
 //!   library would accept (`copy_offer_problem` / `catalog_offer_problem`
 //!   find nothing) states a bitrate of 1 to 20000 kbit/s when it states
 //!   one, and names a storefront of 1 to 64 lowercase letters, digits,
-//!   `_`, `-` or `.` when it names one, checked byte by byte here, since
-//!   the library compares two copies of an edition by them;
+//!   `_`, `-` or `.` when it names one, and lists at most 32 streams with
+//!   distinct tracks and at most one default, each with a language of 1
+//!   to 35 ASCII letters, digits and `-` starting with a letter, a role
+//!   and codec of 1 to 16 lowercase letters, digits and `_` starting with
+//!   a letter, a bitrate of 1 to 20000 kbit/s and a running time of 1 ms
+//!   to 1000 hours where stated, checked byte by byte here, since the
+//!   library compares two copies of an edition by them;
 //! - every marketplace a `catalog.sync` title the library would accept
 //!   carries is at most 16 lowercase ASCII letters and digits, checked byte
 //!   by byte here, since the library scopes ASIN identifiers to it; each
@@ -79,10 +84,11 @@
 //!   sync token of at most 4096 bytes with no control characters. Checked
 //!   character by character here, since the owner removes holdings by
 //!   those ids and stores the token for the account's next pass.
-//! - a `copy.grant` the library would accept (`copy_grant_problem` finds
-//!   nothing) names a plain store id, a lowercase marketplace and a
-//!   product id with no control characters or outer whitespace, since the
-//!   library looks the listing up by them. A `copy.granted` a branch would
+//! - a `copy.grant` the library would accept (`copy_grant_problem` and
+//!   `copy_languages_problem` find nothing) names a plain store id, a
+//!   lowercase marketplace and a product id with no control characters or
+//!   outer whitespace, since the library looks the listing up by them, and
+//!   at most 16 languages of the same shape as a probe stream's. A `copy.granted` a branch would
 //!   accept (`copy_granted_problem` finds nothing) carries a lowercase
 //!   hyphenated UUID as its copy id (the branch puts it in a URL path), a
 //!   token of 1 to 1024 base64url characters, a life of one second to a
@@ -119,11 +125,11 @@ use std::collections::BTreeSet;
 
 use bookclerk_node_proto::{
     catalog_offer_problem, claimed_problem, copy_grant_problem, copy_granted_problem,
-    copy_offer_problem, deployments_page_problem, finish_problem, found_problem, questions_problem,
-    refresh_wanted_problem, scan_pass_end_problem, scan_removed_problem,
-    target_destinations_problem, window_page_problem, Availability, Body, BranchOrigin,
-    CopyGrantedFrame, CopyRole, Frame, LookupScheme, LookupWork, WindowCursor, FRAME_VERSION,
-    MAX_BRANCH_ORIGIN_BYTES, MAX_CALL_NUMBER_BYTES, MAX_FRAME_BYTES,
+    copy_languages_problem, copy_offer_problem, deployments_page_problem, finish_problem,
+    found_problem, questions_problem, refresh_wanted_problem, scan_pass_end_problem,
+    scan_removed_problem, target_destinations_problem, window_page_problem, Availability, Body,
+    BranchOrigin, CopyGrantedFrame, CopyRole, Frame, LookupScheme, LookupWork, WindowCursor,
+    FRAME_VERSION, MAX_BRANCH_ORIGIN_BYTES, MAX_CALL_NUMBER_BYTES, MAX_FRAME_BYTES,
 };
 use serde_json::Value;
 
@@ -260,6 +266,59 @@ fn check_deployments(body: &Body) {
     }
 }
 
+/// True for a stream or asked language: 1 to 35 ASCII letters, digits and
+/// `-`, starting with a letter.
+fn is_language(language: &str) -> bool {
+    let bytes = language.as_bytes();
+    (1..=35).contains(&bytes.len())
+        && bytes[0].is_ascii_alphabetic()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+}
+
+/// True for a stream role or codec name: 1 to 16 lowercase letters,
+/// digits and `_`, starting with a letter.
+fn is_stream_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    (1..=16).contains(&bytes.len())
+        && bytes[0].is_ascii_lowercase()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
+}
+
+/// The rules of an accepted probe's stream summary.
+fn check_probe_streams(streams: &[bookclerk_node_proto::ProbeStream]) {
+    assert!(
+        streams.len() <= 32,
+        "{} probe streams accepted",
+        streams.len()
+    );
+    let mut tracks: Vec<u32> = streams.iter().map(|s| s.track).collect();
+    tracks.sort_unstable();
+    tracks.dedup();
+    assert_eq!(tracks.len(), streams.len(), "probe streams share a track");
+    assert!(
+        streams.iter().filter(|s| s.default).count() <= 1,
+        "several default probe streams accepted"
+    );
+    for stream in streams {
+        assert!(
+            stream.language.as_deref().is_none_or(is_language)
+                && is_stream_name(&stream.role)
+                && stream.codec.as_deref().is_none_or(is_stream_name)
+                && stream
+                    .bitrate_kbps
+                    .is_none_or(|kbps| (1..=20_000).contains(&kbps))
+                && stream
+                    .duration_ms
+                    .is_none_or(|ms| (1..=3_600_000_000).contains(&ms)),
+            "probe stream {stream:?} accepted"
+        );
+    }
+}
+
 /// The rules of a `copy.grant` the library would accept and of a
 /// `copy.granted` a branch would accept.
 fn check_copies(body: &Body) {
@@ -268,7 +327,14 @@ fn check_copies(body: &Body) {
             store,
             marketplace,
             product_id,
-        } if copy_grant_problem(store, marketplace, product_id).is_none() => {
+            languages,
+        } if copy_grant_problem(store, marketplace, product_id).is_none()
+            && copy_languages_problem(languages).is_none() =>
+        {
+            assert!(
+                languages.len() <= 16 && languages.iter().all(|l| is_language(l)),
+                "copy languages {languages:?} accepted"
+            );
             assert!(
                 !store.is_empty()
                     && store.len() <= 64
@@ -349,6 +415,9 @@ fn check_copies(body: &Body) {
                     "a copy file of {} bytes accepted",
                     file.size
                 );
+                if let Some(probe) = &file.probe {
+                    check_probe_streams(&probe.streams);
+                }
             }
             assert_eq!(
                 files
@@ -485,6 +554,7 @@ fn check_offered_files(files: &[bookclerk_node_proto::OfferedFile]) {
                     "probe store {store:?} accepted"
                 );
             }
+            check_probe_streams(&probe.streams);
         }
         let playable = matches!(file.role, CopyRole::Audio | CopyRole::Part);
         assert!(

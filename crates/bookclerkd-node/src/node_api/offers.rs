@@ -436,7 +436,8 @@ impl LibraryCopies for StagedCopies {
 }
 
 /// What the offer says of its primary audio, as the pipeline compares
-/// copies.
+/// copies: the file's average bitrate, the measure this install's own
+/// probe of a download uses too.
 fn primary_probe(files: &[OfferedFile]) -> FileProbe {
     let primary = files.iter().find(|file| file.role == CopyRole::Audio);
     let probe = primary.and_then(|file| file.probe.as_ref());
@@ -532,6 +533,7 @@ mod tests {
                     bitrate_kbps: Some(125),
                     lossless: false,
                     source_store: Some("audible".into()),
+                    streams: Vec::new(),
                 }),
                 track: Some(1),
             },
@@ -572,6 +574,7 @@ mod tests {
                 account_id: "a",
                 marketplace: "us",
                 product_id: "B0",
+                languages: &[],
             })
             .await
             .expect("a copy");

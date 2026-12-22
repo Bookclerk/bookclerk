@@ -52,6 +52,10 @@ pub struct LibraryCopyListing<'a> {
     pub marketplace: &'a str,
     /// The store's product id.
     pub product_id: &'a str,
+    /// The languages this install keeps, best first (`output.languages`);
+    /// empty keeps every language. A library that wrote its copy once per
+    /// language offers the first of them it holds.
+    pub languages: &'a [String],
 }
 
 /// One file of a library's copy, as the library listed it.

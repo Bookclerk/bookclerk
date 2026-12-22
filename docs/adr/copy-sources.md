@@ -90,7 +90,11 @@ library counted against the holder's own capacity share.
 An offer is untrusted bytes, like a store fetch, however trusted its
 sender: it goes through the same scratch budget, the confined probe and
 the fuzzed frame checks (`copy_granted_problem`, `copy_offer_problem`, the
-`node_frame` and `clerk_socket_frame` fuzz targets).
+`node_frame` and `clerk_socket_frame` fuzz targets). An audio file's
+probe can list its streams (track, language, role, codec, bitrate and
+running time, at most 32; see [audio streams](audio-streams.md)): they
+are the sender's word too, checked with the frame and used only to
+choose between copies, and the receiver probes what it stores.
 
 ## Consequences
 
