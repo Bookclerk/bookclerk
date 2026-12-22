@@ -1123,6 +1123,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "unicode-normalization",
  "utoipa",
  "uuid",
  "zeroize",
@@ -1515,8 +1516,10 @@ dependencies = [
  "bookclerk-resolve",
  "bookclerk-storefront",
  "bookclerk-tags",
+ "chrono",
  "serde",
  "serde_json",
+ "thiserror",
  "tokio",
  "tracing",
 ]
