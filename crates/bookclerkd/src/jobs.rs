@@ -470,6 +470,8 @@ struct DestinationSettings {
     /// Each destination's `(download_pdf, overwrite_existing,
     /// download_clips_bookmarks)`, in order.
     options: Vec<(bool, bool, bool)>,
+    /// Whether the run may ask the store.
+    store: bookclerk_acquire::StoreAccess,
 }
 
 impl DestinationSettings {
@@ -477,6 +479,7 @@ impl DestinationSettings {
     fn of(destinations: &bookclerk_acquire::AcquireDestinations) -> Self {
         Self {
             multi_destination: destinations.multi_destination,
+            store: destinations.store,
             options: destinations
                 .items
                 .iter()
@@ -494,6 +497,7 @@ impl DestinationSettings {
     /// Puts these settings back on `destinations`.
     fn restore(&self, destinations: &mut bookclerk_acquire::AcquireDestinations) {
         destinations.multi_destination = self.multi_destination;
+        destinations.store = self.store;
         for (item, (pdf, overwrite, clips)) in destinations.items.iter_mut().zip(&self.options) {
             item.options.download_pdf = *pdf;
             item.options.overwrite_existing = *overwrite;
@@ -512,8 +516,22 @@ impl DestinationSettings {
 /// that lacks an edition is always filled from a stored copy
 /// (`sync_missing`, whatever `output.multi_destination` says); and nothing
 /// stored is overwritten.
-fn copies_only_destinations(destinations: &mut bookclerk_acquire::AcquireDestinations) {
+///
+/// # Arguments
+///
+/// * `destinations` - The run's destinations, changed in place.
+/// * `store` - Why the store is not asked: [`StoreAccess::NotThisRun`] or
+///   [`StoreAccess::Ended`]. The acquire then fills a destination with the
+///   companions a stored copy has instead of planning a fetch for the rest.
+///
+/// [`StoreAccess::NotThisRun`]: bookclerk_acquire::StoreAccess::NotThisRun
+/// [`StoreAccess::Ended`]: bookclerk_acquire::StoreAccess::Ended
+fn copies_only_destinations(
+    destinations: &mut bookclerk_acquire::AcquireDestinations,
+    store: bookclerk_acquire::StoreAccess,
+) {
     destinations.multi_destination = bookclerk_config::MultiDestinationMode::SyncMissing;
+    destinations.store = store;
     for item in &mut destinations.items {
         item.options.download_pdf = false;
         item.options.overwrite_existing = false;
@@ -666,6 +684,7 @@ pub async fn take_offered_copy_within(
         items,
         primary,
         multi_destination: cfg.output.multi_destination,
+        store: bookclerk_acquire::StoreAccess::Open,
     };
     let ids: Vec<String> = destinations
         .items
@@ -959,7 +978,10 @@ pub async fn run_acquire(
     // The primary destination's options carry its naming overrides and
     // prefix, so match, layout, and acquire agree on keys.
     if mode.copies_only {
-        copies_only_destinations(&mut destinations);
+        copies_only_destinations(
+            &mut destinations,
+            bookclerk_acquire::StoreAccess::NotThisRun,
+        );
     }
     let options = destinations.primary_destination().options.clone();
     let registry = registry_for_job(state).await;
@@ -1196,7 +1218,12 @@ pub async fn run_acquire(
         // destination that lacks one, whatever `output.multi_destination`
         // says, as in a copies-only run.
         if stored_only {
-            copies_only_destinations(&mut destinations);
+            let store = if book.downloadable() {
+                bookclerk_acquire::StoreAccess::NotThisRun
+            } else {
+                bookclerk_acquire::StoreAccess::Ended
+            };
+            copies_only_destinations(&mut destinations, store);
         } else {
             run_destinations.restore(&mut destinations);
         }
@@ -2539,6 +2566,7 @@ mod tests {
             items: vec![destination("local"), destination("second")],
             primary: bookclerk_config::DestinationId::new("local").unwrap(),
             multi_destination: bookclerk_config::MultiDestinationMode::SyncMissing,
+            store: bookclerk_acquire::StoreAccess::Open,
         }
     }
 
@@ -2786,7 +2814,10 @@ mod tests {
             item.options.download_clips_bookmarks = true;
         }
         let run_settings = DestinationSettings::of(&destinations);
-        copies_only_destinations(&mut destinations);
+        copies_only_destinations(
+            &mut destinations,
+            bookclerk_acquire::StoreAccess::NotThisRun,
+        );
         // An ordinary title after it gets the run's own settings back.
         let mut restored = two_destinations(tmp.path());
         run_settings.restore(&mut restored);
@@ -2794,6 +2825,7 @@ mod tests {
             restored.multi_destination,
             bookclerk_config::MultiDestinationMode::RefetchAll
         );
+        assert_eq!(restored.store, bookclerk_acquire::StoreAccess::Open);
         assert!(restored
             .items
             .iter()

@@ -379,20 +379,20 @@ fn str_field<'a>(value: &'a Value, key: &str) -> Result<&'a str, LoginError> {
 /// CPU-bound, so it runs off the async executor.
 async fn normalize_private_key(raw: String) -> Result<String, LoginError> {
     tokio::task::spawn_blocking(move || {
-        use rsa::RsaPrivateKey;
+        use rsa::PrivateKey;
         use rsa::pkcs1::{DecodeRsaPrivateKey, EncodeRsaPrivateKey, LineEnding};
         use rsa::pkcs8::DecodePrivateKey;
 
         let key = if raw.contains("-----BEGIN") {
-            RsaPrivateKey::from_pkcs1_pem(&raw)
-                .or_else(|_| RsaPrivateKey::from_pkcs8_pem(&raw))
+            PrivateKey::from_pkcs1_pem(&raw)
+                .or_else(|_| PrivateKey::from_pkcs8_pem(&raw))
                 .map_err(|_| LoginError::PrivateKey)?
         } else {
             let der = STANDARD
                 .decode(raw.trim())
                 .map_err(|_| LoginError::PrivateKey)?;
-            RsaPrivateKey::from_pkcs1_der(&der)
-                .or_else(|_| RsaPrivateKey::from_pkcs8_der(&der))
+            PrivateKey::from_pkcs1_der(&der)
+                .or_else(|_| PrivateKey::from_pkcs8_der(&der))
                 .map_err(|_| LoginError::PrivateKey)?
         };
         key.to_pkcs1_pem(LineEnding::LF)
