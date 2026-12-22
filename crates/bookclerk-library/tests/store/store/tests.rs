@@ -1301,9 +1301,18 @@ async fn users_bridged_from_portal_identity() {
 
 #[tokio::test]
 async fn user_preferences_roundtrip_operator_and_portal() {
+    for profile in crate::test_support::Profile::ALL {
+        let kit = crate::test_support::sqlite::memory(profile).await;
+        check_user_preferences_roundtrip(kit.store()).await;
+        assert_eq!(kit.refused_begins(), 0, "{}", profile.name());
+    }
+}
+
+/// Saves and reads back an operator's and a portal identity's preferences,
+/// and checks that only a new language moves the subject's taste inputs.
+async fn check_user_preferences_roundtrip(store: &LibraryStore) {
     use crate::models::{portal_prefs_key, OPERATOR_PREFS_KEY};
 
-    let store = kit_store().await;
     let defaults = store
         .get_user_preferences_or_default(OPERATOR_PREFS_KEY, None)
         .await
