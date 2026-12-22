@@ -229,9 +229,10 @@ pub(crate) struct RadarAxis {
     /// the genre lift, from 0 to 1, cubed) and over its genre spokes (1
     /// each), and its part here goes through the transform the taste's
     /// does (over the heaviest interest's part of the whole taste, square
-    /// root), then times how near the book comes to the taste at all (its
-    /// highest lifted position, 0 to 1), so a book unlike the taste draws
-    /// small. A book that is all of one interest reaches past a taste
+    /// root), then drawn with as much in all as the taste's `share` over
+    /// the spokes drawn and times how near the book comes to the taste at
+    /// all (its highest lifted position, 0 to 1), so a book unlike the
+    /// taste draws small. A book that is all of one interest reaches past a taste
     /// that is partly of it; one that fits nothing is 0 on every spoke.
     /// Not capped at 1.
     #[schema(example = 0.9)]
@@ -995,6 +996,19 @@ fn spread(blended: f64) -> f64 {
     blended.clamp(0.0, 1.0).powi(SPREAD_POWER)
 }
 
+/// What a book's drawn shares are multiplied by so that, over the spokes
+/// drawn, they add up to as much as the taste's: the taste's total over
+/// the book's, or 0 where the book has none.
+fn same_total(book: impl Iterator<Item = f32>, taste: impl Iterator<Item = f32>) -> f32 {
+    let book: f32 = book.sum();
+    let taste: f32 = taste.sum();
+    if book > 0.0 {
+        taste / book
+    } else {
+        0.0
+    }
+}
+
 /// How near a book comes to the taste at all: its highest [`blended`]
 /// position among `positions`, between 0 and 1.
 fn closest(positions: &[f64]) -> f64 {
@@ -1620,9 +1634,7 @@ fn spokes(
     let whole_book = fits.iter().sum::<f64>() + genre_axes.len() as f64;
     let book_share = |part: f64| -> f32 {
         if whole_book > 0.0 {
-            #[allow(clippy::cast_possible_truncation)] // 0 to 1.
-            let near = near as f32;
-            scaled(part / whole_book) * near
+            scaled(part / whole_book)
         } else {
             0.0
         }
@@ -1634,6 +1646,27 @@ fn spokes(
     }
     for axis in &mut genre_axes {
         axis.book_share = book_share(spread(1.0));
+    }
+    // One book leans further than a whole taste ever does, so its shape is
+    // drawn with as much in all as the taste's outline over the spokes
+    // drawn ([`same_total`]), then as far out as it comes to the taste.
+    let drawn = || {
+        chosen
+            .iter()
+            .map(|(_, _, axis)| axis)
+            .chain(genre_axes.iter())
+    };
+    let factor = same_total(
+        drawn().map(|axis| axis.book_share),
+        drawn().map(|axis| axis.share),
+    );
+    #[allow(clippy::cast_possible_truncation)] // 0 to 1.
+    let factor = factor * near as f32;
+    for (_, _, axis) in &mut chosen {
+        axis.book_share *= factor;
+    }
+    for axis in &mut genre_axes {
+        axis.book_share *= factor;
     }
     chosen.sort_by_key(|(at, rank, _)| (*at, *rank));
     chosen
@@ -2631,11 +2664,28 @@ pub(crate) mod tests {
         let on = |id: &str| axes.iter().find(|axis| axis.id == id).unwrap();
         assert!((on("ax_0").share - 0.5_f32.sqrt()).abs() < 1e-6);
         assert!((on("ax_5").share - 0.5).abs() < 1e-6);
-        let book = |part: f32| (part.powi(3) / 1.222 * 10.0 / 4.0).sqrt() * 0.6;
+        let raw = |part: f32| (part.powi(3) / 1.222 * 10.0 / 4.0).sqrt();
+        // Drawn with as much in all as the taste over the spokes drawn.
+        let book_total: f32 = axes
+            .iter()
+            .map(|axis| {
+                if axis.picked == RadarPick::Genre {
+                    raw(1.0)
+                } else if axis.id == "ax_5" {
+                    raw(0.6)
+                } else {
+                    raw(0.1)
+                }
+            })
+            .sum();
+        let taste_total: f32 = axes.iter().map(|axis| axis.share).sum();
+        let book = |part: f32| raw(part) * taste_total / book_total * 0.6;
         assert!((on("ax_0").book_share - book(0.1)).abs() < 1e-5);
         assert!((on("ax_5").book_share - book(0.6)).abs() < 1e-5);
         let genre = on("genre:science fiction > cyberpunk");
         assert!((genre.book_share - book(1.0)).abs() < 1e-5);
+        let drawn: f32 = axes.iter().map(|axis| axis.book_share).sum();
+        assert!((drawn - taste_total * 0.6).abs() < 1e-4);
         // A book that fits nothing and has no genre spoke has no part.
         let mut far = placed_all();
         for axis in &mut far {
@@ -2656,6 +2706,8 @@ pub(crate) mod tests {
         assert!((closest(&[0.2, 1.4, -0.3]) - 1.0).abs() < 1e-9);
         assert!((closest(&[0.2, 0.4]) - 0.4).abs() < 1e-9);
         assert!(closest(&[]).abs() < 1e-9);
+        assert!((same_total([1.0, 3.0].into_iter(), [0.5, 0.5].into_iter()) - 0.25).abs() < 1e-6);
+        assert!(same_total(std::iter::empty(), [1.0].into_iter()).abs() < 1e-6);
     }
 
     /// Taste slots are shared out among broad groups by weight (largest

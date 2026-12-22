@@ -4651,8 +4651,9 @@ export interface TasteRadarAxis {
    * How much of the book the spoke carries, on the same scale as `share`
    * so the two compare directly: the book shared out over the viewer's
    * interests by how well it fits each and over its genre spokes, scaled
-   * as the taste's parts are, then times how near the book comes to the
-   * taste at all, so a book unlike it draws small. Not capped at 1: a book that is all of one
+   * as the taste's parts are, then drawn with as much in all as the
+   * taste's `share` over the spokes drawn and times how near the book
+   * comes to the taste at all, so a book unlike it draws small. Not capped at 1: a book that is all of one
    * interest reaches past a taste that is partly of it. The radar draws
    * the book's shape from it.
    */

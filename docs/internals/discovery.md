@@ -1919,13 +1919,15 @@ outweighing a shelf of books.
 out over the viewer's interests by where it sits on each (with the
 genre lift, cubed), with each genre spoke a full part, and its part on
 the spoke scaled as the taste's are (over the heaviest interest's part
-of the whole taste, square root). The whole shape is then drawn only as
-far out as the book comes to the taste: times its highest lifted
-position, from 0 to 1, so a book unlike every interest draws small
-whatever its mix, while one as close as an interest's own works keeps
-its whole shape. The two compare directly: a book that is all of one
-interest reaches past a taste that is partly of it, and a book that
-fits nothing is 0 on every spoke. It is not capped at 1.
+of the whole taste, square root). One book leans much further than a
+whole taste, so the shape is then drawn with as much in all as the
+taste's outline over the spokes drawn, and only as far out as the book
+comes to the taste: times its highest lifted position, from 0 to 1. A
+book unlike every interest draws small whatever its mix, while one as
+close as an interest's own works has as much as the outline. The two
+compare by where they lean: the book passes the outline on a spoke
+where it is more of that part than the taste is, and a book that fits
+nothing is 0 on every spoke. It is not capped at 1.
 
 **Confidence.** Each axis also carries its confidence,
 `ProfileAxis::confidence()`: `n / (n + 2)` for its works counted by
