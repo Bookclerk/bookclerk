@@ -10,7 +10,9 @@
 //!   ignoring ASCII case), and MP4 audio is `m4b` exactly for the whole
 //!   edition;
 //! - [`sniff_extension`] answers exactly what a separate list of magic
-//!   numbers, checked in order, gives the head, and reads no byte past
+//!   numbers, checked in order, gives the head (an EBML header is WebM
+//!   exactly when its `DocType` element, whole in the head, says `webm`),
+//!   and reads no byte past
 //!   [`SNIFF_HEAD_BYTES`];
 //! - every answer is one of [`FETCHED_EXTENSIONS`], so acquire never sees a
 //!   guest-chosen file extension.
@@ -85,6 +87,43 @@ fn expected_for_type(content_type: Option<&str>, role: FetchedFileRole) -> Optio
         .map(|(_, ext)| if ext.is_empty() { mp4_for(role) } else { *ext })
 }
 
+/// Reads an EBML variable-length integer at `at`: its length in bytes
+/// (the position of the first set bit of its first byte, at most `max`)
+/// and its value with that marker bit cleared.
+fn read_vint(head: &[u8], at: usize, max: usize) -> Option<(usize, u64)> {
+    let first = *head.get(at)?;
+    let len = (1..=max).find(|len| first & (0x80 >> (len - 1)) != 0)?;
+    let bytes = head.get(at..at.checked_add(len)?)?;
+    let mut value = 0u64;
+    for (index, byte) in bytes.iter().enumerate() {
+        let byte = if index == 0 {
+            byte & 0xFF_u8.checked_shr(u32::try_from(len).ok()?).unwrap_or(0)
+        } else {
+            *byte
+        };
+        value = value * 256 + u64::from(byte);
+    }
+    Some((len, value))
+}
+
+/// The `DocType` (element `0x4282`) among the EBML header's children,
+/// when its element lies whole inside `head`.
+fn doc_type(head: &[u8]) -> Option<&[u8]> {
+    let (header_size_len, _) = read_vint(head, 4, 8)?;
+    let mut at = 4 + header_size_len;
+    loop {
+        let (id_len, _) = read_vint(head, at, 4)?;
+        let id = &head[at..at + id_len];
+        let (size_len, size) = read_vint(head, at + id_len, 8)?;
+        let body = at + id_len + size_len;
+        let end = body.checked_add(usize::try_from(size).ok()?)?;
+        if id == [0x42, 0x82] {
+            return head.get(body..end);
+        }
+        at = end;
+    }
+}
+
 /// The oracle's answer for a head: the first magic number that matches, in
 /// the order the host checks them.
 fn expected_for_head(head: &[u8], role: FetchedFileRole) -> Option<&'static str> {
@@ -93,7 +132,7 @@ fn expected_for_head(head: &[u8], role: FetchedFileRole) -> Option<&'static str>
         head.len() >= offset + magic.len() && &head[offset..offset + magic.len()] == magic
     };
     let ebml = has(0, &[0x1A, 0x45, 0xDF, 0xA3]);
-    let says_webm = (0..head.len().saturating_sub(3)).any(|at| has(at, b"webm"));
+    let says_webm = doc_type(head) == Some(&b"webm"[..]);
     let rules: [(bool, &'static str); 11] = [
         (has(4, b"ftyp"), mp4_for(role)),
         (has(0, b"RIFF") && has(8, b"WAVE"), "wav"),

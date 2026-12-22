@@ -21,7 +21,7 @@ use crate::text::{usable_language, utf8, RecordBuilder};
 use crate::{
     AudioCodec, AudioFormat, AudioStream, ByteSpan, ChapterSource, Container, Duration,
     DurationPrecision, StreamRole, TagError, TagField, TagRecord, MAX_DURATION_MS,
-    MAX_SAMPLE_RATE_HZ,
+    MAX_SAMPLE_RATE_HZ, MAX_STREAMS,
 };
 
 /// Container name in errors.
@@ -378,18 +378,47 @@ fn terminology_code(code: &str) -> String {
         .map_or(lower, |(_, terminology)| (*terminology).to_owned())
 }
 
-/// The language an element's children name: the BCP 47 one when usable,
-/// else the ISO 639-2 one (`eng` when absent, as the specification says).
+/// The language an element's children name. A BCP 47 element, when
+/// there is one, takes precedence over the ISO 639-2 one, as the
+/// specification says: its first usable tag, or none when it names no
+/// determined language (`und`). Without one, the ISO 639-2 code (`eng`
+/// when absent, the specification's default).
 fn language_of(kids: &[(u32, &[u8])], legacy: u32, bcp47: u32) -> Option<String> {
-    kids.iter()
+    if kids.iter().any(|(id, _)| *id == bcp47) {
+        return kids
+            .iter()
+            .filter(|(id, _)| *id == bcp47)
+            .map(|(_, body)| text(body))
+            .find(|tag| usable_language(tag));
+    }
+    let code = terminology_code(&child(kids, legacy).map_or_else(|| "eng".to_owned(), text));
+    usable_language(&code).then_some(code)
+}
+
+/// Every language an element's children name, to match a track against a
+/// chapter title: each usable BCP 47 tag and each ISO 639-2 code it
+/// states, so a track and a title naming the language in different forms
+/// still match. The specification's `eng` default applies only to an
+/// element that names its language in neither form, so a title stated
+/// only in BCP 47 as Spanish never also reads as English.
+fn languages_named(kids: &[(u32, &[u8])], legacy: u32, bcp47: u32) -> Vec<String> {
+    let mut named: Vec<String> = kids
+        .iter()
         .filter(|(id, _)| *id == bcp47)
         .map(|(_, body)| text(body))
-        .find(|tag| usable_language(tag))
-        .or_else(|| {
-            let code = child(kids, legacy).map_or_else(|| "eng".to_owned(), text);
-            let code = terminology_code(&code);
-            usable_language(&code).then_some(code)
-        })
+        .filter(|tag| usable_language(tag))
+        .collect();
+    named.extend(
+        kids.iter()
+            .filter(|(id, _)| *id == legacy)
+            .map(|(_, body)| terminology_code(&text(body)))
+            .filter(|code| usable_language(code)),
+    );
+    let stated = kids.iter().any(|(id, _)| *id == bcp47 || *id == legacy);
+    if !stated {
+        named.push("eng".to_owned());
+    }
+    named
 }
 
 /// Whether two language tags name the same language: equal ignoring case,
@@ -537,7 +566,10 @@ pub(crate) fn read(src: &Source<'_>) -> Step<TagRecord> {
         Some(body) => info(body)?,
         None => (None, None),
     };
-    let mut tracks = audio_tracks(bodies[0], duration)?;
+    let (mut tracks, more) = audio_tracks(bodies[0], duration)?;
+    if more {
+        builder.mark_truncated();
+    }
     if tracks.is_empty() {
         return Err(Miss::Fail(TagError::Unsupported));
     }
@@ -548,6 +580,10 @@ pub(crate) fn read(src: &Source<'_>) -> Step<TagRecord> {
         tags(body, &mut tracks, &mut builder)?;
     }
     if let Some(title) = title.filter(|_| builder.first_value(&TagField::Title).is_none()) {
+        // The title is metadata, so its element counts in the digest.
+        if let Some(span) = info_span {
+            builder.region(span);
+        }
         builder.entry(TagField::Title, &title);
     }
     mark_dubs(&mut tracks);
@@ -703,12 +739,14 @@ fn info(body: &[u8]) -> Step<(Option<Duration>, Option<String>)> {
     Ok((duration, title))
 }
 
-/// The audio tracks in a `Tracks` body, in file order.
+/// The audio tracks in a `Tracks` body, in file order: at most
+/// [`MAX_STREAMS`], the record's limit, so the work on each track's tags
+/// and chapters stays bounded; the flag says whether more were left out.
 ///
 /// # Errors
 ///
 /// A malformed failure for a broken child.
-fn audio_tracks(body: &[u8], duration: Option<Duration>) -> Step<Vec<Track>> {
+fn audio_tracks(body: &[u8], duration: Option<Duration>) -> Step<(Vec<Track>, bool)> {
     let mut tracks = Vec::new();
     for (id, entry) in children(body)? {
         if id != TRACK_ENTRY {
@@ -734,15 +772,10 @@ fn audio_tracks(body: &[u8], duration: Option<Duration>) -> Step<Vec<Track>> {
         } else {
             StreamRole::Main
         };
-        let mut languages: Vec<String> = kids
-            .iter()
-            .filter(|(id, _)| *id == LANGUAGE_BCP47)
-            .map(|(_, body)| text(body))
-            .filter(|tag| usable_language(tag))
-            .collect();
-        languages.push(terminology_code(
-            &child(&kids, LANGUAGE).map_or_else(|| "eng".to_owned(), text),
-        ));
+        if tracks.len() >= MAX_STREAMS {
+            return Ok((tracks, true));
+        }
+        let languages = languages_named(&kids, LANGUAGE, LANGUAGE_BCP47);
         tracks.push(Track {
             number,
             languages,
@@ -769,7 +802,7 @@ fn audio_tracks(body: &[u8], duration: Option<Duration>) -> Step<Vec<Track>> {
             },
         });
     }
-    Ok(tracks)
+    Ok((tracks, false))
 }
 
 /// The codec a Matroska `CodecID` names, when the reader knows it.
@@ -838,10 +871,12 @@ fn format(
             }
         }
         Some(AudioCodec::Opus) => {
-            // The Opus identification header, as in Ogg; Opus always
-            // decodes at 48 kHz, which the track states.
+            // The Opus identification header, as in Ogg: its input rate
+            // is the record's rate, as an Ogg Opus file's is; the track's
+            // (always 48 kHz, the decoding rate) stands in without one.
             let stated = crate::ogg::head_format(private);
             format.channels = stated.channels.or(format.channels);
+            format.sample_rate_hz = stated.sample_rate_hz.or(format.sample_rate_hz);
         }
         Some(
             AudioCodec::Alac
@@ -1063,10 +1098,16 @@ fn chapters(body: &[u8], tracks: &[Track], builder: &mut RecordBuilder) -> Step<
     if atoms.is_empty() {
         return Ok(());
     }
-    let default = tracks
-        .iter()
+    // The default as the record has it: the first held track marked
+    // default, else the first held.
+    let held = || {
+        tracks
+            .iter()
+            .filter(|track| builder.holds_stream(track.number))
+    };
+    let default = held()
         .find(|track| track.stream.is_default)
-        .or_else(|| tracks.first());
+        .or_else(|| held().next());
     let heard = |track: Option<&Track>| -> Vec<(u64, String)> {
         atoms
             .iter()
@@ -1087,7 +1128,7 @@ fn chapters(body: &[u8], tracks: &[Track], builder: &mut RecordBuilder) -> Step<
             continue;
         }
         let own = heard(Some(track));
-        if own == file_wide {
+        if own == file_wide && !file_wide.is_empty() {
             builder.stream_plays_file_chapters(track.number);
         } else {
             for (start_ms, title) in &own {
@@ -1140,22 +1181,7 @@ fn collect_atoms(kids: &[(u32, &[u8])], depth: usize, atoms: &mut Vec<Atom>) -> 
             }
             let display = children(display)?;
             let title = child(&display, CHAP_STRING).map(text).unwrap_or_default();
-            // Both forms, so a track naming either matches.
-            let mut languages: Vec<String> = display
-                .iter()
-                .filter(|(id, _)| *id == CHAP_LANGUAGE_BCP47)
-                .map(|(_, body)| text(body))
-                .filter(|tag| usable_language(tag))
-                .collect();
-            let legacy: Vec<String> = display
-                .iter()
-                .filter(|(id, _)| *id == CHAP_LANGUAGE)
-                .map(|(_, body)| terminology_code(&text(body)))
-                .collect();
-            if legacy.is_empty() {
-                languages.push("eng".to_owned());
-            }
-            languages.extend(legacy);
+            let languages = languages_named(&display, CHAP_LANGUAGE, CHAP_LANGUAGE_BCP47);
             displays.push((title, languages));
         }
         atoms.push(Atom {
@@ -1391,6 +1417,105 @@ mod tests {
     }
 
     #[test]
+    fn bcp47_languages_take_precedence_over_the_english_default() {
+        // A stream naming only `und` in BCP 47 has no language, not `eng`.
+        let mut unknown = MkaTrack::opus(1, "eng");
+        unknown.language = None;
+        unknown.bcp47 = Some("und");
+        let record = read_all(&matroska_audio(&MkaFile {
+            tracks: vec![unknown],
+            ..plain("matroska", false)
+        }))
+        .expect("reads");
+        assert_eq!(record.streams[0].language, None);
+
+        // Titles stated only in BCP 47: the Spanish one never also reads
+        // as English, so the English stream hears the English title.
+        let mut en = MkaTrack::opus(1, "eng");
+        en.language = None;
+        en.bcp47 = Some("en");
+        en.default = Some(false);
+        let mut es = MkaTrack::opus(2, "spa");
+        es.language = None;
+        es.bcp47 = Some("es");
+        es.default = Some(true);
+        let record = read_all(&matroska_audio(&MkaFile {
+            chapters: vec![MkaChapter {
+                start_ms: 0,
+                tracks: Vec::new(),
+                titles: vec![("Uno", "es"), ("One", "en")],
+            }],
+            tracks: vec![en, es],
+            ..plain("matroska", false)
+        }))
+        .expect("reads");
+        assert_eq!(record.chapters[0].title, "Uno", "the default stream's");
+        assert_eq!(record.streams[0].chapters[0].title, "One");
+    }
+
+    #[test]
+    fn a_stream_with_no_chapters_of_its_own_validates() {
+        // Every chapter is tied to the second track: the default stream
+        // hears none, and the record stays valid.
+        let mut first = MkaTrack::opus(1, "eng");
+        first.default = Some(true);
+        let mut second = MkaTrack::opus(2, "spa");
+        second.default = Some(false);
+        let record = read_all(&matroska_audio(&MkaFile {
+            chapters: vec![MkaChapter {
+                start_ms: 0,
+                tracks: vec![2000],
+                titles: vec![("Uno", "spa")],
+            }],
+            tracks: vec![first, second],
+            ..plain("matroska", false)
+        }))
+        .expect("reads");
+        assert!(record.chapters.is_empty());
+        assert!(!record.streams[0].plays_file_chapters);
+        assert_eq!(record.streams[1].chapters[0].title, "Uno");
+    }
+
+    #[test]
+    fn tracks_past_the_stream_limit_are_left_out_and_marked() {
+        // 33 tracks, only the last marked default: it is left out, and the
+        // chapters follow the default the record keeps.
+        let tracks: Vec<MkaTrack> = (1..=33)
+            .map(|number| {
+                let mut track = MkaTrack::opus(number, if number == 1 { "eng" } else { "spa" });
+                track.default = Some(number == 33);
+                track
+            })
+            .collect();
+        let record = read_all(&matroska_audio(&MkaFile {
+            chapters: vec![MkaChapter {
+                start_ms: 0,
+                tracks: Vec::new(),
+                titles: vec![("One", "eng"), ("Uno", "spa")],
+            }],
+            tracks,
+            ..plain("matroska", false)
+        }))
+        .expect("reads");
+        assert!(record.truncated);
+        assert_eq!(record.streams.len(), MAX_STREAMS);
+        assert!(record.streams[0].is_default);
+        assert_eq!(record.chapters[0].title, "One", "the kept default's");
+    }
+
+    #[test]
+    fn an_opus_track_reports_its_input_rate() {
+        let mut track = MkaTrack::opus(1, "eng");
+        track.private[12..16].copy_from_slice(&44_100u32.to_le_bytes());
+        let record = read_all(&matroska_audio(&MkaFile {
+            tracks: vec![track],
+            ..plain("matroska", false)
+        }))
+        .expect("reads");
+        assert_eq!(record.streams[0].format.sample_rate_hz, Some(44_100));
+    }
+
+    #[test]
     fn the_segment_title_stands_in_for_a_missing_tag_and_webm_reads() {
         for tail in [false, true] {
             let file = matroska_audio(&MkaFile {
@@ -1400,6 +1525,7 @@ mod tests {
             let record = drive(&file).expect("reads");
             assert_eq!(record.container, Container::Webm);
             assert_eq!(record.entries[0].value, "Only Title");
+            assert!(record.region.len > 0, "the title counts in the digest");
             assert_eq!(record.streams.len(), 1);
             assert_eq!(record.streams[0].language.as_deref(), Some("eng"));
         }

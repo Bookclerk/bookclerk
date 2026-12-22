@@ -799,7 +799,8 @@ pub struct MkaChapter {
     pub start_ms: u64,
     /// `ChapterTrackUID`s.
     pub tracks: Vec<u64>,
-    /// (`ChapString`, `ChapLanguage`) pairs.
+    /// (`ChapString`, language) pairs: a three-letter code is written as
+    /// `ChapLanguage`, any other tag as `ChapLanguageBCP47` alone.
     pub titles: Vec<(&'static str, &'static str)>,
 }
 
@@ -917,9 +918,14 @@ pub fn matroska_audio(file: &MkaFile) -> Vec<u8> {
                     kids.push(ebml(0x8F, &uids));
                 }
                 for (title, language) in &chapter.titles {
+                    let element = if language.len() == 3 && !language.contains('-') {
+                        0x437C
+                    } else {
+                        0x437D
+                    };
                     kids.push(ebml(
                         0x80,
-                        &[ebml_str(0x85, title), ebml_str(0x437C, language)].concat(),
+                        &[ebml_str(0x85, title), ebml_str(element, language)].concat(),
                     ));
                 }
                 ebml(0xB6, &kids.concat())

@@ -128,9 +128,10 @@ pub fn sniff_extension(head: &[u8], role: FetchedFileRole) -> Option<&'static st
         return Some("wma");
     }
     if at(0, &[0x1A, 0x45, 0xDF, 0xA3]) {
-        // An EBML header names its document type in its first few dozen
-        // bytes: WebM says so, anything else is read as Matroska.
-        return Some(if head.windows(4).any(|w| w == b"webm") {
+        // The EBML header's `DocType` says WebM or Matroska; a header
+        // whose `DocType` lies past the sniffed bytes reads as Matroska,
+        // the family's general name.
+        return Some(if ebml_doc_type(head) == Some(&b"webm"[..]) {
             "webm"
         } else {
             "mka"
@@ -148,6 +149,55 @@ pub fn sniff_extension(head: &[u8], role: FetchedFileRole) -> Option<&'static st
         [0xFF, second, ..] if second & 0xE0 == 0xE0 => Some("mp3"),
         _ => None,
     }
+}
+
+/// The `DocType` an EBML header at the start of `head` states, when its
+/// element lies whole inside `head`: a bounded walk of the header's
+/// children, each an ID of one to four bytes and a size of one to eight.
+///
+/// # Arguments
+///
+/// * `head` - The file's first bytes, beginning with the EBML magic.
+///
+/// # Returns
+///
+/// The `DocType` payload, or `None` when the header is cut off before it,
+/// malformed, or names none.
+fn ebml_doc_type(head: &[u8]) -> Option<&[u8]> {
+    /// `DocType`'s element ID.
+    const DOC_TYPE: [u8; 2] = [0x42, 0x82];
+    /// The length of a variable-length integer from its first byte, up to
+    /// `max` bytes.
+    fn vint_len(first: u8, max: u32) -> Option<usize> {
+        let len = first.leading_zeros() + 1;
+        (len <= max).then(|| usize::try_from(len).ok()).flatten()
+    }
+    /// A size: its length and value with the marker bit cleared.
+    fn size(bytes: &[u8]) -> Option<(usize, u64)> {
+        let len = vint_len(*bytes.first()?, 8)?;
+        let (first, rest) = bytes.get(..len)?.split_first()?;
+        let mut value = u64::from(*first) & (0xFF_u64 >> len);
+        for byte in rest {
+            value = (value << 8) | u64::from(*byte);
+        }
+        Some((len, value))
+    }
+    let mut at = 4;
+    let (len, _) = size(head.get(at..)?)?;
+    at += len;
+    while at < head.len() {
+        let id_len = vint_len(*head.get(at)?, 4)?;
+        let id = head.get(at..at.checked_add(id_len)?)?;
+        at += id_len;
+        let (len, body) = size(head.get(at..)?)?;
+        at += len;
+        let end = at.checked_add(usize::try_from(body).ok()?)?;
+        if id == DOC_TYPE {
+            return head.get(at..end);
+        }
+        at = end;
+    }
+    None
 }
 
 #[cfg(test)]
@@ -209,6 +259,18 @@ mod tests {
             (&[0x30, 0x26, 0xB2, 0x75], Some("wma")),
             (b"\x1aE\xdf\xa3\xa3B\x82\x88matroska", Some("mka")),
             (b"\x1aE\xdf\xa3\x9fB\x82\x84webm", Some("webm")),
+            // `webm` in another element is not the document type.
+            (
+                b"\x1aE\xdf\xa3\x9fB\x87\x84webmB\x82\x88matroska",
+                Some("mka"),
+            ),
+            // A wide version element before a WebM `DocType`.
+            (
+                b"\x1aE\xdf\xa3\x9fB\x86\x88\0\0\0\0\0\0\0\x01B\x82\x84webm",
+                Some("webm"),
+            ),
+            // A `DocType` past the sniffed bytes reads as Matroska.
+            (b"\x1aE\xdf\xa3\x9fB\x86\x01\x01\xec\xa0", Some("mka")),
             (&[0xFF, 0xD8, 0xFF, 0xE0], Some("jpg")),
             (b"\x89PNG", Some("png")),
             (&[0xFF, 0xF1], Some("aac")),

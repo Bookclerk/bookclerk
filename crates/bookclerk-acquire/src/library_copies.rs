@@ -313,8 +313,8 @@ fn known_ext(name: &str, known: &[&'static str]) -> Option<&'static str> {
 
 /// Audio containers a copy's audio may be in: the ones the tag reader
 /// understands.
-const AUDIO_EXTS: [&str; 10] = [
-    "m4b", "m4a", "mp4", "mp3", "flac", "opus", "ogg", "oga", "mka", "webm",
+const AUDIO_EXTS: [&str; 11] = [
+    "m4b", "m4a", "mp4", "mp3", "flac", "opus", "ogg", "oga", "mka", "mkv", "webm",
 ];
 
 /// Image types a copy's cover may be.

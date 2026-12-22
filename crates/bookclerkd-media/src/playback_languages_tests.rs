@@ -18,7 +18,7 @@ fn stream(track_ref: u32, language: &str, role: StreamRole, ms: u64) -> AudioStr
     }
 }
 
-/// A file at `key` on `local` with `streams`.
+/// An MP4 file at `key` on `local` with `streams`.
 fn file(key: &str, streams: Vec<AudioStream>) -> ProbedAudioFile {
     ProbedAudioFile {
         destination: "local".into(),
@@ -26,7 +26,12 @@ fn file(key: &str, streams: Vec<AudioStream>) -> ProbedAudioFile {
         role: FileRole::Audio,
         copy: None,
         copy_language: None,
-        probe: None,
+        probe: Some(bookclerk_library::FileProbe {
+            content_type: "audio/mp4".into(),
+            bitrate_kbps: None,
+            lossless: false,
+            source_store: None,
+        }),
         streams,
     }
 }
@@ -73,6 +78,21 @@ fn only_a_file_with_several_readings_offers_a_choice() {
         ],
     )];
     assert!(CopyLanguages::of(&same, "local", &["a.m4b".into()])
+        .languages()
+        .is_empty());
+    // A Matroska file has no single-stream view to serve yet: it plays
+    // its default stream, with no choice offered.
+    let mut matroska = file(
+        "a.mka",
+        vec![
+            stream(1, "en", StreamRole::Main, 1),
+            stream(2, "es", StreamRole::Dub, 1),
+        ],
+    );
+    if let Some(probe) = matroska.probe.as_mut() {
+        probe.content_type = "audio/x-matroska".into();
+    }
+    assert!(CopyLanguages::of(&[matroska], "local", &["a.mka".into()])
         .languages()
         .is_empty());
 }

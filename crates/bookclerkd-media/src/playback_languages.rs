@@ -7,7 +7,9 @@
 //! view of that language's stream ([`crate::stream_views`]), and the
 //! listener's position is measured on that language's timeline. A copy
 //! with one stream per file plays as it always did, in no language in
-//! particular.
+//! particular, and so does a copy with a file of several streams in a
+//! container that has no single-stream view yet (Matroska, WebM): it plays
+//! that file's default stream.
 
 use bookclerk_library::{
     AudioStream, ChapterLanguage, EditionChapters, LibraryError, LibraryStore, PlaybackEdition,
@@ -55,7 +57,19 @@ impl CopyLanguages {
                     .cloned()
             })
             .collect();
-        let several = files.iter().flatten().any(|file| file.streams.len() > 1);
+        // Only an MP4 has a single-stream view to serve, so a copy with a
+        // file of several streams in another container (Matroska, WebM)
+        // plays its default stream and offers no choice.
+        let several = files.iter().flatten().any(|file| file.streams.len() > 1)
+            && files
+                .iter()
+                .flatten()
+                .filter(|file| file.streams.len() > 1)
+                .all(|file| {
+                    file.probe
+                        .as_ref()
+                        .is_some_and(|probe| probe.content_type == "audio/mp4")
+                });
         let mut languages: Vec<String> = Vec::new();
         if several {
             for file in files.iter().flatten() {

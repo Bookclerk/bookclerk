@@ -847,7 +847,7 @@ fn planned_extensions() -> &'static [&'static str] {
     // Prefer packaged outputs first; include plain passthrough containers that
     // Chirp / GraphicAudio may store under noop/`as_is` output.
     &[
-        "m4b", "m4a", "mp3", "opus", "flac", "aac", "ogg", "oga", "mka", "webm",
+        "m4b", "m4a", "mp3", "opus", "flac", "aac", "ogg", "oga", "mka", "mkv", "webm",
     ]
 }
 
@@ -937,7 +937,7 @@ pub(crate) fn media_rank(key: &str) -> u8 {
         "mp3" => 2,
         "flac" => 3,
         "aac" => 4,
-        "ogg" | "oga" | "opus" | "mka" | "webm" => 5,
+        "ogg" | "oga" | "opus" | "mka" | "mkv" | "webm" => 5,
         "aaxc" | "aax" => 9,
         _ => 6,
     }
