@@ -1,7 +1,7 @@
 /**
  * Linked libraries: the SPA side of a patron linking their own account on
  * a library this server is a branch of, so their state (listening
- * positions, ratings, taste and follows) follows them between the two.
+ * positions, ratings, reviews, taste and follows) follows them between the two.
  *
  * - Settings → Account → Linked libraries lists the libraries this branch
  *   joined and links or unlinks one (`/api/me/linked-libraries`). Linking

@@ -628,7 +628,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS person_records (
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        kind TEXT NOT NULL CHECK (kind IN ('progress', 'bookmark', 'title_state', 'follow', 'exclusion', 'wish', 'held', 'notified')),
+        kind TEXT NOT NULL CHECK (kind IN ('progress', 'bookmark', 'title_state', 'review', 'follow', 'exclusion', 'wish', 'held', 'notified')),
         record_key TEXT NOT NULL,
         version TEXT NOT NULL,
         body TEXT NOT NULL,

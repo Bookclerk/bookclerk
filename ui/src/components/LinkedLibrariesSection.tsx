@@ -47,8 +47,8 @@ function stateLine(library: LinkedLibraryView): string {
 
 /**
  * Account settings: link the patron's own account on each library this
- * server is a branch of, so their listening positions, ratings, taste and
- * follows follow them between the two. Hidden when the server joined no
+ * server is a branch of, so their listening positions, ratings, reviews, taste
+ * and follows follow them between the two. Hidden when the server joined no
  * library.
  *
  * Linking sends the browser to the library's sign-in page, where the
@@ -125,10 +125,10 @@ export function LinkedLibrariesSection() {
         </h2>
         <p className="text-sm text-ink/70">
           This server is a branch of the libraries below. Link your account on one to keep your
-          listening positions, ratings, taste and follows in step between the two, and to see its
-          picks in Discover. It also says which books your store accounts hold, but no files,
-          sign-ins or store accounts cross. Whoever runs each server can read what is stored on it.
-          Unlinking deletes here what came from the library.
+          listening positions, ratings, reviews, taste and follows in step between the two, and to
+          see its picks in Discover. It also says which books your store accounts hold, but no
+          files, sign-ins or store accounts cross. Whoever runs each server can read what is stored
+          on it. Unlinking deletes here what came from the library.
         </p>
       </div>
       {notice ? (

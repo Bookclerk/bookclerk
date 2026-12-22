@@ -192,9 +192,9 @@ Constraints:
 
 - A store plugin adds this by implementing two methods; the merge,
   storage and triggers are shared.
-- Reviews stay in the library where they were written. Carrying them
-  across linked libraries, as person state carries ratings, is a later
-  change.
+- Reviews, with the choice to post them, cross linked libraries as
+  [person records](person-state.md#person-records), so a review written on
+  a branch reaches the store through the library's sync.
 - Accounts whose sign-in is kept by another branch (single-keeper
   credentials) record an error instead of syncing until the keeper runs
   the sync.
@@ -202,8 +202,9 @@ Constraints:
   id for now; the token is stored for when it reads deltas.
 - A store that cannot clear a rating keeps its rating when the patron
   clears one in Bookclerk; the next pull brings it back.
-- Reading status and dates do not cross linked libraries yet; person
-  state carries the finished flag and ratings only.
+- Reading status and dates cross linked libraries with their change
+  times, as the finished flag and ratings do, so each library's sync
+  orders them the same way.
 - A title on a reading tracker's shelf that is not in the library does
   not come in (for example to the wishlist); only titles the host asks
   about sync.

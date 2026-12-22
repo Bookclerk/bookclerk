@@ -714,6 +714,25 @@ pub(crate) fn progress_statements(
     }
 }
 
+/// The statement that records the language of the recording a stored
+/// position was measured on, for a position that came from another library;
+/// a `language` of `None` clears it. Run after [`progress_statements`],
+/// which keeps the row's language.
+pub(crate) fn progress_language_statement(
+    user_id: i64,
+    edition_id: &str,
+    language: Option<&str>,
+) -> TypedDbStatement {
+    batch::exec(
+        "UPDATE playback_progress SET language = ? WHERE user_id = ? AND edition_id = ?",
+        vec![
+            batch::text(language.unwrap_or_default()),
+            batch::int(user_id),
+            batch::text(edition_id),
+        ],
+    )
+}
+
 /// The statements that forget one person's progress in one edition,
 /// without change markers. The work's finished flag is left as it is.
 /// Statement 0 is the delete.

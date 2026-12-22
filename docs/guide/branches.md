@@ -150,9 +150,9 @@ way.
 ## Link your own account on the library
 
 The person who joined the branch has their listening, finished books,
-ratings, follows and Discover picks kept in step with their account on
-the library. Anyone else who signs in on the branch can link their own
-account the same way:
+reading status, ratings, reviews, follows and Discover picks kept in step
+with their account on the library. Anyone else who signs in on the branch
+can link their own account the same way:
 
 1. On the branch, open **Settings → Account → Linked libraries**.
 2. Beside the library, choose **Link my account**. Your browser goes to
