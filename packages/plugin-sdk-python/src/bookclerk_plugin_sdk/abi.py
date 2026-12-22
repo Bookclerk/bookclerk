@@ -4524,13 +4524,13 @@ class LoginParams(TypedDict):
         callbackPublicBase: Unused: hosts leave it empty since browser sign-in moved to
             `signIn`, and guests ignore it. Kept so the ordinals stay append-only.
             Omitted when absent (wire zero value).
-        external: When true, use external / paste-redirect OAuth instead of a local
-            callback server.
+        external: When true, the operator pastes the store's redirect URL back instead
+            of the host serving the sign-in.
         responseUrl: Pre-supplied OAuth redirect URL (paste flow). Omitted when absent
             (wire zero value).
         showQr: Prefer QR output when the guest supports it.
-        timeoutSecs: Seconds to wait for OAuth callback capture; guest default when 0.
-            Omitted when absent (wire zero value).
+        timeoutSecs: Seconds a browser sign-in may take to complete; guest default when
+            0. Omitted when absent (wire zero value).
         extra: Store-specific knobs as `application/json`; guests may ignore unknowns.
         signIn: Where the host serves this browser sign-in, on `loginStart` only. Its
             `path` is empty on `login`, and on a `loginStart` from a host that cannot

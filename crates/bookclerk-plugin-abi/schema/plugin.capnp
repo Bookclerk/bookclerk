@@ -2840,14 +2840,14 @@ struct LoginParams {
   # Unused: hosts leave it empty since browser sign-in moved to `signIn`,
   # and guests ignore it. Kept so the ordinals stay append-only.
   callbackPublicBase @8 :Text $optional;
-  # When true, use external / paste-redirect OAuth instead of a local
-  # callback server.
+  # When true, the operator pastes the store's redirect URL back instead of
+  # the host serving the sign-in.
   external @9 :Bool;
   # Pre-supplied OAuth redirect URL (paste flow).
   responseUrl @10 :Text $optional;
   # Prefer QR output when the guest supports it.
   showQr @11 :Bool;
-  # Seconds to wait for OAuth callback capture; guest default when 0.
+  # Seconds a browser sign-in may take to complete; guest default when 0.
   timeoutSecs @12 :UInt64 $optional;
   # Store-specific knobs as `application/json`; guests may ignore unknowns.
   extra @13 :ExtensibleConfig;

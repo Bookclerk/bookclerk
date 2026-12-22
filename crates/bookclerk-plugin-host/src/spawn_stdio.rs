@@ -168,7 +168,7 @@ pub(crate) struct SpawnedStdio {
     pub gateway_pid: Option<u32>,
     /// Native guest pid, or the single child when there is no sibling.
     pub guest_pid: Option<u32>,
-    /// AppContainer package SID of the native guest (callback proxy).
+    /// AppContainer package SID of the native guest.
     #[cfg(windows)]
     pub package_sid: Option<String>,
     /// Host-owned AppContainer profile for the Cap'n Proto child.
