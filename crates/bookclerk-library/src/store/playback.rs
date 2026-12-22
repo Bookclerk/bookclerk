@@ -1996,7 +1996,8 @@ impl LibraryStore {
     /// Records that someone listened to a work in a session the library
     /// did not see, such as one an app played offline: with
     /// [`READING_AFTER_MS`] heard, the work goes on their reading shelf as
-    /// [`Self::sync_playback_session`] puts it there. Call it before the
+    /// [`Self::sync_playback_session`] puts it there, unless its shelf
+    /// changed after the session: that choice is the newer one. Call it before the
     /// session's position is stored, so one that also finished the work
     /// leaves it on read.
     ///
@@ -2022,9 +2023,21 @@ impl LibraryStore {
             return Ok(());
         }
         let now = now_str();
-        let started_on = local_day(at.min(parse_dt(&now)));
-        let mut statements =
-            work_reading(user_id, work_id, &started_on, &now, "1 = 1", &[]).to_vec();
+        let at = at.min(parse_dt(&now));
+        let mut statements = work_reading(
+            user_id,
+            work_id,
+            &local_day(at),
+            &now,
+            "NOT EXISTS (SELECT 1 FROM user_title_state \
+             WHERE user_id = ? AND work_id = ? AND reading_status_changed_at > ?)",
+            &[
+                batch::int(user_id),
+                batch::text(work_id),
+                batch::text(&at.to_rfc3339()),
+            ],
+        )
+        .to_vec();
         statements.extend(person_change_if(
             user_id,
             PersonKind::TitleState,

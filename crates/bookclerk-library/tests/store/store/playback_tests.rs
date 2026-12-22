@@ -1052,6 +1052,43 @@ async fn overlapping_reports_move_the_shelf_under_every_profile() {
     }
 }
 
+/// A shelf the person picked after listening offline stays when the app
+/// uploads the session; listening after the pick moves it.
+#[tokio::test]
+async fn offline_listening_keeps_a_newer_shelf_under_every_profile() {
+    use crate::models::ReadingShelf;
+    use crate::{FieldEdit, UserStateEdit};
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let (user, _, work) = listener(&store, "B0PLAY0321").await;
+        for shelf in [ReadingShelf::DidNotFinish, ReadingShelf::WantToRead] {
+            let before = chrono::Utc::now() - chrono::Duration::hours(1);
+            let edit = UserStateEdit {
+                reading_status: FieldEdit::Set(shelf),
+                ..UserStateEdit::default()
+            };
+            store
+                .edit_user_title_state(user, &work, &edit)
+                .await
+                .unwrap();
+            store
+                .record_offline_listening(user, &work, ms(90_000), before)
+                .await
+                .unwrap();
+            let state = store.user_title_state(user, &work).await.unwrap().unwrap();
+            assert_eq!(state.reading_status, Some(shelf), "{name}");
+            assert_eq!(state.started_on, None, "{name}");
+        }
+        store
+            .record_offline_listening(user, &work, ms(90_000), chrono::Utc::now())
+            .await
+            .unwrap();
+        let state = store.user_title_state(user, &work).await.unwrap().unwrap();
+        assert_eq!(state.reading_status, Some(ReadingShelf::Reading), "{name}");
+    }
+}
+
 /// Listening an app reports afterwards that reached the end dates the
 /// finish by when it was played, whether or not the work had a shelf; a
 /// time ahead of the clock counts as now.
