@@ -144,6 +144,10 @@ mod tests {
     use crate::{encoded_execute_reply_bytes, encoded_statement_result_bytes};
 
     /// Encoded length of `bytes`, as the meter counts it.
+    ///
+    /// # Panics
+    ///
+    /// When `bytes` is an error.
     fn len(bytes: crate::Result<Vec<u8>>) -> u64 {
         u64::try_from(bytes.expect("encode").len()).expect("length")
     }
@@ -203,6 +207,9 @@ mod tests {
         ]
     }
 
+    /// # Panics
+    ///
+    /// When the meter and an encoder disagree.
     #[test]
     fn the_meter_measures_what_the_encoders_write() {
         for operation_id in ["", "1234567", "12345678", "op-é"] {
