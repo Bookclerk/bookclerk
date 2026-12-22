@@ -234,7 +234,7 @@ export function LibraryPage({
   const generationRef = useRef(0);
   // Works shown and the cursor after them, kept in step with every write
   // so the next load reads from the right place before React re-renders.
-  const worksRef = useRef<WorkSummary[]>([]);
+  const worksRef = useRef<WorkSummary[]>(works);
   const worksQuery = useRef("");
   const revisionRef = useRef<string | undefined>(undefined);
   const livePageRevisionRef = useRef<string | undefined>(undefined);
@@ -307,6 +307,8 @@ export function LibraryPage({
     (pageAttachments?.links === attachmentLinks &&
       pageAttachments.scope === attachmentScope &&
       pageAttachments.works === works);
+  // The list whose linked matches are known, when they decide what shows.
+  const checkedWorks = attachmentLinks ? pageAttachments?.works : undefined;
   useEffect(() => {
     let current = true;
     const refreshAttachments = async () => {
@@ -428,11 +430,12 @@ export function LibraryPage({
   const facetValues = facetMenu && facetMenu.facet === facet ? facetMenu.values : null;
 
   const clearWorks = useCallback(() => {
-    worksRef.current = [];
+    const none: WorkSummary[] = [];
+    worksRef.current = none;
     revisionRef.current = undefined;
     livePageRevisionRef.current = undefined;
     cursorRef.current = null;
-    setWorks([]);
+    setWorks(none);
     setNextCursor(null);
   }, []);
 
@@ -631,6 +634,10 @@ export function LibraryPage({
       (entries) => {
         const hit = entries.some((e) => e.isIntersecting);
         if (!hit) return;
+        // The browser can call this between a load's answer and the render
+        // that replaces this observer. The new works' linked matches are
+        // not known yet then; the next observer asks again once they are.
+        if (checkedWorks && checkedWorks !== worksRef.current) return;
         const moreHere = cursorRef.current !== null;
         if (moreHere && (!moreLinked || pageOrder <= 0)) void loadWorks("append");
         if (moreLinked && (!moreHere || pageOrder > 0)) void appendLinked();
@@ -646,6 +653,7 @@ export function LibraryPage({
     nextCursor,
     loadWorks,
     attachmentsReady,
+    checkedWorks,
     sentinelCheck,
     appendLinked,
     moreLinked,

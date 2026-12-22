@@ -1680,6 +1680,7 @@ name = "bookclerk-desktop"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bookclerk-config",
  "bookclerk-player-engine",
  "bookclerkd",
  "cpal",

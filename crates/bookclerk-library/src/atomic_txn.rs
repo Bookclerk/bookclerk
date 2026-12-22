@@ -12,7 +12,7 @@ use chrono::{DateTime, Utc};
 
 use crate::error::Result;
 use crate::models::{
-    EnqueueJobSpec, EnqueueOutcome, EventDeliveryRecord, EventSubscriber, PortalIdentity,
+    EnqueueJobSpec, EnqueueOutcome, EventDeliveryFence, EventSubscriber, PortalIdentity,
     PublishDomainEventOutcome, PublishDomainEventSpec, UserRecord, UserRole, UserStatus,
 };
 use crate::secrets::EncryptedSecretRecord;
@@ -159,6 +159,9 @@ pub trait AtomicTxnBackend: Send + Sync {
     async fn write_credits(&self, params: crate::library_link::CreditBatchParams) -> Result<()>;
 
     /// CAS-claim one pending delivery after the host has filtered eligibility.
+    ///
+    /// Answers the claim's fence only; the caller reads the row back by it,
+    /// so the receipt stays small whatever the delivery carries.
     #[allow(clippy::too_many_arguments)]
     async fn claim_event_delivery(
         &self,
@@ -169,5 +172,5 @@ pub trait AtomicTxnBackend: Send + Sync {
         plugin_id: &str,
         resource_class: &str,
         max_in_flight: u32,
-    ) -> Result<Option<EventDeliveryRecord>>;
+    ) -> Result<Option<EventDeliveryFence>>;
 }

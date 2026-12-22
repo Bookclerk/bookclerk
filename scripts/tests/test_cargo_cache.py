@@ -153,6 +153,14 @@ class KeyTests(unittest.TestCase):
         with mock.patch.object(cc, "RECORDING_REVISION", "next"):
             self.assertNotEqual(digest, cc.contents_digest(files, plan))
 
+    def test_plan_files_join_the_key_files(self) -> None:
+        plan = "scripts/docs-markdown.py"
+        files = cc._key_files(cc.ROOT, [plan])
+        self.assertEqual(files[plan], (cc.ROOT / plan).read_bytes())
+        self.assertEqual({k: v for k, v in files.items() if k != plan}, cc._key_files(cc.ROOT))
+        with self.assertRaisesRegex(cc.CacheError, "plan file scripts/gone.py does not exist"):
+            cc._key_files(cc.ROOT, ["scripts/gone.py"])
+
     def test_key_shape(self) -> None:
         key = cc.cache_key("debug-tests", "Windows", "X64", "e" * 16, "f" * 16)
         self.assertEqual(key.key, f"cargo-v1-debug-tests-Windows-X64-{'e' * 16}-{'f' * 16}")

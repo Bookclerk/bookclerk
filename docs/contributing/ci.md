@@ -476,6 +476,24 @@ suite on Windows and macOS. Each is saved by one job on `main` and restored by t
   of them restore it. It is keyed by `CI_BUILD_PLAN_DEBUG`, since it
   compiles a `debug` check.
 
+Three workflows outside CI only restore one of these, under CI's exact
+compiler environment: the SQL-v1 property tests and the workerd pin bump
+restore `debug`, and the small-VPS calibration restores `release`. The
+contract test compares their environment with CI's, because one variable
+more or less gives a key nothing ever saves.
+
+Three workflows build something CI doesn't, so each keeps a cache of its
+own:
+
+- **`docs-markdown`**: saved by [docs publishing](automation.md#docs-publishing)
+  on `main`, for its own target directory.
+- **`model-packs`**: saved by the model packs workflow outside pull
+  requests, by one of its models.
+- **`mutants`**: saved by [mutation testing](#mutation-testing), whose
+  builds cap lints. It holds the dependencies of the test prerequisites.
+  `cargo mutants` runs Cargo itself and reports no units, so what only the
+  tests need is compiled each night.
+
 Fewer entries keep the repository under the Actions cache limit, so jobs
 stop missing their cache. GitHub Team lets the repository raise that limit
 above the included 10 GB (Settings > Actions > General > Cache settings),
@@ -534,6 +552,14 @@ Before saving, the job prunes the cache to what is still in use:
 - Registry crate files and sparse index entries of crates that no tracked
   `Cargo.lock` lists.
 
+The workflows with a cache of their own run their builds through
+`python3 scripts/cargo_cache.py run -- <command>`, which records units the
+same way (`docs-markdown.py` passes `$CI_CARGO_MESSAGE_FORMAT` on). They
+need their build whether or not the key is saved, so their cache step sets
+`build-only: "false"`: it always restores, and records and saves only when
+the exact key was missing. They save only after the job passed, because an
+exact key is never saved twice and a partial build would keep it.
+
 When no build in the job reported a dependency (its builds were all gated
 off, or it failed first), nothing is saved. Each recording command leaves an
 `incomplete-*` marker beside its report until the report is fully written;
@@ -567,6 +593,10 @@ step lists only its own, so a change re-keys only the caches whose builds
 changed. The contract test fails until the values match and prints the new
 ones. Until the next `main` push saves the new key, runs restore the
 previous one and compile what it lacks.
+
+The caches of the workflows outside CI have no such digest. Their cache
+step lists the files that say what the job builds (the workflow and its
+build script) in `plan-files`, and the contents digest covers those.
 
 The digest doesn't see inside a cargo alias (`cargo build-app` and
 `cargo install-platform` run `bookclerk-dev`). A change to what those
@@ -1771,6 +1801,15 @@ route also answers a `503` of its own, the builder states both bodies and
 says only the session-check refusal carries `Retry-After`. A public route
 whose handler checks the session itself declares a bare `503` that names
 `session_check_unavailable`, and the builder adds the body and the header.
+
+The builder also writes each route's `x-bookclerk-access` sentence from the
+router group it is in. A route whose handler admits fewer callers than its
+group states its own rule, from the constants in
+`crates/bookclerkd-core/src/openapi.rs`:
+
+```rust
+extensions(("x-bookclerk-access" = json!(crate::openapi::ADMINISTRATORS_RULE)))
+```
 
 To see the report locally, start it empty (each test process appends a
 file of its own, so an old run's hits would otherwise stay in it), run

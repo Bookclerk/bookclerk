@@ -344,7 +344,9 @@ The others check:
   launcher forwards an adapter's stream through) fed the same chunks
   forwards only whole frames, a prefix of its input, and what it
   forwards, ended with its `err` frame when it failed, decodes to what one
-  push decodes, or fails where it fails. The host's binding path reads
+  push decodes, or fails where it fails. A frame meter (`ExecuteFrameMeter`,
+  which charges a wide frame before the rest of it is read) fed the same
+  chunks reports the lengths of the frames the decoder takes. The host's binding path reads
   the stream with `DbStream::frames` and checks each frame with
   `GuestReadRelay`, which is the `guest_read_relay` target. The shared oracle is
   `fuzz/oracles/db_stream.rs`, replayed from `bookclerk-plugin-abi`. The
@@ -1171,7 +1173,8 @@ The others check:
 - **`guest_read_relay`**: a binding read's frames, fed in chunks of any
   size through the streaming decoder and `GuestReadRelay`, are accepted
   exactly when decoding the whole stream and validating and unwrapping
-  it inline accepts it, and give the same guest reply; where a clean
+  it inline accepts it, under small and large byte budgets alike, and give the same
+  guest reply; where a clean
   stream is refused both report the same code, except that the relay may
   report a conflicting prior receipt first. The shared oracle is
   `fuzz/oracles/guest_read_relay.rs`, replayed from `bookclerk-library-schema`.
@@ -2015,14 +2018,15 @@ for a copy restored from the workflow's cache as for a download.
 ### Visual baselines (Python)
 
 - **Lock, screenshot set, comparison report, change list, recheck
-  targets, approval and role readers** (`parse_lock`, `png_size`,
+  targets, Playwright pin, approval and role readers** (`parse_lock`, `png_size`,
   `validate_set`, `compare_finished`, `parse_changes`, `parse_targets`,
-  `parse_approval`, `parse_command`, `parse_membership` and `parse_role` in
+  `playwright_pin`, `parse_approval`, `parse_command`, `parse_membership` and `parse_role` in
   `scripts/visual_baselines.py`).
   The `ui-visual` CI job fetches the commits a pull request's
   `ui/visual/baselines.lock` names, and the `Visual baselines` workflow
   commits the screenshots a pull request's run recorded, reads that run's
   comparison report, reads the pull requests a visual recheck run lists,
+  reads the `.tool-versions` of a pull request the recheck may pick,
   and acts on edits of its review comment.
   - Test and corpus: `scripts/tests/test_visual_baselines.py`,
     `scripts/tests/visual_baselines_corpus/` (named `<kind>__<case>`).
@@ -2030,7 +2034,8 @@ for a copy restored from the workflow's cache as for a download.
     `<path> <40 lowercase hex digits>` lines after optional comments), of
     each `Change:` line, of the report's `errors` and counts by exact JSON
     types, of the recheck targets by exact keys and JSON types with
-    commit ids checked character by character, of the PNG signature and `IHDR` header with
+    commit ids checked character by character, of the one `playwright`
+    line's three dotted numbers byte by byte, of the PNG signature and `IHDR` header with
     hand-decoded big-endian sizes, of each path piece by piece, and of
     each event by exact JSON types, accepting an edit only when ticking the
     one checkbox turns the old body into the new one (CRLF line endings

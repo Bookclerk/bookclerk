@@ -460,7 +460,7 @@ class WiringTest(unittest.TestCase):
         # Every workspace member, not only the default members.
         self.assertIn("--workspace", run)
         self.assertIn("timeout --signal=INT", run)
-        # rust-cache exports CARGO_INCREMENTAL=0; only a step value wins.
+        # The cache step exports CARGO_INCREMENTAL=0; only a step value wins.
         self.assertEqual(steps["Test the mutants"]["env"]["CARGO_INCREMENTAL"], "1")
         self.assertIn("python3 scripts/mutation_report.py", steps["Report"]["run"])
         self.assertIn('--widened "$RUNNER_TEMP/widened.txt"', steps["Report"]["run"])

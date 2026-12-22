@@ -1155,49 +1155,19 @@ fn clear_outcome_snapshot(ctx: &ReceiptCtx) -> SqlStmt {
     )
 }
 
-/// SQL-v1 `json_object` admits at most 16 key/value pairs (32 arguments).
+/// Selects a claim's receipt payload from the `event_deliveries` row
+/// `from_and_rest` names: the claim's fence
+/// ([`crate::EventDeliveryFence`]) and nothing else.
 ///
-/// Concatenating JSON object text preserves JSON `null` (JSON Merge Patch
-/// via `json_patch` would delete those keys).
-fn select_merged_json_object_payload(head: &str, tail: &str, from_and_rest: &str) -> String {
+/// The payload is one cell, held to the adapter's `maxCellBytes`, and a
+/// delivery's checkpoint alone may fill a minimum cell. The claimer reads
+/// the row itself back by the fence, a cell per column.
+fn select_event_delivery_fence_payload(from_and_rest: &str) -> String {
     format!(
-        "SELECT '{{' || substr(a, 2, length(a) - 2) || ',' || substr(b, 2, length(b) - 2) || '}}' \
-         AS payload FROM (\
-            SELECT CAST({head} AS TEXT) AS a, CAST({tail} AS TEXT) AS b \
-            FROM {from_and_rest}\
-         ) AS _bc_json_parts"
+        "SELECT json_object(\
+            'delivery_id', id, 'owner', lease_owner, 'generation', lease_generation\
+         ) AS payload FROM {from_and_rest}"
     )
-}
-
-/// First 16 pairs of a claimed `event_deliveries` row.
-fn event_delivery_json_object_head() -> &'static str {
-    "json_object(\
-        'id', id, 'event_id', event_id, 'plugin_id', plugin_id, \
-        'idempotency_key', idempotency_key, 'state', state, \
-        'attempt_count', attempt_count, 'max_attempts', max_attempts, \
-        'lease_owner', lease_owner, 'lease_expires_at', lease_expires_at, \
-        'lease_generation', lease_generation, 'run_after', run_after, \
-        'invocation_sequence', invocation_sequence, \
-        'resume_pending', json(CASE WHEN resume_pending != 0 THEN 'true' ELSE 'false' END), \
-        'checkpoint_json', checkpoint_json, \
-        'checkpoint_schema_version', checkpoint_schema_version, \
-        'ordering_key', ordering_key\
-     )"
-}
-
-/// Remaining `event_deliveries` pairs after [`event_delivery_json_object_head`].
-fn event_delivery_json_object_tail() -> &'static str {
-    "json_object(\
-        'outcome', outcome, \
-        'error_message', error_message, 'created_at', created_at, 'updated_at', updated_at, \
-        'cancel_requested', json(CASE WHEN cancel_requested != 0 THEN 'true' ELSE 'false' END), \
-        'resource_class', COALESCE(resource_class, 'network'), \
-        'wake_event_type', COALESCE(wake_event_type, ''), \
-        'wake_filter_json', COALESCE(wake_filter_json, ''), \
-        'wake_grants_json', COALESCE(wake_grants_json, ''), \
-        'queue_name', COALESCE(queue_name, 'core.events'), \
-        'trace_parent', COALESCE(trace_parent, '')\
-     )"
 }
 
 /// SQL that builds the guest user JSON object (password present as a boolean).
@@ -2801,9 +2771,7 @@ fn plan_claim_event_delivery_cas(
         vec![j_str(delivery_id), j_str(owner), j_str(now)],
     ),
         sql(
-        &select_merged_json_object_payload(
-            event_delivery_json_object_head(),
-            event_delivery_json_object_tail(),
+        &select_event_delivery_fence_payload(
             "event_deliveries \
          WHERE id = ? AND state = 'running' AND lease_owner = ? AND updated_at = ?",
         ),
@@ -2905,9 +2873,7 @@ fn plan_lease_next_event_delivery(
                 vec![j_str(owner), j_str(now)],
             ),
             sql(
-                &select_merged_json_object_payload(
-                    event_delivery_json_object_head(),
-                    event_delivery_json_object_tail(),
+                &select_event_delivery_fence_payload(
                     "event_deliveries \
                  WHERE lease_owner = ? AND state = 'running' AND updated_at = ? \
                  ORDER BY lease_generation DESC LIMIT 1",

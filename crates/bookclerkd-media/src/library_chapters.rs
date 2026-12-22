@@ -309,6 +309,7 @@ pub(crate) async fn get_edition_chapters(
 #[utoipa::path(
     get,
     path = "/api/library/editions/{id}/chapters/claims",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::ADMINISTRATORS_RULE))),
     params(("id" = String, Path, description = "Edition id.")),
     responses(
         (status = 200, description = "The claims on the edition's own language timeline, most recently changed first.", body = ChapterClaimsJson),
@@ -361,6 +362,7 @@ pub(crate) async fn list_chapter_claims(
 #[utoipa::path(
     put,
     path = "/api/library/editions/{id}/chapters",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::SWITCHED_ADMINISTRATORS_RULE))),
     params(("id" = String, Path, description = "Edition id.")),
     request_body = ChapterEditBody,
     responses(
@@ -408,6 +410,7 @@ pub(crate) async fn put_edition_chapters(
 #[utoipa::path(
     delete,
     path = "/api/library/editions/{id}/chapters",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::SWITCHED_ADMINISTRATORS_RULE))),
     params(("id" = String, Path, description = "Edition id.")),
     responses(
         (status = 200, description = "The chapters the edition plays now.", body = EditionChaptersJson),
@@ -439,6 +442,7 @@ pub(crate) async fn delete_edition_chapters(
 #[utoipa::path(
     put,
     path = "/api/library/editions/{id}/chapters/pin",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::SWITCHED_ADMINISTRATORS_RULE))),
     params(("id" = String, Path, description = "Edition id.")),
     request_body = ChapterPinBody,
     responses(
@@ -481,6 +485,7 @@ pub(crate) async fn put_chapter_pin(
 #[utoipa::path(
     delete,
     path = "/api/library/editions/{id}/chapters/pin",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::SWITCHED_ADMINISTRATORS_RULE))),
     params(("id" = String, Path, description = "Edition id.")),
     responses(
         (status = 200, description = "The chapters the edition plays now.", body = EditionChaptersJson),
@@ -531,6 +536,7 @@ pub struct ChapterAlignJson {
 #[utoipa::path(
     post,
     path = "/api/library/editions/{id}/chapters/realign",
+    extensions(("x-bookclerk-access" = json!(crate::openapi::SWITCHED_ADMINISTRATORS_RULE))),
     params(("id" = String, Path, description = "Edition id.")),
     responses(
         (status = 202, description = "The alignment is queued.", body = ChapterAlignJson),

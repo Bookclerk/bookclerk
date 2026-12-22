@@ -3997,11 +3997,31 @@ where
     Ok(row.is_some())
 }
 
+/// The bulk shape of an execute-many `INSERT` behind the host's receipt
+/// gate, and the operation id its gate asks about, or `None` when the
+/// statement is anything else.
+fn gated_bulk_insert<'a>(
+    backend: sea_orm::DatabaseBackend,
+    sql: &str,
+    stmt: &'a TypedDbStatement,
+    width: usize,
+) -> Option<(crate::execute_many::BulkInsert, &'a DbValue)> {
+    let plain = crate::execute_many::ungate_insert(backend, sql, width)?;
+    let shape = crate::execute_many::bulk_insert_shape(backend, &plain, width.checked_sub(1)?)?;
+    // An insert that writes receipts could close its own gate.
+    if shape.target().eq_ignore_ascii_case("bookclerk_receipts") {
+        return None;
+    }
+    let operation_id = crate::execute_many::shared_gate_bind(&stmt.parameter_sets)?;
+    Some((shape, operation_id))
+}
+
 /// Runs one execute-many statement ([`bookclerk_plugin_abi::db_execute_many`])
 /// whose single-row SQL is already lowered.
 ///
 /// A qualifying `INSERT` goes as multi-row chunks
-/// ([`crate::execute_many::bulk_insert_shape`]); anything else runs the same
+/// ([`crate::execute_many::bulk_insert_shape`]), one behind a plugin's
+/// receipt gate too, once the gate is found open; anything else runs the same
 /// SQL once per parameter set, so the engine reuses its prepared form. The
 /// result is what running the sets one by one gives: summed `rowsAffected`
 /// and, for `RETURNING`, the rows in set order under the statement's row and
@@ -4030,21 +4050,54 @@ where
             .await;
     }
     let width = stmt.parameter_sets.first().map_or(0, Vec::len);
-    let mut bulk = matches!(stmt.kind, DbPlanStatementKind::Execute)
+    let execute = matches!(stmt.kind, DbPlanStatementKind::Execute);
+    let mut bulk = execute
         .then(|| crate::execute_many::bulk_insert_shape(backend, sql, width))
         .flatten();
+    // A plugin's insert carries the host's receipt gate, whose bind is the
+    // last of every set and is not sent with the plain chunks.
+    let mut gate = None;
+    let mut sent = width;
+    if execute && bulk.is_none() {
+        if let Some((shape, operation_id)) = gated_bulk_insert(backend, sql, stmt, width) {
+            bulk = Some(shape);
+            gate = Some(operation_id);
+            sent = width.saturating_sub(1);
+        }
+    }
     if let Some(shape) = &bulk {
         if refers_to_itself(txn, backend, shape.target(), session).await? {
             bulk = None;
         }
     }
     let mut affected = 0u64;
+    // Asked only for a statement that is still widened; run once per set,
+    // each set carries its own gate.
+    let gate_closed = match gate.filter(|_| bulk.is_some()) {
+        Some(operation_id) => {
+            bound_statement_by_deadline(txn, backend, session).await?;
+            txn.query_one_raw(Statement::from_sql_and_values(
+                backend,
+                crate::execute_many::receipt_gate_sql(backend),
+                [db_value_to_sea(operation_id)],
+            ))
+            .await?
+            .is_some()
+        }
+        None => false,
+    };
     match bulk {
+        // The operation has its receipt already, so no set inserts.
+        Some(_) if gate_closed => {}
         Some(shape) => {
             for chunk in stmt.parameter_sets.chunks(shape.rows_per_chunk()) {
                 session.check(AtomicInterruptPhase::BetweenStatements)?;
                 bound_statement_by_deadline(txn, backend, session).await?;
-                let values: Vec<SeaValue> = chunk.iter().flatten().map(db_value_to_sea).collect();
+                let values: Vec<SeaValue> = chunk
+                    .iter()
+                    .flat_map(|set| set.iter().take(sent))
+                    .map(db_value_to_sea)
+                    .collect();
                 let exec = txn
                     .execute_raw(Statement::from_sql_and_values(
                         backend,

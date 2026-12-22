@@ -3584,9 +3584,19 @@ fn child_status(tag: &str, child: &mut Child) -> String {
 /// Attaches [`spawn_failure_detail`] without losing the ABI error class.
 pub(crate) fn with_spawn_detail(err: PluginError, extra: String) -> PluginError {
     match err {
-        PluginError::Unavailable(message) => {
-            PluginError::unavailable(format!("{message}; {extra}"))
-        }
+        PluginError::Unavailable { message, details } => PluginError::Unavailable {
+            message: format!("{message}; {extra}"),
+            details,
+        },
+        PluginError::RateLimited {
+            message,
+            retry_after,
+            details,
+        } => PluginError::RateLimited {
+            message: format!("{message}; {extra}"),
+            retry_after,
+            details,
+        },
         PluginError::Message(message) => PluginError::message(format!("{message}; {extra}")),
         PluginError::Abi {
             code,

@@ -395,19 +395,21 @@ pub struct LoginThrottled {
 /// # Errors
 ///
 /// Returns the refusal status (`401`, or `403` where the caller is known
-/// but not allowed) when the request is not admitted.
+/// but not allowed) when the request is not admitted, and
+/// [`CallerRefusal::SessionCheckUnavailable`] when the library could not
+/// say who is calling.
 pub async fn require_operator_auth(
     State(state): State<Arc<AppState>>,
     req: Request,
     next: Next,
-) -> Result<Response, StatusCode> {
+) -> Result<Response, CallerRefusal> {
     // Clone the auth Arc then drop the RwLock before `next.run` so a config
     // reload writer is not blocked for the full handler duration.
     let auth = state.auth_snapshot().await;
     if !auth.enabled {
         return Ok(next.run(req).await);
     }
-    if let Some(op) = resolve_operator_session(&state, &auth, req.headers()).await {
+    if let Some(op) = resolve_operator_session(&state, &auth, req.headers()).await? {
         // Impersonation drops operator privileges except ending impersonation.
         if op.impersonating_user_id.is_some() {
             let ending =
@@ -415,14 +417,14 @@ pub async fn require_operator_auth(
             if ending {
                 return Ok(next.run(req).await);
             }
-            return Err(StatusCode::FORBIDDEN);
+            return Err(StatusCode::FORBIDDEN.into());
         }
         return Ok(next.run(req).await);
     }
     if authorize_operator_bearer_only(&auth, req.headers()) {
         return Ok(next.run(req).await);
     }
-    Err(StatusCode::UNAUTHORIZED)
+    Ok(crate::http_error::operator_sign_in_required())
 }
 
 /// Operator token/session **or** an Owner portal session.
@@ -436,20 +438,22 @@ pub async fn require_operator_auth(
 /// # Errors
 ///
 /// Returns the refusal status (`401`, or `403` where the caller is known
-/// but not allowed) when the request is not admitted.
+/// but not allowed) when the request is not admitted, and
+/// [`CallerRefusal::SessionCheckUnavailable`] when the library could not
+/// say who is calling.
 pub async fn require_operator_or_owner_auth(
     State(state): State<Arc<AppState>>,
     req: Request,
     next: Next,
-) -> Result<Response, StatusCode> {
+) -> Result<Response, CallerRefusal> {
     let auth = state.auth_snapshot().await;
     if !auth.enabled {
         return Ok(next.run(req).await);
     }
-    if let Some(op) = resolve_operator_session(&state, &auth, req.headers()).await {
+    if let Some(op) = resolve_operator_session(&state, &auth, req.headers()).await? {
         if let Some(target_id) = op.impersonating_user_id {
             let library = state.library_snapshot().await;
-            let (role, _, _, _) = impersonation_caller_identity(&library, target_id).await;
+            let (role, _, _, _) = impersonation_caller_identity(&library, target_id).await?;
             if role == "owner" {
                 if let Some(denied) =
                     reject_if_enrollment_required(&state, &library, target_id, req.uri().path())
@@ -459,7 +463,7 @@ pub async fn require_operator_or_owner_auth(
                 }
                 return Ok(next.run(req).await);
             }
-            return Err(StatusCode::FORBIDDEN);
+            return Err(StatusCode::FORBIDDEN.into());
         }
         return Ok(next.run(req).await);
     }
@@ -473,7 +477,7 @@ pub async fn require_operator_or_owner_auth(
         PortalLookup::SignedOut => None,
     };
     if let Some(identity) = identity {
-        let (role, _, _, _) = resolve_portal_caller_identity(&library, &identity).await;
+        let (role, _, _, _) = resolve_portal_caller_identity(&library, &identity).await?;
         if role == "owner" {
             if let Some(user_id) = identity.user_id {
                 if let Some(denied) =
@@ -484,9 +488,9 @@ pub async fn require_operator_or_owner_auth(
             }
             return Ok(next.run(req).await);
         }
-        return Err(StatusCode::FORBIDDEN);
+        return Err(StatusCode::FORBIDDEN.into());
     }
-    Err(StatusCode::UNAUTHORIZED)
+    Err(StatusCode::UNAUTHORIZED.into())
 }
 
 /// Who is calling a node-administration route.
@@ -532,23 +536,25 @@ pub async fn user_administers_nodes(
 /// # Errors
 ///
 /// Returns the refusal status (`401`, or `403` where the caller is known
-/// but not allowed) when the request is not admitted.
+/// but not allowed) when the request is not admitted, and
+/// [`CallerRefusal::SessionCheckUnavailable`] when the library could not
+/// say who is calling.
 pub async fn require_operator_or_node_owner_auth(
     State(state): State<Arc<AppState>>,
     mut req: Request,
     next: Next,
-) -> Result<Response, StatusCode> {
+) -> Result<Response, CallerRefusal> {
     let auth = state.auth_snapshot().await;
     if !auth.enabled {
         req.extensions_mut().insert(NodeAdminCaller::Operator);
         return Ok(next.run(req).await);
     }
-    if let Some(op) = resolve_operator_session(&state, &auth, req.headers()).await {
+    if let Some(op) = resolve_operator_session(&state, &auth, req.headers()).await? {
         if let Some(target_id) = op.impersonating_user_id {
             let library = state.library_snapshot().await;
-            let (role, _, _, _) = impersonation_caller_identity(&library, target_id).await;
+            let (role, _, _, _) = impersonation_caller_identity(&library, target_id).await?;
             if !user_administers_nodes(&library, &role, target_id).await {
-                return Err(StatusCode::FORBIDDEN);
+                return Err(StatusCode::FORBIDDEN.into());
             }
             if let Some(denied) =
                 reject_if_enrollment_required(&state, &library, target_id, req.uri().path()).await
@@ -573,12 +579,12 @@ pub async fn require_operator_or_node_owner_auth(
         PortalLookup::SignedOut => None,
     };
     if let Some(identity) = identity {
-        let (role, _, _, _) = resolve_portal_caller_identity(&library, &identity).await;
+        let (role, _, _, _) = resolve_portal_caller_identity(&library, &identity).await?;
         let Some(user_id) = identity.user_id else {
-            return Err(StatusCode::FORBIDDEN);
+            return Err(StatusCode::FORBIDDEN.into());
         };
         if !user_administers_nodes(&library, &role, user_id).await {
-            return Err(StatusCode::FORBIDDEN);
+            return Err(StatusCode::FORBIDDEN.into());
         }
         if let Some(denied) =
             reject_if_enrollment_required(&state, &library, user_id, req.uri().path()).await
@@ -589,7 +595,7 @@ pub async fn require_operator_or_node_owner_auth(
             .insert(NodeAdminCaller::NodeOwner { user_id });
         return Ok(next.run(req).await);
     }
-    Err(StatusCode::UNAUTHORIZED)
+    Err(StatusCode::UNAUTHORIZED.into())
 }
 
 /// Who is calling a route that acts for a user (branch enrollment links).
@@ -615,12 +621,14 @@ pub enum UserCaller {
 /// # Errors
 ///
 /// Returns the refusal status (`401`, or `403` where the caller is known
-/// but not allowed) when the request is not admitted.
+/// but not allowed) when the request is not admitted, and
+/// [`CallerRefusal::SessionCheckUnavailable`] when the library could not
+/// say who is calling.
 pub async fn require_operator_or_user_auth(
     State(state): State<Arc<AppState>>,
     mut req: Request,
     next: Next,
-) -> Result<Response, StatusCode> {
+) -> Result<Response, CallerRefusal> {
     match resolve_user_caller(&state, req.headers(), req.uri().path()).await {
         Ok(caller) => {
             // The scan and acquire planners read who asked from a
@@ -634,7 +642,7 @@ pub async fn require_operator_or_user_auth(
             req.extensions_mut().insert(requester);
             Ok(next.run(req).await)
         }
-        Err(UserCallerRefusal::Status(status)) => Err(status),
+        Err(UserCallerRefusal::Status(status)) => Err(status.into()),
         Err(UserCallerRefusal::Response(denied)) => Ok(denied),
     }
 }
@@ -643,8 +651,18 @@ pub async fn require_operator_or_user_auth(
 pub enum UserCallerRefusal {
     /// Answer with this status (401 signed out, 403 no user account).
     Status(StatusCode),
-    /// Answer with this response (a pending second-factor enrollment).
+    /// Answer with this response (a pending second-factor enrollment, or a
+    /// session that could not be checked).
     Response(Response),
+}
+
+impl From<CallerRefusal> for UserCallerRefusal {
+    fn from(refusal: CallerRefusal) -> Self {
+        match refusal {
+            CallerRefusal::Status(status) => Self::Status(status),
+            CallerRefusal::SessionCheckUnavailable => Self::Response(session_check_unavailable()),
+        }
+    }
 }
 
 /// The [`UserCaller`] `headers` authenticate for `path`, exactly as
@@ -664,7 +682,7 @@ pub async fn resolve_user_caller(
     if !auth.enabled {
         return Ok(UserCaller::Operator);
     }
-    if let Some(op) = resolve_operator_session(state, &auth, headers).await {
+    if let Some(op) = resolve_operator_session(state, &auth, headers).await? {
         if let Some(target_id) = op.impersonating_user_id {
             let library = state.library_snapshot().await;
             if let Some(denied) =
@@ -711,23 +729,25 @@ pub async fn resolve_user_caller(
 /// # Errors
 ///
 /// Returns the refusal status (`401`, or `403` where the caller is known
-/// but not allowed) when the request is not admitted.
+/// but not allowed) when the request is not admitted, and
+/// [`CallerRefusal::SessionCheckUnavailable`] when the library could not
+/// say who is calling.
 pub async fn require_operator_or_administrator_auth(
     State(state): State<Arc<AppState>>,
     mut req: Request,
     next: Next,
-) -> Result<Response, StatusCode> {
+) -> Result<Response, CallerRefusal> {
     let auth = state.auth_snapshot().await;
     if !auth.enabled {
         req.extensions_mut().insert(ScanRequester::Operator);
         return Ok(next.run(req).await);
     }
-    if let Some(op) = resolve_operator_session(&state, &auth, req.headers()).await {
+    if let Some(op) = resolve_operator_session(&state, &auth, req.headers()).await? {
         if let Some(target_id) = op.impersonating_user_id {
             // Act as the impersonated user for acquire/scan capability.
             let library = state.library_snapshot().await;
             let (role, can_acquire, _, _) =
-                impersonation_caller_identity(&library, target_id).await;
+                impersonation_caller_identity(&library, target_id).await?;
             if can_acquire || role == "administrator" || role == "owner" {
                 if let Some(denied) =
                     reject_if_enrollment_required(&state, &library, target_id, req.uri().path())
@@ -738,7 +758,7 @@ pub async fn require_operator_or_administrator_auth(
                 req.extensions_mut().insert(ScanRequester::User(target_id));
                 return Ok(next.run(req).await);
             }
-            return Err(StatusCode::FORBIDDEN);
+            return Err(StatusCode::FORBIDDEN.into());
         }
         req.extensions_mut().insert(ScanRequester::Operator);
         return Ok(next.run(req).await);
@@ -754,7 +774,7 @@ pub async fn require_operator_or_administrator_auth(
         PortalLookup::SignedOut => None,
     };
     if let Some(identity) = identity {
-        let (role, can_acquire, _, _) = resolve_portal_caller_identity(&library, &identity).await;
+        let (role, can_acquire, _, _) = resolve_portal_caller_identity(&library, &identity).await?;
         if can_acquire || role == "administrator" || role == "owner" {
             if let Some(user_id) = identity.user_id {
                 if let Some(denied) =
@@ -771,7 +791,7 @@ pub async fn require_operator_or_administrator_auth(
             return Ok(next.run(req).await);
         }
     }
-    Err(StatusCode::UNAUTHORIZED)
+    Err(StatusCode::UNAUTHORIZED.into())
 }
 
 /// Allow operator sessions **or** portal sessions (Discover / read-only library).
@@ -779,19 +799,32 @@ pub async fn require_operator_or_administrator_auth(
 /// # Errors
 ///
 /// Returns the refusal status (`401`, or `403` where the caller is known
-/// but not allowed) when the request is not admitted.
+/// but not allowed) when the request is not admitted, and
+/// [`CallerRefusal::SessionCheckUnavailable`] when the library could not
+/// say who is calling.
 pub async fn require_operator_or_portal_auth(
     State(state): State<Arc<AppState>>,
     req: Request,
     next: Next,
-) -> Result<Response, StatusCode> {
+) -> Result<Response, CallerRefusal> {
     let auth = state.auth_snapshot().await;
-    let (allowed, check_portal) =
-        if !auth.enabled || authorize_operator(&state, &auth, req.headers()).await {
-            (true, false)
-        } else {
-            (false, true)
-        };
+    let (allowed, check_portal) = if !auth.enabled {
+        (true, false)
+    } else {
+        match authorize_operator(&state, &auth, req.headers()).await {
+            Ok(true) => (true, false),
+            Ok(false) => (false, true),
+            // Signing out only ends the sessions the request carries and
+            // clears their cookies. Refused, the browser would keep an
+            // operator cookie that works once the library answers again.
+            Err(CallerRefusal::SessionCheckUnavailable)
+                if req.method() == Method::POST && req.uri().path() == "/api/auth/logout" =>
+            {
+                (true, false)
+            }
+            Err(refusal) => return Err(refusal),
+        }
+    };
     if allowed {
         return Ok(next.run(req).await);
     }
@@ -815,7 +848,7 @@ pub async fn require_operator_or_portal_auth(
             PortalLookup::SignedOut => {}
         }
     }
-    Err(StatusCode::UNAUTHORIZED)
+    Err(StatusCode::UNAUTHORIZED.into())
 }
 
 /// Resolve portal identity when the caller is not a pure operator.
@@ -825,11 +858,12 @@ pub async fn require_operator_or_portal_auth(
 /// browsing is intentionally shared (not filtered by this identity).
 ///
 /// `Ok(None)` means the caller is positively the operator (operator token,
-/// an operator session that is not impersonating, an impersonated user with
-/// no portal identity, or auth turned off), so a handler may treat the
-/// request as the operator's. A caller that cannot be identified is never
-/// read as the operator: that is an error, like [`caller_subject`] keeps
-/// it apart.
+/// an operator session that is not impersonating, or auth turned off), so a
+/// handler may treat the request as the operator's. An impersonated user
+/// without a portal identity gets their local one, as starting to
+/// impersonate gives them, so the request is still theirs. A caller that
+/// cannot be identified is never read as the operator: that is an error,
+/// like [`caller_subject`] keeps it apart.
 ///
 /// # Arguments
 ///
@@ -844,7 +878,8 @@ pub async fn require_operator_or_portal_auth(
 /// # Errors
 ///
 /// [`CallerRefusal::Status`] 401 when the portal session ended after the
-/// access layer admitted it, and [`CallerRefusal::SessionCheckUnavailable`]
+/// access layer admitted it, 403 when the impersonated user no longer
+/// exists or is disabled, and [`CallerRefusal::SessionCheckUnavailable`]
 /// when the library failed or did not answer in time.
 #[doc(hidden)]
 pub async fn caller_portal_identity(
@@ -861,22 +896,7 @@ pub async fn caller_portal_identity(
             let Some(user_id) = op.impersonating_user_id else {
                 return Ok(None);
             };
-            return match timeout(
-                AUTH_DB_TIMEOUT,
-                library.first_portal_identity_for_user(user_id),
-            )
-            .await
-            {
-                Ok(Ok(identity)) => Ok(identity),
-                Ok(Err(err)) => {
-                    tracing::warn!(error = %err, "impersonated portal identity lookup failed");
-                    Err(CallerRefusal::SessionCheckUnavailable)
-                }
-                Err(_) => {
-                    tracing::warn!("impersonated portal identity lookup timed out");
-                    Err(CallerRefusal::SessionCheckUnavailable)
-                }
-            };
+            return impersonated_identity(&library, user_id).await.map(Some);
         }
         // The operator token is still the operator when the cookie beside
         // it could not be checked, as the access layer admitted it.
@@ -893,6 +913,50 @@ pub async fn caller_portal_identity(
         return Ok(None);
     }
     require_portal_identity(&library, headers).await.map(Some)
+}
+
+/// The portal identity an operator impersonating `user_id` acts with: the
+/// user's first, or their local one, created when they have none.
+///
+/// # Errors
+///
+/// [`CallerRefusal::Status`] 403 when the user no longer exists or is
+/// disabled, or their local identity belongs to someone else, and
+/// [`CallerRefusal::SessionCheckUnavailable`] when the library failed or
+/// did not answer in time.
+async fn impersonated_identity(
+    library: &bookclerk_library::LibraryStore,
+    user_id: i64,
+) -> Result<PortalIdentity, CallerRefusal> {
+    let unavailable = |err: &dyn std::fmt::Display| {
+        tracing::warn!(user_id, error = %err, "impersonated portal identity lookup failed");
+        CallerRefusal::SessionCheckUnavailable
+    };
+    let user = read_session_user(library, user_id)
+        .await?
+        .filter(|user| !matches!(user.status, UserStatus::Disabled))
+        .ok_or(StatusCode::FORBIDDEN)?;
+    let first = timeout(
+        AUTH_DB_TIMEOUT,
+        library.first_portal_identity_for_user(user_id),
+    )
+    .await
+    .map_err(|err| unavailable(&err))?
+    .map_err(|err| unavailable(&err))?;
+    if let Some(identity) = first {
+        return Ok(identity);
+    }
+    let local = timeout(
+        AUTH_DB_TIMEOUT,
+        library.ensure_local_portal_identity(user_id, user.display_name.as_deref()),
+    )
+    .await
+    .map_err(|err| unavailable(&err))?
+    .map_err(|err| unavailable(&err))?;
+    if local.user_id != Some(user_id) {
+        return Err(StatusCode::FORBIDDEN.into());
+    }
+    Ok(local)
 }
 
 /// Who an admitted request acts as, for checks that must fail closed.
@@ -1000,7 +1064,7 @@ pub async fn prefs_subject_for_caller(
     if !auth.enabled {
         return Ok((OPERATOR_PREFS_KEY.to_string(), None));
     }
-    if let Some(op) = resolve_operator_session(state, &auth, headers).await {
+    if let Some(op) = resolve_operator_session(state, &auth, headers).await? {
         if let Some(user_id) = op.impersonating_user_id {
             let library = state.library_snapshot().await;
             let identity_id = match timeout(
@@ -1057,35 +1121,73 @@ pub fn auth_me_user(user: &bookclerk_library::UserRecord) -> AuthMeUser {
 }
 
 /// Map a portal session to first-party role / prefs subject / optional user info.
+///
+/// # Returns
+///
+/// The role, whether the user may acquire, the user, and the preferences
+/// key. A missing or disabled user, and an identity linked to no user, is a
+/// `member` with no user.
+///
+/// # Errors
+///
+/// [`CallerRefusal::SessionCheckUnavailable`] when the user could not be
+/// read, so a storage error is not mistaken for a missing user.
 #[doc(hidden)]
 pub async fn resolve_portal_caller_identity(
     library: &bookclerk_library::LibraryStore,
     identity: &PortalIdentity,
-) -> (String, bool, Option<AuthMeUser>, String) {
+) -> Result<(String, bool, Option<AuthMeUser>, String), CallerRefusal> {
     let Some(user_id) = identity.user_id else {
         // Legacy unbridged portal identity — treat as member.
-        return (
+        return Ok((
             String::from("member"),
             false,
             None,
             portal_prefs_key(identity.id),
-        );
+        ));
     };
     let prefs_key = user_prefs_key(user_id);
-    match timeout(AUTH_DB_TIMEOUT, library.get_user(user_id)).await {
-        Ok(Ok(Some(user))) => {
+    match read_session_user(library, user_id).await? {
+        Some(user) => {
             if matches!(user.status, UserStatus::Disabled) {
                 tracing::warn!(user_id, "disabled user portal session");
-                return (String::from("member"), false, None, prefs_key);
+                return Ok((String::from("member"), false, None, prefs_key));
             }
             let role = user.role.as_str().to_string();
             let can_acquire = user.role.is_privileged();
             let me_user = auth_me_user(&user);
-            (role, can_acquire, Some(me_user), prefs_key)
+            Ok((role, can_acquire, Some(me_user), prefs_key))
         }
-        Ok(Ok(None)) | Ok(Err(_)) | Err(_) => {
+        None => {
             tracing::warn!(user_id, "linked user missing for portal identity");
-            (String::from("member"), false, None, prefs_key)
+            Ok((String::from("member"), false, None, prefs_key))
+        }
+    }
+}
+
+/// Reads the user a session acts as, within [`AUTH_DB_TIMEOUT`].
+///
+/// # Returns
+///
+/// The user, disabled ones included, or `None` when there is no such user.
+///
+/// # Errors
+///
+/// [`CallerRefusal::SessionCheckUnavailable`] when the library failed or
+/// did not answer in time.
+async fn read_session_user(
+    library: &bookclerk_library::LibraryStore,
+    user_id: i64,
+) -> Result<Option<bookclerk_library::UserRecord>, CallerRefusal> {
+    match timeout(AUTH_DB_TIMEOUT, library.get_user(user_id)).await {
+        Ok(Ok(user)) => Ok(user),
+        Ok(Err(err)) => {
+            tracing::warn!(user_id, error = %err, "session user lookup failed");
+            Err(CallerRefusal::SessionCheckUnavailable)
+        }
+        Err(_) => {
+            tracing::warn!(user_id, "session user lookup timed out");
+            Err(CallerRefusal::SessionCheckUnavailable)
         }
     }
 }
@@ -1594,19 +1696,24 @@ pub fn session_check_unavailable() -> Response {
         .into_response()
 }
 
-/// True when Bearer or a stored operator session authenticates; lookup errors fail closed.
+/// True when Bearer or a stored operator session authenticates.
+///
+/// # Errors
+///
+/// [`CallerRefusal::SessionCheckUnavailable`] when the session cookie could
+/// not be checked.
 #[doc(hidden)]
 pub async fn authorize_operator(
     state: &AppState,
     auth: &OperatorAuthState,
     headers: &HeaderMap,
-) -> bool {
+) -> Result<bool, CallerRefusal> {
     if authorize_operator_bearer_only(auth, headers) {
-        return true;
+        return Ok(true);
     }
-    resolve_operator_session(state, auth, headers)
-        .await
-        .is_some()
+    Ok(resolve_operator_session(state, auth, headers)
+        .await?
+        .is_some())
 }
 
 /// True when `Authorization: Bearer` matches the operator token in constant time.
@@ -1665,36 +1772,72 @@ async fn lookup_operator_session(
     }
 }
 
-/// Looks up the hashed session cookie; missing, timed-out, or failed lookups fail closed.
+/// Looks up the hashed operator session cookie, telling "no session" from
+/// "the library did not answer".
+///
+/// # Arguments
+///
+/// * `state` - Daemon state holding the library.
+/// * `auth` - The operator token, which still names the operator when the
+///   cookie beside it could not be checked.
+/// * `headers` - Request headers carrying the session cookie.
+///
+/// # Returns
+///
+/// The session, or `None` without a cookie, for a cookie naming no live
+/// session, and for one that could not be checked on a request that also
+/// carries the operator token (the caller checks the token next).
+///
+/// # Errors
+///
+/// [`CallerRefusal::SessionCheckUnavailable`] when the cookie could not be
+/// checked and no operator token came with it. A portal session beside it
+/// is not tried: the cookie may name an elevated or impersonating session,
+/// and the caller must not act as someone else until that is known.
 #[doc(hidden)]
 pub async fn resolve_operator_session(
     state: &AppState,
     auth: &OperatorAuthState,
     headers: &HeaderMap,
-) -> Option<ResolvedOperatorSession> {
-    let _ = auth;
-    session_id_from_headers(headers)?;
+) -> Result<Option<ResolvedOperatorSession>, CallerRefusal> {
+    if session_id_from_headers(headers).is_none() {
+        return Ok(None);
+    }
     let library = state.library_snapshot().await;
     match lookup_operator_session(&library, headers).await {
-        OperatorSessionLookup::Found(session) => Some(session),
-        OperatorSessionLookup::Absent | OperatorSessionLookup::Unavailable => None,
+        OperatorSessionLookup::Found(session) => Ok(Some(session)),
+        OperatorSessionLookup::Absent => Ok(None),
+        OperatorSessionLookup::Unavailable => {
+            if authorize_operator_bearer_only(auth, headers) {
+                Ok(None)
+            } else {
+                Err(CallerRefusal::SessionCheckUnavailable)
+            }
+        }
     }
 }
 
 /// Role / acquire / portal identity for an impersonated first-party user.
+///
+/// # Returns
+///
+/// The role, whether the user may acquire, the user and their portal
+/// identity. A missing or disabled user is a `member` with neither.
+///
+/// # Errors
+///
+/// [`CallerRefusal::SessionCheckUnavailable`] when the user could not be
+/// read, so an impersonated Owner is not refused as a Member.
 #[doc(hidden)]
 pub async fn impersonation_caller_identity(
     library: &bookclerk_library::LibraryStore,
     user_id: i64,
-) -> (String, bool, Option<AuthMeUser>, Option<PortalMeInfo>) {
-    let user = match timeout(AUTH_DB_TIMEOUT, library.get_user(user_id)).await {
-        Ok(Ok(Some(u))) => u,
-        _ => {
-            return (String::from("member"), false, None, None);
-        }
+) -> Result<(String, bool, Option<AuthMeUser>, Option<PortalMeInfo>), CallerRefusal> {
+    let Some(user) = read_session_user(library, user_id).await? else {
+        return Ok((String::from("member"), false, None, None));
     };
     if matches!(user.status, UserStatus::Disabled) {
-        return (String::from("member"), false, None, None);
+        return Ok((String::from("member"), false, None, None));
     }
     let role = user.role.as_str().to_string();
     let can_acquire = user.role.is_privileged();
@@ -1713,7 +1856,7 @@ pub async fn impersonation_caller_identity(
         }),
         _ => None,
     };
-    (role, can_acquire, Some(me_user), portal)
+    Ok((role, can_acquire, Some(me_user), portal))
 }
 
 /// Who may provision users, and which roles they may assign or manage.
@@ -1798,7 +1941,7 @@ pub async fn authorize_provisioner(
     if !auth.enabled {
         return Ok(Provisioner::Operator);
     }
-    if let Some(op) = resolve_operator_session(state, auth, headers).await {
+    if let Some(op) = resolve_operator_session(state, auth, headers).await? {
         if let Some(target_id) = op.impersonating_user_id {
             let provisioner = provisioner_for_impersonated_user(library, target_id).await?;
             if crate::totp::enrollment_blocks(state, library, target_id, "/api/users").await {
@@ -1815,7 +1958,7 @@ pub async fn authorize_provisioner(
         return Ok(Provisioner::Operator);
     }
     let identity = require_portal_identity(library, headers).await?;
-    let (role, _, user, _) = resolve_portal_caller_identity(library, &identity).await;
+    let (role, _, user, _) = resolve_portal_caller_identity(library, &identity).await?;
     let user_id = user.map(|u| u.id).ok_or(StatusCode::FORBIDDEN)?;
     if crate::totp::enrollment_blocks(state, library, user_id, "/api/users").await {
         return Err(StatusCode::FORBIDDEN.into());
@@ -1925,19 +2068,17 @@ pub async fn library_administrator(
 async fn provisioner_for_impersonated_user(
     library: &bookclerk_library::LibraryStore,
     user_id: i64,
-) -> Result<Provisioner, StatusCode> {
-    let user = library
-        .get_user(user_id)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+) -> Result<Provisioner, CallerRefusal> {
+    let user = read_session_user(library, user_id)
+        .await?
         .ok_or(StatusCode::FORBIDDEN)?;
     if matches!(user.status, UserStatus::Disabled) {
-        return Err(StatusCode::FORBIDDEN);
+        return Err(StatusCode::FORBIDDEN.into());
     }
     match user.role {
         UserRole::Owner => Ok(Provisioner::Owner { user_id }),
         UserRole::Administrator => Ok(Provisioner::Administrator { user_id }),
-        UserRole::Member => Err(StatusCode::FORBIDDEN),
+        UserRole::Member => Err(StatusCode::FORBIDDEN.into()),
     }
 }
 

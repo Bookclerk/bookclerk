@@ -1406,8 +1406,15 @@ fn publish_dispatch_claim_event_delivery_round_trip() {
     let claimed = run_plan(&conn, &plan_req(&claim, now).unwrap());
     assert_eq!(claimed.status, atomic_status::OK);
     let payload = claimed.payload.expect("claim payload");
-    assert_eq!(payload["plugin_id"], "echo");
-    assert_eq!(payload["state"], "running");
+    assert_eq!(
+        payload,
+        serde_json::json!({
+            "delivery_id": "evt-1:echo",
+            "owner": "worker-1",
+            "generation": 1,
+        }),
+        "the receipt carries the fence only"
+    );
 
     let empty = test_req(
         DbAtomicParams::ClaimNextEventDelivery {

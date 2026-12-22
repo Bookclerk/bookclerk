@@ -5,10 +5,12 @@ use std::sync::Arc;
 use axum::extract::{Request, State};
 use axum::http::{header, Method, StatusCode};
 use axum::middleware::Next;
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
 
 use crate::api::AppState;
 use crate::auth::{PORTAL_SESSION_COOKIE, SESSION_COOKIE};
+use crate::http_error::ErrorJson;
 
 /// Require `Origin` (or `Referer`) matching `integrations.public_origin` host,
 /// or same-origin `Host`, for cookie-authenticated state-changing `/api/*`
@@ -19,38 +21,40 @@ use crate::auth::{PORTAL_SESSION_COOKIE, SESSION_COOKIE};
 /// exempt: the window refuses other origins itself before routing, and
 /// rewrites `Origin` to its loopback address.
 ///
-/// # Errors
+/// # Returns
 ///
-/// Returns `403 Forbidden` when a cookie-authenticated state-changing
-/// request comes from another origin.
+/// The route's response, or a `403` `forbidden` in the standard JSON error
+/// body when a cookie-authenticated state-changing request comes from
+/// another origin. The refusal is JSON whatever `Accept` asks for: every
+/// route behind the check is an API route, and documents only that body.
 pub async fn require_csrf_for_cookie_api(
     State(state): State<Arc<AppState>>,
     req: Request,
     next: Next,
-) -> Result<Response, StatusCode> {
+) -> Response {
     if !is_mutating(req.method()) {
-        return Ok(next.run(req).await);
+        return next.run(req).await;
     }
     let path = req.uri().path();
     if !path.starts_with("/api/") {
-        return Ok(next.run(req).await);
+        return next.run(req).await;
     }
     // A browser sign-in's pages are admitted by the token in their path and
     // never act on the library session (the host strips cookies before the
     // store sees them), so their forms carry no CSRF proof.
     if is_csrf_exempt(path) || path.starts_with(bookclerk_integrations::SIGN_IN_MOUNT) {
-        return Ok(next.run(req).await);
+        return next.run(req).await;
     }
     if req
         .extensions()
         .get::<crate::embedded::WindowRequest>()
         .is_some()
     {
-        return Ok(next.run(req).await);
+        return next.run(req).await;
     }
     if !has_session_cookie(req.headers()) {
         // Bearer / anonymous — CSRF does not apply.
-        return Ok(next.run(req).await);
+        return next.run(req).await;
     }
     let cfg = state.config.read().await;
     let public_origin = cfg
@@ -59,9 +63,13 @@ pub async fn require_csrf_for_cookie_api(
         .map(str::to_owned);
     drop(cfg);
     if origin_ok(req.headers(), public_origin.as_deref()) {
-        Ok(next.run(req).await)
+        next.run(req).await
     } else {
-        Err(StatusCode::FORBIDDEN)
+        (
+            StatusCode::FORBIDDEN,
+            Json(ErrorJson::for_status(StatusCode::FORBIDDEN)),
+        )
+            .into_response()
     }
 }
 
