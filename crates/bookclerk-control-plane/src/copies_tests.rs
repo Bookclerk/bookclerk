@@ -1157,6 +1157,19 @@ async fn a_copy_written_per_language_is_offered_in_the_asked_language() {
                 .await
                 .unwrap();
         }
+        // A second destination whose Spanish store failed: only English.
+        store
+            .record_run_edition_file(
+                "s3",
+                EN,
+                &owner,
+                FileRole::Audio,
+                Some(&opus),
+                Some("en"),
+                &writer,
+            )
+            .await
+            .unwrap();
         // An extra copy, also once per language, sorting after the main one.
         let extra = bookclerk_config::OutputCopy::parse("opus:96k").unwrap();
         for (key, role, language) in [
@@ -1295,6 +1308,13 @@ async fn a_copy_written_per_language_is_offered_in_the_asked_language() {
         assert_eq!(
             listed(&ask(&GERMAN_THEN_SPANISH).await),
             listed(&spanish),
+            "{name}"
+        );
+        // Only the destination holding the Spanish recording offers it.
+        assert!(plain.destinations.contains_key("s3"), "{name}");
+        assert_eq!(
+            spanish.destinations.keys().collect::<Vec<_>>(),
+            ["local"],
             "{name}"
         );
         // The Spanish recording is described by its own audio.

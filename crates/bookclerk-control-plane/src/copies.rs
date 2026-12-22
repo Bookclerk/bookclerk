@@ -443,7 +443,13 @@ async fn files_of(
                 (None, _) | (_, None) => true,
             })
             .collect();
-        // A language's own recording starts at its own first file.
+        // A language's own recording starts at its own first file; a
+        // destination that does not hold that recording (one store failed
+        // while the others were written) is left out, never offered in
+        // another language under the asked one's name.
+        if language.is_some() && !primaries.contains_key(destination) {
+            continue;
+        }
         let primary = primaries.get(destination).map_or(primary, String::as_str);
         let Some((listed, plan)) = list_copy(rows, primary, &streams) else {
             continue;

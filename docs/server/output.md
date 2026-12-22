@@ -815,7 +815,8 @@ On a [branch](branches.md#taking-a-copy-from-the-library), the same list is
 sent with every request for the library's copy of a book: a library that
 wrote its copy once per language hands over only the recording in the
 first of those languages it holds, so a phone-sized branch fetches only
-its patrons' language. Two copies are still compared by each file's
+its patrons' language. When it holds none of them, or the list is empty,
+it hands over the copy as it plays it, which may be in another language. Two copies are still compared by each file's
 average bitrate, whatever languages it holds.
 
 ```sh
