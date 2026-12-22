@@ -17,7 +17,8 @@ use bookclerk_plugin_abi::{
 use super::{sync_personal_state, sync_personal_state_before_play};
 use crate::traits::{ContentSource, PortalAuthMode};
 use crate::{
-    PersonalStateQuery, PersonalStateSupport, Result, SourceAccount, SourceBrand, SourceError,
+    PersonalStateQuery, PersonalStateSupport, PersonalWriteReply, Result, SourceAccount,
+    SourceBrand, SourceError,
 };
 
 /// The scripted store's brand.
@@ -49,6 +50,11 @@ struct StoreState {
     page_size: usize,
     /// The status every write gets.
     status: Option<PersonalWriteStatus>,
+    /// Stop these write batches part-way: how many changes each answers
+    /// and the error it stops with, first batch first.
+    stops: std::collections::VecDeque<(usize, SourceError)>,
+    /// Refuse every change that carries a review.
+    refuse_reviews: bool,
     /// Fail reads with this many rate limits first.
     fail_reads: bool,
     /// Every read query.
@@ -183,22 +189,34 @@ impl ContentSource for Scripted {
         _scope: &SourceScope,
         _account_id: &str,
         changes: &[PersonalStateChange],
-    ) -> Result<Vec<PersonalWriteOutcome>> {
+    ) -> Result<PersonalWriteReply> {
         let mut state = self.state.lock().unwrap();
         state.writes.push(changes.to_vec());
         if state.fail_write_batch == Some(state.writes.len() - 1) {
             return Err(SourceError::Other(anyhow::anyhow!("store write failed")));
         }
         let status = state.status.unwrap_or(PersonalWriteStatus::Applied);
-        Ok(changes
-            .iter()
-            .map(|change| PersonalWriteOutcome {
-                product_id: change.entry.product_id.clone(),
-                status,
-                code: None,
-                message: None,
-            })
-            .collect())
+        let (answered, stop) = match state.stops.pop_front() {
+            Some((answered, stop)) => (answered, Some(stop)),
+            None => (changes.len(), None),
+        };
+        Ok(PersonalWriteReply {
+            outcomes: changes
+                .iter()
+                .take(answered)
+                .map(|change| PersonalWriteOutcome {
+                    product_id: change.entry.product_id.clone(),
+                    status: if state.refuse_reviews && change.fields.review {
+                        PersonalWriteStatus::Refused
+                    } else {
+                        status
+                    },
+                    code: None,
+                    message: None,
+                })
+                .collect(),
+            stop,
+        })
     }
 
     async fn login(
@@ -447,6 +465,238 @@ async fn refused_and_failed_writes_are_counted_and_only_refusals_settle() {
         .expect("sync");
     assert_eq!(summary.pushed, 0, "a refusal is not resent");
     assert_eq!(state.lock().unwrap().writes.len(), 2);
+}
+
+/// A refused change leaves the patron's value and the agreed one alone: the
+/// store's old value never comes back over it, and the change goes out
+/// again only once the patron changes it.
+#[tokio::test]
+async fn a_refused_change_keeps_the_patrons_value() {
+    let (library, user, works) = library(&["B0PS000020"]).await;
+    let (source, state) = scripted(full_support());
+    let scope = scope(&library, &source);
+    state.lock().unwrap().entries = vec![store_entry("B0PS000020")];
+    let sync = || async {
+        sync_personal_state(&library, &source, &scope, "riley-acct", None)
+            .await
+            .expect("sync")
+    };
+    assert_eq!(sync().await.pulled, 1);
+
+    rate_all(&library, user, &works, 2.0).await;
+    state.lock().unwrap().status = Some(PersonalWriteStatus::Refused);
+    let summary = sync().await;
+    assert_eq!((summary.pushed, summary.refused), (1, 1));
+    let summary = sync().await;
+    assert_eq!(
+        (summary.pulled, summary.pushed),
+        (0, 0),
+        "neither overwritten nor sent again"
+    );
+    let title = &library
+        .personal_sync_titles("audible", "riley-acct", user, None)
+        .await
+        .unwrap()[0];
+    assert_eq!(
+        title.local.ratings.value.as_ref().and_then(|r| r.overall),
+        Some(4),
+        "the patron's two stars stay"
+    );
+
+    rate_all(&library, user, &works, 3.0).await;
+    state.lock().unwrap().status = None;
+    let summary = sync().await;
+    assert_eq!((summary.pushed, summary.applied), (1, 1));
+}
+
+/// Saves and posts a review of `work`.
+async fn review(library: &LibraryStore, user: i64, work: &str, text: &str) {
+    let review = Review {
+        title: None,
+        text: text.into(),
+    };
+    library
+        .write_user_review(user, work, Some(&review), Some(true))
+        .await
+        .unwrap();
+}
+
+/// A change refused as a whole goes out again a field at a time: what the
+/// store takes is agreed, and only the refused field is held back.
+#[tokio::test]
+async fn a_refused_field_keeps_no_other_from_the_store() {
+    let (library, user, works) = library(&["B0PS000027"]).await;
+    let (source, state) = scripted(full_support());
+    let scope = scope(&library, &source);
+    rate_all(&library, user, &works, 2.0).await;
+    review(&library, user, &works[0], "Mine.").await;
+    state.lock().unwrap().refuse_reviews = true;
+    let summary = sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect("sync");
+    assert_eq!(
+        (summary.pushed, summary.applied, summary.refused),
+        (1, 0, 1)
+    );
+    let sent: Vec<(bool, bool)> = state
+        .lock()
+        .unwrap()
+        .writes
+        .iter()
+        .map(|batch| (batch[0].fields.ratings, batch[0].fields.review))
+        .collect();
+    assert_eq!(sent, vec![(true, true), (true, false), (false, true)]);
+    let title = &library
+        .personal_sync_titles("audible", "riley-acct", user, None)
+        .await
+        .unwrap()[0];
+    let baseline = title.baseline.as_ref().unwrap();
+    assert!(baseline.ratings.is_some(), "the rating is agreed");
+    assert!(baseline.review.is_none() && baseline.refused.review.is_some());
+    let summary = sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect("sync");
+    assert_eq!(summary.pushed, 0);
+}
+
+/// Saves a listening position of `ms` in the first title's ten-hour
+/// edition, as a player that knows its runtime reports it.
+async fn listen_to(library: &LibraryStore, user: i64, ms: u64) {
+    let title = &library
+        .personal_sync_titles("audible", "riley-acct", user, None)
+        .await
+        .unwrap()[0];
+    let edit = bookclerk_library::PlaybackProgressEdit {
+        position: Some(bookclerk_library::PlaybackMs::new(ms).unwrap()),
+        duration: Some(bookclerk_library::PlaybackMs::new(36_020_000).unwrap()),
+        finished: Some(false),
+    };
+    library
+        .set_playback_progress(user, &title.edition_id, None, &edit)
+        .await
+        .unwrap();
+}
+
+/// A title the store answers for without a position gets the patron's, but
+/// one it leaves out does not.
+#[tokio::test]
+async fn a_first_position_goes_out_only_to_a_title_the_store_answered_for() {
+    let (library, user, _works) = library(&["B0PS000021"]).await;
+    let (source, state) = scripted(full_support());
+    let scope = scope(&library, &source);
+    listen_to(&library, user, 900_000).await;
+
+    let summary = sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect("sync");
+    assert_eq!(summary.pushed, 0, "it may have a position there");
+
+    state.lock().unwrap().entries = vec![PersonalStateEntry {
+        product_id: "B0PS000021".into(),
+        ..PersonalStateEntry::default()
+    }];
+    let summary = sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect("sync");
+    assert_eq!((summary.pushed, summary.applied), (1, 1));
+    let sent = state.lock().unwrap().writes[0][0].clone();
+    assert!(sent.fields.position);
+    assert_eq!(sent.entry.position_ms, Some(900_000));
+    assert_eq!(sent.entry.runtime_ms, Some(36_020_000));
+}
+
+/// A store that asks to slow down part-way gets only the unanswered
+/// changes again; one that refuses the sign-in ends the run with the
+/// answered ones settled.
+#[tokio::test(start_paused = true)]
+async fn a_batch_the_store_stopped_is_finished_after_the_wait() {
+    let asins = ["B0PS000022", "B0PS000023", "B0PS000024"];
+    let (library, user, works) = library(&asins).await;
+    let (source, state) = scripted(full_support());
+    let scope = scope(&library, &source);
+    rate_all(&library, user, &works, 4.0).await;
+    state.lock().unwrap().stops = [(
+        1,
+        SourceError::RateLimited(Some(std::time::Duration::from_secs(7))),
+    )]
+    .into();
+    let started = tokio::time::Instant::now();
+    let summary = sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect("sync");
+    assert_eq!((summary.pushed, summary.applied, summary.failed), (3, 3, 0));
+    assert!(started.elapsed() >= std::time::Duration::from_secs(7));
+    let sent: Vec<usize> = state.lock().unwrap().writes.iter().map(Vec::len).collect();
+    assert_eq!(sent, vec![3, 2]);
+
+    rate_all(&library, user, &works, 2.0).await;
+    state.lock().unwrap().stops = [(1, SourceError::Auth("signed out".into()))].into();
+    let err = sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect_err("the run ends");
+    assert!(matches!(err, SourceError::Auth(_)), "{err}");
+    let summary = sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect("sync");
+    assert_eq!(summary.pushed, 2, "the saved change is not sent again");
+}
+
+/// Two products of one work settle on the store's newest value: it is
+/// written here once and sent to the product that held the older one.
+#[tokio::test]
+async fn two_products_of_one_work_settle_on_the_newest_value() {
+    let (library, user, _) = library(&[]).await;
+    let mut works = Vec::new();
+    for asin in ["B0PS000025", "B0PS000026"] {
+        let mut book =
+            bookclerk_library::NewBook::minimal(asin, "riley-acct", "us", "The Long Tide");
+        book.authors = Some("Ada Quill".into());
+        book.length_minutes = Some(600);
+        let record = library.upsert_book(&book).await.unwrap();
+        works.push(library.work_of_holding(&record.holding_id).await.unwrap());
+    }
+    assert_eq!(works[0], works[1], "one work, two products");
+    let (source, state) = scripted(full_support());
+    let scope = scope(&library, &source);
+    let rated = |asin: &str, stars: u32, at: u64| PersonalStateEntry {
+        product_id: asin.into(),
+        rating_overall: Some(stars),
+        ratings_changed_at_unix_ms: Some(at),
+        ..PersonalStateEntry::default()
+    };
+    state.lock().unwrap().entries =
+        vec![rated("B0PS000025", 2, 1_000), rated("B0PS000026", 5, 2_000)];
+    let summary = sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect("sync");
+    assert_eq!((summary.pulled, summary.applied), (1, 1));
+    let titles = library
+        .personal_sync_titles("audible", "riley-acct", user, None)
+        .await
+        .unwrap();
+    assert_eq!(titles.len(), 2);
+    assert_eq!(
+        titles[0]
+            .local
+            .ratings
+            .value
+            .as_ref()
+            .and_then(|r| r.overall),
+        Some(10),
+        "the newer five stars"
+    );
+    {
+        let mut state = state.lock().unwrap();
+        assert_eq!(state.writes.len(), 1);
+        assert_eq!(state.writes[0].len(), 1);
+        assert_eq!(state.writes[0][0].entry.product_id, "B0PS000025");
+        assert_eq!(state.writes[0][0].entry.rating_overall, Some(5));
+        state.entries[0] = rated("B0PS000025", 5, 3_000);
+    }
+    let summary = sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect("sync");
+    assert_eq!((summary.pulled, summary.pushed), (0, 0), "settled");
 }
 
 /// Reads follow the stores pages.
@@ -791,6 +1041,7 @@ fn a_pulled_field_left_unwritten_keeps_its_old_baseline() {
         ..PersonalBaseline::default()
     };
     let mut plan = TitlePlan {
+        off_shelf: true,
         pull: PersonalPull {
             position: Some(200),
             ratings: Some(pulled.ratings.clone().and_then(|a| a.value)),
@@ -804,7 +1055,8 @@ fn a_pulled_field_left_unwritten_keeps_its_old_baseline() {
         ratings: true,
         ..PulledFields::default()
     };
-    super::keep_unwritten(&mut plan, Some(&old), written);
+    let pull = plan.pull.clone();
+    super::keep_unwritten(&mut plan, Some(&old), &pull, written);
     assert_eq!(
         plan.baseline.position, old.position,
         "the position merges again"

@@ -767,16 +767,24 @@ class ObservabilityDestination extends ObservabilityDestinationEntrypoint {
   }
 
   async query(request) {
+    calls.observabilityQuery = request;
     if (request.sql === "refuse") throw new PluginError("invalid_params", "only SELECT");
     return {
       columns: ["sql", "max"],
       rows: request.sql === "text" ? "[[1,2]]" : [[request.sql, request.maxRows]],
       truncated: request.maxRows < 2,
+      ...(request.sql === "omit" ? { omittedKeys: request.pagedOutKeys } : {}),
     };
   }
 
   async hotRows(request) {
+    calls.observabilityHotRows = request;
     const [table] = request.tables;
+    if (table === "files") {
+      return { kind: "pagedOutFiles", value: { keys: ["after:0000000000000001-3"] } };
+    }
+    if (table === "badFiles") return { kind: "pagedOutFiles", value: { keys: [7] } };
+    if (table === "noFiles") return { kind: "pagedOutFiles" };
     if (table === "logs") {
       return {
         kind: "rows",
@@ -3018,8 +3026,8 @@ const jobParams = (commandType) => ({
     body: new TextEncoder().encode(text),
     recordCount: 3,
     attempt: 1,
-    firstTimeUnixNano: 1,
-    lastTimeUnixNano: 2,
+    firstTimeUnixNano: 1_796_810_400_000_000_001n,
+    lastTimeUnixNano: 18_446_744_073_709_551_615n,
   });
   const send = async (text) =>
     decodeReply(
@@ -3030,6 +3038,12 @@ const jobParams = (commandType) => ({
     );
   assert.deepEqual(await send("{}"), { kind: "ok", value: { kind: "ok" } });
   assert.equal(calls.observabilityLogs.recordCount, 3);
+  assert.equal(
+    calls.observabilityLogs.firstTimeUnixNano,
+    1_796_810_400_000_000_001n,
+    "nanoseconds past 2^53 keep every digit",
+  );
+  assert.equal(calls.observabilityLogs.lastTimeUnixNano, 18_446_744_073_709_551_615n);
   assert.equal(new TextDecoder().decode(calls.observabilityLogs.body), "{}");
   assert.deepEqual(await send("partial"), {
     kind: "ok",
@@ -3081,7 +3095,13 @@ const jobParams = (commandType) => ({
         "query",
         W.ObservabilityDestinationQueryParamsCodec,
         {
-          request: { sql, startTimeUnixNano: 0, endTimeUnixNano: 10, maxRows },
+          request: {
+            sql,
+            startTimeUnixNano: 1_796_810_400_000_000_003n,
+            endTimeUnixNano: 1_796_810_400_000_000_005n,
+            maxRows,
+            pagedOutKeys: ["after:0000000000000002-7"],
+          },
         },
       ),
       W.ObservabilityDestinationQueryResultsCodec,
@@ -3091,6 +3111,11 @@ const jobParams = (commandType) => ({
   assert.deepEqual(rows.value.columns, ["sql", "max"]);
   assert.equal(new TextDecoder().decode(rows.value.rows), '[["SELECT 1",1]]');
   assert.equal(rows.value.truncated, true);
+  assert.deepEqual(rows.value.omittedKeys, []);
+  assert.equal(calls.observabilityQuery.startTimeUnixNano, 1_796_810_400_000_000_003n);
+  assert.equal(calls.observabilityQuery.endTimeUnixNano, 1_796_810_400_000_000_005n);
+  const omit = await query("omit", 5);
+  assert.deepEqual(omit.value.omittedKeys, ["after:0000000000000002-7"]);
   const text = await query("text", 5);
   assert.equal(new TextDecoder().decode(text.value.rows), "[[1,2]]");
   assert.equal(text.value.truncated, false);
@@ -3107,8 +3132,8 @@ const jobParams = (commandType) => ({
         {
           request: {
             tables: [table],
-            startTimeUnixNano: 0,
-            endTimeUnixNano: 10,
+            startTimeUnixNano: 1_796_810_400_000_000_007n,
+            endTimeUnixNano: 0n,
             maxBytes: 40960,
           },
         },
@@ -3124,7 +3149,18 @@ const jobParams = (commandType) => ({
     "the Parquet bytes survive /invoke",
   );
   assert.deepEqual(held.value.skipKeys, ["after:0000000000000001-3"]);
+  assert.equal(calls.observabilityHotRows.startTimeUnixNano, 1_796_810_400_000_000_007n);
+  assert.equal(calls.observabilityHotRows.endTimeUnixNano, 0n);
   assert.equal((await hot("spans")).kind, "pagedOut");
+  assert.deepEqual(await hot("files"), {
+    kind: "pagedOutFiles",
+    value: { keys: ["after:0000000000000001-3"] },
+  });
+  for (const table of ["badFiles", "noFiles"]) {
+    const bad = await hot(table);
+    assert.equal(bad.kind, "err", table);
+    assert.equal(bad.value.code, "internal", table);
+  }
   // The author's own error keeps its code and message.
   const failed = await hot("metrics");
   assert.equal(failed.kind, "err");

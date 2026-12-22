@@ -4333,9 +4333,8 @@ impl PluginManifest {
     /// [`JailNetworkNeed::Outbound`]. Fetch hostname allowlists (`domains`)
     /// remain workerd-only. `[oauth]` changes nothing here: browser sign-in is
     /// served by the host and handed to the guest's `loginRequest`, so no guest
-    /// binds a listener. Only a workerd guest reports
-    /// [`JailNetworkNeed::Listen`], for its loopback bridge to the Cloudflare
-    /// child.
+    /// binds a listener. A workerd guest reports [`JailNetworkNeed::None`]: its
+    /// egress leaves as tunnels the host checks, so its jail needs no IP reach.
     ///
     /// # Returns
     ///
@@ -4343,7 +4342,7 @@ impl PluginManifest {
     #[must_use]
     pub fn jail_network_need(&self) -> JailNetworkNeed {
         if self.runtime == PluginRuntimeKind::Workerd {
-            return JailNetworkNeed::Listen;
+            return JailNetworkNeed::None;
         }
         match self.capabilities.network.mode {
             NetworkMode::Deny => JailNetworkNeed::None,
@@ -4505,14 +4504,11 @@ fn is_snake_case_type(name: &str) -> bool {
 /// workerd.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JailNetworkNeed {
-    /// No IP sockets (`mode = "deny"` on native).
+    /// No IP sockets: `mode = "deny"` on native, and every workerd guest.
     None,
     /// Native `outbound`, with or without `[oauth]`: coarse jail outbound (no
     /// hostname filter) and no listener.
     Outbound,
-    /// Any workerd guest: loopback listen/connect to its Cloudflare child.
-    /// Native guests never get it; browser sign-in needs no guest listener.
-    Listen,
 }
 
 #[cfg(test)]

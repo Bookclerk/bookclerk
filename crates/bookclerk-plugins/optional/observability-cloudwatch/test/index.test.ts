@@ -70,8 +70,8 @@ function batch(
     body: new TextEncoder().encode("payload"),
     recordCount: 1,
     attempt: 1,
-    firstTimeUnixNano: 1,
-    lastTimeUnixNano: 2,
+    firstTimeUnixNano: 1n,
+    lastTimeUnixNano: 2n,
     temporality: "cumulative",
   };
 }

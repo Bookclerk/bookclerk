@@ -22,6 +22,8 @@ import {
   attributeKey,
   chartSql,
   DASHBOARD_PANELS,
+  datasetNames,
+  DATASETS_SQL,
   fieldsOf,
   isNumberField,
   isTraceId,
@@ -35,6 +37,7 @@ import {
   TEXT_OPS,
   timeRange,
   toChart,
+  withoutEmptyColumns,
   type BuilderState,
   type Chart,
   type Filter,
@@ -54,6 +57,9 @@ type Tab = "explore" | "dashboards" | "trace";
 /** The page's lookups: one per tab, and the custom SQL on Explore. */
 type Lookup = Tab | "sql";
 
+/** Every request the page may have in flight: its lookups, and the datasets to pick from. */
+type Request = Lookup | "datasets";
+
 /** The tabs in order, with their labels. */
 const TABS: { id: Tab; label: string }[] = [
   { id: "explore", label: "Explore" },
@@ -63,6 +69,12 @@ const TABS: { id: Tab; label: string }[] = [
 
 /** Most records the Explore list shows. */
 const LIST_ROWS = 200;
+
+/**
+ * Most datasets the picker offers: the most rows any query answers. One past
+ * them is reached with a filter on the dataset's name.
+ */
+const DATASET_ROWS = 10_000;
 
 /** Most rows a chart query may answer (buckets × series). */
 const CHART_ROWS = 10_000;
@@ -170,16 +182,58 @@ function FieldPicker({
   );
 }
 
+/** The value the dataset select keeps for "every dataset"; no dataset's name is empty. */
+const EVERY_DATASET = "";
+
+/**
+ * Which plugin dataset the data points come from. The one picked stays
+ * offered when the range read holds none of its points.
+ *
+ * @param props - The dataset picked, the ones the store holds, and what
+ *   changes the choice.
+ */
+function DatasetPicker({
+  value,
+  datasets,
+  onChange,
+}: {
+  value: string | null;
+  datasets: string[];
+  onChange: (dataset: string | null) => void;
+}) {
+  const offered = value === null || datasets.includes(value) ? datasets : [value, ...datasets];
+  return (
+    <>
+      <span className="text-ink/70">of</span>
+      <select
+        aria-label="Dataset"
+        className={SELECT}
+        value={value ?? EVERY_DATASET}
+        onChange={(e) => onChange(e.target.value === EVERY_DATASET ? null : e.target.value)}
+      >
+        <option value={EVERY_DATASET}>Every dataset</option>
+        {offered.map((dataset) => (
+          <option key={dataset} value={dataset}>
+            {dataset}
+          </option>
+        ))}
+      </select>
+    </>
+  );
+}
+
 /**
  * The Query Builder: a table, filters, a measure and what splits it.
  *
- * @param props - The builder and what changes it.
+ * @param props - The builder, the datasets to pick from, and what changes it.
  */
 function QueryBuilder({
   state,
+  datasets,
   onChange,
 }: {
   state: BuilderState;
+  datasets: string[];
   onChange: (state: BuilderState) => void;
 }) {
   const numbers = fieldsOf(state.signal).filter((f) => f.type === "number");
@@ -203,6 +257,13 @@ function QueryBuilder({
             </option>
           ))}
         </select>
+        {state.signal === "data_points" ? (
+          <DatasetPicker
+            value={state.dataset}
+            datasets={datasets}
+            onChange={(dataset) => onChange({ ...state, dataset })}
+          />
+        ) : null}
         <span className="text-ink/70">measured as</span>
         <select
           aria-label="Measure"
@@ -315,7 +376,7 @@ function QueryBuilder({
 
 /**
  * The Observability page: a Query Builder that charts and lists the
- * store's logs, spans and metrics; built-in dashboards of the host's own
+ * store's logs, spans, metrics and custom data points; built-in dashboards of the host's own
  * metrics; and a trace view that opens from any trace id. Only the
  * operator, Owners and Administrators reach it.
  *
@@ -334,6 +395,7 @@ export function ObservabilityPage({
   const [tab, setTab] = useState<Tab>(isTraceId(initialTrace) ? "trace" : "explore");
   const [rangeKey, setRangeKey] = useState<RangeKey>("1h");
   const [builder, setBuilder] = useState<BuilderState>(() => newBuilder("logs"));
+  const [datasets, setDatasets] = useState<string[]>([]);
   const [explore, setExplore] = useState<ChartResult>({ chart: null, unit: "count", error: null });
   const [list, setList] = useState<ObservabilityAnswer | null>(null);
   const [listError, setListError] = useState<string | null>(null);
@@ -374,14 +436,15 @@ export function ObservabilityPage({
     builderRef.current = builder;
   });
   /** The lookup in flight per tab; a newer one aborts it, so a late answer never lands. */
-  const lookups = useRef<Record<Lookup, AbortController | null>>({
+  const lookups = useRef<Record<Request, AbortController | null>>({
     explore: null,
     dashboards: null,
     trace: null,
     sql: null,
+    datasets: null,
   });
   /** Aborts the tab's lookup in flight and starts the next one's. */
-  const nextLookup = useCallback((kind: Lookup): AbortSignal => {
+  const nextLookup = useCallback((kind: Request): AbortSignal => {
     lookups.current[kind]?.abort();
     const controller = new AbortController();
     lookups.current[kind] = controller;
@@ -404,6 +467,33 @@ export function ObservabilityPage({
     return failure(err);
   }, []);
 
+  /**
+   * Reads which datasets have points over `range`. When it fails the picker
+   * keeps what it offers; Run shows why the store does not answer.
+   */
+  const loadDatasets = useCallback(
+    async (range: TimeRange) => {
+      const signal = nextLookup("datasets");
+      try {
+        const start = new Date(Date.now() - range.ms).toISOString();
+        const answer = await queryObservability(
+          { sql: DATASETS_SQL, start, max_rows: DATASET_ROWS },
+          signal,
+        );
+        if (!signal.aborted) setDatasets(datasetNames(answer));
+      } catch (err) {
+        if (!signal.aborted) failed(err);
+      }
+    },
+    [failed, nextLookup],
+  );
+
+  /** Keeps the builder's new state, reading the datasets once it needs them. */
+  function changeBuilder(next: BuilderState) {
+    if (next.signal === "data_points" && builder.signal !== "data_points") void loadDatasets(range);
+    setBuilder(next);
+  }
+
   const runExplore = useCallback(
     async (range: TimeRange) => {
       const state = builderRef.current;
@@ -412,6 +502,7 @@ export function ObservabilityPage({
       const additive = state.measure === "count" || state.measure === "sum";
       const unit: PanelUnit | "value" =
         state.measure === "count" ? "count" : state.measureField === "duration_ns" ? "ms" : "value";
+      if (state.signal === "data_points") void loadDatasets(range);
       const signal = nextLookup("explore");
       setBusy(true);
       setExplore((prev) => ({ ...prev, error: null }));
@@ -435,7 +526,7 @@ export function ObservabilityPage({
         setExplore({ chart: null, unit, error: failed(chart.reason) });
       }
       if (rows.status === "fulfilled") {
-        setList(rows.value);
+        setList(state.signal === "data_points" ? withoutEmptyColumns(rows.value) : rows.value);
         for (const node of rows.value.partial)
           if (!missing.some((m) => m.node === node.node)) missing.push(node);
       } else {
@@ -444,7 +535,7 @@ export function ObservabilityPage({
       }
       setPartial("explore", missing);
     },
-    [failed, nextLookup, setPartial],
+    [failed, loadDatasets, nextLookup, setPartial],
   );
 
   const runDashboards = useCallback(
@@ -671,7 +762,7 @@ export function ObservabilityPage({
           >
             {tab === "explore" ? (
               <>
-                <QueryBuilder state={builder} onChange={setBuilder} />
+                <QueryBuilder state={builder} datasets={datasets} onChange={changeBuilder} />
                 <div className="flex items-center gap-3">
                   <Button type="button" onClick={() => void runExplore(range)} disabled={busy}>
                     {busy ? "Running…" : "Run"}
@@ -716,9 +807,10 @@ export function ObservabilityPage({
                   </summary>
                   <form onSubmit={(e) => void runSql(e)} className="mt-2 space-y-2">
                     <p className="text-xs text-ink/70">
-                      One <code>SELECT</code> over <code>logs</code>, <code>spans</code> and{" "}
-                      <code>metrics</code>, in the last {range.label}.{" "}
-                      <code>attribute(attributes, 'key')</code> reads one attribute.
+                      One <code>SELECT</code> over <code>logs</code>, <code>spans</code>,{" "}
+                      <code>metrics</code>, <code>data_points</code> or one dataset by its name, in
+                      the last {range.label}. <code>attribute(attributes, 'key')</code> reads one
+                      attribute.
                     </p>
                     <textarea
                       aria-label="SQL"

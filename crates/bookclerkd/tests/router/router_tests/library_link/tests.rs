@@ -5251,6 +5251,7 @@ mod results_and_uploads {
             account_id: "riley-acct",
             marketplace: "us",
             product_id,
+            languages: &[],
         };
         let grants = || async {
             world
@@ -5468,28 +5469,28 @@ mod results_and_uploads {
 
         // Not acquired, and not in the library at all: one answer.
         assert!(handle
-            .copy_grant("test", "us", "t2")
+            .copy_grant("test", "us", "t2", &[])
             .await
             .unwrap()
             .is_none());
         assert!(handle
-            .copy_grant("test", "us", "nope")
+            .copy_grant("test", "us", "nope", &[])
             .await
             .unwrap()
             .is_none());
         assert!(handle
-            .copy_grant("test", "uk", "t1")
+            .copy_grant("test", "uk", "t1", &[])
             .await
             .unwrap()
             .is_none());
         // A malformed ask is not answered as a copy.
         assert!(matches!(
-            handle.copy_grant("Not A Store", "us", "t1").await,
+            handle.copy_grant("Not A Store", "us", "t1", &[]).await,
             Err(bookclerk_node_client::OwnerCallError::Unavailable)
         ));
 
         let granted = handle
-            .copy_grant("test", "us", "t1")
+            .copy_grant("test", "us", "t1", &[])
             .await
             .unwrap()
             .expect("the library holds t1");

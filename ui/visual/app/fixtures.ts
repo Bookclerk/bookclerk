@@ -1059,7 +1059,9 @@ function observabilityAnswer(body: unknown): Answer {
           ? ["job", "request", "plugin call"]
           : sql.includes("dropped")
             ? []
-            : ["INFO", "WARN", "ERROR"];
+            : sql.includes("FROM data_points")
+              ? ["libro", "chirp"]
+              : ["INFO", "WARN", "ERROR"];
     const timed = sql.includes("AS added_calls");
     const rows: unknown[][] = [];
     let i = 0;
@@ -1110,6 +1112,17 @@ function observabilityAnswer(body: unknown): Answer {
           "",
           '{"kind":"request","outcome":"ok"}',
         ],
+      ],
+    );
+  }
+  if (sql.startsWith("SELECT DISTINCT dataset"))
+    return reply(["dataset"], [["downloads"], ["plays"]]);
+  if (sql.includes("FROM data_points")) {
+    return reply(
+      ["time", "dataset", "index1", "blob1", "blob2", "double1", "_sample_interval", "plugin"],
+      [
+        [storeTime(4_000), "downloads", "libro", "libro", null, 412_000_000, 1, "libro"],
+        [storeTime(65_000), "downloads", "chirp", "chirp", null, 288_500_000, 4, "chirp"],
       ],
     );
   }

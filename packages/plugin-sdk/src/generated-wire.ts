@@ -13467,8 +13467,8 @@ export const ObservabilityBatchCodec: StructCodec<T.ObservabilityBatch> = {
       recordCount: s.getUint32(1),
       attempt: s.getUint32(2),
       temporality: fromOrd(A.METRICS_TEMPORALITYS, s.getUint16(6), "MetricsTemporality"),
-      firstTimeUnixNano: Number(s.getUint64(3)),
-      lastTimeUnixNano: Number(s.getUint64(4)),
+      firstTimeUnixNano: s.getUint64(3),
+      lastTimeUnixNano: s.getUint64(4),
     };
     const droppedRecordsValue = Number(s.getUint64(2));
     if (!(droppedRecordsValue === 0)) {
@@ -13629,13 +13629,13 @@ export const ObservabilityReplyCodec: StructCodec<T.ObservabilityReply> = {
 };
 
 /**
- * Wire codec for `ObservabilityQuery` (3 data words, 3 pointers).
+ * Wire codec for `ObservabilityQuery` (3 data words, 4 pointers).
  *
  * @internal
  */
 export const ObservabilityQueryCodec: StructCodec<T.ObservabilityQuery> = {
   dataWords: 3,
-  pointerCount: 3,
+  pointerCount: 4,
   write(s, v, caps) {
     s.setText(0, v.sql ?? "");
     s.setUint64(0, BigInt(v.startTimeUnixNano ?? 0));
@@ -13649,15 +13649,17 @@ export const ObservabilityQueryCodec: StructCodec<T.ObservabilityQuery> = {
       }
     }
     s.setTextList(2, v.skipKeys ?? []);
+    s.setTextList(3, v.pagedOutKeys ?? []);
   },
   read(s, caps) {
     return {
       sql: s.getText(0),
-      startTimeUnixNano: Number(s.getUint64(0)),
-      endTimeUnixNano: Number(s.getUint64(1)),
+      startTimeUnixNano: s.getUint64(0),
+      endTimeUnixNano: s.getUint64(1),
       maxRows: s.getUint32(4),
       extraRows: s.getStructList(1, 0, 2).map((item) => ObservabilityHotTableCodec.read(item, caps)),
       skipKeys: s.getTextList(2),
+      pagedOutKeys: s.getTextList(3),
     };
   },
 };
@@ -13681,8 +13683,8 @@ export const ObservabilityHotRequestCodec: StructCodec<T.ObservabilityHotRequest
     void caps;
     return {
       tables: s.getTextList(0),
-      startTimeUnixNano: Number(s.getUint64(0)),
-      endTimeUnixNano: Number(s.getUint64(1)),
+      startTimeUnixNano: s.getUint64(0),
+      endTimeUnixNano: s.getUint64(1),
       maxBytes: s.getUint32(4),
     };
   },
@@ -13761,6 +13763,12 @@ export const ObservabilityHotReplyCodec: StructCodec<T.ObservabilityHotReply> = 
           PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
         }
         break;
+      case "pagedOutFiles":
+        s.setUint16(0, 3);
+        if (v.value != null) {
+          ObservabilityPagedOutFilesCodec.write(s.initStruct(0, 0, 1), v.value, caps);
+        }
+        break;
       default:
         throw unknownUnion("ObservabilityHotReply", (v as { kind: string }).kind);
     }
@@ -13774,6 +13782,8 @@ export const ObservabilityHotReplyCodec: StructCodec<T.ObservabilityHotReply> = 
         return { kind: "pagedOut" };
       case 2:
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      case 3:
+        return { kind: "pagedOutFiles", value: ObservabilityPagedOutFilesCodec.read(s.getStruct(0, 0, 1), caps) };
       default:
         throw unknownUnion("ObservabilityHotReply", disc);
     }
@@ -13781,18 +13791,39 @@ export const ObservabilityHotReplyCodec: StructCodec<T.ObservabilityHotReply> = 
 };
 
 /**
- * Wire codec for `ObservabilityRows` (1 data words, 2 pointers).
+ * Wire codec for `ObservabilityPagedOutFiles` (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ObservabilityPagedOutFilesCodec: StructCodec<T.ObservabilityPagedOutFiles> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setTextList(0, v.keys ?? []);
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      keys: s.getTextList(0),
+    };
+  },
+};
+
+/**
+ * Wire codec for `ObservabilityRows` (1 data words, 3 pointers).
  *
  * @internal
  */
 export const ObservabilityRowsCodec: StructCodec<T.ObservabilityRows> = {
   dataWords: 1,
-  pointerCount: 2,
+  pointerCount: 3,
   write(s, v, caps) {
     void caps;
     s.setTextList(0, v.columns ?? []);
     s.setData(1, v.rows ?? EMPTY_BYTES);
     s.setBool(0, v.truncated ?? false);
+    s.setTextList(2, v.omittedKeys ?? []);
   },
   read(s, caps) {
     void caps;
@@ -13800,6 +13831,7 @@ export const ObservabilityRowsCodec: StructCodec<T.ObservabilityRows> = {
       columns: s.getTextList(0),
       rows: s.getData(1),
       truncated: s.getBool(0),
+      omittedKeys: s.getTextList(2),
     };
   },
 };
@@ -13817,7 +13849,7 @@ export const ObservabilityQueryReplyCodec: StructCodec<T.ObservabilityQueryReply
       case "ok":
         s.setUint16(0, 0);
         if (v.value != null) {
-          ObservabilityRowsCodec.write(s.initStruct(0, 1, 2), v.value, caps);
+          ObservabilityRowsCodec.write(s.initStruct(0, 1, 3), v.value, caps);
         }
         break;
       case "err":
@@ -13834,7 +13866,7 @@ export const ObservabilityQueryReplyCodec: StructCodec<T.ObservabilityQueryReply
     const disc = s.getUint16(0);
     switch (disc) {
       case 0:
-        return { kind: "ok", value: ObservabilityRowsCodec.read(s.getStruct(0, 1, 2), caps) };
+        return { kind: "ok", value: ObservabilityRowsCodec.read(s.getStruct(0, 1, 3), caps) };
       case 1:
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:
@@ -14224,13 +14256,13 @@ export const PersonalWriteOutcomeCodec: StructCodec<T.PersonalWriteOutcome> = {
 };
 
 /**
- * Wire codec for `WritePersonalStateResult` (0 data words, 2 pointers).
+ * Wire codec for `WritePersonalStateResult` (1 data words, 4 pointers).
  *
  * @internal
  */
 export const WritePersonalStateResultCodec: StructCodec<T.WritePersonalStateResult> = {
-  dataWords: 0,
-  pointerCount: 2,
+  dataWords: 1,
+  pointerCount: 4,
   write(s, v, caps) {
     {
       const list = v.outcomes ?? [];
@@ -14242,6 +14274,15 @@ export const WritePersonalStateResultCodec: StructCodec<T.WritePersonalStateResu
     if (v.refreshedCredentials !== undefined) {
       s.setData(1, v.refreshedCredentials ?? EMPTY_BYTES);
     }
+    if (v.stopCode !== undefined) {
+      s.setText(2, v.stopCode ?? "");
+    }
+    if (v.stopMessage !== undefined) {
+      s.setText(3, v.stopMessage ?? "");
+    }
+    if (v.stopRetryAfterMs !== undefined) {
+      s.setUint64(0, BigInt(v.stopRetryAfterMs ?? 0));
+    }
   },
   read(s, caps) {
     const out: T.WritePersonalStateResult = {
@@ -14250,6 +14291,18 @@ export const WritePersonalStateResultCodec: StructCodec<T.WritePersonalStateResu
     const refreshedCredentialsValue = s.getData(1);
     if (!(refreshedCredentialsValue.length === 0)) {
       out.refreshedCredentials = refreshedCredentialsValue;
+    }
+    const stopCodeValue = s.getText(2);
+    if (!(stopCodeValue === "")) {
+      out.stopCode = stopCodeValue;
+    }
+    const stopMessageValue = s.getText(3);
+    if (!(stopMessageValue === "")) {
+      out.stopMessage = stopMessageValue;
+    }
+    const stopRetryAfterMsValue = Number(s.getUint64(0));
+    if (!(stopRetryAfterMsValue === 0)) {
+      out.stopRetryAfterMs = stopRetryAfterMsValue;
     }
     return out;
   },
@@ -14268,7 +14321,7 @@ export const WritePersonalStateReplyCodec: StructCodec<T.WritePersonalStateReply
       case "ok":
         s.setUint16(0, 0);
         if (v.value != null) {
-          WritePersonalStateResultCodec.write(s.initStruct(0, 0, 2), v.value, caps);
+          WritePersonalStateResultCodec.write(s.initStruct(0, 1, 4), v.value, caps);
         }
         break;
       case "err":
@@ -14285,7 +14338,7 @@ export const WritePersonalStateReplyCodec: StructCodec<T.WritePersonalStateReply
     const disc = s.getUint16(0);
     switch (disc) {
       case 0:
-        return { kind: "ok", value: WritePersonalStateResultCodec.read(s.getStruct(0, 0, 2), caps) };
+        return { kind: "ok", value: WritePersonalStateResultCodec.read(s.getStruct(0, 1, 4), caps) };
       case 1:
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:
@@ -18272,12 +18325,12 @@ export const ObservabilityDestinationQueryParamsCodec: StructCodec<Observability
   pointerCount: 1,
   write(s, v, caps) {
     if (v.request != null) {
-      ObservabilityQueryCodec.write(s.initStruct(0, 3, 3), v.request, caps);
+      ObservabilityQueryCodec.write(s.initStruct(0, 3, 4), v.request, caps);
     }
   },
   read(s, caps) {
     return {
-      request: ObservabilityQueryCodec.read(s.getStruct(0, 3, 3), caps),
+      request: ObservabilityQueryCodec.read(s.getStruct(0, 3, 4), caps),
     };
   },
 };

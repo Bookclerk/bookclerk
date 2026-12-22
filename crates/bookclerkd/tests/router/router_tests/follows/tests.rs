@@ -622,3 +622,86 @@ async fn a_prompt_check_brings_a_delayed_one_forward() {
     let kept = library.get_job(&id).await.expect("read").expect("job");
     assert_eq!(kept.run_after, moved.run_after);
 }
+
+/// A follow whose first wishes stop part way answers an error and stays
+/// saved; asking again, or the next check, finishes them without the entry
+/// dropped in between.
+#[tokio::test]
+async fn an_interrupted_follow_finishes_its_wishes_on_a_retry_or_a_check() {
+    use sea_orm::ConnectionTrait as _;
+    for retry_with_a_check in [false, true] {
+        let (state, app, library) = crate::auth::tests::phase2_harness(TOKEN).await;
+        library
+            .upsert_account("audible", "acct", "us", None, true, "audible")
+            .await
+            .expect("account");
+        let held = scan(&library, "B001", "Dune", "1").await;
+        library
+            .refresh_library_works(&[held])
+            .await
+            .expect("refresh");
+        pool_book(&library, "B002", "Dune Messiah", "2").await;
+        pool_book(&library, "B003", "Children of Dune", "3").await;
+        let uri = format!("/api/follows/series/{}", dune_id(&app).await);
+        let follow = || {
+            call(
+                &app,
+                None,
+                Method::PUT,
+                &uri,
+                Some(serde_json::json!({ "wish_track": "narration:full:en" })),
+            )
+        };
+        library
+            .db()
+            .execute_unprepared(
+                "CREATE TRIGGER one_wish BEFORE INSERT ON title_requests \
+                 WHEN (SELECT COUNT(*) FROM title_requests) >= 1 \
+                 BEGIN SELECT RAISE(ABORT, 'injected wish fault'); END",
+            )
+            .await
+            .expect("trigger");
+        let (status, body) = follow().await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        library
+            .db()
+            .execute_unprepared("DROP TRIGGER one_wish")
+            .await
+            .expect("drop trigger");
+        let first = library.list_wishlist(None).await.expect("wishes");
+        assert_eq!(first.len(), 1);
+        library
+            .update_title_request_status(&first[0].uuid, RequestStatus::Cancelled, None)
+            .await
+            .expect("cancel");
+
+        if retry_with_a_check {
+            let summary = crate::follows::run_follow_check(&state, None)
+                .await
+                .expect("check");
+            assert!(summary.contains("made 1"), "{summary}");
+        } else {
+            let (status, body) = follow().await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+        let wishes = library.list_wishlist(None).await.expect("wishes");
+        assert_eq!(wishes.len(), 1);
+        assert_ne!(wishes[0].title, first[0].title);
+
+        // Done: neither a change nor a check wishes for them again.
+        library
+            .update_title_request_status(&wishes[0].uuid, RequestStatus::Cancelled, None)
+            .await
+            .expect("cancel");
+        let (status, _) = follow().await;
+        assert_eq!(status, StatusCode::OK);
+        crate::follows::run_follow_check(&state, None)
+            .await
+            .expect("check");
+        assert!(library
+            .list_wishlist(None)
+            .await
+            .expect("wishes")
+            .is_empty());
+    }
+}

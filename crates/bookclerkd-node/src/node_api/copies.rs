@@ -44,9 +44,9 @@ use bookclerk_control_plane::{
 };
 use bookclerk_library::LibraryStore;
 use bookclerk_node_proto::{
-    copy_grant_problem, copy_granted_problem, seal_copy_token, Body as FrameBody, ClerkCopy,
-    ClerkSocketError, CopyFile, CopyGrantedFrame, CopyToken, Frame, LibraryFrame, WindowCopy,
-    COPY_AUTH_SCHEME, MAX_COPY_FILE_BYTES, MAX_FRAME_BYTES,
+    copy_grant_problem, copy_granted_problem, copy_languages_problem, seal_copy_token,
+    Body as FrameBody, ClerkCopy, ClerkSocketError, CopyFile, CopyGrantedFrame, CopyToken, Frame,
+    LibraryFrame, WindowCopy, COPY_AUTH_SCHEME, MAX_COPY_FILE_BYTES, MAX_FRAME_BYTES,
 };
 use bookclerk_storage::StorageBackend;
 use zeroize::Zeroize as _;
@@ -187,7 +187,10 @@ pub(super) async fn grant(
     id: String,
     listing: CopyListing<'_>,
 ) -> bookclerk_library::Result<Frame> {
-    if copy_grant_problem(listing.store, listing.marketplace, listing.product_id).is_some() {
+    if copy_grant_problem(listing.store, listing.marketplace, listing.product_id)
+        .or_else(|| copy_languages_problem(listing.languages))
+        .is_some()
+    {
         return Ok(error(id, "invalid", "malformed copy.grant"));
     }
     let not_found = |id| error(id, "not_found", "no copy of that edition for this person");

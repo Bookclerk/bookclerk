@@ -99,9 +99,7 @@ pub fn confine_current_process(policy: &Policy) -> Result<Report, SandboxError> 
 
     let network = match policy.net_policy() {
         NetPolicy::Full => LayerStatus::NotRequested,
-        NetPolicy::Deny | NetPolicy::LocalIpc | NetPolicy::Outbound | NetPolicy::OutboundListen => {
-            LayerStatus::Enforced
-        }
+        NetPolicy::Deny | NetPolicy::LocalIpc | NetPolicy::Outbound => LayerStatus::Enforced,
     };
 
     Ok(Report {
@@ -142,7 +140,10 @@ fn build_profile(policy: &Policy) -> String {
 
     // Process and IPC primitives the Rust runtime and dyld need.
     out.push_str("(allow process-fork)\n");
-    out.push_str("(allow signal (target self))\n");
+    // A process and whatever it starts share one sandbox, so this lets the
+    // launcher stop its workerd (`target self` refuses that with EPERM, which
+    // left both running after the host died) and reaches nothing outside.
+    out.push_str("(allow signal (target same-sandbox))\n");
     out.push_str("(allow sysctl-read)\n");
     out.push_str("(allow mach-lookup)\n");
     out.push_str("(allow mach-register)\n");
@@ -175,14 +176,6 @@ fn build_profile(policy: &Policy) -> String {
         // `LocalIpc` is `Deny` here: only the Unix socket paths below.
         NetPolicy::Deny | NetPolicy::LocalIpc => {}
         NetPolicy::Outbound => out.push_str("(allow network-outbound)\n"),
-        // Seatbelt filters by address where Landlock filters by port, so the
-        // listener is pinned to loopback here rather than to the ephemeral
-        // range. A short-lived local callback server only ever wants loopback.
-        NetPolicy::OutboundListen => {
-            out.push_str("(allow network-outbound)\n");
-            out.push_str("(allow network-bind (local ip \"localhost:*\"))\n");
-            out.push_str("(allow network-inbound (local ip \"localhost:*\"))\n");
-        }
         NetPolicy::Full => {
             out.push_str("(allow network-outbound)\n");
             out.push_str("(allow network-inbound)\n");
@@ -302,36 +295,10 @@ mod tests {
         assert!(!profile.contains("network-inbound"));
     }
 
-    /// The callback listener must be reachable from loopback and nowhere else,
-    /// so both bind and inbound carry a `local ip` filter.
-    #[test]
-    fn outbound_listen_pins_the_listener_to_loopback() {
-        let profile = build_profile(
-            &Policy::new("test")
-                .system_paths(false)
-                .net(NetPolicy::OutboundListen),
-        );
-        assert!(profile.contains("(allow network-outbound)"), "{profile}");
-        assert!(
-            profile.contains("(allow network-bind (local ip \"localhost:*\"))"),
-            "{profile}"
-        );
-        assert!(
-            profile.contains("(allow network-inbound (local ip \"localhost:*\"))"),
-            "{profile}"
-        );
-        // An unfiltered grant would make this indistinguishable from `Full`.
-        assert!(!profile.contains("(allow network-bind)\n"), "{profile}");
-    }
-
     #[test]
     fn unix_sockets_default_to_writable_paths_until_the_host_lists_them() {
         let dir = tempfile::tempdir().expect("tempdir");
-        for net in [
-            NetPolicy::Deny,
-            NetPolicy::Outbound,
-            NetPolicy::OutboundListen,
-        ] {
+        for net in [NetPolicy::Deny, NetPolicy::Outbound] {
             let profile = build_profile(
                 &Policy::new("test")
                     .system_paths(false)

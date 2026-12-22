@@ -15,6 +15,6 @@ export interface Env extends BookclerkEnv {
   };
   /** `[secrets]` values sealed by the operator (present only when granted). */
   SECRETS: Record<string, string>;
-  /** `[oauth]` loopback helper (surface reserved). */
+  /** `[oauth]` browser sign-in, served by the host (surface reserved). */
   OAUTH: unknown;
 }

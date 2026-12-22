@@ -5361,9 +5361,16 @@ fn decode_write_personal_state_reply(
                 .map(crate::read_personal_write_outcome)
                 .collect::<capnp::Result<Vec<_>>>()
                 .map_err(from_capnp)?;
+            let text = |text: capnp::Result<capnp::text::Reader<'_>>| -> Result<Option<String>> {
+                let text = text.and_then(|t| Ok(t.to_string()?)).map_err(from_capnp)?;
+                Ok((!text.is_empty()).then_some(text))
+            };
             Ok(WritePersonalStateResult {
                 outcomes,
                 refreshed_credentials: reply_data(ok.get_refreshed_credentials())?,
+                stop_code: text(ok.get_stop_code())?,
+                stop_message: text(ok.get_stop_message())?,
+                stop_retry_after_ms: Some(ok.get_stop_retry_after_ms()).filter(|ms| *ms > 0),
             })
         }
         crate::plugin_capnp::write_personal_state_reply::Err(err) => {
@@ -9751,6 +9758,9 @@ mod tests {
                 })
                 .collect(),
             refreshed_credentials: None,
+            stop_code: Some("rate_limited".into()),
+            stop_message: Some("slow down".into()),
+            stop_retry_after_ms: Some(5_000),
         };
         let mut message = capnp::message::Builder::new_default();
         crate::write_write_personal_state_reply(

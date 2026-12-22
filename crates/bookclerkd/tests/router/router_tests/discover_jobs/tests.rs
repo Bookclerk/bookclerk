@@ -146,7 +146,14 @@ async fn a_wish_stores_the_work_it_resolves_to() {
 }
 
 /// A storefront double that knows one edition and prices another.
-struct EditionStore;
+#[derive(Default)]
+struct EditionStore {
+    /// SQL to run on the library while a wish's prices are looked up.
+    meanwhile: Option<(bookclerk_library::LibraryStore, String)>,
+    /// A title whose prices are answered only once a wish has been
+    /// cancelled in the library.
+    after_a_fold: Option<(bookclerk_library::LibraryStore, &'static str)>,
+}
 
 #[async_trait::async_trait]
 impl bookclerk_source::ContentSource for EditionStore {
@@ -209,6 +216,11 @@ impl bookclerk_source::ContentSource for EditionStore {
         Ok(Some(bookclerk_source::CatalogHit {
             product_id: product_id.to_string(),
             title: "Children of Time".into(),
+            credits: vec![bookclerk_source::records::Credit {
+                name: "Adrian Tchaikovsky".into(),
+                role: bookclerk_source::records::CreditRole::Author,
+                ..Default::default()
+            }],
             work_kind: bookclerk_source::records::WorkKind::Book,
             expression_kind: bookclerk_source::records::ExpressionKind::Narration,
             media_kind: bookclerk_source::records::MediaKind::Audio,
@@ -218,8 +230,19 @@ impl bookclerk_source::ContentSource for EditionStore {
 
     async fn purchase_hint(
         &self,
-        _opts: &bookclerk_source::PurchaseHintOpts,
+        opts: &bookclerk_source::PurchaseHintOpts,
     ) -> bookclerk_source::Result<Option<bookclerk_source::SourcePurchaseHint>> {
+        if let Some((library, title)) = &self.after_a_fold {
+            while opts.title.as_deref() == Some(*title)
+                && library.list_wishlist(None).await.unwrap().len() > 1
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }
+        if let Some((library, sql)) = &self.meanwhile {
+            use sea_orm::ConnectionTrait as _;
+            library.db().execute_unprepared(sql).await.unwrap();
+        }
         Ok(Some(bookclerk_source::SourcePurchaseHint {
             product_id: "ED-PRICED".into(),
             title: Some("Children of Time".into()),
@@ -240,7 +263,7 @@ async fn a_drained_wish_pools_the_editions_its_stores_answer() {
         .sources
         .write()
         .await
-        .register(std::sync::Arc::new(EditionStore));
+        .register(std::sync::Arc::new(EditionStore::default()));
     let app = crate::api::router(std::sync::Arc::clone(&state), None);
     let (status, wish) = post_json(
         &app,
@@ -277,6 +300,119 @@ async fn a_drained_wish_pools_the_editions_its_stores_answer() {
     assert_eq!(pooled.len(), 1);
 }
 
+/// A wish the person changed while its store lookups ran keeps their
+/// change, and gains none of the rows looked up for the wish as it was.
+#[tokio::test]
+async fn a_wish_changed_during_its_lookups_drops_what_they_found() {
+    let files = tempfile::tempdir().unwrap();
+    let (state, library) = crate::node_api::tests::test_state(&files).await;
+    library
+        .upsert_account("audible", "acct", "us", None, true, "audible")
+        .await
+        .unwrap();
+    let other = library
+        .upsert_book(&bookclerk_library::NewBook::minimal(
+            "B0OTHER",
+            "acct",
+            "us",
+            "Children of Ruin",
+        ))
+        .await
+        .unwrap();
+    let other = library
+        .work_of_holding(&other.holding_id)
+        .await
+        .unwrap()
+        .expect("a work");
+    state
+        .sources
+        .write()
+        .await
+        .register(std::sync::Arc::new(EditionStore {
+            meanwhile: Some((
+                library.clone(),
+                format!("UPDATE title_requests SET work_id = '{other}'"),
+            )),
+            ..EditionStore::default()
+        }));
+    let app = crate::api::router(std::sync::Arc::clone(&state), None);
+    let (status, wish) = post_json(
+        &app,
+        "/api/wishlist",
+        serde_json::json!({
+            "title": "Children of Time",
+            "authors": "Adrian Tchaikovsky",
+            // Its own second edition keeps the process-wide price cache of
+            // other tests from answering.
+            "store_editions": [
+                { "source": "edstore", "product_id": "ED-NAMED" },
+                { "source": "edstore", "product_id": "ED-CHANGED" },
+            ],
+        }),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::ACCEPTED, "{wish}");
+    crate::wish_intake::run_intake_drain(&state, None)
+        .await
+        .unwrap();
+    let row = library
+        .get_title_request_by_uuid(wish["uuid"].as_str().unwrap())
+        .await
+        .unwrap()
+        .expect("wish kept");
+    assert_eq!(row.work_id, other, "the person's change stands");
+    let sources = library.list_title_request_sources(row.id).await.unwrap();
+    assert!(
+        sources.iter().all(|s| s.product_id != "ED-PRICED"),
+        "{sources:?}"
+    );
+}
+
+/// A wish another one folded into while its own lookups ran takes that
+/// one's track and still gains the rows its lookups found.
+#[tokio::test]
+async fn a_wish_folded_into_during_its_lookups_keeps_what_they_found() {
+    let files = tempfile::tempdir().unwrap();
+    let (state, library) = crate::node_api::tests::test_state(&files).await;
+    state
+        .sources
+        .write()
+        .await
+        .register(std::sync::Arc::new(EditionStore {
+            after_a_fold: Some((library.clone(), "Children of Time")),
+            ..EditionStore::default()
+        }));
+    let app = crate::api::router(std::sync::Arc::clone(&state), None);
+    let mut uuids = Vec::new();
+    for body in [
+        serde_json::json!({ "title": "Children of Time", "authors": "Adrian Tchaikovsky" }),
+        serde_json::json!({
+            "title": "Kinder der Zeit",
+            "store_editions": [{ "source": "edstore", "product_id": "ED-NAMED" }],
+        }),
+    ] {
+        let (status, wish) = post_json(&app, "/api/wishlist", body).await;
+        assert_eq!(status, axum::http::StatusCode::ACCEPTED, "{wish}");
+        uuids.push(wish["uuid"].as_str().unwrap().to_owned());
+    }
+    crate::wish_intake::run_intake_drain(&state, None)
+        .await
+        .unwrap();
+    let kept = library
+        .get_title_request_by_uuid(&uuids[0])
+        .await
+        .unwrap()
+        .expect("wish kept");
+    assert_eq!(kept.status, bookclerk_library::RequestStatus::Open);
+    assert!(kept.edition_id.is_some(), "it took the folded wish's track");
+    let sources = library.list_title_request_sources(kept.id).await.unwrap();
+    // Only its own lookup wrote this row for the title it names.
+    assert!(
+        sources.iter().any(|s| s.product_id == "ED-PRICED"),
+        "{sources:?}"
+    );
+}
+
 /// A wish whose stores place it on a work the wisher already wishes for
 /// folds into that wish, and the editions it brought move there.
 #[tokio::test]
@@ -287,7 +423,7 @@ async fn a_folded_wish_moves_its_editions_to_the_surviving_wish() {
         .sources
         .write()
         .await
-        .register(std::sync::Arc::new(EditionStore));
+        .register(std::sync::Arc::new(EditionStore::default()));
     let app = crate::api::router(std::sync::Arc::clone(&state), None);
     // Both wishes queue before either drains, so the second is not
     // matched at the door; the drain then finds both name one work.

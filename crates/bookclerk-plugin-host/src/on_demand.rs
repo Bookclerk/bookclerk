@@ -40,9 +40,13 @@ use crate::user_poll::PollGeneration;
 use crate::{PluginFamily, PluginManifest, SocketEvent, SocketSink};
 use bookclerk_plugin_abi::SocketMessageOk;
 
-/// Longest a sleeping store may take to wake and answer `hotRows` (the
-/// call's own deadline once awake).
-const HOT_ROWS_DEADLINE: Duration = Duration::from_secs(30);
+/// The answer to a store call whose caller stopped waiting, waking the
+/// store included.
+fn store_past_deadline() -> bookclerk_plugin_abi::PluginError {
+    bookclerk_plugin_abi::PluginError::deadline_exceeded(
+        "waking the store and asking it took longer than the caller waits",
+    )
+}
 
 /// How long a trigger-driven guest stays up after its last call returns.
 ///
@@ -707,19 +711,26 @@ impl Integration for OnDemandIntegration {
     async fn observability_query(
         &self,
         request: bookclerk_plugin_abi::ObservabilityQuery,
+        until: tokio::time::Instant,
     ) -> bookclerk_integrations::Result<
         Result<
             bookclerk_plugin_abi::observability::CheckedQueryRows,
             bookclerk_plugin_abi::PluginError,
         >,
     > {
-        let (guest, _busy) = self.awake().await?;
-        guest.observability_query(request).await
+        let call = async {
+            let (guest, _busy) = self.awake().await?;
+            guest.observability_query(request, until).await
+        };
+        tokio::time::timeout_at(until, call)
+            .await
+            .unwrap_or_else(|_| Ok(Err(store_past_deadline())))
     }
 
     async fn observability_hot_rows(
         &self,
         request: bookclerk_plugin_abi::ObservabilityHotRequest,
+        until: tokio::time::Instant,
     ) -> bookclerk_integrations::Result<
         Result<
             bookclerk_plugin_abi::observability::CheckedHotRows,
@@ -731,18 +742,11 @@ impl Integration for OnDemandIntegration {
         // holds one of its node-queue delivery workers until it ends.
         let call = async {
             let (guest, _busy) = self.awake().await?;
-            guest.observability_hot_rows(request).await
+            guest.observability_hot_rows(request, until).await
         };
-        tokio::time::timeout(HOT_ROWS_DEADLINE, call)
+        tokio::time::timeout_at(until, call)
             .await
-            .unwrap_or_else(|_| {
-                Ok(Err(bookclerk_plugin_abi::PluginError::deadline_exceeded(
-                    format!(
-                        "waking the store and asking it took longer than {} s",
-                        HOT_ROWS_DEADLINE.as_secs()
-                    ),
-                )))
-            })
+            .unwrap_or_else(|_| Ok(Err(store_past_deadline())))
     }
 
     async fn notify_send(

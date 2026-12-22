@@ -1541,6 +1541,7 @@ dependencies = [
  "bookclerk-resolve",
  "bookclerk-sandbox",
  "bookclerk-storefront",
+ "bookclerk-tags",
  "chrono",
  "hex",
  "log",

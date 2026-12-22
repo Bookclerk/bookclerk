@@ -259,6 +259,11 @@ pub const MAX_OBSERVABILITY_QUERY_EXTRA_TABLES: u32 =
 pub const MAX_OBSERVABILITY_QUERY_SKIP_KEYS: u32 =
     crate::plugin_capnp::MAX_OBSERVABILITY_QUERY_SKIP_KEYS;
 
+/// Most `pagedOutKeys` one observability query carries, and most
+/// `omittedKeys` its answer names.
+pub const MAX_OBSERVABILITY_QUERY_PAGED_OUT_KEYS: u32 =
+    crate::plugin_capnp::MAX_OBSERVABILITY_QUERY_PAGED_OUT_KEYS;
+
 /// Most checks one notifier deliverability report lists.
 pub const MAX_DELIVERABILITY_CHECKS: u32 = crate::plugin_capnp::MAX_DELIVERABILITY_CHECKS;
 

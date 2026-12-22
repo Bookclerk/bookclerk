@@ -68,8 +68,8 @@ boundary extends it.
 | `metadata_file_record` | A metadata-file dialect's `parse` answer about a sidecar file: the fields it says the file states, their values and size caps, credit roles, dates and chapter order, and the dialect's declared fields | `bookclerk-plugin-abi::validate_metadata_file_record` |
 | `notifier_reply` | A notifier's `send` reply (delivered, retried after a capped wait, or failed, with a cut reason), its `checkDeliverability` report, and the address documents a `validateDestination` answer or a patron's form carries | `bookclerk-plugin-abi::notifications` |
 | `observability_reply` | An observability destination's `logs`, `traces`, `metrics` or `dataPoints` reply (delivered, partly refused within the batch, retried after a capped wait, or failed, with a cut message) | `bookclerk-plugin-abi::observability` |
-| `observability_hot_rows` | Another node's local observability store answering `hotRows` during a query fan-out: its rows as one Parquet file per table, or that it paged its window out, and the keys of files the asker must skip | `bookclerk-plugin-abi::observability::checked_hot_rows` |
-| `observability_query_reply` | A local observability store's `query` answer: its column names, the rows body as a JSON array of arrays of scalars, the row and size caps and the truncated flag, before the web API and CLI show it | `bookclerk-plugin-abi::observability::checked_query_rows` |
+| `observability_hot_rows` | Another node's local observability store answering `hotRows` during a query fan-out: its rows as one Parquet file per table, or that it paged its window out, and the keys of files the asker must skip or read | `bookclerk-plugin-abi::observability::checked_hot_rows` |
+| `observability_query_reply` | A local observability store's `query` answer: its column names, the rows body as a JSON array of arrays of scalars, the row and size caps, the truncated flag and the keys of files it left out, before the web API and CLI show it | `bookclerk-plugin-abi::observability::checked_query_rows` |
 | `observability_store_file` | A Parquet file a local observability store reads back from its `FILES` bucket to answer a query: its columns, time column and values | `bookclerk-plugin-observability-store::files::read_parquet` |
 | `observability_store_key` | An object key a local observability store's `FILES` bucket lists back: the table, row range, writer and sequence it trusts to admit files to a query, delete them past retention and skip files it holds in memory | `bookclerk-plugin-observability-store::files::parse_key` |
 | `personal_state_reply` | A storefront's `readPersonalState` or `writePersonalState` reply: an account holder's listening position, finished flag, star ratings and review per title, the paging cursor and sync token, and the outcome of each change the host pushed | `bookclerk-plugin-abi::validate_read_personal_state`, `validate_write_personal_state` |
@@ -760,7 +760,9 @@ The others check:
   `bookclerk-plugin-abi`.
 - **`observability_hot_rows`**: four bytes of the `maxBytes` the asker
   sent (little endian), then the JSON of an `ObservabilityHotReply` as the
-  node queue carries it. A `pagedOut` answer is kept as such; a `rows`
+  node queue carries it. A `pagedOut` answer is kept as such; a
+  `pagedOutFiles` answer keeps its keys exactly when they meet the limits
+  on skip keys below; a `rows`
   answer is accepted exactly when an independent reading agrees: every
   table is `logs`, `spans` or `metrics` at most once, each body starts and
   ends with `PAR1`, there are at most 16 skip keys of 1 to 1,024 visible
@@ -775,7 +777,8 @@ The others check:
   256 column names, each 1 to 256 bytes with no control character, and a
   rows body of at most 480 KiB that is a JSON array of arrays, every kept
   row (at most `maxRows`, never more than 10,000) holding one scalar per
-  column. A kept answer has at most that many rows, is truncated exactly
+  column, and at most 512 omitted keys of 1 to 1,024 visible ASCII bytes
+  each. A kept answer has at most that many rows, is truncated exactly
   when the store said so or rows were dropped, and keeps no control
   character in a text cell other than tab and newline. The reply
   round-trips through the codec. The shared oracle is
@@ -792,7 +795,8 @@ The others check:
   sent, timelines within 1,000 hours, ratings within five stars, a review
   title within 256 bytes with no control character and a review text within
   8 KiB with only line breaks and tabs as control characters, outcome texts
-  within 1,024 bytes, cursor and sync token within the scan cursor cap, a
+  within 1,024 bytes, a write's stop code and message within the same bound
+  and no stop message or wait without a code, cursor and sync token within the scan cursor cap, a
   next cursor that is empty or not the one sent, and refreshed credentials within
   their cap. An accepted reply round-trips through the codec. The shared
   oracle is `fuzz/oracles/personal_state_reply.rs`, replayed from
@@ -808,15 +812,19 @@ The others check:
   `regression_negative_column_offset.bin`). When the Parquet crate's own
   page reader can walk its pages, they must decompress to no more than the
   page check counted (a file that reader cannot walk skips this
-  comparison). A budget one byte short of that count must be refused by
-  the page check before anything is decoded. The shared oracle is
+  comparison). A page
+  check held one byte short of the file's largest row group must refuse
+  it, no accepted row group may declare more than the fixed 32 MiB, and a
+  read with half the budget its rows take must be refused or stay within
+  it. The shared oracle is
   `fuzz/oracles/observability_store_file.rs`, replayed from
   `bookclerk-plugin-observability-store`.
 - **`observability_store_key`**: the bytes of a key (UTF-8, lossily
   decoded, at most 1 KiB). An accepted key starts with a kept table's
   folder, ends in `.parquet` and names five fields, or six when the last
-  is a merge level (`c` compacted or `h` hourly rollup, either followed
-  by `p` for a merge not yet checked), that an independent split reads to
+  is a merge level (`c` compacted or `h` hourly rollup) with the merge's
+  id of 16 hexadecimal digits (followed by `p` for a merge not yet
+  checked), that an independent split reads to
   the same times, writer, sequence, length and level, with the first time
   not after the last; only an object of exactly the named length counts
   as whole, and a pending merge never does and covers nothing; its range overlaps itself and
@@ -1233,12 +1241,18 @@ The others check:
   control characters. A file of a `catalog.offer`
   that passes its validator is a well-formed copy file (as a
   `copy.offer`'s), states a probe only with a bitrate of at most
-  20,000 kbps and a plain store id, and names a title by a well-formed
+  20,000 kbps and a plain store id, and with at most 32 streams of
+  distinct tracks and at most one default, each with a language code of
+  at most 35 bytes, a lowercase role and codec name of at most 16 bytes,
+  a bitrate of at most 20,000 kbps and a running time of at most 1,000
+  hours where stated (a `copy.offer`'s and a `copy.granted`'s probes
+  alike), and names a title by a well-formed
   store, product id and marketplace. A file of a `catalog.sync` title that
   passes its validator carries a content version of at most 128 bytes with
   no control byte, when it carries one. A `copy.grant` that passes its
   validator names a plain store id, a lowercase marketplace and a product
-  id with no control characters or outer whitespace. A `copy.granted`
+  id with no control characters or outer whitespace, and at most 16
+  languages of the same shape as a stream's. A `copy.granted`
   that passes its validator carries a lowercase hyphenated UUID as its
   copy id, a token of 1 to 1024 base64url characters, a life of one
   second to a day, and 1 to 1000 files with distinct relative names
@@ -3018,6 +3032,11 @@ fuzzing in `npm test`.
   a docs redirect stays under `/docs`, is slash-free, never repeats the
   request path and takes one hop, docs keys never leave the tree, and
   only a version's own `search-index.json` path names its search index.
+  A `/docs/v/<name>/` path selects the listed version of that name, else a
+  snapshot when the name is 7 to 40 lowercase hex digits, and nothing
+  else; a snapshot's pages stay under its own prefix. The render address
+  the gateway builds for a page (`renderAddress`) reads back to the same
+  path and format (`renderFormat`).
 - **Code-block highlighter** (`highlight` in `tools/site/highlight.ts`)
   colors fenced code from the docs repository. Corpus
   `tools/site/fuzz/highlight/`, fuzzed across its languages. Oracle: an
@@ -3413,7 +3432,8 @@ parsed JSON tree or spliced page fragments) against an independent oracle, in `n
 
   The entry is finished exactly when `finished` is true. Its position is
   the earlier tracks plus the seconds (at most the track), only for a
-  track the book has and never 0.
+  track the book has and never 0. A place on a track the book lacks is a
+  change time with no runtime and no position.
 
   The taken ISBNs are exactly the positive whole numbers and
   1-to-13-digit strings of `updated_isbns`. A second test places random
@@ -3429,7 +3449,9 @@ parsed JSON tree or spliced page fragments) against an independent oracle, in `n
   milliseconds up to 1,000 hours, sent as a JSON number or as a string of
   up to 16 digits (the live API sends strings). Its time is `timestamp`
   seconds when that is a positive whole number (either form) up to the
-  year 9999, else none. The entry carries the position only above 0.
+  year 9999, else none. The entry carries the position only above 0. A
+  `bookmark` that is present, not null and does not read is told apart
+  from none, so the title is left out.
 
   Readers `parseBookmark` and `entryFor` in
   `source-graphicaudio/src/personal.ts`; corpus

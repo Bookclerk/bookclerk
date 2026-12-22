@@ -329,6 +329,7 @@ mod tests {
                 columns: vec!["sql".into(), "max".into()],
                 rows: format!("[[{:?},{}]]", request.sql, request.max_rows).into_bytes(),
                 truncated: true,
+                omitted_keys: request.paged_out_keys,
             })
         }
 
@@ -349,6 +350,11 @@ mod tests {
             match request.max_bytes {
                 0 => Err(crate::PluginError::invalid_params("no room")),
                 1 => Ok(ObservabilityHotReply::PagedOut),
+                2 => Ok(ObservabilityHotReply::PagedOutFiles(
+                    crate::generated::ObservabilityPagedOutFiles {
+                        keys: vec!["after:0a-1".into()],
+                    },
+                )),
                 _ => Ok(ObservabilityHotReply::Rows(
                     crate::generated::ObservabilityHotRows {
                         tables: vec![crate::generated::ObservabilityHotTable {
@@ -447,12 +453,14 @@ mod tests {
                     .query(ObservabilityQuery {
                         sql: "SELECT 1".into(),
                         max_rows: 5,
+                        paged_out_keys: vec!["k".into()],
                         ..ObservabilityQuery::default()
                     })
                     .await
                     .expect("rows");
                 assert_eq!(rows.rows, br#"[["SELECT 1",5]]"#);
                 assert!(rows.truncated);
+                assert_eq!(rows.omitted_keys, ["k"]);
 
                 let ask = |max_bytes| ObservabilityHotRequest {
                     tables: vec!["logs".into()],
@@ -470,6 +478,12 @@ mod tests {
                     client.hot_rows(ask(1)).await.expect("paged"),
                     ObservabilityHotReply::PagedOut
                 );
+                let ObservabilityHotReply::PagedOutFiles(files) =
+                    client.hot_rows(ask(2)).await.expect("paged")
+                else {
+                    panic!("named files expected");
+                };
+                assert_eq!(files.keys, ["after:0a-1"]);
                 assert_eq!(
                     client.hot_rows(ask(0)).await.expect_err("refused").code,
                     PluginErrorCode::InvalidParams

@@ -1,7 +1,8 @@
 # Tell search engines which bookclerk.app pages are new or changed, through
 # IndexNow (https://www.indexnow.org; Bing, Yandex, Seznam, Naver and Yep
-# share what it receives). Runs after each site deploy and docs publish,
-# daily, and by hand.
+# share what it receives). Runs after each site deploy, daily, and by hand.
+# A docs publish needs no run of its own: the site shows published docs only
+# once site-deploy has run after it, and that deploy starts this workflow.
 #
 # tools/site/indexnow-run.ts reads every URL the live /sitemap.xml index
 # lists, fingerprints each one (its <lastmod>, else a hash of the page as
@@ -25,9 +26,9 @@ name: indexnow
 
 on:
   workflow_run:
-    workflows: [site-deploy, docs-publish]
+    workflows: [site-deploy]
     types: [completed]
-  # Catches changes the edge caches still hid from an earlier run.
+  # Catches what an earlier run missed or failed to submit.
   schedule:
     - cron: "41 5 * * *"
   workflow_dispatch:
@@ -40,22 +41,12 @@ permissions:
   actions: read
 
 jobs:
-  # Outside the submit job's concurrency group, so a wait never holds up
-  # another run.
-  wait:
+  # A deploy shows its docs at once: the Worker asks its cache for each page
+  # under the docs commit the deploy baked, so no earlier copy can answer.
+  submit:
     if: >-
       vars.INDEXNOW_KEY != '' &&
       (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
-    runs-on: ubuntu-latest
-    steps:
-      # The site serves main's docs from the edge cache for up to five
-      # minutes, and GitHub's raw files are cached as long again.
-      - name: Wait for the published docs to reach the site
-        if: github.event_name == 'workflow_run' && github.event.workflow_run.name == 'docs-publish'
-        run: sleep 600
-
-  submit:
-    needs: wait
     runs-on: ubuntu-latest
     # One submission at a time, each reading the snapshot the previous one
     # saved.

@@ -396,13 +396,13 @@ fn query_admission_refuses_unknown_tables_and_writes() {
 
 /// Seeds: keys in the shape the store accepts for each table and level
 /// (examples of the grammar, not copies of keys a store wrote), a pending
-/// merge, a key at
-/// the epoch, keys with swapped times, a negative time, an extra field, a
-/// missing length, an unknown table, a bad writer or level, no suffix, a
-/// sign, an overflowing length and a key with no folder.
+/// merge, a key at the epoch, keys with swapped times, a negative time, an
+/// extra field, a missing length, an unknown table, a bad writer or level,
+/// a missing, short or non-ASCII merge id, no suffix, a sign, an
+/// overflowing length and a key with no folder.
 #[test]
 fn observability_store_key_seeds_are_current() {
-    let seeds: [(&str, &str); 19] = [
+    let seeds: [(&str, &str); 22] = [
         (
             "logs.key",
             "logs/2026/12/09/15/01765292400000000000-01765292400000000999-00000000000000ab-00000003-812.parquet",
@@ -417,15 +417,15 @@ fn observability_store_key_seeds_are_current() {
         ),
         (
             "compacted.key",
-            "logs/2026/12/09/15/01765292400000000000-01765292400000000999-00000000000000ab-00000007-4096-c.parquet",
+            "logs/2026/12/09/15/01765292400000000000-01765292400000000999-00000000000000ab-00000007-4096-c0123456789abcdef.parquet",
         ),
         (
             "hourly.key",
-            "metrics/2026/12/01/03/01764558000000000000-01764561599000000000-00000000000000ab-00000011-2048-h.parquet",
+            "metrics/2026/12/01/03/01764558000000000000-01764561599000000000-00000000000000ab-00000011-2048-hffffffffffffffff.parquet",
         ),
         (
             "pending.key",
-            "logs/2026/12/09/15/01765292400000000000-01765292400000000999-00000000000000ab-00000007-4096-cp.parquet",
+            "logs/2026/12/09/15/01765292400000000000-01765292400000000999-00000000000000ab-00000007-4096-c00000000000000abp.parquet",
         ),
         (
             "epoch.key",
@@ -457,11 +457,23 @@ fn observability_store_key_seeds_are_current() {
         ),
         (
             "bad_level.key",
-            "logs/2026/12/09/15/1-2-ab-1-9-x.parquet",
+            "logs/2026/12/09/15/1-2-ab-1-9-x0123456789abcdef.parquet",
+        ),
+        (
+            "no_merge_id.key",
+            "logs/2026/12/09/15/1-2-ab-1-9-c.parquet",
+        ),
+        (
+            "short_merge_id.key",
+            "logs/2026/12/09/15/1-2-ab-1-9-h0123456789abcdep.parquet",
+        ),
+        (
+            "wide_merge_id.key",
+            "logs/2026/12/09/15/1-2-ab-1-9-c0123456789é.parquet",
         ),
         (
             "seven_fields.key",
-            "logs/2026/12/09/15/1-2-ab-1-9-c-c.parquet",
+            "logs/2026/12/09/15/1-2-ab-1-9-c0123456789abcdef-c.parquet",
         ),
         (
             "no_suffix.key",

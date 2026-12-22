@@ -330,7 +330,7 @@ pub(crate) struct GuestJail {
     /// Drop removes it unless the host has taken ownership for the vat.
     #[cfg(unix)]
     pub guest_ipc: Option<GuestIpcDir>,
-    /// AppContainer Package SID of the native guest (callback proxy DACL).
+    /// AppContainer Package SID of the native guest.
     #[cfg(windows)]
     pub package_sid: Option<String>,
     /// Host-owned AppContainer profile for the Cap'n Proto child.
@@ -988,6 +988,36 @@ fn build_spec(
     )
 }
 
+/// `cpulist` of every NUMA node, which a jail that runs workerd may read.
+///
+/// Since December 2026 workerd links tcmalloc, which opens
+/// `/sys/devices/system/node/node<N>/cpulist` for N = 0, 1, … when it starts
+/// and aborts unless the first failure is "no such file". A jail that refuses
+/// the file (`EACCES`) therefore stops workerd before its bridge answers. No
+/// environment variable skips the read. The grant names these files and not
+/// their directory, which also holds per-node memory statistics.
+///
+/// Numbering stops at the first missing node, as tcmalloc's own loop does.
+///
+/// # Returns
+///
+/// The existing files, or nothing on other platforms and on kernels without
+/// NUMA support, where the open already fails with "no such file".
+fn numa_cpulists() -> Vec<PathBuf> {
+    if !cfg!(target_os = "linux") {
+        return Vec::new();
+    }
+    numa_cpulists_under(Path::new("/sys/devices/system/node"))
+}
+
+/// [`numa_cpulists`] below `root`, the kernel's NUMA node directory.
+fn numa_cpulists_under(root: &Path) -> Vec<PathBuf> {
+    (0_u32..)
+        .map(|node| root.join(format!("node{node}")).join("cpulist"))
+        .take_while(|path| path.exists())
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 /// Builds a jail `Spec` for [`JailRole`]: install reads, granted writes, net, resources.
 fn build_spec_with_grant(
@@ -1016,6 +1046,9 @@ fn build_spec_with_grant(
             }
             let mut reads = vec![plugin.root.clone()];
             reads.extend(spawn.executable_reads());
+            if spawn.fronted_by_workerd() {
+                reads.extend(numa_cpulists());
+            }
             // A workerd launcher keeps the host egress link; with no IP reach
             // of its own, that link is how its isolate and broker get out.
             let preserve = if spawn.fronted_by_workerd() {
@@ -1038,6 +1071,7 @@ fn build_spec_with_grant(
                 .to_path_buf();
             let mut reads = vec![plugin.root.clone()];
             reads.extend(spawn.gateway_executable_reads());
+            reads.extend(numa_cpulists());
             (
                 vec![session.clone()],
                 reads,
@@ -1218,11 +1252,7 @@ fn jail_net_policy(
     }
     let denied = grant.is_some_and(|g| g.network_mode.eq_ignore_ascii_case("deny"));
     match plugin.manifest.jail_network_need() {
-        // Only a workerd manifest reports `Listen`, and a workerd spawn is
-        // always fronted (handled above; `SpawnPlan::resolve_with` refuses
-        // the direct transport for it). Fail closed rather than hand an
-        // unfronted guest a listener.
-        JailNetworkNeed::Listen | JailNetworkNeed::None => NetPolicy::Deny,
+        JailNetworkNeed::None => NetPolicy::Deny,
         JailNetworkNeed::Outbound => {
             if denied {
                 NetPolicy::Deny
@@ -1593,7 +1623,6 @@ mod tests {
         let network_toml = match network {
             JailNetworkNeed::None => "mode = \"deny\"",
             JailNetworkNeed::Outbound => "mode = \"outbound\"",
-            JailNetworkNeed::Listen => panic!("only workerd guests need Listen"),
         };
         native_plugin_from_toml(root, id, network_toml, "", entrypoint)
     }
@@ -2191,6 +2220,75 @@ entrypoints = ["{entrypoint}"]
     }
 
     #[test]
+    fn numa_grant_names_only_the_cpulist_files_up_to_the_first_gap() {
+        let root = tempfile::tempdir().expect("tempdir");
+        assert!(numa_cpulists_under(&root.path().join("missing")).is_empty());
+        for node in ["node0", "node1", "node3"] {
+            let dir = root.path().join(node);
+            std::fs::create_dir(&dir).expect("node dir");
+            std::fs::write(dir.join("cpulist"), "0-3\n").expect("cpulist");
+            std::fs::write(dir.join("meminfo"), "").expect("meminfo");
+        }
+        assert_eq!(
+            numa_cpulists_under(root.path()),
+            [
+                root.path().join("node0/cpulist"),
+                root.path().join("node1/cpulist"),
+            ]
+        );
+    }
+
+    /// Only the jails that run workerd get the NUMA grant; a native guest
+    /// does not link tcmalloc and gets no new path.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn only_workerd_jails_may_read_the_numa_cpulists() {
+        let files = tempfile::tempdir().expect("tempdir");
+        let install = tempfile::tempdir().expect("tempdir");
+        let helpers = tempfile::tempdir().expect("tempdir");
+        let config = config_at(files.path());
+        let native = plugin_at(install.path(), "native", JailNetworkNeed::None);
+        let mut isolate = plugin_at(install.path(), "echo", JailNetworkNeed::None);
+        as_workerd_isolate(&mut isolate, Default::default());
+        let sysfs = Path::new("/sys");
+        let granted = |plugin: &DiscoveredPlugin, spawn: &SpawnPlan, role: JailRole| {
+            build_spec_with_grant(
+                plugin,
+                spawn,
+                &config,
+                &plugin_data_dir(&config, plugin).unwrap(),
+                &plugin_scratch_dir(&config, plugin).unwrap(),
+                Some(files.path()),
+                role,
+                Enforcement::Required,
+                None,
+                None,
+                None,
+                None,
+            )
+            .reads
+            .into_iter()
+            .filter(|path| path.starts_with(sysfs))
+            .collect::<Vec<_>>()
+        };
+        let fronted_native = fronted(&native, helpers.path());
+        assert_eq!(
+            granted(&native, &fronted_native, JailRole::Gateway),
+            numa_cpulists()
+        );
+        assert_eq!(
+            granted(
+                &isolate,
+                &fronted(&isolate, helpers.path()),
+                JailRole::Combined
+            ),
+            numa_cpulists()
+        );
+        assert!(granted(&native, &fronted_native, JailRole::Guest).is_empty());
+        assert!(granted(&native, &direct(&native), JailRole::Combined).is_empty());
+    }
+
+    #[test]
     fn network_need_maps_to_the_matching_policy() {
         let files = tempfile::tempdir().expect("tempdir");
         let install = tempfile::tempdir().expect("tempdir");
@@ -2233,10 +2331,7 @@ entrypoints = ["{entrypoint}"]
         as_workerd_isolate(&mut workerd, Default::default());
         let workerd_plan = fronted(&workerd, helpers.path());
         assert_eq!(workerd_plan.runtime, GuestRuntimeKind::Workerd);
-        assert_eq!(
-            workerd.manifest.jail_network_need(),
-            JailNetworkNeed::Listen
-        );
+        assert_eq!(workerd.manifest.jail_network_need(), JailNetworkNeed::None);
         let spec = build_spec(
             &workerd,
             &workerd_plan,

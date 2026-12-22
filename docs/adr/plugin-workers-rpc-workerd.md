@@ -13,6 +13,8 @@
 - **Updated:** 2026-12-08 (the OAuth callback proxy named under "Still
   deferred" is gone: browser sign-in is host-served and no guest listens;
   see [Browser sign-in](../internals/guest-jail.md#browser-sign-in-oauth-and-similar))
+- **Updated:** 2026-12-22 (`NetPolicy::OutboundListen`, named in decision 6 as
+  the earlier jail, no longer exists; no jail policy grants a guest a listener)
 
 ## Context
 

@@ -126,6 +126,47 @@ async fn a_read_merges_positions_finished_marks_and_reviews_per_title() {
     );
 }
 
+/// A title Audible holds no position for is answered without one, so the
+/// host may send its own; one whose position does not read says there is one.
+#[tokio::test]
+async fn a_read_of_positions_answers_every_title() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/1.0/annotations/lastpositions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "asin_last_position_heard_annots": [
+                {"asin": "B0BOOK0002", "last_position_heard": {"status": "Exists"}}
+            ]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = client_for_server(&server);
+    let fields = PersonalFields {
+        position: true,
+        ..PersonalFields::default()
+    };
+    let asins = ["B0BOOK0001", "B0BOOK0002"];
+    let params = read_params("acct-positions", &asins, fields);
+    let entries = read_entries(&client, "us", &params, &asins.map(str::to_owned))
+        .await
+        .unwrap();
+    assert_eq!(
+        entries,
+        vec![
+            PersonalStateEntry {
+                product_id: "B0BOOK0001".into(),
+                ..PersonalStateEntry::default()
+            },
+            PersonalStateEntry {
+                product_id: "B0BOOK0002".into(),
+                position_changed_at_unix_ms: Some(1),
+                ..PersonalStateEntry::default()
+            },
+        ]
+    );
+}
+
 /// Checks that one sync lists the finished marks once across batches.
 #[tokio::test]
 async fn one_sync_lists_the_finished_marks_once_across_batches() {
@@ -300,7 +341,10 @@ async fn writes_send_finished_marks_together_and_reviews_one_by_one() {
             PersonalStateEntry::default(),
         ),
     ];
-    let mut outcomes = write_changes(&client, "us", &changes).await.unwrap();
+    let mut outcomes = write_changes(&client, "us", &changes)
+        .await
+        .unwrap()
+        .outcomes;
     outcomes.sort_by(|a, b| a.product_id.cmp(&b.product_id));
     let statuses: Vec<(&str, PersonalWriteStatus, Option<&str>)> = outcomes
         .iter()
@@ -329,13 +373,20 @@ async fn writes_send_finished_marks_together_and_reviews_one_by_one() {
     );
 }
 
-/// Checks that a throttled or failing audible fails the change for a retry.
+/// Checks that a failing Audible fails the change for a retry, and that one
+/// asking to slow down fails the whole call when it answered nothing else.
 #[tokio::test]
 async fn a_throttled_or_failing_audible_fails_the_change_for_a_retry() {
     let server = MockServer::start().await;
     Mock::given(method("PUT"))
         .and(path("/1.0/stats/events"))
         .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/1.0/catalog/review"))
+        .respond_with(ResponseTemplate::new(500))
+        .up_to_n_times(1)
         .mount(&server)
         .await;
     Mock::given(method("PUT"))
@@ -357,12 +408,17 @@ async fn a_throttled_or_failing_audible_fails_the_change_for_a_retry() {
             ..PersonalStateEntry::default()
         },
     )];
-    let outcomes = write_changes(&client, "us", &changes).await.unwrap();
+    let outcomes = write_changes(&client, "us", &changes)
+        .await
+        .unwrap()
+        .outcomes;
     assert_eq!(outcomes.len(), 1);
     assert_eq!(outcomes[0].status, PersonalWriteStatus::Failed);
     // The worse of the two failures is kept: both are failures, the first
     // stays.
     assert_eq!(outcomes[0].code.as_deref(), Some("unavailable"));
+    let err = write_changes(&client, "us", &changes).await.unwrap_err();
+    assert_eq!(err.code, PluginErrorCode::RateLimited, "{err:?}");
 }
 
 /// Checks that the guest reads and writes every field.
@@ -452,7 +508,10 @@ async fn a_position_is_saved_with_the_titles_content_reference() {
         position_change("B0POS00003", None),
         position_change("B0POS00004", Some(MAX_PERSONAL_TIMELINE_MS + 1)),
     ];
-    let outcomes = write_changes(&client, "us", &changes).await.unwrap();
+    let outcomes = write_changes(&client, "us", &changes)
+        .await
+        .unwrap()
+        .outcomes;
     assert_eq!(
         summary(outcomes),
         vec![
@@ -479,7 +538,10 @@ async fn a_position_is_saved_with_the_titles_content_reference() {
     // wire drops a zero) and goes out as 0.
     let mut restart = position_change("B0POS00001", None);
     restart.entry.position_changed_at_unix_ms = Some(1_797_480_000_000);
-    let outcomes = write_changes(&client, "us", &[restart]).await.unwrap();
+    let outcomes = write_changes(&client, "us", &[restart])
+        .await
+        .unwrap()
+        .outcomes;
     assert_eq!(outcomes[0].status, PersonalWriteStatus::Applied);
 }
 
@@ -520,7 +582,7 @@ async fn a_stale_content_reference_is_looked_up_again() {
         .await;
     Mock::given(method("GET"))
         .and(path("/1.0/content/B0POS00013/metadata"))
-        .respond_with(ResponseTemplate::new(429))
+        .respond_with(ResponseTemplate::new(503))
         .mount(&server)
         .await;
     Mock::given(method("GET"))
@@ -544,7 +606,10 @@ async fn a_stale_content_reference_is_looked_up_again() {
     .iter()
     .map(|id| position_change(id, Some(7)))
     .collect();
-    let outcomes = write_changes(&client, "us", &changes).await.unwrap();
+    let outcomes = write_changes(&client, "us", &changes)
+        .await
+        .unwrap()
+        .outcomes;
     assert_eq!(
         summary(outcomes),
         vec![
@@ -557,7 +622,7 @@ async fn a_stale_content_reference_is_looked_up_again() {
             (
                 "B0POS00013".into(),
                 PersonalWriteStatus::Failed,
-                Some("rate_limited".into())
+                Some("unavailable".into())
             ),
             (
                 "B0POS00014".into(),
@@ -658,7 +723,10 @@ async fn changes_audible_cannot_save_finish_without_a_request() {
             PersonalStateEntry::default(),
         ),
     ];
-    let mut outcomes = write_changes(&client, "us", &changes).await.unwrap();
+    let mut outcomes = write_changes(&client, "us", &changes)
+        .await
+        .unwrap()
+        .outcomes;
     outcomes.sort_by(|a, b| a.product_id.cmp(&b.product_id));
     let statuses: Vec<(PersonalWriteStatus, Option<&str>)> = outcomes
         .iter()
@@ -712,7 +780,10 @@ async fn refusals_and_replies_without_a_review_id_have_their_own_outcomes() {
             },
         ),
     ];
-    let mut outcomes = write_changes(&client, "us", &changes).await.unwrap();
+    let mut outcomes = write_changes(&client, "us", &changes)
+        .await
+        .unwrap()
+        .outcomes;
     outcomes.sort_by(|a, b| a.product_id.cmp(&b.product_id));
     assert_eq!(outcomes[0].status, PersonalWriteStatus::Refused);
     assert_eq!(outcomes[1].status, PersonalWriteStatus::Failed);
@@ -738,9 +809,15 @@ fn the_worse_outcome_of_one_title_is_kept() {
         outcome("B0BOOK0001", PersonalWriteStatus::Refused, None, None),
     );
     assert_eq!(held.status, PersonalWriteStatus::Unknown);
+    let none = HeaderMap::new();
     for status in [500, 503] {
-        let o = refusal("B0BOOK0001", "x", StatusCode::from_u16(status).unwrap());
+        let status = StatusCode::from_u16(status).unwrap();
+        let o = refusal("B0BOOK0001", "x", status, &none).unwrap();
         assert_eq!(o.status, PersonalWriteStatus::Failed);
+    }
+    for status in [401, 429] {
+        let status = StatusCode::from_u16(status).unwrap();
+        assert!(refusal("B0BOOK0001", "x", status, &none).is_err());
     }
     for (status, code) in [
         (401, PluginErrorCode::Unauthorized),
@@ -748,7 +825,7 @@ fn the_worse_outcome_of_one_title_is_kept() {
         (418, PluginErrorCode::Internal),
     ] {
         assert_eq!(
-            status_error("x", StatusCode::from_u16(status).unwrap()).code,
+            status_error("x", StatusCode::from_u16(status).unwrap(), &none).code,
             code
         );
     }
@@ -807,9 +884,9 @@ fn kept_elsewhere_client(server: &MockServer) -> Client {
 }
 
 /// A rating still goes out when the same change clears the review, and the
-/// clear is refused; a 401 keeps the change for a retry.
+/// clear is refused; a refused sign-in fails the call before anything is sent.
 #[tokio::test]
-async fn a_rating_goes_out_beside_a_refused_clear_and_a_401_is_retried() {
+async fn a_rating_goes_out_beside_a_refused_clear() {
     let server = MockServer::start().await;
     Mock::given(method("PUT"))
         .and(path("/1.0/catalog/review"))
@@ -819,6 +896,12 @@ async fn a_rating_goes_out_beside_a_refused_clear_and_a_401_is_retried() {
         }})))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"review_id": "R1"})))
         .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/1.0/stats/events"))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
         .mount(&server)
         .await;
     Mock::given(method("PUT"))
@@ -853,7 +936,10 @@ async fn a_rating_goes_out_beside_a_refused_clear_and_a_401_is_retried() {
             },
         ),
     ];
-    let mut outcomes = write_changes(&client, "us", &changes).await.unwrap();
+    let mut outcomes = write_changes(&client, "us", &changes)
+        .await
+        .unwrap()
+        .outcomes;
     outcomes.sort_by(|a, b| a.product_id.cmp(&b.product_id));
     let statuses: Vec<(PersonalWriteStatus, Option<&str>)> = outcomes
         .iter()
@@ -863,9 +949,13 @@ async fn a_rating_goes_out_beside_a_refused_clear_and_a_401_is_retried() {
         statuses,
         vec![
             (PersonalWriteStatus::Refused, Some("unsupported")),
-            (PersonalWriteStatus::Failed, Some("unauthorized")),
+            (PersonalWriteStatus::Failed, Some("unavailable")),
         ]
     );
+    // The mark goes first: its 401 stops the call, so the rating (sent once
+    // above) stays unsent.
+    let err = write_changes(&client, "us", &changes).await.unwrap_err();
+    assert_eq!(err.code, PluginErrorCode::Unauthorized, "{err:?}");
 }
 
 /// An expired token another install keeps fails the whole call, so the host
@@ -1012,7 +1102,10 @@ async fn a_cleared_sub_rating_audible_holds_is_refused() {
         change("B0BOOK0001", ratings.clone(), entry.clone()),
         change("B0BOOK0002", ratings, entry),
     ];
-    let mut outcomes = write_changes(&client, "us", &changes).await.unwrap();
+    let mut outcomes = write_changes(&client, "us", &changes)
+        .await
+        .unwrap()
+        .outcomes;
     outcomes.sort_by(|a, b| a.product_id.cmp(&b.product_id));
     let statuses: Vec<(PersonalWriteStatus, Option<&str>)> = outcomes
         .iter()
@@ -1055,5 +1148,200 @@ async fn positions_are_read_twenty_five_titles_at_a_time() {
     let client = client_for_server(&server);
     let positions = read_positions(&client, "us", &asins).await.unwrap();
     assert_eq!(positions.len(), 30);
-    assert_eq!(positions["B0CHUNK029"].0, 1000);
+    assert_eq!(positions["B0CHUNK029"].0, Some(1000));
+}
+
+/// Runs a guest entrypoint with its Audible calls sent to `server`.
+async fn against<T>(server: &MockServer, call: impl std::future::Future<Output = T>) -> T {
+    let base = url::Url::parse(&server.uri()).unwrap();
+    crate::guest::TEST_BASE.scope(base, call).await
+}
+
+/// The credential the host hands with a call for `account`.
+fn credential(account: &str) -> AccountCredential {
+    let auth = Authenticator::from_value(json!({
+        "country_code": "us",
+        "identity": {"customer_id": "amzn1.account.TEST"},
+        "bearer": {
+            "access_token": "Atna|synthetic",
+            "refresh_token": "Atnr|synthetic",
+            "expires": 9999999999.0
+        }
+    }))
+    .unwrap();
+    let blob = crate::guest::credentials_json_from_auth(&auth, None).unwrap();
+    AccountCredential {
+        account_id: account.into(),
+        credentials: serde_json::to_vec(&blob).unwrap(),
+        refresh_kept_elsewhere: false,
+    }
+}
+
+/// The read entrypoint folds an ASIN's case and repeats before it asks
+/// Audible, and answers it once.
+#[tokio::test]
+async fn the_read_entrypoint_asks_for_each_title_once() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/1.0/annotations/lastpositions"))
+        .and(query_param("asins", "B0BOOK0001"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "asin_last_position_heard_annots": [
+                {"asin": "B0BOOK0001", "last_position_heard": {
+                    "position_ms": 61000, "status": "Exists",
+                    "last_updated": "2025-12-16T10:09:58Z"}}
+            ]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/1.0/catalog/products"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "products": [{"asin": "B0BOOK0001", "title": "One", "runtime_length_min": 600}]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut params = read_params(
+        "acct-entry-read",
+        &["b0book0001", "B0BOOK0001"],
+        PersonalFields {
+            position: true,
+            ..PersonalFields::default()
+        },
+    );
+    params.credential = credential("acct-entry-read");
+    let read = against(&server, guest_read_personal_state(&params))
+        .await
+        .unwrap();
+    assert_eq!(read.entries.len(), 1);
+    assert_eq!(read.entries[0].product_id, "B0BOOK0001");
+    assert_eq!(read.entries[0].position_ms, Some(61_000));
+}
+
+/// A finished write drops the kept listing, so the next read lists the
+/// marks from Audible again.
+#[tokio::test]
+async fn a_finished_write_makes_the_next_read_ask_again() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/1.0/stats/status/finished"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "mark_as_finished_status_list": [
+                {"asin": "B0BOOK0001", "is_marked_as_finished": false}
+            ]
+        })))
+        .expect(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/1.0/stats/events"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let finished = PersonalFields {
+        finished: true,
+        ..PersonalFields::default()
+    };
+    let mut read = read_params("acct-entry-write", &["B0BOOK0001"], finished.clone());
+    read.credential = credential("acct-entry-write");
+    let write = WritePersonalStateParams {
+        account_id: "acct-entry-write".into(),
+        credential: credential("acct-entry-write"),
+        changes: vec![change(
+            "B0BOOK0001",
+            finished,
+            PersonalStateEntry {
+                finished: FinishedState::Finished,
+                ..PersonalStateEntry::default()
+            },
+        )],
+    };
+    against(&server, async {
+        guest_read_personal_state(&read).await.unwrap();
+        // Within the reuse window: the kept listing answers.
+        guest_read_personal_state(&read).await.unwrap();
+        let written = guest_write_personal_state(&write).await.unwrap();
+        assert_eq!(written.outcomes[0].status, PersonalWriteStatus::Applied);
+        assert_eq!(written.stop_code, None);
+        guest_read_personal_state(&read).await.unwrap();
+    })
+    .await;
+}
+
+/// When Audible asks to slow down after a save, the reply keeps the saved
+/// outcome and carries the stop with Audible's wait.
+#[tokio::test]
+async fn a_rate_limit_after_a_save_is_told_with_its_wait() {
+    let server = MockServer::start().await;
+    Mock::given(method("PUT"))
+        .and(path("/1.0/stats/events"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/1.0/catalog/review"))
+        .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "7"))
+        .mount(&server)
+        .await;
+    let rated = |asin: &str| {
+        change(
+            asin,
+            PersonalFields {
+                ratings: true,
+                ..PersonalFields::default()
+            },
+            PersonalStateEntry {
+                rating_overall: Some(4),
+                rating_performance: Some(4),
+                rating_story: Some(4),
+                ..PersonalStateEntry::default()
+            },
+        )
+    };
+    let mut write = WritePersonalStateParams {
+        account_id: "acct-entry-stop".into(),
+        credential: credential("acct-entry-stop"),
+        changes: vec![
+            change(
+                "B0BOOK0001",
+                PersonalFields {
+                    finished: true,
+                    ..PersonalFields::default()
+                },
+                PersonalStateEntry {
+                    finished: FinishedState::Finished,
+                    ..PersonalStateEntry::default()
+                },
+            ),
+            rated("B0BOOK0002"),
+        ],
+    };
+    let reply = against(&server, guest_write_personal_state(&write))
+        .await
+        .unwrap();
+    let statuses: Vec<(&str, PersonalWriteStatus)> = reply
+        .outcomes
+        .iter()
+        .map(|o| (o.product_id.as_str(), o.status))
+        .collect();
+    assert_eq!(
+        statuses,
+        vec![
+            ("B0BOOK0001", PersonalWriteStatus::Applied),
+            ("B0BOOK0002", PersonalWriteStatus::Failed),
+        ]
+    );
+    assert_eq!(reply.stop_code.as_deref(), Some("rate_limited"));
+    assert_eq!(reply.stop_retry_after_ms, Some(7_000));
+
+    // With nothing saved the whole call says so instead.
+    write.changes = vec![rated("B0BOOK0002")];
+    let err = against(&server, guest_write_personal_state(&write))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, PluginErrorCode::RateLimited);
+    assert_eq!(err.retry_after(), Some(std::time::Duration::from_secs(7)));
 }

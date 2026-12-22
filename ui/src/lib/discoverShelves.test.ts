@@ -72,6 +72,27 @@ describe("applyFeedRead", () => {
     expect(withheld.feed.state).toBe("preparing");
   });
 
+  it("replaces the shelves a live read made under another visibility", () => {
+    const seen = (at: string, ids: string[], visibility?: string): DiscoverFeed => ({
+      ...feed(at, "ready", ids),
+      visibility,
+    });
+    const shown = applyFeedRead(EMPTY_SHOWN_FEED, seen("t1", ["a"], "scope-1:prices"), "load");
+    // The same visibility keeps the rows, whatever was ranked since.
+    const same = applyFeedRead(shown, seen("t2", ["b"], "scope-1:prices"), "live");
+    expect(same.feed.shelves.map((s) => s.id)).toEqual(["a"]);
+    // The scope changed and its ranking landed before this read, so no read
+    // found the feed withheld.
+    const scoped = applyFeedRead(same, seen("t3", ["c"], "scope-2:prices"), "live");
+    expect(scoped.feed.shelves.map((s) => s.id)).toEqual(["c"]);
+    expect(scoped.newerReady).toBe(false);
+    const emptied = applyFeedRead(scoped, seen("t4", [], "scope-3:prices"), "live");
+    expect(emptied.feed.shelves).toEqual([]);
+    // An answer that names none says nothing of a change.
+    const unnamed = applyFeedRead(scoped, seen("t5", ["d"]), "live");
+    expect(unnamed.feed.shelves.map((s) => s.id)).toEqual(["c"]);
+  });
+
   it("lets a poll that wins the race over Refresh replace the shelves", () => {
     // Refresh takes ticket 2; a poll started after it (ticket 3) answers
     // first, so Refresh's own answer is dropped as older.

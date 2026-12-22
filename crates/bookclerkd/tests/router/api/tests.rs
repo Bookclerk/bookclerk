@@ -71,10 +71,14 @@ fn observability_routes_outlast_the_fan_out() {
     let query = super::api_timeout_for_path("/api/observability/query");
     let trace =
         super::api_timeout_for_path(&format!("/api/observability/traces/{}", "a".repeat(32)));
-    // A refused handoff costs a second store call, the trace a third.
+    // A refused handoff costs a second store call, and a trace queries
+    // spans and then logs.
     let store_call = std::time::Duration::from_secs(30);
     assert!(query > fan_out + 2 * store_call);
-    assert!(trace > fan_out + 3 * store_call);
+    assert!(trace > fan_out + 4 * store_call);
+    // The handlers end first, so their own answer goes out.
+    assert!(query > bookclerkd_core::route_budgets::QUERY_HANDLER_DEADLINE);
+    assert!(trace > bookclerkd_core::route_budgets::TRACE_HANDLER_DEADLINE);
     assert_eq!(
         super::api_timeout_for_path("/api/observability/traces/a/b"),
         std::time::Duration::from_secs(8)

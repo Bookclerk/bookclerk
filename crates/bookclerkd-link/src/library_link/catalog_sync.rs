@@ -1080,11 +1080,13 @@ impl<S: BranchShelf> CatalogSync<S> {
             }
             let probe = (file.bitrate_kbps.is_some()
                 || file.lossless
-                || file.source_store.is_some())
+                || file.source_store.is_some()
+                || !file.streams.is_empty())
             .then(|| UploadProbe {
                 bitrate_kbps: file.bitrate_kbps,
                 lossless: file.lossless,
                 source_store: file.source_store.clone(),
+                streams: file.streams.clone(),
             });
             files.push(OfferedFile {
                 name: file.name,

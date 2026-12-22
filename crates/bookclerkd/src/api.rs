@@ -6886,6 +6886,24 @@ async fn discover_shelf(
     }))
 }
 
+/// What a feed read under this visibility carries
+/// ([`bookclerk_discover::DiscoverFeed::visibility`]).
+///
+/// # Arguments
+///
+/// * `scope_revision` - The library's scope revision for a caller with a
+///   scope, which every change to a scope, patron controls or a role moves;
+///   `None` for a caller who sees the whole library.
+/// * `prices` - Whether the caller sees prices and store links.
+fn feed_visibility(scope_revision: Option<i64>, prices: bool) -> String {
+    let scope = match scope_revision {
+        Some(revision) => format!("scope-{revision}"),
+        None => String::from("all"),
+    };
+    let prices = if prices { "prices" } else { "no-prices" };
+    format!("{scope}:{prices}")
+}
+
 /// Reads the caller's stored Discover feed for `window`, as the
 /// recommendations and shelf routes answer it.
 ///
@@ -6923,6 +6941,7 @@ async fn read_caller_feed(
             shelf_kinds: bookclerk_discover::shelf_kind_catalog(),
             state: Some(bookclerk_discover::FeedState::Ready),
             computed_at: None,
+            visibility: None,
         };
         return Ok((empty, None));
     }
@@ -6934,8 +6953,18 @@ async fn read_caller_feed(
     let disabled_shelves = library
         .get_user_preferences_or_default(&subject_key, identity_id)
         .await
-        .map(|p| p.disabled_shelves)
+        .map(|p| {
+            bookclerk_discover::hidden_shelves(p.disabled_shelves, &p.discover_excluded_sources)
+        })
         .unwrap_or_default();
+    // Read before the scope itself: a scope that changes between the two
+    // reads then answers under the earlier revision, and the page's next
+    // read replaces what it shows once more, never keeps too much.
+    let scope_revision = library
+        .taste_input_fence(&subject)
+        .await
+        .map_err(internal_err)?
+        .scope;
     // A patron sees only cards inside their scope; the feed is shared by
     // everyone with the same taste subject, so it is filtered per answer,
     // before rows are cut so a row still fills. Headings named only from
@@ -6997,6 +7026,7 @@ async fn read_caller_feed(
             shelf_kinds: bookclerk_discover::shelf_kind_catalog(),
             state: Some(bookclerk_discover::FeedState::Preparing),
             computed_at: None,
+            visibility: None,
         },
     };
     if feed.shelf_kinds.is_empty() {
@@ -7017,9 +7047,14 @@ async fn read_caller_feed(
             .iter()
             .flat_map(|shelf| shelf.items.iter().filter_map(|item| item.cover_url.clone())),
     );
-    if !caller_sees_prices(state, headers).await {
+    let prices = caller_sees_prices(state, headers).await;
+    if !prices {
         feed.hide_prices_and_links();
     }
+    feed.visibility = Some(feed_visibility(
+        scope.is_some().then_some(scope_revision),
+        prices,
+    ));
     Ok((feed, shelf_order))
 }
 

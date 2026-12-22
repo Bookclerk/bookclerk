@@ -485,6 +485,18 @@ impl ProcessTree {
         })
     }
 
+    /// How many pinned `workerd` processes run under `root`.
+    pub fn count_pinned_workerd(&self, root: u32) -> usize {
+        self.descendants(root)
+            .into_iter()
+            .filter(|pid| {
+                self.procs
+                    .iter()
+                    .any(|proc| proc.pid == *pid && is_pinned_workerd_name(&proc.name))
+            })
+            .count()
+    }
+
     /// First descendant of `root` that is still running.
     pub fn live_descendant(&self, root: u32) -> Option<u32> {
         self.descendants(root)

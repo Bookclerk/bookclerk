@@ -1325,6 +1325,7 @@ fn listing(product_id: &str) -> bookclerk_acquire::LibraryCopyListing<'_> {
         account_id: "riley-acct",
         marketplace: "us",
         product_id,
+        languages: &[],
     }
 }
 

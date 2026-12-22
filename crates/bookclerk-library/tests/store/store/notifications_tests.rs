@@ -1718,3 +1718,145 @@ async fn postgres_unsubscribes_racing_on_the_defaults_keep_both_addresses_off() 
         choice.destination_ids
     );
 }
+
+/// A choice changed after the addresses were read and before the
+/// notification is stored applies whole: the address turned off gets
+/// nothing, and the one chosen instead gets its copy.
+#[tokio::test]
+async fn a_choice_changed_while_routing_is_followed_under_every_profile() {
+    use sea_orm::ConnectionTrait as _;
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let riley = member(&store, "Riley").await;
+        let telegram = personal(&store, riley, "telegram-1").await;
+        let mail = personal(&store, riley, "email-1").await;
+        let offer = |instance: &str, default_on| PatronOffer {
+            plugin_instance_id: instance.into(),
+            default_on,
+        };
+        store
+            .set_patron_offers(
+                "echo:book_new",
+                &[offer("telegram-1", true), offer("email-1", false)],
+            )
+            .await
+            .unwrap();
+        // The change lands with the notification's own row, before its
+        // deliveries are written.
+        let route_while = |change: String| {
+            let store = &store;
+            async move {
+                store
+                    .db()
+                    .execute_unprepared(&format!(
+                        "CREATE TRIGGER change_choice AFTER INSERT ON notifications \
+                         BEGIN {change} END"
+                    ))
+                    .await
+                    .unwrap();
+                let routed = store
+                    .route_notification(&for_patron("echo:book_new", riley), LIMITS)
+                    .await
+                    .unwrap();
+                store
+                    .db()
+                    .execute_unprepared("DROP TRIGGER change_choice")
+                    .await
+                    .unwrap();
+                assert!(routed.inboxed, "{name}");
+                routed
+                    .deliveries
+                    .into_iter()
+                    .map(|d| d.plugin_instance_id)
+                    .collect::<Vec<_>>()
+            }
+        };
+        let choose = |enabled: i64, target: &str| {
+            format!(
+                "DELETE FROM notify_patron_prefs WHERE user_id = {riley}; \
+                 DELETE FROM notify_patron_targets WHERE user_id = {riley}; \
+                 INSERT INTO notify_patron_prefs \
+                   (user_id, notification_type, enabled, updated_at) \
+                   VALUES ({riley}, 'echo:book_new', {enabled}, '2026-12-22T00:00:00Z'); \
+                 INSERT INTO notify_patron_targets \
+                   (user_id, notification_type, destination_id) \
+                   VALUES ({riley}, 'echo:book_new', '{target}');"
+            )
+        };
+        // From the defaults (Telegram) to mail, back to Telegram, then off.
+        assert_eq!(route_while(choose(1, &mail)).await, ["email-1"], "{name}");
+        assert_eq!(
+            route_while(choose(1, &telegram)).await,
+            ["telegram-1"],
+            "{name}"
+        );
+        assert!(
+            route_while(choose(0, &telegram)).await.is_empty(),
+            "{name}: turned off"
+        );
+        assert_eq!(all_deliveries(&store, None).await.len(), 2, "{name}");
+    }
+}
+
+/// A follow's notification and its check time are one write: when the time
+/// cannot move nothing is stored, so the retry sends the only copy.
+#[tokio::test]
+async fn a_follow_notification_moves_its_check_time_with_it_under_every_profile() {
+    use sea_orm::{ActiveValue::Set, ConnectionTrait as _, EntityTrait as _};
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let riley = member(&store, "Riley").await;
+        let subject = crate::DiscoverSubject::User(riley);
+        let before = "2026-12-01T00:00:00.000000Z".to_string();
+        crate::entities::patron_follows::Entity::insert(
+            crate::entities::patron_follows::ActiveModel {
+                subject_key: Set(subject.key()),
+                identity_id: Set(None),
+                entity_kind: Set("author".into()),
+                entity_id: Set("person-1".into()),
+                notify: Set(1),
+                wish_track: Set(None),
+                wish_backlog_since: Set(None),
+                seen_at: Set(before.clone()),
+                created_at: Set(before.clone()),
+                updated_at: Set(before.clone()),
+            },
+        )
+        .exec_without_returning(store.db())
+        .await
+        .unwrap();
+        let row = || async { store.follows_page(None, 10).await.unwrap().remove(0) };
+        let seen = crate::FollowSeen {
+            row: row().await,
+            at: "2026-12-22T00:00:00Z".parse().unwrap(),
+        };
+        let new = for_patron("follow_new_title", riley);
+        store
+            .db()
+            .execute_unprepared(
+                "CREATE TRIGGER stuck_time BEFORE UPDATE OF seen_at ON patron_follows \
+                 BEGIN SELECT RAISE(ABORT, 'injected seen time fault'); END",
+            )
+            .await
+            .unwrap();
+        store
+            .route_follow_notification(&new, &seen, LIMITS)
+            .await
+            .unwrap_err();
+        assert_eq!(store.inbox_unread(riley).await.unwrap(), 0, "{name}");
+        store
+            .db()
+            .execute_unprepared("DROP TRIGGER stuck_time")
+            .await
+            .unwrap();
+        assert_eq!(row().await, seen.row, "{name}: nothing moved");
+        store
+            .route_follow_notification(&new, &seen, LIMITS)
+            .await
+            .unwrap();
+        assert_eq!(store.inbox_unread(riley).await.unwrap(), 1, "{name}");
+        assert_eq!(row().await.seen_at, seen.at, "{name}");
+    }
+}

@@ -153,7 +153,11 @@ fn copy_frame_is_taken(frame: &bookclerk_node_proto::Frame) -> bool {
             store,
             marketplace,
             product_id,
-        } => copy_grant_problem(store, marketplace, product_id).is_none(),
+            languages,
+        } => {
+            copy_grant_problem(store, marketplace, product_id).is_none()
+                && bookclerk_node_proto::copy_languages_problem(languages).is_none()
+        }
         Body::CopyGranted {
             copy_id,
             sealed_token,

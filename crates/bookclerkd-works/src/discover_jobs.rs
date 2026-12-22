@@ -1146,6 +1146,7 @@ mod tests {
                 shelf_kinds: Vec::new(),
                 state: None,
                 computed_at: None,
+                visibility: None,
             },
             scope: SeedScope::Own,
             candidates_fetched_at: used,

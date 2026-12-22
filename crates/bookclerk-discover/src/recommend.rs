@@ -687,7 +687,10 @@ async fn recommend_all(
         )
         .await?;
     }
-    let recs = rank_candidates(
+    let RankedCandidates {
+        recommendations: recs,
+        missing_vectors: _,
+    } = rank_candidates(
         library,
         registry,
         &reader_languages(books),
@@ -767,6 +770,16 @@ pub(crate) struct TasteToRank<'w> {
     pub wishes: &'w [String],
 }
 
+/// What [`rank_candidates`] ranked.
+pub(crate) struct RankedCandidates {
+    /// Every recommendation, highest score first.
+    pub recommendations: Vec<Recommendation>,
+    /// Hashes of the texts ranked without a vector although the taste
+    /// measures them by one: the model was away, ran out of time, or this
+    /// node has none.
+    pub missing_vectors: Vec<String>,
+}
+
 /// Scores storefront candidates and open wishlist works against one taste.
 ///
 /// # Arguments
@@ -785,7 +798,7 @@ pub(crate) struct TasteToRank<'w> {
 ///
 /// # Returns
 ///
-/// Every recommendation, highest score first.
+/// Every recommendation, and the texts that had no vector.
 ///
 /// # Errors
 ///
@@ -797,7 +810,7 @@ pub(crate) async fn rank_candidates(
     taste: TasteToRank<'_>,
     candidates: Vec<crate::candidates::StorefrontCandidate>,
     opts: &RecommendOptions,
-) -> Result<Vec<Recommendation>> {
+) -> Result<RankedCandidates> {
     let TasteToRank {
         scores,
         semantic,
@@ -977,7 +990,10 @@ pub(crate) async fn rank_candidates(
             .then_with(|| a.candidate_source.cmp(&b.candidate_source))
             .then_with(|| a.candidate_product_id.cmp(&b.candidate_product_id))
     });
-    Ok(recs)
+    Ok(RankedCandidates {
+        recommendations: recs,
+        missing_vectors: similarity.missing,
+    })
 }
 
 /// What a taste likes, without the embedding centroid: the part of a
@@ -1416,6 +1432,11 @@ struct TasteSimilarity {
     /// The model vectors of the wished works cards are measured against,
     /// `(work id, vector)`, in the order the wishes were given.
     wishes: Vec<(String, Vec<f32>)>,
+    /// Hashes of the texts measured without a vector: they rank without
+    /// similarity until one is stored. Empty when nothing is measured by
+    /// vectors (similarity is off, or the taste has nothing to compare
+    /// with).
+    missing: Vec<String>,
 }
 
 impl TasteSimilarity {
@@ -1427,6 +1448,7 @@ impl TasteSimilarity {
             similarities: HashMap::new(),
             vectors: HashMap::new(),
             wishes: Vec::new(),
+            missing: Vec::new(),
         }
     }
 
@@ -1527,6 +1549,13 @@ impl TasteSimilarity {
             }
             None => text_vectors(library, space, None, texts, None).await?,
         };
+        let missing: Vec<String> = texts
+            .iter()
+            .map(|text| text_hash(text))
+            .filter(|hash| !vectors.contains_key(hash))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
         let stand_in = is_stand_in(space);
         if let Some(semantic) = profile.semantic.as_ref().filter(|_| !stand_in) {
             let fits = vectors
@@ -1575,6 +1604,7 @@ impl TasteSimilarity {
                 similarities: HashMap::new(),
                 vectors,
                 wishes: Vec::new(),
+                missing,
             });
         }
         // A model's space and no axes: nothing to measure a cosine by.
@@ -1594,6 +1624,7 @@ impl TasteSimilarity {
             similarities,
             vectors: HashMap::new(),
             wishes: Vec::new(),
+            missing,
         })
     }
 
@@ -3105,7 +3136,8 @@ mod tests {
             &opts,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .recommendations;
         for (title, source) in [("Audible Pick", "audible"), ("Chirp Pick", "chirp")] {
             let rec = recs
                 .iter()
@@ -3174,6 +3206,7 @@ mod tests {
                 )
                 .await
                 .unwrap()
+                .recommendations
                 .into_iter()
                 .filter_map(|r| r.candidate_product_id)
                 .collect();

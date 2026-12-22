@@ -374,6 +374,7 @@ mod tests {
             bitrate_kbps: None,
             lossless: false,
             source_store: None,
+            streams: Vec::new(),
         }
     }
 

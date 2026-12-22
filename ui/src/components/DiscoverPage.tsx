@@ -1378,8 +1378,9 @@ export function DiscoverPage({
 
               {seeAll ? (
                 <ShelfSeeAll
-                  // Refresh that shows newer shelves reloads the open shelf too.
-                  key={`${seeAll}@${feed.computed_at ?? ""}`}
+                  // Refresh that shows newer shelves reloads the open shelf
+                  // too, and so does a change in what the viewer may see.
+                  key={`${seeAll}@${feed.computed_at ?? ""}@${feed.visibility ?? ""}`}
                   shelfId={seeAll}
                   fallbackTitle={feed.shelves.find((s) => s.id === seeAll)?.title}
                   wishlist={wishlist}

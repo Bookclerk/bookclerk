@@ -473,9 +473,9 @@ impl ContentSource for OnDemandSource {
         scope: &SourceScope,
         account_id: &str,
         changes: &[bookclerk_plugin_abi::PersonalStateChange],
-    ) -> bookclerk_source::Result<Vec<bookclerk_plugin_abi::PersonalWriteOutcome>> {
+    ) -> bookclerk_source::Result<bookclerk_source::PersonalWriteReply> {
         if !self.identity.personal_state.any() {
-            return Ok(Vec::new());
+            return Ok(bookclerk_source::PersonalWriteReply::default());
         }
         let (guest, _busy) = self.awake().await?;
         guest.write_personal_state(scope, account_id, changes).await

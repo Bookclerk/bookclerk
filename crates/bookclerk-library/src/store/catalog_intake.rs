@@ -85,6 +85,9 @@ pub enum Repointed {
     /// The wisher already wished for that work, so this wish was cancelled
     /// in favour of the earlier one, whose uuid this is.
     Folded(String),
+    /// The person changed the wish after the pass read it, so it stays as
+    /// they made it and what the pass looked up is out of date.
+    Changed,
     /// The wish is gone or no longer open; nothing changed.
     Closed,
 }
@@ -270,7 +273,7 @@ impl LibraryStore {
     /// only the edition changes, too.
     /// A change publishes `wishlist_changed` for the wish. When the person
     /// changed the wish while the lookups ran, their change stands and this
-    /// returns [`Repointed::Unchanged`].
+    /// returns [`Repointed::Changed`].
     ///
     /// # Errors
     ///
@@ -300,8 +303,8 @@ impl LibraryStore {
     ///
     /// # Returns
     ///
-    /// The outcome; [`Repointed::Unchanged`] when the wish changed since
-    /// `read`.
+    /// The outcome; [`Repointed::Changed`] when the wish changed since
+    /// `read`. Passing `read` as `work` only asks whether it did.
     ///
     /// # Errors
     ///
@@ -323,7 +326,7 @@ impl LibraryStore {
         if row.status == RequestStatus::Open.as_str()
             && (row.work_id != read.work_id || row.edition_id != read.edition_id)
         {
-            return Ok(Repointed::Unchanged);
+            return Ok(Repointed::Changed);
         }
         self.repoint_read_wish(row, work).await
     }
@@ -342,7 +345,7 @@ impl LibraryStore {
     ///
     /// # Returns
     ///
-    /// The outcome; [`Repointed::Unchanged`] when a guard missed.
+    /// The outcome; [`Repointed::Changed`] when a guard missed.
     ///
     /// # Errors
     ///
@@ -412,7 +415,7 @@ impl LibraryStore {
                 }
                 // The survivor changed or closed first: look it up again.
                 Fold::SurvivorChanged => continue,
-                Fold::WishChanged => return Ok(Repointed::Unchanged),
+                Fold::WishChanged => return Ok(Repointed::Changed),
             }
         }
         let now = Utc::now().to_rfc3339();
@@ -430,7 +433,7 @@ impl LibraryStore {
                 sea_orm::sea_query::Expr::value(now),
             );
         if !self.exec_on_read_wish(update, &row).await? {
-            return Ok(Repointed::Unchanged);
+            return Ok(Repointed::Changed);
         }
         self.publish_wishlist_changed(uuid, row.identity_id, RequestStatus::Open.as_str())
             .await;

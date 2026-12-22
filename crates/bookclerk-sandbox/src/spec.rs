@@ -187,7 +187,7 @@ mod tests {
             label: "plugin:audible".into(),
             reads: vec![PathBuf::from("/opt/plugins/audible")],
             writes: vec![PathBuf::from("/var/lib/bookclerk/cache")],
-            net: NetPolicy::OutboundListen,
+            net: NetPolicy::LocalIpc,
             allow_exec: true,
             system_paths: true,
             enforcement: Enforcement::Required,
@@ -213,13 +213,22 @@ mod tests {
     #[test]
     fn policy_names_are_stable_on_the_wire() {
         let json = serde_json::to_string(&Spec {
-            net: NetPolicy::OutboundListen,
+            net: NetPolicy::LocalIpc,
             enforcement: Enforcement::BestEffort,
             ..Spec::new("probe")
         })
         .expect("encode");
-        assert!(json.contains("\"outbound-listen\""), "{json}");
+        assert!(json.contains("\"local-ipc\""), "{json}");
         assert!(json.contains("\"best-effort\""), "{json}");
+    }
+
+    /// A listener policy that no longer exists is refused rather than mapped to
+    /// a wider or narrower one, so a stale spec fails the launch.
+    #[test]
+    fn a_removed_policy_name_is_refused() {
+        let err = serde_json::from_str::<Spec>(r#"{"label":"probe","net":"outbound-listen"}"#)
+            .expect_err("no such policy");
+        assert!(err.to_string().contains("outbound-listen"), "{err}");
     }
 
     #[test]
@@ -288,13 +297,13 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let spec = Spec {
             writes: vec![dir.path().to_path_buf()],
-            net: NetPolicy::OutboundListen,
+            net: NetPolicy::LocalIpc,
             system_paths: false,
             ..Spec::new("plugin:libro")
         };
         let policy = spec.policy();
         assert_eq!(policy.label(), "plugin:libro");
-        assert_eq!(policy.net_policy(), NetPolicy::OutboundListen);
+        assert_eq!(policy.net_policy(), NetPolicy::LocalIpc);
         assert_eq!(policy.resolved_writes().len(), 1);
         assert!(policy.resolved_reads().is_empty());
     }

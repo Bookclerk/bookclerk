@@ -8,7 +8,9 @@
 //! an independent reading agrees: 1 to 256 column names, each 1 to 256
 //! bytes with no control character; a rows body of at most 480 KiB that
 //! is a JSON array of arrays, the kept rows (at most `maxRows`, never more
-//! than 10,000) each holding one scalar per column. A kept answer has at
+//! than 10,000) each holding one scalar per column; and at most 512
+//! omitted keys, each 1 to 1,024 printable ASCII bytes with no quote or
+//! backslash, which it keeps unchanged. A kept answer has at
 //! most that many rows, is marked truncated exactly when the store said
 //! so or rows were dropped, and keeps no control character in a text cell
 //! other than tab and newline. The reply round-trips through the codec.
@@ -32,6 +34,9 @@ const BODY: usize = 491_520;
 
 /// Row cap (`maxObservabilityQueryRows`).
 const ROWS: u32 = 10_000;
+
+/// Omitted key cap (`maxObservabilityQueryPagedOutKeys`).
+const OMITTED: usize = 512;
 
 /// Runs the invariants on one input.
 ///
@@ -81,6 +86,13 @@ pub fn check(data: &[u8]) {
                     })
             })
         });
+    let expected = expected
+        && rows.omitted_keys.len() <= OMITTED
+        && rows.omitted_keys.iter().all(|k| {
+            (1..=1024).contains(&k.len())
+                && k.bytes()
+                    .all(|b| (0x21..=0x7e).contains(&b) && b != b'"' && b != b'\\')
+        });
     let checked = checked_query_rows(&rows, max_rows);
     assert_eq!(
         checked.is_ok(),
@@ -106,6 +118,7 @@ pub fn check(data: &[u8]) {
         "truncated flag wrong"
     );
     assert_eq!(checked.columns, rows.columns, "columns changed");
+    assert_eq!(checked.omitted_keys, rows.omitted_keys, "keys changed");
     for row in &checked.rows {
         assert_eq!(row.len(), checked.columns.len(), "row width changed");
         for cell in row {

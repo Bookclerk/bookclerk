@@ -63,6 +63,15 @@ pub struct DiscoverFeed {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = "2026-11-06T00:30:00Z")]
     pub computed_at: Option<String>,
+    /// Names what the caller may see, set by the daemon's read: it changes
+    /// when the caller's scope or patron controls may have changed, or
+    /// whether they see prices. Compare it for equality only. A page that
+    /// keeps cards on screen replaces them when it differs from the one
+    /// they were read under. Absent when there was nothing to recommend
+    /// from, in a stored feed and from the CLI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "scope-12:prices")]
+    pub visibility: Option<String>,
 }
 
 /// How current a stored Discover feed is.
@@ -247,6 +256,30 @@ fn kind(id: &str, label: &str) -> ShelfKindInfo {
         id: id.to_string(),
         label: label.to_string(),
     }
+}
+
+/// The ignore entries that hide what a person does not want on Discover.
+///
+/// # Arguments
+///
+/// * `disabled` - The shelves they turned off.
+/// * `excluded_sources` - The stores they leave out of Discover, by
+///   storefront id.
+///
+/// # Returns
+///
+/// `disabled`, and for each left-out store `feed:<store>`, which
+/// [`shelf_is_disabled`] matches to every shelf of that store's feeds.
+#[must_use]
+pub fn hidden_shelves(mut disabled: Vec<String>, excluded_sources: &[String]) -> Vec<String> {
+    disabled.extend(
+        excluded_sources
+            .iter()
+            .map(|source| source.trim())
+            .filter(|source| !source.is_empty())
+            .map(|source| format!("feed:{source}")),
+    );
+    disabled
 }
 
 /// Whether `shelf_id` matches an ignore entry (exact, kind prefix, or `from_store`).
@@ -837,6 +870,7 @@ pub fn build_discover_feed_with(
         shelf_kinds: shelf_kind_catalog(),
         state: None,
         computed_at: None,
+        visibility: None,
     }
 }
 
@@ -2355,6 +2389,7 @@ mod tests {
             shelf_kinds: Vec::new(),
             state: None,
             computed_at: None,
+            visibility: None,
         };
         let json = encode_feed_within(&mut feed, 6_000).unwrap();
         assert!(json.len() <= 6_000, "{} bytes", json.len());
@@ -2377,6 +2412,7 @@ mod tests {
             shelf_kinds: Vec::new(),
             state: None,
             computed_at: None,
+            visibility: None,
         };
         let whole = serde_json::to_string(&roomy).unwrap().len();
         encode_feed_within(&mut roomy, whole * 2 / 3).unwrap();
@@ -2424,6 +2460,7 @@ mod tests {
             shelf_kinds: Vec::new(),
             state: None,
             computed_at: None,
+            visibility: None,
         };
         let budget = 192 * 1024;
         let whole = serde_json::to_string(&serde_json::to_string(&feed).unwrap())
@@ -2465,6 +2502,7 @@ mod tests {
             shelf_kinds: Vec::new(),
             state: None,
             computed_at: None,
+            visibility: None,
         };
         let whole = serde_json::to_string(&feed).unwrap().len();
         encode_feed_within(&mut feed, whole / 2).unwrap();
@@ -2483,6 +2521,7 @@ mod tests {
             shelf_kinds: Vec::new(),
             state: None,
             computed_at: None,
+            visibility: None,
         };
         let budget = 16_000;
         let json = encode_feed_within(&mut feed, budget).unwrap();
@@ -2601,6 +2640,22 @@ mod tests {
             titles(&feed, "similar_taste"),
             ["Dragons 0", "Dragons 1", "Dragons 2", "Dragons 3"]
         );
+    }
+
+    /// Leaving a store out of Discover hides the shelves of its feeds, and
+    /// nothing else.
+    #[test]
+    fn a_left_out_store_hides_its_feeds() {
+        let hidden = hidden_shelves(
+            vec!["genre".into()],
+            &["bestsellers".into(), " Chirp ".into(), "  ".into()],
+        );
+        for id in ["genre:fantasy", "feed:bestsellers:top", "feed:chirp:deals"] {
+            assert!(shelf_is_disabled(id, &hidden), "{id}");
+        }
+        for id in ["feed:libro:top", "feed:bestsellers2:top", "top_picks"] {
+            assert!(!shelf_is_disabled(id, &hidden), "{id}");
+        }
     }
 
     #[test]

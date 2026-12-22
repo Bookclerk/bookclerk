@@ -207,6 +207,11 @@ export function trackFromPosition(positionMs, lengths) {
 /**
  * One title's state as the host reads it.
  *
+ * A place Libro.fm holds that the tracks cannot put on the book (their
+ * lengths are unknown, or it is past them) goes out as a change time without
+ * a runtime: the host then neither takes a position nor sends its own over
+ * the one it cannot see.
+ *
  * @param productId - The title's ISBN.
  * @param meta - Its metadata.
  * @param lengths - Its track lengths, when known.
@@ -215,16 +220,22 @@ export function trackFromPosition(positionMs, lengths) {
  */
 export function entryFor(productId, meta, lengths, fields) {
     const entry = { productId, finished: "unknown", readingStatus: "none" };
-    if (fields.position && lengths !== undefined) {
-        const position = positionFromTrack(meta.trackIndex, meta.trackSeconds, lengths);
-        entry.runtimeMs = lengths.reduce((sum, ms) => sum + ms, 0);
-        // A position of 0 is what Libro.fm keeps for an unplayed title as well
-        // as a restarted one, so it is no report.
-        if (position !== undefined && position > 0) {
-            entry.positionMs = position;
-            const at = meta.touchedAtMs || meta.changedAtMs;
-            if (at > 0)
-                entry.positionChangedAtUnixMs = at;
+    if (fields.position) {
+        const position = lengths && positionFromTrack(meta.trackIndex, meta.trackSeconds, lengths);
+        const at = meta.touchedAtMs || meta.changedAtMs;
+        if (needsTracks(meta, fields) && position === undefined) {
+            entry.positionChangedAtUnixMs = at || 1;
+        }
+        else if (lengths !== undefined) {
+            entry.runtimeMs = lengths.reduce((sum, ms) => sum + ms, 0);
+            // A position of 0 is what Libro.fm keeps for an unplayed title as well
+            // as a restarted one, and its times are the whole row's: a finished
+            // mark moves them too. So a 0 is no report, with a time or without.
+            if (position !== undefined && position > 0) {
+                entry.positionMs = position;
+                if (at > 0)
+                    entry.positionChangedAtUnixMs = at;
+            }
         }
     }
     if (fields.finished) {
@@ -342,7 +353,7 @@ async function pooled(items, work) {
  * @param isbn - The title.
  * @param strict - Whether a failed lookup throws (a write, which must be
  *   retried) rather than reading as unknown lengths (a read, which then
- *   leaves the position out).
+ *   reports a position it cannot place).
  * @returns The lengths, or `undefined` when the manifest has none usable.
  * @throws `rate_limited` and `unauthorized` as the call does, and every
  *   other failure when `strict`.

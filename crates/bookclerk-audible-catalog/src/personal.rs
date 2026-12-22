@@ -54,8 +54,10 @@ pub enum PersonalReplyError {
 pub struct PositionRead {
     /// The title's ASIN, upper-cased.
     pub asin: String,
-    /// Milliseconds from the start, at most `MAX_PERSONAL_TIMELINE_MS`.
-    pub position_ms: u64,
+    /// Milliseconds from the start, at most `MAX_PERSONAL_TIMELINE_MS`;
+    /// `None` when Audible holds a position that does not read, so nobody
+    /// takes the title for one never played.
+    pub position_ms: Option<u64>,
     /// When Audible says the position last changed, unix milliseconds; 0
     /// when it gave no time that parses.
     pub changed_at_ms: u64,
@@ -174,8 +176,9 @@ fn reply_list(body: &[u8], key: &'static str) -> Result<(Value, Vec<Value>), Per
 }
 
 /// The positions in Audible's `annotations/lastpositions` reply: one per
-/// ASIN whose `last_position_heard.status` is `Exists` (any case) and whose
-/// `position_ms` is a whole number from 0 to `MAX_PERSONAL_TIMELINE_MS`.
+/// ASIN whose `last_position_heard.status` is `Exists` (any case), with its
+/// `position_ms` when that is a whole number from 0 to
+/// `MAX_PERSONAL_TIMELINE_MS`.
 /// An ASIN listed twice keeps its first entry.
 ///
 /// # Arguments
@@ -200,12 +203,13 @@ pub fn parse_last_positions(body: &[u8]) -> Result<Vec<PositionRead>, PersonalRe
             .get("status")
             .and_then(Value::as_str)
             .is_some_and(|s| s.eq_ignore_ascii_case("exists"));
-        let Some(position_ms) = heard.get("position_ms").and_then(Value::as_u64) else {
-            continue;
-        };
-        if !exists || position_ms > MAX_PERSONAL_TIMELINE_MS || out.iter().any(|p| p.asin == asin) {
+        if !exists || out.iter().any(|p| p.asin == asin) {
             continue;
         }
+        let position_ms = heard
+            .get("position_ms")
+            .and_then(Value::as_u64)
+            .filter(|ms| *ms <= MAX_PERSONAL_TIMELINE_MS);
         out.push(PositionRead {
             asin,
             position_ms,

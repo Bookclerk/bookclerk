@@ -1907,6 +1907,9 @@ impl LibraryStore {
         // the earlier role and reads as stale from here on.
         self.bump_taste_inputs(taste_inputs::TasteInputKey::Scope)
             .await?;
+        // The user's open Discover page reloads under the new role.
+        self.bump_live_topic(crate::store_support::LiveTopic::Discover)
+            .await?;
         Ok(user)
     }
 
@@ -8055,8 +8058,8 @@ pub use destination_objects::{
 };
 pub use discover::{
     CandidateRef, CandidateStore, DiscoverSubject, FeedGuard, SeedScope, StoreCallHit,
-    StoredCandidate, StoredDiscoverTaste, StoredFeed, TasteBase, TasteGeneration, TasteInputDigest,
-    TasteInputFence, TastePublication, TastePublished, TasteRevision,
+    StoreCallKind, StoredCandidate, StoredDiscoverTaste, StoredFeed, TasteBase, TasteGeneration,
+    TasteInputDigest, TasteInputFence, TastePublication, TastePublished, TasteRevision,
 };
 pub use edition_copies::{
     copy_retry_delay, CopyState, EditionCopy, COPY_RETRY_BASE_DELAY, COPY_RETRY_MAX_DELAY,
@@ -8080,10 +8083,10 @@ pub use follow_request::{
     SeriesWishRequest, MAX_FOLLOW_ID_BYTES, MAX_TRACK_KEY_BYTES,
 };
 pub use follows::{
-    Follow, FollowChoice, FollowKind, FollowRow, FollowSet, FollowedWorks, MAX_FOLLOWS,
+    Follow, FollowChoice, FollowKind, FollowRow, FollowSet, FollowedWorks, WishBacklog, MAX_FOLLOWS,
 };
 pub use holdings::{HoldingSelection, NodeHoldingSelection, HOLDING_REMOVED};
-pub use notifications::{NotifyCursor, NotifyPage, NotifyQueueLimits, MAX_NOTIFY_PAGE};
+pub use notifications::{FollowSeen, NotifyCursor, NotifyPage, NotifyQueueLimits, MAX_NOTIFY_PAGE};
 pub use person_records::{
     linked_source, linked_store_key, parse_linked_store_key, LinkedRow, PersonLink,
     PersonOutboxPage, PersonReceipt, LINKED_CARD_TTL, LINKED_FEED_EVERY, LINKED_SOURCE_PREFIX,

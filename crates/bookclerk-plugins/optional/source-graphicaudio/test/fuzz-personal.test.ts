@@ -30,7 +30,7 @@ import { test } from "node:test";
 
 import type { PersonalFields } from "@bookclerk/plugin-sdk/workerd";
 
-const { entryFor, parseBookmark } = await import("../src/personal.ts");
+const { bookmarkUnread, entryFor, parseBookmark } = await import("../src/personal.ts");
 
 /** PRNG seed for this run. */
 const SEED = Number(process.env["FUZZ_SEED"] ?? 0x6a01);
@@ -158,14 +158,18 @@ function check(bytes: Uint8Array): void {
   const position = oracleWhole(answer["bookmark"]);
   const usable = position !== undefined && position >= 0 && position <= MAX_TIMELINE;
   assert.equal(mark !== undefined, usable, "bookmark read wrongly");
+  const held = answer["bookmark"] !== undefined && answer["bookmark"] !== null;
+  assert.equal(bookmarkUnread(answer, mark), held && !usable, "an unread bookmark");
   if (mark === undefined) return;
   assert.equal(mark.positionMs, position);
   const stamp = oracleWhole(answer["timestamp"]);
   const at = stamp !== undefined && stamp >= 1 && stamp <= MAX_SECONDS ? stamp * 1000 : 0;
   assert.equal(mark.atMs, at, "time differs");
   const entry = entryFor("1", mark, undefined, FIELDS);
-  assert.equal(entry.positionMs, mark.positionMs > 0 ? mark.positionMs : undefined);
-  assert.equal(entry.positionChangedAtUnixMs, mark.positionMs > 0 && at > 0 ? at : undefined);
+  // A 0 counts only with its time: a restart.
+  const told = mark.positionMs > 0 || at > 0;
+  assert.equal(entry.positionMs, told ? mark.positionMs : undefined);
+  assert.equal(entry.positionChangedAtUnixMs, at > 0 ? at : undefined);
   assert.equal(entry.finished, "unknown");
 }
 

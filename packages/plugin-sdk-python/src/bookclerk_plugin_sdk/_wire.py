@@ -7762,6 +7762,7 @@ def _write_observability_query(s: _CapnpStruct, v: Any, caps: _CapTable) -> None
     for item, elem in zip(items, v["extraRows"], strict=True):
         _observability_hot_table_codec.write(item, elem, caps)
     s.set_text_list(2, v["skipKeys"])
+    s.set_text_list(3, v["pagedOutKeys"])
 
 
 def _read_observability_query(s: _StructReader, caps: _CapTable) -> Any:
@@ -7772,11 +7773,12 @@ def _read_observability_query(s: _StructReader, caps: _CapTable) -> Any:
         "maxRows": s.get_u32(4),
         "extraRows": [_observability_hot_table_codec.read(item, caps) for item in s.get_struct_list(1, 0, 2)],
         "skipKeys": s.get_text_list(2),
+        "pagedOutKeys": s.get_text_list(3),
     }
 
 
-_observability_query_codec = _Codec(3, 3, _write_observability_query, _read_observability_query)
-"""Wire codec for ``ObservabilityQuery`` (3 data words, 3 pointers)."""
+_observability_query_codec = _Codec(3, 4, _write_observability_query, _read_observability_query)
+"""Wire codec for ``ObservabilityQuery`` (3 data words, 4 pointers)."""
 
 
 def _write_observability_hot_request(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -7843,6 +7845,9 @@ def _write_observability_hot_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> 
     elif kind == "err":
         s.set_u16(0, 2)
         _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    elif kind == "pagedOutFiles":
+        s.set_u16(0, 3)
+        _observability_paged_out_files_codec.write(s.init_struct(0, 0, 1), v["value"], caps)
     else:
         raise ValueError(f"unknown ObservabilityHotReply union member: {kind}")
 
@@ -7855,6 +7860,8 @@ def _read_observability_hot_reply(s: _StructReader, caps: _CapTable) -> Any:
         return {"kind": "pagedOut"}
     elif disc == 2:
         return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    elif disc == 3:
+        return {"kind": "pagedOutFiles", "value": _observability_paged_out_files_codec.read(s.get_struct(0, 0, 1), caps)}
     raise ValueError(f"unknown ObservabilityHotReply union member: {disc}")
 
 
@@ -7862,10 +7869,25 @@ _observability_hot_reply_codec = _Codec(1, 1, _write_observability_hot_reply, _r
 """Wire codec for ``ObservabilityHotReply`` (1 data words, 1 pointers)."""
 
 
+def _write_observability_paged_out_files(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text_list(0, v["keys"])
+
+
+def _read_observability_paged_out_files(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "keys": s.get_text_list(0),
+    }
+
+
+_observability_paged_out_files_codec = _Codec(0, 1, _write_observability_paged_out_files, _read_observability_paged_out_files)
+"""Wire codec for ``ObservabilityPagedOutFiles`` (0 data words, 1 pointers)."""
+
+
 def _write_observability_rows(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_text_list(0, v["columns"])
     s.set_data(1, v["rows"])
     s.set_bool(0, v["truncated"])
+    s.set_text_list(2, v["omittedKeys"])
 
 
 def _read_observability_rows(s: _StructReader, caps: _CapTable) -> Any:
@@ -7873,18 +7895,19 @@ def _read_observability_rows(s: _StructReader, caps: _CapTable) -> Any:
         "columns": s.get_text_list(0),
         "rows": s.get_data(1),
         "truncated": s.get_bool(0),
+        "omittedKeys": s.get_text_list(2),
     }
 
 
-_observability_rows_codec = _Codec(1, 2, _write_observability_rows, _read_observability_rows)
-"""Wire codec for ``ObservabilityRows`` (1 data words, 2 pointers)."""
+_observability_rows_codec = _Codec(1, 3, _write_observability_rows, _read_observability_rows)
+"""Wire codec for ``ObservabilityRows`` (1 data words, 3 pointers)."""
 
 
 def _write_observability_query_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     kind = v["kind"]
     if kind == "ok":
         s.set_u16(0, 0)
-        _observability_rows_codec.write(s.init_struct(0, 1, 2), v["value"], caps)
+        _observability_rows_codec.write(s.init_struct(0, 1, 3), v["value"], caps)
     elif kind == "err":
         s.set_u16(0, 1)
         _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
@@ -7895,7 +7918,7 @@ def _write_observability_query_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -
 def _read_observability_query_reply(s: _StructReader, caps: _CapTable) -> Any:
     disc = s.get_u16(0)
     if disc == 0:
-        return {"kind": "ok", "value": _observability_rows_codec.read(s.get_struct(0, 1, 2), caps)}
+        return {"kind": "ok", "value": _observability_rows_codec.read(s.get_struct(0, 1, 3), caps)}
     elif disc == 1:
         return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
     raise ValueError(f"unknown ObservabilityQueryReply union member: {disc}")
@@ -8186,6 +8209,12 @@ def _write_write_personal_state_result(s: _CapnpStruct, v: Any, caps: _CapTable)
         _personal_write_outcome_codec.write(item, elem, caps)
     if v.get("refreshedCredentials") is not None:
         s.set_data(1, v["refreshedCredentials"])
+    if v.get("stopCode") is not None:
+        s.set_text(2, v["stopCode"])
+    if v.get("stopMessage") is not None:
+        s.set_text(3, v["stopMessage"])
+    if v.get("stopRetryAfterMs") is not None:
+        s.set_u64(0, v["stopRetryAfterMs"])
 
 
 def _read_write_personal_state_result(s: _StructReader, caps: _CapTable) -> Any:
@@ -8195,18 +8224,27 @@ def _read_write_personal_state_result(s: _StructReader, caps: _CapTable) -> Any:
     refreshed_credentials = s.get_data(1)
     if not (len(refreshed_credentials) == 0):
         out["refreshedCredentials"] = refreshed_credentials
+    stop_code = s.get_text(2)
+    if not (stop_code == ""):
+        out["stopCode"] = stop_code
+    stop_message = s.get_text(3)
+    if not (stop_message == ""):
+        out["stopMessage"] = stop_message
+    stop_retry_after_ms = s.get_u64(0)
+    if not (stop_retry_after_ms == 0):
+        out["stopRetryAfterMs"] = stop_retry_after_ms
     return out
 
 
-_write_personal_state_result_codec = _Codec(0, 2, _write_write_personal_state_result, _read_write_personal_state_result)
-"""Wire codec for ``WritePersonalStateResult`` (0 data words, 2 pointers)."""
+_write_personal_state_result_codec = _Codec(1, 4, _write_write_personal_state_result, _read_write_personal_state_result)
+"""Wire codec for ``WritePersonalStateResult`` (1 data words, 4 pointers)."""
 
 
 def _write_write_personal_state_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     kind = v["kind"]
     if kind == "ok":
         s.set_u16(0, 0)
-        _write_personal_state_result_codec.write(s.init_struct(0, 0, 2), v["value"], caps)
+        _write_personal_state_result_codec.write(s.init_struct(0, 1, 4), v["value"], caps)
     elif kind == "err":
         s.set_u16(0, 1)
         _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
@@ -8217,7 +8255,7 @@ def _write_write_personal_state_reply(s: _CapnpStruct, v: Any, caps: _CapTable) 
 def _read_write_personal_state_reply(s: _StructReader, caps: _CapTable) -> Any:
     disc = s.get_u16(0)
     if disc == 0:
-        return {"kind": "ok", "value": _write_personal_state_result_codec.read(s.get_struct(0, 0, 2), caps)}
+        return {"kind": "ok", "value": _write_personal_state_result_codec.read(s.get_struct(0, 1, 4), caps)}
     elif disc == 1:
         return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
     raise ValueError(f"unknown WritePersonalStateReply union member: {disc}")
@@ -11085,12 +11123,12 @@ _observability_destination_metrics_results_codec = _Codec(0, 1, _write_observabi
 
 def _write_observability_destination_query_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("request") is not None:
-        _observability_query_codec.write(s.init_struct(0, 3, 3), v["request"], caps)
+        _observability_query_codec.write(s.init_struct(0, 3, 4), v["request"], caps)
 
 
 def _read_observability_destination_query_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "request": _observability_query_codec.read(s.get_struct(0, 3, 3), caps),
+        "request": _observability_query_codec.read(s.get_struct(0, 3, 4), caps),
     }
 
 

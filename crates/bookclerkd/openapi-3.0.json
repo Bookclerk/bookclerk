@@ -64805,7 +64805,20 @@
           "Accounts"
         ],
         "summary": "Lists the deployed content sources (one per plugin, through its default\ninstance) with portal auth mode, config options, and brand colors.",
+        "description": "Only storefronts an account can be connected to, unless\n`include_catalog_only` is set.",
         "operationId": "portal_sources",
+        "parameters": [
+          {
+            "name": "include_catalog_only",
+            "in": "query",
+            "description": "Also list catalog-only storefronts (`auth` is `none`): they publish\nlists and prices but have no account to connect.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            },
+            "example": true
+          }
+        ],
         "responses": {
           "200": {
             "description": "Deployed content sources.",
@@ -72143,6 +72156,12 @@
             "description": "RFC 3339 time the shelves were ranked; absent while `state` is `preparing`.",
             "example": "2026-11-06T00:30:00Z",
             "nullable": true
+          },
+          "visibility": {
+            "type": "string",
+            "description": "Names what the caller may see, set by the daemon's read: it changes\nwhen the caller's scope or patron controls may have changed, or\nwhether they see prices. Compare it for equality only. A page that\nkeeps cards on screen replaces them when it differs from the one\nthey were read under. Absent when there was nothing to recommend\nfrom, in a stored feed and from the CLI.",
+            "example": "scope-12:prices",
+            "nullable": true
           }
         }
       },
@@ -79435,7 +79454,7 @@
                 "items": {
                   "$ref": "#/components/schemas/PartialNode"
                 },
-                "description": "Other nodes whose last minutes (the rows their stores had not yet\nwritten to files) the answer lacks: they did not answer in time,\ncould not, or run another Bookclerk version. Node `*` means the\nother replicas could not be listed, so none was asked. Empty when\nevery eligible node's contribution was available."
+                "description": "Other nodes whose last minutes (the rows their stores had not yet\nwritten to files) the answer lacks: they did not answer in time,\ncould not, run another Bookclerk version, or sent rows that did not\nfit what the query could still read after the store's own files and\nthe other nodes' rows. Node `*` means the other replicas could not\nbe listed, so none was asked. Empty when every eligible node's contribution was available."
               }
             }
           }
@@ -91852,7 +91871,7 @@
             "items": {
               "$ref": "#/components/schemas/SourceInfo"
             },
-            "description": "Enabled storefronts the SPA may offer for connect / login; a\ncatalog-only storefront (no sign-in) is left out."
+            "description": "Enabled storefronts the SPA may offer for connect / login. A\ncatalog-only storefront (no sign-in) is listed only when asked for."
           }
         }
       },

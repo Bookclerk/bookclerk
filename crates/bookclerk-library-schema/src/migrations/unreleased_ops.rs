@@ -573,8 +573,10 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // subject (`operator`, `user:<id>`, `portal:<id>`); `identity_id` is the
     // portal identity a series follow wishes as. `notify` sends them a
     // notification when a new title appears; `wish_track` (series only)
-    // keeps wishing for every entry of that recording track. Titles first
-    // listed after `seen_at` are new.
+    // keeps wishing for every entry of that recording track, and
+    // `wish_backlog_since` is when that started, until the entries the
+    // series had then are wished for. Titles first listed after `seen_at`
+    // are new.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS patron_follows (
         subject_key TEXT NOT NULL,
@@ -583,6 +585,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         entity_id TEXT NOT NULL,
         notify INTEGER NOT NULL DEFAULT 1,
         wish_track TEXT,
+        wish_backlog_since TEXT,
         seen_at TEXT NOT NULL,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
@@ -966,13 +969,19 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_discover_candidates_listing ON discover_candidates(listing_id)",
     ),
+    // Cached storefront answers. `writer` names the answer readers see: its
+    // hits are the `discover_store_call_hits` rows carrying that token.
+    // `staged` is the token of a replacement still being written, whose
+    // hits no reader sees until one statement makes it the `writer`.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS discover_store_calls (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         call_key TEXT NOT NULL UNIQUE,
         source TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'daily',
         fetched_at TEXT NOT NULL,
-        writer TEXT NOT NULL DEFAULT ''
+        writer TEXT NOT NULL DEFAULT '',
+        staged TEXT NOT NULL DEFAULT ''
     )",
     ),
     MigrationOp::Schema(
@@ -982,11 +991,12 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS discover_store_call_hits (
         call_key TEXT NOT NULL REFERENCES discover_store_calls(call_key) ON DELETE CASCADE,
+        writer TEXT NOT NULL,
         position INTEGER NOT NULL,
         listing_id TEXT NOT NULL REFERENCES store_listings(id) ON DELETE CASCADE,
         origin TEXT NOT NULL DEFAULT '',
         rank_hint INTEGER,
-        PRIMARY KEY (call_key, position)
+        PRIMARY KEY (call_key, writer, position)
     )",
     ),
     MigrationOp::Schema(

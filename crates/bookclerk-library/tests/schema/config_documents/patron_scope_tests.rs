@@ -260,15 +260,20 @@ async fn a_scope_at_the_json_limit_round_trips() {
 }
 
 #[tokio::test]
-async fn scope_writes_reload_open_library_pages() {
+async fn scope_writes_reload_open_library_and_discover_pages() {
     use crate::store_support::{live_revisions, LiveRevisions, LiveTopic};
     use crate::test_support::{sqlite, Profile};
-    let library = |revisions: &LiveRevisions| {
-        revisions
-            .iter()
-            .find(|(topic, _)| *topic == LiveTopic::Library)
-            .map(|(_, revision)| revision.0)
-            .unwrap()
+    let moved = |before: &LiveRevisions, after: &LiveRevisions| {
+        [LiveTopic::Library, LiveTopic::Discover].map(|topic| {
+            let of = |revisions: &LiveRevisions| {
+                revisions
+                    .iter()
+                    .find(|(name, _)| *name == topic)
+                    .map(|(_, revision)| revision.0)
+                    .unwrap()
+            };
+            of(after) > of(before)
+        })
     };
     let kit = sqlite::memory(Profile::FirstParty).await;
     let store = kit.store();
@@ -285,17 +290,26 @@ async fn scope_writes_reload_open_library_pages() {
         rules: vec![rule(ScopeField::Genre, "Kids", RuleEffect::Include)],
         explicit: Default::default(),
     };
-    let before = library(&live_revisions(store).await.unwrap());
+    let before = live_revisions(store).await.unwrap();
     set_patron_scope(store, sam.id, Some(kids.clone()))
         .await
         .unwrap();
-    let after_own = library(&live_revisions(store).await.unwrap());
-    assert!(after_own > before, "a patron's own scope");
-    set_default_patron_scope(store, &actor, kids).await.unwrap();
-    assert!(
-        library(&live_revisions(store).await.unwrap()) > after_own,
-        "the default"
+    let after_own = live_revisions(store).await.unwrap();
+    assert_eq!(
+        moved(&before, &after_own),
+        [true; 2],
+        "a patron's own scope"
     );
+    set_default_patron_scope(store, &actor, kids).await.unwrap();
+    let after_default = live_revisions(store).await.unwrap();
+    assert_eq!(moved(&after_own, &after_default), [true; 2], "the default");
+    // A role decides whether a scope applies at all.
+    store
+        .set_user_role(sam.id, UserRole::Administrator)
+        .await
+        .unwrap();
+    let after_role = live_revisions(store).await.unwrap();
+    assert!(moved(&after_default, &after_role)[1], "a role");
 }
 
 #[tokio::test]

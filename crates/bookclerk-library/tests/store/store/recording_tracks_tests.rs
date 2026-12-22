@@ -657,11 +657,11 @@ async fn an_intake_pass_never_overwrites_a_track_named_after_its_read() {
                 .repoint_title_request_as_read(&typed.uuid, &as_read, &placed)
                 .await
                 .unwrap(),
-            crate::Repointed::Unchanged,
+            crate::Repointed::Changed,
             "{profile:?}"
         );
         let moved = store.repoint_read_wish(stale, &placed).await.unwrap();
-        assert_eq!(moved, crate::Repointed::Unchanged, "{profile:?}");
+        assert_eq!(moved, crate::Repointed::Changed, "{profile:?}");
         let now = read(typed.uuid.clone()).await;
         assert_eq!(
             now.edition_id.as_deref(),
@@ -680,7 +680,7 @@ async fn an_intake_pass_never_overwrites_a_track_named_after_its_read() {
         let stale = read(second.uuid.clone()).await;
         name_narration(second.uuid.clone()).await;
         let folded = store.repoint_read_wish(stale, &placed).await.unwrap();
-        assert_eq!(folded, crate::Repointed::Unchanged, "{profile:?}");
+        assert_eq!(folded, crate::Repointed::Changed, "{profile:?}");
         let now = read(second.uuid.clone()).await;
         assert_eq!(now.status, "open", "{profile:?}");
         assert_eq!(

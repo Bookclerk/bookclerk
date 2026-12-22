@@ -53,7 +53,6 @@ export default {
     return handle(request, env, {
       shell,
       fetch: docsFetch,
-      cache: null,
       ...(random === undefined ? {} : { random }),
     });
   },

@@ -201,7 +201,9 @@ function check(bytes: Uint8Array): void {
     if (meta !== undefined && expected !== undefined) {
       const entry = entryFor("9781111111111", meta, LENGTHS, FIELDS);
       assert.equal(entry.finished, expected.finished ? "finished" : "unfinished");
-      assert.equal(entry.runtimeMs, 60_000);
+      const placed =
+        expected.index < LENGTHS.length || (expected.index === 0 && expected.seconds === 0);
+      assert.equal(entry.runtimeMs, placed ? 60_000 : undefined, "runtime for an unseen place");
       let position: number | undefined;
       if (expected.index < LENGTHS.length) {
         const before = LENGTHS.slice(0, expected.index).reduce((a, b) => a + b, 0);
@@ -209,7 +211,9 @@ function check(bytes: Uint8Array): void {
         position = before + into;
       }
       assert.equal(entry.positionMs, position === 0 ? undefined : position, "position differs");
-      if (entry.positionMs === undefined) assert.equal(entry.positionChangedAtUnixMs, undefined);
+      if (entry.positionMs === undefined) {
+        assert.equal(entry.positionChangedAtUnixMs === undefined, placed, "an unseen place");
+      }
       for (const at of [entry.positionChangedAtUnixMs, entry.finishedChangedAtUnixMs]) {
         if (at !== undefined) assert.ok(Number.isSafeInteger(at) && at > 0, "bad time");
       }
