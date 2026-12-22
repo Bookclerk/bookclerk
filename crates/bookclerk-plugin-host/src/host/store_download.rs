@@ -13,6 +13,7 @@
 //! no title, account or path.
 
 use bookclerk_plugin_abi::{FetchedFileRole, PluginError, PluginErrorCode};
+use tracing::Instrument;
 
 /// The format of an archive, which is counted as it was sent and not by what
 /// is inside.
@@ -56,6 +57,32 @@ impl StoreDownload {
     /// The span, for the work of the download to run in.
     pub(crate) fn span(&self) -> tracing::Span {
         self.span.clone()
+    }
+
+    /// Runs the storefront's call inside the span.
+    ///
+    /// # Arguments
+    ///
+    /// * `call` - The `fetchTitle` call.
+    ///
+    /// # Returns
+    ///
+    /// The call's reply, and the download still being timed.
+    ///
+    /// # Errors
+    ///
+    /// The call's own error, which also ends the download.
+    pub(crate) async fn ask<T>(
+        self,
+        call: impl std::future::Future<Output = Result<T, PluginError>>,
+    ) -> Result<(T, Self), PluginError> {
+        match call.instrument(self.span()).await {
+            Ok(reply) => Ok((reply, self)),
+            Err(err) => {
+                self.fail(&err);
+                Err(err)
+            }
+        }
     }
 
     /// Ends a download whose files are all in the host's folder.
@@ -197,6 +224,29 @@ mod tests {
         assert_eq!(spans[0]["bytes"], 42);
         assert_eq!(spans[0]["format"], "mp3");
         assert!(spans[1].get("bytes").is_none(), "{}", spans[1]);
+    }
+
+    #[test]
+    fn a_refused_call_ends_the_download() {
+        let spans = closed_spans(|| {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .expect("runtime");
+            runtime.block_on(async {
+                let refused = async { Err::<(), _>(PluginError::unavailable("down")) };
+                let err = StoreDownload::begin("libro").ask(refused).await;
+                assert_eq!(err.expect_err("refused").code, PluginErrorCode::Unavailable);
+                let answered = async { Ok(7) };
+                let (reply, download) = StoreDownload::begin("libro")
+                    .ask(answered)
+                    .await
+                    .expect("answered");
+                assert_eq!(reply, 7);
+                download.finish(1, "mp3");
+            });
+        });
+        let outcomes: Vec<_> = spans.iter().map(|span| &span["outcome"]).collect();
+        assert_eq!(outcomes, ["exception", "ok"]);
     }
 
     #[test]

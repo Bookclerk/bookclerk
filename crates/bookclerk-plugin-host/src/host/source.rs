@@ -1910,19 +1910,8 @@ impl ContentSource for ExternalSource {
                     // the store rotated during the fetch.
                     // The download is timed from here, on the session's
                     // turn, to the last file's last byte.
-                    let download = StoreDownload::begin(&store);
-                    let asked = stop
-                        .clone()
-                        .race(src.fetch_title(params))
-                        .instrument(download.span())
-                        .await;
-                    let mut plain = match asked {
-                        Ok(plain) => plain,
-                        Err(err) => {
-                            download.fail(&err);
-                            return Err(err);
-                        }
-                    };
+                    let asked = stop.clone().race(src.fetch_title(params));
+                    let (mut plain, download) = StoreDownload::begin(&store).ask(asked).await?;
                     let refreshed = plain.refreshed_credentials.take();
                     let outcome = match stop
                         .race_cancel(async {
