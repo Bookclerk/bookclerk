@@ -154,7 +154,10 @@ every content signal to `no` (`use=immediate`).
      Worker's cookie arrives without it, on that request and in a
      `Set-Cookie`, so a lost cookie never lands the visitor on bookclerkd's
      sign-in page (whose sign-in the demo refuses). The Worker's cookie
-     already lets that browser fetch it from `/_demo/enter`;
+     already lets that browser fetch it from `/_demo/enter`. The Durable
+     Object follows the session bookclerkd sets on forwarded answers,
+     because impersonating a user ends the Owner's session and stopping
+     sets a new one;
    - counts store sign-in starts against per-session and per-day limits;
    - serves store sign-in pages (`/api/portal/sign-in/<token>`, where
      bookclerkd serves a storefront's browser sign-in such as Audible's).
@@ -204,7 +207,9 @@ every content signal to `no` (`use=immediate`).
    instead. The countdown is display only;
    the Durable Object's own timer ends the session.
 4. The session ends when its time is up, after 10 idle minutes, or on
-   **Start over**. The Durable Object revokes every linked store account,
+   **Start over**. The Durable Object revokes every linked store account
+   with a second Owner session that no browser ever held (the visitor sees
+   it in their list of sessions), so it works while they impersonate a user,
    destroys the container and refunds unused time to the day's budget. A
    cron sweep every five minutes ends any session that outlived its time.
    A container that stops on its own (it crashed, or the platform stopped
