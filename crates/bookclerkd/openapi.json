@@ -14896,6 +14896,34 @@
               }
             }
           },
+          "409": {
+            "description": "The plugin id is ambiguous (`conflict`), or the bucket mappings form a loop of storage plugins (`bucket_cycle`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "bucket_cycle": {
+                    "summary": "The bucket mappings would make storage plugins wait for each other",
+                    "value": {
+                      "error": "bucket_cycle",
+                      "message": "These bucket mappings form a loop: Archive → Mirror → Archive. Each storage plugin in it would wait for the next one. Choose another destination for one of them.",
+                      "status": 409
+                    }
+                  },
+                  "conflict": {
+                    "summary": "Two installed plugins share the id",
+                    "value": {
+                      "error": "conflict",
+                      "message": "Conflict",
+                      "status": 409
+                    }
+                  }
+                }
+              }
+            }
+          },
           "413": {
             "description": "The body is larger than 2 MB.",
             "content": {
@@ -15345,7 +15373,7 @@
         },
         "responses": {
           "200": {
-            "description": "The session now acts as the user. The portal session cookie is set to one of theirs, and the portal session the request carried has ended.",
+            "description": "The session now acts as the user. The portal session cookie is set to one of theirs, which ends no later than the operator session, and the portal session the request carried has ended.",
             "content": {
               "application/json": {
                 "schema": {
@@ -67035,7 +67063,8 @@
         "type": "object",
         "description": "Target user shown while an operator session is impersonating.",
         "required": [
-          "user_id"
+          "user_id",
+          "expires_in_secs"
         ],
         "properties": {
           "user_id": {
@@ -67051,6 +67080,13 @@
             ],
             "description": "Display name of the impersonated user when the row exists.",
             "example": "Sam"
+          },
+          "expires_in_secs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds until the operator session behind the impersonation ends, and\nthe impersonation with it. The browser is then signed out.",
+            "example": 840,
+            "minimum": 0
           }
         }
       },

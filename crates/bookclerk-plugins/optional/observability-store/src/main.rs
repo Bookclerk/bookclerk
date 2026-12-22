@@ -19,9 +19,10 @@ const FLUSH_GRACE: Duration = Duration::from_secs(4);
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The guest's own folder (`HOME`) survives restarts on this node, so
-    // the file cache does too.
+    // the file cache does too. The host empties `.cache` instead of
+    // refusing to start the store when the folder is over its disk grant.
     let cache_dir =
-        std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join("cache"));
+        std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".cache"));
     let worker = StoreWorker::with_cache_dir(cache_dir);
     let store = worker.handle();
     let local = tokio::task::LocalSet::new();

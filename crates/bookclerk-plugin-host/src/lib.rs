@@ -130,7 +130,9 @@ pub use bookclerk_plugin_manifest::{
     derive_setting_destination, DestinationScope, SettingDestination, TcpGrant,
 };
 pub use bookclerk_plugin_sdk::{JobCheckpoint, JobInvocationLease, JobOutcome};
-pub use bucket_binding::{BucketBackends, BucketDestination, HostBuckets};
+pub use bucket_binding::{
+    bucket_cycle, BucketBackends, BucketDestination, BucketInstance, HostBuckets,
+};
 pub use bundled_platform::install_bundled_platform_plugins;
 pub use consent::{
     active_processes_for, ai_task_grant, bucket_grant, canonical_event_filter, consent_request,

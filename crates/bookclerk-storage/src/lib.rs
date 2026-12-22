@@ -55,7 +55,7 @@ pub use traits::{
     bookclerk_meta_sidecar_key, is_audio_key, ByteRange, ListPage, ObjectInfo, ObjectMeta,
     ObjectProbe, PutStreamResult, StorageBackend, AUDIO_EXTENSIONS,
 };
-pub use transfer::{transfer_object, TransferOptions, TransferOutcome};
+pub use transfer::{is_transfer_stage_key, transfer_object, TransferOptions, TransferOutcome};
 
 use bookclerk_config::normalize_storage_prefix;
 

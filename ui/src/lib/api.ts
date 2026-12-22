@@ -74,6 +74,8 @@ export interface AuthMeUser {
 export interface AuthMeImpersonating {
   user_id: number;
   display_name: string | null;
+  /** Seconds until the operator session, and the impersonation with it, ends. */
+  expires_in_secs: number;
 }
 
 /**
