@@ -1898,6 +1898,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "unicode-normalization",
  "utoipa",
  "uuid",
  "zeroize",

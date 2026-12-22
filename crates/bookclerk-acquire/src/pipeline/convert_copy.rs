@@ -163,6 +163,13 @@ pub async fn convert_copy(
     {
         req.library_copies.stored_from().set(store);
     }
+    // The new copy leaves out of the store's timeline what its source does.
+    if let Some(source) = source_files.first() {
+        let cut = library
+            .file_cut(&source.destination, &source.storage_key)
+            .await?;
+        req.library_copies.stored_from().set_cut(cut);
+    }
     // The new copy never writes where another file of the edition is:
     // every copy it already has, the main output, and audio recorded with
     // no copy (a host upload's).
@@ -325,8 +332,7 @@ async fn download_source(
         chapter_kind: bookclerk_source::ChapterKind::Unknown,
         pdf_url: None,
         store_records: Default::default(),
-        // A copy already in a library: its cut is the edition's own,
-        // recorded when the store's audio was stored.
+        // The convert carries the source copy's recorded cut itself.
         timeline_cut: None,
     };
     let single = files.len() == 1;

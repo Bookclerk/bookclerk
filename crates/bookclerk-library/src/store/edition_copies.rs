@@ -24,9 +24,12 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use sea_orm::sea_query::OnConflict;
 use sea_orm::{ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter};
 
+use super::personal_merge::CopyTimelineCut;
+use super::playback::{rebase_probe, rebase_progress};
 use super::LibraryStore;
 use crate::entities::{edition_copies, edition_files};
 use crate::error::{LibraryError, Result};
+use crate::store_support::{batch, bump_if_any, LiveTopic};
 use crate::FileRole;
 
 /// Failed attempts after which a pending copy turns [`CopyState::Failed`]
@@ -34,7 +37,7 @@ use crate::FileRole;
 pub const MAX_COPY_ATTEMPTS: u32 = 8;
 
 /// Columns one `edition_copies` row binds on insert.
-const COPY_COLUMNS: usize = 9;
+const COPY_COLUMNS: usize = 11;
 
 /// Delay before the first background retry of a failed copy; each later
 /// failure doubles it, up to [`COPY_RETRY_MAX_DELAY`].
@@ -166,27 +169,103 @@ impl LibraryStore {
     /// with its primary audio at `storage_key` there. Clears any pending
     /// retry.
     ///
+    /// The copy takes the timeline cut its file was written with
+    /// ([`Self::set_written_file_cut`]); a key with no recorded file keeps
+    /// the cut the copy had. When the cut is known, every listener's
+    /// position measured on a copy with another cut moves onto this one's
+    /// timeline in the same batch, and the runtime a player reported for
+    /// the other copy is dropped, so neither can be lost apart from the
+    /// other.
+    ///
     /// # Errors
     ///
-    /// Returns an error when the write fails.
+    /// Returns an error when the read or the write fails; nothing is
+    /// written then, and recording the copy again records its cut too.
     pub async fn set_copy_stored(
         &self,
         edition_id: &str,
         destination: &str,
         storage_key: &str,
     ) -> Result<()> {
-        let row = edition_copies::ActiveModel {
-            edition_id: Set(edition_id.to_owned()),
-            destination: Set(destination.to_owned()),
-            state: Set(CopyState::Stored.as_str().to_owned()),
-            storage_key: Set(Some(storage_key.to_owned())),
-            attempts: Set(0),
-            next_attempt_at: Set(None),
-            last_error: Set(None),
-            updated_at: Set(stored_time(Utc::now())),
-            write_id: Set(new_write_id()),
+        let file =
+            edition_files::Entity::find_by_id((destination.to_owned(), storage_key.to_owned()))
+                .one(self.db())
+                .await
+                .map_err(LibraryError::Orm)?
+                .filter(|file| file.owner_kind == "edition" && file.owner_id == edition_id);
+        let cut = match file {
+            Some(file) => CopyTimelineCut::from_stored(file.lead_in_cut_ms, file.tail_cut_ms),
+            None => self.copy_cut(edition_id, destination).await?,
         };
-        self.upsert_copy(row).await
+        let (lead_in_cut, tail_cut) = CopyTimelineCut::to_stored(cut);
+        let now = stored_time(Utc::now());
+        let write_id = new_write_id();
+        let mut statements = vec![
+            batch::exec(
+                "INSERT OR IGNORE INTO edition_copies \
+                 (edition_id, destination, state, updated_at) VALUES (?, ?, ?, ?)",
+                vec![
+                    batch::text(edition_id),
+                    batch::text(destination),
+                    batch::text(CopyState::Stored.as_str()),
+                    batch::text(&now),
+                ],
+            ),
+            batch::exec(
+                "UPDATE edition_copies SET state = ?, storage_key = ?, attempts = 0, \
+                 next_attempt_at = NULL, last_error = NULL, updated_at = ?, write_id = ?, \
+                 lead_in_cut_ms = ?, tail_cut_ms = ? \
+                 WHERE edition_id = ? AND destination = ?",
+                vec![
+                    batch::text(CopyState::Stored.as_str()),
+                    batch::text(storage_key),
+                    batch::text(&now),
+                    batch::text(&write_id),
+                    batch::int_opt(lead_in_cut),
+                    batch::int_opt(tail_cut),
+                    batch::text(edition_id),
+                    batch::text(destination),
+                ],
+            ),
+        ];
+        if let Some(cut) = cut {
+            // The bump reads the positions before they move.
+            statements.push(bump_if_any(
+                LiveTopic::Playback,
+                rebase_probe(edition_id, None, cut),
+            ));
+            statements.push(rebase_progress(edition_id, None, cut));
+        }
+        let operation_id = format!("copy-stored-{write_id}");
+        self.execute_host_batch(batch::request(&operation_id, statements))
+            .await?;
+        Ok(())
+    }
+
+    /// How much of the store's timeline `edition_id`'s copy on
+    /// `destination` leaves out, as [`Self::set_copy_stored`] recorded it.
+    ///
+    /// # Returns
+    ///
+    /// `None` when there is no copy there or its cut is unknown.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the read fails.
+    pub async fn copy_cut(
+        &self,
+        edition_id: &str,
+        destination: &str,
+    ) -> Result<Option<CopyTimelineCut>> {
+        Ok(
+            edition_copies::Entity::find_by_id((edition_id.to_owned(), destination.to_owned()))
+                .one(self.db())
+                .await
+                .map_err(LibraryError::Orm)?
+                .and_then(|copy| {
+                    CopyTimelineCut::from_stored(copy.lead_in_cut_ms, copy.tail_cut_ms)
+                }),
+        )
     }
 
     /// Records that writing `edition_id` to `destination` failed with
@@ -244,13 +323,11 @@ impl LibraryStore {
             last_error: Set(Some(error.to_owned())),
             updated_at: Set(stored_time(now)),
             write_id: Set(new_write_id()),
+            // Only a new row takes these: an earlier copy's file may still
+            // be there, so its cut stays with its key (below).
+            lead_in_cut_ms: Set(None),
+            tail_cut_ms: Set(None),
         };
-        self.upsert_copy(row).await?;
-        Ok(state)
-    }
-
-    /// Writes `row`, replacing the copy it names.
-    async fn upsert_copy(&self, row: edition_copies::ActiveModel) -> Result<()> {
         edition_copies::Entity::insert(row)
             .on_conflict(
                 OnConflict::columns([
@@ -271,7 +348,7 @@ impl LibraryStore {
             .exec_without_returning(self.db())
             .await
             .map_err(LibraryError::Orm)?;
-        Ok(())
+        Ok(state)
     }
 
     /// Records a stored copy of `edition_id` on each destination where its
@@ -323,6 +400,8 @@ impl LibraryStore {
                 last_error: Set(None),
                 updated_at: Set(now.clone()),
                 write_id: Set(new_write_id()),
+                lead_in_cut_ms: Set(file.lead_in_cut_ms),
+                tail_cut_ms: Set(file.tail_cut_ms),
             })
             .collect();
         let insert = |part: &[edition_copies::ActiveModel]| {

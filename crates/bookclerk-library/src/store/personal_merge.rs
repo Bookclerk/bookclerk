@@ -161,7 +161,7 @@ fn is_headless_form(text: &str, agreed: &Review) -> bool {
 /// milliseconds a store fetch cut from the start and the end (Audible's
 /// brand intro and outro when trimming is on). The default cuts nothing,
 /// which is also how a copy whose cut is unknown is treated.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CopyTimelineCut {
     /// Milliseconds of the store's timeline before the copy's start.
     pub lead_in_ms: u64,
@@ -170,6 +170,52 @@ pub struct CopyTimelineCut {
 }
 
 impl CopyTimelineCut {
+    /// The cut two stored columns hold (`lead_in_cut_ms`, `tail_cut_ms`):
+    /// `None` when the lead-in is `NULL`, which is how an unknown cut is
+    /// stored. A negative cell reads as nothing cut.
+    #[must_use]
+    pub fn from_stored(lead_in_ms: Option<i64>, tail_ms: Option<i64>) -> Option<Self> {
+        let ms = |stored: i64| u64::try_from(stored).unwrap_or(0);
+        Some(Self {
+            lead_in_ms: ms(lead_in_ms?),
+            tail_ms: tail_ms.map_or(0, ms),
+        })
+    }
+
+    /// The two stored columns of a cut (`lead_in_cut_ms`, `tail_cut_ms`):
+    /// both `NULL` when it is unknown.
+    #[must_use]
+    pub fn to_stored(cut: Option<Self>) -> (Option<i64>, Option<i64>) {
+        let ms = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
+        (
+            cut.map(|cut| ms(cut.lead_in_ms)),
+            cut.map(|cut| ms(cut.tail_ms)),
+        )
+    }
+
+    /// A position measured on a copy with this cut, as a copy of the same
+    /// recording with the cut `to` times it.
+    ///
+    /// # Arguments
+    ///
+    /// * `position_ms` - The position in the copy with this cut.
+    /// * `to` - The other copy's cut.
+    ///
+    /// # Returns
+    ///
+    /// The position moved by the difference in lead-in, never before the
+    /// start. The start stays the start: a listener who has not begun is
+    /// not put past an intro the other copy keeps.
+    #[must_use]
+    pub fn rebase(self, position_ms: u64, to: Self) -> u64 {
+        if position_ms == 0 {
+            return 0;
+        }
+        position_ms
+            .saturating_add(self.lead_in_ms)
+            .saturating_sub(to.lead_in_ms)
+    }
+
     /// The store's runtime of a copy `copy_runtime_ms` long: the copy plus
     /// both cuts.
     #[must_use]
@@ -547,6 +593,11 @@ pub struct PersonalBaseline {
     /// Listening position, milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<Agreed<u64>>,
+    /// The cut of the copy [`Self::position`] was agreed on; `None` when it
+    /// was unknown. A copy acquired again with another cut moves the agreed
+    /// position with the patron's, so the new copy alone is no change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position_cut: Option<CopyTimelineCut>,
     /// Finished (`Some(true)`) or not (`None`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished: Option<Agreed<bool>>,
@@ -589,9 +640,10 @@ pub struct LocalPersonal {
     /// The runtime of the patron's copy of the edition, milliseconds, when
     /// known.
     pub runtime_ms: Option<u64>,
-    /// How much of the store's timeline the copy leaves out; positions are
-    /// shifted by it between the two timelines.
-    pub cut: CopyTimelineCut,
+    /// How much of the store's timeline the copy the position was measured
+    /// on leaves out; positions are shifted by it between the two
+    /// timelines. `None` when unknown, which shifts nothing.
+    pub cut: Option<CopyTimelineCut>,
 }
 
 /// The changes a merge writes to Bookclerk for one title.
@@ -777,7 +829,17 @@ pub fn plan_title_on(
     // The store's position and runtime include what the copy cut, so the
     // runtimes compare with the cut added back and the position merges on
     // the copy's timeline (one inside the cut intro is the start).
-    let cut = local.cut;
+    let cut = local.cut.unwrap_or_default();
+    // The agreed position was measured on the copy of that time: moved to
+    // this copy's timeline as the patron's own position was, so acquiring
+    // the edition again with another cut changes neither side.
+    let agreed_position = base.position.as_ref().map(|agreed| {
+        let moved = match (base.position_cut, local.cut) {
+            (Some(from), Some(to)) => agreed.value.map(|ms| from.rebase(ms, to)),
+            (Some(_) | None, _) => agreed.value,
+        };
+        moved.filter(|ms| *ms > 0)
+    });
     let store_runtime = remote.and_then(|r| r.runtime_ms);
     let remote_position = remote.filter(|_| reads.position).and_then(|r| {
         let position = r.position_ms.unwrap_or(0);
@@ -796,15 +858,19 @@ pub fn plan_title_on(
         let merged = merge_field(
             &local.position,
             Some(remote_position),
-            base.position.as_ref().map(|a| &a.value),
+            agreed_position.as_ref(),
         );
         match merged {
-            Merge::Agreed(v) => plan.baseline.position = Some(Agreed { value: v }),
+            Merge::Agreed(v) => {
+                plan.baseline.position = Some(Agreed { value: v });
+                plan.baseline.position_cut = local.cut;
+            }
             Merge::Pull(v) => {
                 // `None` is the start: the store restarted the book.
                 plan.pull.position = Some(v.unwrap_or(0));
                 plan.pull.changed_at.position = remote_position.changed_at_ms;
                 plan.baseline.position = Some(Agreed { value: v });
+                plan.baseline.position_cut = local.cut;
             }
             Merge::Push(Some(v)) if writes.position => {
                 fields.position = true;
@@ -1149,6 +1215,11 @@ pub fn plan_title_on(
         plan.push = Some(PersonalStateChange { fields, entry });
     }
     plan.pushed = PersonalBaseline {
+        position_cut: if sent.position.is_some() {
+            local.cut
+        } else {
+            plan.baseline.position_cut
+        },
         position: sent.position.or_else(|| plan.baseline.position.clone()),
         finished: sent.finished.or_else(|| plan.baseline.finished.clone()),
         ratings: sent.ratings.or_else(|| plan.baseline.ratings.clone()),
@@ -1325,7 +1396,7 @@ mod tests {
             dates: seen(None, 0),
             post_review: false,
             runtime_ms: Some(36_000_000),
-            cut: CopyTimelineCut::default(),
+            cut: None,
         }
     }
 
@@ -1401,7 +1472,7 @@ mod tests {
             tail_ms: 3_000,
         };
         let mut mine = local();
-        mine.cut = cut;
+        mine.cut = Some(cut);
         // The store times the whole recording: the copy plus both cuts.
         let mut remote = store("B01");
         remote.position_ms = Some(602_000);
@@ -1457,7 +1528,7 @@ mod tests {
 
         // A copy that cut nothing moves no position, even past the end of
         // a runtime that is only a minute-resolution estimate.
-        mine.cut = CopyTimelineCut::default();
+        mine.cut = Some(CopyTimelineCut::default());
         mine.position = seen(None, 0);
         let plan = plan_title("B01", &mine, Some(&remote), None, ALL, ALL, 1_000);
         assert_eq!(plan.pull.position, Some(602_000));
@@ -1494,6 +1565,68 @@ mod tests {
         let none = CopyTimelineCut::default();
         assert_eq!(none.to_copy(20_000, Some(15_000)), 20_000);
         assert_eq!(none.to_store(20_000, Some(15_000)), 20_000);
+    }
+
+    /// A copy acquired again with another cut moves the patron's position
+    /// and the agreed one alike, so nothing is pulled or pushed for it.
+    #[test]
+    fn a_copy_with_another_cut_is_no_change() {
+        let trimmed = CopyTimelineCut {
+            lead_in_ms: 2_000,
+            tail_ms: 3_000,
+        };
+        let whole = CopyTimelineCut::default();
+        let base = PersonalBaseline {
+            position: Some(Agreed {
+                value: Some(600_000),
+            }),
+            position_cut: Some(trimmed),
+            ..PersonalBaseline::default()
+        };
+        let mut mine = local();
+        mine.position = seen(Some(trimmed.rebase(600_000, whole)), 40);
+        mine.cut = Some(whole);
+        mine.runtime_ms = Some(36_005_000);
+        let mut remote = store("B01");
+        remote.position_ms = Some(602_000);
+        remote.position_changed_at_unix_ms = Some(50);
+        remote.runtime_ms = Some(36_005_000);
+        let plan = plan_title("B01", &mine, Some(&remote), Some(&base), ALL, ALL, 1_000);
+        assert_eq!(plan.pull.position, None);
+        assert!(plan.push.is_none());
+        assert_eq!(plan.baseline.position_cut, Some(whole));
+
+        // The store moved on meanwhile: only its change counts.
+        remote.position_ms = Some(700_000);
+        remote.position_changed_at_unix_ms = None;
+        let plan = plan_title("B01", &mine, Some(&remote), Some(&base), ALL, ALL, 1_000);
+        assert_eq!(plan.pull.position, Some(700_000));
+        assert!(plan.push.is_none());
+    }
+
+    /// Moving a position between cuts keeps the place in the recording and
+    /// never leaves the copy; the start stays the start.
+    #[test]
+    fn a_position_moves_between_cuts() {
+        let trimmed = CopyTimelineCut {
+            lead_in_ms: 2_000,
+            tail_ms: 3_000,
+        };
+        let whole = CopyTimelineCut::default();
+        assert_eq!(trimmed.rebase(10_000, whole), 12_000);
+        assert_eq!(whole.rebase(12_000, trimmed), 10_000);
+        assert_eq!(whole.rebase(1_500, trimmed), 0);
+        assert_eq!(trimmed.rebase(0, whole), 0);
+        assert_eq!(CopyTimelineCut::from_stored(None, Some(3)), None);
+        assert_eq!(
+            CopyTimelineCut::from_stored(Some(2_000), Some(3_000)),
+            Some(trimmed)
+        );
+        assert_eq!(
+            CopyTimelineCut::to_stored(Some(trimmed)),
+            (Some(2_000), Some(3_000))
+        );
+        assert_eq!(CopyTimelineCut::to_stored(None), (None, None));
     }
 
     /// A position from another recording never crosses.

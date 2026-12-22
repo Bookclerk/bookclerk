@@ -441,7 +441,39 @@ impl RecordingBackend {
         if recorded == RecordedFile::TakenOver {
             self.record_language(key, role).await?;
         }
+        self.record_cut(key, role).await?;
         Ok(role)
+    }
+
+    /// Records what the copy just written at `key` leaves out of the store's
+    /// timeline ([`LibraryStore::set_written_file_cut`]), on its primary
+    /// audio's row, where [`LibraryStore::set_copy_stored`] reads it. The
+    /// copy's other files share its timeline and say nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError::Other`] when it cannot be written: the write
+    /// then fails and is tried again, so a cut is never lost while its copy
+    /// is kept.
+    async fn record_cut(&self, key: &str, role: FileRole) -> bookclerk_storage::Result<()> {
+        if role != FileRole::Audio {
+            return Ok(());
+        }
+        self.library
+            .set_written_file_cut(
+                self.destination.as_str(),
+                key,
+                &self.owner,
+                &self.run.writer,
+                self.stored_from.cut(),
+            )
+            .await
+            .map(|_| ())
+            .map_err(|err| {
+                StorageError::Other(anyhow::anyhow!(
+                    "could not record what a written copy cut from the store's timeline: {err}"
+                ))
+            })
     }
 
     /// Records the language the copy wrote `key` in, once its write over a
@@ -622,6 +654,7 @@ fn recording_with(
         items,
         primary: destinations.primary.clone(),
         multi_destination: destinations.multi_destination,
+        store: destinations.store,
     }
 }
 
@@ -742,6 +775,7 @@ impl StorageBackend for RecordingBackend {
         let (role, recorded) = self.record(key).await?;
         match self.inner.put_stream(key, body, meta).await {
             Ok(put) => {
+                self.record_cut(key, role).await?;
                 self.complete_unprobed(key, role).await;
                 Ok(put)
             }

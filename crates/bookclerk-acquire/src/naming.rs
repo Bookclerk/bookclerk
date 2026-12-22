@@ -410,21 +410,32 @@ pub fn chapter_storage_key_with_folder(
     ext: &str,
     path_limits: PathLimits,
 ) -> String {
-    let render = |folder_ctx: &NamingContext, file_ctx: &NamingContext| {
+    let render = |number: usize, folder_ctx: &NamingContext, file_ctx: &NamingContext| {
         render_chapter_key(
             folder_ctx,
             file_ctx,
             folder_template,
             chapter_file_template,
             replacement_rules,
-            chapter_number,
+            number,
             chapter_title,
             ext,
         )
     };
-    let key = render(folder_ctx, file_ctx);
-    let altered = render(&altered_language(folder_ctx), &altered_language(file_ctx));
-    let limited = limit_keeping_language(&key, &altered, path_limits, file_ctx);
+    let shorten = |number: usize| {
+        let key = render(number, folder_ctx, file_ctx);
+        let altered = render(
+            number,
+            &altered_language(folder_ctx),
+            &altered_language(file_ctx),
+        );
+        let limited = limit_keeping_language(&key, &altered, path_limits, file_ctx);
+        (key, limited)
+    };
+    let (key, limited) = shorten(chapter_number);
+    let limited = keep_chapter_number(&key, limited, chapter_number, path_limits, file_ctx, || {
+        shorten(altered_number(chapter_number)).1
+    });
     if limited != key {
         tracing::debug!(
             original = %key,
@@ -433,6 +444,65 @@ pub fn chapter_storage_key_with_folder(
         );
     }
     limited
+}
+
+/// `number` with its last digit changed: a name rendered with it differs
+/// from the real one, after shortening, exactly where the whole number made
+/// it in, because shortening cuts from the end.
+fn altered_number(number: usize) -> usize {
+    if number % 10 == 9 {
+        number - 1
+    } else {
+        number + 1
+    }
+}
+
+/// `limited`, chapter `number`'s shortened key, still telling its chapter
+/// apart from the copy's others.
+///
+/// A chapter template may write its number after a long title, where
+/// shortening cuts it and every chapter gets one key. When the number did
+/// not survive (the key shortened for another number is the same), the file
+/// name ends with ` - <number>`, before the ` (<language>)` of a copy
+/// written once per language, and only what comes before is shortened.
+///
+/// # Arguments
+///
+/// * `key` - The key as rendered, before limits.
+/// * `limited` - `key` within `limits`.
+/// * `number` - The chapter's number, from 1.
+/// * `limits` - The file name and whole-key limits.
+/// * `ctx` - The file's naming context, for its language.
+/// * `other` - The shortened key of a chapter whose number differs in its
+///   last digit ([`altered_number`]).
+///
+/// # Returns
+///
+/// The key to store the chapter at.
+fn keep_chapter_number(
+    key: &str,
+    limited: String,
+    number: usize,
+    limits: PathLimits,
+    ctx: &NamingContext,
+    other: impl FnOnce() -> String,
+) -> String {
+    let language = language_suffix(ctx);
+    // A file system destination cuts longer names than its own limit, so
+    // the number must survive that too.
+    let stored = |key: &str| within_filesystem_component(key, &language);
+    let kept = stored(&limited);
+    if kept == key || kept != stored(&other()) {
+        return limited;
+    }
+    let keep = format!(" - {number}{language}");
+    let numbered = with_file_stem(key, |stem| {
+        format!("{}{keep}", stem.strip_suffix(&language).unwrap_or(stem))
+    });
+    within_filesystem_component(
+        &enforce_storage_key_limits_keeping(&numbered, limits, &keep),
+        &keep,
+    )
 }
 
 /// The chapter key [`chapter_storage_key_with_folder`] renders, before
@@ -895,6 +965,60 @@ mod tests {
             })
             .collect();
         assert_ne!(keys[0], keys[1]);
+    }
+
+    #[test]
+    fn shortened_chapter_names_keep_their_numbers() {
+        let names = |template: &str, language: Option<&str>, max_filename_length: usize| {
+            let ctx = NamingContext {
+                asin: "B00X".into(),
+                title: "A".repeat(300),
+                language: language.map(str::to_owned),
+                ..Default::default()
+            };
+            [1, 2, 9, 10, 11, 12, 100]
+                .map(|number| {
+                    let key = chapter_storage_key_with_folder(
+                        &ctx,
+                        &ctx,
+                        Some("d"),
+                        Some(template),
+                        &[],
+                        number,
+                        "Intro",
+                        "m4b",
+                        PathLimits {
+                            max_filename_length,
+                            ..PathLimits::default()
+                        },
+                    );
+                    key.strip_prefix("d/").unwrap().to_owned()
+                })
+                .to_vec()
+        };
+        for template in ["<title> - <ch#>", "<title>", "<title> - <ch#> - <ch title>"] {
+            for language in [None, Some("en")] {
+                for limit in [64, 255, 0] {
+                    let names = names(template, language, limit);
+                    let most = if limit == 0 { 255 } else { limit };
+                    let distinct: std::collections::HashSet<_> = names.iter().collect();
+                    assert_eq!(distinct.len(), names.len(), "{names:?}");
+                    assert!(names.iter().all(|name| name.len() <= most), "{names:?}");
+                    let end = language.map_or(String::new(), |code| format!(" ({code})"));
+                    assert!(names[5].ends_with(&format!(" - 12{end}.m4b")), "{names:?}");
+                }
+            }
+        }
+        // A number shortening never reaches stays where the template put it.
+        assert_eq!(
+            names("<ch#> - <title>", None, 64)[1],
+            format!("2 - {}.m4b", "A".repeat(56))
+        );
+        // Two languages' chapters stay apart as well.
+        assert_ne!(
+            names("<title> - <ch#>", Some("en"), 64),
+            names("<title> - <ch#>", Some("es"), 64)
+        );
     }
 
     #[test]

@@ -24,6 +24,7 @@ use sea_orm::{
 };
 
 use super::keyset::read_keyset;
+use super::personal_merge::CopyTimelineCut;
 use super::{now_str, LibraryStore};
 use crate::entities::{
     accounts, edition_acquisitions, edition_file_streams, edition_files, editions, holdings,
@@ -1103,6 +1104,10 @@ impl LibraryStore {
             writer: Set(writer.to_string()),
             written_at: Set(now.clone()),
             write_complete: Set(complete),
+            // The write that makes the copy records its cut once the bytes
+            // are there (`Self::set_written_file_cut`).
+            lead_in_cut_ms: Set(None),
+            tail_cut_ms: Set(None),
         })
         .on_conflict(
             OnConflict::columns([
@@ -1132,6 +1137,20 @@ impl LibraryStore {
             .add(edition_files::Column::OwnerKind.eq(owner.kind()))
             .add(edition_files::Column::OwnerId.eq(owner.id()));
         let mut take_over = edition_files::Entity::update_many();
+        if complete == 1 {
+            // The new bytes are there already, and nothing says what they
+            // cut. A take-over ahead of its write keeps the earlier cut, as
+            // it keeps the language, until the write lands.
+            take_over = take_over
+                .col_expr(
+                    edition_files::Column::LeadInCutMs,
+                    Expr::value(Option::<i64>::None),
+                )
+                .col_expr(
+                    edition_files::Column::TailCutMs,
+                    Expr::value(Option::<i64>::None),
+                );
+        }
         if copy.is_none() {
             // A file of no copy has no copy's language: the claim clears
             // it with the copy (the column's check refuses one without).
@@ -1400,6 +1419,64 @@ impl LibraryStore {
             .await
             .map_err(LibraryError::Orm)?;
         Ok(updated.rows_affected > 0)
+    }
+
+    /// Records how much of the store's timeline the copy whose primary
+    /// audio `writer` just wrote at `key` on `destination` leaves out: what
+    /// the store fetch that made it cut, or `None` when unknown (a copy
+    /// taken from another library). [`Self::set_copy_stored`] reads it from
+    /// there, so a copy recorded again after a failed write still has it.
+    ///
+    /// # Returns
+    ///
+    /// `true` when the row was `owner`'s and `writer`'s.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when the write fails.
+    pub async fn set_written_file_cut(
+        &self,
+        destination: &str,
+        key: &str,
+        owner: &FileOwner,
+        writer: &AcquireWriter,
+        cut: Option<CopyTimelineCut>,
+    ) -> Result<bool> {
+        let (lead_in_cut, tail_cut) = CopyTimelineCut::to_stored(cut);
+        let updated = edition_files::Entity::update_many()
+            .col_expr(edition_files::Column::LeadInCutMs, Expr::value(lead_in_cut))
+            .col_expr(edition_files::Column::TailCutMs, Expr::value(tail_cut))
+            .filter(edition_files::Column::Destination.eq(destination))
+            .filter(edition_files::Column::StorageKey.eq(key))
+            .filter(edition_files::Column::OwnerKind.eq(owner.kind()))
+            .filter(edition_files::Column::OwnerId.eq(owner.id()))
+            .filter(edition_files::Column::Writer.eq(writer.as_str()))
+            .exec(self.db())
+            .await
+            .map_err(LibraryError::Orm)?;
+        Ok(updated.rows_affected > 0)
+    }
+
+    /// How much of the store's timeline the copy whose primary audio is
+    /// `key` on `destination` leaves out ([`Self::set_written_file_cut`]).
+    ///
+    /// # Returns
+    ///
+    /// `None` when the key has no record or the cut is unknown.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when the read fails.
+    pub async fn file_cut(&self, destination: &str, key: &str) -> Result<Option<CopyTimelineCut>> {
+        Ok(
+            edition_files::Entity::find_by_id((destination.to_owned(), key.to_owned()))
+                .one(self.db())
+                .await
+                .map_err(LibraryError::Orm)?
+                .and_then(|file| {
+                    CopyTimelineCut::from_stored(file.lead_in_cut_ms, file.tail_cut_ms)
+                }),
+        )
     }
 
     /// Clears any probe and stream values on `owner`'s row of `key` on
@@ -1950,35 +2027,105 @@ impl LibraryStore {
     /// no longer in the library, does not count: an acquire takes those
     /// keys over.
     ///
+    /// A volume that ignores letter case or Unicode spelling (NTFS, APFS,
+    /// many network shares) keeps `Live.m4b` and `live.m4b` as one file, so
+    /// a key that differs from the name only there holds it too
+    /// ([`fold_name`]). Every destination is held to that, whatever its own
+    /// volume does: the files of one library move between them.
+    ///
+    /// # Arguments
+    ///
+    /// * `stem` - The planned key without its extension.
+    /// * `call_number` - The call number `stem` is named with: only a key
+    ///   that carries it too can fold to the same name. `None`, or one
+    ///   `stem` does not carry, compares names exactly.
+    /// * `owner` - The edition the acquire is for.
+    ///
     /// # Errors
     ///
     /// Returns an error when the read fails.
-    pub async fn name_held_by_another_owner(&self, stem: &str, owner: &FileOwner) -> Result<bool> {
-        use sea_orm::PaginatorTrait as _;
-        let others = name_held_query(stem, owner)
-            .count(self.db())
-            .await
-            .map_err(LibraryError::Orm)?;
-        Ok(others > 0)
+    pub async fn name_held_by_another_owner(
+        &self,
+        stem: &str,
+        call_number: Option<&str>,
+        owner: &FileOwner,
+    ) -> Result<bool> {
+        let held = crate::store::keyset::read_keyset(
+            self,
+            name_held_query(stem, call_number, owner),
+            &[
+                edition_files::Column::Destination,
+                edition_files::Column::StorageKey,
+            ],
+        )
+        .await?;
+        let stem = fold_name(stem);
+        Ok(held
+            .iter()
+            .any(|row| key_has_name(&fold_name(&row.storage_key), &stem)))
     }
 }
 
-/// The files [`LibraryStore::name_held_by_another_owner`] counts: another
-/// live edition's files at the name `stem`.
+/// `text` as a volume that ignores case and Unicode spelling compares it:
+/// every letter through its upper case to its lower case (so `ß` meets
+/// `ss` and both small sigmas meet), composed (NFC).
+///
+/// Letters fold one at a time, never by their neighbours, so a name's start
+/// folds to the start of the folded name. The database is not asked to
+/// fold: its `lower()` folds ASCII letters only.
+fn fold_name(text: &str) -> String {
+    use unicode_normalization::UnicodeNormalization as _;
+    text.nfd()
+        .flat_map(char::to_uppercase)
+        .flat_map(char::to_lowercase)
+        .nfc()
+        .collect()
+}
+
+/// True when `key` is the name `stem` itself, `stem` with an extension in
+/// the same folder, or one of its part files; both already folded
+/// ([`fold_name`]).
+fn key_has_name(key: &str, stem: &str) -> bool {
+    key.strip_prefix(stem).is_some_and(|rest| {
+        rest.is_empty() || ((rest.starts_with('.') || rest.starts_with(" — ")) && !rest.contains('/'))
+    })
+}
+
+/// The files [`LibraryStore::name_held_by_another_owner`] compares with a
+/// name: another live edition's files at the name `stem` as written, and
+/// those whose key carries `call_number` in any ASCII case, which may fold
+/// to it. Call numbers are ASCII, so the canonical `lower()` is enough to
+/// find them, and few keys outside the edition's own carry one.
 ///
 /// # Arguments
 ///
 /// * `stem` - The planned key without its extension.
+/// * `call_number` - The call number in `stem`; ignored when it is not
+///   there.
 /// * `owner` - The edition the acquire is for, whose own files do not count.
 ///
 /// # Returns
 ///
 /// The select over `edition_files`.
-fn name_held_query(stem: &str, owner: &FileOwner) -> sea_orm::Select<edition_files::Entity> {
+fn name_held_query(
+    stem: &str,
+    call_number: Option<&str>,
+    owner: &FileOwner,
+) -> sea_orm::Select<edition_files::Entity> {
+    let number = call_number
+        .map(str::to_ascii_lowercase)
+        .filter(|number| !number.is_empty() && stem.to_ascii_lowercase().contains(number.as_str()));
     let named = Condition::any()
         .add(edition_files::Column::StorageKey.eq(stem))
         .add(one_file_after(&format!("{stem}.")))
-        .add(one_file_after(&format!("{stem} — ")));
+        .add(one_file_after(&format!("{stem} — ")))
+        .add_option(number.map(|number| {
+            Expr::cust_with_values(
+                "replace(lower(edition_files.storage_key), ?, '') <> \
+                 lower(edition_files.storage_key)",
+                [number],
+            )
+        }));
     let mine = Condition::all()
         .add(edition_files::Column::OwnerKind.eq(owner.kind()))
         .add(edition_files::Column::OwnerId.eq(owner.id()));
@@ -2199,20 +2346,43 @@ mod tests {
         assert_eq!(FileOwner::from_row("x", "e1".into()), None);
     }
 
-    /// The name check is sent as the count the paginator wraps it in, and
-    /// the database plugin checks it against the SQL-v1 grammar and types
+    #[test]
+    fn names_fold_the_way_a_case_blind_volume_compares_them() {
+        for (one, other) in [
+            ("7kmd2x0q/Live", "7KMD2X0Q/live"),
+            ("7kmd2x0q/ÉTÉ", "7kmd2x0q/e\u{301}te\u{301}"),
+            ("7kmd2x0q/Straße", "7kmd2x0q/STRASSE"),
+            ("7kmd2x0q/ΟΔΟΣ", "7kmd2x0q/οδος"),
+        ] {
+            let stem = fold_name(one);
+            assert_eq!(stem, fold_name(other));
+            for file in [
+                other.to_owned(),
+                format!("{other}.m4b"),
+                format!("{other} — Part 1.m4b"),
+            ] {
+                assert!(key_has_name(&fold_name(&file), &stem), "{file}");
+            }
+            for file in [format!("{other} Peaks.m4b"), format!("{other}.d/x.m4b")] {
+                assert!(!key_has_name(&fold_name(&file), &stem), "{file}");
+            }
+        }
+    }
+
+    /// The name check is one the database plugin checks against the SQL-v1 grammar and types
     /// before it runs; a form the contract refuses (such as `LIKE … ESCAPE`)
     /// fails every acquire. The in-memory test stores do not check, so this
     /// stamps the statement the way the proxy does.
     #[test]
     fn the_name_check_passes_the_canonical_grammar_and_type_checker() {
         let owner = FileOwner::Edition("e1".into());
-        for stem in ["A/T/T", "A/100%_done\\x/T"] {
-            let inner = bookclerk_db_exec::build_canonical(&name_held_query(stem, &owner));
-            let sql = crate::unquote_sea_identifiers(&format!(
-                "SELECT COUNT(*) AS num_items FROM ({}) AS sub_query",
-                inner.sql
-            ));
+        for (stem, number) in [
+            ("A/T/T", None),
+            ("A/100%_done\\x/T", None),
+            ("A/7kmd2x0q/T", Some("7kmd2x0q")),
+        ] {
+            let inner = bookclerk_db_exec::build_canonical(&name_held_query(stem, number, &owner));
+            let sql = crate::unquote_sea_identifiers(&inner.sql);
             bookclerk_plugin_abi::validate_sql_v1_grammar(&sql, false)
                 .unwrap_or_else(|err| panic!("{sql}: {err}"));
             let parameters = inner

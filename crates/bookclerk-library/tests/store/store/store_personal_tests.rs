@@ -798,70 +798,208 @@ async fn patron_titles_cover_state_and_holdings_under_every_profile() {
     }
 }
 
-/// A recorded cut reaches the sync's view of the copy: the store's runtime
-/// less both cuts, with the cut beside it; a later acquire replaces it, and
-/// an edition with none cuts nothing, under every database profile.
+/// Records `edition`'s copy on `destination` at `key`, written with `cut`,
+/// the way an acquire does.
+async fn store_copy(
+    store: &LibraryStore,
+    edition: &str,
+    destination: &str,
+    key: &str,
+    cut: Option<CopyTimelineCut>,
+) {
+    write_copy_file(store, edition, destination, key, cut).await;
+    store
+        .set_copy_stored(edition, destination, key)
+        .await
+        .unwrap();
+}
+
+/// Records the primary audio of `edition` on `destination` as written with
+/// `cut`, without recording the copy as stored.
+async fn write_copy_file(
+    store: &LibraryStore,
+    edition: &str,
+    destination: &str,
+    key: &str,
+    cut: Option<CopyTimelineCut>,
+) {
+    let owner = crate::FileOwner::Edition(edition.to_owned());
+    let writer = crate::AcquireWriter::for_run();
+    store
+        .record_run_edition_file(
+            destination,
+            key,
+            &owner,
+            crate::FileRole::Audio,
+            None,
+            None,
+            &writer,
+        )
+        .await
+        .unwrap();
+    assert!(store
+        .set_written_file_cut(destination, key, &owner, &writer, cut)
+        .await
+        .unwrap());
+}
+
+/// A cut of `lead_in_ms` at the start and `tail_ms` at the end.
+fn cut_of(lead_in_ms: u64, tail_ms: u64) -> CopyTimelineCut {
+    CopyTimelineCut {
+        lead_in_ms,
+        tail_ms,
+    }
+}
+
+/// The one title Riley's sync sees.
+async fn only_title(store: &LibraryStore, user: i64, name: &str) -> PersonalTitle {
+    let titles = store
+        .personal_sync_titles("audible", "riley-acct", user, None)
+        .await
+        .unwrap_or_else(|err| panic!("{name}: {err}"));
+    let [title] = titles.as_slice() else {
+        panic!("{name}: one held title, got {titles:?}");
+    };
+    title.clone()
+}
+
+/// A stored copy's cut reaches the sync's view of the title: the store's
+/// runtime less both cuts, with the cut beside it; a later acquire replaces
+/// it, and an edition with no copy has none, under every database profile.
 #[tokio::test]
 async fn a_recorded_cut_shapes_the_copys_timeline_under_every_profile() {
     for profile in Profile::ALL {
         let name = profile.name();
         let (kit, user, _work) = library(profile, "B0SYNC0CUT").await;
         let store = kit.store();
-        let read = || async {
-            let titles = store
-                .personal_sync_titles("audible", "riley-acct", user, None)
-                .await
-                .unwrap_or_else(|err| panic!("{name}: {err}"));
-            let [title] = titles.as_slice() else {
-                panic!("{name}: one held title, got {titles:?}");
-            };
-            title.clone()
-        };
-        let before = read().await;
-        assert_eq!(before.local.cut, CopyTimelineCut::default(), "{name}");
+        let before = only_title(store, user, name).await;
+        assert_eq!(before.local.cut, None, "{name}");
+        assert_eq!(before.local.runtime_ms, Some(36_000_000), "{name}");
+
+        let cut = cut_of(2_000, 3_000);
+        // A run that stopped after the bytes landed left the cut with them,
+        // so recording the copy later still finds it.
+        write_copy_file(store, &before.edition_id, "local", "A/a.m4b", Some(cut)).await;
         assert_eq!(
-            store
-                .edition_timeline_cut(&before.edition_id)
-                .await
-                .unwrap_or_else(|err| panic!("{name}: {err}")),
+            store.copy_cut(&before.edition_id, "local").await.unwrap(),
             None,
             "{name}"
         );
-        assert_eq!(before.local.runtime_ms, Some(36_000_000), "{name}");
-
-        let cut = CopyTimelineCut {
-            lead_in_ms: 2_000,
-            tail_ms: 3_000,
-        };
         store
-            .record_edition_timeline_cut(&before.edition_id, cut)
+            .set_copy_stored(&before.edition_id, "local", "A/a.m4b")
             .await
-            .unwrap_or_else(|err| panic!("{name}: {err}"));
-        let after = read().await;
-        assert_eq!(after.local.cut, cut, "{name}");
+            .unwrap();
         assert_eq!(
-            store
-                .edition_timeline_cut(&before.edition_id)
-                .await
-                .unwrap_or_else(|err| panic!("{name}: {err}")),
+            store.copy_cut(&before.edition_id, "local").await.unwrap(),
             Some(cut),
             "{name}"
         );
+        let after = only_title(store, user, name).await;
+        assert_eq!(after.local.cut, Some(cut), "{name}");
         assert_eq!(after.local.runtime_ms, Some(35_995_000), "{name}");
 
         // A later acquire without trimming records zeros over it.
-        store
-            .record_edition_timeline_cut(&before.edition_id, CopyTimelineCut::default())
-            .await
-            .unwrap_or_else(|err| panic!("{name}: {err}"));
-        let again = read().await;
-        assert_eq!(again.local.cut, CopyTimelineCut::default(), "{name}");
+        let none = CopyTimelineCut::default();
+        store_copy(store, &before.edition_id, "local", "A/a.m4b", Some(none)).await;
+        let again = only_title(store, user, name).await;
+        assert_eq!(again.local.cut, Some(none), "{name}");
         assert_eq!(again.local.runtime_ms, Some(36_000_000), "{name}");
 
-        // An edition that is gone records nothing.
+        // One that cannot say forgets the cut of the audio it replaced.
+        store_copy(store, &before.edition_id, "local", "A/a.m4b", None).await;
+        assert_eq!(
+            store.copy_cut(&before.edition_id, "local").await.unwrap(),
+            None,
+            "{name}"
+        );
+        assert_eq!(kit.refused_begins(), 0, "{name}");
+    }
+}
+
+/// Destinations that hold differently trimmed audio each keep their own
+/// cut, a listener's position moves to the copy a player opens, and the
+/// sync reads the position by the copy it was measured on, under every
+/// database profile.
+#[tokio::test]
+async fn positions_follow_the_cut_of_the_copy_played_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (kit, user, _work) = library(profile, "B0SYNC0TWO").await;
+        let store = kit.store();
+        let edition = only_title(store, user, name).await.edition_id;
+        let (trimmed, whole) = (cut_of(4_000, 5_000), cut_of(0, 0));
+        store_copy(store, &edition, "a", "A/a.m4b", Some(trimmed)).await;
+        store_copy(store, &edition, "b", "A/b.m4b", Some(whole)).await;
+        let open = |destination: &'static str| {
+            let edition = edition.clone();
+            async move {
+                store
+                    .open_playback_session(super::super::playback::NewPlaybackSession {
+                        user_id: user,
+                        edition_id: &edition,
+                        serving_node_id: "node-1",
+                        destination,
+                        files_digest: "digest",
+                        client_kind: crate::PlayerKind::Web,
+                        client_name: "Web",
+                        language: None,
+                        default_language: None,
+                        start: None,
+                    })
+                    .await
+                    .unwrap_or_else(|err| panic!("{name}: {err}"))
+            }
+        };
+        let report = |position: u64| super::super::playback::PlaybackSync {
+            position: PlaybackMs::new(position).unwrap(),
+            listened: PlaybackMs::new(1_000).unwrap(),
+            duration: Some(PlaybackMs::new(35_991_000).unwrap()),
+            close: false,
+        };
+        let position = || async {
+            let row = store
+                .playback_progress(user, &edition)
+                .await
+                .unwrap()
+                .unwrap();
+            (row.position.get(), row.duration.map(|ms| ms.get()))
+        };
+
+        // Played on the trimmed copy, then opened on the whole one.
+        let session = open("a").await;
+        assert_eq!(session.cut, Some(trimmed), "{name}");
         store
-            .record_edition_timeline_cut("no-such-edition", cut)
+            .sync_playback_session(&session, None, &report(600_000))
             .await
-            .unwrap_or_else(|err| panic!("{name}: {err}"));
+            .unwrap();
+        assert_eq!(position().await, (600_000, Some(35_991_000)), "{name}");
+        let title = only_title(store, user, name).await;
+        assert_eq!(title.local.cut, Some(trimmed), "{name}");
+        let session = open("b").await;
+        assert_eq!(session.cut, Some(whole), "{name}");
+        assert_eq!(position().await, (604_000, None), "{name}");
+        store
+            .sync_playback_session(&session, None, &report(700_000))
+            .await
+            .unwrap();
+        let title = only_title(store, user, name).await;
+        assert_eq!(title.local.cut, Some(whole), "{name}: the played copy's");
+        assert_eq!(title.local.position.value, Some(700_000), "{name}");
+
+        // A re-acquire with another cut moves the position and drops the
+        // runtime of the audio it replaced, once.
+        let shorter = cut_of(10_000, 0);
+        store_copy(store, &edition, "b", "A/b.m4b", Some(shorter)).await;
+        assert_eq!(position().await, (690_000, None), "{name}");
+        store_copy(store, &edition, "b", "A/b.m4b", Some(shorter)).await;
+        assert_eq!(position().await, (690_000, None), "{name}");
+        // The open session still plays the old audio and says so.
+        store
+            .sync_playback_session(&session, None, &report(701_000))
+            .await
+            .unwrap();
+        let title = only_title(store, user, name).await;
+        assert_eq!(title.local.cut, Some(whole), "{name}");
+        assert_eq!(kit.refused_begins(), 0, "{name}");
     }
 }

@@ -773,8 +773,11 @@ impl LibraryStore {
                 row.last_error = Set(Some("the file is no longer at the destination".to_owned()));
                 let mut counted = LostCopies::default();
                 match (moved_to, action) {
-                    (Some(key), _) => {
-                        row.storage_key = Set(Some(key));
+                    (Some(file), _) => {
+                        // The copy is that file now, with what it cut.
+                        row.storage_key = Set(Some(file.storage_key));
+                        row.lead_in_cut_ms = Set(file.lead_in_cut_ms);
+                        row.tail_cut_ms = Set(file.tail_cut_ms);
                         row.last_error = Set(None);
                     }
                     (None, MissingFileAction::Restore) => {
@@ -971,7 +974,7 @@ impl LibraryStore {
         destination: &str,
         edition_id: &str,
         gone: Option<&str>,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<edition_files::Model>> {
         let files = crate::store::keyset::read_keyset(
             self,
             edition_files::Entity::find()
@@ -995,7 +998,7 @@ impl LibraryStore {
             .map_err(LibraryError::Orm)?
             .is_some_and(|row| row.removed == 0);
             if present {
-                return Ok(Some(file.storage_key));
+                return Ok(Some(file));
             }
         }
         Ok(None)

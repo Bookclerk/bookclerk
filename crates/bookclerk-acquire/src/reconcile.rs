@@ -1608,6 +1608,7 @@ mod reconcile_integration {
             }],
             primary: id_local,
             multi_destination: bookclerk_config::MultiDestinationMode::SyncMissing,
+            store: crate::StoreAccess::Open,
         };
 
         let mut counts = Vec::new();
@@ -1695,6 +1696,7 @@ mod reconcile_integration {
                 .collect(),
             primary: bookclerk_config::DestinationId::new("primary").unwrap(),
             multi_destination: bookclerk_config::MultiDestinationMode::SyncMissing,
+            store: crate::StoreAccess::Open,
         };
         let req = request_from_title(&title, &Default::default());
         let check = |primary: Option<String>, secondary: Option<String>| {

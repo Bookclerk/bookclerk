@@ -105,7 +105,8 @@ the fuzzed frame checks (`copy_granted_problem`, `copy_offer_problem`, the
   destination that lacks a title stored in parts, or that takes another
   copy or the catalog record, is filled through the acquire from another
   destination's stored copy, not from the store (#689). Only one that
-  keeps clips is downloaded again.
+  keeps clips is downloaded again. A run that cannot ask the store fills
+  the audio with whatever record and cover the copy has.
 - A branch is a copy source for its library: it offers the copy it made
   for the library's primary destination (`copy.offer`), streams the files
   to the library's upload endpoint, where the receiving node keeps them

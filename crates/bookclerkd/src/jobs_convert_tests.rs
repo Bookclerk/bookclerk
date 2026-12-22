@@ -78,6 +78,7 @@ fn local(root: &std::path::Path) -> AcquireDestinations {
         }],
         primary: DestinationId::new("local").unwrap(),
         multi_destination: MultiDestinationMode::SyncMissing,
+        store: bookclerk_acquire::StoreAccess::Open,
     }
 }
 

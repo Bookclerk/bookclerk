@@ -24,6 +24,7 @@ use chrono::{DateTime, Utc};
 use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder};
 
 use super::person_records::{person_change, person_change_if};
+use super::personal_merge::CopyTimelineCut;
 use super::{now_str, parse_dt, parse_dt_opt, LibraryStore};
 use crate::entities::{bookmarks, editions, expressions, playback_progress, playback_sessions};
 use crate::error::{LibraryError, Result};
@@ -232,6 +233,9 @@ pub struct PlaybackSession {
     /// The language it plays (normalized, `en`) when the edition's files
     /// hold a stream per language; `None` otherwise.
     pub language: Option<String>,
+    /// How much of the store's timeline the copy it plays left out when it
+    /// opened: its reports are positions on that copy. `None` when unknown.
+    pub cut: Option<CopyTimelineCut>,
 }
 
 /// A place one person marked in one edition.
@@ -391,6 +395,7 @@ pub(super) fn map_session(m: playback_sessions::Model) -> PlaybackSession {
         updated_at: parse_dt(&m.updated_at),
         closed_at: parse_dt_opt(m.closed_at.as_deref()),
         language: Some(m.language).filter(|code| !code.is_empty()),
+        cut: CopyTimelineCut::from_stored(m.lead_in_cut_ms, m.tail_cut_ms),
     }
 }
 
@@ -439,6 +444,96 @@ pub(crate) struct ProgressStatements {
     pub(crate) browse: usize,
 }
 
+/// Scalar SQL for one column (`lead_in_cut_ms` or `tail_cut_ms`) of the cut
+/// of an edition's stored copy, when some copy's is known: the first
+/// destination's by id. Binds the edition twice.
+fn edition_cut_sql(column: &str) -> String {
+    format!(
+        "(SELECT {column} FROM edition_copies WHERE edition_id = ? AND destination = \
+         (SELECT MIN(destination) FROM edition_copies \
+         WHERE edition_id = ? AND lead_in_cut_ms IS NOT NULL))"
+    )
+}
+
+/// The statement that moves positions measured on a copy of `edition_id`
+/// with another cut onto the timeline of a copy with `cut`: by the
+/// difference in lead-in ([`CopyTimelineCut::rebase`]), dropping the
+/// runtime a player reported for the other copy. A position whose copy's
+/// cut is unknown stays as it is.
+///
+/// The change times stay: the listener did not move, and store sync's
+/// last-writer-wins order goes by them.
+///
+/// # Arguments
+///
+/// * `edition_id` - The edition.
+/// * `user_id` - Only this listener's position; `None` for everyone's.
+/// * `cut` - The cut of the copy to move the positions to.
+pub(crate) fn rebase_progress(
+    edition_id: &str,
+    user_id: Option<i64>,
+    cut: CopyTimelineCut,
+) -> TypedDbStatement {
+    let (condition, condition_binds) = other_cut_condition(edition_id, user_id, cut);
+    let (lead_in, tail) = CopyTimelineCut::to_stored(Some(cut));
+    let mut binds = vec![
+        batch::int_opt(lead_in),
+        batch::int_opt(lead_in),
+        batch::int_opt(lead_in),
+        batch::int_opt(tail),
+    ];
+    binds.extend(condition_binds);
+    batch::exec(
+        &format!(
+            // `position_ms` is read as it was before the statement.
+            "UPDATE playback_progress SET position_ms = CASE WHEN position_ms = 0 THEN 0 \
+             WHEN position_ms + lead_in_cut_ms > ? THEN position_ms + lead_in_cut_ms - ? \
+             ELSE 0 END, duration_ms = NULL, lead_in_cut_ms = ?, tail_cut_ms = ? \
+             WHERE {condition}"
+        ),
+        binds,
+    )
+}
+
+/// The query for whether [`rebase_progress`] with the same arguments would
+/// move a position.
+pub(crate) fn rebase_probe(
+    edition_id: &str,
+    user_id: Option<i64>,
+    cut: CopyTimelineCut,
+) -> TypedDbStatement {
+    let (condition, binds) = other_cut_condition(edition_id, user_id, cut);
+    batch::query(
+        &format!("SELECT 1 FROM playback_progress WHERE {condition}"),
+        binds,
+        1,
+    )
+}
+
+/// The `playback_progress` condition for the rows [`rebase_progress`]
+/// moves, with its binds.
+fn other_cut_condition(
+    edition_id: &str,
+    user_id: Option<i64>,
+    cut: CopyTimelineCut,
+) -> (String, Vec<DbValue>) {
+    let (lead_in, tail) = CopyTimelineCut::to_stored(Some(cut));
+    let mut sql = String::from(
+        "edition_id = ? AND lead_in_cut_ms IS NOT NULL \
+         AND (lead_in_cut_ms <> ? OR tail_cut_ms <> ?)",
+    );
+    let mut binds = vec![
+        batch::text(edition_id),
+        batch::int_opt(lead_in),
+        batch::int_opt(tail),
+    ];
+    if let Some(user_id) = user_id {
+        sql.push_str(" AND user_id = ?");
+        binds.push(batch::int(user_id));
+    }
+    (sql, binds)
+}
+
 /// The statements that store `edit` as one person's position in one
 /// edition, without change markers: a local write adds its own, and a
 /// record that came over a link adds none (the sender's records carry the
@@ -453,6 +548,8 @@ pub(crate) struct ProgressStatements {
 ///
 /// A position the edit carries is dated `position_at` when given (the
 /// store's change time for a position the store sync pulled), else `now`.
+/// It is measured on the copy whose cut is `cut`; with `None`, on the copy
+/// the row's position already was, or else the edition's stored copy.
 pub(crate) fn progress_statements(
     user_id: i64,
     edition_id: &str,
@@ -460,6 +557,7 @@ pub(crate) fn progress_statements(
     edit: &PlaybackProgressEdit,
     now: &str,
     position_at: Option<&str>,
+    cut: Option<CopyTimelineCut>,
 ) -> ProgressStatements {
     let (reaches, reaches_binds) = reaches_end_sql(
         &SqlOperand::bound_or(edit.position, "position_ms"),
@@ -479,6 +577,18 @@ pub(crate) fn progress_statements(
         batch::text(now),
         batch::text_opt(edit.position.map(|_| position_at.unwrap_or(now))),
         batch::text(now),
+    ]);
+    // Only a position is measured on a copy: an edit without one leaves the
+    // row's cut.
+    let (lead_in, tail) = CopyTimelineCut::to_stored(cut.filter(|_| edit.position.is_some()));
+    for stored in [lead_in, tail] {
+        update_binds.extend([
+            batch::int_opt(stored),
+            batch::text(edition_id),
+            batch::text(edition_id),
+        ]);
+    }
+    update_binds.extend([
         batch::int(user_id),
         batch::text(edition_id),
     ]);
@@ -504,8 +614,12 @@ pub(crate) fn progress_statements(
                  is_finished = {finished_sql}, \
                  finished_at = CASE WHEN is_finished = 0 AND {finished_sql} = 1 \
                  THEN ? ELSE finished_at END, \
-                 position_changed_at = COALESCE(?, position_changed_at), updated_at = ? \
-                 WHERE user_id = ? AND edition_id = ?"
+                 position_changed_at = COALESCE(?, position_changed_at), updated_at = ?, \
+                 lead_in_cut_ms = COALESCE(?, lead_in_cut_ms, {}), \
+                 tail_cut_ms = COALESCE(?, tail_cut_ms, {}) \
+                 WHERE user_id = ? AND edition_id = ?",
+                edition_cut_sql("lead_in_cut_ms"),
+                edition_cut_sql("tail_cut_ms"),
             ),
             update_binds,
         ),
@@ -875,7 +989,7 @@ impl LibraryStore {
             mut statements,
             probe,
             browse,
-        } = progress_statements(user_id, edition_id, work_id, edit, &now, None);
+        } = progress_statements(user_id, edition_id, work_id, edit, &now, None, None);
         statements.extend(person_change(
             user_id,
             PersonKind::Progress,
@@ -953,6 +1067,11 @@ impl LibraryStore {
     ) -> Result<PlaybackSession> {
         let id = uuid::Uuid::new_v4().to_string();
         let now = now_str();
+        // What the copy being played leaves out of the store's timeline: a
+        // position measured on a copy that leaves out another part starts
+        // at the same place in the recording.
+        let cut = self.copy_cut(new.edition_id, new.destination).await?;
+        let (lead_in_cut, tail_cut) = CopyTimelineCut::to_stored(cut);
         let client_name = truncated(new.client_name.trim(), MAX_PLAYER_NAME_BYTES);
         let mut statements = vec![
             batch::exec(
@@ -967,6 +1086,9 @@ impl LibraryStore {
                 ],
             ),
         ];
+        if let Some(cut) = cut {
+            statements.push(rebase_progress(new.edition_id, Some(new.user_id), cut));
+        }
         // A place stored before positions named their language was
         // measured on the default stream: say so, so that the guard in
         // `sync_playback_session` keeps it from a language only looked at.
@@ -1020,8 +1142,8 @@ impl LibraryStore {
                     "INSERT INTO playback_sessions \
                      (id, user_id, edition_id, serving_node_id, destination, files_digest, \
                       client_kind, client_name, start_position_ms, position_ms, listened_ms, \
-                      started_at, updated_at, language) \
-                     SELECT ?, ?, ?, ?, ?, ?, ?, ?, {start}, {start}, 0, ?, ?, ? \
+                      started_at, updated_at, language, lead_in_cut_ms, tail_cut_ms) \
+                     SELECT ?, ?, ?, ?, ?, ?, ?, ?, {start}, {start}, 0, ?, ?, ?, ?, ? \
                      FROM playback_progress WHERE user_id = ? AND edition_id = ?",
                     // A position a report measured in another language
                     // since the caller chose this one is not this
@@ -1060,6 +1182,8 @@ impl LibraryStore {
                         batch::text(&now),
                         batch::text(&now),
                         batch::text(new.language.unwrap_or_default()),
+                        batch::int_opt(lead_in_cut),
+                        batch::int_opt(tail_cut),
                         batch::int(new.user_id),
                         batch::text(new.edition_id),
                     ]);
@@ -1197,11 +1321,14 @@ impl LibraryStore {
         ];
         progress_binds.extend(reaches_binds.iter().cloned());
         progress_binds.extend(reaches_binds.iter().cloned());
+        let (lead_in_cut, tail_cut) = CopyTimelineCut::to_stored(session.cut);
         progress_binds.extend([
             batch::text(&now),
             batch::int(sync.position.stored()),
             batch::text(&now),
             batch::text(&now),
+            batch::int_opt(lead_in_cut),
+            batch::int_opt(tail_cut),
             batch::int(session.user_id),
             batch::text(&session.edition_id),
             batch::text(&session.id),
@@ -1260,7 +1387,7 @@ impl LibraryStore {
                      finished_at = CASE WHEN {finishes} THEN ? ELSE finished_at END, \
                      position_changed_at = CASE WHEN position_ms = ? \
                      THEN position_changed_at ELSE ? END, \
-                     updated_at = ? \
+                     updated_at = ?, lead_in_cut_ms = ?, tail_cut_ms = ? \
                      WHERE user_id = ? AND edition_id = ? AND {open_session} \
                      AND {listened_in_language}"
                 ),

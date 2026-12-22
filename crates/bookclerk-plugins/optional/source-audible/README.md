@@ -78,7 +78,9 @@ reply parsers live in `bookclerk-audible-catalog::personal`, which the
   `output.strip_audible_brand_audio` on, the fetch reports the brand intro
   and outro it cut (`leadInCutMs`, `tailCutMs`), and the host shifts
   positions by the intro when it syncs, so a trimmed copy and Audible
-  stay on the same spot.
+  stay on the same spot. The outro counts as cut only when the audio
+  reaches the place Audible's runtime says it starts: a runtime longer
+  than the audio can leave the outro in, and then none is reported.
 - Audible cannot clear a rating or remove a review through this API: an
   unrated overall rating or an empty review is refused as `unsupported`
   while the rest of the change is still sent. An unrated performance or

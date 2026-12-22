@@ -781,7 +781,10 @@ pub async fn guest_fetch_title(
         .as_ref()
         .map(flatten_chapters)
         .unwrap_or_default();
-    let applied = cut.filter(|_| trimmed);
+    let applied = match cut.filter(|_| trimmed) {
+        Some(cut) => Some(cut_made(cut, &plain_path, title_id).await),
+        None => None,
+    };
     let chapters = chapters_on_the_audio(chapters, applied);
     // The encrypted (or untrimmed) download is not handed back; drop it so
     // the scratch folder holds one copy of the title.
@@ -1004,6 +1007,67 @@ async fn trim_clear_mp4(from: &Path, to: &Path, range: TrimRange, title_id: &str
     .await
     .map_err(|e| AudibleError::Other(anyhow::anyhow!("trim task failed: {e}")))?
 }
+
+/// What the remux really cut of `cut`, from the audio it wrote.
+///
+/// The window ends where Audible's runtime says the outro starts. When that
+/// runtime is longer than the audio, the audio can end before the window
+/// does: every sample after the intro was kept, the outro among them, and
+/// reporting it as cut would shorten the store's timeline for nothing.
+///
+/// # Arguments
+///
+/// * `cut` - The cut the remux was asked for.
+/// * `audio` - The trimmed MP4 it wrote.
+/// * `title_id` - Audible ASIN, for the log line.
+///
+/// # Returns
+///
+/// `cut`, without its outro when the audio ended before the window. A file
+/// that cannot be measured is taken as cut the way it was asked.
+async fn cut_made(cut: BrandCut, audio: &Path, title_id: &str) -> BrandCut {
+    let Some(end_ms) = cut.range.end_ms.filter(|_| cut.brand.outro_ms > 0) else {
+        return cut;
+    };
+    let audio = audio.to_path_buf();
+    // The parse reads the whole sample table.
+    let kept_ms = tokio::task::spawn_blocking(move || {
+        parse_mp4(&audio)
+            .ok()
+            .map(|mp4| track_duration_ms(&mp4.audio))
+    })
+    .await
+    .ok()
+    .flatten();
+    let Some(kept_ms) = kept_ms else {
+        tracing::warn!(asin = %title_id, "could not measure the trimmed audio");
+        return cut;
+    };
+    // The kept samples cover the whole window when the audio reaches its
+    // end, give or take the rounding of ticks to milliseconds at each bound.
+    let window_ms = end_ms.saturating_sub(cut.range.start_ms);
+    if kept_ms.saturating_add(TICK_ROUNDING_MS) >= window_ms {
+        return cut;
+    }
+    tracing::info!(
+        asin = %title_id,
+        kept_ms,
+        window_ms,
+        "the audio ends before Audible's runtime says its outro starts; the outro stays"
+    );
+    BrandCut {
+        brand: BrandDurations {
+            outro_ms: 0,
+            ..cut.brand
+        },
+        ..cut
+    }
+}
+
+/// How far a window measured in samples can fall short of the same window
+/// in milliseconds: one for rounding each bound to ticks and one for
+/// rounding the kept ticks back.
+const TICK_ROUNDING_MS: u64 = 2;
 
 /// The chapters on the timeline of the audio a fetch hands back: moved by
 /// `cut` when the audio lost its brand intro and outro (chapters inside the
@@ -1714,6 +1778,47 @@ mod tests {
             .await
             .unwrap());
         assert!(!untouched.exists());
+    }
+
+    #[tokio::test]
+    async fn an_outro_the_audio_ends_before_is_not_reported_as_cut() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("clear.m4a");
+        let fixture = bookclerk_mp4::fixture::ProgressiveFixture::with_generated_samples(87);
+        fixture.write(&from).unwrap();
+        let whole = fixture.duration_ms();
+        let (intro, outro) = (whole / 8, whole / 8);
+        let chapters = vec![
+            ("One".to_owned(), 0),
+            ("Outro".to_owned(), whole - outro / 2),
+        ];
+        // The runtime Audible reports, whether the outro is really cut, and
+        // the chapters left on the audio.
+        for (runtime, expected, left) in [(whole, outro, 1), (whole + 2 * outro, 0, 2)] {
+            let info = json!({
+                "brand_intro_duration_ms": intro,
+                "brand_outro_duration_ms": outro,
+                "runtime_length_ms": runtime
+            });
+            let cut = brand_trim(Some(&info), &from, "B0BOOK0001").await.unwrap();
+            let to = dir.path().join(format!("{runtime}.m4b"));
+            assert!(trim_clear_mp4(&from, &to, cut.range, "B0BOOK0001")
+                .await
+                .unwrap());
+            let made = cut_made(cut, &to, "B0BOOK0001").await;
+            assert_eq!(made.brand.intro_ms, intro, "{runtime}");
+            assert_eq!(made.brand.outro_ms, expected, "{runtime}");
+            assert_eq!(
+                chapters_on_the_audio(chapters.clone(), Some(made)).len(),
+                left,
+                "{runtime}"
+            );
+        }
+        // Audio that cannot be measured is taken as cut the way it was asked.
+        let info = json!({"brand_outro_duration_ms": outro, "runtime_length_ms": whole});
+        let cut = brand_trim(Some(&info), &from, "B0BOOK0001").await.unwrap();
+        let made = cut_made(cut, Path::new("/nonexistent/x.m4b"), "B0BOOK0001").await;
+        assert_eq!(made.brand.outro_ms, outro);
     }
 
     #[tokio::test]

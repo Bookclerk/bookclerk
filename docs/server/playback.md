@@ -93,6 +93,13 @@ and plays one language at a time:
   request asks for. A file with one stream is served as it is stored.
   When no header can be built, the whole file is served and plays its
   default stream.
+- A position also belongs to the copy it was measured on. When a player
+  opens a copy that leaves out more or less of the store's opening
+  (Audible's brand intro, trimmed on one destination and not on another),
+  or an acquire replaces the audio with such a copy, the saved position
+  moves by the difference, so it stays at the same place in the
+  recording, and the runtime the player reported for the old audio is
+  forgotten.
 - A position records the language it was measured in (`language` in a
   progress row); one recorded before languages were kept was measured on
   the default stream, and opening a session in a language labels it with
