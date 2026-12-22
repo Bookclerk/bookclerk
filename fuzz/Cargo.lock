@@ -1510,6 +1510,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "bookclerk-config",
+ "bookclerk-cover",
  "bookclerk-library",
  "bookclerk-plugin-abi",
  "bookclerk-resolve",
@@ -1517,6 +1518,7 @@ dependencies = [
  "bookclerk-tags",
  "serde",
  "serde_json",
+ "thiserror",
  "tokio",
  "tracing",
 ]

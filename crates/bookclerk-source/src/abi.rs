@@ -110,12 +110,13 @@ pub fn scanned_title(plugin_id: &str, book: abi::ScanBook) -> Option<ScannedTitl
     };
     let is_explicit = bookclerk_storefront::abi::explicitness_to_flag(book.explicitness);
     let description = book.description.clone();
-    // The same junk filter as a sample link: only an absolute `https` URL is
-    // ever downloaded, and keeping another one would hide a usable cover.
+    // Only an address the cover routes would serve: the edition keeps the
+    // first cover it gets, so another one would hide a usable cover.
     let cover_url = book
         .cover_url
         .as_deref()
-        .and_then(bookclerk_storefront::records::sample_url);
+        .and_then(bookclerk_storefront::records::sample_url)
+        .filter(|url| bookclerk_cover::token::is_coverable(url));
     let entitlement = scan_entitlement(book.entitlement);
     let access = scan_access(book.access);
     let book = scan_book_to_new(plugin_id, book)?;
@@ -288,6 +289,10 @@ mod tests {
 
     #[test]
     fn scanned_title_carries_the_stores_cover_when_the_host_could_load_it() {
+        let overlong = format!(
+            "https://covers.example/{}",
+            "x".repeat(bookclerk_cover::token::MAX_URL_BYTES)
+        );
         for (sent, kept) in [
             (
                 Some(" https://covers.example/red.jpg "),
@@ -296,6 +301,8 @@ mod tests {
             (Some("http://covers.example/red.jpg"), None),
             (Some("//covers.example/red.jpg"), None),
             (Some("https://covers.example/a b.jpg"), None),
+            (Some("https://[covers.example/red.jpg"), None),
+            (Some(&overlong), None),
             (Some(""), None),
             (None, None),
         ] {

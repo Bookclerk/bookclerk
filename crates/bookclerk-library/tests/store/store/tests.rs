@@ -10881,6 +10881,18 @@ async fn a_scan_gives_a_title_its_cover_and_tells_the_library_page_under_every_p
         let red = "https://covers.example/red.jpg";
         let both = |cover: &str| (Some(cover.to_string()), Some(cover.to_string()));
 
+        // Writes every work's page index row, as the consumer of a scan's
+        // events does after it.
+        let index = || async {
+            let works = crate::test_support::uncapped(
+                crate::entities::works::Entity::find().all(store.db()),
+            )
+            .await
+            .unwrap();
+            let ids: Vec<String> = works.into_iter().map(|work| work.id).collect();
+            store.refresh_library_works(&ids).await.unwrap();
+        };
+
         // Held before the store's scans carried covers.
         store
             .upsert_scanned_titles(&[title("B0COVER01", None), title("B0COVER02", Some("  "))])
@@ -10888,6 +10900,8 @@ async fn a_scan_gives_a_title_its_cover_and_tells_the_library_page_under_every_p
             .unwrap();
         assert_eq!(covers("B0COVER01").await, (None, None), "{name}");
         assert_eq!(covers("B0COVER02").await, (None, None), "{name}");
+
+        index().await;
 
         // The next scan fills it, and an open library page hears of it.
         let before = store.browse_revision().await.unwrap();
@@ -10916,6 +10930,25 @@ async fn a_scan_gives_a_title_its_cover_and_tells_the_library_page_under_every_p
             .unwrap();
         assert_eq!(covers("B0COVER02").await, both(red), "{name}");
         assert!(store.browse_revision().await.unwrap() > filled, "{name}");
+
+        // A refresh that fails after the cover is stored is made up for by
+        // an index rebuild: no later scan would see the cover as new.
+        store
+            .upsert_scanned_titles(&[title("B0COVER03", None)])
+            .await
+            .unwrap();
+        index().await;
+        store.finish_library_index_build().await.unwrap();
+        assert!(store.library_index_built().await.unwrap(), "{name}");
+        kit.aim_faults_at(Some("INSERT OR IGNORE INTO library_work_rows"));
+        kit.lock_next_requests(1);
+        store
+            .upsert_scanned_titles(&[title("B0COVER03", Some(red))])
+            .await
+            .unwrap();
+        kit.aim_faults_at(None);
+        assert_eq!(covers("B0COVER03").await, both(red), "{name}");
+        assert!(!store.library_index_built().await.unwrap(), "{name}");
     }
 }
 

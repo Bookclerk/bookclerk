@@ -1444,15 +1444,28 @@ impl LibraryStore {
     /// covered edition as its cover edition (#1050, #1052). Unheld works
     /// have no row a patron sees and are left alone.
     ///
+    /// The covers are stored by now, so a later write of the same ones finds
+    /// nothing to refresh. A failed refresh therefore drops the finished
+    /// index build, and the next heartbeat rebuilds every row.
+    ///
     /// # Errors
     ///
-    /// Returns the read or write error.
+    /// Returns the read or write error when the build could not be dropped
+    /// either.
     pub(crate) async fn refresh_covered_works(&self, edition_ids: &[String]) -> Result<()> {
-        let works = self.held_works_of_editions(edition_ids).await?;
-        if !works.is_empty() {
-            self.refresh_library_works(&works).await?;
-        }
-        Ok(())
+        let refreshed = match self.held_works_of_editions(edition_ids).await {
+            Ok(works) if works.is_empty() => return Ok(()),
+            Ok(works) => self.refresh_library_works(&works).await.map(|_| ()),
+            Err(err) => Err(err),
+        };
+        let Err(err) = refreshed else {
+            return Ok(());
+        };
+        tracing::warn!(
+            error = %err,
+            "library rows of newly covered titles not refreshed; rebuilding the library index"
+        );
+        self.drop_library_index_build().await.map_err(|_| err)
     }
 
     /// Sends one chunk of catalog writes as one atomic host batch.

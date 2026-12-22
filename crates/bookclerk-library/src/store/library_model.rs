@@ -2530,7 +2530,7 @@ impl LibraryStore {
         if let Err(err) = self.refresh_covered_works(&covered).await {
             tracing::warn!(
                 error = %err,
-                "library rows of newly covered titles not refreshed; the next change to each does it"
+                "library rows of newly covered titles not refreshed and no index rebuild queued"
             );
         }
         recorded
