@@ -16,6 +16,7 @@ import {
   escapeHtml,
   inlineLogo,
   jsonLd,
+  parseDocsCommits,
   plainText,
   readState,
   render,
@@ -710,6 +711,56 @@ test("the docs versions follow the releases", () => {
   });
   assert.equal(capped.docsTags.length, 100);
   assert.equal(capped.docsTags[99], "v0.50.0", "the newest tags are kept");
+});
+
+test("the docs commits are read for the versions the site serves", () => {
+  const main = "a".repeat(40);
+  const first = "0123456789abcdef0123456789abcdef01234567";
+  assert.deepEqual(parseDocsCommits(""), []);
+  assert.deepEqual(parseDocsCommits(` main=${main}\n v0.1.0=${first} `), [
+    ["main", main],
+    ["v0.1.0", first],
+  ]);
+  for (const text of [
+    "main",
+    `main=${main.slice(1)}`,
+    `main=${main}0`,
+    `main=${main.toUpperCase()}`,
+    `=${main}`,
+    `../main=${main}`,
+    `release=${main}`,
+    `main=${main}=${main}`,
+    `main=${main} main=${first}`,
+  ]) {
+    assert.throws(() => parseDocsCommits(text), /SITE_DOCS_COMMITS/, text);
+  }
+  assert.deepEqual(readState(PRE).docsCommits, {});
+  assert.deepEqual(readState({ ...PRE, SITE_DOCS_COMMITS: `main=${main}` }).docsCommits, { main });
+  // A commit for a tag the site does not serve docs for is dropped.
+  assert.deepEqual(
+    readState({ ...REL, SITE_DOCS_COMMITS: `v0.1.0=${first} v0.0.9=${main}` }).docsCommits,
+    { "v0.1.0": first },
+  );
+  assert.throws(() => readState({ ...PRE, SITE_DOCS_COMMITS: "main=abc" }), /SITE_DOCS_COMMITS/);
+});
+
+test("the docs shell carries the commits, which do not change its id", () => {
+  const main = "a".repeat(40);
+  const plain = built(REL);
+  const pinned = built({ ...REL, SITE_DOCS_COMMITS: `main=${main}` });
+  const moved = built({ ...REL, SITE_DOCS_COMMITS: `main=${"b".repeat(40)}` });
+  try {
+    assert.deepEqual(plain.shell().commits, {});
+    assert.deepEqual(pinned.shell().commits, { main });
+    // Pages are cached by shell id and commit: a commit that moves must not
+    // drop the pages of the versions whose commit did not.
+    assert.equal(pinned.shell().id, plain.shell().id);
+    assert.equal(moved.shell().id, plain.shell().id);
+  } finally {
+    plain.done();
+    pinned.done();
+    moved.done();
+  }
 });
 
 test("the docs shell has every hole and marker the Worker fills, once", () => {

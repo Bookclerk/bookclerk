@@ -3032,6 +3032,11 @@ fuzzing in `npm test`.
   a docs redirect stays under `/docs`, is slash-free, never repeats the
   request path and takes one hop, docs keys never leave the tree, and
   only a version's own `search-index.json` path names its search index.
+  A `/docs/v/<name>/` path selects the listed version of that name, else a
+  snapshot when the name is 7 to 40 lowercase hex digits, and nothing
+  else; a snapshot's pages stay under its own prefix. The render address
+  the gateway builds for a page (`renderAddress`) reads back to the same
+  path and format (`renderFormat`).
 - **Code-block highlighter** (`highlight` in `tools/site/highlight.ts`)
   colors fenced code from the docs repository. Corpus
   `tools/site/fuzz/highlight/`, fuzzed across its languages. Oracle: an

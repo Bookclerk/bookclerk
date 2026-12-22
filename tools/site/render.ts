@@ -1651,6 +1651,9 @@ function afterTitle(body: string, html: string): string {
   return body.slice(0, at) + html + body.slice(at);
 }
 
+/** How many digits of a commit id pages show. */
+const SHORT_COMMIT = 7;
+
 /**
  * Renders the version picker for one page.
  *
@@ -1658,23 +1661,29 @@ function afterTitle(body: string, html: string): string {
  * @param current - The ref being shown.
  * @param key - Key of the page being shown; the picker links to the
  *   same page in each version.
+ * @param snapshot - The docs repository commit being shown instead of a
+ *   version (default: none). The picker then names the commit and marks no
+ *   version as current.
  * @returns A `<details>` element listing the versions.
  */
 export function versionsHtml(
   versions: readonly DocsVersion[],
   current: string,
   key: string,
+  snapshot: string | null = null,
 ): string {
-  const shown = versions.find((v) => v.ref === current) ?? versions[0];
-  if (shown === undefined) return "";
-  const badge = shown.ref === "main" ? ' <span class="badge unstable-badge">unstable</span>' : "";
+  const shown =
+    snapshot === null ? (versions.find((v) => v.ref === current) ?? versions[0]) : undefined;
+  if (shown === undefined && snapshot === null) return "";
+  const badge = shown?.ref === "main" ? ' <span class="badge unstable-badge">unstable</span>' : "";
+  const label = shown?.label ?? `Commit ${snapshot?.slice(0, SHORT_COMMIT) ?? ""}`;
   const items = versions
     .map((v) => {
-      const mark = v.ref === current ? ' aria-current="true"' : "";
+      const mark = v === shown ? ' aria-current="true"' : "";
       return `<li><a href="${escapeHtml(docUrl(key, v.base))}"${mark}><strong>${escapeHtml(v.label)}</strong><span class="faint">From ${escapeHtml(v.ref)}</span></a></li>`;
     })
     .join("");
-  return `<details class="version-picker"><summary><span class="faint">Version</span> <strong>${escapeHtml(shown.label)}</strong>${badge}</summary><ul>${items}</ul></details>`;
+  return `<details class="version-picker"><summary><span class="faint">Version</span> <strong>${escapeHtml(label)}</strong>${badge}</summary><ul>${items}</ul></details>`;
 }
 
 /** A `%%name%%` hole in the docs shell, filled with an escaped value. */
@@ -1747,6 +1756,12 @@ export interface DocsShell {
   repository: string;
   /** Every docs version the site serves, the default (served at `/docs/`) first. */
   versions: DocsVersion[];
+  /**
+   * The docs repository commit each version stood at when the site was
+   * deployed, full lowercase hex, by the version's ref. A version without an
+   * entry (a build that could not ask the docs repository) is read by its ref.
+   */
+  commits: Readonly<Record<string, string>>;
   /** The sidebar, from the docs the site was built with. */
   nav: NavGroup[];
   /** URL paths of the indexable pages outside /docs/ (build.ts `PAGES`), which the sitemap lists first. */
@@ -1764,7 +1779,11 @@ export interface DocsShell {
  * @param source - The doc's Markdown.
  * @param key - The doc's key (path without `.md`).
  * @param at - The docs version: its ref, its URL prefix and the docs it
- *   holds (null when unknown), the date the page last changed (null when
+ *   holds (null when unknown), the docs repository commit when the page is
+ *   a snapshot asked for by commit rather than a version (its `ref` then
+ *   names the branch the page's source links go to, since a docs commit
+ *   does not say which source commit it was built from), the date the
+ *   page last changed (null when
  *   unknown, which leaves out the "Last updated" line), its generated.json
  *   (null when the version has none or it could not be read, which
  *   renders every page as hand-written), and for a Web API page other
@@ -1780,6 +1799,7 @@ export function renderDocPage(
   at: {
     ref: string;
     base: string;
+    snapshot?: string | null;
     keys?: ReadonlySet<string> | null;
     updated?: PageDate | null;
     generated?: GeneratedManifest | null;
@@ -1809,18 +1829,25 @@ export function renderDocPage(
     sourceUrl === null || sourcePath === null
       ? ""
       : `<a href="${escapeHtml(sourceUrl)}">${escapeHtml(sourcePath)}</a>`;
-  const sourceLink = generated
-    ? `Generated from ${sourceAnchor || "the source"} at ${escapeHtml(at.ref)}`
-    : `Source: ${sourceAnchor} at ${escapeHtml(at.ref)}`;
+  const snapshot = at.snapshot ?? null;
+  const shortCommit = snapshot?.slice(0, SHORT_COMMIT) ?? "";
+  const sourceLink =
+    snapshot !== null
+      ? `Snapshot of the docs at commit <a href="${escapeHtml(`${DOCS_REPOSITORY_URL}/tree/${snapshot}`)}">${escapeHtml(shortCommit)}</a>`
+      : generated
+        ? `Generated from ${sourceAnchor || "the source"} at ${escapeHtml(at.ref)}`
+        : `Source: ${sourceAnchor} at ${escapeHtml(at.ref)}`;
   const issueUrl = `${shell.repository}/issues/new?title=${encodeURIComponent(`Docs: ${doc.title}`)}&body=${encodeURIComponent(`Page: ${shell.origin}${docUrl(key, at.base)}\n\n`)}`;
   const note =
-    at.ref === "main"
-      ? '<span class="doc-note" role="note"><span class="badge unstable-badge">Development</span> These docs follow the development version and change with every merge.</span>'
-      : "";
+    snapshot !== null
+      ? `<span class="doc-note" role="note"><span class="badge unstable-badge">Snapshot</span> This page is the docs as they stood at commit ${escapeHtml(shortCommit)}. <a href="${escapeHtml(docUrl(key, "/docs/"))}">Read the current page</a>.</span>`
+      : at.ref === "main"
+        ? '<span class="doc-note" role="note"><span class="badge unstable-badge">Development</span> These docs follow the development version and change with every merge.</span>'
+        : "";
   const meta = metaHtml(note, at.updated ?? null, markdownUrl);
   const place = navPlace(shell.nav, key);
   const trail = crumbTrail(shell.nav, key, doc.title, manifest);
-  const versions = versionsHtml(shell.versions, at.ref, key);
+  const versions = versionsHtml(shell.versions, at.ref, key, snapshot);
   const nested =
     apiNavNested(key, doc.title, at.base, api, groups) ??
     referenceNavNested(manifest, key, at.base);
@@ -1871,16 +1898,17 @@ export const DOCS_REPOSITORY_URL = "https://github.com/Bookclerk/bookclerk-docs"
  * @param shell - The baked page shell.
  * @param key - The doc's most likely key (path without `.md`), for
  *   the page's own links.
- * @param at - The docs version: its ref and its URL prefix, and the key the
- *   GitHub link names (default: `key`).
+ * @param at - The docs version: its ref (the commit itself for a snapshot
+ *   asked for by commit, which `snapshot` then repeats) and its URL prefix,
+ *   and the key the GitHub link names (default: `key`).
  * @returns The full HTML page and its Markdown version.
  */
 export function renderUnavailablePage(
   shell: DocsShell,
   key: string,
-  at: { ref: string; base: string; githubKey?: string },
+  at: { ref: string; base: string; snapshot?: string | null; githubKey?: string },
 ): RenderedPage {
-  const versions = versionsHtml(shell.versions, at.ref, key);
+  const versions = versionsHtml(shell.versions, at.ref, key, at.snapshot ?? null);
   const home = homeLink(at.base, false);
   const github = `${DOCS_REPOSITORY_URL}/blob/${at.ref}/${at.githubKey ?? key}.md`;
   const all = `${DOCS_REPOSITORY_URL}/tree/${at.ref}`;

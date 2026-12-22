@@ -25,6 +25,13 @@
 //                      docs at /docs/v/<tag>/ and the first is also /docs/.
 //                      A release whose docs are not published yet is left
 //                      out, and with none listed /docs/ stays on main
+//   SITE_DOCS_COMMITS  the bookclerk-docs commit each docs version stood at
+//                      when the deploy started, as whitespace-separated
+//                      `<ref>=<40 hex digits>` pairs for `main` and the
+//                      tags above. The Worker reads and caches a version's
+//                      pages by its commit; a version left out (a fork with
+//                      no docs repository, a local build) is read by its ref
+//                      and cached only briefly
 //   SITE_COMMIT        commit the site is built from (7-40 hex digits)
 //   SITE_BUILT_ON      build date, YYYY-MM-DD (defaults to today, UTC)
 //   SITE_ORIGIN        origin the site is served from, for canonical and
@@ -86,6 +93,8 @@ export interface ReleaseState {
   demoUrl: string | null;
   /** Release tags with published docs, newest first. */
   docsTags: string[];
+  /** The docs repository commit of `main` and of each tag in `docsTags` that the deploy resolved, full lowercase hex, by ref. */
+  docsCommits: Record<string, string>;
   /** The IndexNow key served at `/<key>.txt`, or null for none. */
   indexNowKey: string | null;
 }
@@ -405,6 +414,52 @@ function displayDate(iso: string): string {
   return `${d} ${MONTHS[m - 1]} ${y}`;
 }
 
+/** A full commit id, as SITE_DOCS_COMMITS gives one. */
+const FULL_COMMIT_RE = /^[0-9a-f]{40}$/;
+
+/**
+ * Parses SITE_DOCS_COMMITS: the docs repository commit of each docs version.
+ *
+ * @param text - Whitespace-separated `<ref>=<commit>` pairs.
+ * @returns Each pair, in order.
+ * @throws {Error} When a pair is not `main` or a release tag, `=`, and 40
+ *   lowercase hex digits, or a ref is listed twice.
+ */
+export function parseDocsCommits(text: string): [ref: string, commit: string][] {
+  const pairs: [string, string][] = [];
+  const seen = new Set<string>();
+  for (const pair of text.split(/\s+/).filter((p) => p !== "")) {
+    const eq = pair.indexOf("=");
+    const ref = pair.slice(0, Math.max(eq, 0));
+    const commit = pair.slice(eq + 1);
+    if (eq < 0 || (ref !== "main" && !TAG_RE.test(ref)) || !FULL_COMMIT_RE.test(commit)) {
+      throw new Error(
+        `SITE_DOCS_COMMITS must hold pairs like main=<40 hex digits>, got ${JSON.stringify(pair)}`,
+      );
+    }
+    if (seen.has(ref)) throw new Error(`SITE_DOCS_COMMITS lists ${ref} twice`);
+    seen.add(ref);
+    pairs.push([ref, commit]);
+  }
+  return pairs;
+}
+
+/**
+ * Keeps the commits of the docs versions the site serves.
+ *
+ * @param pinned - Every pair SITE_DOCS_COMMITS listed.
+ * @param docsTags - The release tags the site serves docs for.
+ * @returns The commits of `main` and of those tags, by ref; a pair for any
+ *   other ref is dropped.
+ */
+function docsCommitsOf(
+  pinned: readonly (readonly [ref: string, commit: string])[],
+  docsTags: readonly string[],
+): Record<string, string> {
+  const served = new Set(["main", ...docsTags]);
+  return Object.fromEntries(pinned.filter(([ref]) => served.has(ref)));
+}
+
 /**
  * Validates the release state from the environment.
  *
@@ -425,6 +480,7 @@ export function readState(env: BuildEnv): ReleaseState {
   const listed = (env["SITE_DOCS_VERSIONS"] ?? "").split(/\s+/).filter((t) => t !== "");
   const demoUrl = (env["SITE_DEMO_URL"] ?? "").trim() || null;
   const indexNowKey = (env["SITE_INDEXNOW_KEY"] ?? "").trim() || null;
+  const pinned = parseDocsCommits(env["SITE_DOCS_COMMITS"] ?? "");
 
   if (!COMMIT_RE.test(commit)) {
     throw new Error(`SITE_COMMIT must be 7-40 lowercase hex digits, got ${JSON.stringify(commit)}`);
@@ -451,7 +507,16 @@ export function readState(env: BuildEnv): ReleaseState {
   }
   if (tag === "") {
     if (listed.length > 0) throw new Error("SITE_DOCS_VERSIONS is set but SITE_RELEASE_TAG is not");
-    return { release: null, commit, builtOn, origin, demoUrl, docsTags: [], indexNowKey };
+    return {
+      release: null,
+      commit,
+      builtOn,
+      origin,
+      demoUrl,
+      docsTags: [],
+      docsCommits: docsCommitsOf(pinned, []),
+      indexNowKey,
+    };
   }
   if (!TAG_RE.test(tag)) {
     throw new Error(`SITE_RELEASE_TAG must look like v1.2.3, got ${JSON.stringify(tag)}`);
@@ -463,7 +528,16 @@ export function readState(env: BuildEnv): ReleaseState {
   }
   // The picker keeps the newest MAX_DOCS_VERSIONS tags; older ones drop off.
   const docsTags = [...new Set(listed)].slice(0, MAX_DOCS_VERSIONS);
-  return { release: { tag, date }, commit, builtOn, origin, demoUrl, docsTags, indexNowKey };
+  return {
+    release: { tag, date },
+    commit,
+    builtOn,
+    origin,
+    demoUrl,
+    docsTags,
+    docsCommits: docsCommitsOf(pinned, docsTags),
+    indexNowKey,
+  };
 }
 
 /**
@@ -794,6 +868,8 @@ function homeJsonLd(context: SiteContext, facts: HomeFacts): object {
  * @param partials - Partial templates by name.
  * @param rendered - The local docs, for the sidebar.
  * @param versions - The docs versions served.
+ * @param commits - The docs repository commit of each version whose commit
+ *   the deploy resolved, by ref.
  * @returns The shell.
  * @throws {Error} When the rendered template has a hole or marker render.ts
  *   does not fill, or lacks one it does.
@@ -803,6 +879,7 @@ export function buildDocsShell(
   partials: Readonly<Record<string, string>>,
   rendered: RenderedDocs,
   versions: DocsVersion[],
+  commits: Readonly<Record<string, string>>,
 ): DocsShell {
   const template = readFileSync(join(HERE, "src", "doc.html"), "utf8");
   const hole = (name: string): string => `%%${name}%%`;
@@ -859,7 +936,10 @@ export function buildDocsShell(
   for (const name of RENDER_LIBRARIES)
     hash.update(readFileSync(join(HERE, "node_modules", name, "package.json")));
   const id = hash.digest("hex").slice(0, 16);
-  return { id, ...shell };
+  // The commits stay out of the id: pages are cached by their version's
+  // commit as well, so a commit that moves (main's, on every docs publish)
+  // must not drop the pages of the versions that did not.
+  return { id, ...shell, commits };
 }
 
 /**
@@ -1127,7 +1207,9 @@ export function build(
   mkdirSync(dirname(shellFile), { recursive: true });
   writeFileSync(
     shellFile,
-    JSON.stringify(buildDocsShell(context, partials, rendered, docsVersions(state))),
+    JSON.stringify(
+      buildDocsShell(context, partials, rendered, docsVersions(state), state.docsCommits),
+    ),
   );
   writeCrawlerFiles(context, indexable, outDir);
   if (facts === null) throw new Error("PAGES has no home page");

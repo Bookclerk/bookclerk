@@ -5,12 +5,19 @@
 #
 # Runs when the site, the docs or the brand assets change on main, when a
 # release is published (the site shows the newest release and drops its
-# pre-release notices), when docs-publish has tagged a release's docs in
-# bookclerk-docs (the release joins the docs version picker), and by hand.
+# pre-release notices), after every docs-publish run (the published docs
+# appear, and a release's docs join the version picker), and by hand.
 # /docs/ shows the newest release whose docs are published, else main;
 # /docs/v/<ref>/ shows main and every other published release. The docs themselves
 # are not deployed: the build reads docs/ only for the sidebar, sitemap.xml
 # and llms.txt.
+#
+# Each deploy bakes the bookclerk-docs commit of main and of every release's
+# docs into the Worker, which reads and caches each version's pages by that
+# commit. Pages are never cleared from the cache: a docs publish moves
+# main's commit, the deploy that follows it bakes the new one, and the
+# Worker then asks for the pages under it (tools/site/README.md, "Caching").
+# So the site shows published docs only once this workflow has run again.
 #
 # GitHub repository secrets:
 #   CLOUDFLARE_API_TOKEN   scoped to the Worker `bookclerk-site` (Workers,
@@ -54,8 +61,9 @@ on:
       - ".github/workflows/site-deploy.yml"
   release:
     types: [published]
-  # docs-publish tags a release's docs after the release event, usually after
-  # this workflow has run for it; redeploy then so the release's docs appear.
+  # The Worker serves the docs commit baked at deploy, so every docs publish
+  # needs a redeploy to show. A release's docs are also tagged after the
+  # release event, usually after this workflow has run for it.
   workflow_run:
     workflows: [docs-publish]
     types: [completed]
@@ -72,11 +80,10 @@ concurrency:
 
 jobs:
   deploy:
-    # Of docs-publish runs, only a successful release publish changes the
-    # docs versions; main's publishes need no redeploy.
+    # A docs-publish run that failed published nothing to show.
     if: >-
       github.event_name != 'workflow_run' ||
-      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'release')
+      github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -160,12 +167,41 @@ jobs:
             fi
           done
           docs_tag="${tags%% *}"
+          # The docs repository commit each version stands at now, which the
+          # Worker reads and caches the version's pages by. A docs repository
+          # that is missing (404), empty (409) or without a main branch (422),
+          # as in a fork that never published, leaves main out, and the
+          # Worker then reads it by branch; any other
+          # failure stops the deploy rather than quietly serving docs that
+          # fall behind. build.ts checks each pair's shape again.
+          commit_re='^[0-9a-f]{40}$'
+          commits=""
+          refs="heads/main"
+          for t in $tags; do
+            refs+=" tags/${t}"
+          done
+          for ref in $refs; do
+            if sha=$(gh api "repos/${DOCS_REPO}/commits/${ref}" --jq '.sha' 2>gh-err.txt); then
+              if [[ ! "$sha" =~ $commit_re ]]; then
+                echo "::error::Unexpected commit for ${ref} in ${DOCS_REPO}: $sha"
+                exit 1
+              fi
+              commits+="${ref#*/}=${sha} "
+            elif [[ "$ref" == heads/main ]] && grep -Eq 'HTTP (404|409|422)' gh-err.txt; then
+              echo "::warning::${DOCS_REPO} has no main branch; the site reads its docs by branch"
+            else
+              cat gh-err.txt >&2
+              exit 1
+            fi
+          done
           echo "Release: ${tag:-none}; docs versions: ${tags:-none}"
+          echo "Docs commits: ${commits:-none}"
           {
             echo "tag=${tag}"
             echo "date=${date}"
             echo "tags=${tags}"
             echo "docs_tag=${docs_tag}"
+            echo "commits=${commits}"
           } >> "$GITHUB_OUTPUT"
 
       # Once a release's docs are published the sidebar, sitemap and llms.txt
@@ -194,6 +230,7 @@ jobs:
           SITE_RELEASE_TAG: ${{ steps.release.outputs.tag }}
           SITE_RELEASE_DATE: ${{ steps.release.outputs.date }}
           SITE_DOCS_VERSIONS: ${{ steps.release.outputs.tags }}
+          SITE_DOCS_COMMITS: ${{ steps.release.outputs.commits }}
           SITE_ORIGIN: https://${{ vars.DOMAIN || 'bookclerk.app' }}
           SITE_INDEXNOW_KEY: ${{ vars.INDEXNOW_KEY }}
           DOMAIN: ${{ vars.DOMAIN }}
