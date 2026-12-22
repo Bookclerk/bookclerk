@@ -1019,9 +1019,10 @@ async webhookRequest(request: IncomingWebhookRequest): Promise<Response> {
   outside these rules gets the sender a bare 503, and the reason goes to
   the log.
 - **Repeats.** The host doesn't remember these requests. A sender that
-  retries, or anyone replaying a captured request within the timestamp
-  tolerance, reaches the plugin again, so a plugin whose work must happen
-  once keeps the sender's request id in `KV` or its database.
+  retries reaches the plugin again. So does anyone replaying a captured
+  request: within the tolerance for a rule with a `timestamp_header`, at
+  any time for one without. A plugin whose work must happen once keeps the
+  sender's request id in `KV` or its database.
 
 > [!NOTE]
 > The route takes requests on a node that runs the instance. In a library
