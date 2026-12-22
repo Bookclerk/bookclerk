@@ -340,16 +340,22 @@ async fn kept_profile(
     let wished = wish_texts(library, &ids).await?;
     let mut titles = HashMap::with_capacity(works.len());
     let mut genres = HashMap::with_capacity(works.len());
+    let mut narrowest = HashMap::with_capacity(works.len());
     for (id, work) in works {
         // Read as the profile was named: a work only a wish names
         // carries the wish's genres.
-        let keys = bookclerk_discover::AxisBook::of_wished(&work, wished.get(&id), 1.0)
-            .genres
-            .as_deref()
-            .map(bookclerk_discover::genre_paths)
-            .unwrap_or_default();
+        let line = bookclerk_discover::AxisBook::of_wished(&work, wished.get(&id), 1.0).genres;
+        let line = line.as_deref().unwrap_or_default();
+        let keys = bookclerk_discover::genre_paths(line);
         if !keys.is_empty() {
             genres.insert(id.clone(), keys);
+            narrowest.insert(
+                id.clone(),
+                bookclerk_discover::narrowest_genres(line)
+                    .iter()
+                    .map(bookclerk_discover::GenreRung::path)
+                    .collect(),
+            );
         }
         titles.insert(id, work.title);
     }
@@ -360,6 +366,7 @@ async fn kept_profile(
         profile,
         titles,
         genres,
+        narrowest,
         taste_parts: std::sync::OnceLock::new(),
     });
     cache.put(Arc::clone(&kept)).await;
@@ -998,24 +1005,6 @@ fn closest(positions: &[f64]) -> f64 {
         .clamp(0.0, 1.0)
 }
 
-/// The narrowest of a work's genre paths ([`bookclerk_discover::genre_paths`]):
-/// those whose key is above no other of them. What a radar matches a
-/// book's own narrowest genres by.
-fn narrowest_paths(paths: &[String]) -> Vec<String> {
-    let parent = |path: &str| path.rsplit_once(" > ").map(|(above, _)| above.to_string());
-    let key = |path: &str| {
-        path.rsplit_once(" > ")
-            .map_or(path, |(_, key)| key)
-            .to_string()
-    };
-    let parents: HashSet<String> = paths.iter().filter_map(|path| parent(path)).collect();
-    paths
-        .iter()
-        .filter(|path| !parents.contains(&key(path)))
-        .cloned()
-        .collect()
-}
-
 /// The weight of works carrying each genre path: in each of a profile's
 /// interests and in the whole taste (each work once), with the totals,
 /// read once so a work's genre lift is a lookup.
@@ -1162,11 +1151,7 @@ fn taste_parts(kept: &KeptProfile) -> Vec<f64> {
         let Some(own) = unit(vector) else {
             continue;
         };
-        let paths = kept
-            .genres
-            .get(id)
-            .map(|paths| narrowest_paths(paths))
-            .unwrap_or_default();
+        let paths: &[String] = kept.narrowest.get(id).map_or(&[], Vec::as_slice);
         let shares: Vec<f64> = profile
             .axes
             .iter()
@@ -1190,7 +1175,7 @@ fn taste_parts(kept: &KeptProfile) -> Vec<f64> {
                 };
                 spread(blended(
                     scale.position(closeness),
-                    genres.carried(at, &paths),
+                    genres.carried(at, paths),
                 ))
             })
             .collect();
@@ -2662,17 +2647,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_works_narrowest_paths_are_those_above_no_other() {
-        let paths = bookclerk_discover::genre_paths(
-            "Science Fiction & Fantasy > Science Fiction > Space Opera; \
-             Science Fiction & Fantasy > Fantasy > Epic",
-        );
-        let mut narrowest = narrowest_paths(&paths);
-        narrowest.sort();
-        assert_eq!(
-            narrowest,
-            ["fantasy > epic", "science fiction > space opera"]
-        );
+    fn a_works_position_blends_spreads_and_comes_closest() {
         assert!((blended(0.3, 1.0) - 0.8).abs() < 1e-6);
         assert!((blended(0.9, 1.0) - 1.0).abs() < 1e-6);
         assert!(blended(-0.8, 0.5).abs() < 1e-6);
@@ -2837,6 +2812,7 @@ pub(crate) mod tests {
             matrix: Arc::clone(&matrix),
             titles: kept.titles.clone(),
             genres: kept.genres.clone(),
+            narrowest: kept.narrowest.clone(),
             profile: wished,
             taste_parts: std::sync::OnceLock::new(),
         };
@@ -3103,6 +3079,7 @@ pub(crate) mod tests {
             profile: dragon_profile(&space, "Fantasy", ["a", "b"]),
             titles: HashMap::new(),
             genres: HashMap::new(),
+            narrowest: HashMap::new(),
             taste_parts: std::sync::OnceLock::new(),
         });
         let near = dragons.fit(&space, &[1.0, 0.0, 0.5]).unwrap();

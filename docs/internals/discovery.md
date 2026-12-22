@@ -1948,7 +1948,8 @@ books and wishes, not a guess at whether they would enjoy it.
 **Drawing.** The book's filled shape is drawn by `book_share` and the
 taste's dashed outline by `share`, on one scale from 0 at the centre to
 the larger of 1 and the largest of either at the rim, so where the book
-reaches past the outline it is more of that part than the taste is.
+reaches past the outline it is more of that part than the taste is. A taste of one or two axes draws the same two values on the same
+scale as a bar and a mark on a row each.
 The overall closeness is said in words under the chart. Each axis answers a pointer, focus
 or tap over its whole wedge, out to the chart's edge, so an axis near
 the centre is as easy to reach as one at the rim. The axis names are drawn outside the

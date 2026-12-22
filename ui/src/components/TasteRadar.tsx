@@ -480,11 +480,14 @@ export interface TasteAxisRowsProps {
 
 /**
  * A taste of one or two axes, which make no shape on a radar: a tile for
- * each axis with a bar that fills as the book lands closer to that group,
- * empty at a fit of 0, and a mark where the axis's weight in the taste
- * sits.
+ * each axis with a bar for how much of the book falls in that group
+ * (`book_share`) and a mark for how much of the taste does (`share`), on
+ * one scale as the radar draws them: the larger of 1 and the largest of
+ * either at the full width.
  */
 export function TasteAxisRows({ axes }: TasteAxisRowsProps) {
+  const top = Math.max(1, ...axes.map((axis) => Math.max(axis.book_share, axis.share)));
+  const width = (value: number) => `${Math.round(clamp(value / top) * 100)}%`;
   return (
     <div className="space-y-2">
       <ul className="grid gap-2 sm:grid-cols-2">
@@ -498,11 +501,11 @@ export function TasteAxisRows({ axes }: TasteAxisRowsProps) {
             <div className="relative mt-2 h-1.5 rounded-full bg-ink/10" aria-hidden="true">
               <div
                 className="h-full rounded-full bg-teal"
-                style={{ width: `${Math.round(clamp(axis.score) * 100)}%` }}
+                style={{ width: width(axis.book_share) }}
               />
               <div
                 className="absolute -top-0.5 h-2.5 w-0.5 -translate-x-1/2 rounded-full bg-ink/50"
-                style={{ left: `${Math.round(clamp(axis.share) * 100)}%` }}
+                style={{ left: width(axis.share) }}
               />
             </div>
           </li>
