@@ -1222,8 +1222,10 @@ read with the genres, series and description its wish holds.
 No two axes of a taste share a name.
 
 **Mixed axes.** An axis of at least 12 works named by a broad rung of
-a store's ladder, the top one or the one just under it ("Mystery,
-Thriller & Suspense", "Thriller & Suspense", "Science Fiction"), holds
+a store's ladder, the top one or the one just under it in at least
+half of the ladders that name it ("Mystery, Thriller & Suspense",
+"Thriller & Suspense", "Science Fiction"; one store filing it deeper
+does not make it narrow), holds
 several kinds the store shelves together, such as military thrillers,
 detective mysteries and westerns, none of which covers enough of it to
 name it. Such an axis is split in two by meaning (k-means from its
@@ -1232,7 +1234,8 @@ taken out), and the split is kept when each half has at least 5 works
 and both are named, beside the other axes, by a genre or series other
 than each other's and a work's title. One half may keep the old name:
 a "Thriller & Suspense" of spy thrillers and detective mysteries keeps
-the spy thrillers and names the rest "Mystery". One split per axis; the axes are then ordered by weight again, heaviest
+the spy thrillers and names the rest "Mystery". A split refused is
+logged at debug level with why. One split per axis; the axes are then ordered by weight again, heaviest
 first.
 
 A phrase or genre label written all in lower case or all in capitals is
@@ -1846,9 +1849,11 @@ interest the book ranks by is the exception: it is always a spoke, so
 `ranked_by` always names one. When no spoke is left (every interest is
 named after a work the caller has not finished or rated, and the book
 ranks by none and names no genre) the answer is `no_taste`.
-Every spoke's share is of the heaviest group's weight, at most 1; a
-genre spoke's leaves the book itself out, so it can differ between
-books of one genre. The web app
+Every spoke's share is against the heaviest interest's part of the
+taste (below), which is 1; a genre spoke's leaves the book itself out,
+so it can differ between books of one genre. A genre the book has is not
+drawn as a spoke of its own where an interest drawn already carries its
+name. The web app
 draws three or more axes as a radar and one or two as a row each, and
 marks a spoke shown because the book is near it and a spoke that is a
 genre of the book.
@@ -1902,21 +1907,25 @@ On the radar the share counts each of the viewer's works the way the
 book is counted: a work is shared out over the interests by where it
 sits on each (its position without its own part of its axis, lifted by
 half the share of the interest that carries its narrowest genres, from
-0 to 1, over the sum across the interests), and an interest's part is
-the sum by the works' weights. The share is the square root of that
-part over the heaviest broad group's. It is worked out once for each
+0 to 1, cubed so the interests a work is nearest hold most of it, over
+the sum across the interests), and an interest's part is the sum by the
+works' weights. The share is the square root of that part over the
+heaviest interest's, so the heaviest interest is 1. It is worked out once for each
 profile and kept with it in memory. The web app words it ("one of the
 strongest parts of your taste"), so a few heavy wishes do not read as
 outweighing a shelf of books.
 
 **Book share.** `book_share` is the book measured the same way: shared
 out over the viewer's interests by where it sits on each (with the
-genre lift), with each genre spoke a full part, and its part on the
-spoke scaled as the taste's are (over the heaviest group's part of the
-whole taste, square root). The two compare directly: a book that is
-all of one interest reaches past a taste that is partly of it, and a
-book that fits nothing is 0 on every interest spoke. It is not capped
-at 1.
+genre lift, cubed), with each genre spoke a full part, and its part on
+the spoke scaled as the taste's are (over the heaviest interest's part
+of the whole taste, square root). The whole shape is then drawn only as
+far out as the book comes to the taste: times its highest lifted
+position, from 0 to 1, so a book unlike every interest draws small
+whatever its mix, while one as close as an interest's own works keeps
+its whole shape. The two compare directly: a book that is all of one
+interest reaches past a taste that is partly of it, and a book that
+fits nothing is 0 on every spoke. It is not capped at 1.
 
 **Confidence.** Each axis also carries its confidence,
 `ProfileAxis::confidence()`: `n / (n + 2)` for its works counted by

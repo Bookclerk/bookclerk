@@ -4640,9 +4640,9 @@ export interface TasteRadarAxis {
   strength: number;
   /**
    * How much of the viewer's taste the spoke carries: the square root of
-   * the interest's part of the taste over the heaviest broad group's (the
-   * heaviest interest's when the taste has none), each of the viewer's
-   * works shared out over the interests as the book is for `book_share`.
+   * the interest's part of the taste over the heaviest interest's (so the
+   * heaviest is 1), each of the viewer's works shared out over the
+   * interests as the book is for `book_share`.
    * It grows with the spoke's books, where `strength` is how much each
    * weighs on average; the radar draws the taste's shape from it.
    */
@@ -4651,7 +4651,8 @@ export interface TasteRadarAxis {
    * How much of the book the spoke carries, on the same scale as `share`
    * so the two compare directly: the book shared out over the viewer's
    * interests by how well it fits each and over its genre spokes, scaled
-   * as the taste's parts are. Not capped at 1: a book that is all of one
+   * as the taste's parts are, then times how near the book comes to the
+   * taste at all, so a book unlike it draws small. Not capped at 1: a book that is all of one
    * interest reaches past a taste that is partly of it. The radar draws
    * the book's shape from it.
    */

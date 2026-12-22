@@ -933,6 +933,21 @@ fn genre_ladders(genres: &str) -> Vec<Vec<(String, String)>> {
         .collect()
 }
 
+/// How deep `key` sits in each of a work's ladders that name it: the
+/// number of rungs naming a genre above it there (0 at the top), one per
+/// such ladder, in the order the line names them.
+///
+/// # Arguments
+///
+/// * `genres` - The work's genre line, as [`genre_rungs`] reads it.
+/// * `key` - A lowercase genre key.
+pub(crate) fn rung_depths(genres: &str, key: &str) -> Vec<usize> {
+    genre_ladders(genres)
+        .iter()
+        .filter_map(|ladder| ladder.iter().position(|(_, rung)| rung == key))
+        .collect()
+}
+
 /// A rung's place in its ladder, as genres are matched: the key of the
 /// kept rung above it, " > ", then its own key; its key alone at the top.
 /// "Adventure" under Science Fiction is not "Adventure" under Westerns.

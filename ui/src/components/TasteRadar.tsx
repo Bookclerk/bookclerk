@@ -133,7 +133,8 @@ function nearestHeading(axis: TasteRadarAxis): string {
  * Says in words how much an axis weighs in the viewer's taste: a property
  * of the taste, never of the book.
  *
- * @param share - How much of the taste the axis carries, 0 to 1.
+ * @param share - How much of the taste the axis carries, against the heaviest
+ *   interest (1).
  * @returns A sentence such as "One of the strongest parts of your taste".
  */
 function weighs(share: number): string {
@@ -390,7 +391,7 @@ function Legend() {
         <svg width="18" height="8" aria-hidden="true">
           <rect x="1" y="1" width="16" height="6" className="fill-teal/25 stroke-teal" />
         </svg>
-        How well this book fits each part
+        How much of this book falls in each part
       </li>
       <li className="flex items-center gap-2">
         <svg width="18" height="8" aria-hidden="true">
@@ -404,7 +405,7 @@ function Legend() {
             strokeDasharray="4 3"
           />
         </svg>
-        How much each part weighs in your taste
+        How much of your taste falls in each part
       </li>
     </ul>
   );
@@ -418,13 +419,13 @@ function RowsLegend() {
         <svg width="18" height="8" aria-hidden="true">
           <rect x="1" y="2" width="16" height="4" rx="2" className="fill-teal" />
         </svg>
-        How well this book fits each part
+        How much of this book falls in each part
       </li>
       <li className="flex items-center gap-2">
         <svg width="18" height="10" aria-hidden="true">
           <rect x="8" y="0" width="2" height="10" rx="1" className="fill-ink/50" />
         </svg>
-        How much each part weighs in your taste
+        How much of your taste falls in each part
       </li>
     </ul>
   );

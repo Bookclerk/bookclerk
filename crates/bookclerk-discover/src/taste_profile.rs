@@ -57,8 +57,9 @@ pub const MAX_PROFILE_SEEDS: usize = 10_000;
 /// by the top rung of a store's ladder is split in two where each half
 /// is named by something narrower. 7: so is one named by the rung just
 /// under the top, and a half may keep the old name when the other half
-/// is named apart from it.
-const PROFILE_GROUPING: u32 = 7;
+/// is named apart from it. 8: a rung counts as broad by where most of
+/// the ladders naming it file it, not by the deepest one.
+const PROFILE_GROUPING: u32 = 8;
 
 /// Format of the stored profile this release writes and reads. A profile
 /// of another format does not decode and the taste is built again.
@@ -2165,12 +2166,18 @@ fn split_mixed(
         if groups[at].len() < MIXED_MIN_WORKS || !names_broad_rung(name, &groups[at], books) {
             continue;
         }
+        let works = groups[at].len();
         let vectors: Vec<&[f32]> = groups[at]
             .iter()
             .map(|m| seeds[*m].vector.as_slice())
             .collect();
         let weights: Vec<f64> = groups[at].iter().map(|m| seeds[*m].weight).collect();
         let Some(halves) = crate::taste_interests::split_in_two(&vectors, &weights) else {
+            tracing::debug!(
+                name,
+                works,
+                "a broad interest has no two halves to split into"
+            );
             continue;
         };
         let (first, second): (Vec<usize>, Vec<usize>) = {
@@ -2185,6 +2192,13 @@ fn split_mixed(
             parts
         };
         if first.len() < MIXED_MIN_HALF || second.len() < MIXED_MIN_HALF {
+            tracing::debug!(
+                name,
+                works,
+                first = first.len(),
+                second = second.len(),
+                "a broad interest's halves are too small to split"
+            );
             continue;
         }
         let mut tried = groups.clone();
@@ -2197,6 +2211,14 @@ fn split_mixed(
         let named = |half: &String| !half.starts_with("Like ");
         if named(one) && named(other) && one != other {
             groups = tried;
+        } else {
+            tracing::debug!(
+                name,
+                works,
+                one = one.as_str(),
+                other = other.as_str(),
+                "a broad interest's halves are not named apart"
+            );
         }
     }
     // Heaviest first again, as grouping leaves them: a half pushed to the
@@ -2213,22 +2235,23 @@ fn split_mixed(
 }
 
 /// Whether `name` is a broad genre of the ladders `members` file it in:
-/// at most one rung that names a genre sits above it in any of them (the
-/// top of a ladder, or the shelf just under it).
+/// in at least half of the ladders that name it, at most one rung that
+/// names a genre sits above it (the top of a ladder, or the shelf just
+/// under it). One store that files it deeper does not make it narrow.
 fn names_broad_rung(name: &str, members: &[usize], books: &[AxisBook]) -> bool {
     let key = name.to_lowercase();
-    let mut found = false;
+    let (mut broad, mut ladders) = (0_usize, 0_usize);
     for book in members.iter().filter_map(|m| books.get(*m)) {
-        for rung in crate::taste_axes::genre_rungs(book.genres.as_deref().unwrap_or_default()) {
-            if rung.key == key {
-                if rung.above.len() > 1 {
-                    return false;
-                }
-                found = true;
+        for depth in
+            crate::taste_axes::rung_depths(book.genres.as_deref().unwrap_or_default(), &key)
+        {
+            ladders += 1;
+            if depth <= 1 {
+                broad += 1;
             }
         }
     }
-    found
+    ladders > 0 && broad * 2 >= ladders
 }
 
 /// [`profile_of_groups`] with each axis's scale ending at `floor`
@@ -2584,12 +2607,24 @@ mod tests {
         assert!(!names_broad_rung("Traditional Detectives", &all, &books));
         // A name no member's ladder holds is no genre of theirs.
         assert!(!names_broad_rung("Space Opera", &all, &books));
-        // Two rungs above it in any ladder make it narrow.
+        // Two rungs above it in every ladder make it narrow; one ladder
+        // filing it deeper than the others does not.
         let deep = [book(
             "Mystery, Thriller & Suspense > Thriller & Suspense > Military; \
              Mystery, Thriller & Suspense > Mystery > Thriller & Suspense > Military",
         )];
         assert!(!names_broad_rung("Military", &[0], &deep));
+        assert!(names_broad_rung("Thriller & Suspense", &[0], &deep));
+        let deeper = [
+            book("Science Fiction & Fantasy > Science Fiction > Thriller & Suspense"),
+            book("Science Fiction & Fantasy > Science Fiction > Thriller & Suspense"),
+            book("Mystery, Thriller & Suspense > Thriller & Suspense"),
+        ];
+        assert!(!names_broad_rung(
+            "Thriller & Suspense",
+            &[0, 1, 2],
+            &deeper
+        ));
     }
 
     #[test]

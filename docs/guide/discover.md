@@ -119,12 +119,12 @@ Open a book on Discover, the wishlist or the library and its details show
 taste. Bookclerk groups the books you finish, rate and own with the books
 you wish for by what they are about, and names each group by what its
 books share: a genre, a series, or a phrase from their descriptions. The
-filled shape reaches further along a spoke the closer the book lands to
-that group, and sits at the centre where nothing in common was found.
-
-The dashed outline shows how much each group weighs in your taste. It
-belongs to you, not to the book: a book does not have to fill it to be a
-good match, and the gap between the two shapes is not a score.
+filled shape shows how much of the book falls in each group, and the
+dashed outline how much of your taste does, on the same scale. Where the
+book reaches past the outline it is more of that group than your taste
+is. A book unlike all of your groups draws small, and one with nothing
+in common sits at the centre. The gap between the two shapes is not a
+score.
 
 Point at a spoke, or tap it, to see how close the book is and which of
 your books and wishes it is nearest to. With a keyboard, move between
