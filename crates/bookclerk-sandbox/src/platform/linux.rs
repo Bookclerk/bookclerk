@@ -8,8 +8,8 @@
 use std::path::Path;
 
 use landlock::{
-    path_beneath_rules, Access, AccessFs, AccessNet, CompatLevel, Compatible, NetPort,
-    RestrictionStatus, Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetStatus, Scope, ABI,
+    path_beneath_rules, Access, AccessFs, AccessNet, CompatLevel, Compatible, RestrictionStatus,
+    Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetStatus, Scope, ABI,
 };
 use seccompiler::{
     BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
@@ -731,7 +731,7 @@ fn combine_network_status(net: NetPolicy, from_landlock: LayerStatus) -> LayerSt
     match net {
         NetPolicy::Full => LayerStatus::NotRequested,
         NetPolicy::Deny | NetPolicy::LocalIpc => LayerStatus::Enforced,
-        NetPolicy::Outbound | NetPolicy::OutboundListen => from_landlock,
+        NetPolicy::Outbound => from_landlock,
     }
 }
 
@@ -741,7 +741,7 @@ fn combine_network_status(net: NetPolicy, from_landlock: LayerStatus) -> LayerSt
 /// Landlock's rather than the policy's. `Full` asks for no restriction and `Deny`
 /// is carried by refusing sockets outright, so neither needs a bind rule.
 fn restricts_bind(net: NetPolicy) -> bool {
-    matches!(net, NetPolicy::Outbound | NetPolicy::OutboundListen)
+    matches!(net, NetPolicy::Outbound)
 }
 
 /// Apply the Landlock ruleset.
@@ -757,7 +757,7 @@ fn apply_landlock(
     let abi = VETTED_ABI;
 
     // Landlock can restrict binding but not connecting-in-general, so it covers
-    // the two outbound policies. `Deny` is enforced by seccomp instead, because
+    // `Outbound`. `Deny` is enforced by seccomp instead, because
     // it must also cover UDP and raw sockets.
     let restrict_bind = restricts_bind(policy.net_policy());
 
@@ -778,12 +778,8 @@ fn apply_landlock(
         let mut created = ruleset.create()?;
         created = created.add_rules(path_beneath_rules(reads, AccessFs::from_read(abi)))?;
         created = created.add_rules(path_beneath_rules(writes, AccessFs::from_all(abi)))?;
-        // Port 0 is the ABI's spelling for "whatever the kernel hands out from
-        // `ip_local_port_range`". Adding it is what separates `OutboundListen`
-        // from `Outbound`, which adds no rule and so refuses every bind.
-        if policy.net_policy() == NetPolicy::OutboundListen {
-            created = created.add_rule(NetPort::new(0, AccessNet::BindTcp))?;
-        }
+        // `BindTcp` is handled above but no port rule is ever added, so an
+        // `Outbound` process is refused every bind.
         created.restrict_self()
     })()
     .map_err(|err| SandboxError::backend(policy.label(), err))?;
@@ -803,10 +799,8 @@ fn apply_landlock(
 
     let network = match (policy.net_policy(), &filesystem) {
         (NetPolicy::Full | NetPolicy::Deny | NetPolicy::LocalIpc, _) => LayerStatus::NotRequested,
-        (NetPolicy::Outbound | NetPolicy::OutboundListen, LayerStatus::Enforced) => {
-            LayerStatus::Enforced
-        }
-        (NetPolicy::Outbound | NetPolicy::OutboundListen, _) => LayerStatus::Unsupported(
+        (NetPolicy::Outbound, LayerStatus::Enforced) => LayerStatus::Enforced,
+        (NetPolicy::Outbound, _) => LayerStatus::Unsupported(
             "landlock could not restrict TCP bind; inbound listeners are not blocked".to_string(),
         ),
     };
@@ -988,25 +982,10 @@ mod tests {
         );
     }
 
-    /// `OutboundListen` is still a bind restriction, so it reports whatever
-    /// Landlock managed rather than falling through to "not requested".
     #[test]
-    fn outbound_listen_reports_what_landlock_managed() {
-        assert_eq!(
-            combine_network_status(NetPolicy::OutboundListen, LayerStatus::Enforced),
-            LayerStatus::Enforced
-        );
-        let unsupported = LayerStatus::Unsupported("no bind restriction".into());
-        assert_eq!(
-            combine_network_status(NetPolicy::OutboundListen, unsupported.clone()),
-            unsupported
-        );
-    }
-
-    #[test]
-    fn only_the_outbound_policies_add_bind_rules() {
+    fn only_the_outbound_policy_restricts_bind() {
         assert!(restricts_bind(NetPolicy::Outbound));
-        assert!(restricts_bind(NetPolicy::OutboundListen));
+        assert!(!restricts_bind(NetPolicy::LocalIpc));
         assert!(!restricts_bind(NetPolicy::Deny));
         assert!(!restricts_bind(NetPolicy::Full));
     }

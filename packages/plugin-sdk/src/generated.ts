@@ -2967,8 +2967,8 @@ export interface LoginParams {
    */
   callbackPublicBase?: string;
   /**
-   * When true, use external / paste-redirect OAuth instead of a local
-   * callback server.
+   * When true, the operator pastes the store's redirect URL back instead of
+   * the host serving the sign-in.
    */
   external: boolean;
   /**
@@ -2979,7 +2979,7 @@ export interface LoginParams {
   /** Prefer QR output when the guest supports it. */
   showQr: boolean;
   /**
-   * Seconds to wait for OAuth callback capture; guest default when 0.
+   * Seconds a browser sign-in may take to complete; guest default when 0.
    * Omitted when absent (wire zero value).
    */
   timeoutSecs?: number;

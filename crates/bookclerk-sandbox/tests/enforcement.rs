@@ -94,7 +94,8 @@ fn helper_entry_point() {
         "filesystem" => child_filesystem(&allowed, &denied),
         "network_denied" => child_network_denied(&allowed),
         "network_outbound" => child_network_outbound(&allowed),
-        "network_outbound_listen" => child_network_outbound_listen(&allowed),
+        #[cfg(unix)]
+        "signals" => child_signals(&allowed),
         "media_worker_shape" => child_media_worker_shape(&allowed, &denied),
         "plugin_guest_shape" => child_plugin_guest_shape(&allowed),
         #[cfg(target_os = "macos")]
@@ -206,38 +207,42 @@ fn child_network_outbound(allowed: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// `NetPolicy::OutboundListen` must allow a listener on a kernel-assigned port
-/// while still narrowing what can be claimed.
-fn child_network_outbound_listen(allowed: &Path) -> Result<(), String> {
-    Policy::new("test-network-outbound-listen")
+/// A confined launcher must be able to stop what it started: a jailed
+/// `bookclerk-workerd` kills its workerd when the host is gone, and nothing
+/// outside the jail is left to do it.
+#[cfg(unix)]
+fn child_signals(allowed: &Path) -> Result<(), String> {
+    Policy::new("test-signals")
         .write(allowed)
-        .net(NetPolicy::OutboundListen)
+        .allow_exec(true)
         .enforcement(Enforcement::Required)
         .confine_current_process()
         .map_err(|err| format!("confinement failed: {err}"))?;
 
-    // A bind on port 0: the only listener the policy admits.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0")
-        .map_err(|err| format!("ephemeral bind refused under OutboundListen: {err}"))?;
-    let port = listener
-        .local_addr()
-        .map_err(|err| format!("local_addr: {err}"))?
-        .port();
-    if port == 0 {
-        return Err("kernel assigned port 0".to_string());
-    }
+    let mut child = std::process::Command::new("/bin/sleep")
+        .arg("30")
+        .spawn()
+        .map_err(|err| format!("start a child: {err}"))?;
+    child
+        .kill()
+        .map_err(|err| format!("could not kill its own child: {err}"))?;
+    child
+        .wait()
+        .map_err(|err| format!("wait for the killed child: {err}"))?;
 
-    // Landlock's grant is per-port, so a fixed port outside the ephemeral range
-    // stays refused. Seatbelt filters by address instead and would allow this,
-    // which is why the check is Linux-only.
-    #[cfg(target_os = "linux")]
+    // Seatbelt always scopes signals. Landlock does from ABI 6 on, so an older
+    // kernel would fail this without anything being wrong with the policy.
+    #[cfg(target_os = "macos")]
     {
-        let fixed = linux_fixed_port_outside_ephemeral();
-        if std::net::TcpListener::bind(format!("127.0.0.1:{fixed}")).is_ok() {
-            return Err(format!("bound fixed port {fixed} under OutboundListen"));
+        let outside = std::os::unix::process::parent_id().to_string();
+        let probe = std::process::Command::new("/bin/kill")
+            .args(["-0", &outside])
+            .output()
+            .map_err(|err| format!("run kill: {err}"))?;
+        if probe.status.success() {
+            return Err("signalled a process outside the jail".to_string());
         }
     }
-
     Ok(())
 }
 
@@ -471,22 +476,16 @@ fn outbound_policy_allows_sockets_but_refuses_listeners() {
     );
 }
 
-/// `OutboundListen` permits a bind on a kernel-assigned port without opening
-/// up the rest. No plugin guest is spawned with it since browser sign-in moved
-/// to the host, but the policy stays part of the sandbox contract.
 #[test]
-fn outbound_listen_policy_allows_an_ephemeral_listener() {
+#[cfg(unix)]
+fn a_confined_process_can_kill_its_own_child() {
     if !backend_enforces_filesystem() {
         eprintln!("skipping: no confinement on this host");
         return;
     }
 
     let jail = tempfile::tempdir().expect("tempdir");
-    let output = run_helper(
-        "network_outbound_listen",
-        jail.path(),
-        &jail.path().join("unused"),
-    );
+    let output = run_helper("signals", jail.path(), &jail.path().join("unused"));
     assert!(
         output.status.success(),
         "helper failed\nstdout: {}\nstderr: {}",
@@ -684,17 +683,4 @@ fn exchange_unix(
     }
     rx.recv_timeout(timeout)
         .map_err(|_| format!("{} accept timed out", path.display()))?
-}
-
-/// Pick a port below the kernel's ephemeral range for Landlock fixed-port probes.
-#[cfg(target_os = "linux")]
-fn linux_fixed_port_outside_ephemeral() -> u16 {
-    let range = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
-        .unwrap_or_else(|_| "32768\t60999".into());
-    let min = range
-        .split_whitespace()
-        .next()
-        .and_then(|s| s.parse::<u16>().ok())
-        .unwrap_or(32768);
-    min.saturating_sub(1).max(1024)
 }

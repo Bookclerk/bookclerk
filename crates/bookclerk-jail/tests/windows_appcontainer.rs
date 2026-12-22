@@ -915,7 +915,7 @@ fn same_appcontainer_loopback_round_trips() {
     let allowed = root.path().join("allowed");
     std::fs::create_dir_all(&allowed).expect("allowed");
     let spec = Spec {
-        net: NetPolicy::OutboundListen,
+        net: NetPolicy::LocalIpc,
         ..base_spec("test:e3-loopback", vec![], vec![allowed])
     };
     let report = assert_probe_ok(&run_jailed_probe(&spec, &["--loopback-self"]));

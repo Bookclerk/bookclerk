@@ -63,13 +63,14 @@ pub struct LoginOptions {
     /// Where the host serves a browser sign-in on the library's own origin;
     /// `None` when it cannot serve one (the CLI, a password login).
     pub sign_in: Option<SignInRoute>,
-    /// External / paste-redirect OAuth instead of a local callback server.
+    /// The operator pastes the store's redirect URL back instead of the host
+    /// serving the sign-in.
     pub external: bool,
     /// Pre-supplied OAuth redirect URL (with [`Self::external`]).
     pub response_url: Option<String>,
     /// Emit a terminal QR for the authorize URL when the source supports it.
     pub show_qr: bool,
-    /// Seconds to wait for OAuth callback capture (source-defined default when `None`).
+    /// Seconds a browser sign-in may take to complete (source-defined default when `None`).
     pub timeout_secs: Option<u64>,
     /// Store-specific knobs (`audible_username`, `ascii_qr`, …). Guests may ignore unknowns.
     pub extra: serde_json::Value,

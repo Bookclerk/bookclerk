@@ -1,7 +1,7 @@
 //! E3: same-AppContainer loopback (Windows). Gates native-behind-workerd.
 //!
 //! Host↔container loopback is blocked; this proves a child spawned inside an
-//! `OutboundListen` container can bind `127.0.0.1:0` and connect to itself.
+//! `LocalIpc` container can bind `127.0.0.1:0` and connect to itself.
 
 #![cfg(windows)]
 // Test code: unwrap/expect and plain casts are fine here.
@@ -26,7 +26,7 @@ fn spawn_enforcement_demanded() -> bool {
 }
 
 #[test]
-fn outbound_listen_appcontainer_loopback_round_trips() {
+fn local_ipc_appcontainer_loopback_round_trips() {
     let caps = bookclerk_sandbox::capabilities();
     assert!(
         caps.spawn_filesystem || !spawn_enforcement_demanded(),
@@ -44,7 +44,7 @@ fn outbound_listen_appcontainer_loopback_round_trips() {
     std::fs::create_dir_all(&allowed).expect("allowed");
     let policy = Policy::new("test:e3-sandbox-loopback")
         .writes([allowed])
-        .net(NetPolicy::OutboundListen)
+        .net(NetPolicy::LocalIpc)
         .allow_exec(true)
         .system_paths(false)
         .enforcement(Enforcement::Required);
