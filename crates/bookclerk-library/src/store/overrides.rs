@@ -457,6 +457,10 @@ fn pin_statements(p: &PinWrite<'_>) -> Vec<TypedDbStatement> {
         ),
     ];
     if p.from != p.edition_id {
+        // An acquire still running (or failed) for one of the listing's
+        // holdings no longer writes the edition the listing left.
+        let (sql, binds) = super::acquire_state_sql::clear_unfinished_state(p.from, p.now);
+        out.push(batch::exec(&sql, binds));
         let linked_key = format!(
             "edition_linked:{}:{}:{}",
             p.listing_id, p.edition_id, p.revision

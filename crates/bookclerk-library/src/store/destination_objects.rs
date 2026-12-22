@@ -871,7 +871,10 @@ impl LibraryStore {
     /// Marks `edition_id` not acquired when no destination holds a stored
     /// copy of it (other than the `losing` copy as it was read, when
     /// given): the title whose acquire recorded it (its
-    /// `edition_acquisitions.holding_id`) turns not acquired.
+    /// `edition_acquisitions.holding_id`) turns not acquired. Once that
+    /// title's listing sells another edition, or its holding is gone, any
+    /// other title of the edition releases it, and an edition nothing sells
+    /// is released on its own.
     ///
     /// # Returns
     ///
@@ -900,16 +903,42 @@ impl LibraryStore {
             return Ok(false);
         }
         // The edition may have been acquired for a branch's node holding (a
-        // catalog offer the library took), not only an account's.
-        let Some(title) = self.title_of_holding(&acquisition.holding_id).await? else {
-            return Ok(false);
+        // catalog offer the library took), not only an account's. The
+        // holding's listing may have moved to another edition since; its
+        // title then names that edition, which this loss says nothing
+        // about, so another title of this one writes the release (#1602).
+        // The batch refuses it while the holding that acquired the edition
+        // still sells it.
+        let own = self
+            .title_of_holding(&acquisition.holding_id)
+            .await?
+            .filter(|title| title.edition_id == edition_id);
+        let title = match own {
+            Some(title) => Some(title),
+            None => self
+                .stored_titles_of_edition(edition_id)
+                .await?
+                .into_iter()
+                .next(),
         };
-        // The holding's listing may have moved to another edition since it
-        // acquired this one; its title then names that edition, which this
-        // loss says nothing about.
-        if title.edition_id != edition_id {
-            return Ok(false);
-        }
+        let Some(title) = title else {
+            let now = crate::store::now_str();
+            let statements = crate::store::acquire_state_sql::release_unheld_statements(
+                edition_id,
+                losing.as_ref(),
+                &now,
+            )
+            .into_iter()
+            .map(|(sql, binds)| crate::store_support::batch::exec(&sql, binds))
+            .collect();
+            let reply = self
+                .execute_host_batch(crate::store_support::batch::request(
+                    &format!("release-unheld-{}", uuid::Uuid::new_v4()),
+                    statements,
+                ))
+                .await?;
+            return Ok(crate::store_support::batch::rows_affected(&reply, 1) == 1);
+        };
         // The reads above only skip work: the write decides again in its
         // own batch, so a copy an acquire stored since they ran keeps the
         // edition acquired (#1240).

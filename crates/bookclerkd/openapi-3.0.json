@@ -63936,7 +63936,7 @@
             }
           },
           "422": {
-            "description": "The commit was refused (`refused`), with the cause in `reason`: the body does not parse (`invalid_body`); the upload is unknown, aborted (superseded, or already ended by an answered refusal), or its job was cancelled (`unknown_upload`, `upload_aborted`, `job_cancelled`); the upload is not an offer (`not_an_offer`); not every offered file arrived (`files_missing`); the title's holding is gone (`unknown_title`); the library's own acquire could not take the copy, so the title fails on the branch; the acquire may have written part of it before it failed (`copy_not_taken`); the acquire failed after it took the copy, or whether it did is unknown (`take_failed`); no output destination is deployed here any more (`no_destination`); the commit could not be recorded, after the acquire took the copy, kept a copy already in its destinations, or, for a catalog title this library already held, without taking it (`commit_failed`); the title's listing now sells another edition than the one the offer was granted for (`edition_changed`); or an earlier take already acquired the title, so the branch shares its files (`edition_acquired`).",
+            "description": "The commit was refused (`refused`), with the cause in `reason`: the body does not parse (`invalid_body`); the upload is unknown, aborted (superseded, or already ended by an answered refusal), or its job was cancelled (`unknown_upload`, `upload_aborted`, `job_cancelled`); the upload is not an offer (`not_an_offer`); not every offered file is here: one never arrived, or a restart of the library ended a take that had begun to use them (`files_missing`); the title's holding is gone (`unknown_title`); the library's own acquire could not take the copy, so the title fails on the branch; the acquire may have written part of it before it failed (`copy_not_taken`); the acquire failed after it took the copy, or whether it did is unknown (`take_failed`); no output destination is deployed here any more (`no_destination`); the commit could not be recorded, after the acquire took the copy, kept a copy already in its destinations, or, for a catalog title this library already held, without taking it (`commit_failed`); the title's listing now sells another edition than the one the offer was granted for (`edition_changed`); or an earlier take already acquired the title, so the branch shares its files (`edition_acquired`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -63958,7 +63958,7 @@
                     }
                   },
                   "files_missing": {
-                    "summary": "Not every offered file was received.",
+                    "summary": "Not every offered file is here.",
                     "value": {
                       "reason": "files_missing",
                       "status": "refused"

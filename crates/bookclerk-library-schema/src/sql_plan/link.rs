@@ -485,6 +485,14 @@ pub(super) fn plan_link_listing(p: &ListingLinkParams, now: &str) -> Vec<SqlStmt
                 ),
                 binds,
             ));
+            // An acquire still running (or failed) for one of the listing's
+            // holdings no longer writes the edition it left. A no-op while
+            // the listing still sells that edition (a lost race).
+            if let Some(stored) = p.stored_edition_id.as_deref() {
+                let (text, binds) =
+                    crate::store::acquire_state_sql::clear_unfinished_state(stored, now);
+                out.push(sql(&text, binds));
+            }
         }
     }
     if let Some(h) = &p.holding {

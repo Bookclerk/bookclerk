@@ -164,16 +164,17 @@ pub(super) async fn offer(
     if destination_ids(host).await.is_empty() {
         return Ok(error(id, "unavailable", "no_destination"));
     }
-    // The offered files are staged here before this library's acquire
-    // copies them into scratch, which holds at most the jobs' scratch
-    // quota: a copy larger than that could never be taken.
+    // The offered files are staged here under the jobs' scratch quota: a
+    // copy larger than all of it could never be taken. One that only does
+    // not fit now is refused `staging_full`, and a later pass offers it
+    // again.
     let quota = host.state.config.read().await.jobs.temp_quota_bytes;
     let offered = files
         .iter()
         .try_fold(0u64, |total, file| total.checked_add(file.size));
-    if offered.is_none_or(|total| total > quota) {
+    let Some(offered) = offered.filter(|total| *total <= quota) else {
         return Ok(error(id, "refused", "copy_too_large"));
-    }
+    };
     let granted = grant_catalog_offer(
         library,
         &host.node_id,
@@ -195,6 +196,24 @@ pub(super) async fn offer(
             // copy offer: what that one had kept aside is deleted first.
             for session in &superseded {
                 super::uploads::discard_received(&host.state, library, session).await;
+            }
+            // The files' room is reserved before the branch sends a byte; the
+            // superseded offer above gave its own back first.
+            match super::offers::reserve_staging(&host.state, library, &upload_id, offered).await {
+                Ok(None) => {}
+                Ok(Some(reason)) => {
+                    let _ = bookclerk_control_plane::abort_upload(library, &upload_id).await;
+                    return Ok(error(id, "refused", reason));
+                }
+                Err(err) => {
+                    tracing::warn!(upload_id, error = %err, "could not reserve an offer's scratch room");
+                    let _ = bookclerk_control_plane::abort_upload(library, &upload_id).await;
+                    return Ok(error(
+                        id,
+                        "unavailable",
+                        "the scratch quota could not be checked",
+                    ));
+                }
             }
             let mut ephemeral = [0u8; 32];
             rand::Rng::fill_bytes(

@@ -1073,9 +1073,7 @@ export async function logout(): Promise<void> {
   } finally {
     clearLookupCaches();
   }
-  if (!res.ok) {
-    throw new ApiError(res.status, `Sign-out failed (${res.status})`);
-  }
+  await parseJson(res);
   announceSessionChange("identity");
 }
 
@@ -4115,7 +4113,8 @@ export async function portalLoginIntegration(body: {
 /**
  * Clears the portal / user session cookie.
  *
- * @returns Resolves when logout finishes (best-effort).
+ * @returns Resolves when the library answered that the sign-out is done.
+ * @throws {ApiError} When the library answers anything else.
  */
 export async function portalLogout(): Promise<void> {
   // What a viewer pays depends on their linked store accounts. Cleared
@@ -4128,7 +4127,8 @@ export async function portalLogout(): Promise<void> {
       headers: { "Content-Type": "application/json" },
       body: "{}",
     });
-    if (res.ok) announceSessionChange("identity");
+    await parseJson(res);
+    announceSessionChange("identity");
   } finally {
     clearLookupCaches();
   }
@@ -4399,25 +4399,38 @@ async function finishBeforeIdentityChange(): Promise<void> {
 }
 
 /**
- * Signs out regardless of operator vs user/portal session, after the
- * work registered with {@link beforeSignOut}.
+ * Signs out of every session this browser holds, after the work
+ * registered with {@link beforeSignOut}.
  *
- * @param role - Current session role; portal roles use portal logout.
- * @returns Resolves when logout completes.
+ * The library decides what there is to end, not the role on the page:
+ * while the operator or an elevated Owner impersonates someone, that role
+ * is the impersonated person's, and the operator session must end too.
+ *
+ * The library refuses that only when no operator session is left: the user
+ * session ended meanwhile, or could not be checked. The user session's own
+ * sign-out, which needs no such check, then clears its cookie.
+ *
+ * @returns Resolves when the library answered that the sign-out is done.
+ * @throws When it did not: the browser may still be signed in, so the page
+ *   says so ({@link SIGN_OUT_FAILED}) rather than show the sign-in
+ *   screen.
  */
-export async function signOut(role?: AuthRole): Promise<void> {
+export async function signOut(): Promise<void> {
   await changeIdentity(async () => {
-    if (role === "administrator" || role === "member") {
-      await portalLogout();
-      return;
-    }
     try {
       await logout();
-    } catch {
-      await portalLogout().catch(() => undefined);
+    } catch (err) {
+      const refused =
+        isApiError(err) && (err.status === 401 || err.code === "session_check_unavailable");
+      if (!refused) throw err;
+      await portalLogout();
     }
   });
 }
+
+/** What a page says when {@link signOut} failed. */
+export const SIGN_OUT_FAILED =
+  "Could not sign out, so you may still be signed in. Try again in a moment.";
 
 /**
  * Loads aggregate library status counters.

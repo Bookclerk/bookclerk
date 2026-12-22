@@ -3523,3 +3523,98 @@ async fn a_copy_offer_is_granted_and_committed() {
     // aborted its offer first (the acquire already downloaded).
     assert_eq!(ledger_len(&w.store, "riley-acct").await, 2);
 }
+
+/// A commit of a taken offer and a reclaim of its job order themselves on
+/// the job's row on PostgreSQL (`READ COMMITTED`): a commit that waited for
+/// a reclaim answers `Lost`, and one whose lease ran out while it waited,
+/// with nothing reclaiming the job, still commits (#1603).
+#[tokio::test]
+#[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+async fn postgres_an_offer_commit_orders_with_a_reclaim_of_its_job() {
+    use sea_orm::{ConnectionTrait as _, TransactionTrait as _};
+    if !super::tests::postgres_tests_enabled() {
+        return;
+    }
+    let _guard = master_key_test_lock_async().await;
+    for (reclaimed, expected) in [(true, UploadCommit::Lost), (false, UploadCommit::Committed)] {
+        let (store, other) = super::tests::postgres_stores().await;
+        let dir = tempfile::tempdir().unwrap();
+        crate::configure_master_key(dir.path()).expect("master key");
+        let w = world_on(dir, store).await;
+        let job_id = enqueue(&w.store, JobKind::Acquire, "riley-acct").await;
+        let (book_uuid, files) = riley_title(&w.store).await;
+        let fence = claim(&w.store).await.unwrap().job.lease_generation;
+        let holding = holding_of(&w.store, &book_uuid).await;
+        let UploadGrant::Granted { upload_id, .. } =
+            grant_copy_offer(&w.store, HOST, &job_id, fence, "owner", &holding, &files)
+                .await
+                .unwrap()
+        else {
+            panic!("granted");
+        };
+        // The lease outlives the commit's first look, not its wait below.
+        let expires = chrono::Utc::now() + chrono::Duration::seconds(5);
+        jobs::Entity::update_many()
+            .col_expr(
+                jobs::Column::LeaseExpiresAt,
+                Expr::value(Some(expires.to_rfc3339())),
+            )
+            .filter(jobs::Column::Id.eq(&job_id))
+            .exec(w.store.db())
+            .await
+            .unwrap();
+        #[allow(clippy::disallowed_methods)]
+        let holder = other.db().begin().await.unwrap();
+        holder
+            .execute_unprepared(&format!(
+                "SELECT 1 FROM jobs WHERE id = '{job_id}' FOR UPDATE"
+            ))
+            .await
+            .unwrap();
+        let commit = {
+            let (store, upload_id) = (w.store.clone(), upload_id.clone());
+            bookclerk_config::task::spawn(
+                async move { commit_copy_offer(&store, &upload_id).await },
+            )
+        };
+        // Until the commit's batch waits on the job's row; the lease runs
+        // out during that wait.
+        loop {
+            holder
+                .execute_unprepared("SELECT pg_stat_clear_snapshot()")
+                .await
+                .unwrap();
+            let waiting: i64 = holder
+                .query_one_raw(sea_orm::Statement::from_string(
+                    holder.get_database_backend(),
+                    "SELECT count(*)::bigint AS waiting FROM pg_stat_activity \
+                     WHERE datname = current_database() AND pid <> pg_backend_pid() \
+                     AND wait_event_type = 'Lock'",
+                ))
+                .await
+                .unwrap()
+                .unwrap()
+                .try_get("", "waiting")
+                .unwrap();
+            if waiting >= 1 {
+                break;
+            }
+            assert!(chrono::Utc::now() < expires, "the commit never waited");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        while chrono::Utc::now() <= expires {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        if reclaimed {
+            holder
+                .execute_unprepared(&format!(
+                    "UPDATE jobs SET state = 'pending', lease_owner = NULL, \
+                       lease_expires_at = NULL WHERE id = '{job_id}'"
+                ))
+                .await
+                .unwrap();
+        }
+        holder.commit().await.unwrap();
+        assert_eq!(commit.await.unwrap().unwrap(), expected, "{reclaimed}");
+    }
+}

@@ -28,7 +28,7 @@ use bookclerk_plugin_abi::{
     FetchResume, FetchedFileRole, FetchedStream, HeldFile, LengthBroken, LimitExceeded,
     PluginError, FETCHED_EXTENSIONS, SNIFF_HEAD_BYTES,
 };
-use bookclerk_source::FetchOptions;
+use bookclerk_source::{FetchOptions, ScratchBudget, ScratchDenied};
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
 
@@ -99,9 +99,9 @@ pub(crate) struct FetchDrain {
     resumable: bool,
     /// The acquire's cancel flag, when it has one.
     cancel: Option<Arc<AtomicBool>>,
-    /// Most bytes the folder may hold at once, when bounded: the files an
-    /// earlier attempt left plus what this one writes.
-    max_bytes: Option<u64>,
+    /// What bounds the bytes the folder holds at once, when bounded: the
+    /// files an earlier attempt left plus what this one writes.
+    budget: Option<Arc<dyn ScratchBudget>>,
 }
 
 impl FetchDrain {
@@ -124,7 +124,7 @@ impl FetchDrain {
             dir,
             resumable,
             cancel: opts.cancel.clone(),
-            max_bytes: opts.max_cache_bytes,
+            budget: opts.budget.clone(),
         }
     }
 
@@ -231,10 +231,50 @@ impl FetchDrain {
         self.dir.join(format!("{key}.unpacked"))
     }
 
-    /// Bytes the folder may still take under the budget, when bounded.
-    pub(crate) fn bytes_left(&self) -> Option<u64> {
-        self.max_bytes
-            .map(|max| max.saturating_sub(self.held_bytes()))
+    /// Reserves room for `bytes` beside the drained files, or as much of it
+    /// as the budget has left.
+    ///
+    /// # Arguments
+    ///
+    /// * `bytes` - Most bytes everything expanded from archives may take
+    ///   together.
+    ///
+    /// # Returns
+    ///
+    /// Bytes the expansions may take together, or `None` when the folder is
+    /// not bounded.
+    ///
+    /// # Errors
+    ///
+    /// Returns `unavailable` when the budget cannot be checked.
+    pub(crate) async fn room_beside(
+        &self,
+        bytes: u64,
+    ) -> std::result::Result<Option<u64>, PluginError> {
+        match &self.budget {
+            Some(budget) => {
+                let held = self.held_bytes();
+                let total = budget
+                    .cover_up_to(held.saturating_add(bytes))
+                    .await
+                    .map_err(denied)?;
+                Ok(Some(total.saturating_sub(held)))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Makes sure the folder may hold `bytes` in total before they land.
+    ///
+    /// # Errors
+    ///
+    /// Returns `limit_exceeded` past the budget, or `unavailable` when it
+    /// cannot be checked.
+    async fn cover(&self, bytes: u64) -> std::result::Result<(), PluginError> {
+        match &self.budget {
+            Some(budget) => budget.cover(bytes).await.map_err(denied),
+            None => Ok(()),
+        }
     }
 
     /// Pulls every file's body into the folder, one at a time, in list
@@ -318,7 +358,6 @@ impl FetchDrain {
         // plus what arrives.
         let held = self.held_bytes();
         let mut written = held;
-        let max = self.max_bytes;
         for file in files.iter_mut() {
             self.check_cancel()?;
             // A resumed file keeps the name it was given; a started-over
@@ -328,11 +367,11 @@ impl FetchDrain {
             } else {
                 extension_for(file.content_type.as_deref(), file.role)
             };
-            if let (Some(size), Some(max)) = (file.size, max) {
+            // A declared size is reserved whole before the body is opened,
+            // so two fetches that cannot both fit do not both start.
+            if let Some(size) = file.size {
                 let incoming = size.saturating_sub(file.start_offset);
-                if written.saturating_add(incoming) > max {
-                    return Err(over_budget(max, written.saturating_add(incoming)));
-                }
+                self.cover(written.saturating_add(incoming)).await?;
             }
             if self.resumable {
                 manifest.files.insert(
@@ -345,7 +384,7 @@ impl FetchDrain {
                 );
                 self.write_manifest(&manifest)?;
             }
-            match self.drain_one(file, ext, &mut written, max).await {
+            match self.drain_one(file, ext, &mut written).await {
                 Ok(()) => {
                     let path = self.name_sniffed(&mut manifest, &file.key, file.role, ext)?;
                     paths.insert(file.key.clone(), path);
@@ -414,14 +453,13 @@ impl FetchDrain {
     /// * `file` - The file; its body is taken.
     /// * `ext` - The extension the file is named with.
     /// * `written` - Bytes this attempt has written so far, across files;
-    ///   grows with every chunk.
-    /// * `max` - Most bytes `written` may reach, when bounded.
+    ///   grows with every chunk, each covered by the budget before it is
+    ///   written.
     async fn drain_one(
         &self,
         file: &mut FetchedStream,
         ext: Option<&str>,
         written: &mut u64,
-        max: Option<u64>,
     ) -> std::result::Result<(), DrainFailure> {
         let path = self.path_of(&file.key, ext);
         let mut out = std::fs::OpenOptions::new()
@@ -457,11 +495,7 @@ impl FetchDrain {
                 ))));
             }
             *written = written.saturating_add(len);
-            if let Some(max) = max {
-                if *written > max {
-                    return Err(DrainFailure::Kept(over_budget(max, *written)));
-                }
-            }
+            self.cover(*written).await.map_err(DrainFailure::Kept)?;
             out.write_all(chunk)
                 .map_err(|err| DrainFailure::Kept(io_failure(&file.key, &err)))?;
         }
@@ -654,9 +688,18 @@ fn read_failure(key: &str, err: std::io::Error) -> PluginError {
     }
 }
 
-/// The budget error for `used` bytes against `max`.
-fn over_budget(max: u64, used: u64) -> PluginError {
-    PluginError::limit_exceeded(LimitExceeded::new("acquire scratch", max, used))
+/// The plugin error for room a scratch budget refused.
+///
+/// # Arguments
+///
+/// * `why` - The budget's refusal.
+pub(super) fn denied(why: ScratchDenied) -> PluginError {
+    match why {
+        ScratchDenied::Full { limit, needed } => {
+            PluginError::limit_exceeded(LimitExceeded::new("acquire scratch", limit, needed))
+        }
+        ScratchDenied::Unknown(_) => PluginError::unavailable(why.to_string()),
+    }
 }
 
 /// The error of a local write to the file with `key`.

@@ -29,6 +29,7 @@ mod pipeline;
 mod realign;
 mod reconcile;
 mod record;
+mod scratch;
 mod split;
 
 mod storage_scan;
@@ -49,14 +50,16 @@ pub use naming::{
     swap_audio_extension, NamingContext,
 };
 pub use pipeline::{
-    acquire_book, acquire_book_indexed, acquire_pdf_only, call_number_of, convert_copy,
-    planned_storage_key, planned_storage_key_for, planned_storage_key_with_rules,
-    planned_title_folders, share_acquired_sibling, AcquireMetadata, AcquireRequest, AcquireResult,
-    CopyOutcome, CopyResult, CoverImages,
+    acquire_book, acquire_book_indexed, acquire_pdf_only, acquire_work_dir, call_number_of,
+    clear_acquire_scratch, convert_copy, is_resume_dir, planned_storage_key,
+    planned_storage_key_for, planned_storage_key_with_rules, planned_title_folders,
+    share_acquired_sibling, AcquireMetadata, AcquireRequest, AcquireResult, CopyOutcome,
+    CopyResult, CoverImages,
 };
 pub use realign::{realign_copy, CopyAudio, PreparedAlignment, RealignOutcome, RealignTarget};
 pub use reconcile::{
     extract_asins_from_key, find_existing_for_request, find_existing_for_title, reconcile_library,
     ReconcileOptions, ReconcileSummary, StorageIndex,
 };
+pub use scratch::{move_scratch, release_scratch, reserve_offer_scratch, reserve_scratch};
 pub use storage_scan::{scan_storage, ScanCheckpoint};

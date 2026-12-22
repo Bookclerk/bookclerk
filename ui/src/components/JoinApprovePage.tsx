@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { JoinShell } from "@/components/JoinShell";
 import { Button } from "@/components/ui/button";
+import { SIGN_OUT_FAILED } from "@/lib/api";
 import { Input } from "@/components/ui/input";
 import {
   answerBranchConsent,
@@ -111,11 +112,24 @@ export function JoinApprovePage({ onSignOut }: JoinApprovePageProps) {
     }
   }
 
+  /** Signs out with every control disabled, so Allow can't race it. */
+  async function signOut() {
+    setBusy(true);
+    setError(null);
+    try {
+      await onSignOut();
+    } catch {
+      setError(SIGN_OUT_FAILED);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   if (!view) {
     return (
       <JoinShell title="Join a library" lead={error ?? "Loading the request…"}>
         {error ? (
-          <Button type="button" variant="ghost" onClick={() => void onSignOut()}>
+          <Button type="button" variant="ghost" onClick={() => void signOut()}>
             Sign in with another account
           </Button>
         ) : null}
@@ -320,7 +334,7 @@ export function JoinApprovePage({ onSignOut }: JoinApprovePageProps) {
         >
           Deny
         </Button>
-        <Button type="button" variant="ghost" disabled={busy} onClick={() => void onSignOut()}>
+        <Button type="button" variant="ghost" disabled={busy} onClick={() => void signOut()}>
           Not you? Sign out
         </Button>
       </div>

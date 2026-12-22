@@ -59,6 +59,19 @@ fn token_fit(value: Option<&str>, room: usize) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The condition that a store id waits for a listing: it never had one, or
+/// it was wanted again since its last. Both times are written by the host
+/// in RFC 3339 UTC, so the database compares them as text.
+pub(super) fn awaits_listing() -> Condition {
+    use sea_orm::sea_query::{Expr, ExprTrait as _};
+    Condition::any()
+        .add(store_entities::Column::FilledAt.is_null())
+        .add(
+            Expr::col(store_entities::Column::WantedAt)
+                .gt(Expr::col(store_entities::Column::FilledAt)),
+        )
+}
+
 /// Credit roles whose people get pages (and so get listed).
 const LISTED_ROLES: [&str; 2] = ["author", "narrator"];
 
@@ -547,8 +560,7 @@ impl LibraryStore {
             .filter(store_entities::Column::Scheme.eq(scheme))
             .filter(store_entities::Column::Kind.is_in(kinds.iter().map(|k| k.as_str())))
             .filter(
-                Condition::any()
-                    .add(store_entities::Column::FilledAt.is_null())
+                awaits_listing()
                     .add(store_entities::Column::FilledAt.lt(stale_before.to_rfc3339())),
             );
         let rows = read_keyset_limit(
@@ -961,7 +973,8 @@ impl LibraryStore {
 
     /// Moves a store id to the back of the fill queue, as if wanted at
     /// `now`, after its listing failed, so ids behind it are not starved
-    /// by one that keeps failing. A listed or unknown id is unchanged.
+    /// by one that keeps failing. It stays due, and keeps the text of its
+    /// last listing. An unknown id is unchanged.
     ///
     /// # Arguments
     ///

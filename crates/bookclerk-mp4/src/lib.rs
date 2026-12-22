@@ -31,6 +31,7 @@ mod error;
 #[cfg(feature = "fixtures")]
 pub mod fixture;
 mod fs_path;
+mod in_place;
 mod parser;
 mod patch;
 mod read;
@@ -53,7 +54,8 @@ pub use patch::{
 };
 pub use read::SampleReader;
 pub use remux::{
-    remux_progressive, write_progressive_m4b, CopySamples, ProgressiveWriteInput, RemuxOptions,
+    remux_progressive, remux_progressive_in_place, write_progressive_m4b,
+    write_progressive_m4b_in_place, CopySamples, ProgressiveWriteInput, RemuxOptions,
     SampleTransform, TrimRange,
 };
 pub use samples::{build_samples, select_samples_by_ms, ChunkMapEntry, SampleInfo};

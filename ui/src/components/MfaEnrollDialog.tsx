@@ -7,10 +7,10 @@ import { Input } from "@/components/ui/input";
 import {
   passkeyRegisterBegin,
   passkeyRegisterFinish,
+  SIGN_OUT_FAILED,
   signOut,
   totpEnrollBegin,
   totpEnrollFinish,
-  type AuthRole,
 } from "@/lib/api";
 import { createPasskey, passkeysSupported } from "@/lib/webauthn";
 
@@ -22,11 +22,9 @@ type Step = "choose" | "totp" | "codes";
  * Setup or log out; logging out does not lock the account.
  */
 export function MfaEnrollDialog({
-  role,
   onEnrolled,
   onLoggedOut,
 }: {
-  role?: AuthRole;
   onEnrolled: () => void | Promise<void>;
   onLoggedOut: () => void;
 }) {
@@ -121,9 +119,11 @@ export function MfaEnrollDialog({
     setBusy(true);
     setError(null);
     try {
-      await signOut(role);
+      await signOut();
     } catch {
-      /* cookie clear is best-effort */
+      setError(SIGN_OUT_FAILED);
+      setBusy(false);
+      return;
     }
     onLoggedOut();
   }

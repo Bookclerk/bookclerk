@@ -13,12 +13,19 @@
 //! A remux asked for one track by its `tkhd` id (a copy of one language)
 //! succeeds only when exactly one input track has that id, and is held to
 //! the same checks against that track.
+//!
+//! A remux inside the input's own file (`remux_progressive_in_place`) is held
+//! to the remux into a second file: same refusal or same bytes, whole and
+//! trimmed.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-use bookclerk_mp4::{parse_mp4, remux_progressive, AudioTrack, CopySamples, RemuxOptions};
+use bookclerk_mp4::{
+    parse_mp4, remux_progressive, remux_progressive_in_place, AudioTrack, CopySamples,
+    RemuxOptions, TrimRange,
+};
 
 /// Reads one sample's payload from `file` into `buf`, or `None` when it
 /// lies outside the file.
@@ -38,6 +45,17 @@ pub fn check(input: &Path, output: &Path) {
     let Ok(source) = parse_mp4(input) else {
         return;
     };
+    let whole = RemuxOptions::default();
+    let cut = RemuxOptions {
+        trim: Some(TrimRange {
+            start_ms: 10,
+            end_ms: Some(5_000),
+        }),
+        track: None,
+    };
+    for opts in [&whole, &cut] {
+        check_in_place(input, output, opts);
+    }
     let tracks = || std::iter::once(&source.audio).chain(&source.more_audio);
     if remux_progressive(input, output, &RemuxOptions::default(), &mut CopySamples).is_ok() {
         let expected: Vec<&AudioTrack> =
@@ -64,6 +82,34 @@ pub fn check(input: &Path, output: &Path) {
         assert!(expected.len() <= 1, "one named track at most");
         compare(input, output, &expected);
     }
+}
+
+/// Remuxes `input` to `output` and a copy of `input` inside itself, and
+/// checks that both are refused or both write the same bytes.
+///
+/// # Panics
+///
+/// When the two differ, or the in-place remux leaves its input behind.
+fn check_in_place(input: &Path, output: &Path, opts: &RemuxOptions) {
+    let source = output.with_extension("source");
+    let moved = output.with_extension("moved");
+    std::fs::copy(input, &source).expect("copy the input");
+    let two_files = remux_progressive(input, output, opts, &mut CopySamples);
+    let one_file = remux_progressive_in_place(&source, &moved, opts, &mut CopySamples);
+    assert_eq!(
+        two_files.is_ok(),
+        one_file.is_ok(),
+        "both remuxes accept the same inputs: {two_files:?} and {one_file:?}"
+    );
+    if one_file.is_ok() {
+        assert!(!source.exists(), "an in-place remux uses its input up");
+        assert!(
+            std::fs::read(output).expect("read") == std::fs::read(&moved).expect("read"),
+            "both remuxes write the same file"
+        );
+    }
+    let _ = std::fs::remove_file(&source);
+    let _ = std::fs::remove_file(&moved);
 }
 
 /// Checks the remuxed `output` against the `expected` tracks of `input`.

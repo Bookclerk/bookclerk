@@ -77,7 +77,7 @@ Environment variables win over `config.toml`. Settings the database owns
 | `BOOKCLERK_JOBS_LEASE_SECONDS` | Worker lease length (default 60) |
 | `BOOKCLERK_JOBS_MAX_ATTEMPTS` | Claims before a job fails for good (default 3) |
 | `BOOKCLERK_JOBS_RETENTION_DAYS` | Days to keep finished jobs (default 7) |
-| `BOOKCLERK_JOBS_TEMP_QUOTA_BYTES` | Acquire scratch quota (default 2 GiB) |
+| `BOOKCLERK_JOBS_TEMP_QUOTA_BYTES` | Scratch quota all acquires on the host share, copies branches offer included (default 2 GiB) |
 | `BOOKCLERK_JOBS_CONCURRENCY_NETWORK` | Network workers on this node, and running network jobs across the library (default 1) |
 | `BOOKCLERK_JOBS_CONCURRENCY_PLUGIN_INSTANCE` | Running jobs per required plugin instance, across the library (default 1) |
 | `BOOKCLERK_MEDIA_WORKERS` | Concurrent codec jobs (`0` means one per core, up to 8) |
@@ -122,7 +122,7 @@ max_pending = 32
 lease_seconds = 60
 max_attempts = 3
 retention_days = 7
-# temp_quota_bytes = 2147483648
+# temp_quota_bytes = 2147483648  # scratch all acquires and offered copies share
 
 [jobs.concurrency]
 network = 1          # workers here, and running network jobs across the library

@@ -165,9 +165,10 @@ impl SqliteState {
                 self.conn
                     .execute_batch(&format!("SAVEPOINT sp_{}", self.txn_depth))
             });
-            self.txn_depth += 1;
             if opened.is_err() {
-                self.fault.get_or_insert(TxnFault::SavepointKept);
+                self.fail_nested();
+            } else {
+                self.txn_depth += 1;
             }
             return opened;
         }
@@ -184,6 +185,13 @@ impl SqliteState {
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
         self.txn_depth += 1;
         Ok(())
+    }
+
+    /// Opens a nested level that has no savepoint, which leaves the whole
+    /// transaction only good for a rollback.
+    fn fail_nested(&mut self) {
+        self.txn_depth += 1;
+        self.fault.get_or_insert(TxnFault::SavepointKept);
     }
 
     /// Commits the outer transaction or releases the innermost savepoint; no-op at depth 0.
@@ -242,6 +250,9 @@ impl SqliteState {
     }
 }
 
+/// The fault an injected `begin()` failure records (tests).
+const INJECTED_BEGIN: &str = "injected begin failure";
+
 /// Exclusive connection lease for an open SeaORM transaction.
 struct TxnLease {
     /// Held until the outer transaction ends so other tasks cannot interleave statements.
@@ -271,6 +282,75 @@ impl LeaseOwner {
     }
 }
 
+/// A root `begin()` that opened no transaction, whose end is still to come.
+///
+/// SeaORM hands the caller a transaction whatever `begin()` did, and calls
+/// the proxy's rollback when a `begin()` is cancelled, so an end arrives for
+/// a transaction that never opened. It is matched to this entry and so never
+/// reaches the writer, where another caller's transaction may be open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct UnopenedTxn {
+    /// Who called `begin()`.
+    owner: LeaseOwner,
+    /// The `begin()` was dropped before it answered: its end follows at
+    /// once, ahead of the end of any transaction `owner` has open.
+    cancelled: bool,
+}
+
+/// One root `begin()` on its way to the writer.
+///
+/// Dropping it without [`Self::opened`] or [`Self::failed`] means the
+/// `begin()` was cancelled.
+struct RootBegin<'a> {
+    /// The proxy the transaction opens on.
+    proxy: &'a SqliteProxy,
+    /// The `begin()` has answered, so nothing is left to record on drop.
+    answered: bool,
+}
+
+impl<'a> RootBegin<'a> {
+    /// Starts a root `begin()`.
+    fn new(proxy: &'a SqliteProxy) -> Self {
+        Self {
+            proxy,
+            answered: false,
+        }
+    }
+
+    /// The writer's transaction is open and `gate` is held for the caller
+    /// running now until it ends.
+    fn opened(mut self, gate: OwnedMutexGuard<()>) {
+        *self.proxy.lock_lease() = Some(TxnLease {
+            _guard: gate,
+            owner: LeaseOwner::current(),
+        });
+        self.answered = true;
+    }
+
+    /// The `begin()` answers without a transaction, for the reason `err`.
+    fn failed(mut self, err: impl std::fmt::Display) {
+        note_begin_failed(err);
+        self.record(false);
+        self.answered = true;
+    }
+
+    /// Leaves an entry for the end that is still to come.
+    fn record(&self, cancelled: bool) {
+        self.proxy.lock_unopened().push(UnopenedTxn {
+            owner: LeaseOwner::current(),
+            cancelled,
+        });
+    }
+}
+
+impl Drop for RootBegin<'_> {
+    fn drop(&mut self) {
+        if !self.answered {
+            self.record(true);
+        }
+    }
+}
+
 /// Held for the duration of one statement so it cannot run inside another
 /// task's open transaction on this shared connection.
 enum StatementPermit {
@@ -288,6 +368,8 @@ pub struct SqliteProxy {
     txn_gate: Arc<AsyncMutex<()>>,
     /// Current exclusive transaction lease, if a task has begun one.
     txn_lease: Arc<Mutex<Option<TxnLease>>>,
+    /// Root `begin()` calls that opened nothing and have not been ended.
+    unopened: Mutex<Vec<UnopenedTxn>>,
     /// Budget installed when this connection's exclusive lease is acquired.
     budget: Arc<Mutex<Arc<ExecBudget>>>,
     /// Read connections for autocommit queries (WAL library files only).
@@ -387,6 +469,7 @@ impl SqliteProxy {
             })),
             txn_gate: Arc::new(AsyncMutex::new(())),
             txn_lease: Arc::new(Mutex::new(None)),
+            unopened: Mutex::new(Vec::new()),
             budget,
             readers: None,
             snapshots: Mutex::new(HashMap::new()),
@@ -593,6 +676,37 @@ impl SqliteProxy {
     /// Locks the transaction lease, recovering from a poisoned mutex.
     fn lock_lease(&self) -> std::sync::MutexGuard<'_, Option<TxnLease>> {
         self.txn_lease.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Locks the unopened transactions, recovering from a poisoned mutex.
+    fn lock_unopened(&self) -> std::sync::MutexGuard<'_, Vec<UnopenedTxn>> {
+        self.unopened.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether the `commit` or `rollback` running now ends the writer's
+    /// transaction, rather than one whose `begin()` opened nothing.
+    ///
+    /// The caller is matched to its own transactions first, innermost first.
+    /// One that has none ends a transaction that began on another task, and
+    /// SeaORM does not say which. It is taken for an unopened one while any is
+    /// left, which fails closed: an open transaction's `COMMIT` is reported
+    /// failed and its end waits until the last unopened one ends. The
+    /// opposite guess would run another caller's statements in autocommit.
+    fn ends_open_txn(&self) -> bool {
+        let lease = self.lock_lease().as_ref().map(|lease| lease.owner);
+        let holds_lease = lease.is_some_and(Self::same_task);
+        let mut unopened = self.lock_unopened();
+        let ended = unopened
+            .iter()
+            .rposition(|txn| Self::same_task(txn.owner) && (txn.cancelled || !holds_lease))
+            .or_else(|| (!holds_lease && !unopened.is_empty()).then_some(0));
+        match ended {
+            Some(at) => {
+                unopened.remove(at);
+                false
+            }
+            None => lease.is_some(),
+        }
     }
 
     /// Drops the exclusive lease once transaction depth returns to zero.
@@ -1858,14 +1972,15 @@ impl ProxyDatabaseTrait for SqliteProxy {
     }
 
     async fn begin(&self) {
-        if consume_begin_injection() {
-            note_begin_failed("injected begin failure");
-            return;
-        }
+        let injected = consume_begin_injection();
         // A read-only batch goes to its own reader before anything looks at
         // the writer's lease: a lease taken on the same task by a concurrent
         // batch is not this batch's transaction.
         if let (Some(id), Some(pool)) = (self.read_batch(), self.readers.as_ref()) {
+            if injected {
+                note_begin_failed(INJECTED_BEGIN);
+                return;
+            }
             if !self.nest_snapshot(id) {
                 self.begin_snapshot(id, pool).await;
             }
@@ -1877,6 +1992,11 @@ impl ProxyDatabaseTrait for SqliteProxy {
                 if Self::same_task(l.owner) {
                     drop(lease);
                     let mut state = self.lock_state();
+                    if injected {
+                        state.fail_nested();
+                        note_begin_failed(INJECTED_BEGIN);
+                        return;
+                    }
                     if let Err(err) = state.begin() {
                         note_begin_failed(format_rusqlite_error(&err));
                         tracing::error!(error = %err, "sqlite nested begin failed");
@@ -1885,12 +2005,17 @@ impl ProxyDatabaseTrait for SqliteProxy {
                 }
             }
         }
+        let root = RootBegin::new(self);
+        if injected {
+            root.failed(INJECTED_BEGIN);
+            return;
+        }
         let mut gate = self.txn_gate.clone().lock_owned().await;
         self.install_request_budget();
         let started = Instant::now();
         loop {
             if self.begin_deadline_expired() {
-                note_begin_failed("deadline_exceeded: atomic deadline elapsed");
+                root.failed("deadline_exceeded: atomic deadline elapsed");
                 tracing::error!("sqlite begin stopped at the request deadline");
                 return;
             }
@@ -1906,15 +2031,11 @@ impl ProxyDatabaseTrait for SqliteProxy {
             match rx.await {
                 Ok(BeginHandoff::Opened(held)) => {
                     if self.begin_deadline_expired() {
-                        note_begin_failed("deadline_exceeded: atomic deadline elapsed");
+                        root.failed("deadline_exceeded: atomic deadline elapsed");
                         tracing::error!("sqlite begin stopped at the request deadline");
                         return;
                     }
-                    let guard = held.adopt();
-                    *self.lock_lease() = Some(TxnLease {
-                        _guard: guard,
-                        owner: LeaseOwner::current(),
-                    });
+                    root.opened(held.adopt());
                     return;
                 }
                 Ok(BeginHandoff::Busy(err, returned)) if self.begin_may_retry(started) => {
@@ -1925,21 +2046,21 @@ impl ProxyDatabaseTrait for SqliteProxy {
                 Ok(BeginHandoff::Busy(err, returned) | BeginHandoff::Failed(err, returned)) => {
                     drop(returned);
                     if self.begin_deadline_expired() {
-                        note_begin_failed("deadline_exceeded: atomic deadline elapsed");
+                        root.failed("deadline_exceeded: atomic deadline elapsed");
                         tracing::error!(error = %err, "sqlite begin stopped at the request deadline");
                     } else {
-                        note_begin_failed(format_rusqlite_error(&err));
+                        root.failed(format_rusqlite_error(&err));
                         tracing::error!(error = %err, "sqlite begin failed");
                     }
                     return;
                 }
                 Ok(BeginHandoff::Deadline) => {
-                    note_begin_failed("deadline_exceeded: atomic deadline elapsed");
+                    root.failed("deadline_exceeded: atomic deadline elapsed");
                     tracing::error!("sqlite begin stopped at the request deadline");
                     return;
                 }
                 Err(_closed) => {
-                    note_begin_failed("sqlite begin task failed");
+                    root.failed("sqlite begin task failed");
                     tracing::error!("sqlite begin task ended without a result");
                     return;
                 }
@@ -1949,6 +2070,12 @@ impl ProxyDatabaseTrait for SqliteProxy {
 
     async fn commit(&self) {
         if self.end_snapshot(true) {
+            return;
+        }
+        if !self.ends_open_txn() {
+            if !is_txn_broken() {
+                note_commit_failed("no open transaction to commit");
+            }
             return;
         }
         if is_txn_broken() {
@@ -2022,7 +2149,7 @@ impl ProxyDatabaseTrait for SqliteProxy {
     }
 
     async fn rollback(&self) {
-        if self.end_snapshot(false) {
+        if self.end_snapshot(false) || !self.ends_open_txn() {
             return;
         }
         let depth = {
@@ -2040,7 +2167,7 @@ impl ProxyDatabaseTrait for SqliteProxy {
     }
 
     fn start_rollback(&self) {
-        if self.end_snapshot(false) {
+        if self.end_snapshot(false) || !self.ends_open_txn() {
             return;
         }
         let depth = {
@@ -2872,6 +2999,207 @@ mod tests {
             .expect("the read connection is usable again")
             .expect("read-only");
         assert_eq!(rows.len(), 1);
+    }
+
+    /// A writer transaction on its own task, with one row inserted: a second
+    /// insert and the rollback wait for `resume`.
+    async fn other_task_writing(
+        db: &sea_orm::DatabaseConnection,
+    ) -> (
+        tokio::sync::oneshot::Sender<()>,
+        tokio::task::JoinHandle<Result<(), sea_orm::DbErr>>,
+    ) {
+        use sea_orm::{ConnectionTrait, TransactionTrait};
+        let (resume, resumed) = tokio::sync::oneshot::channel();
+        let (ready, opened) = tokio::sync::oneshot::channel();
+        let db = db.clone();
+        let task = tokio::spawn(async move {
+            let txn = db.begin().await?;
+            txn.execute_unprepared("INSERT INTO t VALUES (1)").await?;
+            let _ = ready.send(());
+            let _ = resumed.await;
+            txn.execute_unprepared("INSERT INTO t VALUES (2)").await?;
+            // Undone as a whole, unless something ended it early.
+            txn.rollback().await
+        });
+        opened.await.expect("the other transaction opened");
+        (resume, task)
+    }
+
+    /// A database with an empty table `t`.
+    async fn database_with_t() -> sea_orm::DatabaseConnection {
+        use sea_orm::ConnectionTrait;
+        let db = super::open_memory_unmigrated().await.expect("open");
+        db.execute_unprepared("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+            .await
+            .expect("table");
+        db
+    }
+
+    /// How many rows `t` holds.
+    async fn rows_left(db: &sea_orm::DatabaseConnection) -> i64 {
+        use sea_orm::ConnectionTrait;
+        db.query_one_raw(count_of_t())
+            .await
+            .expect("count")
+            .expect("row")
+            .try_get("", "n")
+            .expect("n")
+    }
+
+    /// How a caller ends the transaction it was handed.
+    #[derive(Clone, Copy, Debug)]
+    enum End {
+        /// `rollback()`.
+        Rollback,
+        /// `commit()`.
+        Commit,
+        /// Dropping it.
+        Drop,
+    }
+
+    /// Ending a transaction whose `BEGIN` failed leaves the transaction that
+    /// another task opened in between alone.
+    #[tokio::test]
+    async fn ending_a_failed_begin_leaves_another_tasks_transaction_open() {
+        use sea_orm::TransactionTrait;
+        for end in [End::Rollback, End::Commit, End::Drop] {
+            for elsewhere in [false, true] {
+                let db = database_with_t().await;
+                let failed = {
+                    let db = db.clone();
+                    tokio::spawn(async move {
+                        let expired = bookclerk_db_exec::ExecBudget::new(Some(1), 0);
+                        let txn = bookclerk_db_exec::with_exec_budget(expired, || db.begin())
+                            .await
+                            .expect("the proxy cannot fail the call");
+                        let fault = bookclerk_db_exec::take_txn_fault().expect("begin failed");
+                        assert!(fault.contains("deadline"), "{fault}");
+                        let (go, gone) = tokio::sync::oneshot::channel::<()>();
+                        let finish = async move {
+                            let _ = gone.await;
+                            match end {
+                                End::Rollback => txn.rollback().await.expect("rollback"),
+                                End::Commit => {
+                                    txn.commit().await.expect("the proxy cannot fail the call");
+                                    let fault = bookclerk_db_exec::take_txn_fault();
+                                    assert!(fault.is_some(), "nothing was committed");
+                                }
+                                End::Drop => drop(txn),
+                            }
+                        };
+                        (go, finish, db)
+                    })
+                };
+                // `elsewhere` ends it on another task than the one that opened it.
+                let (go, finish, db) = failed.await.expect("begin task");
+                let (resume, other) = other_task_writing(&db).await;
+                go.send(()).expect("still waiting");
+                if elsewhere {
+                    tokio::spawn(finish).await.expect("end task");
+                } else {
+                    finish.await;
+                }
+                resume.send(()).expect("still waiting");
+                other.await.expect("task").expect("statements");
+                assert_eq!(rows_left(&db).await, 0, "{end:?}, elsewhere: {elsewhere}");
+            }
+        }
+    }
+
+    /// A caller that gives up while it waits for the writer ends nothing.
+    #[tokio::test]
+    async fn cancelling_a_waiting_begin_leaves_the_open_transaction_alone() {
+        use sea_orm::TransactionTrait;
+        let db = database_with_t().await;
+        let (resume, other) = other_task_writing(&db).await;
+        let waited = tokio::time::timeout(std::time::Duration::from_millis(50), db.begin()).await;
+        assert!(waited.is_err(), "the writer is taken");
+        resume.send(()).expect("still waiting");
+        other.await.expect("task").expect("statements");
+        assert_eq!(
+            rows_left(&db).await,
+            0,
+            "the other transaction stayed whole"
+        );
+    }
+
+    /// The same when both callers share one task: the one that gave up is not
+    /// taken for the one that got the writer.
+    #[tokio::test]
+    async fn cancelling_a_waiting_begin_leaves_its_own_tasks_transaction_alone() {
+        use sea_orm::{ConnectionTrait, TransactionTrait};
+        let db = database_with_t().await;
+        let (resume, other) = other_task_writing(&db).await;
+        let mut first = Box::pin(db.begin());
+        let mut second = Box::pin(db.begin());
+        let wait = std::time::Duration::from_millis(20);
+        assert!(tokio::time::timeout(wait, &mut first).await.is_err());
+        assert!(tokio::time::timeout(wait, &mut second).await.is_err());
+        resume.send(()).expect("still waiting");
+        other.await.expect("task").expect("statements");
+        let txn = first.await.expect("begin");
+        txn.execute_unprepared("INSERT INTO t VALUES (1)")
+            .await
+            .expect("insert");
+        drop(second);
+        txn.execute_unprepared("INSERT INTO t VALUES (2)")
+            .await
+            .expect("insert");
+        txn.rollback().await.expect("rollback");
+        assert_eq!(rows_left(&db).await, 0);
+    }
+
+    /// A nested `begin()` that fails belongs to the open transaction: ending
+    /// it does not end the outer one, which can then only be rolled back.
+    #[tokio::test]
+    async fn a_failed_nested_begin_dooms_only_its_own_transaction() {
+        use sea_orm::{ConnectionTrait, TransactionTrait};
+        let db = database_with_t().await;
+        let outer = db.begin().await.expect("begin");
+        outer
+            .execute_unprepared("INSERT INTO t VALUES (1)")
+            .await
+            .expect("insert");
+        bookclerk_db_exec::inject_begin_failures(1);
+        let nested = outer.begin().await.expect("the proxy cannot fail the call");
+        assert!(bookclerk_db_exec::take_txn_fault().is_some());
+        nested.rollback().await.expect("rollback");
+        outer
+            .execute_unprepared("INSERT INTO t VALUES (2)")
+            .await
+            .expect_err("no statement runs, least of all in autocommit");
+        outer
+            .commit()
+            .await
+            .expect("the proxy cannot fail the call");
+        let _ = bookclerk_db_exec::take_txn_fault().expect("the commit is reported failed");
+        assert_eq!(rows_left(&db).await, 0);
+    }
+
+    /// A transaction that opened still ends when its last hook runs on
+    /// another task, and the writer is free again.
+    #[tokio::test]
+    async fn an_open_transaction_can_end_on_another_task() {
+        use sea_orm::{ConnectionTrait, TransactionTrait};
+        let db = database_with_t().await;
+        for (commit, rows) in [(false, 0), (true, 1)] {
+            let txn = db.begin().await.expect("begin");
+            txn.execute_unprepared("INSERT INTO t VALUES (1)")
+                .await
+                .expect("insert");
+            tokio::spawn(async move {
+                if commit {
+                    txn.commit().await
+                } else {
+                    txn.rollback().await
+                }
+            })
+            .await
+            .expect("task")
+            .expect("end");
+            assert_eq!(rows_left(&db).await, rows);
+        }
     }
 
     #[test]
