@@ -120,8 +120,11 @@ impl NodeApiTls {
         }
         running.closing.cancel();
         let mut serving = running.serving;
-        if tokio::time::timeout(drain, &mut serving).await.is_err() {
-            running.cut.cancel();
+        let drained = tokio::time::timeout(drain, &mut serving).await.is_ok();
+        // Always: the server does not wait for WebSockets, so node sessions
+        // are still open even when it ended in time.
+        running.cut.cancel();
+        if !drained {
             let _ = serving.await;
         }
         set_bound(state, None);

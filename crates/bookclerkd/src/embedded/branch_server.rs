@@ -188,9 +188,12 @@ impl Running {
         } = self;
         stop.send_replace(true);
         let plain = async {
-            if tokio::time::timeout(DRAIN, &mut task).await.is_err() {
-                tracing::info!("cutting off the connections still open on the branch's server");
-                cut.cancel();
+            let drained = tokio::time::timeout(DRAIN, &mut task).await.is_ok();
+            // Always: the server does not wait for WebSockets, so they are
+            // still open even when it ended in time.
+            cut.cancel();
+            if !drained {
+                tracing::info!("cut off the requests still open on the branch's server");
                 let _ = task.await;
             }
         };
@@ -348,7 +351,11 @@ mod tests {
         let host = assemble_host(opened(&files, &config).await, HostMode::Embedded)
             .await
             .unwrap();
-        let (state, app) = (host.state, host.app);
+        let socket = |upgrade: axum::extract::WebSocketUpgrade| async move {
+            upgrade.on_upgrade(|mut socket| async move { while socket.recv().await.is_some() {} })
+        };
+        let app = host.app.route("/test/socket", axum::routing::get(socket));
+        let state = host.state;
 
         let running = Running::start(&state, &app).await.unwrap();
         bound(&state).await;
@@ -373,6 +380,23 @@ mod tests {
         let mut rest = Vec::new();
         let ended = tokio::time::timeout(Duration::from_secs(5), open.read_to_end(&mut rest));
         let _ = ended.await.expect("the connection ended");
+
+        // The server doesn't wait for a WebSocket, so with nothing else open
+        // the drain ends at once and the socket must still be cut off.
+        let running = Running::start(&state, &app).await.unwrap();
+        bound(&state).await;
+        let (client, _) = tokio_tungstenite::client_async(
+            format!("ws://{listen}/test/socket"),
+            tokio::net::TcpStream::connect(listen).await.unwrap(),
+        )
+        .await
+        .unwrap();
+        running.stop(&state).await;
+        let mut connection = client.into_inner();
+        let mut rest = Vec::new();
+        let read = connection.read_to_end(&mut rest);
+        let ended = tokio::time::timeout(Duration::from_secs(5), read);
+        let _ = ended.await.expect("the WebSocket ended");
         assert!(tokio::net::TcpStream::connect(listen).await.is_err());
         assert!(tokio::net::TcpStream::connect(tls_listen).await.is_err());
     }
