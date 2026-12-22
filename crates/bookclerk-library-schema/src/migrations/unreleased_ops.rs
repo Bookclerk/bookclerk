@@ -3613,15 +3613,18 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         FOREIGN KEY (plugin_key, account_id) REFERENCES accounts(plugin_key, account_id) ON DELETE CASCADE
     )",
     ),
-    // The entries of a store account's want-to-read list that already came
-    // onto its patron's wishlist (or were held or wished for already), by
-    // the store's own reference: each is considered once while it stays on
-    // the list, so a wish the patron removes does not come back.
+    // The entries of a store account's want-to-read list, by the store's own
+    // reference, each tied to its patron's wish (`title_requests.uuid`, not
+    // enforced: an entry outlives its wish). An entry here that the list or
+    // the wishlist lost since is a removal to carry to the other side;
+    // `listed` is 0 for a wish the store did not take.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS store_wanted_titles (
         plugin_key TEXT NOT NULL,
         account_id TEXT NOT NULL,
         store_ref TEXT NOT NULL,
+        wish_uuid TEXT,
+        listed INTEGER NOT NULL DEFAULT 1 CHECK (listed IN (0, 1)),
         seen_at TEXT NOT NULL,
         PRIMARY KEY (plugin_key, account_id, store_ref),
         FOREIGN KEY (plugin_key, account_id) REFERENCES accounts(plugin_key, account_id) ON DELETE CASCADE

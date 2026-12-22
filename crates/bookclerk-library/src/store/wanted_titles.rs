@@ -3,10 +3,10 @@
 //!
 //! A title is matched by its identifiers. One none of them names is placed
 //! by the library's own work identity, as a wish made in Bookclerk is. Each
-//! entry of the list is considered once while it stays there
-//! (`store_wanted_titles`), so a wish the patron removes does not come back.
+//! entry of the list is tied to its wish (`store_wanted_titles`), which is
+//! how a sync tells a title added on one side from one removed on the other.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bookclerk_plugin_abi::{Identifier, WantedTitle};
 use bookclerk_resolve as resolve;
@@ -20,8 +20,8 @@ use crate::error::{LibraryError, Result};
 use crate::models::RequestStatus;
 use crate::store_support::batch;
 
-/// Seen entries read per page.
-const SEEN_PAGE: u32 = 500;
+/// Entries or wishes read per page.
+const LINK_PAGE: u32 = 500;
 
 /// Plugin key of the synthetic listing a wanted title is resolved as. It
 /// names no plugin, so it never matches a stored listing.
@@ -33,16 +33,64 @@ const WANTED_PLUGIN: &str = "bookclerk-wanted";
 const MAX_WORK_IDS: usize = resolve::listing::MAX_IDENTIFIERS - 2;
 
 /// What became of one want-to-read title.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WantedTitleOutcome {
-    /// A new wish was made for the patron.
-    Wished,
+    /// A new wish, with this uuid, was made for the patron.
+    Wished(String),
     /// The library holds the title, so nothing was wished for.
     Held,
-    /// The patron already wishes for the title.
-    AlreadyWished,
+    /// The patron already wishes for the title, with this wish's uuid.
+    AlreadyWished(String),
     /// The patron has no portal identity for a wish to belong to.
     NoIdentity,
+}
+
+/// The wish an entry of a want-to-read list stands for, as it is now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkedWish {
+    /// The patron wishes for it.
+    Open {
+        /// The wish's uuid.
+        uuid: String,
+    },
+    /// The patron's wish was cancelled, and they made no other for its work.
+    Cancelled {
+        /// The wish's uuid.
+        uuid: String,
+        /// The work it was for (`works.id`).
+        work_id: String,
+        /// When it was cancelled, unix milliseconds, when readable.
+        at_ms: Option<u64>,
+    },
+    /// The entry made no wish, or the wish's row is gone.
+    None,
+}
+
+/// One entry of an account's want-to-read list the sync knows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WantedLink {
+    /// The wish it stands for.
+    pub wish: LinkedWish,
+    /// Whether the store's list had it when last synced.
+    pub listed: bool,
+}
+
+/// A wish to put on an account's want-to-read list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WishToList {
+    /// The wish's uuid.
+    pub uuid: String,
+    /// The work it is for (`works.id`).
+    pub work_id: String,
+    /// The identifiers of the work and its editions, best first; never
+    /// empty.
+    pub identifiers: Vec<Identifier>,
+}
+
+/// `at` (RFC 3339) as unix milliseconds, `None` when it does not parse.
+fn unix_ms(at: &str) -> Option<u64> {
+    let at = chrono::DateTime::parse_from_rfc3339(at).ok()?;
+    u64::try_from(at.timestamp_millis()).ok()
 }
 
 /// The stored scheme of a plugin's identifier scheme.
@@ -135,31 +183,41 @@ fn listing_for(title: &WantedTitle) -> Result<resolve::Listing> {
 }
 
 impl LibraryStore {
-    /// The entries of an account's want-to-read list already considered for
-    /// its patron's wishlist, by the store's own reference.
+    /// The entries of an account's want-to-read list the sync knows, each
+    /// with the wish it stands for as it is now, by the store's own
+    /// reference.
+    ///
+    /// When an entry's wish was cancelled and `user_id` wished for the same
+    /// work again, the entry is tied to the new wish.
     ///
     /// # Arguments
     ///
     /// * `plugin_key` - The account's plugin key.
     /// * `account_id` - The store's account id.
+    /// * `user_id` - The account's linked patron.
     ///
     /// # Errors
     ///
     /// Returns the database error.
-    pub async fn seen_wanted_titles(
+    pub async fn wanted_links(
         &self,
         plugin_key: &str,
         account_id: &str,
-    ) -> Result<BTreeSet<String>> {
-        let mut seen = BTreeSet::new();
+        user_id: i64,
+    ) -> Result<BTreeMap<String, WantedLink>> {
+        let mut links = BTreeMap::new();
         let mut after = String::new();
         loop {
             let rows = bookclerk_db_exec::query_canonical(
                 self.db(),
                 &format!(
-                    "SELECT store_ref FROM store_wanted_titles \
-                     WHERE plugin_key = ? AND account_id = ? AND store_ref > ? \
-                     ORDER BY store_ref LIMIT {SEEN_PAGE}"
+                    "SELECT w.store_ref AS store_ref, w.wish_uuid AS wish_uuid, \
+                     w.listed AS listed, r.status AS status, r.work_id AS work_id, \
+                     r.updated_at AS updated_at \
+                     FROM store_wanted_titles w \
+                     LEFT JOIN title_requests r ON r.uuid = w.wish_uuid \
+                     WHERE w.plugin_key = ? AND w.account_id = ? AND w.store_ref > ? \
+                     ORDER BY w.store_ref LIMIT {LINK_PAGE}"
                 ),
                 [
                     Value::from(plugin_key),
@@ -171,56 +229,236 @@ impl LibraryStore {
             .map_err(LibraryError::Orm)?;
             let count = rows.len();
             for row in rows {
+                let text = |column: &str| -> Result<Option<String>> {
+                    row.try_get("", column).map_err(LibraryError::Orm)
+                };
                 let store_ref: String = row.try_get("", "store_ref").map_err(LibraryError::Orm)?;
+                let listed: i64 = row.try_get("", "listed").map_err(LibraryError::Orm)?;
+                let listed = listed != 0;
+                let wish = match (text("wish_uuid")?, text("work_id")?, text("status")?) {
+                    (Some(uuid), Some(_), Some(status))
+                        if status != RequestStatus::Cancelled.as_str() =>
+                    {
+                        LinkedWish::Open { uuid }
+                    }
+                    (Some(uuid), Some(work_id), Some(_)) => {
+                        match self.open_wish_uuid(user_id, &work_id).await? {
+                            Some(again) => {
+                                self.record_wanted_link(
+                                    plugin_key,
+                                    account_id,
+                                    &store_ref,
+                                    Some(&again),
+                                    listed,
+                                )
+                                .await?;
+                                LinkedWish::Open { uuid: again }
+                            }
+                            None => LinkedWish::Cancelled {
+                                uuid,
+                                work_id,
+                                at_ms: text("updated_at")?.and_then(|at| unix_ms(&at)),
+                            },
+                        }
+                    }
+                    // No wish, or one whose row is gone with its identity:
+                    // nobody took it back.
+                    _ => LinkedWish::None,
+                };
                 after.clone_from(&store_ref);
-                seen.insert(store_ref);
+                links.insert(store_ref, WantedLink { wish, listed });
             }
-            if count < usize::try_from(SEEN_PAGE).unwrap_or(usize::MAX) {
-                return Ok(seen);
+            if count < usize::try_from(LINK_PAGE).unwrap_or(usize::MAX) {
+                return Ok(links);
             }
         }
     }
 
-    /// Records that entry `store_ref` of an account's want-to-read list was
-    /// considered. An entry already recorded, or an account since removed,
-    /// changes nothing.
+    /// Records what entry `store_ref` of an account's want-to-read list
+    /// stands for, replacing what was recorded. An account since removed
+    /// records nothing.
     ///
     /// # Arguments
     ///
     /// * `plugin_key` - The account's plugin key.
     /// * `account_id` - The store's account id.
     /// * `store_ref` - The store's own reference for the entry.
+    /// * `wish` - The wish it stands for (`title_requests.uuid`), when any.
+    /// * `listed` - Whether the store's list has the entry.
     ///
     /// # Errors
     ///
     /// Returns the database error.
-    pub async fn record_wanted_title(
+    pub async fn record_wanted_link(
         &self,
         plugin_key: &str,
         account_id: &str,
         store_ref: &str,
+        wish: Option<&str>,
+        listed: bool,
     ) -> Result<()> {
-        let statement = batch::exec(
-            "INSERT OR IGNORE INTO store_wanted_titles \
-             (plugin_key, account_id, store_ref, seen_at) \
-             SELECT ?, ?, ?, ? FROM accounts WHERE plugin_key = ? AND account_id = ?",
-            vec![
-                batch::text(plugin_key),
-                batch::text(account_id),
-                batch::text(store_ref),
-                batch::text(&now_str()),
-                batch::text(plugin_key),
-                batch::text(account_id),
-            ],
-        );
+        let wish = || batch::text_opt(wish);
+        let listed = || batch::int(i64::from(listed));
+        let statements = vec![
+            batch::exec(
+                "UPDATE store_wanted_titles SET wish_uuid = ?, listed = ? \
+                 WHERE plugin_key = ? AND account_id = ? AND store_ref = ?",
+                vec![
+                    wish(),
+                    listed(),
+                    batch::text(plugin_key),
+                    batch::text(account_id),
+                    batch::text(store_ref),
+                ],
+            ),
+            batch::exec(
+                "INSERT OR IGNORE INTO store_wanted_titles \
+                 (plugin_key, account_id, store_ref, wish_uuid, listed, seen_at) \
+                 SELECT ?, ?, ?, ?, ?, ? FROM accounts WHERE plugin_key = ? AND account_id = ?",
+                vec![
+                    batch::text(plugin_key),
+                    batch::text(account_id),
+                    batch::text(store_ref),
+                    wish(),
+                    listed(),
+                    batch::text(&now_str()),
+                    batch::text(plugin_key),
+                    batch::text(account_id),
+                ],
+            ),
+        ];
         let operation_id = format!("store-wanted-{}", uuid::Uuid::new_v4());
-        self.execute_host_batch(batch::request(&operation_id, vec![statement]))
+        self.execute_host_batch(batch::request(&operation_id, statements))
             .await?;
         Ok(())
     }
 
-    /// Forgets entries that left an account's want-to-read list, so putting
-    /// one back later wishes for it again.
+    /// The patron's open wishes an account's want-to-read list does not know
+    /// yet, one per work, with the identifiers the store can find each by.
+    ///
+    /// Left out are wishes for a work the library holds, and for a work
+    /// without any identifier.
+    ///
+    /// # Arguments
+    ///
+    /// * `plugin_key` - The account's plugin key.
+    /// * `account_id` - The store's account id.
+    /// * `user_id` - The account's linked patron.
+    /// * `work_id` - Only this work's wish; `None` for all.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn wishes_to_list(
+        &self,
+        plugin_key: &str,
+        account_id: &str,
+        user_id: i64,
+        work_id: Option<&str>,
+    ) -> Result<Vec<WishToList>> {
+        let only = if work_id.is_some() {
+            "AND r.work_id = ? "
+        } else {
+            ""
+        };
+        let mut wishes: BTreeMap<String, String> = BTreeMap::new();
+        let mut after = String::new();
+        loop {
+            let mut args = vec![Value::from(user_id), Value::from(after.as_str())];
+            args.extend(work_id.map(Value::from));
+            args.extend([Value::from(plugin_key), Value::from(account_id)]);
+            let rows = bookclerk_db_exec::query_canonical(
+                self.db(),
+                &format!(
+                    "SELECT r.uuid AS uuid, r.work_id AS work_id FROM title_requests r \
+                     JOIN portal_identities p ON p.id = r.identity_id \
+                     WHERE p.user_id = ? AND r.status = 'open' AND r.uuid > ? {only}\
+                     AND NOT EXISTS (SELECT 1 FROM store_wanted_titles w \
+                     JOIN title_requests l ON l.uuid = w.wish_uuid \
+                     WHERE w.plugin_key = ? AND w.account_id = ? \
+                     AND l.status = 'open' AND l.work_id = r.work_id) \
+                     ORDER BY r.uuid LIMIT {LINK_PAGE}"
+                ),
+                args,
+            )
+            .await
+            .map_err(LibraryError::Orm)?;
+            let count = rows.len();
+            for row in rows {
+                let uuid: String = row.try_get("", "uuid").map_err(LibraryError::Orm)?;
+                let work_id: String = row.try_get("", "work_id").map_err(LibraryError::Orm)?;
+                after.clone_from(&uuid);
+                wishes.entry(work_id).or_insert(uuid);
+            }
+            if count < usize::try_from(LINK_PAGE).unwrap_or(usize::MAX) {
+                break;
+            }
+        }
+        let works: Vec<String> = wishes.keys().cloned().collect();
+        let held = self.held_works(&works).await?;
+        let mut identifiers = self.patron_identifiers(&works).await?;
+        Ok(wishes
+            .into_iter()
+            .filter(|(work_id, _)| !held.contains(work_id))
+            .filter_map(|(work_id, uuid)| {
+                Some(WishToList {
+                    identifiers: identifiers.remove(&work_id)?,
+                    uuid,
+                    work_id,
+                })
+            })
+            .collect())
+    }
+
+    /// Cancels `user_id`'s wishes for the work of wish `uuid`, after the
+    /// title left their want-to-read list. A wish for a work the library
+    /// holds is left as it is.
+    ///
+    /// # Returns
+    ///
+    /// Whether a wish was cancelled.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn unwish_wanted_title(&self, user_id: i64, uuid: &str) -> Result<bool> {
+        let Some(wish) = self.get_title_request_by_uuid(uuid).await? else {
+            return Ok(false);
+        };
+        let work = [wish.work_id.clone()];
+        if !self.held_works(&work).await?.is_empty() {
+            return Ok(false);
+        }
+        let mut cancelled = false;
+        // One wish per recording at most, so this ends.
+        while let Some(open) = self.open_wish_uuid(user_id, &wish.work_id).await? {
+            self.update_title_request_status(&open, RequestStatus::Cancelled, None)
+                .await?;
+            cancelled = true;
+        }
+        Ok(cancelled)
+    }
+
+    /// The uuid of `user_id`'s oldest wish for `work_id` that is not
+    /// cancelled, on any of their identities.
+    async fn open_wish_uuid(&self, user_id: i64, work_id: &str) -> Result<Option<String>> {
+        let rows = bookclerk_db_exec::query_canonical(
+            self.db(),
+            "SELECT r.uuid AS uuid FROM title_requests r \
+             JOIN portal_identities p ON p.id = r.identity_id \
+             WHERE p.user_id = ? AND r.work_id = ? AND r.status <> 'cancelled' \
+             ORDER BY r.id LIMIT 1",
+            [Value::from(user_id), Value::from(work_id)],
+        )
+        .await
+        .map_err(LibraryError::Orm)?;
+        rows.first()
+            .map(|row| row.try_get("", "uuid").map_err(LibraryError::Orm))
+            .transpose()
+    }
+
+    /// Forgets entries that are off an account's want-to-read list and off
+    /// the wishlist, so either side can add the title anew.
     ///
     /// # Arguments
     ///
@@ -349,7 +587,7 @@ impl LibraryStore {
         {
             tracing::warn!(request = %wish.uuid, error = %err, "wish from a store's want-to-read list saved without its store lookups");
         }
-        Ok(WantedTitleOutcome::Wished)
+        Ok(WantedTitleOutcome::Wished(wish.uuid))
     }
 
     /// Whether one of `works` already settles a wanted title: the library
@@ -366,8 +604,8 @@ impl LibraryStore {
             return Ok(Some(WantedTitleOutcome::Held));
         }
         for work_id in works {
-            if self.has_open_wish(user_id, work_id).await? {
-                return Ok(Some(WantedTitleOutcome::AlreadyWished));
+            if let Some(uuid) = self.open_wish_uuid(user_id, work_id).await? {
+                return Ok(Some(WantedTitleOutcome::AlreadyWished(uuid)));
             }
         }
         Ok(None)

@@ -1030,7 +1030,7 @@ pub trait ContentSource {
     }
 
     /// One page of the titles the account holder wants to read. The host
-    /// puts the ones the library does not hold on that patron's wishlist,
+    /// keeps the list and that patron's wishlist the same,
     /// and asks only when the guest declares
     /// `CatalogCapabilities.wanted_titles`. Every page must be of one list:
     /// a title missing from all of them reads as no longer wanted.

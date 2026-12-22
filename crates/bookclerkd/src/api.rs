@@ -7653,7 +7653,7 @@ async fn delete_wishlist(
     // Resolved before any ownership check: a caller who cannot be
     // identified is refused, never taken for the operator.
     let portal = auth::caller_portal_identity(&state, &headers).await?;
-    match portal {
+    match &portal {
         Some(identity) => {
             if row.identity_id != Some(identity.id) {
                 return Err((
@@ -7679,6 +7679,15 @@ async fn delete_wishlist(
         .update_title_request_status(&uuid, RequestStatus::Cancelled, None)
         .await
         .map_err(internal_err)?;
+    // A linked account whose want-to-read list has the title takes it off.
+    if let Some(user_id) = portal.and_then(|identity| identity.user_id) {
+        bookclerkd_core::personal_sync::queue_personal_sync(
+            &state,
+            user_id,
+            &row.work_id,
+            bookclerkd_core::personal_sync::SyncReason::Edit,
+        );
+    }
     let mut row = library
         .get_title_request_by_uuid(&uuid)
         .await

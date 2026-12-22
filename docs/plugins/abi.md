@@ -1390,7 +1390,7 @@ methods on [`ContentSource`](../../packages/plugin-sdk/src/plugin.ts) and
 | `readFeed` | `{ feedId, region, cursor, limit }` → `FeedPage`: one page of a feed in rank order. The host calls it only on a store that declares `catalog.feeds` |
 | `readPersonalState` | `{ accountId, credential, productIds, syncToken, cursor, fields }` → `{ entries, nextCursor, syncToken, refreshedCredentials? }`: the account holder's own listening position, finished flag, ratings, review, reading status and reading dates per title (see [Personal state](#personal-state)). The host calls it only on a store that declares `catalog.personalReads` |
 | `writePersonalState` | `{ accountId, credential, changes }` → `{ outcomes, refreshedCredentials? }`: save the account holder's changes on the store, one outcome per change. The host calls it only for fields the store declares in `catalog.personalWrites` |
-| `listWantedTitles` | `{ accountId, credential, cursor }` → `{ titles, nextCursor, refreshedCredentials? }`: one page of the titles the account holder wants to read, which the host puts on that patron's wishlist (see [Wanted titles](#wanted-titles)). The host calls it only on a store that declares `catalog.wantedTitles` |
+| `listWantedTitles` | `{ accountId, credential, cursor }` → `{ titles, nextCursor, refreshedCredentials? }`: one page of the titles the account holder wants to read, which the host keeps in step with that patron's wishlist (see [Wanted titles](#wanted-titles)). The host calls it only on a store that declares `catalog.wantedTitles` |
 | `refreshCredentials` | `{ accountId, credentials, sourceConfig, refreshWithinMs }` → `{ refreshedCredentials?, validUntilUnixMs? }`: renew the sign-in now when its access token expires within `refreshWithinMs` (`0` only an expired one; the largest value always), and say when the token now held expires. The install that keeps a single-keeper account calls it ahead of expiry (see [Refreshed credentials](#refreshed-credentials)). It must not license or download. The default in every SDK fails with `unsupported`; fail with `unauthorized` when the store refuses the sign-in |
 
 #### Browser sign-in
@@ -1965,10 +1965,16 @@ patron edits or listens to a book (see
 
 A store that keeps a want-to-read list for the account holder sets
 `catalog.wantedTitles` and answers `listWantedTitles`. After each sync of
-the whole account the host reads the list and puts the titles the library
-does not hold on the linked patron's wishlist, each once (see
+the whole account the host reads the list and brings the linked patron's
+wishlist in step with it: new titles the library does not hold are wished
+for, and a wish whose title left the list is cancelled (see
 [Want-to-read books on the wishlist](../server/stores.md#want-to-read-books-on-the-wishlist)).
-It works without any `personalReads` or `personalWrites` field, under the
+The patron's own wishes go the other way when the store also has
+`personalMatch = "identifiers"` and `readingStatus` in both `personalReads`
+and `personalWrites`: the host reads each title's status and writes
+`wantToRead`, or `none` to take one off the list. Report
+`readingStatusChangedAtUnixMs`, which decides when both sides changed.
+Reading the list works without any `personalReads` or `personalWrites` field, under the
 same rules: one linked patron, and the account's sync switched on.
 
 `listWantedTitles` takes `{ accountId, credential, cursor }` (an empty
@@ -1976,8 +1982,8 @@ same rules: one linked patron, and the account's sync switched on.
 Each `WantedTitle` has:
 
 - `storeRef`: the store's own id for the title, the same on every read.
-  The host remembers it, so a wish the patron removes does not come back
-  while the title stays on the list.
+  The host remembers which wish it stands for. It must be the `storeRef`
+  that `readPersonalState` answers for the same title.
 - `title`, `authors` (names, first author first) and an optional `https`
   `coverUrl`.
 - `identifiers`: those of the work and of its audiobook editions, best

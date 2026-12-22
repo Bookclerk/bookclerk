@@ -3615,7 +3615,7 @@ class ContentSource(Protocol):
 
     async def list_wanted_titles(self, params: ListWantedTitlesParams) -> WantedTitlesReply:
         """List the titles the account holder wants to read, a page at a time: the
-        host puts the ones the library does not hold on that patron's wishlist
+        host keeps the list and that patron's wishlist the same
         (`docs/adr/store-personal-state.md`). Asked only of a store that
         declares `CatalogCapabilities.wantedTitles`; the SDK default answers
         `unsupported`.

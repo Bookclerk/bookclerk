@@ -792,7 +792,7 @@ impl LibraryStore {
     /// editions', ordered by
     /// [`identifier_rank`] and capped at
     /// [`bookclerk_plugin_abi::MAX_PERSONAL_TITLE_IDENTIFIERS`].
-    async fn patron_identifiers(
+    pub(super) async fn patron_identifiers(
         &self,
         works: &[String],
     ) -> Result<HashMap<String, Vec<bookclerk_plugin_abi::Identifier>>> {

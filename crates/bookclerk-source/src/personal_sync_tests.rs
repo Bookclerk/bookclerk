@@ -1408,9 +1408,10 @@ fn wanted_support() -> PersonalStateSupport {
     }
 }
 
-/// A sync of the whole account wishes for each want-to-read title once: a
-/// wish the patron removed stays away until the title leaves the list and
-/// comes back.
+/// A store that only lists what its patron wants to read: a sync of the
+/// whole account wishes for each title once, a wish the patron removed stays
+/// away until the title leaves the list and comes back, and a title that
+/// leaves the list takes its wish with it.
 #[tokio::test]
 async fn want_to_read_titles_are_wished_for_once() {
     let (store, user, works) = library(&["B0WANT0001"]).await;
@@ -1462,20 +1463,22 @@ async fn want_to_read_titles_are_wished_for_once() {
     assert_eq!(sync(None).await.unwrap().wished, 0);
     assert_eq!(wishlist(&store, user).await, ["First", "Third"]);
 
-    // Off the list and back on is asking for it again; the other wishes
-    // stay when their titles leave the list.
+    // Off the list and back on is asking for it again.
     state.lock().unwrap().wanted = vec![wanted("3", "Third")];
-    assert_eq!(sync(None).await.unwrap().wished, 0);
-    assert_eq!(wishlist(&store, user).await, ["First", "Third"]);
+    let off = sync(None).await.unwrap();
+    assert_eq!((off.wished, off.unwished), (0, 1));
+    assert_eq!(wishlist(&store, user).await, ["Third"]);
     state.lock().unwrap().wanted = vec![wanted("2", "Second"), wanted("3", "Third")];
     assert_eq!(sync(None).await.unwrap().wished, 1);
-    assert_eq!(wishlist(&store, user).await, ["First", "Second", "Third"]);
+    assert_eq!(wishlist(&store, user).await, ["Second", "Third"]);
+    // The store takes no shelf, so nothing was sent to it.
+    assert!(state.lock().unwrap().writes.is_empty());
 }
 
-/// A list that fails part-way keeps the wishes made, forgets nothing, and
+/// A list that fails part-way keeps the wishes made, removes none, and
 /// leaves its error on the account; a sync that is off reads no list.
 #[tokio::test]
-async fn a_failed_want_to_read_page_forgets_nothing() {
+async fn a_failed_want_to_read_page_removes_nothing() {
     let (store, user, _) = library(&[]).await;
     let (source, state) = scripted(wanted_support());
     let scope = scope(&store, &source);
@@ -1494,10 +1497,10 @@ async fn a_failed_want_to_read_page_forgets_nothing() {
         .unwrap();
     assert!(status.last_error.is_some());
     let seen = store
-        .seen_wanted_titles("audible", "riley-acct")
+        .wanted_links("audible", "riley-acct", user)
         .await
         .unwrap();
-    assert_eq!(seen.into_iter().collect::<Vec<_>>(), ["1"]);
+    assert_eq!(seen.into_keys().collect::<Vec<_>>(), ["1"]);
 
     // The first page changed and the second still fails: "1" is not known
     // to be gone.
@@ -1508,10 +1511,11 @@ async fn a_failed_want_to_read_page_forgets_nothing() {
             .is_err()
     );
     let seen = store
-        .seen_wanted_titles("audible", "riley-acct")
+        .wanted_links("audible", "riley-acct", user)
         .await
         .unwrap();
-    assert_eq!(seen.into_iter().collect::<Vec<_>>(), ["1", "9"]);
+    assert_eq!(seen.into_keys().collect::<Vec<_>>(), ["1", "9"]);
+    assert_eq!(wishlist(&store, user).await, ["First", "Ninth"]);
 
     store
         .set_personal_sync_enabled("audible", "riley-acct", false)

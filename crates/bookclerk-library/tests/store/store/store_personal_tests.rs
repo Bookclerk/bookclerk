@@ -923,14 +923,17 @@ async fn a_wanted_title_becomes_one_wish_under_every_profile() {
                 (Scheme::Asin, "B0SYNCW002"),
             ],
         );
-        assert_eq!(wish(new.clone()).await, Outcome::Wished, "{name}");
-        assert_eq!(wish(new).await, Outcome::AlreadyWished, "{name}");
+        let Outcome::Wished(uuid) = wish(new.clone()).await else {
+            panic!("{name}: no wish was made");
+        };
+        let already = Outcome::AlreadyWished(uuid.clone());
+        assert_eq!(wish(new).await, already, "{name}");
         // The store's work id names the wished work under any title, and
         // the title and authors name it without an identifier.
         let renamed = wanted("4", "Renamed", &[(Scheme::HardcoverBook, "4711")]);
-        assert_eq!(wish(renamed).await, Outcome::AlreadyWished, "{name}");
+        assert_eq!(wish(renamed).await, already, "{name}");
         let unnamed = wanted("5", "A New Book", &[]);
-        assert_eq!(wish(unnamed).await, Outcome::AlreadyWished, "{name}");
+        assert_eq!(wish(unnamed).await, already, "{name}");
 
         let identity = store
             .first_portal_identity_for_user(user)
@@ -939,6 +942,7 @@ async fn a_wanted_title_becomes_one_wish_under_every_profile() {
             .unwrap();
         let wishes = store.list_wishlist(Some(identity.id)).await.unwrap();
         assert_eq!(wishes.len(), 1, "{name}");
+        assert_eq!(wishes[0].uuid, uuid, "{name}");
         assert_eq!(wishes[0].title, "A New Book", "{name}");
         assert_eq!(
             wishes[0].cover_url.as_deref(),
@@ -955,11 +959,11 @@ async fn a_wanted_title_becomes_one_wish_under_every_profile() {
     }
 }
 
-/// Considered want-to-read entries are kept per account, page past a
+/// Want-to-read entries are kept per account, page past a
 /// backend's row cap, are forgotten by reference, and start over for a new
 /// patron.
 #[tokio::test]
-async fn seen_wanted_titles_follow_the_account_and_its_patron_under_every_profile() {
+async fn wanted_entries_follow_the_account_and_its_patron_under_every_profile() {
     for profile in Profile::ALL {
         let name = profile.name();
         let (kit, user, _) = library(profile, "B0SYNCW011").await;
@@ -970,21 +974,21 @@ async fn seen_wanted_titles_follow_the_account_and_its_patron_under_every_profil
             .unwrap();
         for store_ref in ["10", "11", "12", "11"] {
             store
-                .record_wanted_title("audible", "riley-acct", store_ref)
+                .record_wanted_link("audible", "riley-acct", store_ref, None, true)
                 .await
                 .unwrap_or_else(|err| panic!("{name}: {err}"));
         }
         // An account that is gone records nothing.
         store
-            .record_wanted_title("audible", "no-such-account", "10")
+            .record_wanted_link("audible", "no-such-account", "10", None, true)
             .await
             .unwrap();
         let seen = |account: &'static str| async move {
             store
-                .seen_wanted_titles("audible", account)
+                .wanted_links("audible", account, user)
                 .await
                 .unwrap_or_else(|err| panic!("{name}: {err}"))
-                .into_iter()
+                .into_keys()
                 .collect::<Vec<_>>()
         };
         assert_eq!(seen("riley-acct").await, ["10", "11", "12"], "{name}");
@@ -1022,5 +1026,134 @@ async fn seen_wanted_titles_follow_the_account_and_its_patron_under_every_profil
             .await
             .unwrap();
         assert!(seen("riley-acct").await.is_empty(), "{name}");
+    }
+}
+
+/// An entry of a want-to-read list follows its wish: through a cancel, a
+/// new wish for the same work, a fold into another wish, and a wish whose
+/// row is gone. A wish waits to be listed until an entry stands for it.
+#[tokio::test]
+async fn a_wanted_entry_follows_its_wish_under_every_profile() {
+    use bookclerk_library::{LinkedWish, WantedTitleOutcome as Outcome};
+    use bookclerk_plugin_abi::IdentifierScheme as Scheme;
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (kit, user, _) = library(profile, "B0SYNCW021").await;
+        let store = kit.store();
+        let wish = |store_ref: &'static str, title: &'static str, book: &'static str| async move {
+            let title = wanted(store_ref, title, &[(Scheme::HardcoverBook, book)]);
+            match store.wish_for_wanted_title(user, &title).await {
+                Ok(Outcome::Wished(uuid)) => uuid,
+                other => panic!("{name}: {other:?}"),
+            }
+        };
+        let to_list = |work: Option<String>| async move {
+            store
+                .wishes_to_list("audible", "riley-acct", user, work.as_deref())
+                .await
+                .unwrap_or_else(|err| panic!("{name}: {err}"))
+        };
+        let link = |store_ref: &'static str| async move {
+            store
+                .wanted_links("audible", "riley-acct", user)
+                .await
+                .unwrap_or_else(|err| panic!("{name}: {err}"))
+                .remove(store_ref)
+                .unwrap_or_else(|| panic!("{name}: no entry"))
+        };
+        let cancel = |uuid: String| async move {
+            store
+                .update_title_request_status(&uuid, crate::RequestStatus::Cancelled, None)
+                .await
+                .unwrap_or_else(|err| panic!("{name}: {err}"));
+        };
+
+        let first = wish("1", "First Book", "4711").await;
+        let second = wish("2", "Second Book", "4712").await;
+        let waiting = to_list(None).await;
+        assert_eq!(waiting.len(), 2, "{name}");
+        assert_eq!(waiting[0].identifiers.len(), 1, "{name}");
+        let work = waiting
+            .iter()
+            .find(|w| w.uuid == first)
+            .unwrap()
+            .work_id
+            .clone();
+        assert_eq!(to_list(Some(work.clone())).await.len(), 1, "{name}");
+        for (store_ref, uuid) in [("1", &first), ("2", &second)] {
+            store
+                .record_wanted_link("audible", "riley-acct", store_ref, Some(uuid), true)
+                .await
+                .unwrap_or_else(|err| panic!("{name}: {err}"));
+        }
+        assert!(to_list(None).await.is_empty(), "{name}");
+
+        cancel(first.clone()).await;
+        match link("1").await.wish {
+            LinkedWish::Cancelled {
+                uuid,
+                work_id,
+                at_ms,
+            } => {
+                assert_eq!((uuid, work_id), (first.clone(), work.clone()), "{name}");
+                assert!(at_ms.is_some_and(|at| at > 0), "{name}");
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+        let again = wish("1", "First Book", "4711").await;
+        assert_eq!(
+            link("1").await.wish,
+            LinkedWish::Open {
+                uuid: again.clone()
+            },
+            "{name}"
+        );
+
+        // The second wish turns out to be the first one's work: its entry
+        // stands for the wish that is left, not for a cancel.
+        let folded = store
+            .repoint_title_request(
+                &second,
+                &crate::WishWork {
+                    work_id: work.clone(),
+                    edition_id: None,
+                },
+            )
+            .await
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        assert_eq!(folded, crate::Repointed::Folded(again.clone()), "{name}");
+        assert_eq!(
+            link("2").await.wish,
+            LinkedWish::Open {
+                uuid: again.clone()
+            },
+            "{name}"
+        );
+
+        assert!(
+            store.unwish_wanted_title(user, &again).await.unwrap(),
+            "{name}"
+        );
+        assert!(
+            !store.unwish_wanted_title(user, &again).await.unwrap(),
+            "{name}"
+        );
+        assert!(
+            !store
+                .unwish_wanted_title(user, "no-such-wish")
+                .await
+                .unwrap(),
+            "{name}"
+        );
+        store
+            .record_wanted_link("audible", "riley-acct", "2", Some("no-such-wish"), false)
+            .await
+            .unwrap();
+        let gone = link("2").await;
+        assert_eq!(
+            (gone.wish, gone.listed),
+            (LinkedWish::None, false),
+            "{name}"
+        );
     }
 }

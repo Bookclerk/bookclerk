@@ -123,9 +123,8 @@ pub async fn accept_wish(
     }
     // A wish whose caller cannot be identified is refused rather than
     // stored as the operator's.
-    let identity_id = auth::caller_portal_identity(state, headers)
-        .await?
-        .map(|identity| identity.id);
+    let identity = auth::caller_portal_identity(state, headers).await?;
+    let identity_id = identity.as_ref().map(|identity| identity.id);
     let library = state.library_snapshot().await;
     let mut sources = wishlist_sources_from_body(&body);
     // Each product keeps the index of the source it came from: a source
@@ -181,6 +180,15 @@ pub async fn accept_wish(
             .upsert_title_request_sources(row.id, &sources)
             .await
             .map_err(crate::api::internal_err)?;
+    }
+    // A linked account that keeps a want-to-read list hears of the wish.
+    if let Some(user_id) = identity.and_then(|identity| identity.user_id) {
+        crate::personal_sync::queue_personal_sync(
+            state,
+            user_id,
+            &row.work_id,
+            crate::personal_sync::SyncReason::Edit,
+        );
     }
     // The wish is saved; its store lookups are best effort from here.
     let payload = intake_payload(body, library.intake_payload_room()).map_err(|err| {
