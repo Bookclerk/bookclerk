@@ -1401,8 +1401,8 @@ The digest is a SHA-256 over everything a build reads
 (`taste_inputs` in `precompute.rs`):
 
 - the ranking policy version (`RANKING_POLICY_VERSION`: how evidence
-  becomes seed weights), the scale version, the embedding text format and
-  the stored taste format;
+  becomes seed weights and the reader's languages), the scale version, the
+  embedding text format and the stored taste format;
 - the subject and whether the taste is their own or the library's;
 - every seed work with its weight and the evidence behind it, so a rating,
   a finish, a work left out or a work a scope now hides changes it;
@@ -2088,11 +2088,23 @@ Candidates are **unowned** storefront hits (plus open wishlist items), scored by
 
 Before scoring, a candidate in a language the reader does not listen in is
 dropped (`retain_reader_languages` in `bookclerk-discover`). The reader's
-languages are the normalized languages of the taste books (the subject's own,
-with the household's blended in while those are few), or the default
-preferred language (`en`) when no taste book has one. A candidate whose store
-gave no language, or one `normalize_language` does not recognize, stays, as
-in catalog search, so a store's related titles should carry their language.
+languages (`reader_languages`) come from the taste books (the subject's own,
+with the household's blended in while those are few). A language counts when:
+
+- the reader finished a book in it, or rated one three stars or more (a
+  blended household book does not count here, since someone else did);
+- or at least a tenth of the books with a known language are in it, among the
+  reader's own or among all the taste books at their weights;
+- or it is the language most of the taste is in.
+
+So one edition nobody started, such as a title included with a subscription,
+does not open the shelves to its language. When no taste book has a language,
+the default preferred language (`en`) is used. The preferred language set for
+search does not change these shelves. A stored taste keeps the languages, and
+`RANKING_POLICY_VERSION` covers the rule.
+
+A candidate whose store gave no language, or one `normalize_language` does not
+recognize, stays, as in catalog search, so a store's related titles should carry their language.
 Libro.fm's search and related lists leave it out (they often hold a seed's
 translations), so its plugin reads each related title from
 `explore/audiobook_details`, which gives the language, the list price and

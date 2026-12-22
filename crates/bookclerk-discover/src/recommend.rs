@@ -693,7 +693,7 @@ async fn recommend_all(
     } = rank_candidates(
         library,
         registry,
-        &reader_languages(books),
+        &reader_languages(books, &TasteWeights::new(), &listening),
         TasteToRank {
             scores: build_taste_scores(books, &TasteWeights::new(), &listening),
             semantic: None,
@@ -1867,23 +1867,83 @@ pub(crate) async fn retain_unowned_works(
         .collect())
 }
 
-/// The languages a taste listens in: the normalized language of each taste
-/// book whose language is known, or the default preferred language
-/// ([`bookclerk_source::default_preferred_language`]) when none is.
+/// The share of the books that shape a taste a language needs before owning
+/// books in it, none of them finished or liked, says the reader listens in
+/// it. One edition among many (a title that came with a subscription, a
+/// gift) says nothing about the reader.
+const READER_LANGUAGE_MIN_SHARE: f64 = 0.1;
+
+/// The languages a taste listens in.
+///
+/// A language counts when the reader finished a book in it or rated one
+/// three stars or more, or when at least [`READER_LANGUAGE_MIN_SHARE`] of
+/// the books are in it: of the reader's own, or of every book of the taste
+/// at its weight. The language most of the taste is in always counts. A
+/// household book blended into the taste of one person
+/// (listed in `weights`) counts in the shares only, since someone else
+/// finished or rated it. With no known language at all, the answer is the
+/// default preferred language
+/// ([`bookclerk_source::default_preferred_language`]).
 ///
 /// # Arguments
 ///
-/// * `taste_books` - The books the ranking's taste comes from.
+/// * `books` - The books the ranking's taste comes from.
+/// * `weights` - How much each book counts (see [`TasteWeights`]).
+/// * `listening` - The taste's listening rows; a finished one counts as
+///   finishing its book.
 ///
 /// # Returns
 ///
 /// Normalized language codes (`en`, `es`, …), never empty.
-pub(crate) fn reader_languages(taste_books: &[TasteTitle]) -> HashSet<String> {
-    let mut languages: HashSet<String> = taste_books
+pub(crate) fn reader_languages(
+    books: &[TasteTitle],
+    weights: &TasteWeights,
+    listening: &[ListeningSignal],
+) -> HashSet<String> {
+    let finished: HashSet<&str> = listening
         .iter()
-        .filter_map(|b| b.language.as_deref())
-        .filter_map(bookclerk_source::normalize_language)
+        .filter(|row| row.is_finished)
+        .filter_map(|row| row.work_id.as_deref())
         .collect();
+    let mut languages: HashSet<String> = HashSet::new();
+    let mut own: HashMap<String, f64> = HashMap::new();
+    let mut all: HashMap<String, f64> = HashMap::new();
+    for book in books {
+        let Some(code) = book
+            .language
+            .as_deref()
+            .and_then(bookclerk_source::normalize_language)
+        else {
+            continue;
+        };
+        *all.entry(code.clone()).or_default() += taste_multiplier(weights, book);
+        if weights.contains_key(&book.work_id) {
+            continue;
+        }
+        *own.entry(code.clone()).or_default() += 1.0;
+        if book.is_finished
+            || book.rating_overall.is_some_and(|rating| rating >= 3.0)
+            || finished.contains(book.work_id.as_str())
+        {
+            languages.insert(code);
+        }
+    }
+    for counts in [&own, &all] {
+        let least = counts.values().sum::<f64>() * READER_LANGUAGE_MIN_SHARE;
+        languages.extend(
+            counts
+                .iter()
+                .filter(|(_, count)| **count >= least)
+                .map(|(code, _)| code.clone()),
+        );
+    }
+    // With very many languages none may reach the share.
+    let most = all.values().copied().fold(0.0, f64::max);
+    languages.extend(
+        all.into_iter()
+            .filter(|(_, count)| *count >= most)
+            .map(|(code, _)| code),
+    );
     if languages.is_empty() {
         languages.insert(bookclerk_source::default_preferred_language().to_owned());
     }
@@ -3123,7 +3183,7 @@ mod tests {
         let recs = rank_candidates(
             &store,
             &SourceRegistry::new(),
-            &reader_languages(&books),
+            &reader_languages(&books, &TasteWeights::new(), &[]),
             TasteToRank {
                 scores: build_taste_scores(&books, &TasteWeights::new(), &[]),
                 semantic: None,
@@ -3195,7 +3255,7 @@ mod tests {
                 let mut ids: Vec<String> = rank_candidates(
                     store,
                     &SourceRegistry::new(),
-                    &reader_languages(&books),
+                    &reader_languages(&books, &TasteWeights::new(), &[]),
                     TasteToRank {
                         scores: build_taste_scores(&books, &TasteWeights::new(), &[]),
                         semantic: None,
@@ -3231,6 +3291,81 @@ mod tests {
             ranked(books).await,
             ["english", "spanish", "unknown", "unparsed"]
         );
+    }
+
+    /// One edition in another language among many books does not open the
+    /// shelves to that language; finishing or liking a book in it, or
+    /// owning a real share of books in it, does.
+    #[tokio::test]
+    async fn one_unstarted_edition_adds_no_reader_language() {
+        let (_store, books) = rated_library().await;
+        let title = |n: usize, language: &str| {
+            let mut book = books[0].clone();
+            book.work_id = format!("work-{n}");
+            book.language = Some(language.into());
+            book.is_finished = false;
+            book.rating_overall = None;
+            book
+        };
+        let codes = |books: &[TasteTitle], weights: &TasteWeights, rows: &[ListeningSignal]| {
+            let mut codes: Vec<String> =
+                reader_languages(books, weights, rows).into_iter().collect();
+            codes.sort();
+            codes
+        };
+        let none = TasteWeights::new();
+        let mut library: Vec<TasteTitle> = (0..40).map(|n| title(n, "english")).collect();
+        library.push(title(40, "spanish"));
+        assert_eq!(codes(&library, &none, &[]), ["en"]);
+
+        // A started book is not enough; a finished one is.
+        let row = |is_finished: bool| ListeningSignal {
+            identity_id: None,
+            provider: "abs".into(),
+            external_user_id: "u1".into(),
+            work_id: Some("work-40".into()),
+            authors: None,
+            progress: Some(0.1),
+            current_time_seconds: None,
+            duration_seconds: None,
+            is_finished,
+            last_listened_at: None,
+        };
+        assert_eq!(codes(&library, &none, &[row(false)]), ["en"]);
+        assert_eq!(codes(&library, &none, &[row(true)]), ["en", "es"]);
+
+        let mut finished = library.clone();
+        finished[40].is_finished = true;
+        assert_eq!(codes(&finished, &none, &[]), ["en", "es"]);
+        // Another member finished it: it is not this reader's evidence.
+        let blended = TasteWeights::from([("work-40".to_string(), 0.5)]);
+        assert_eq!(codes(&finished, &blended, &[]), ["en"]);
+
+        let mut rated = library.clone();
+        rated[40].rating_overall = Some(2.0);
+        assert_eq!(codes(&rated, &none, &[]), ["en"]);
+        rated[40].rating_overall = Some(3.0);
+        assert_eq!(codes(&rated, &none, &[]), ["en", "es"]);
+
+        // Four of 44 books fall short of a tenth, five of 45 do not.
+        library.extend((41..44).map(|n| title(n, "spanish")));
+        assert_eq!(codes(&library, &none, &[]), ["en"]);
+        library.push(title(44, "spanish"));
+        assert_eq!(codes(&library, &none, &[]), ["en", "es"]);
+
+        // A person's only book counts beside a large household's.
+        let household: TasteWeights = (0..40).map(|n| (format!("work-{n}"), 0.5)).collect();
+        assert_eq!(codes(&library[..41], &household, &[]), ["en", "es"]);
+
+        // With no language at a tenth, the most common ones still count.
+        let many: Vec<TasteTitle> = [
+            "en", "es", "fr", "de", "it", "pt", "ja", "zh", "ko", "nl", "sv", "da",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(n, code)| title(n, code))
+        .collect();
+        assert_eq!(codes(&many, &none, &[]).len(), 12);
     }
 
     /// A store holding one unfinished book rated 5 by "Ada Author", and the

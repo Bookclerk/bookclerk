@@ -113,7 +113,9 @@ impl StoredTaste {
             .extend(taste.wish_work_ids.iter().cloned());
         Self {
             format: STORED_TASTE_FORMAT,
-            languages: reader_languages(&taste.books).into_iter().collect(),
+            languages: reader_languages(&taste.books, &taste.weights, &taste.listening)
+                .into_iter()
+                .collect(),
             scores,
             shelf,
             profile: None,

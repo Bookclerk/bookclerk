@@ -42,8 +42,10 @@ picks for you**, which shows when no other row can.
 
 Suggestions come from the stores' catalogs, so they include books nobody in
 your library owns yet. The more you rate and finish, the better they get.
-Rows only suggest books in the languages of the books that shape your taste,
-or in English when none of those books says its language. A book whose store
+Rows only suggest books in the languages you listen in: the ones you finished
+or liked a book in, and the ones a good part of your library is in. A single
+book in another language that you haven't finished doesn't add its language.
+When none of your books says its language, rows use English. A book whose store
 does not give its language can still appear.
 Until you have a few books or listens of your own, your household's library
 shapes your rows too.
