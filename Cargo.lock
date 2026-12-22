@@ -2673,6 +2673,7 @@ dependencies = [
 name = "bookclerk-tags"
 version = "0.1.0"
 dependencies = [
+ "bookclerk-resolve",
  "bookclerk-tags",
  "hex",
  "id3",

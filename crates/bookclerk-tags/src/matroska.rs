@@ -422,8 +422,15 @@ fn languages_named(kids: &[(u32, &[u8])], legacy: u32, bcp47: u32) -> Vec<String
 }
 
 /// Whether two language tags name the same language: equal ignoring case,
-/// or with equal primary subtags (`en-US` and `en`).
+/// or with the same primary language, whatever its form (`en-US` and
+/// `en`, `es-MX` and the ISO 639-2 `spa`).
 fn same_language(a: &str, b: &str) -> bool {
+    use bookclerk_resolve::language::normalize_language;
+    if let (Some(a), Some(b)) = (normalize_language(a), normalize_language(b)) {
+        if a == b {
+            return true;
+        }
+    }
     let primary = |tag: &str| {
         tag.split('-')
             .next()
@@ -1383,6 +1390,26 @@ mod tests {
         });
         let record = read_all(&file).expect("reads");
         assert_eq!(record.chapters[0].title, "One");
+        assert_eq!(record.streams[1].chapters[0].title, "Uno");
+
+        // A track naming its language only in BCP 47 still hears the
+        // title its ISO 639-2 code names.
+        let mut en = MkaTrack::opus(1, "eng");
+        en.default = Some(true);
+        let mut es = MkaTrack::opus(2, "spa");
+        es.language = None;
+        es.bcp47 = Some("es-MX");
+        es.default = Some(false);
+        let record = read_all(&matroska_audio(&MkaFile {
+            chapters: vec![MkaChapter {
+                start_ms: 0,
+                tracks: Vec::new(),
+                titles: vec![("One", "eng"), ("Uno", "spa")],
+            }],
+            tracks: vec![en, es],
+            ..plain("matroska", false)
+        }))
+        .expect("reads");
         assert_eq!(record.streams[1].chapters[0].title, "Uno");
     }
 
