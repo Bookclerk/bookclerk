@@ -31,8 +31,8 @@ use std::time::Duration;
 use crate::listening::ListeningSignal;
 use bookclerk_library::{
     CandidateRef, CandidateStore, DiscoverSubject, GlobalQueueEntry, LibraryStore, ListingOffer,
-    OfferAudience, RequestStatus, SeedScope, StoreCallHit, TasteBase, TasteInputDigest,
-    TasteInputFence, TastePublication, TastePublished, TasteRevision, TasteTitle,
+    OfferAudience, RequestStatus, SeedScope, StoreCallHit, StoreCallKind, TasteBase,
+    TasteInputDigest, TasteInputFence, TastePublication, TastePublished, TasteRevision, TasteTitle,
 };
 use bookclerk_source::{
     CatalogHit, CatalogSearchField, CatalogSearchOpts, CatalogSearchSort, ContentSource,
@@ -972,7 +972,13 @@ pub async fn load_subject_taste(
     let wish_title_works: Vec<String> = wishes.iter().map(|r| r.work_id.clone()).collect();
     let wishlist: Vec<SeedTitle> = wishes
         .into_iter()
-        .map(|r| SeedTitle::from_wish(&r.title, r.authors, r.asin, r.isbn))
+        .map(|r| {
+            SeedTitle::from_wish(&r.title, r.authors, r.asin, r.isbn).wishing_for(
+                &r.work_id,
+                r.recording,
+                r.edition_id,
+            )
+        })
         .collect();
 
     // What is known of them: their books and listens (`own` already
@@ -1656,10 +1662,11 @@ async fn fetch_one_store(
     } else {
         Vec::new()
     };
-    let isbn_key = |isbn: &str| call_key(key, "isbn", &[isbn]);
+    let isbn_key = |isbn: &str| call_key(key, "isbn", &[isbn, region]);
+    let isbn_keys: Vec<String> = isbn_asks.iter().map(|ask| isbn_key(&ask.isbn)).collect();
     let planned: Vec<String> = std::iter::once(deal_key.clone())
         .chain(feeds.iter().map(|feed| feed.call_key.clone()))
-        .chain(isbn_asks.iter().map(|ask| isbn_key(&ask.isbn)))
+        .chain(isbn_keys.iter().cloned())
         .chain(asks.iter().map(|ask| match ask {
             Ask::Seed(seed) => seed_key(&seed.seed),
             Ask::Genre(genre) => starter_key(genre),
@@ -1703,7 +1710,9 @@ async fn fetch_one_store(
     for feed in &feeds {
         let age = feed_refresh_age(feed);
         if age > STORE_CALL_MAX_AGE && !cache.holds(&feed.call_key) {
-            cache.adopt(library, &feed.call_key, age).await;
+            cache
+                .adopt(library, std::slice::from_ref(&feed.call_key), age)
+                .await;
         }
     }
     // Each feed's entries, in rank order. A cached answer costs no call.
@@ -1785,7 +1794,7 @@ async fn fetch_one_store(
         // goes instead of showing the old list until it ages out.
         if asked && finished && emptied.load(std::sync::atomic::Ordering::Relaxed) {
             if let Err(err) = library
-                .put_discover_store_call(&feed.call_key, &id, &[])
+                .put_discover_store_call(&feed.call_key, &id, StoreCallKind::Daily, &[])
                 .await
             {
                 tracing::debug!(store = %id, error = %err, "empty feed cache write failed");
@@ -1807,33 +1816,54 @@ async fn fetch_one_store(
             None => {}
         }
     }
+    // What an ISBN names at a store rarely changes, so its answer is kept
+    // for ISBN_ANSWER_MAX_AGE: each fetch then spends its calls on the
+    // ISBNs further down the lists instead of the leading ones again.
+    let older: Vec<String> = isbn_keys
+        .iter()
+        .filter(|key| !cache.holds(key))
+        .cloned()
+        .collect();
+    cache.adopt(library, &older, ISBN_ANSWER_MAX_AGE).await;
+    let mut older: HashSet<String> = older.into_iter().filter(|key| cache.holds(key)).collect();
+    // An ISBN the store did not sell some days ago may be on sale by now:
+    // those are asked about again, after the ones never asked about.
+    let again = cache
+        .drop_empty(library, &older, EMPTY_ISBN_ANSWER_MAX_AGE)
+        .await;
+    older.retain(|key| !again.contains(key));
+    let (repeats, firsts): (Vec<_>, Vec<_>) = isbn_asks
+        .iter()
+        .zip(&isbn_keys)
+        .partition(|(_, key)| again.contains(*key));
+    // Listings known from earlier days. They go after what the store
+    // answers for this subject's seeds, so those keep their own reason and
+    // come first when prices are asked for.
+    let mut older_hits: Vec<PooledCandidate> = Vec::new();
     // The work recommendations' audio editions, best rank first. A cached
     // answer costs no call; at most FEED_ISBN_CALLS new ones are made.
     let mut isbn_calls = 0usize;
-    for ask in &isbn_asks {
-        let ask_key = isbn_key(&ask.isbn);
+    for (ask, ask_key) in firsts.into_iter().chain(repeats) {
         let can_ask = calls < budget
             && isbn_calls < FEED_ISBN_CALLS
             && started.elapsed() < STORE_FETCH_DEADLINE;
-        if !can_ask && !cache.holds(&ask_key) {
+        if !can_ask && !cache.holds(ask_key) {
             continue;
         }
-        let (answer, asked) = cached_or_call(
+        let (answer, asked) = cached_or_call_as(
             library,
             &store,
             &mut cache,
-            &ask_key,
+            CallSlot {
+                key: ask_key,
+                kind: StoreCallKind::EditionLookup,
+            },
             STORE_CALL_TIMEOUT,
             || async {
                 let found = source.catalog_detail_by_isbn(&ask.isbn).await?;
                 Ok(found
                     .into_iter()
                     .filter(|hit| hit.media_kind == bookclerk_source::records::MediaKind::Audio)
-                    .map(|mut hit| {
-                        hit.origin = feed_origin(&ask.title);
-                        hit.rank_hint = Some(ask.rank);
-                        hit
-                    })
                     .collect())
             },
         )
@@ -1856,12 +1886,26 @@ async fn fetch_one_store(
         // is kept like any other, so the store is not asked again until it
         // ages out.
         if asked && answer.complete && hits.is_empty() {
-            if let Err(err) = library.put_discover_store_call(&ask_key, &id, &[]).await {
+            if let Err(err) = library
+                .put_discover_store_call(ask_key, &id, StoreCallKind::EditionLookup, &[])
+                .await
+            {
                 tracing::debug!(store = %id, error = %err, "empty ISBN answer write failed");
             }
         }
-        answered += usize::from(!hits.is_empty());
-        out.extend(hits.into_iter().filter(|p| keep(p)));
+        // The list and rank are today's, whenever the ISBN was asked about.
+        let hits = hits.into_iter().filter(|p| keep(p)).map(|mut p| {
+            p.candidate.origin = feed_origin(&ask.title);
+            p.candidate.store_rank = Some(ask.rank);
+            p
+        });
+        if older.contains(ask_key) {
+            older_hits.extend(hits);
+        } else {
+            let before = out.len();
+            out.extend(hits);
+            answered += usize::from(out.len() > before);
+        }
     }
     // What the subject follows, from the pool: no store call, and the
     // catalog fill keeps those listings current.
@@ -1941,13 +1985,17 @@ async fn fetch_one_store(
             out.push(p);
         }
     }
-    // Only store calls count here; the follows are no answer from the
-    // store itself.
+    let older_answered = !older_hits.is_empty();
+    out.extend(older_hits);
+    // Only store calls count here; the follows and the ISBN answers of
+    // earlier days are no answer from the store itself now. A plugin's
+    // failed call can read as an empty answer, so neither proves that the
+    // store works.
     let remote_answered = answered > 0;
     StoreFetch {
         candidates: out,
-        answered: remote_answered || follows_answered,
-        // Follows alone are no full answer: a store whose calls all failed
+        answered: remote_answered || older_answered || follows_answered,
+        // Those alone are no full answer: a store whose calls all failed
         // keeps its earlier candidates beside them.
         complete: complete && remote_answered,
     }
@@ -1967,6 +2015,21 @@ fn feed_origin(title: &str) -> String {
 /// Most new ISBN lookups one store fetch makes for the audio editions of
 /// work recommendations; the rest are asked on later fetches.
 const FEED_ISBN_CALLS: usize = 12;
+
+/// How long a store's answer about one ISBN is reused: 30 days. At
+/// [`FEED_ISBN_CALLS`] a day that is longer than asking about all of
+/// [`FEED_ISBN_MAX`] takes, so every ISBN is reached before the first is
+/// asked about again. Prices are not held this long: a listing's price
+/// counts for a day ([`crate::pool::OFFER_MAX_AGE`]) and is then asked
+/// again. The prune keeps these answers for [`FEED_CALL_MAX_AGE`], which
+/// is longer (checked in a test).
+const ISBN_ANSWER_MAX_AGE: chrono::Duration = chrono::Duration::days(30);
+
+/// How long a store's answer that it does not sell an ISBN is reused
+/// before it is asked again, once every ISBN has been asked about: 3 days,
+/// so an audiobook that goes on sale after its book is found while the book
+/// is still on the list.
+const EMPTY_ISBN_ANSWER_MAX_AGE: chrono::Duration = chrono::Duration::days(3);
 
 /// Most audio ISBNs of work recommendations one store fetch considers.
 const FEED_ISBN_MAX: usize = 200;
@@ -2849,6 +2912,40 @@ where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = bookclerk_source::Result<Vec<CatalogHit>>>,
 {
+    let slot = CallSlot {
+        key,
+        kind: StoreCallKind::Daily,
+    };
+    cached_or_call_as(library, store, cache, slot, timeout, call).await
+}
+
+/// Where a store call's answer is cached.
+#[derive(Debug, Clone, Copy)]
+struct CallSlot<'a> {
+    /// The call's key ([`call_key`]).
+    key: &'a str,
+    /// How long the answer is kept.
+    kind: StoreCallKind,
+}
+
+/// [`cached_or_call`] for an answer kept as `slot` says.
+///
+/// # Returns
+///
+/// As [`cached_or_call`].
+async fn cached_or_call_as<F, Fut>(
+    library: &LibraryStore,
+    store: &StoreRef<'_>,
+    cache: &mut AnswerCache,
+    slot: CallSlot<'_>,
+    timeout: Duration,
+    call: F,
+) -> (Option<StoreAnswer>, bool)
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = bookclerk_source::Result<Vec<CatalogHit>>>,
+{
+    let key = slot.key;
     // A listing the answer named is gone when this is `None`; ask the
     // store again.
     if let Some(found) = cache.answer(store.id, key) {
@@ -2870,7 +2967,7 @@ where
         }
     }
     (
-        call_and_pool(library, store, cache, key, timeout, call).await,
+        call_and_pool(library, store, cache, slot, timeout, call).await,
         true,
     )
 }
@@ -2885,7 +2982,7 @@ async fn call_and_pool<F, Fut>(
     library: &LibraryStore,
     store: &StoreRef<'_>,
     cache: &mut AnswerCache,
-    key: &str,
+    slot: CallSlot<'_>,
     timeout: Duration,
     call: F,
 ) -> Option<StoreAnswer>
@@ -2894,6 +2991,7 @@ where
     Fut: std::future::Future<Output = bookclerk_source::Result<Vec<CatalogHit>>>,
 {
     let id = store.id;
+    let CallSlot { key, kind } = slot;
     let hits = match tokio::time::timeout(timeout, call()).await {
         Ok(Ok(hits)) => hits,
         Ok(Err(err)) => {
@@ -2938,11 +3036,15 @@ where
     // empty one, and neither is one with titles the resolver could not place
     // this time, so the store is asked again next time.
     let cacheable = !call_hits.is_empty() && recorded.unresolved == 0;
-    // An answer that could not be cached is incomplete: the write may have
-    // cleared the last cached answer, so the saved candidates stay.
+    // An answer that could not be cached is incomplete, so the saved
+    // candidates stay: the cache still holds the answer before it, which
+    // is what the shelves read.
     let mut written = true;
     if cacheable {
-        if let Err(err) = library.put_discover_store_call(key, id, &call_hits).await {
+        if let Err(err) = library
+            .put_discover_store_call(key, id, kind, &call_hits)
+            .await
+        {
             tracing::debug!(store = %id, error = %err, "discover store cache write failed");
             written = false;
         }
@@ -3012,25 +3114,59 @@ impl AnswerCache {
         cache
     }
 
-    /// Adds the cached answer of `key` when it is younger than `max_age`
-    /// (longer than the usual [`STORE_CALL_MAX_AGE`]), with the listings it
-    /// names. A failed read adds nothing, so the call goes to the store.
-    async fn adopt(&mut self, library: &LibraryStore, key: &str, max_age: chrono::Duration) {
-        let found = match library
-            .get_discover_store_calls(&[key.to_string()], max_age)
-            .await
-        {
+    /// Forgets those of `keys` whose cached answer is empty and older than
+    /// `max_age`, so the store is asked about them again. The cache itself
+    /// keeps them until it answers. A failed read forgets none.
+    ///
+    /// # Returns
+    ///
+    /// The keys forgotten.
+    async fn drop_empty(
+        &mut self,
+        library: &LibraryStore,
+        keys: &HashSet<String>,
+        max_age: chrono::Duration,
+    ) -> HashSet<String> {
+        let empty: Vec<String> = keys
+            .iter()
+            .filter(|key| self.calls.get(*key).is_some_and(Vec::is_empty))
+            .cloned()
+            .collect();
+        if empty.is_empty() {
+            return HashSet::new();
+        }
+        let recent = match library.get_discover_store_calls(&empty, max_age).await {
+            Ok(recent) => recent,
+            Err(err) => {
+                tracing::debug!(error = %err, "older store answers could not be read");
+                return HashSet::new();
+            }
+        };
+        let old: HashSet<String> = empty
+            .into_iter()
+            .filter(|key| !recent.contains_key(key))
+            .collect();
+        self.calls.retain(|key, _| !old.contains(key));
+        old
+    }
+
+    /// Adds the cached answers of `keys` that are younger than `max_age`
+    /// (longer than the usual [`STORE_CALL_MAX_AGE`]), with the listings
+    /// they name. A failed read adds nothing, so the calls go to the store.
+    async fn adopt(&mut self, library: &LibraryStore, keys: &[String], max_age: chrono::Duration) {
+        if keys.is_empty() {
+            return;
+        }
+        let found = match library.get_discover_store_calls(keys, max_age).await {
             Ok(found) => found,
             Err(err) => {
-                tracing::debug!(error = %err, "discover feed cache read failed");
+                tracing::debug!(error = %err, "older store answers could not be read");
                 return;
             }
         };
-        let Some(hits) = found.get(key) else {
-            return;
-        };
-        if self.pool(library, hits, Reread::Missing).await.is_ok() {
-            self.calls.insert(key.to_string(), hits.clone());
+        let hits: Vec<StoreCallHit> = found.values().flatten().cloned().collect();
+        if self.pool(library, &hits, Reread::Missing).await.is_ok() {
+            self.calls.extend(found);
         }
     }
 
@@ -3083,13 +3219,18 @@ impl AnswerCache {
 /// titles.
 const SERIES_EDGES: usize = 12;
 
-/// Answers, in `cache`, each seed of this store whose related list the
+/// Answers, in `cache`, each seed this store lists whose related list the
 /// catalog fill read within [`crate::RELATED_MAX_AGE`]: the store's related
 /// titles in its order, then the other books of the seed's series at the
 /// store ([`LibraryStore::series_sibling_listings`]). Such a seed is then
 /// read like a cached answer and costs no store call; a seed with no fresh
 /// related list, or one the cache already answers, is left alone. A failed
 /// read leaves every seed to the store.
+///
+/// A book of this store is found by its product id; a wish by its work
+/// ([`wished_listings`]), never by its ISBN, which is not every store's
+/// product id. A wish whose work the store does not list in the pool is
+/// asked about by its title as before.
 async fn pool_edges(
     library: &LibraryStore,
     source: &dyn ContentSource,
@@ -3103,12 +3244,13 @@ async fn pool_edges(
     }
     let own = |seed: &SeedTitle| {
         let s = seed.seed.source.as_str();
-        !seed.seed.product_id.trim().is_empty()
+        seed.wished.is_none()
+            && !seed.seed.product_id.trim().is_empty()
             && (s.eq_ignore_ascii_case(source.id()) || s.eq_ignore_ascii_case(source.plugin_key()))
     };
     let wanted: Vec<(&SeedTitle, String)> = seeds
         .iter()
-        .filter(|seed| own(seed))
+        .filter(|seed| seed.wished.is_some() || own(seed))
         .map(|seed| (seed, seed_key(&seed.seed)))
         .filter(|(_, key)| !cache.holds(key))
         .collect();
@@ -3137,7 +3279,27 @@ async fn pool_edges(
                 listing.marketplace.is_empty() || listing.marketplace.eq_ignore_ascii_case(region)
             })
             .collect();
-        let seed_listings: Vec<String> = pooled.values().map(|l| l.id.clone()).collect();
+        let wished = wished_listings(library, source, region, &wanted).await?;
+        // Each seed's own listings at this store, the one to prefer first.
+        let listed: Vec<Vec<String>> = wanted
+            .iter()
+            .zip(&products)
+            .map(|((seed, _), product)| match &seed.wished {
+                Some(wish) => wished.get(&wish_key(wish)).cloned().unwrap_or_default(),
+                None => pooled
+                    .get(product)
+                    .map(|l| l.id.clone())
+                    .into_iter()
+                    .collect(),
+            })
+            .collect();
+        let seed_listings: Vec<String> = listed
+            .iter()
+            .flatten()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
         let related = library
             .listing_relations_from(
                 &seed_listings,
@@ -3159,9 +3321,9 @@ async fn pool_edges(
             .into_iter()
             .collect();
         let listings = library.catalog_listings(&named).await?;
-        Ok::<_, bookclerk_library::LibraryError>((pooled, related, siblings, listings))
+        Ok::<_, bookclerk_library::LibraryError>((listed, related, siblings, listings))
     };
-    let (pooled, related, siblings, listings) = match read.await {
+    let (listed, related, siblings, listings) = match read.await {
         Ok(read) => read,
         Err(err) => {
             tracing::debug!(store = %source.id(), error = %err, "discover pool edges read failed");
@@ -3172,11 +3334,11 @@ async fn pool_edges(
         cache.listings.insert(listing.id.clone(), listing);
     }
     let id = source.id();
-    for ((seed, key), product) in wanted.into_iter().zip(products) {
-        let Some(from) = pooled.get(&product).map(|l| l.id.as_str()) else {
-            continue;
-        };
-        let Some(related) = related.get(from) else {
+    for ((seed, key), listed) in wanted.into_iter().zip(listed) {
+        let Some((from, related)) = listed
+            .iter()
+            .find_map(|id| related.get(id).map(|to| (id.as_str(), to)))
+        else {
             continue;
         };
         let title = seed.seed.title.trim();
@@ -3212,6 +3374,93 @@ async fn pool_edges(
             cache.calls.insert(key, hits);
         }
     }
+}
+
+/// What tells two wishes apart when their listings are looked up: the
+/// work, the recording's track key and the edition.
+type WishKey = (String, Option<String>, Option<String>);
+
+/// The [`WishKey`] of `wish`.
+fn wish_key(wish: &crate::candidates::WishedWork) -> WishKey {
+    (
+        wish.work_id.clone(),
+        wish.recording
+            .as_ref()
+            .map(bookclerk_library::RecordingTrack::key),
+        wish.edition_id.clone(),
+    )
+}
+
+/// The pool listings of this store that sell what each wish among `wanted`
+/// is for: its work, in a recording the wish accepts, in the store's
+/// marketplace `region` (or one that names none).
+///
+/// # Returns
+///
+/// Listing ids by wish: the edition wished for first, then those that name
+/// the marketplace, then by id. A wish the store does not list is left out.
+///
+/// # Errors
+///
+/// Returns the library read error.
+async fn wished_listings(
+    library: &LibraryStore,
+    source: &dyn ContentSource,
+    region: &str,
+    wanted: &[(&SeedTitle, String)],
+) -> std::result::Result<HashMap<WishKey, Vec<String>>, bookclerk_library::LibraryError> {
+    let wishes: Vec<_> = wanted
+        .iter()
+        .filter_map(|(seed, _)| seed.wished.as_ref())
+        .collect();
+    if wishes.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let works: Vec<String> = wishes.iter().map(|wish| wish.work_id.clone()).collect();
+    let recordings = library.work_recordings(&works).await?;
+    let accepted = |wish: &crate::candidates::WishedWork| -> Vec<String> {
+        recordings
+            .get(&wish.work_id)
+            .into_iter()
+            .flatten()
+            .filter(|recording| wish.accepts(recording.track.as_ref()))
+            .flat_map(|recording| recording.listing_ids.iter().cloned())
+            .collect()
+    };
+    let ids: Vec<String> = wishes.iter().flat_map(|wish| accepted(wish)).collect();
+    let sold: HashMap<String, bookclerk_library::CatalogListingRecord> = library
+        .catalog_listings(&ids)
+        .await?
+        .into_iter()
+        .filter(|listing| {
+            listing.plugin_key == source.plugin_key()
+                && (listing.marketplace.is_empty()
+                    || listing.marketplace.eq_ignore_ascii_case(region))
+        })
+        .map(|listing| (listing.id.clone(), listing))
+        .collect();
+    Ok(wishes
+        .into_iter()
+        .map(|wish| {
+            let mut listed: Vec<_> = accepted(wish)
+                .iter()
+                .filter_map(|id| sold.get(id))
+                .map(|listing| {
+                    let other_edition =
+                        wish.edition_id.as_deref() != Some(listing.edition_id.as_str());
+                    (
+                        other_edition,
+                        listing.marketplace.is_empty(),
+                        listing.id.clone(),
+                    )
+                })
+                .collect();
+            listed.sort();
+            let ids: Vec<String> = listed.into_iter().map(|(_, _, id)| id).collect();
+            (wish_key(wish), ids)
+        })
+        .filter(|(_, ids)| !ids.is_empty())
+        .collect())
 }
 
 /// The candidates a store answer's listings read as, in the answer's order.
@@ -3425,7 +3674,10 @@ async fn rank_feed_once(
     // The wishes that may head a shelf: each card is measured against
     // them, so a wish's shelf can hold books like it by other people.
     let wishes = taste.shelf.wish_works();
-    let recs = rank_candidates(
+    let crate::recommend::RankedCandidates {
+        recommendations: recs,
+        missing_vectors,
+    } = rank_candidates(
         library,
         registry,
         &languages,
@@ -3438,6 +3690,9 @@ async fn rank_feed_once(
         &rank_opts,
     )
     .await?;
+    // Texts it ranked with no vector: once they can have one, the next
+    // ranking does not reuse this feed.
+    let scored = scored.lacking_vectors(missing_vectors);
     let shelf = taste.shelf;
     // The headings the stored feed shows keep their shelves while they
     // still fit the taste, so a ranking does not swap rows for small moves.
@@ -3592,6 +3847,28 @@ async fn ranked_from_current_inputs(
             != Some(crate::stored_feed::ranking_options_digest(opts).as_str())
     {
         return Ok(false);
+    }
+    // Ranked while some texts had no vector (the model was away or ran out
+    // of time): ranked again once this node can make them, or once another
+    // ranking or node stored one.
+    if !scored.missing_vectors.is_empty() {
+        let vectors = &opts.vectors;
+        let can_embed = match &vectors.embedder {
+            Some(embedder) => embedder.lock().await.space().same_as(&vectors.space),
+            None => false,
+        };
+        if can_embed
+            || !library
+                .vectors(
+                    bookclerk_library::VECTOR_KIND_TEXT,
+                    &vectors.space,
+                    &scored.missing_vectors,
+                )
+                .await?
+                .is_empty()
+        {
+            return Ok(false);
+        }
     }
     let fence = library.taste_input_fence(subject).await?;
     if inputs != fence {
@@ -4877,6 +5154,7 @@ mod tests {
                 isbn: None,
                 region: "us".into(),
             },
+            wished: None,
             categories: categories.map(str::to_string),
         }
     }
@@ -8496,6 +8774,118 @@ mod tests {
         assert!(fetched.stored && !fetched.skipped);
     }
 
+    /// A model that is away: it names its space and embeds nothing.
+    struct AwayModel(bookclerk_library::VectorSpace);
+
+    #[async_trait::async_trait]
+    impl crate::embed::Embedder for AwayModel {
+        fn space(&self) -> &bookclerk_library::VectorSpace {
+            &self.0
+        }
+
+        fn dimensions(&self) -> usize {
+            4
+        }
+
+        async fn embed(&mut self, _texts: &[String]) -> Result<Vec<Vec<f32>>> {
+            Err(crate::error::DiscoverError::message("the model is away"))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_ranking_without_every_vector_is_made_again_once_they_can_be_had() {
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
+            .await
+            .unwrap();
+        library
+            .upsert_account("audible", "acct", "us", Some("Main"), true, "audible")
+            .await
+            .unwrap();
+        for (at, title) in ["Dragon Hoard", "Dragon Flight"].iter().enumerate() {
+            let mut book =
+                bookclerk_library::NewBook::minimal(format!("B00000{at}"), "acct", "us", *title);
+            book.categories = Some("Fantasy".into());
+            library.upsert_book(&book).await.unwrap();
+        }
+        let space = bookclerk_library::VectorSpace {
+            model: "@embedder/topics".into(),
+            revision: "r1".into(),
+            packs: String::new(),
+        };
+        let with = |embedder: Option<Box<dyn crate::embed::Embedder>>| RecommendOptions {
+            vectors: crate::embed::VectorSource::new(space.clone(), embedder),
+            ..RecommendOptions::default()
+        };
+        crate::embed::embed_dirty_works(&library, &mut ThreeTopics(space.clone()), None)
+            .await
+            .unwrap();
+        let subject = DiscoverSubject::Operator;
+        let mut registry = SourceRegistry::new();
+        registry.register(std::sync::Arc::new(FakeStore {
+            id: "up",
+            instance: None,
+            deals: Some(vec!["d1", "d2"]),
+            calls: std::sync::Arc::default(),
+            price_calls: std::sync::Arc::default(),
+            related: false,
+        }));
+        let none = with(None);
+        let away = with(Some(Box::new(AwayModel(space.clone()))));
+        let back = with(Some(Box::new(ThreeTopics(space.clone()))));
+        fetch_subject_candidates(&library, &registry, &subject, &none)
+            .await
+            .unwrap();
+        let rank = |opts: &RecommendOptions| {
+            let opts = opts.clone();
+            let (library, registry, subject) = (&library, &registry, &subject);
+            async move {
+                rank_subject_feed(library, registry, subject, &opts)
+                    .await
+                    .unwrap()
+                    .skipped
+            }
+        };
+        let missing = || async {
+            let row = library.get_discover_feed(&subject).await.unwrap().unwrap();
+            subject_feed_of(&subject, row)
+                .unwrap()
+                .scored
+                .unwrap()
+                .missing_vectors
+        };
+        // The model fails: the feed is stored without those similarities
+        // and names texts that lack a vector.
+        assert!(!rank(&away).await);
+        let lacking = missing().await;
+        assert!(!lacking.is_empty() && lacking.len() <= crate::stored_feed::MISSING_VECTOR_SAMPLE);
+        // A node without the model can do no better, so it reuses the feed
+        // until a vector for one of them is stored.
+        assert!(rank(&none).await);
+        let vector = crate::embed::vector_to_bytes(&[0.8, 0.5, 0.1, 0.1]);
+        library
+            .put_vectors(
+                bookclerk_library::VECTOR_KIND_TEXT,
+                &space,
+                4,
+                &[bookclerk_library::NewVector {
+                    target_id: &lacking[0],
+                    vector: &vector,
+                    text_hash: &lacking[0],
+                }],
+            )
+            .await
+            .unwrap();
+        assert!(!rank(&none).await);
+        assert!(!missing().await.contains(&lacking[0]));
+        assert!(rank(&none).await);
+        // The model is back: the rest is filled in, and a ranking that had
+        // every vector is reused by both nodes.
+        assert!(!rank(&back).await);
+        assert!(missing().await.is_empty());
+        assert!(rank(&back).await);
+        assert!(rank(&none).await);
+    }
+
     #[tokio::test]
     async fn a_ranking_reads_the_taste_the_fetch_stored() {
         let (library, alice) = two_member_library().await;
@@ -8727,6 +9117,7 @@ mod tests {
                 region: String::from("us"),
             },
             categories: None,
+            wished: None,
         }];
         let plan = FetchPlan {
             seeds: &seeds,
@@ -8774,6 +9165,125 @@ mod tests {
         };
         fetch_one_store(&library, &plain, &plan).await;
         assert_eq!(plain_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    /// A wish whose work the pool lists at the store is answered from that
+    /// listing's related list too. The recording and marketplace must be
+    /// the wish's, and a wish no work is known of is still searched for.
+    #[tokio::test]
+    async fn a_wish_with_a_fresh_related_list_is_answered_from_the_pool() {
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
+            .await
+            .unwrap();
+        let now = Utc::now();
+        let hit = |id: &str| CatalogHit {
+            product_id: id.to_string(),
+            title: format!("Title {id}"),
+            work_kind: bookclerk_source::records::WorkKind::Book,
+            expression_kind: bookclerk_source::records::ExpressionKind::Narration,
+            media_kind: bookclerk_source::records::MediaKind::Audio,
+            ..CatalogHit::default()
+        };
+        // The wished work, sold here and at another store whose related
+        // list must not answer for this one.
+        let ids: Vec<String> = library
+            .record_catalog_listings(&[
+                crate::pool::catalog_listing("rel", "us", &hit("W1"), now),
+                crate::pool::catalog_listing("rel", "us", &hit("R1"), now),
+                crate::pool::catalog_listing("rel", "us", &hit("R2"), now),
+                crate::pool::catalog_listing("rel", "de", &hit("D1"), now),
+            ])
+            .await
+            .unwrap()
+            .ids
+            .into_iter()
+            .map(Option::unwrap)
+            .collect();
+        for from in [&ids[0], &ids[3]] {
+            library
+                .record_listing_relations(
+                    from,
+                    bookclerk_library::RelationKind::Related,
+                    &[ids[2].clone(), ids[1].clone()],
+                    now,
+                )
+                .await
+                .unwrap();
+        }
+        let listings = library.catalog_listings(&ids).await.unwrap();
+        let listing = |product: &str| {
+            listings
+                .iter()
+                .find(|l| l.product_id == product)
+                .unwrap()
+                .clone()
+        };
+        let track = |kind| bookclerk_library::RecordingTrack {
+            kind,
+            abridged: false,
+            language: None,
+        };
+        // Each wish has a title of its own, so no case reads the cached
+        // search of another.
+        let wish = |title: &str, product: &str, kind| {
+            let listing = listing(product);
+            SeedTitle::from_wish(title, None, None, Some("9780441172719".into())).wishing_for(
+                listing.work_id.as_deref().unwrap(),
+                kind,
+                Some(listing.edition_id),
+            )
+        };
+        let narrated = Some(track(bookclerk_library::RecordingKind::Narration));
+        let dramatised = Some(track(bookclerk_library::RecordingKind::Dramatisation));
+        for (title, seed, calls_made) in [
+            ("Wished", wish("Wished", "W1", narrated.clone()), 1),
+            ("Any audio", wish("Any audio", "W1", None), 1),
+            ("Another track", wish("Another track", "W1", dramatised), 2),
+            ("Another market", wish("Another market", "D1", narrated), 2),
+            (
+                "No known work",
+                SeedTitle::from_wish("No known work", None, None, None).wishing_for("", None, None),
+                2,
+            ),
+        ] {
+            let seeds = [seed];
+            let plan = FetchPlan {
+                seeds: &seeds,
+                taste_genres: &[],
+                starter_genres: &[],
+                region: "us",
+                budget: 5,
+                allowance: None,
+                exclude_series_sets: false,
+                followed: Some(&[]),
+            };
+            let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let store = FakeStore {
+                id: "rel",
+                instance: None,
+                deals: Some(Vec::new()),
+                calls: std::sync::Arc::clone(&calls),
+                price_calls: std::sync::Arc::default(),
+                related: true,
+            };
+            let fetched = fetch_one_store(&library, &store, &plan).await;
+            // The deals call always reaches the store.
+            assert_eq!(
+                calls.load(std::sync::atomic::Ordering::SeqCst),
+                calls_made,
+                "{title}"
+            );
+            let found: Vec<(&str, &str)> = fetched
+                .candidates
+                .iter()
+                .map(|p| (p.candidate.product_id.as_str(), p.candidate.origin.as_str()))
+                .filter(|(_, origin)| origin.starts_with("rel related to"))
+                .collect();
+            let origin = format!("rel related to “{title}”");
+            let pooled = [("R2", origin.as_str()), ("R1", origin.as_str())];
+            let expected: &[(&str, &str)] = if calls_made == 1 { &pooled } else { &[] };
+            assert_eq!(found, expected, "{title}");
+        }
     }
 
     /// A followed series' books the library lacks come into the store's
@@ -9413,7 +9923,7 @@ mod tests {
                     2
                 );
                 library
-                    .put_discover_store_call(&key, "one", &deals)
+                    .put_discover_store_call(&key, "one", StoreCallKind::Daily, &deals)
                     .await
                     .unwrap();
             }
@@ -10674,6 +11184,121 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn later_fetches_ask_an_isbn_store_about_the_rest_of_a_feed() {
+        let (library, alice) = two_member_library().await;
+        let subject = DiscoverSubject::User(alice.user_id.unwrap());
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut registry = SourceRegistry::new();
+        registry.register(std::sync::Arc::new(FeedStore {
+            listed: std::sync::Arc::default(),
+            read: std::sync::Arc::default(),
+            endless: false,
+            no_feeds: false,
+            emptied: std::sync::Arc::default(),
+            fail_later_pages: false,
+            refresh_hours: None,
+            second_feed: false,
+        }));
+        registry.register(std::sync::Arc::new(IsbnStore {
+            asked: asked.clone(),
+        }));
+        let opts = RecommendOptions::default();
+        fetch_subject_candidates(&library, &registry, &subject, &opts)
+            .await
+            .unwrap();
+        // The one edition the store sells is the last asked about, past
+        // the first fetch's calls.
+        let now = Utc::now();
+        let due = library.edition_lookups_due(now, 10).await.unwrap();
+        let mut audio_isbns: Vec<String> = (0..15).map(|n| format!("97811111111{n:02}")).collect();
+        audio_isbns.push("9781713630296".into());
+        let keys: Vec<String> = audio_isbns
+            .iter()
+            .map(|isbn| call_key("test:isbns", "isbn", &[isbn, &opts.region]))
+            .collect();
+        library
+            .finish_edition_lookups(
+                &[(
+                    due[0].clone(),
+                    bookclerk_library::EditionLookupOutcome::Placed {
+                        work_id: "work-elsewhere".into(),
+                        audio_isbns,
+                    },
+                )],
+                now,
+            )
+            .await
+            .unwrap();
+        for (day, total) in [(1, FEED_ISBN_CALLS), (2, 16), (3, 16), (4, 28)] {
+            fetch_subject_candidates(&library, &registry, &subject, &opts)
+                .await
+                .unwrap();
+            assert_eq!(
+                asked.load(std::sync::atomic::Ordering::SeqCst),
+                total,
+                "day {day}"
+            );
+            let found = library
+                .list_discover_candidates(&subject)
+                .await
+                .unwrap()
+                .into_iter()
+                .any(|c| c.source == "isbns" && c.origin == "on Top listens");
+            assert_eq!(found, day >= 2, "day {day}");
+            // A day passes: every answer is a day older, and the job prunes.
+            for key in &keys {
+                if library
+                    .get_discover_store_call(key, ISBN_ANSWER_MAX_AGE)
+                    .await
+                    .unwrap()
+                    .is_some()
+                {
+                    library
+                        .backdate_discover_store_call_for_test(
+                            key,
+                            now - chrono::Duration::days(day),
+                        )
+                        .await;
+                }
+            }
+            library
+                .prune_discover_store_calls(now - STORE_CALL_MAX_AGE, now - FEED_CALL_MAX_AGE)
+                .await
+                .unwrap();
+        }
+        // On day 4 the ISBNs it did not sell three days before were asked
+        // about again, as many as one fetch may.
+        //
+        // Answers of earlier days are found, but only an answer the store
+        // gives now lets them replace the saved candidates: a plugin's
+        // failed call reads as an empty answer.
+        let plan = FetchPlan {
+            seeds: &[],
+            taste_genres: &[],
+            starter_genres: &[],
+            region: &opts.region,
+            budget: 5,
+            allowance: None,
+            exclude_series_sets: false,
+            followed: None,
+        };
+        let store = IsbnStore {
+            asked: asked.clone(),
+        };
+        let fetched = fetch_one_store(&library, &store, &plan).await;
+        assert_eq!(fetched.candidates.len(), 1);
+        assert!(fetched.answered && !fetched.complete);
+    }
+
+    #[test]
+    fn an_isbn_answer_is_kept_as_long_as_it_is_reused() {
+        assert!(ISBN_ANSWER_MAX_AGE < FEED_CALL_MAX_AGE);
+        // Every ISBN is asked about before the first answer runs out.
+        let fetches = i64::try_from(FEED_ISBN_MAX.div_ceil(FEED_ISBN_CALLS)).unwrap();
+        assert!(chrono::Duration::days(fetches) < ISBN_ANSWER_MAX_AGE);
     }
 
     #[test]

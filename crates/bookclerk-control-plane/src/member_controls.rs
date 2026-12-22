@@ -29,7 +29,7 @@ use crate::entities::patron_controls;
 use crate::error::{LibraryError, Result};
 use crate::models::{UserRecord, UserRole, UserStatus};
 use crate::store::LibraryStore;
-use crate::EntityKind;
+use crate::{bump, EntityKind, LiveTopic};
 
 pub use bookclerk_library::config_documents::documents::MEMBER_CONTROLS_NAMESPACE;
 
@@ -552,7 +552,12 @@ async fn write_default(
         )
         .await?
         {
-            ReplaceOutcome::Applied(stored) => return parse_default(stored),
+            ReplaceOutcome::Applied(stored) => {
+                // Open Discover pages reload: the controls decide whether
+                // they carry prices.
+                store.bump_live_topic(LiveTopic::Discover).await?;
+                return parse_default(stored);
+            }
             ReplaceOutcome::Conflict { .. } | ReplaceOutcome::Replayed { .. } => {}
         }
     }
@@ -720,7 +725,7 @@ pub async fn set_member_control_overrides_for(
     // say whether it held: with overrides, exactly one of the update and
     // the insert touches a row when it did; without, a guarded placeholder
     // insert makes sure the guarded delete has a row to remove.
-    let (statements, guard_rows): (Vec<_>, &[usize]) = if overrides.is_empty() {
+    let (mut statements, guard_rows): (Vec<_>, &[usize]) = if overrides.is_empty() {
         (
             vec![
                 batch::exec(
@@ -771,6 +776,9 @@ pub async fn set_member_control_overrides_for(
             &[0, 1],
         )
     };
+    // The user's open Discover page reloads: the controls decide whether it
+    // carries prices. A refused write only makes it reload to the same.
+    statements.push(bump(LiveTopic::Discover));
     let reply = store
         .execute_host_batch(batch::request(&operation_id, statements))
         .await?;
@@ -910,7 +918,10 @@ pub async fn change_member_control_overrides_for(
                     uuid::Uuid::new_v4().simple()
                 );
                 let reply = store
-                    .execute_host_batch(batch::request(&operation_id, vec![statement]))
+                    .execute_host_batch(batch::request(
+                        &operation_id,
+                        vec![statement, bump(LiveTopic::Discover)],
+                    ))
                     .await?;
                 Some(batch::rows_affected(&reply, 0) == 1)
             }

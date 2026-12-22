@@ -352,7 +352,7 @@ pub use store::{
     LostCopies, NewBook, NewListeningProgress, NewTitleRequest, NewTitleRequestSource,
     NodeHoldingSelection, PersonLink, PersonOutboxPage, PersonReceipt, PlacedFeedWork,
     ProbedAudioFile, QueueRank, RecordedFile, RecordingKind, RecordingTrack, SavedFilterRecord,
-    ScannedTitle, SeedScope, SeenObject, StoreCallHit, StoreFeed, StoredCandidate,
+    ScannedTitle, SeedScope, SeenObject, StoreCallHit, StoreCallKind, StoreFeed, StoredCandidate,
     StoredDiscoverTaste, StoredFeed, StoredQueueRank, StreamCursor, TasteBase, TasteGeneration,
     TasteInputDigest, TasteInputFence, TastePublication, TastePublished, TasteRevision,
     TitleHolding, TrackGroup, TrackWork, UnlabelledAudio, UnprobedFile, UserBookFields, WishWork,

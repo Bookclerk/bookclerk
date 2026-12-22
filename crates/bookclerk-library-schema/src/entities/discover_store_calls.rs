@@ -19,14 +19,20 @@ pub struct Model {
     pub call_key: String,
     /// Storefront plugin id that answered.
     pub source: String,
-    /// RFC 3339 timestamp of the call. The Unix epoch (expired) while an
-    /// answer is being written.
+    /// How long the answer is kept: `daily`, or `edition_lookup` for a
+    /// lookup of one ISBN.
+    pub kind: String,
+    /// RFC 3339 timestamp of the call whose answer readers see. The Unix
+    /// epoch (expired) while the first answer is being written.
     pub fetched_at: String,
-    /// Random token of the write that owns the row. A replacement takes the
-    /// row over by writing its own token; the hits and fetch time of an
-    /// older write still in progress are then refused, so two answers are
-    /// never mixed.
+    /// Random token of the write whose hits are the cached answer; empty
+    /// while there is none yet.
     pub writer: String,
+    /// Random token of a replacement still being written; empty when none
+    /// is. A later replacement takes the row over by writing its own token
+    /// here; the hits of an older one still in progress are then refused,
+    /// so two answers are never mixed.
+    pub staged: String,
 }
 
 /// Declared SeaORM relations (none unless FK edges are modeled).
