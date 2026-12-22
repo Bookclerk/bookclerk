@@ -1123,6 +1123,7 @@ pub async fn fetch_allocated_subject_candidates(
     // Every taste also browses the genres it leans to, so a store's shelf
     // is not only what the store relates to single books.
     let genres = taste_genres(&seeds);
+    let languages = stored.language_set();
     // Every genre this fetch browses; a stored title browsed for any other
     // genre is not kept.
     let browsed: Vec<String> = starter.iter().chain(&genres).cloned().collect();
@@ -1140,7 +1141,7 @@ pub async fn fetch_allocated_subject_candidates(
     let base = total / stores.len();
     let extra = total % stores.len();
 
-    let mut tasks: JoinSet<(String, String, StoreFetch, usize)> = JoinSet::new();
+    let mut tasks: JoinSet<(String, String, String, StoreFetch, usize)> = JoinSet::new();
     for (index, source) in stores.into_iter().enumerate() {
         // Split the total budget so the stores together never exceed it; a
         // store whose share is zero is not asked and keeps its stored rows.
@@ -1171,6 +1172,7 @@ pub async fn fetch_allocated_subject_candidates(
         let exclude_sets = opts.exclude_graphicaudio_series_sets;
         tasks.spawn_traced(async move {
             let id = source.id().to_string();
+            let plugin_key = source.plugin_key().to_string();
             let allowance = fetch_id.as_deref().map(|fetch_id| CallAllowance {
                 fetch_id,
                 store_id: &store_id,
@@ -1203,11 +1205,11 @@ pub async fn fetch_allocated_subject_candidates(
             } else {
                 0
             };
-            (id, store_id, fetched, priced)
+            (id, plugin_key, store_id, fetched, priced)
         });
     }
     while let Some(joined) = tasks.join_next().await {
-        let Ok((store, store_id, fetched, priced)) = joined else {
+        let Ok((store, plugin_key, store_id, fetched, priced)) = joined else {
             tracing::warn!("a discover store fetch task stopped before it finished");
             continue;
         };
@@ -1258,6 +1260,21 @@ pub async fn fetch_allocated_subject_candidates(
                 starter_genre: p.candidate.starter_genre,
             });
         }
+        // `None` when the pool could not be read: what it brought before
+        // stays then.
+        let filled = pooled_genre_rows(
+            library,
+            &GenreFill {
+                store: &store,
+                plugin_key: &plugin_key,
+                region: &opts.region,
+                genres: &genres,
+                languages: &languages,
+                exclude_series_sets: opts.exclude_graphicaudio_series_sets,
+            },
+            owned,
+        )
+        .await;
         if !fetched.complete || !fetched.answered {
             // An incomplete answer can omit titles saved by an earlier
             // attempt. Keep those rows until a complete fetch replaces them,
@@ -1269,6 +1286,7 @@ pub async fn fetch_allocated_subject_candidates(
                 .into_iter()
                 .filter(|c| c.store_key == store_id)
                 .filter(|c| still_browsed(c.starter_genre.as_deref(), &browsed))
+                .filter(|c| filled.is_none() || !only_pool_listed(&c.origin))
                 .filter(|c| {
                     // A listing this fetch found again keeps the kept row's
                     // other origins beside its fresh one.
@@ -1298,6 +1316,7 @@ pub async fn fetch_allocated_subject_candidates(
                 .collect();
             rows.extend(kept);
         }
+        add_genre_rows(&mut rows, filled.unwrap_or_default());
         let key = CandidateStore {
             key: &store_id,
             source: &store,
@@ -1683,10 +1702,12 @@ async fn fetch_one_store(
     // Compilations repeat books sold on their own, so shelves leave them
     // out (search still lists them).
     let keep = |p: &PooledCandidate| {
-        !crate::candidates::looks_like_compilation(&p.candidate.title)
-            && !(exclude_series_sets
-                && id.eq_ignore_ascii_case("graphicaudio")
-                && crate::candidates::looks_like_series_set(&p.candidate.title))
+        sold_alone(
+            &id,
+            &p.candidate.title,
+            p.candidate.subtitle.as_deref(),
+            exclude_series_sets,
+        )
     };
     // A store that publishes feeds publishes its deals as one; `listDeals`
     // is asked only of the others.
@@ -2841,6 +2862,146 @@ async fn followed_listings(
             tracing::warn!(subject = %subject.key(), error = %err, "discover: follows could not be read");
             None
         }
+    }
+}
+
+/// Whether a title is a book of its own, not a compilation of books sold
+/// one by one, which the shelves leave out.
+///
+/// # Arguments
+///
+/// * `store` - Source id of the store that lists it.
+/// * `title` - The title as the store prints it.
+/// * `subtitle` - The subtitle, when the store gives one.
+/// * `exclude_series_sets` - Whether GraphicAudio's series sets count as
+///   compilations.
+fn sold_alone(store: &str, title: &str, subtitle: Option<&str>, exclude_series_sets: bool) -> bool {
+    !crate::candidates::is_compilation(title, subtitle)
+        && !(exclude_series_sets
+            && store.eq_ignore_ascii_case("graphicaudio")
+            && crate::candidates::looks_like_series_set(title))
+}
+
+/// Origin of a candidate the pool alone brings for a browsed genre, before
+/// the genre's name.
+const POOL_GENRE_ORIGIN: &str = "also listed in";
+
+/// Most titles the pool adds to one genre of one store in a fetch, twice
+/// what the store itself is asked for: the ranking drops those that do not
+/// fit the taste, so a shelf needs several times what it shows.
+const POOL_GENRE_TITLES: usize = 48;
+
+/// Most pooled listings read for one genre of one store. Titles the
+/// library holds, the store named itself, or the reader's languages leave
+/// out do not count towards [`POOL_GENRE_TITLES`].
+const POOL_GENRE_READ: u64 = 256;
+
+/// Whether a candidate's origin says the pool alone brought it, for a
+/// browsed genre: nothing the store answered for this person names it.
+pub(crate) fn only_pool_listed(origin: &str) -> bool {
+    origin
+        .split("; ")
+        .all(|part| part.starts_with(POOL_GENRE_ORIGIN))
+}
+
+/// What the pool is asked for one store's genre shelves.
+struct GenreFill<'a> {
+    /// The store's source id.
+    store: &'a str,
+    /// The store's plugin key.
+    plugin_key: &'a str,
+    /// The marketplace browsed.
+    region: &'a str,
+    /// The genres the taste leans to ([`taste_genres`]).
+    genres: &'a [String],
+    /// The reader's languages, as normalized codes.
+    languages: &'a HashSet<String>,
+    /// Whether GraphicAudio's series sets are left out.
+    exclude_series_sets: bool,
+}
+
+/// The pool's listings of each genre the taste leans to, at one store, at
+/// no store call: a store answers a genre with its few most popular titles,
+/// while the pool holds every listing any earlier answer named.
+///
+/// Best effort: a failed read brings none (`None`), and the fetch goes on.
+///
+/// # Arguments
+///
+/// * `owned` - The titles the library holds, which are left out.
+///
+/// # Returns
+///
+/// The rows of each genre, most rated first, in the genres' order.
+async fn pooled_genre_rows(
+    library: &LibraryStore,
+    fill: &GenreFill<'_>,
+    owned: &OwnedIdentities,
+) -> Option<Vec<Vec<CandidateRef>>> {
+    let mut out = Vec::with_capacity(fill.genres.len());
+    for genre in fill.genres {
+        let listed = library
+            .pooled_genre_listings(fill.plugin_key, fill.region, genre, POOL_GENRE_READ)
+            .await;
+        let listed = match listed {
+            Ok(listed) => listed,
+            Err(err) => {
+                tracing::warn!(store = fill.store, error = %err, "discover: the pool's genre listings could not be read");
+                return None;
+            }
+        };
+        let rows = listed
+            .into_iter()
+            .filter(|l| {
+                sold_alone(
+                    fill.store,
+                    &l.title,
+                    l.subtitle.as_deref(),
+                    fill.exclude_series_sets,
+                )
+            })
+            .filter(|l| {
+                l.language
+                    .as_deref()
+                    .and_then(bookclerk_source::normalize_language)
+                    .is_none_or(|code| fill.languages.contains(&code))
+            })
+            .filter(|l| {
+                !owned.asins.contains(&l.product_id.to_ascii_uppercase())
+                    && !owned.isbns.contains(&l.product_id)
+                    && !owned
+                        .products
+                        .contains(&format!("{}:{}", fill.store, l.product_id))
+            })
+            .map(|l| CandidateRef {
+                listing_id: l.id,
+                origin: format!("{POOL_GENRE_ORIGIN} {genre}"),
+                seed_title: None,
+                seed_categories: None,
+                starter_genre: Some(genre.clone()),
+            })
+            .collect();
+        out.push(rows);
+    }
+    Some(out)
+}
+
+/// Adds up to [`POOL_GENRE_TITLES`] of each genre's pooled rows to a
+/// store's rows, leaving out listings the store's rows already name: those
+/// keep the reason the store gave.
+///
+/// # Arguments
+///
+/// * `rows` - The store's rows.
+/// * `filled` - Each genre's rows, from [`pooled_genre_rows`].
+fn add_genre_rows(rows: &mut Vec<CandidateRef>, filled: Vec<Vec<CandidateRef>>) {
+    let mut named: HashSet<String> = rows.iter().map(|row| row.listing_id.clone()).collect();
+    for genre in filled {
+        let fresh = genre
+            .into_iter()
+            .filter(|row| named.insert(row.listing_id.clone()))
+            .take(POOL_GENRE_TITLES);
+        rows.extend(fresh);
     }
 }
 
@@ -4132,7 +4293,7 @@ pub(crate) fn seed_ages(newest: &HashMap<String, DateTime<Utc>>) -> HashMap<Stri
 /// evidence becomes seed weights, the library's share, what a low rating
 /// does and what a candidate's genres add. Part of a taste's input digest, so a release that weighs
 /// evidence another way builds every taste again.
-pub const RANKING_POLICY_VERSION: u32 = 2;
+pub const RANKING_POLICY_VERSION: u32 = 3;
 
 /// How often a taste is built before its store gives up: once, and again
 /// each time its inputs changed or another builder published while it
@@ -9737,6 +9898,88 @@ mod tests {
         assert_eq!(rows[0].listing.product_id, "old");
         // The empty deals answer was not cached, so both fetches asked.
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    /// The genres a taste leans to are filled from the pool at no store
+    /// call: listings the store named itself, compilations, titles in
+    /// another language and held ones are left out, and what the pool
+    /// brought before gives way to what it brings now.
+    #[tokio::test]
+    async fn the_pool_fills_the_genres_a_taste_leans_to() {
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
+            .await
+            .unwrap();
+        let now = Utc::now();
+        let hit = |product: &str, title: &str, language: &str| {
+            let hit = CatalogHit {
+                product_id: product.to_string(),
+                title: title.to_string(),
+                categories: Some("Science Fiction".into()),
+                language: Some(language.to_string()),
+                work_kind: bookclerk_source::records::WorkKind::Book,
+                expression_kind: bookclerk_source::records::ExpressionKind::Narration,
+                media_kind: bookclerk_source::records::MediaKind::Audio,
+                ..CatalogHit::default()
+            };
+            catalog_listing("up", "us", &hit, now)
+        };
+        let ids = library
+            .record_catalog_listings(&[
+                hit("named", "Named By The Store", "en"),
+                hit("pooled", "Known From Before", "en"),
+                hit("german", "Der Wüstenplanet", "de"),
+                hit("set", "Saga Books 1-3", "en"),
+                hit("held", "Held Already", "en"),
+            ])
+            .await
+            .unwrap()
+            .ids;
+        let id = |at: usize| ids[at].clone().unwrap();
+        let genres = [String::from("Science Fiction")];
+        let owned = OwnedIdentities {
+            products: HashSet::from([String::from("up:held")]),
+            ..OwnedIdentities::default()
+        };
+        let filled = pooled_genre_rows(
+            &library,
+            &GenreFill {
+                store: "up",
+                plugin_key: "up",
+                region: "us",
+                genres: &genres,
+                languages: &HashSet::from([String::from("en")]),
+                exclude_series_sets: true,
+            },
+            &owned,
+        )
+        .await
+        .unwrap();
+        let mut rows = vec![CandidateRef {
+            listing_id: id(0),
+            origin: "up popular in Science Fiction".into(),
+            seed_title: None,
+            seed_categories: None,
+            starter_genre: Some("Science Fiction".into()),
+        }];
+        add_genre_rows(&mut rows, filled);
+        let named: Vec<(&str, bool)> = rows
+            .iter()
+            .map(|row| (row.listing_id.as_str(), only_pool_listed(&row.origin)))
+            .collect();
+        let (first, second) = (id(0), id(1));
+        assert_eq!(named, [(first.as_str(), false), (second.as_str(), true)]);
+        assert_eq!(rows[1].starter_genre.as_deref(), Some("Science Fiction"));
+
+        // One genre adds no more than its share.
+        let many: Vec<CandidateRef> = (0..POOL_GENRE_TITLES + 5)
+            .map(|n| CandidateRef {
+                listing_id: format!("l{n}"),
+                ..rows[1].clone()
+            })
+            .collect();
+        let mut rows = Vec::new();
+        add_genre_rows(&mut rows, vec![many]);
+        assert_eq!(rows.len(), POOL_GENRE_TITLES);
     }
 
     /// A store that does not answer keeps its rows, but not titles browsed

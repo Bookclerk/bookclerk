@@ -279,7 +279,9 @@ pub use store::{
         EditionExpectation, EvidenceCheck, EvidenceSource, EvidenceVerdict, MismatchReason,
         MAX_EVIDENCE_SOURCE_ID_BYTES, MAX_REVIEW_PAGE,
     },
-    fallback_work_key, group_by_track, inject_dispatch_page_failures,
+    fallback_work_key,
+    genre_listings::GenreListing,
+    group_by_track, inject_dispatch_page_failures,
     library_model::{
         call_number, edition_id_for_listing, holding_from_book, listing_from_book, TitleQuery,
         WorkEnrichment,

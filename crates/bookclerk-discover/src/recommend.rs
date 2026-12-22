@@ -24,7 +24,7 @@ use crate::identity::{
     merge_recommendation, push_edition, push_shelf_category, recommendation_map_key,
     same_edition_identifiers, StoreEdition,
 };
-use crate::precompute::from_a_follow;
+use crate::precompute::{from_a_follow, only_pool_listed};
 use crate::purchase::{
     purchase_hints_for, seed_purchase_hint, seed_source_is_trusted, PurchaseHint,
 };
@@ -120,7 +120,8 @@ pub struct Recommendation {
     pub taste_axis: Option<usize>,
     /// Whether only a genre the stores were browsed by brought the card
     /// here, and the subject's taste, measured by meaning, holds nothing
-    /// like it. Such a card stays off the "Popular in" and
+    /// like it; or it is for children, the taste holds next to no
+    /// children's books, and no liked author, series or follow names it. Such a card stays off the "Popular in" and
     /// "Picked for you on" shelves; a store's own list still shows it.
     /// Kept only while a feed is built, not stored or served.
     #[serde(skip)]
@@ -848,10 +849,18 @@ pub(crate) async fn rank_candidates(
         .await?;
     let mut scored: HashMap<String, Recommendation> = HashMap::new();
     let settled = profile.is_settled();
+    let no_children = settled && !reads_childrens_books(&profile.liked_categories);
 
     for (c, text) in candidates.into_iter().zip(&candidate_texts) {
-        let similar = similarity.boost_of(text, c.work_id.as_deref());
-        let share = similarity.person_share_of(text, c.work_id.as_deref());
+        let mut similar = similarity.boost_of(text, c.work_id.as_deref());
+        let mut share = similarity.person_share_of(text, c.work_id.as_deref());
+        // One or two children's books among hundreds are an interest of
+        // their own, which any children's book is close to.
+        let childrens = no_children && c.categories.as_deref().is_some_and(is_for_children);
+        if childrens {
+            similar = None;
+            share = Some(0.0);
+        }
         let (mut score, mut reasons, mut categories) = score_work_against_taste(
             c.authors.as_deref(),
             c.narrators.as_deref(),
@@ -883,7 +892,9 @@ pub(crate) async fn rank_candidates(
             score += 2.0;
             push_shelf_category(&mut categories, "follows");
         }
-        let off_taste = settled && off_taste(&c, &categories, share);
+        let off_taste = settled
+            && (off_taste(&c, &categories, share)
+                || (childrens && nothing_personal(&c.origin, &categories)));
         if c.starter_genre.is_some() {
             push_shelf_category(&mut categories, "starter_genre");
         }
@@ -2749,7 +2760,9 @@ fn genre_match(
 /// Whether nothing but a browsed genre speaks for candidate `c`: it came
 /// from asking a store for a genre's popular titles, not from one of the
 /// subject's books, wishes or follows, no liked author, narrator or series
-/// is on it, and its measured fit to the taste is none.
+/// is on it, and its measured fit to the taste is none. A title only the
+/// pool brought for the genre ([`only_pool_listed`]) is there to fill the
+/// shelf with what fits, so it counts as off taste until it is measured.
 ///
 /// # Arguments
 ///
@@ -2765,7 +2778,52 @@ fn off_taste(
     c.starter_genre.is_some()
         && c.seed_title.is_none()
         && categories.iter().all(|kind| kind == "genre")
-        && share.is_some_and(|share| share <= 0.0)
+        && share.map_or_else(|| only_pool_listed(&c.origin), |share| share <= 0.0)
+}
+
+/// Whether neither a liked author, narrator or series nor a follow speaks
+/// for a candidate: at most its genres and what it is related to do.
+///
+/// # Arguments
+///
+/// * `origin` - How the candidate was found.
+/// * `categories` - The shelf kinds its score has earned so far.
+fn nothing_personal(origin: &str, categories: &[String]) -> bool {
+    !from_a_follow(origin)
+        && categories
+            .iter()
+            .all(|kind| kind == "genre" || kind == "because")
+}
+
+/// Least weight of the children's labels of a taste, beside its heaviest
+/// genre label, for the taste to hold children's books: about the share of
+/// its books that are for children.
+const CHILDRENS_MIN_SHARE: f64 = 0.1;
+
+/// Whether a genre text says the book is for children (the genre
+/// vocabulary's `children` audience; books for teens are not).
+fn is_for_children(categories: &str) -> bool {
+    bookclerk_library::genre_concepts_of(&[categories])
+        .iter()
+        .any(|genre| genre.id == "children")
+}
+
+/// Whether a taste holds enough children's books to be suggested more:
+/// their labels weigh at least [`CHILDRENS_MIN_SHARE`] of its heaviest
+/// label. A taste with no labels says nothing, so it counts as holding
+/// them.
+///
+/// # Arguments
+///
+/// * `liked` - The taste's genre labels and their weights.
+fn reads_childrens_books(liked: &HashMap<String, f64>) -> bool {
+    let heaviest = liked.values().copied().fold(0.0, f64::max);
+    let childrens = liked
+        .iter()
+        .filter(|(label, _)| is_for_children(label))
+        .map(|(_, weight)| *weight)
+        .fold(0.0, f64::max);
+    heaviest <= 0.0 || childrens >= heaviest * CHILDRENS_MIN_SHARE
 }
 
 /// Splits a genre / category line into its labels
@@ -2962,6 +3020,12 @@ mod tests {
         assert!(off_taste(&browsed(), &[], Some(0.0)));
         assert!(!off_taste(&browsed(), &genre, Some(0.1)), "it fits");
         assert!(!off_taste(&browsed(), &genre, None), "not measured");
+        let mut pooled = browsed();
+        pooled.origin = "also listed in Fantasy".into();
+        assert!(off_taste(&pooled, &genre, None), "a fill must be measured");
+        assert!(!off_taste(&pooled, &genre, Some(0.1)), "a fill that fits");
+        pooled.origin = "libro popular in Fantasy; also listed in Fantasy".into();
+        assert!(!off_taste(&pooled, &genre, None), "the store named it too");
         let author = [String::from("author"), String::from("genre")];
         assert!(!off_taste(&browsed(), &author, Some(0.0)));
         let mut related = browsed();
@@ -2969,6 +3033,41 @@ mod tests {
         assert!(!off_taste(&related, &genre, Some(0.0)));
         related.starter_genre = None;
         assert!(!off_taste(&related, &genre, Some(0.0)));
+    }
+
+    #[test]
+    fn a_taste_holds_childrens_books_from_a_tenth_of_its_heaviest_genre() {
+        let liked = |weights: &[(&str, f64)]| {
+            weights
+                .iter()
+                .map(|(label, weight)| ((*label).to_string(), *weight))
+                .collect::<HashMap<_, _>>()
+        };
+        let kids = "children's audiobooks";
+        assert!(!reads_childrens_books(&liked(&[
+            ("science fiction", 200.0),
+            (kids, 2.0)
+        ])));
+        assert!(!reads_childrens_books(&liked(&[("science fiction", 5.0)])));
+        assert!(reads_childrens_books(&liked(&[
+            ("science fiction", 200.0),
+            (kids, 20.0)
+        ])));
+        assert!(reads_childrens_books(&HashMap::new()), "no labels");
+        assert!(is_for_children(
+            "Children's Audiobooks > Action & Adventure"
+        ));
+        assert!(!is_for_children("Teen & Young Adult > Fantasy"));
+        // A liked author, a series or a follow still brings one.
+        let kinds = |kinds: &[&str]| -> Vec<String> {
+            kinds.iter().map(|kind| (*kind).to_string()).collect()
+        };
+        assert!(nothing_personal(
+            "related to X",
+            &kinds(&["genre", "because"])
+        ));
+        assert!(!nothing_personal("related to X", &kinds(&["author"])));
+        assert!(!nothing_personal("you follow Magic Tree House", &[]));
     }
 
     #[test]
@@ -4036,13 +4135,22 @@ mod tests {
             "Literature & Fiction; Science Fiction & Fantasy; Action & Adventure; Fantasy",
         );
         let unmeasured = browsed("Not Embedded Yet", "Action & Adventure");
-        let rows: Vec<(String, Vec<u8>)> = [(&fits, [1.0, 0.0]), (&labels, [0.0, 1.0])]
-            .into_iter()
-            .map(|(c, vector)| {
-                let hash = text_hash(&candidate_text(c));
-                (hash, crate::embed::vector_to_bytes(&vector))
-            })
-            .collect();
+        // Close to the taste, and related to a book of it, but for children.
+        let mut childrens = browsed("Tree House", "Children's Audiobooks");
+        childrens.starter_genre = None;
+        childrens.seed_title = Some("Ring of Fire I".into());
+        childrens.origin = "audible related to “Ring of Fire I”".into();
+        let rows: Vec<(String, Vec<u8>)> = [
+            (&fits, [1.0, 0.0]),
+            (&labels, [0.0, 1.0]),
+            (&childrens, [1.0, 0.0]),
+        ]
+        .into_iter()
+        .map(|(c, vector)| {
+            let hash = text_hash(&candidate_text(c));
+            (hash, crate::embed::vector_to_bytes(&vector))
+        })
+        .collect();
         let new: Vec<bookclerk_library::NewVector<'_>> = rows
             .iter()
             .map(|(hash, bytes)| bookclerk_library::NewVector {
@@ -4089,7 +4197,12 @@ mod tests {
                     semantic: Some(semantic),
                     wishes: &[],
                 },
-                vec![labels.clone(), unmeasured.clone(), fits.clone()],
+                vec![
+                    labels.clone(),
+                    unmeasured.clone(),
+                    fits.clone(),
+                    childrens.clone(),
+                ],
                 &opts,
             )
             .await
@@ -4098,6 +4211,17 @@ mod tests {
             let ranked: Vec<(&str, bool)> = recs
                 .iter()
                 .map(|r| (r.title.as_str(), r.off_taste))
+                .collect();
+            let tree_house = ranked
+                .iter()
+                .position(|(title, _)| *title == "Tree House")
+                .unwrap();
+            assert_eq!(ranked[tree_house].1, settled, "{works} works");
+            // A taste still being found out measures it as any other.
+            assert_eq!(tree_house < 2, !settled, "{ranked:?}");
+            let ranked: Vec<(&str, bool)> = ranked
+                .into_iter()
+                .filter(|(title, _)| *title != "Tree House")
                 .collect();
             assert_eq!(
                 ranked,

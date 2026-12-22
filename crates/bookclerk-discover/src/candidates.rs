@@ -231,7 +231,7 @@ pub async fn gather_storefront_candidates(
                 Ok(hits) => {
                     remote_calls += 1;
                     for hit in hits {
-                        if looks_like_compilation(&hit.title)
+                        if is_compilation(&hit.title, hit.subtitle.as_deref())
                             || (opts.exclude_graphicaudio_series_sets
                                 && id.eq_ignore_ascii_case("graphicaudio")
                                 && looks_like_series_set(&hit.title))
@@ -292,7 +292,7 @@ pub async fn gather_storefront_candidates(
                     remote_calls += 1;
                     for hit in hits
                         .into_iter()
-                        .filter(|h| !looks_like_compilation(&h.title))
+                        .filter(|h| !is_compilation(&h.title, h.subtitle.as_deref()))
                     {
                         insert_candidate(
                             &mut by_key,
@@ -392,7 +392,7 @@ async fn read_store_feeds(
                     continue;
                 }
                 audio += 1;
-                if looks_like_compilation(&entry.hit.title) {
+                if is_compilation(&entry.hit.title, entry.hit.subtitle.as_deref()) {
                     continue;
                 }
                 let mut hit = entry.hit;
@@ -500,24 +500,12 @@ pub(crate) fn looks_like_series_set(title: &str) -> bool {
     title.contains("series set") || title.ends_with(" set")
 }
 
-/// True when a title looks like a compilation of books sold on their own:
-/// a box set, an omnibus, "Books 1-3", a complete series or trilogy.
-/// Discover's shelves leave these out, since each repeats books the shelf
-/// (or the person's library) already shows; search still lists them.
-///
-/// A series named in parentheses or after a comma ("(The Broken Earth
-/// Trilogy, Book 1)") does not make a title a compilation.
-///
-/// # Arguments
-///
-/// * `title` - The title as the store gives it.
-#[must_use]
-pub fn looks_like_compilation(title: &str) -> bool {
-    let lower = title.to_lowercase();
-    if looks_like_series_set(&lower)
-        || ["box set", "boxed set", "boxset", "omnibus", "bundle"]
-            .iter()
-            .any(|marker| lower.contains(marker))
+/// Whether a lower-cased title or subtitle says it holds several books: a
+/// box set, an omnibus, "Books 1-3".
+fn names_several_books(lower: &str) -> bool {
+    if ["box set", "boxed set", "boxset", "omnibus", "bundle"]
+        .iter()
+        .any(|marker| lower.contains(marker))
     {
         return true;
     }
@@ -533,12 +521,43 @@ pub fn looks_like_compilation(title: &str) -> bool {
             ]
             .contains(&w)
     };
-    let ranged = words.windows(3).any(|w| {
+    words.windows(3).any(|w| {
         matches!(w[0], "books" | "volumes" | "vols" | "novels" | "parts")
             && numberish(w[1])
             && (numberish(w[2]) || w[2] == "to" || w[2] == "through")
-    });
-    if ranged {
+    })
+}
+
+/// [`looks_like_compilation`] for a title a store prints in two parts: a
+/// collection is often named only in the subtitle ("Magic Tree House
+/// Collection", "Books 17-24"). A subtitle naming the series the book is of
+/// ("The Red Rising Trilogy") does not count.
+///
+/// # Arguments
+///
+/// * `title` - The title as the store gives it.
+/// * `subtitle` - The subtitle, when the store gives one.
+#[must_use]
+pub fn is_compilation(title: &str, subtitle: Option<&str>) -> bool {
+    looks_like_compilation(title)
+        || subtitle.is_some_and(|subtitle| names_several_books(&subtitle.to_lowercase()))
+}
+
+/// True when a title looks like a compilation of books sold on their own:
+/// a box set, an omnibus, "Books 1-3", a complete series or trilogy.
+/// Discover's shelves leave these out, since each repeats books the shelf
+/// (or the person's library) already shows; search still lists them.
+///
+/// A series named in parentheses or after a comma ("(The Broken Earth
+/// Trilogy, Book 1)") does not make a title a compilation.
+///
+/// # Arguments
+///
+/// * `title` - The title as the store gives it.
+#[must_use]
+pub fn looks_like_compilation(title: &str) -> bool {
+    let lower = title.to_lowercase();
+    if looks_like_series_set(&lower) || names_several_books(&lower) {
         return true;
     }
     // The title proper, without a parenthesized or trailing series name.
@@ -1147,6 +1166,17 @@ mod tests {
         ] {
             assert!(!looks_like_compilation(title), "{title}");
         }
+        assert!(is_compilation(
+            "Magic Tree House Collection",
+            Some("Books 17-24")
+        ));
+        assert!(is_compilation("Dune", Some("An Omnibus Edition")));
+        assert!(!is_compilation(
+            "Red Rising",
+            Some("The Red Rising Trilogy")
+        ));
+        assert!(!is_compilation("Exit Strategy", Some("Murderbot, Book 4")));
+        assert!(!is_compilation("Dune", None));
     }
 
     #[test]
