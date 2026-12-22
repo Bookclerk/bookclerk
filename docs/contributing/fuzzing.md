@@ -2012,6 +2012,18 @@ kind: each is refused unless its size and SHA-256 match the pin in
 `scripts/model-packs/models.json` before anything parses it. That holds
 for a copy restored from the workflow's cache as for a download.
 
+### Workerd pin bump (Python)
+
+- **Pyodide bundle reader** (`scripts/pyodide_bundle.py`).
+  `workerd-pin-bump.yml` reads `build/python_metadata.bzl` from the workerd
+  source tree at the new release's tag. The chosen file name becomes a
+  download address, and its digest what the download is checked against.
+  - Test and corpus: `scripts/tests/test_pyodide_bundle.py`,
+    `scripts/tests/pyodide_bundle_corpus/`.
+  - Oracle: generated lists whose answer is known by construction, with the
+    digest encoded six bits at a time. A mutated list is refused, or its
+    backport and encoded digest are found in the list by plain text search.
+
 ### Tool versions bump (Python)
 
 - **Releases listing and digest readers** (`select_release` and

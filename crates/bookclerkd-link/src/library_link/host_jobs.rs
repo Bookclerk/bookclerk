@@ -1003,6 +1003,7 @@ async fn acquire_into(
         items,
         primary: primary.id.clone(),
         multi_destination: cfg.output.multi_destination,
+        store: bookclerk_acquire::StoreAccess::Open,
     };
     // The owner names keys from the same request; the scratch dir does not
     // enter a key.
@@ -2903,6 +2904,7 @@ mod tests {
             items,
             primary: title[0].id.clone(),
             multi_destination: bookclerk_config::MultiDestinationMode::default(),
+            store: bookclerk_acquire::StoreAccess::Open,
         };
         let plan: Vec<_> = destinations
             .copy_plan()
