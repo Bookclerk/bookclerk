@@ -106,8 +106,9 @@ Libro.fm keeps your place and finished marks in step with Bookclerk (see
 [Keep your place in step with the store](#keep-your-place-in-step-with-the-store)).
 It has no star ratings or reviews of its own, so those stay in Bookclerk.
 A book you have not started on Libro.fm, or one you went back to the
-start of, has no place there to share. Libro.fm can't take a finished
-mark or place for a book whose ISBN ends in X.
+start of, looks the same there, so Bookclerk sends it your place when you
+have one. Libro.fm can't take a finished mark or place for a book whose
+ISBN ends in X.
 
 ### Chirp
 
@@ -140,9 +141,7 @@ instead.
 GraphicAudio keeps only your place, and only for an account connected with
 the app's streams, since that sign-in is what GraphicAudio keeps it for.
 Its app works out finished books on your phone, and it has no ratings or
-reviews, so those stay in Bookclerk. GraphicAudio shows a book you never
-started the same way as one you went back to the start of, so when you
-restart a book in GraphicAudio's app, Bookclerk keeps your earlier place.
+reviews, so those stay in Bookclerk.
 
 ## More stores
 

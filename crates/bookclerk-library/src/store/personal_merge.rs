@@ -1039,10 +1039,11 @@ pub fn plan_work_titles(titles: &[TitleSides<'_>], now_ms: u64) -> Vec<TitlePlan
     if titles.len() < 2 {
         return plans;
     }
-    let won = newest_work_pull(plans.iter().map(|p| &p.pull));
+    let mut won = newest_work_pull(plans.iter().map(|p| &p.pull));
     if won.is_empty() {
         return plans;
     }
+    let kept = keep_newer_agreeing(titles, &mut won, now_ms);
     // Bookclerk now holds the winning values: merge every product against
     // them. What a product reported counts as agreed for those fields, so
     // the winner is settled and every other one is sent the winner.
@@ -1068,6 +1069,20 @@ pub fn plan_work_titles(titles: &[TitleSides<'_>], now_ms: u64) -> Vec<TitlePlan
             },
             ..PersonalPull::default()
         };
+    }
+    // Bookclerk already holds these.
+    if kept.finished {
+        won.finished = None;
+        won.status = None;
+    }
+    if kept.ratings {
+        won.ratings = None;
+    }
+    if kept.review {
+        won.review = None;
+    }
+    if kept.dates {
+        won.dates = None;
     }
     if let Some(first) = plans.first_mut() {
         first.pull = PersonalPull {
@@ -1115,6 +1130,141 @@ fn newest_work_pull<'a>(pulls: impl Iterator<Item = &'a PersonalPull>) -> Person
         }
     }
     won
+}
+
+/// The work-level fields whose newest store value Bookclerk already holds.
+#[derive(Debug, Clone, Copy, Default)]
+struct KeptFields {
+    /// The finished flag and the shelf, which move together.
+    finished: bool,
+    /// The ratings.
+    ratings: bool,
+    /// The review.
+    review: bool,
+    /// The reading dates.
+    dates: bool,
+}
+
+/// Lets a product whose value already is Bookclerk's win over an older pull
+/// from another product: it asks for no pull of its own, so
+/// [`newest_work_pull`] does not see it.
+///
+/// A pull without a change time stands, as it does for a single product.
+///
+/// # Arguments
+///
+/// * `titles` - The work's products.
+/// * `won` - The newest pulls. A field a newer agreeing value beats becomes
+///   Bookclerk's own value, at the time that store dated it, so the other
+///   products are sent it.
+/// * `now_ms` - The host's time, to clamp store change times.
+///
+/// # Returns
+///
+/// The fields replaced, which need no write here.
+fn keep_newer_agreeing(
+    titles: &[TitleSides<'_>],
+    won: &mut PersonalPull,
+    now_ms: u64,
+) -> KeptFields {
+    /// `at` raised to the time of `side` when it holds `mine`.
+    fn agreeing<T: PartialEq>(at: u64, side: Option<&Observed<T>>, mine: Option<&T>) -> u64 {
+        side.filter(|s| s.value.as_ref() == mine)
+            .map_or(at, |s| at.max(s.changed_at_ms))
+    }
+    let Some(local) = titles.first().map(|t| t.local) else {
+        return KeptFields::default();
+    };
+    // When each field's newest agreeing value changed in a store, or 0.
+    let mut held = PulledTimes::default();
+    for title in titles {
+        let base = title.baseline.cloned().unwrap_or_default();
+        let theirs = StoreSide::of(title.remote, &base, title.terms, now_ms);
+        let scale = Scale::of(&title.terms.scale);
+        let ratings = ratings_as_agreed(scale, local.ratings.value.as_ref(), &base);
+        let finished = theirs.finished.as_ref();
+        let status = theirs.status.as_ref();
+        // The pair agrees only when neither part of it differs.
+        if finished.is_none_or(|f| f.value == local.finished.value)
+            && status.is_none_or(|s| s.value == local.status.value)
+        {
+            held.finished = agreeing(held.finished, finished, local.finished.value.as_ref());
+            held.finished = agreeing(held.finished, status, local.status.value.as_ref());
+        }
+        held.ratings = agreeing(held.ratings, theirs.ratings.as_ref(), ratings.as_ref());
+        held.review = agreeing(
+            held.review,
+            theirs.review.as_ref(),
+            local.review.value.as_ref(),
+        );
+        held.dates = agreeing(
+            held.dates,
+            theirs.dates.as_ref(),
+            local.dates.value.as_ref(),
+        );
+    }
+    let beats = |held: u64, pulled: u64| pulled > 0 && held > pulled;
+    let at = won.changed_at;
+    let kept = KeptFields {
+        finished: beats(held.finished, at.finished.max(at.status)),
+        ratings: beats(held.ratings, at.ratings),
+        review: beats(held.review, at.review),
+        dates: beats(held.dates, at.dates),
+    };
+    if kept.finished {
+        won.finished = Some(local.finished.value.unwrap_or(false));
+        won.status = Some(local.status.value);
+        won.changed_at.finished = held.finished;
+        won.changed_at.status = held.finished;
+    }
+    if kept.ratings {
+        won.ratings = Some(local.ratings.value.clone());
+        won.changed_at.ratings = held.ratings;
+    }
+    if kept.review {
+        won.review = Some(local.review.value.clone());
+        won.changed_at.review = held.review;
+    }
+    if kept.dates {
+        won.dates = Some(local.dates.value.clone());
+        won.changed_at.dates = held.dates;
+    }
+    kept
+}
+
+/// Bookclerk's ratings in the store's steps, as compared with the store's.
+///
+/// A rating pulled in the store's steps and stored in half stars may not
+/// convert back to the same steps (74 points is 3.5 stars, which is 70).
+/// While Bookclerk still holds what the agreed value converts to, the
+/// patron has not changed it: it compares as the agreed value, so a sync
+/// alone never rewrites the store's rating.
+///
+/// # Arguments
+///
+/// * `scale` - The store's rating scale.
+/// * `local` - Bookclerk's ratings, in half stars.
+/// * `base` - The last agreed values.
+///
+/// # Returns
+///
+/// The ratings in the store's steps, `None` when unrated.
+fn ratings_as_agreed(
+    scale: Scale,
+    local: Option<&Ratings>,
+    base: &PersonalBaseline,
+) -> Option<Ratings> {
+    let sent = scale.ratings_to_store(local);
+    if let Some(Agreed {
+        value: Some(agreed),
+    }) = base.ratings.as_ref()
+    {
+        let held = scale.ratings_to_local(agreed);
+        if scale.ratings_to_store(held.as_ref()) == sent {
+            return Some(agreed.clone());
+        }
+    }
+    sent
 }
 
 /// `base` with what the store reported for each field `won` pulls taken as
@@ -1417,21 +1567,10 @@ pub fn plan_title_on(
     }
 
     // Ratings, merged in the store's steps.
-    let mut local_ratings = Observed {
-        value: scale.ratings_to_store(local.ratings.value.as_ref()),
+    let local_ratings = Observed {
+        value: ratings_as_agreed(scale, local.ratings.value.as_ref(), &base),
         changed_at_ms: local.ratings.changed_at_ms,
     };
-    // A rating pulled in the store's steps and stored in half stars may not
-    // convert back to the same steps (74 points is 3.5 stars, which is 70).
-    // While Bookclerk still holds what the agreed value converts to, the
-    // patron has not changed it: compare as the agreed value, so a sync
-    // alone never rewrites the store's rating.
-    if let Some(Agreed { value: agreed }) = base.ratings.as_ref() {
-        let held = agreed.as_ref().and_then(|a| scale.ratings_to_local(a));
-        if agreed.is_some() && scale.ratings_to_store(held.as_ref()) == local_ratings.value {
-            local_ratings.value.clone_from(agreed);
-        }
-    }
     match merge_refused(
         &local_ratings,
         theirs.ratings.as_ref(),
@@ -2246,6 +2385,65 @@ mod tests {
             }),
             "until the store takes the push, its own value is the agreed one"
         );
+    }
+
+    /// A product that already holds Bookclerk's value wins with it over
+    /// another product's older one, which is sent it; a newer one still
+    /// wins.
+    #[test]
+    fn an_agreeing_product_beats_an_older_value() {
+        let terms = StoreTerms {
+            reads: ALL,
+            writes: ALL,
+            scale: RatingScale {
+                kind: RatingScaleKind::WholeStars,
+                steps: 0,
+                dimensions: true,
+            },
+        };
+        let mut mine = local();
+        mine.ratings = seen(Some(rated(9)), 50);
+        mine.finished = seen(Some(true), 50);
+        mine.status = seen(Some(ReadingShelf::Read), 50);
+        let mut agrees = store("A");
+        agrees.rating_overall = Some(5);
+        agrees.ratings_changed_at_unix_ms = Some(300);
+        agrees.finished = FinishedState::Finished;
+        agrees.finished_changed_at_unix_ms = Some(300);
+        let mut other = store("B");
+        other.rating_overall = Some(2);
+        other.ratings_changed_at_unix_ms = Some(100);
+        other.finished = FinishedState::Unfinished;
+        other.finished_changed_at_unix_ms = Some(100);
+        let plans = |other: &PersonalStateEntry| {
+            plan_work_titles(
+                &[&agrees, other].map(|remote| TitleSides {
+                    product_id: &remote.product_id,
+                    local: &mine,
+                    remote: Some(remote),
+                    baseline: None,
+                    terms: &terms,
+                }),
+                1_000,
+            )
+        };
+        let older = plans(&other);
+        assert!(older.iter().all(|p| p.pull.is_empty()), "{older:?}");
+        assert!(older[0]
+            .push
+            .as_ref()
+            .is_none_or(|p| !p.fields.ratings && !p.fields.finished));
+        let push = older[1].push.as_ref().expect("the older product is sent it");
+        assert!(push.fields.ratings && push.fields.finished);
+        assert_eq!(push.entry.rating_overall, Some(5));
+        assert_eq!(push.entry.ratings_changed_at_unix_ms, Some(300));
+        assert_eq!(push.entry.finished, FinishedState::Finished);
+
+        other.ratings_changed_at_unix_ms = Some(400);
+        let newer = plans(&other);
+        assert_eq!(newer[0].pull.ratings, Some(Some(rated(4))));
+        let push = newer[0].push.as_ref().expect("the newer rating goes out");
+        assert_eq!(push.entry.rating_overall, Some(2));
     }
 
     /// Bookclerk changes push only declared fields.

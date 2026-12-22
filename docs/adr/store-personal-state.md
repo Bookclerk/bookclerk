@@ -84,8 +84,8 @@ Constraints:
    one, nor is one whose agreed position is gone there (started over).
    Several products of the account can be one work (two editions, or a
    title bought twice). They merge as one: the newest value any of them
-   holds is written here once, and the products holding an older one are
-   sent it in the same run.
+   holds is written here once (or not at all when Bookclerk already has
+   it), and the products holding an older one are sent it in the same run.
    A stored copy may leave out part of the store's timeline (Audible's
    brand intro and outro, when trimming is on): the store fetch reports
    what it cut (`PlainFetch.leadInCutMs` and `tailCutMs`), the acquire

@@ -166,8 +166,10 @@ function check(bytes: Uint8Array): void {
   const at = stamp !== undefined && stamp >= 1 && stamp <= MAX_SECONDS ? stamp * 1000 : 0;
   assert.equal(mark.atMs, at, "time differs");
   const entry = entryFor("1", mark, undefined, FIELDS);
-  assert.equal(entry.positionMs, mark.positionMs > 0 ? mark.positionMs : undefined);
-  assert.equal(entry.positionChangedAtUnixMs, mark.positionMs > 0 && at > 0 ? at : undefined);
+  // A 0 counts only with its time: a restart.
+  const told = mark.positionMs > 0 || at > 0;
+  assert.equal(entry.positionMs, told ? mark.positionMs : undefined);
+  assert.equal(entry.positionChangedAtUnixMs, at > 0 ? at : undefined);
   assert.equal(entry.finished, "unknown");
 }
 

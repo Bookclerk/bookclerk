@@ -176,10 +176,17 @@ test("the readers take a bookmark in milliseconds and its time in seconds", () =
   assert.equal(runtimeMs(undefined), undefined);
   assert.equal(runtimeMs({ id: "1", runningTime: "0 mins" }), undefined);
   assert.equal(runtimeMs({ id: "1", runningTime: "2 hrs" }), 7_200_000);
+  assert.deepEqual(entryFor("1", { positionMs: 0, atMs: 0 }, undefined, POSITION), {
+    productId: "1",
+    finished: "unknown",
+    readingStatus: "none",
+  });
   assert.deepEqual(entryFor("1", { positionMs: 0, atMs: 5 }, undefined, POSITION), {
     productId: "1",
     finished: "unknown",
     readingStatus: "none",
+    positionMs: 0,
+    positionChangedAtUnixMs: 5,
   });
   assert.deepEqual(
     entryFor("1", { positionMs: 9, atMs: 5 }, undefined, { ...POSITION, position: false }),
@@ -212,7 +219,13 @@ test("a read by id maps owned products' bookmarks and runtimes", async () => {
         positionMs: 90_000,
         positionChangedAtUnixMs: 1_765_000_000_000,
       },
-      { productId: "2", finished: "unknown", readingStatus: "none" },
+      {
+        productId: "2",
+        finished: "unknown",
+        readingStatus: "none",
+        positionMs: 0,
+        positionChangedAtUnixMs: 1_765_000_000_000,
+      },
     ],
     nextCursor: "",
     syncToken: "",

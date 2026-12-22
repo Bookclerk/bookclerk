@@ -172,8 +172,9 @@ export function entryFor(
   if (!fields.position) return entry;
   const runtime = runtimeMs(product);
   if (runtime !== undefined) entry.runtimeMs = runtime;
-  // A bookmark of 0 is what an unplayed product has too, so it is no report.
-  if (bookmark !== undefined && bookmark.positionMs > 0) {
+  // An unplayed product has no bookmark, so a stored 0 with its time is a
+  // restart; a 0 without a time tells nothing.
+  if (bookmark !== undefined && (bookmark.positionMs > 0 || bookmark.atMs > 0)) {
     entry.positionMs = bookmark.positionMs;
     if (bookmark.atMs > 0) entry.positionChangedAtUnixMs = bookmark.atMs;
   }
