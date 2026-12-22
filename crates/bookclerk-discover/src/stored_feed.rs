@@ -120,7 +120,7 @@ pub struct ScoringContext {
     pub feeds: Option<String>,
     /// Some of the texts that were ranked without a vector, so without
     /// similarity to the taste, by their hash (the key their vector is
-    /// stored under), at most [`MISSING_VECTOR_SAMPLE`]. Empty when every
+    /// stored under), at most `MISSING_VECTOR_SAMPLE`. Empty when every
     /// text the ranking measured had one. A feed that names any is ranked
     /// again once their vectors can be had.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -174,7 +174,7 @@ impl ScoringContext {
     }
 
     /// This context, of a ranking that measured the texts with hashes
-    /// `missing` without a vector; the first [`MISSING_VECTOR_SAMPLE`] in
+    /// `missing` without a vector; the first `MISSING_VECTOR_SAMPLE` in
     /// hash order are kept.
     #[must_use]
     pub fn lacking_vectors(self, mut missing: Vec<String>) -> Self {

@@ -1601,9 +1601,6 @@ async fn fetch_one_store(
     let mut calls = 0usize;
     let mut answered = 0usize;
     let mut complete = true;
-    // Whether the store failed a call this fetch made for deals, a seed or
-    // a genre; a failed feed or ISBN call clears `complete` by itself.
-    let mut failed = false;
     // Deals first: one call, and they fill the deals shelf whatever the seeds.
     if budget == 0 {
         return StoreFetch {
@@ -1706,8 +1703,6 @@ async fn fetch_one_store(
             let hits = answer.candidates;
             answered += usize::from(!hits.is_empty());
             out.extend(hits.into_iter().filter(|p| keep(p)));
-        } else {
-            failed |= asked;
         }
     }
     // A feed that changes less often than daily keeps its last answer
@@ -1830,14 +1825,25 @@ async fn fetch_one_store(
         .cloned()
         .collect();
     cache.adopt(library, &older, ISBN_ANSWER_MAX_AGE).await;
-    // Answers from before today say nothing of whether the store answers
-    // now, so beside a failed call they do not make this fetch complete.
-    let older: HashSet<String> = older.into_iter().filter(|key| cache.holds(key)).collect();
-    let mut older_answered = false;
+    let mut older: HashSet<String> = older.into_iter().filter(|key| cache.holds(key)).collect();
+    // An ISBN the store did not sell some days ago may be on sale by now:
+    // those are asked about again, after the ones never asked about.
+    let again = cache
+        .drop_empty(library, &older, EMPTY_ISBN_ANSWER_MAX_AGE)
+        .await;
+    older.retain(|key| !again.contains(key));
+    let (repeats, firsts): (Vec<_>, Vec<_>) = isbn_asks
+        .iter()
+        .zip(&isbn_keys)
+        .partition(|(_, key)| again.contains(*key));
+    // Listings known from earlier days. They go after what the store
+    // answers for this subject's seeds, so those keep their own reason and
+    // come first when prices are asked for.
+    let mut older_hits: Vec<PooledCandidate> = Vec::new();
     // The work recommendations' audio editions, best rank first. A cached
     // answer costs no call; at most FEED_ISBN_CALLS new ones are made.
     let mut isbn_calls = 0usize;
-    for (ask, ask_key) in isbn_asks.iter().zip(&isbn_keys) {
+    for (ask, ask_key) in firsts.into_iter().chain(repeats) {
         let can_ask = calls < budget
             && isbn_calls < FEED_ISBN_CALLS
             && started.elapsed() < STORE_FETCH_DEADLINE;
@@ -1887,17 +1893,19 @@ async fn fetch_one_store(
                 tracing::debug!(store = %id, error = %err, "empty ISBN answer write failed");
             }
         }
-        if older.contains(ask_key) {
-            older_answered |= !hits.is_empty();
-        } else {
-            answered += usize::from(!hits.is_empty());
-        }
         // The list and rank are today's, whenever the ISBN was asked about.
-        out.extend(hits.into_iter().filter(|p| keep(p)).map(|mut p| {
+        let hits = hits.into_iter().filter(|p| keep(p)).map(|mut p| {
             p.candidate.origin = feed_origin(&ask.title);
             p.candidate.store_rank = Some(ask.rank);
             p
-        }));
+        });
+        if older.contains(ask_key) {
+            older_hits.extend(hits);
+        } else {
+            let before = out.len();
+            out.extend(hits);
+            answered += usize::from(out.len() > before);
+        }
     }
     // What the subject follows, from the pool: no store call, and the
     // catalog fill keeps those listings current.
@@ -1960,10 +1968,7 @@ async fn fetch_one_store(
             }
         };
         calls += usize::from(asked);
-        let Some(answer) = answer else {
-            failed |= asked;
-            continue;
-        };
+        let Some(answer) = answer else { continue };
         complete &= answer.complete;
         let hits = answer.candidates;
         answered += usize::from(!hits.is_empty());
@@ -1980,10 +1985,13 @@ async fn fetch_one_store(
             out.push(p);
         }
     }
-    // Only store calls count here; the follows are no answer from the
-    // store itself, and neither are the ISBN answers of earlier days when a
-    // call failed now.
-    let remote_answered = answered > 0 || (older_answered && !failed);
+    let older_answered = !older_hits.is_empty();
+    out.extend(older_hits);
+    // Only store calls count here; the follows and the ISBN answers of
+    // earlier days are no answer from the store itself now. A plugin's
+    // failed call can read as an empty answer, so neither proves that the
+    // store works.
+    let remote_answered = answered > 0;
     StoreFetch {
         candidates: out,
         answered: remote_answered || older_answered || follows_answered,
@@ -2016,6 +2024,12 @@ const FEED_ISBN_CALLS: usize = 12;
 /// again. The prune keeps these answers for [`FEED_CALL_MAX_AGE`], which
 /// is longer (checked in a test).
 const ISBN_ANSWER_MAX_AGE: chrono::Duration = chrono::Duration::days(30);
+
+/// How long a store's answer that it does not sell an ISBN is reused
+/// before it is asked again, once every ISBN has been asked about: 3 days,
+/// so an audiobook that goes on sale after its book is found while the book
+/// is still on the list.
+const EMPTY_ISBN_ANSWER_MAX_AGE: chrono::Duration = chrono::Duration::days(3);
 
 /// Most audio ISBNs of work recommendations one store fetch considers.
 const FEED_ISBN_MAX: usize = 200;
@@ -3098,6 +3112,42 @@ impl AnswerCache {
             return Self::default();
         }
         cache
+    }
+
+    /// Forgets those of `keys` whose cached answer is empty and older than
+    /// `max_age`, so the store is asked about them again. The cache itself
+    /// keeps them until it answers. A failed read forgets none.
+    ///
+    /// # Returns
+    ///
+    /// The keys forgotten.
+    async fn drop_empty(
+        &mut self,
+        library: &LibraryStore,
+        keys: &HashSet<String>,
+        max_age: chrono::Duration,
+    ) -> HashSet<String> {
+        let empty: Vec<String> = keys
+            .iter()
+            .filter(|key| self.calls.get(*key).is_some_and(Vec::is_empty))
+            .cloned()
+            .collect();
+        if empty.is_empty() {
+            return HashSet::new();
+        }
+        let recent = match library.get_discover_store_calls(&empty, max_age).await {
+            Ok(recent) => recent,
+            Err(err) => {
+                tracing::debug!(error = %err, "older store answers could not be read");
+                return HashSet::new();
+            }
+        };
+        let old: HashSet<String> = empty
+            .into_iter()
+            .filter(|key| !recent.contains_key(key))
+            .collect();
+        self.calls.retain(|key, _| !old.contains(key));
+        old
     }
 
     /// Adds the cached answers of `keys` that are younger than `max_age`
@@ -10962,8 +11012,6 @@ mod tests {
     struct IsbnStore {
         /// `catalogDetailByIsbn` calls made.
         asked: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-        /// Whether its other calls fail.
-        down: bool,
     }
 
     #[async_trait::async_trait]
@@ -11024,13 +11072,6 @@ mod tests {
             Err(bookclerk_source::SourceError::api("unused"))
         }
 
-        async fn list_deals(&self, _limit: usize) -> bookclerk_source::Result<Vec<CatalogHit>> {
-            if self.down {
-                return Err(bookclerk_source::SourceError::api("the store is down"));
-            }
-            Ok(Vec::new())
-        }
-
         fn answers_catalog_detail_by_isbn(&self) -> bool {
             true
         }
@@ -11074,7 +11115,6 @@ mod tests {
         }));
         registry.register(std::sync::Arc::new(IsbnStore {
             asked: asked.clone(),
-            down: false,
         }));
         let opts = RecommendOptions::default();
         fetch_subject_candidates(&library, &registry, &subject, &opts)
@@ -11164,7 +11204,6 @@ mod tests {
         }));
         registry.register(std::sync::Arc::new(IsbnStore {
             asked: asked.clone(),
-            down: false,
         }));
         let opts = RecommendOptions::default();
         fetch_subject_candidates(&library, &registry, &subject, &opts)
@@ -11193,7 +11232,7 @@ mod tests {
             )
             .await
             .unwrap();
-        for (day, total) in [(1, FEED_ISBN_CALLS), (2, 16), (3, 16)] {
+        for (day, total) in [(1, FEED_ISBN_CALLS), (2, 16), (3, 16), (4, 28)] {
             fetch_subject_candidates(&library, &registry, &subject, &opts)
                 .await
                 .unwrap();
@@ -11230,8 +11269,12 @@ mod tests {
                 .await
                 .unwrap();
         }
-        // Answers of earlier days replace the saved candidates while the
-        // store works, and are kept beside them when a call to it fails.
+        // On day 4 the ISBNs it did not sell three days before were asked
+        // about again, as many as one fetch may.
+        //
+        // Answers of earlier days are found, but only an answer the store
+        // gives now lets them replace the saved candidates: a plugin's
+        // failed call reads as an empty answer.
         let plan = FetchPlan {
             seeds: &[],
             taste_genres: &[],
@@ -11242,16 +11285,12 @@ mod tests {
             exclude_series_sets: false,
             followed: None,
         };
-        for down in [false, true] {
-            let store = IsbnStore {
-                asked: asked.clone(),
-                down,
-            };
-            let fetched = fetch_one_store(&library, &store, &plan).await;
-            assert_eq!(fetched.candidates.len(), 1);
-            assert!(fetched.answered);
-            assert_eq!(fetched.complete, !down);
-        }
+        let store = IsbnStore {
+            asked: asked.clone(),
+        };
+        let fetched = fetch_one_store(&library, &store, &plan).await;
+        assert_eq!(fetched.candidates.len(), 1);
+        assert!(fetched.answered && !fetched.complete);
     }
 
     #[test]

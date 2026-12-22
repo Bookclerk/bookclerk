@@ -514,6 +514,8 @@ When a ranking job stores someone's shelves, the live socket's `discover`
 topic changes and an open Discover page reads its feed again. Rows already
 on screen are not replaced by that read: the page notes that newer shelves
 are ready and shows them when the viewer presses **Refresh** or reloads.
+A change of a scope, a role or a patron control moves the topic too, so an
+open page reads its feed again and drops what the viewer may no longer see.
 Only a page with no shelves yet, or one waiting on the ranking its own
 Refresh queued, takes the new shelves as they land; a read that answers
 ahead of the Refresh read keeps the Refresh's intent. A read that finds
@@ -2831,7 +2833,8 @@ as before, when:
 
 Per-user Discover defaults live on `GET`/`PATCH /api/preferences`:
 `discover_sort`, `discover_sort_dir`, `discover_language` (`null` = browser
-language), `discover_excluded_sources` (empty = all stores including future),
+language), `discover_excluded_sources` (empty = all stores including future; the
+shelves of a listed store's feeds are hidden with it),
 `taste_chart` (how [My Taste](#my-taste) draws the taste: `treemap`, the
 default, `sunburst` or `bubbles`).
 
@@ -2966,14 +2969,16 @@ A storefront that declares `catalog.feeds` publishes ranked lists (see
    keyed by store, ISBN and region). An answer is reused for 30 days
    (`ISBN_ANSWER_MAX_AGE`) and costs no call, so each day's 12 calls go
    to ISBNs further down the lists, and all 200 are reached in 17 days.
-   Prices are not kept that long: a stored price counts for a day and is
-   then asked again. An answer from an earlier day does not count as
-   the store answering now, so a store that is down keeps its saved
-   candidates. A
-   hit becomes a candidate with origin `on {feed title}` and the work's
-   list rank as its `rank_hint`. An empty complete answer is cached too,
-   so a store that does not sell the edition is not asked again until
-   the cache entry expires.
+   An empty complete answer is cached too. Once it is 3 days old
+   (`EMPTY_ISBN_ANSWER_MAX_AGE`) the ISBN is asked about again, after
+   those never asked about, so an audiobook that goes on sale later is
+   still found. Prices are not kept that long: a stored price counts for
+   a day and is then asked again. An answer from an earlier day does not
+   count as the store answering now, so a store that is down keeps its
+   saved candidates. A hit becomes a candidate with origin
+   `on {feed title}` and the work's list rank as its `rank_hint`. Hits
+   of earlier days follow those of the subject's seeds and genres, which
+   are priced first.
 
 #### Edition lookups
 

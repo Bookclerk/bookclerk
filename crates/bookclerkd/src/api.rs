@@ -6844,7 +6844,9 @@ async fn read_caller_feed(
     let disabled_shelves = library
         .get_user_preferences_or_default(&subject_key, identity_id)
         .await
-        .map(|p| p.disabled_shelves)
+        .map(|p| {
+            bookclerk_discover::hidden_shelves(p.disabled_shelves, &p.discover_excluded_sources)
+        })
         .unwrap_or_default();
     // Read before the scope itself: a scope that changes between the two
     // reads then answers under the earlier revision, and the page's next

@@ -1907,6 +1907,9 @@ impl LibraryStore {
         // the earlier role and reads as stale from here on.
         self.bump_taste_inputs(taste_inputs::TasteInputKey::Scope)
             .await?;
+        // The user's open Discover page reloads under the new role.
+        self.bump_live_topic(crate::store_support::LiveTopic::Discover)
+            .await?;
         Ok(user)
     }
 

@@ -258,6 +258,30 @@ fn kind(id: &str, label: &str) -> ShelfKindInfo {
     }
 }
 
+/// The ignore entries that hide what a person does not want on Discover.
+///
+/// # Arguments
+///
+/// * `disabled` - The shelves they turned off.
+/// * `excluded_sources` - The stores they leave out of Discover, by
+///   storefront id.
+///
+/// # Returns
+///
+/// `disabled`, and for each left-out store `feed:<store>`, which
+/// [`shelf_is_disabled`] matches to every shelf of that store's feeds.
+#[must_use]
+pub fn hidden_shelves(mut disabled: Vec<String>, excluded_sources: &[String]) -> Vec<String> {
+    disabled.extend(
+        excluded_sources
+            .iter()
+            .map(|source| source.trim())
+            .filter(|source| !source.is_empty())
+            .map(|source| format!("feed:{source}")),
+    );
+    disabled
+}
+
 /// Whether `shelf_id` matches an ignore entry (exact, kind prefix, or `from_store`).
 ///
 /// # Arguments
@@ -2616,6 +2640,22 @@ mod tests {
             titles(&feed, "similar_taste"),
             ["Dragons 0", "Dragons 1", "Dragons 2", "Dragons 3"]
         );
+    }
+
+    /// Leaving a store out of Discover hides the shelves of its feeds, and
+    /// nothing else.
+    #[test]
+    fn a_left_out_store_hides_its_feeds() {
+        let hidden = hidden_shelves(
+            vec!["genre".into()],
+            &["bestsellers".into(), " Chirp ".into(), "  ".into()],
+        );
+        for id in ["genre:fantasy", "feed:bestsellers:top", "feed:chirp:deals"] {
+            assert!(shelf_is_disabled(id, &hidden), "{id}");
+        }
+        for id in ["feed:libro:top", "feed:bestsellers2:top", "top_picks"] {
+            assert!(!shelf_is_disabled(id, &hidden), "{id}");
+        }
     }
 
     #[test]
