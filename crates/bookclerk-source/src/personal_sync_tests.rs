@@ -624,11 +624,7 @@ async fn a_batch_the_store_stopped_is_finished_after_the_wait() {
     let summary = sync_personal_state(&library, &source, &scope, "riley-acct", None)
         .await
         .expect("sync");
-    assert_eq!(
-        (summary.pushed, summary.applied, summary.failed),
-        (3, 3, 0),
-        "{summary:?}"
-    );
+    assert_eq!((summary.pushed, summary.applied, summary.failed), (3, 3, 0));
     assert!(started.elapsed() >= std::time::Duration::from_secs(7));
     let sent: Vec<usize> = state.lock().unwrap().writes.iter().map(Vec::len).collect();
     assert_eq!(sent, vec![3, 2]);
@@ -673,7 +669,7 @@ async fn two_products_of_one_work_settle_on_the_newest_value() {
     let summary = sync_personal_state(&library, &source, &scope, "riley-acct", None)
         .await
         .expect("sync");
-    assert_eq!((summary.pulled, summary.applied), (1, 1), "{summary:?}");
+    assert_eq!((summary.pulled, summary.applied), (1, 1));
     let titles = library
         .personal_sync_titles("audible", "riley-acct", user, None)
         .await
