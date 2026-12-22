@@ -1415,7 +1415,8 @@ library holds as works, expressions and editions:
   `tail_cut_ms`), so destinations that hold differently trimmed audio each
   keep their own. Recording a copy whose cut differs from the one it
   replaces moves every listener's position measured on the replaced audio
-  onto it, in the same batch. Every write of a copy
+  onto it, in the same batch, unless another destination still holds audio
+  cut the same way. Every write of a copy
   sets a fresh `write_id`, so a pass that read a copy changes it only
   while it is still that version, even when two writes fall in the same
   second.
@@ -1555,7 +1556,8 @@ language it was measured in, reported runtime and finished flag),
 it plays, kept as history after it closes) and `bookmarks` (places a
 user marked). A position and a session also hold the timeline cut of the
 copy they were measured on (`lead_in_cut_ms`, `tail_cut_ms`), which
-[store sync](stores.md#store-sync) shifts positions by.
+[store sync](stores.md#store-sync) shifts positions by. A new position
+that arrives from a linked library names no cut, so its cut is empty.
 `listening_progress` stays what other servers reported.
 
 Player apps ([Player apps](player-apps.md)) sign in with player cards. A

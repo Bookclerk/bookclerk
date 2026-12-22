@@ -228,13 +228,16 @@ pub async fn convert_copy(
     result.store_fetches = 0;
 
     // A destination that held no copy of the edition before now holds
-    // this one; one that holds the main output keeps its key.
+    // this one, and one whose copy this rewrote takes the new audio's
+    // timeline cut; one that holds the main output keeps its key.
     let held = stored_copies(library, &edition, target_set).await?;
     let new_holders: Vec<CopyOutcome> = result
         .copies
         .iter()
         .filter(|outcome| match &outcome.result {
-            CopyResult::Stored { .. } => held.key_on(&outcome.destination).is_none(),
+            CopyResult::Stored { key } => held
+                .key_on(&outcome.destination)
+                .is_none_or(|held| held == key.as_str()),
             CopyResult::Failed { .. } => false,
         })
         .cloned()

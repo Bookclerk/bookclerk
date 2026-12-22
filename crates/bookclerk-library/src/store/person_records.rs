@@ -1835,7 +1835,9 @@ impl LibraryStore {
                         &edit,
                         &now,
                         None,
-                        None,
+                        // Measured on the sender's copy, whose cut a
+                        // record does not say.
+                        super::playback::PositionCut::Of(None),
                     );
                     ImportedWrite {
                         statements: built.statements,

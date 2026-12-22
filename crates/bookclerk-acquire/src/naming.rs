@@ -457,12 +457,12 @@ fn altered_number(number: usize) -> usize {
     }
 }
 
-/// `limited`, chapter `number`'s shortened key, still telling its chapter
-/// apart from the copy's others.
+/// `limited`, chapter `number`'s key within limits, still telling its
+/// chapter apart from the copy's others.
 ///
-/// A chapter template may write its number after a long title, where
-/// shortening cuts it and every chapter gets one key. When the number did
-/// not survive (the key shortened for another number is the same), the file
+/// A chapter template may leave the number out, or write it after a long
+/// title, where shortening cuts it and every chapter gets one key. When the number is
+/// not in the name (the key shortened for another number is the same), the file
 /// name ends with ` - <number>`, before the ` (<language>)` of a copy
 /// written once per language, and only what comes before is shortened.
 ///
@@ -492,7 +492,7 @@ fn keep_chapter_number(
     // the number must survive that too.
     let stored = |key: &str| within_filesystem_component(key, &language);
     let kept = stored(&limited);
-    if kept == key || kept != stored(&other()) {
+    if kept != stored(&other()) {
         return limited;
     }
     let keep = format!(" - {number}{language}");
@@ -1009,6 +1009,25 @@ mod tests {
                 }
             }
         }
+        // A short name with no number in its template gets one too.
+        let ctx = NamingContext {
+            title: "Dune".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            chapter_storage_key_with_folder(
+                &ctx,
+                &ctx,
+                Some("d"),
+                Some("<title>"),
+                &[],
+                3,
+                "Intro",
+                "m4b",
+                PathLimits::default(),
+            ),
+            "d/Dune - 3.m4b"
+        );
         // A number shortening never reaches stays where the template put it.
         assert_eq!(
             names("<ch#> - <title>", None, 64)[1],

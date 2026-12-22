@@ -11,6 +11,7 @@ use bookclerk_plugin_abi::{
 };
 use serde::{Deserialize, Serialize};
 
+use super::playback::{reaches_end, PlaybackMs};
 use crate::models::ReadingShelf;
 
 /// One side's value of a field and when it last changed.
@@ -155,6 +156,14 @@ fn is_headless_form(text: &str, agreed: &Review) -> bool {
             .and_then(|rest| rest.strip_prefix("\n\n"))
             .is_some_and(|rest| rest == agreed.text)
     })
+}
+
+/// True when `position_ms` counts as the end of a copy `runtime_ms` long
+/// ([`reaches_end`]).
+fn at_end(position_ms: u64, runtime_ms: u64) -> bool {
+    PlaybackMs::new(position_ms)
+        .zip(PlaybackMs::new(runtime_ms))
+        .is_some_and(|(position, runtime)| reaches_end(position, runtime))
 }
 
 /// How much of the store's timeline a stored copy leaves out: the
@@ -853,7 +862,16 @@ pub fn plan_title_on(
     // the edition again with another cut changes neither side.
     let agreed_position = base.position.as_ref().map(|agreed| {
         let moved = match (base.position_cut, local.cut) {
-            (Some(from), Some(to)) => agreed.value.map(|ms| from.rebase(ms, to)),
+            (Some(from), Some(to)) if from != to => agreed.value.map(|ms| {
+                let moved = from.rebase(ms, to);
+                // The patron's own position stopped at the new copy's end
+                // when the old one was in an outro it cuts.
+                match (local.position.value, local.runtime_ms) {
+                    (Some(at), Some(runtime)) if at < moved && at_end(at, runtime) => at,
+                    _ => moved,
+                }
+            }),
+            (Some(_), Some(_)) => agreed.value,
             (Some(_) | None, _) => agreed.value,
         };
         moved.filter(|ms| *ms > 0)
@@ -1620,6 +1638,41 @@ mod tests {
         let plan = plan_title("B01", &mine, Some(&remote), Some(&base), ALL, ALL, 1_000);
         assert_eq!(plan.pull.position, Some(700_000));
         assert!(plan.push.is_none());
+    }
+
+    /// A position in an outro the new copy cuts stopped at that copy's
+    /// end. So did the agreed one, and the store is not sent back there.
+    #[test]
+    fn a_position_in_a_newly_cut_outro_is_no_change() {
+        let whole = CopyTimelineCut::default();
+        let trimmed = CopyTimelineCut {
+            lead_in_ms: 2_000,
+            tail_ms: 5_000,
+        };
+        let base = PersonalBaseline {
+            position: Some(Agreed {
+                value: Some(3_599_000),
+            }),
+            position_cut: Some(whole),
+            ..PersonalBaseline::default()
+        };
+        let mut mine = local();
+        let at = whole.rebase_within(3_599_000, Some(3_600_000), trimmed);
+        assert_eq!(at, 3_593_000);
+        mine.position = seen(Some(at), 40);
+        mine.cut = Some(trimmed);
+        mine.runtime_ms = Some(3_593_000);
+        let mut remote = store("B01");
+        remote.position_ms = Some(3_599_000);
+        remote.position_changed_at_unix_ms = Some(30);
+        remote.runtime_ms = Some(3_600_120);
+        let plan = plan_title("B01", &mine, Some(&remote), Some(&base), ALL, ALL, 1_000);
+        assert!(plan.push.is_none(), "{plan:?}");
+
+        // Going back from there is the patron's own change.
+        mine.position = seen(Some(600_000), 50);
+        let plan = plan_title("B01", &mine, Some(&remote), Some(&base), ALL, ALL, 1_000);
+        assert_eq!(plan.push.unwrap().entry.position_ms, Some(602_000));
     }
 
     /// Moving a position between cuts keeps the place in the recording and

@@ -81,7 +81,9 @@ Constraints:
    merge uses, since two destinations may hold differently trimmed audio;
    a person with no position yet gets the first destination's. When a
    copy with another cut replaces the one it was measured on, or is
-   played, the position moves onto its timeline in the same write. The baseline's position moves with it
+   played, the position moves onto its timeline in the same write. While another destination
+   still holds audio cut like the replaced copy, the position may be on
+   that one and moves only when it is played elsewhere. The baseline's position moves with it
    when the next merge reads it, so the shift is no change on either
    side. A pulled position inside the cut intro is the copy's start, one inside
    the cut outro its end, and the copy's end is sent as the store's end.

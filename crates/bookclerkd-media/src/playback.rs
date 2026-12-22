@@ -60,9 +60,9 @@ use bookclerk_control_plane::{
 use bookclerk_library::{
     parse_progress_cursor, parse_track_path, progress_cursor_token, Bookmark, BookmarkEditBody,
     EntityKind, LibraryError, LibraryStore, NewBookmarkBody, NewPlaybackSession, OpenSessionBody,
-    PlaybackChange, PlaybackEdition, PlaybackEvent, PlaybackMs, PlaybackProgress, PlaybackSession,
-    PlaybackSyncBody, ProgressEditBody, MAX_PLAYBACK_BODY_BYTES, MAX_PLAYBACK_SYNC_BYTES,
-    MAX_PLAYBACK_TRACKS,
+    PlaybackChange, PlaybackEdition, PlaybackEvent, PlaybackMs, PlaybackProgress,
+    PlaybackProgressEdit, PlaybackSession, PlaybackSyncBody, ProgressEditBody,
+    MAX_PLAYBACK_BODY_BYTES, MAX_PLAYBACK_SYNC_BYTES, MAX_PLAYBACK_TRACKS,
 };
 use serde::{Deserialize, Serialize};
 
@@ -240,6 +240,48 @@ pub fn playable_here<'a>(
             .filter(|tracks| !tracks.is_empty() && tracks.len() <= MAX_PLAYBACK_TRACKS)
             .map(|tracks| (destination, tracks.as_slice()))
     })
+}
+
+/// Sets a listener's progress outright. A position is one in the copy this
+/// node would play them, whose timeline it is stored on; where it plays
+/// none, it stays on the timeline of the position it replaces.
+///
+/// # Errors
+///
+/// Returns the read or write error.
+pub(crate) async fn store_progress(
+    state: &AppState,
+    library: &LibraryStore,
+    user_id: i64,
+    edition_id: &str,
+    work_id: Option<&str>,
+    edit: &PlaybackProgressEdit,
+) -> Result<PlaybackChange, LibraryError> {
+    let plan = match edit.position {
+        Some(_) => plan_playback(library, user_id, edition_id).await?,
+        None => None,
+    };
+    if let Some(plan) = plan {
+        match owner_destinations(state).await {
+            Ok(destinations) => {
+                if let Some((destination, _)) = playable_here(&plan, &destinations) {
+                    return library
+                        .set_playback_progress_on(
+                            user_id,
+                            edition_id,
+                            work_id,
+                            edit,
+                            &destination.id,
+                        )
+                        .await;
+                }
+            }
+            Err(err) => tracing::debug!(error = %err, "no destination to time a position by"),
+        }
+    }
+    library
+        .set_playback_progress(user_id, edition_id, work_id, edit)
+        .await
 }
 
 /// The media types a track is stated as; the stream route's document
@@ -1362,15 +1404,16 @@ pub(crate) async fn put_progress(
     let PlaybackChange {
         progress,
         became_finished,
-    } = library
-        .set_playback_progress(
-            user_id,
-            &edition.edition_id,
-            edition.work_id.as_deref(),
-            &edit,
-        )
-        .await
-        .map_err(|err| write_failed(ROUTE, &err))?;
+    } = store_progress(
+        &state,
+        &library,
+        user_id,
+        &edition.edition_id,
+        edition.work_id.as_deref(),
+        &edit,
+    )
+    .await
+    .map_err(|err| write_failed(ROUTE, &err))?;
     // Every outright write is a progress event; one that finishes the
     // edition is a finished event as well, as a finishing close is.
     library

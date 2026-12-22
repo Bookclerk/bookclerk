@@ -19,7 +19,7 @@ use crate::models::ReadingShelf;
 use bookclerk_node_proto::PersonKind;
 
 use super::person_records::person_change;
-use super::playback::{
+use super::playback::{PositionCut, 
     progress_statements, reaches_end, PlaybackMs, PlaybackProgressEdit, ProgressStatements,
 };
 use super::user_title_state::{
@@ -1120,7 +1120,7 @@ impl LibraryStore {
                 },
                 &now,
                 Some(&store_time(pull.changed_at.position, &now)),
-                title.local.cut,
+                PositionCut::Of(title.local.cut),
             );
             let mut statements = statements;
             statements.extend(person_change(

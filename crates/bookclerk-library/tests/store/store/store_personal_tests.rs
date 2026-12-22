@@ -1018,6 +1018,33 @@ async fn positions_follow_the_cut_of_the_copy_played_under_every_profile() {
         let title = only_title(store, user, name).await;
         assert_eq!(title.local.cut, Some(whole), "{name}");
 
+        // A place chosen with no session is on the copy it was read from.
+        let edit = |ms: u64| crate::PlaybackProgressEdit {
+            position: PlaybackMs::new(ms),
+            duration: None,
+            finished: None,
+        };
+        store
+            .set_playback_progress_on(user, &edition, None, &edit(650_000), "a")
+            .await
+            .unwrap();
+        let title = only_title(store, user, name).await;
+        assert_eq!(title.local.cut, Some(cut_of(5_000, 0)), "{name}");
+        open("b").await;
+        assert_eq!(position().await.0, 655_000, "{name}");
+        store
+            .set_playback_progress_on(user, &edition, None, &edit(700_000), "b")
+            .await
+            .unwrap();
+        open("b").await;
+        assert_eq!(position().await.0, 700_000, "{name}");
+
+        // While another destination holds audio cut alike, the position may
+        // be on that one, and stays.
+        store_copy(store, &edition, "c", "A/c.m4b", Some(whole)).await;
+        store_copy(store, &edition, "c", "A/c.m4b", Some(cut_of(6_000, 0))).await;
+        assert_eq!(position().await.0, 700_000, "{name}");
+
         // A re-acquire with another cut moves the position and drops the
         // runtime of the audio it replaced, once.
         let shorter = cut_of(10_000, 0);
