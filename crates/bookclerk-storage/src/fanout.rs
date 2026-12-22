@@ -82,7 +82,14 @@ async fn child_lacks(backend: &dyn StorageBackend, key: &str, err: &StorageError
             let probes = backend.head_many(&[key.to_string()]).await;
             matches!(probes.as_deref(), Ok([None]))
         }
-        _ => false,
+        StorageError::Io(_)
+        | StorageError::S3(_)
+        | StorageError::Remote(_)
+        | StorageError::PayloadTooLarge(_)
+        | StorageError::Integrity(_)
+        | StorageError::Conflict(_)
+        | StorageError::InvalidCursor(_)
+        | StorageError::Other(_) => false,
     }
 }
 

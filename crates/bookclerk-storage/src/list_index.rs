@@ -948,6 +948,7 @@ mod tests {
         );
     }
 
+    /// A build publishes although a newer claim exists that has not published.
     #[test]
     fn a_listing_sees_an_earlier_put_while_a_newer_build_is_still_running() {
         let root = tempfile::tempdir().unwrap();
@@ -984,6 +985,7 @@ mod tests {
         assert_eq!(published_generation(&final_path), newer - 1);
     }
 
+    /// A build that finishes after a newer one leaves the newer index in place.
     #[test]
     fn a_slower_older_build_does_not_replace_a_newer_index() {
         let root = tempfile::tempdir().unwrap();
@@ -1029,6 +1031,7 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap().len(), 20);
     }
 
+    /// Claims go on from the published index when the generation file is gone.
     #[test]
     fn a_lost_generation_file_does_not_stop_later_builds_from_publishing() {
         let root = tempfile::tempdir().unwrap();

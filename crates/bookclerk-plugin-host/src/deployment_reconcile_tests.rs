@@ -3061,7 +3061,11 @@ async fn a_storefront_with_storage_serves_both_registries_from_one_guest() {
     };
     let fetch = fetching.fetch_title(&scope, "acct", "during-the-fetch", &opts);
     let put = async {
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        // The guest stores this object as its fetch starts.
+        let started = "fetching/during-the-fetch";
+        while !deployed[0].backend.exists(started).await.unwrap() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
         deployed[0]
             .backend
             .put(

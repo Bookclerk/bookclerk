@@ -205,7 +205,11 @@ struct FixtureStorefront {
 impl ContentSource for FixtureStorefront {
     /// Answers only once an object named after the title is stored, so a host
     /// that holds storage calls back during a fetch never gets the answer.
+    /// Stores an empty `fetching/<title>` object first, which tells the host
+    /// that the call has reached the guest.
     async fn fetch_title(&self, params: FetchTitleParams) -> Result<PlainFetch> {
+        let started = format!("fetching/{}", params.title_id);
+        self.objects.borrow_mut().insert(started, Vec::new());
         while !self.objects.borrow().contains_key(&params.title_id) {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
