@@ -811,6 +811,13 @@ copy keeps every stream, and an MP3, chapter-split MP3, Opus or M4B copy
 made from it holds only its default stream, whatever this list says. A
 player plays such a file's default stream too, with no language to pick.
 
+On a [branch](branches.md#taking-a-copy-from-the-library), the same list is
+sent with every request for the library's copy of a book: a library that
+wrote its copy once per language hands over only the recording in the
+first of those languages it holds, so a phone-sized branch fetches only
+its patrons' language. Between two copies of a file in several
+languages, the stream in that language decides which copy is better.
+
 ```sh
 bookclerk config set output.languages "en,es"
 ```

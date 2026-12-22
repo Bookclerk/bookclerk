@@ -3786,6 +3786,12 @@ struct OfferedCopy {
 async fn offered_copy(library: &LibraryStore, req: &AcquireRequest) -> Option<OfferedCopy> {
     let copies = req.library_copies.copies()?;
     let title = resolve_title(library, req).await?;
+    let languages: Vec<String> = req
+        .options
+        .languages
+        .iter()
+        .map(|language| language.as_str().to_string())
+        .collect();
     let copy = copies
         .copy_of(LibraryCopyListing {
             store: &title.source,
@@ -3793,6 +3799,7 @@ async fn offered_copy(library: &LibraryStore, req: &AcquireRequest) -> Option<Of
             account_id: &title.account_id,
             marketplace: &title.marketplace,
             product_id: &title.product_id,
+            languages: &languages,
         })
         .await?;
     let store = copy

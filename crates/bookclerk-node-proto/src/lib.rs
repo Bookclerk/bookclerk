@@ -151,22 +151,23 @@ pub use clerk_socket::{
 };
 pub use copies::{
     catalog_offer_problem, copy_answer_head_end, copy_grant_problem, copy_granted_problem,
-    copy_offer_problem, copy_tracks_problem, is_copy_id, parse_copy_answer, parse_copy_range,
-    CopyAnswer, CopyFile, CopyGrantedFrame, CopyRange, CopyRole, OfferedFile, COPIES_PATH,
-    COPY_AUTH_SCHEME, MAX_COPY_ANSWER_HEAD_BYTES, MAX_COPY_FILES, MAX_COPY_FILE_BYTES,
-    MAX_COPY_NAME_BYTES, MAX_COPY_TOKEN_SECS,
+    copy_languages_problem, copy_offer_problem, copy_tracks_problem, is_copy_id, parse_copy_answer,
+    parse_copy_range, CopyAnswer, CopyFile, CopyGrantedFrame, CopyRange, CopyRole, OfferedFile,
+    COPIES_PATH, COPY_AUTH_SCHEME, MAX_COPY_ANSWER_HEAD_BYTES, MAX_COPY_FILES, MAX_COPY_FILE_BYTES,
+    MAX_COPY_LANGUAGES, MAX_COPY_NAME_BYTES, MAX_COPY_TOKEN_SECS,
 };
 pub use ed25519_dalek::SigningKey;
 pub use frames::{
-    deployments_page_problem, is_destination_id, is_storage_key, scan_pass_end_problem,
-    scan_removed_problem, target_destinations_problem, AcquireTarget, Body, CallNumber,
-    ClaimFilter, ClaimScope, Frame, FrameError, HeldFence, JobStatusEntry, KeeperOutcome,
-    PlanDestination, RemoteArtifact, RemoteDeployment, RemoteVersion, ScanImport, ScanToken,
-    TargetTitle, UploadAnswer, UploadCommitRequest, UploadProbe, WorkJob, ITEM_JOB,
-    MAX_CALL_NUMBER_BYTES, MAX_DESTINATION_ID_BYTES, MAX_PROBE_BITRATE_KBPS, MAX_SCAN_BATCH_ROWS,
-    MAX_SCAN_PRODUCT_ID_BYTES, MAX_SCAN_REMOVED_IDS, MAX_SCAN_ROW_BYTES, MAX_SCAN_SYNC_TOKEN_BYTES,
-    MAX_SCAN_TOKENS, MAX_STATUS_JOBS, MAX_UPLOAD_FILES, MAX_UPLOAD_FILE_BYTES,
-    MAX_UPLOAD_KEY_BYTES, REFRESH_KEPT_ELSEWHERE,
+    deployments_page_problem, is_destination_id, is_probe_language, is_storage_key,
+    scan_pass_end_problem, scan_removed_problem, target_destinations_problem, AcquireTarget, Body,
+    CallNumber, ClaimFilter, ClaimScope, Frame, FrameError, HeldFence, JobStatusEntry,
+    KeeperOutcome, PlanDestination, ProbeStream, RemoteArtifact, RemoteDeployment, RemoteVersion,
+    ScanImport, ScanToken, TargetTitle, UploadAnswer, UploadCommitRequest, UploadProbe, WorkJob,
+    ITEM_JOB, MAX_CALL_NUMBER_BYTES, MAX_DESTINATION_ID_BYTES, MAX_PROBE_BITRATE_KBPS,
+    MAX_PROBE_DURATION_MS, MAX_PROBE_LANGUAGE_BYTES, MAX_PROBE_NAME_BYTES, MAX_PROBE_STREAMS,
+    MAX_SCAN_BATCH_ROWS, MAX_SCAN_PRODUCT_ID_BYTES, MAX_SCAN_REMOVED_IDS, MAX_SCAN_ROW_BYTES,
+    MAX_SCAN_SYNC_TOKEN_BYTES, MAX_SCAN_TOKENS, MAX_STATUS_JOBS, MAX_UPLOAD_FILES,
+    MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_KEY_BYTES, REFRESH_KEPT_ELSEWHERE,
 };
 pub use join::{
     is_branch_name, is_branch_redirect_uri, is_library_name, pkce_challenge, OAuthEnrollAnswer,

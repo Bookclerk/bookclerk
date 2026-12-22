@@ -425,7 +425,7 @@ impl LibraryCopies for StagedCopies {
             // own store, so it stands for that store's download; where the
             // audio came from stays on its probe.
             store: listing.store.to_string(),
-            probe: primary_probe(&self.files),
+            probe: primary_probe(&self.files, listing.languages),
             listed: self
                 .files
                 .iter()
@@ -436,15 +436,17 @@ impl LibraryCopies for StagedCopies {
 }
 
 /// What the offer says of its primary audio, as the pipeline compares
-/// copies.
-fn primary_probe(files: &[OfferedFile]) -> FileProbe {
+/// copies: its bitrate is the stream in the first of `languages` it
+/// holds, else its default stream, where the offer lists streams
+/// ([`bookclerk_node_proto::UploadProbe::judged_bitrate_kbps`]).
+fn primary_probe(files: &[OfferedFile], languages: &[String]) -> FileProbe {
     let primary = files.iter().find(|file| file.role == CopyRole::Audio);
     let probe = primary.and_then(|file| file.probe.as_ref());
     FileProbe {
         content_type: primary
             .and_then(|file| file.content_type.clone())
             .unwrap_or_default(),
-        bitrate_kbps: probe.and_then(|probe| probe.bitrate_kbps),
+        bitrate_kbps: probe.and_then(|probe| probe.judged_bitrate_kbps(languages)),
         lossless: probe.is_some_and(|probe| probe.lossless),
         source_store: probe.and_then(|probe| probe.source_store.clone()),
     }
@@ -532,6 +534,7 @@ mod tests {
                     bitrate_kbps: Some(125),
                     lossless: false,
                     source_store: Some("audible".into()),
+                    streams: Vec::new(),
                 }),
                 track: Some(1),
             },
@@ -572,6 +575,7 @@ mod tests {
                 account_id: "a",
                 marketplace: "us",
                 product_id: "B0",
+                languages: &[],
             })
             .await
             .expect("a copy");

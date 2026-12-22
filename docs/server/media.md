@@ -380,14 +380,21 @@ the file, the file is stored as before and its row stays unprobed.
 
 A branch that acquires a book probes it the same way before offering
 its copy, and sends the bitrate, lossless flag and source store beside
-each audio file's media type. The library checks them with the offer (a
-bitrate up to 20,000 kbps, a plain store id), and its own acquire takes
+each audio file's media type, with a summary of each audio stream:
+its track, language, role, codec, bitrate and running time, and which
+one is the default. The library checks them with the offer (a bitrate
+up to 20,000 kbps, a plain store id, at most 32 streams with distinct
+tracks and at most one default), and its own acquire takes
 the copy and records what it stores. An offer that never reaches
 that acquire's write describes nothing; a copy the acquire already wrote
 stays held, whether the offer is aborted afterwards or its commit never
 finishes. The values are the sender's word about its own file. They come
 from a node the library already trusts with the title, and they are only
-used to choose between two copies of the same edition.
+used to choose between two copies of the same edition: a file that lists
+its streams is judged by the stream in the first language the receiver
+keeps (`output.languages`), else its default stream, never by its
+average bitrate, which counts every stream. The library sends the same
+summary with the files of a copy it grants a branch.
 
 ### A file in several languages
 

@@ -18,8 +18,9 @@
   with a language picker. Step 5's first half is built: the tag reader
   reads every audio track of a Matroska or WebM file, with its chapters,
   tags and attached cover, and the media worker decodes Matroska and
-  WebM. Stream summaries in branch offers and language-aware format
-  requests are planned
+  WebM. Step 5 is built: branch offers and the copies a library grants
+  carry a summary of every audio stream, and a branch names its
+  languages when it asks for a copy
 - **Date:** 2026-12-17
 - **Related:** [Library data model](library-data-model.md),
   [Edition chapters](edition-chapters.md),

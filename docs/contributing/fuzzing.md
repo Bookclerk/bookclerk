@@ -1230,12 +1230,18 @@ The others check:
   control characters. A file of a `catalog.offer`
   that passes its validator is a well-formed copy file (as a
   `copy.offer`'s), states a probe only with a bitrate of at most
-  20,000 kbps and a plain store id, and names a title by a well-formed
+  20,000 kbps and a plain store id, and with at most 32 streams of
+  distinct tracks and at most one default, each with a language code of
+  at most 35 bytes, a lowercase role and codec name of at most 16 bytes,
+  a bitrate of at most 20,000 kbps and a running time of at most 1,000
+  hours where stated (a `copy.offer`'s and a `copy.granted`'s probes
+  alike), and names a title by a well-formed
   store, product id and marketplace. A file of a `catalog.sync` title that
   passes its validator carries a content version of at most 128 bytes with
   no control byte, when it carries one. A `copy.grant` that passes its
   validator names a plain store id, a lowercase marketplace and a product
-  id with no control characters or outer whitespace. A `copy.granted`
+  id with no control characters or outer whitespace, and at most 16
+  languages of the same shape as a stream's. A `copy.granted`
   that passes its validator carries a lowercase hyphenated UUID as its
   copy id, a token of 1 to 1024 base64url characters, a life of one
   second to a day, and 1 to 1000 files with distinct relative names
