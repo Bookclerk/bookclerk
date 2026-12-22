@@ -541,7 +541,7 @@ fn copies_only_destinations(destinations: &mut bookclerk_acquire::AcquireDestina
 /// whose offer it is ([`TakeFor`]).
 ///
 /// The room the staged files hold in the scratch quota moves with them into
-/// the acquire. An acquire that is not done [`TAKE_DEADLINE`] after it
+/// the acquire. An acquire that is not done `TAKE_DEADLINE` after it
 /// started is ended, so one that hangs holds neither the work lock nor that
 /// room for good.
 ///
