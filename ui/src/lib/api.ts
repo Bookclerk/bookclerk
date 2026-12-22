@@ -4642,7 +4642,7 @@ export interface TasteRadarAxis {
    * How much of the viewer's taste the spoke carries: the square root of
    * the interest's part of the taste over the heaviest interest's (so the
    * heaviest is 1), each of the viewer's works counted in the interest it
-   * belongs to and lent to others that carry its genres.
+   * belongs to and lent a little to others that carry its genres.
    * It grows with the spoke's books, where `strength` is how much each
    * weighs on average; the radar draws the taste's shape from it.
    */
@@ -4653,7 +4653,7 @@ export interface TasteRadarAxis {
    * interests by how well it fits each and over its genre spokes, scaled
    * as the taste's parts are, then drawn with as much area as the
    * taste's `share` over the spokes drawn and times how near the book
-   * comes to the taste at all, so a book unlike it draws small. Not capped at 1: a book that is all of one
+   * comes to the taste at all, so a book unlike it draws small. At most 1, the rim: a book that is all of one
    * interest reaches past a taste that is partly of it. The radar draws
    * the book's shape from it.
    */

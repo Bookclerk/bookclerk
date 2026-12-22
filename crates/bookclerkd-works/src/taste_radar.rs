@@ -210,8 +210,8 @@ pub(crate) struct RadarAxis {
     /// How much of the caller's taste the spoke carries: the square root
     /// of the interest's part of the taste over the heaviest interest's,
     /// so the heaviest interest is 1. Each of the caller's works counts in
-    /// full in the interest it belongs to and is lent to the others that
-    /// carry its genres (the genre lift a book gets), and an interest's
+    /// full in the interest it belongs to and is lent a little to the
+    /// others that carry its genres, and an interest's
     /// part is the sum of those shares by the works' weights. It grows
     /// with the spoke's books, where `strength` is how much each weighs
     /// on average; the radar draws and words the taste's shape from it. A
@@ -233,7 +233,7 @@ pub(crate) struct RadarAxis {
     /// all (its highest lifted position, 0 to 1), so a book unlike the
     /// taste draws small. A book that is all of one interest reaches past a taste
     /// that is partly of it; one that fits nothing is 0 on every spoke.
-    /// Not capped at 1.
+    /// At most 1, the rim.
     #[schema(example = 0.9)]
     pub(crate) book_share: f32,
     /// How far the axis can be trusted as a lasting interest, 0 to below
@@ -1103,12 +1103,19 @@ impl GenreWeights {
     }
 }
 
+/// How much of a work of the taste is lent to another interest that
+/// carries its genres, per share of that interest carrying them: a tenth
+/// of what its own interest holds at most. Lent as a book is lifted
+/// ([`GENRE_BLEND`]), many small interests that share a broad genre with
+/// a heavy one each borrowed half of its works and the outline flattened
+/// (a five-book interest drawn level with a forty-five-book one).
+const TASTE_LEND: f64 = 0.1;
+
 /// How much of the caller's taste each interest holds: each work on the
 /// profile (once, by its weight) counts in full in the interest it
-/// belongs to, and is lent to each other interest by [`GENRE_BLEND`]
-/// times the share of that interest that carries its narrowest genres
-/// (as a book's position is lifted there), the whole shared out over
-/// those, and the parts summed. A work is not lent to interests by how
+/// belongs to, and is lent to each other interest by [`TASTE_LEND`]
+/// times the share of that interest that carries its narrowest genres,
+/// the whole shared out over those, and the parts summed. A work is not lent to interests by how
 /// alike their texts are: interests near a heavy one would borrow from
 /// every work of it, and a few works would outweigh many. Linear in the
 /// works: a lookup of each genre on each interest.
@@ -1143,7 +1150,7 @@ fn parts_of(
                     if at == home {
                         1.0
                     } else {
-                        f64::from(GENRE_BLEND) * genres.carried(at, paths)
+                        TASTE_LEND * genres.carried(at, paths)
                     }
                 })
                 .collect();
@@ -1604,11 +1611,13 @@ fn spokes(
     );
     #[allow(clippy::cast_possible_truncation)] // 0 to 1.
     let factor = factor * near as f32;
+    // At most the rim (the heaviest interest): a book all of one small
+    // interest would otherwise reach many times past the chart.
     for (_, _, axis) in &mut chosen {
-        axis.book_share *= factor;
+        axis.book_share = (axis.book_share * factor).min(1.0);
     }
     for axis in &mut genre_axes {
-        axis.book_share *= factor;
+        axis.book_share = (axis.book_share * factor).min(1.0);
     }
     chosen.sort_by_key(|(at, rank, _)| (*at, *rank));
     chosen
@@ -2622,13 +2631,15 @@ pub(crate) mod tests {
             .map(|value| value * value)
             .sum();
         let taste_area: f32 = axes.iter().map(|axis| axis.share * axis.share).sum();
-        let book = |part: f32| raw(part) * (taste_area / book_area).sqrt() * 0.6;
+        let book = |part: f32| (raw(part) * (taste_area / book_area).sqrt() * 0.6).min(1.0);
         assert!((on("ax_0").book_share - book(0.1)).abs() < 1e-5);
         assert!((on("ax_5").book_share - book(0.6)).abs() < 1e-5);
         let genre = on("genre:science fiction > cyberpunk");
         assert!((genre.book_share - book(1.0)).abs() < 1e-5);
         let drawn: f32 = axes.iter().map(|axis| axis.book_share.powi(2)).sum();
-        assert!((drawn - taste_area * 0.36).abs() < 1e-4);
+        // As much area as the taste's at most: less where the rim caps it.
+        assert!(drawn <= taste_area * 0.36 + 1e-4);
+        assert!(axes.iter().all(|axis| axis.book_share <= 1.0));
         // A book that fits nothing and has no genre spoke has no part.
         let mut far = placed_all();
         for axis in &mut far {
@@ -2728,14 +2739,14 @@ pub(crate) mod tests {
             .collect();
         let parts = parts_of(&profile, &genres, &narrowest);
         // The space-opera interest carries d's genre (all of it, twice
-        // the taste's half), so d lends it GENRE_BLEND of a part: a third
-        // of d. Space opera is no more of the epic interest than of the
+        // the taste's half), so d lends it TASTE_LEND of a part: 0.1 of
+        // 1.1. Space opera is no more of the epic interest than of the
         // whole taste, so a and b lend it nothing, and the mysteries keep
         // to themselves.
         assert_eq!(parts.len(), 3);
         assert!((parts.iter().sum::<f64>() - 6.0).abs() < 1e-9);
-        assert!((parts[0] - (2.0 + 1.0 / 3.0)).abs() < 1e-9, "{parts:?}");
-        assert!((parts[1] - (1.0 + 2.0 / 3.0)).abs() < 1e-9, "{parts:?}");
+        assert!((parts[0] - (2.0 + 0.1 / 1.1)).abs() < 1e-9, "{parts:?}");
+        assert!((parts[1] - (1.0 + 1.0 / 1.1)).abs() < 1e-9, "{parts:?}");
         assert!((parts[2] - 2.0).abs() < 1e-9, "{parts:?}");
     }
 

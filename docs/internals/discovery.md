@@ -1906,12 +1906,13 @@ never weighed.
 viewer's taste, which a ranking reads, and its `share`, how much of the
 taste it carries. Both are properties of the taste, not of the book.
 On the radar the share counts each of the viewer's works in full in the
-interest it belongs to, and lends it to each other interest by half the
-share of that interest that carries its narrowest genres (the genre
-lift a book gets), the whole shared out over those; an interest's part
-is the sum by the works' weights. A work is not lent by how alike the
-texts are: interests near a heavy one would borrow from every work of
-it, and four books would outweigh thirty. The share is the square root of that part over the
+interest it belongs to, and lends it to each other interest by a tenth
+of the share of that interest that carries its narrowest genres, the
+whole shared out over those; an interest's part is the sum by the
+works' weights. A work is not lent by how alike the texts are, and only
+a little by genre: interests near a heavy one, or sharing a broad genre
+with it, would borrow from every work of it, and five books would be
+drawn level with forty-five. The share is the square root of that part over the
 heaviest interest's, so the heaviest interest is 1. It is worked out once for each
 profile and kept with it in memory. The web app words it ("one of the
 strongest parts of your taste"), so a few heavy wishes do not read as
@@ -1930,7 +1931,9 @@ book unlike every interest draws small whatever its mix, while one as
 close as an interest's own works has as much as the outline. The two
 compare by where they lean: the book passes the outline on a spoke
 where it is more of that part than the taste is, and a book that fits
-nothing is 0 on every spoke. It is not capped at 1.
+nothing is 0 on every spoke. It is at most 1, the rim: a book that is
+all of one small interest reaches the rim there rather than many times
+past the chart.
 
 **Confidence.** Each axis also carries its confidence,
 `ProfileAxis::confidence()`: `n / (n + 2)` for its works counted by
