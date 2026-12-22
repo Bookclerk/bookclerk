@@ -60,8 +60,8 @@
 //! [`Body::CatalogQuestions`] and answers with [`Body::CatalogFound`].
 //!
 //! A branch Owner's own state (listening progress, bookmarks, finished
-//! marks, ratings, tags, follows, taste exclusions) follows them to the
-//! library: the branch pushes [`PersonRecord`]s with [`Body::PersonPush`]
+//! marks, reading status, ratings, reviews, tags, follows, taste
+//! exclusions) follows them to the library: the branch pushes [`PersonRecord`]s with [`Body::PersonPush`]
 //! and pulls the library's with [`Body::PersonPull`], versioned so that
 //! links of any shape converge.
 //!
@@ -195,13 +195,15 @@ pub use patron_link::{
     MAX_PATRON_LINK_BODY_BYTES,
 };
 pub use person::{
-    is_catalog_id, is_hlc_origin, parse_person_records, person_records_problem, BookmarkState,
-    EntityIdentifier, EntityKind, EntityRef, FollowState, Hlc, ItemRef, PersonBatchError,
-    PersonKind, PersonRecord, PersonState, Present, ProgressState, TitleState, WishState,
-    CATALOG_ID_LEN, MAX_BOOKMARK_ID_BYTES, MAX_BOOKMARK_TITLE_BYTES, MAX_ENTITY_ID_BYTES,
-    MAX_HLC_LEAD_MS, MAX_HLC_ORIGIN_BYTES, MAX_PERSON_BATCH_BYTES, MAX_PERSON_MS,
-    MAX_PERSON_RECORDS, MAX_PERSON_TAGS, MAX_PERSON_TAG_BYTES, MAX_RATING_TENTHS,
-    MAX_REF_IDENTIFIERS, MAX_WISH_AUTHORS, MAX_WISH_AUTHOR_BYTES, MAX_WISH_TITLE_BYTES,
+    is_calendar_day, is_catalog_id, is_hlc_origin, is_language_code, parse_person_records,
+    person_records_problem, BookmarkState, EntityIdentifier, EntityKind, EntityRef, FollowState,
+    Hlc, ItemRef, PersonBatchError, PersonKind, PersonRecord, PersonState, Present, ProgressState,
+    ReadingStatus, ReviewState, TitleChangeTimes, TitleState, WishState, CATALOG_ID_LEN,
+    MAX_BOOKMARK_ID_BYTES, MAX_BOOKMARK_TITLE_BYTES, MAX_ENTITY_ID_BYTES, MAX_HLC_LEAD_MS,
+    MAX_HLC_ORIGIN_BYTES, MAX_PERSON_BATCH_BYTES, MAX_PERSON_MS, MAX_PERSON_RECORDS,
+    MAX_PERSON_TAGS, MAX_PERSON_TAG_BYTES, MAX_RATING_TENTHS, MAX_REF_IDENTIFIERS,
+    MAX_REVIEW_TEXT_BYTES, MAX_REVIEW_TITLE_BYTES, MAX_WISH_AUTHORS, MAX_WISH_AUTHOR_BYTES,
+    MAX_WISH_TITLE_BYTES,
 };
 pub use requests::{
     claimed_problem, finish_problem, is_request_job, BranchRequest, RequestOutcome, ITEM_REQUEST,
