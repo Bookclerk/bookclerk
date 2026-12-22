@@ -485,6 +485,16 @@ impl Found {
         }
     }
 
+    /// Whether a kept `Tags` element starts at `offset`: its body begins
+    /// within one header's length after it.
+    fn holds_tags_at(&self, offset: u64) -> bool {
+        self.tags.iter().any(|span| {
+            span.offset
+                .checked_sub(offset)
+                .is_some_and(|gap| gap > 0 && gap <= HEADER_BYTES)
+        })
+    }
+
     /// Whether an index entry for top-level element `id` is worth
     /// following: a unique element not found yet, or any `Tags` (whether
     /// it is one already kept shows only at its header, and one past the
@@ -734,7 +744,16 @@ fn locate(
                 let named = targets.iter().filter(|(id, _)| *id == target).count();
                 let room = match target {
                     SEEK_HEAD => named < MAX_SEEK_HEADS,
-                    TAGS => named < MAX_TAGS_ELEMENTS,
+                    // One past the limit, so a further distinct element
+                    // is noted as left out; an entry naming one already
+                    // kept or queued takes no slot.
+                    TAGS => {
+                        !found.tags_left_out
+                            && named <= MAX_TAGS_ELEMENTS
+                            && data_start.checked_add(position).is_some_and(|offset| {
+                                !found.holds_tags_at(offset) && !targets.contains(&(TAGS, offset))
+                            })
+                    }
                     _ => named == 0,
                 };
                 if let Some(offset) = data_start.checked_add(position).filter(|_| wanted && room) {
@@ -1347,6 +1366,7 @@ mod tests {
             cover: None,
             tail_metadata,
             split_tags: false,
+            extra_tags: 0,
         }
     }
 
@@ -1543,6 +1563,26 @@ mod tests {
             .expect("reads");
             assert_eq!(record.entries[0].value, "Split Book", "tail {tail}");
             assert_eq!(record.streams[0].bitrate_kbps, Some(64), "tail {tail}");
+        }
+    }
+
+    #[test]
+    fn a_tags_element_past_the_limit_marks_the_record_truncated() {
+        // Before the audio the walk finds them; after it, only the index
+        // names them.
+        for tail in [false, true] {
+            let read = |extra_tags: usize| {
+                read_all(&matroska_audio(&MkaFile {
+                    tags: vec![("TITLE", "Many Tags")],
+                    extra_tags,
+                    ..plain("matroska", tail)
+                }))
+                .expect("reads")
+            };
+            let full = read(MAX_TAGS_ELEMENTS - 1);
+            assert!(!full.truncated, "tail {tail}");
+            assert_eq!(full.entries[0].value, "Many Tags");
+            assert!(read(MAX_TAGS_ELEMENTS).truncated, "tail {tail}");
         }
     }
 

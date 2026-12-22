@@ -827,6 +827,9 @@ pub struct MkaFile {
     /// Write the tracks' statistics in a `Tags` element of their own,
     /// after the book's, rather than in the same one.
     pub split_tags: bool,
+    /// How many further `Tags` elements, each holding an empty tag, to
+    /// write beside the others.
+    pub extra_tags: usize,
 }
 
 /// A Matroska file with one cluster of fake audio, built from `file`.
@@ -983,9 +986,11 @@ pub fn matroska_audio(file: &MkaFile) -> Vec<u8> {
     } else {
         vec![[tag_list, stats_list].concat()]
     };
+    let empty_tag = ebml(0x7373, &ebml(0x63C0, &[]));
     let tags: Vec<Vec<u8>> = lists
         .into_iter()
         .filter(|list| !list.is_empty())
+        .chain(std::iter::repeat_n(empty_tag, file.extra_tags))
         .map(|list| ebml(0x1254_C367, &list))
         .collect();
     let attachments = file.cover.as_ref().map(|(name, media_type, bytes)| {
@@ -1135,5 +1140,6 @@ pub fn two_language_matroska() -> Vec<u8> {
         )),
         tail_metadata: true,
         split_tags: false,
+        extra_tags: 0,
     })
 }
