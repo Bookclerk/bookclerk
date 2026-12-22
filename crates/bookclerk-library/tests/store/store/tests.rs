@@ -285,6 +285,78 @@ async fn the_probe_backfill_writes_only_the_row_it_read() {
     );
 }
 
+/// A row whose write never cleared its unfinished mark stays out of the
+/// probe walk for a day, then is probed and completed (#1620); one written
+/// again since keeps the walk's stale probe off.
+#[tokio::test]
+async fn the_probe_backfill_finishes_a_write_left_unfinished() {
+    use crate::entities::edition_files;
+    /// A cutoff after every row the test writes.
+    const LATER: &str = "9999-01-01T00:00:00Z";
+    for profile in crate::test_support::Profile::ALL {
+        let name = profile.name();
+        let kit = crate::test_support::sqlite::memory(profile).await;
+        let store = kit.store();
+        let owner = crate::FileOwner::Edition("ed-stale".into());
+        assert!(store
+            .record_edition_file("local", "A/A.m4b", &owner, crate::FileRole::Audio)
+            .await
+            .unwrap());
+        let written = |hours: i64| async move {
+            let at = (Utc::now() - chrono::Duration::hours(hours)).to_rfc3339();
+            edition_files::Entity::update_many()
+                .col_expr(
+                    edition_files::Column::WriteComplete,
+                    sea_orm::sea_query::Expr::value(0),
+                )
+                .col_expr(
+                    edition_files::Column::WrittenAt,
+                    sea_orm::sea_query::Expr::value(at),
+                )
+                .exec(store.db())
+                .await
+                .unwrap();
+        };
+        let destinations = ["local".to_string()];
+        let walk = || store.unprobed_audio_files(&destinations, LATER, None, 10);
+        written(23).await;
+        assert!(walk().await.unwrap().is_empty(), "may still run ({name})");
+        written(25).await;
+        let stale = walk().await.unwrap().remove(0);
+        let probe = crate::FileProbe {
+            content_type: "audio/mp4".into(),
+            bitrate_kbps: Some(128),
+            lossless: false,
+            source_store: None,
+        };
+        // The key is written again before the walk stores its probe.
+        written(0).await;
+        assert!(
+            !store
+                .set_backfilled_file_probe(&stale, &probe, &[])
+                .await
+                .unwrap(),
+            "{name}"
+        );
+        written(25).await;
+        let stale = walk().await.unwrap().remove(0);
+        assert!(
+            store
+                .set_backfilled_file_probe(&stale, &probe, &[])
+                .await
+                .unwrap(),
+            "{name}"
+        );
+        let row = edition_files::Entity::find()
+            .one(store.db())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.write_complete, 1, "{name}");
+        assert!(row.probed_at.is_some(), "{name}");
+    }
+}
+
 /// A copy made once per language records each file's language with the
 /// copy, an Opus copy included; a file of no copy records none, and a
 /// later claim of the key replaces what an earlier one recorded.

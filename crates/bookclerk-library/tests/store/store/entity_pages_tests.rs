@@ -230,7 +230,7 @@ async fn a_page_wants_missing_or_stale_store_text_listed_again() {
             .unwrap();
         let id = series_ids(&store).await[0].clone();
         let page = store.series_page_rows(&id).await.unwrap().unwrap();
-        assert_eq!(page.store.profile, Some(listed), "{profile:?}");
+        assert_eq!(page.store.profile, Some(listed.clone()), "{profile:?}");
         assert_eq!(page.store.oldest_fill, Some(t0));
 
         // Fresh: nothing due, the text stays.
@@ -252,7 +252,7 @@ async fn a_page_wants_missing_or_stale_store_text_listed_again() {
             .profile
             .is_some());
 
-        // Stale: due again, and the old text reads as never listed.
+        // Stale: due again, and the old text stays until a fill replaces it.
         let due = store
             .refresh_store_entities(
                 std::slice::from_ref(&series),
@@ -263,8 +263,55 @@ async fn a_page_wants_missing_or_stale_store_text_listed_again() {
             .unwrap();
         assert_eq!(due.len(), 1, "{profile:?}");
         let page = store.series_page_rows(&id).await.unwrap().unwrap();
-        assert_eq!(page.store.profile, None);
-        assert_eq!(page.store.oldest_fill, None);
+        assert_eq!(page.store.profile, Some(listed.clone()), "{profile:?}");
+        assert_eq!(
+            store.store_entity_profile(&series).await.unwrap(),
+            Some(listed.clone())
+        );
+
+        // Wanted, the fill lists it although it is not a month old, and
+        // opening the page again meanwhile keeps its place in the queue.
+        let fill_due = || async {
+            store
+                .due_store_entities("audible", &[StoreEntityKindKey::Series], t0, 10)
+                .await
+                .unwrap()
+                .len()
+        };
+        let wanted_at = || async {
+            crate::entities::store_entities::Entity::find()
+                .one(store.db())
+                .await
+                .unwrap()
+                .unwrap()
+                .wanted_at
+        };
+        assert_eq!(fill_due().await, 1, "{profile:?}");
+        let queued = wanted_at().await;
+        let due = store
+            .refresh_store_entities(
+                std::slice::from_ref(&series),
+                t0 + Duration::days(9),
+                t0 + Duration::days(2),
+            )
+            .await
+            .unwrap();
+        assert_eq!(due.len(), 1, "{profile:?}");
+        assert_eq!(wanted_at().await, queued, "{profile:?}");
+
+        // A fill that fails leaves it due with its text; one that lists it
+        // ends the wait.
+        store
+            .defer_store_entity(&series, t0 + Duration::days(9))
+            .await
+            .unwrap();
+        assert_eq!(fill_due().await, 1, "{profile:?}");
+        assert!(store.store_entity_profile(&series).await.unwrap().is_some());
+        store
+            .record_store_entity_fill(&series, &listed, t0 + Duration::days(10))
+            .await
+            .unwrap();
+        assert_eq!(fill_due().await, 0, "{profile:?}");
     }
 }
 

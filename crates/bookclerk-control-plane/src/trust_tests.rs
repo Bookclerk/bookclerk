@@ -1824,3 +1824,39 @@ async fn an_acquire_by_edition_picks_a_title_the_requester_may_acquire() {
         }
     }
 }
+
+/// An acquire of a title no store account holds (one only a branch shares)
+/// stays for a node that holds the library: a remote node, trusted with
+/// everything or not, would find nothing in it and finish it.
+#[tokio::test]
+async fn a_title_no_account_holds_is_acquired_by_the_library_only() {
+    let (_dir, owner_db, host_db) = sqlite_stores().await;
+    let riley = user(&owner_db, UserRole::Owner, "Riley").await;
+    add_node(&owner_db, HOST, "branch", Some(riley)).await;
+    let outcome = owner_db
+        .enqueue_job(EnqueueJobSpec {
+            kind: JobKind::Acquire,
+            payload: JobPayload {
+                title: Some("a-branchs-title".into()),
+                ..Default::default()
+            },
+            priority: 0,
+            max_attempts: 3,
+            max_pending: 256,
+            run_after: None,
+        })
+        .await
+        .unwrap();
+    let EnqueueOutcome::Created { id } = outcome else {
+        panic!("expected a new job: {outcome:?}");
+    };
+    assert_eq!(
+        node_trust(&host_db, HOST, Claimant::Remote).await.unwrap(),
+        NodeTrust::All
+    );
+    assert!(claim(&host_db, HOST, Claimant::Remote).await.is_none());
+    let local = claim(&owner_db, "node-owner", Claimant::Local)
+        .await
+        .expect("the library's own worker runs it");
+    assert_eq!(local.job.id, id);
+}

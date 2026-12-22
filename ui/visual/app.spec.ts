@@ -1803,7 +1803,7 @@ for (const change of ["a sign-out", "an ended elevation"] as const) {
         const me = answer("signed-out", "GET", "/api/auth/me", null);
         await route.fulfill({ status: me?.status ?? 200, json: me?.json });
       });
-      await tab.route("**/api/portal/logout", async (route) => {
+      await tab.route("**/api/auth/logout", async (route) => {
         signedOut = true;
         await route.fulfill({ json: { ok: true } });
       });
@@ -1823,6 +1823,45 @@ for (const change of ["a sign-out", "an ended elevation"] as const) {
       await expect(tab.getByRole("button", { name: signedIn })).toHaveCount(0);
       await expect(tab.getByLabel("Password", { exact: true })).toBeVisible();
     }
+  });
+}
+
+test("a sign-out the library did not confirm keeps the page and says so", async ({
+  page,
+}, testInfo) => {
+  await serveSamples(page, "owner");
+  let up = false;
+  await page.route("**/api/auth/logout", (route) =>
+    up ? route.fulfill({ json: { ok: true } }) : route.fulfill({ status: 502, body: "" }),
+  );
+  await page.goto(APP_ORIGIN + "/wishlist");
+  const signOut = async (): Promise<void> => {
+    if (testInfo.project.name === "phone")
+      await page.getByRole("button", { name: "Open menu" }).click();
+    await page.getByRole("button", { name: "Sign out" }).click();
+  };
+  await signOut();
+  await expect(page.getByRole("alert")).toContainText("you may still be signed in");
+  await expect(page).toHaveURL(/\/wishlist$/);
+  up = true;
+  await signOut();
+  await expect(page.getByLabel("Password", { exact: true })).toBeVisible();
+});
+
+for (const path of ["/join/approve", "/clerk/approve", "/apps/approve"]) {
+  test(`${path} says so when the library did not confirm a sign-out`, async ({ page }) => {
+    await serveSamples(page, "owner");
+    await page.route("**/api/auth/logout", (route) => route.abort());
+    await page.goto(`${APP_ORIGIN}${path}?client_id=c&state=s1&code_challenge=c1`);
+    await page.getByRole("button", { name: /Sign out/ }).click();
+    await expect(page.getByRole("alert")).toContainText("you may still be signed in");
+
+    // A session that ended meanwhile is no failure: someone else can sign in.
+    await page.unroute("**/api/auth/logout");
+    await page.route("**/api/auth/logout", (route) => route.fulfill({ status: 401, body: "" }));
+    await page.route("**/api/portal/logout", (route) => route.fulfill({ json: { ok: true } }));
+    await page.getByRole("button", { name: /Sign out/ }).click();
+    await expect(page.getByLabel("Password", { exact: true })).toBeVisible();
   });
 }
 

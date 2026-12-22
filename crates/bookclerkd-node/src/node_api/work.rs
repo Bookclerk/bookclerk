@@ -653,6 +653,7 @@ pub async fn answer(library: &LibraryStore, host: &HostContext, frame: Frame) ->
             store,
             marketplace,
             product_id,
+            languages,
         } => {
             super::copies::grant(
                 library,
@@ -662,6 +663,7 @@ pub async fn answer(library: &LibraryStore, host: &HostContext, frame: Frame) ->
                     store: &store,
                     marketplace: &marketplace,
                     product_id: &product_id,
+                    languages: &languages,
                 },
             )
             .await

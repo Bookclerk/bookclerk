@@ -59,8 +59,10 @@ pub struct Model {
     /// RFC 3339 time of the latest claim.
     pub written_at: String,
     /// `0` while an acquire that recorded an audio key ahead of its write
-    /// has not yet probed (or cleared) the bytes it wrote; `1` otherwise. The probe backfill walk reads and writes only complete
-    /// rows (#1376).
+    /// has not yet probed (or cleared) the bytes it wrote; `1` otherwise.
+    /// The probe backfill walk leaves a row at `0` alone for a day after
+    /// [`Self::written_at`] (#1376), then takes its write as over and
+    /// completes the row (#1620).
     pub write_complete: i64,
     /// Milliseconds of the store's timeline the copy whose primary audio
     /// this is leaves out at its start (Audible's brand intro when trimming is on); `0` when none was cut,

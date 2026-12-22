@@ -16,6 +16,8 @@ import io
 import json
 import os
 import random
+import shutil
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -598,12 +600,36 @@ class PruneTests(unittest.TestCase):
             self.assertEqual(stats.removed_units, 5)
             self.assertFalse((target / "debug/build/gone").exists())
 
+    def test_either_marker_is_enough(self) -> None:
+        for marker in cc.TARGET_MARKERS:
+            with self.subTest(missing=marker), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                target = self._tree(root)
+                (target / marker).unlink()
+                self.assertEqual(cc.prune_target(target, set(), workspace=root).kept_units, 0)
+
+    @unittest.skipUnless(shutil.which("cargo"), "needs cargo")
+    def test_cargo_marks_a_directory_it_did_not_create(self) -> None:
+        """A job may put its own files under ``target/`` before its first build."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "probe"
+            (root / "src").mkdir(parents=True)
+            (root / "src/lib.rs").write_text("", encoding="utf-8")
+            (root / "Cargo.toml").write_text('[package]\nname = "probe"\nversion = "0.1.0"\n', encoding="utf-8")
+            target = root / "target"
+            (target / "tools").mkdir(parents=True)
+            command = ["cargo", "build", "--quiet", "--offline", "--target-dir", str(target)]
+            subprocess.run(command, cwd=root, check=True)
+            cc.prune_target(target, set(), workspace=root)
+            self.assertFalse((target / "tools").exists())
+
     def test_refusals(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             target = self._tree(root)
-            (target / "CACHEDIR.TAG").unlink()
-            with self.assertRaises(cc.CacheError):
+            for marker in cc.TARGET_MARKERS:
+                (target / marker).unlink()
+            with self.assertRaisesRegex(cc.CacheError, "not a Cargo target directory"):
                 cc.prune_target(target, set(), workspace=root)
             for protected in (Path("/"), Path.home(), root):
                 with self.subTest(path=protected), self.assertRaises(cc.CacheError):

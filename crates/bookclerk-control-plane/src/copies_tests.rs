@@ -23,6 +23,7 @@ fn listing(product_id: &str) -> CopyListing<'_> {
         store: "audible",
         marketplace: "us",
         product_id,
+        languages: &[],
     }
 }
 
@@ -153,6 +154,7 @@ async fn a_trusted_branch_is_planned_the_librarys_copy_under_every_profile() {
                     bitrate_kbps: Some(125),
                     lossless: false,
                     source_store: Some("audible".into()),
+                    streams: Vec::new(),
                 })
             ),
             "{name}"
@@ -1107,5 +1109,232 @@ async fn a_person_is_planned_an_editions_audio_to_play_under_every_profile() {
                 .unwrap()
                 .is_none()
         );
+    }
+}
+
+/// A copy written once per language is offered in the language the asker
+/// names, starting at that recording's own file, with each file's
+/// streams; with none named, or none the copy holds, in the language it
+/// plays. Another copy written once per language (in a folder of its
+/// own) never stands in for it, and a language named in another form
+/// (`spa`) asks for the same recording. A grant of one language's
+/// recording keeps opening downloads of those files. Under every
+/// database profile.
+#[tokio::test]
+async fn a_copy_written_per_language_is_offered_in_the_asked_language() {
+    const EN: &str = "Ann Author/Title/Title (en).opus";
+    const ES: &str = "Ann Author/Title/Title (es).opus";
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let riley = store
+            .create_user(UserRole::Member, Some("Riley"), None)
+            .await
+            .unwrap()
+            .id;
+        hold(&store, riley, "riley-acct", &[ASIN.to_string()]).await;
+        store
+            .set_acquire_status(ASIN, "riley-acct", AcquireStatus::Acquired, Some(EN), None)
+            .await
+            .unwrap();
+        let record = store.held_title(ASIN, "riley-acct").await.unwrap().unwrap();
+        let owner = store
+            .file_owner_of_holding(&record.holding_id)
+            .await
+            .unwrap()
+            .unwrap();
+        add_branch(&store, BRANCH, riley).await;
+        let opus = bookclerk_config::OutputCopy::parse("opus:64k").unwrap();
+        let writer = bookclerk_library::AcquireWriter::for_run();
+        for (key, role, language) in [
+            (EN, FileRole::Audio, Some("en")),
+            (ES, FileRole::Part, Some("es")),
+            ("Ann Author/Title/cover.jpg", FileRole::Cover, None),
+        ] {
+            let copy = (role != FileRole::Cover).then_some(&opus);
+            store
+                .record_run_edition_file("local", key, &owner, role, copy, language, &writer)
+                .await
+                .unwrap();
+        }
+        // A second destination whose Spanish store failed: only English.
+        store
+            .record_run_edition_file(
+                "s3",
+                EN,
+                &owner,
+                FileRole::Audio,
+                Some(&opus),
+                Some("en"),
+                &writer,
+            )
+            .await
+            .unwrap();
+        // An extra copy, also once per language, sorting after the main one.
+        let extra = bookclerk_config::OutputCopy::parse("opus:96k").unwrap();
+        for (key, role, language) in [
+            (
+                "Ann Author/Title/opus 96k/Title (en).opus",
+                FileRole::Audio,
+                "en",
+            ),
+            (
+                "Ann Author/Title/opus 96k/Title (es).opus",
+                FileRole::Part,
+                "es",
+            ),
+            (
+                "Ann Author/Title/opus 96k/Title (de).opus",
+                FileRole::Part,
+                "de",
+            ),
+        ] {
+            store
+                .record_run_edition_file(
+                    "local",
+                    key,
+                    &owner,
+                    role,
+                    Some(&extra),
+                    Some(language),
+                    &writer,
+                )
+                .await
+                .unwrap();
+        }
+        let stream = |language: &str| bookclerk_library::AudioStream {
+            track_ref: 0,
+            language: Some(language.into()),
+            name: None,
+            role: bookclerk_tags::StreamRole::Main,
+            is_default: true,
+            alt_group: None,
+            codec: Some(bookclerk_tags::AudioCodec::Opus),
+            format: bookclerk_tags::AudioFormat::default(),
+            bitrate_kbps: Some(64),
+            duration_ms: Some(3_600_000),
+            expression_id: None,
+        };
+        for (key, language, kbps) in [(EN, "en", 64), (ES, "es", 48)] {
+            assert!(store
+                .set_edition_file_probe(
+                    "local",
+                    key,
+                    &owner,
+                    &crate::FileProbe {
+                        content_type: "audio/ogg".into(),
+                        bitrate_kbps: Some(kbps),
+                        lossless: false,
+                        source_store: Some("audible".into()),
+                    },
+                    &[stream(language)],
+                )
+                .await
+                .unwrap());
+        }
+        let ask = |languages: &'static [String]| {
+            let store = store.clone();
+            async move {
+                match plan_copy(
+                    &store,
+                    CopyHolder::Node(BRANCH),
+                    CopyListing {
+                        languages,
+                        ..listing(ASIN)
+                    },
+                )
+                .await
+                .unwrap()
+                {
+                    CopyPlanned::Planned(plan) => plan,
+                    other => panic!("not planned: {other:?}"),
+                }
+            }
+        };
+        let listed = |plan: &CopyPlan| -> Vec<(String, CopyRole)> {
+            plan.destinations["local"]
+                .iter()
+                .map(|file| (file.key.clone(), file.file.role))
+                .collect()
+        };
+        static SPANISH: std::sync::LazyLock<Vec<String>> =
+            std::sync::LazyLock::new(|| vec!["de".into(), "es-MX".into()]);
+        // German is only in the extra copy, which is never offered.
+        static GERMAN: std::sync::LazyLock<Vec<String>> =
+            std::sync::LazyLock::new(|| vec!["de".into()]);
+        static GERMAN_THEN_SPANISH: std::sync::LazyLock<Vec<String>> =
+            std::sync::LazyLock::new(|| vec!["de".into(), "es".into()]);
+        static SPA: std::sync::LazyLock<Vec<String>> =
+            std::sync::LazyLock::new(|| vec!["spa".into()]);
+
+        let plain = ask(&[]).await;
+        assert_eq!(plain.language, None, "{name}");
+        assert_eq!(
+            listed(&plain),
+            [
+                (EN.to_owned(), CopyRole::Audio),
+                ("Ann Author/Title/cover.jpg".to_owned(), CopyRole::Cover)
+            ],
+            "{name}"
+        );
+        assert_eq!(listed(&ask(&GERMAN).await), listed(&plain), "{name}");
+
+        let spanish = ask(&SPANISH).await;
+        assert_eq!(spanish.language.as_deref(), Some("es"), "{name}");
+        assert_eq!(
+            listed(&spanish),
+            [
+                (ES.to_owned(), CopyRole::Audio),
+                ("Ann Author/Title/cover.jpg".to_owned(), CopyRole::Cover)
+            ],
+            "{name}"
+        );
+        let streams = &spanish.destinations["local"][0]
+            .file
+            .probe
+            .as_ref()
+            .expect("probed")
+            .streams;
+        assert_eq!(
+            streams
+                .iter()
+                .map(|s| (s.language.as_deref(), s.role.as_str(), s.codec.as_deref()))
+                .collect::<Vec<_>>(),
+            [(Some("es"), "main", Some("opus"))],
+            "{name}"
+        );
+
+        assert_eq!(listed(&ask(&SPA).await), listed(&spanish), "{name}");
+        assert_eq!(
+            listed(&ask(&GERMAN_THEN_SPANISH).await),
+            listed(&spanish),
+            "{name}"
+        );
+        // Only the destination holding the Spanish recording offers it.
+        assert!(plain.destinations.contains_key("s3"), "{name}");
+        assert_eq!(
+            spanish.destinations.keys().collect::<Vec<_>>(),
+            ["local"],
+            "{name}"
+        );
+        // The Spanish recording is described by its own audio.
+        assert_eq!(spanish.copy.bitrate_kbps, Some(48), "{name}");
+
+        // The Spanish grant downloads the Spanish files.
+        let opened = open_copy(
+            &store,
+            CopyHolder::Node(BRANCH),
+            &spanish,
+            "local",
+            "owner-1",
+        )
+        .await
+        .unwrap()
+        .expect("the plan lists that destination");
+        let download = authorize_copy(&store, &opened.copy_id, &opened.token)
+            .await
+            .unwrap()
+            .expect("a live grant");
+        assert_eq!(download.files[0].key, ES, "{name}");
     }
 }

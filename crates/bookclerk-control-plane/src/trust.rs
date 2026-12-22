@@ -323,6 +323,26 @@ pub fn claimant_may_run(claimant: Claimant, job: &JobRecord) -> bool {
                 || job.payload.convert.is_some()))
 }
 
+/// False for an acquire of one title no store account holds: a title only a
+/// branch shares, whose missing copy is made from the library's own stored
+/// one. A remote node's plan lists account holdings only
+/// ([`super::job_titles`]), so it would find nothing and finish the job; it
+/// stays for a node that holds the library database.
+///
+/// # Errors
+///
+/// Returns an error when a read fails.
+pub(super) async fn remote_has_titles(store: &LibraryStore, job: &JobRecord) -> Result<bool> {
+    // One that names an account is planned from that account's holdings.
+    if job.kind != JobKind::Acquire || job_named_account(job).is_some() {
+        return Ok(true);
+    }
+    match job.payload.title.as_deref().filter(|t| !t.is_empty()) {
+        Some(title) => Ok(!store.acquire_titles_named(None, title).await?.is_empty()),
+        None => Ok(true),
+    }
+}
+
 /// The store accounts a scan or acquire touches: its items.
 ///
 /// - A scan that names an account touches every `accounts` row with that

@@ -401,7 +401,9 @@ written in the same batch as the title's own status. A title of an edition
 another title already acquired takes that copy instead of fetching it again,
 and a sibling title that is queued, downloading or failed never hides files
 the edition already has. Only the title that acquired the edition, or any
-title once that one has left the library, can change its state. An
+title once that one has left the library or sells another edition, can
+change its state; an acquire that replaced the stored copy also names its
+own key. An
 acquire job picks its titles from account holdings and their editions'
 state, not from `books`, so a title whose edition another account's title
 already acquired is not visited again. `book_acquired`

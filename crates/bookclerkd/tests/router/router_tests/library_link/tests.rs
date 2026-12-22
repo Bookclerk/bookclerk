@@ -4461,6 +4461,206 @@ mod results_and_uploads {
         assert_eq!(job(&world.owner, &job_id).await.state, JobState::Pending);
     }
 
+    /// The bytes of scratch the owner's library reserved for `owner`.
+    async fn scratch_of(world: &Linked, owner: &str) -> u64 {
+        world
+            .owner
+            .list_job_temp_paths(owner)
+            .await
+            .unwrap()
+            .iter()
+            .map(|path| path.reserved_bytes)
+            .sum()
+    }
+
+    /// An offer that fits the scratch quota but not what other work left of
+    /// it is refused `staging_full` and leaves no open upload behind; one
+    /// larger than the whole quota is refused for good. Once there is room
+    /// the offer is granted and holds its bytes until it is given up
+    /// (#1642).
+    #[tokio::test]
+    async fn an_offer_waits_for_room_in_the_scratch_quota() {
+        let _dek = crate::auth::tests::process_dek_lock().await;
+        let world = linked().await;
+        let owner_out = tempfile::tempdir().unwrap();
+        crate::node_api::uploads::set_test_destination(world.owner_files.path(), owner_out.path());
+        world.state.config.write().await.jobs.temp_quota_bytes = 1_000;
+        let book = world
+            .owner
+            .scope(PLUGIN, "test")
+            .upsert_book(&owner_book("riley-acct", "t1"))
+            .await
+            .unwrap();
+        let job_id = enqueue_acquire(&world.owner).await;
+        let fence = claim_acquire(&world, 60).await;
+        let (handle, _stop) = start(&world, StubGuests::default()).await;
+        let offer = |bytes: usize| {
+            let (handle, job_id) = (handle.clone(), job_id.clone());
+            let holding_id = book.holding_id.clone();
+            async move {
+                let answer = handle
+                    .request(Body::CopyOffer {
+                        job_id,
+                        fence,
+                        holding_id,
+                        files: vec![local_file("t1.m4b", &vec![7u8; bytes])],
+                    })
+                    .await
+                    .expect("the owner answers");
+                match answer.body {
+                    Body::UploadGranted { upload_id, .. } => Ok(upload_id),
+                    Body::Error { code, message } => {
+                        assert_eq!(code, "refused");
+                        Err(message)
+                    }
+                    other => panic!("unexpected answer: {other:?}"),
+                }
+            }
+        };
+        assert_eq!(offer(1_001).await.unwrap_err(), "copy_too_large");
+
+        // Other work holds most of the quota.
+        let elsewhere = world.owner_files.path().join("elsewhere");
+        bookclerk_acquire::reserve_scratch(
+            &world.owner,
+            &world.state.config.read().await.download_cache_dir(),
+            "other-work",
+            &elsewhere,
+            600,
+            1_000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(offer(500).await.unwrap_err(), "staging_full");
+        assert_eq!(scratch_of(&world, "other-work").await, 600);
+
+        bookclerk_acquire::release_scratch(&world.owner, "other-work", &elsewhere).await;
+        let upload_id = offer(500).await.expect("there is room now");
+        assert_eq!(scratch_of(&world, &upload_id).await, 500);
+        // Offered again, the first grant gives its room to the second.
+        let again = offer(700).await.expect("the title's own room is free");
+        assert_eq!(scratch_of(&world, &upload_id).await, 0);
+        assert_eq!(scratch_of(&world, &again).await, 700);
+        // Giving the job back frees it.
+        handle
+            .request(Body::Release {
+                job_id: job_id.clone(),
+                fence,
+                reason: "awaiting_host_consent".into(),
+            })
+            .await
+            .expect("the owner answers");
+        assert_eq!(scratch_of(&world, &again).await, 0);
+    }
+
+    /// A commit of an offer whose staged files are gone (a restart ended
+    /// the take that had moved them) is refused `files_missing`, and the
+    /// offer is given up, so the branch offers the title again (#1642).
+    #[tokio::test]
+    async fn a_commit_whose_staged_files_are_gone_is_refused() {
+        let _dek = crate::auth::tests::process_dek_lock().await;
+        let world = linked().await;
+        let owner_out = tempfile::tempdir().unwrap();
+        crate::node_api::uploads::set_test_destination(world.owner_files.path(), owner_out.path());
+        let book = world
+            .owner
+            .scope(PLUGIN, "test")
+            .upsert_book(&owner_book("riley-acct", "t1"))
+            .await
+            .unwrap();
+        let job_id = enqueue_acquire(&world.owner).await;
+        let fence = claim_acquire(&world, 60).await;
+        let (upload_id, token) = grant_one(
+            &world,
+            &job_id,
+            fence,
+            &book.holding_id,
+            "Author/Title t1/t1.m4b",
+            b"audio",
+        )
+        .await;
+        let put = put_raw(world.addr, &upload_id, &token, 0, b"audio").await;
+        assert!(put.starts_with("HTTP/1.1 200"), "{put}");
+        std::fs::remove_file(staged(&world, &upload_id, 0)).unwrap();
+        let answer = commit_raw(world.addr, &upload_id, &token, "{}").await;
+        assert!(answer.starts_with("HTTP/1.1 422"), "{answer}");
+        assert!(answer.contains("files_missing"), "{answer}");
+        let session = bookclerk_control_plane::load_upload(&world.owner, &upload_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(session.state, "aborted");
+    }
+
+    /// Copies whose lookup never answers, as a destination that hangs would
+    /// hold an acquire.
+    struct NeverAnswers;
+
+    #[async_trait::async_trait]
+    impl bookclerk_acquire::LibraryCopies for NeverAnswers {
+        async fn copy_of(
+            &self,
+            _listing: bookclerk_acquire::LibraryCopyListing<'_>,
+        ) -> Option<Box<dyn bookclerk_acquire::LibraryCopy>> {
+            std::future::pending().await
+        }
+    }
+
+    /// A take whose acquire hangs is ended at its deadline: the offer is
+    /// answered as not taken, the title reads failed rather than
+    /// downloading, and the work lock and the offer's scratch room are free
+    /// again (#1643).
+    #[tokio::test]
+    async fn a_take_that_hangs_is_ended_at_its_deadline() {
+        let _dek = crate::auth::tests::process_dek_lock().await;
+        let world = linked().await;
+        let owner_out = tempfile::tempdir().unwrap();
+        crate::node_api::uploads::set_test_destination(world.owner_files.path(), owner_out.path());
+        let book = world
+            .owner
+            .scope(PLUGIN, "test")
+            .upsert_book(&owner_book("riley-acct", "t1"))
+            .await
+            .unwrap();
+        let job_id = enqueue_acquire(&world.owner).await;
+        let fence = claim_acquire(&world, 600).await;
+        let (upload_id, token) = grant_one(
+            &world,
+            &job_id,
+            fence,
+            &book.holding_id,
+            "Author/Title t1/t1.m4b",
+            b"audio",
+        )
+        .await;
+        let put = put_raw(world.addr, &upload_id, &token, 0, b"audio").await;
+        assert!(put.starts_with("HTTP/1.1 200"), "{put}");
+        let refused = crate::jobs::take_offered_copy_within(
+            &world.state,
+            &world.owner,
+            &upload_id,
+            &book.holding_id,
+            crate::jobs::TakeFor::Job(&job_id),
+            Arc::new(NeverAnswers),
+            false,
+            Duration::from_secs(3),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.reason(), "copy_not_taken");
+        let title = world
+            .owner
+            .acquire_title_of_holding(&book.holding_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(title.status, bookclerk_library::AcquireStatus::Error);
+        assert!(world.state.work_lock.try_lock().is_ok(), "the lock is free");
+        for owner in [job_id.as_str(), upload_id.as_str()] {
+            assert_eq!(scratch_of(&world, owner).await, 0, "{owner}");
+        }
+    }
+
     /// A guest call that ends while the job is cancelled (a guest that
     /// stopped cooperatively and returned what it had) is answered
     /// `cancelled`, never with its result.
@@ -5251,6 +5451,7 @@ mod results_and_uploads {
             account_id: "riley-acct",
             marketplace: "us",
             product_id,
+            languages: &[],
         };
         let grants = || async {
             world
@@ -5468,28 +5669,28 @@ mod results_and_uploads {
 
         // Not acquired, and not in the library at all: one answer.
         assert!(handle
-            .copy_grant("test", "us", "t2")
+            .copy_grant("test", "us", "t2", &[])
             .await
             .unwrap()
             .is_none());
         assert!(handle
-            .copy_grant("test", "us", "nope")
+            .copy_grant("test", "us", "nope", &[])
             .await
             .unwrap()
             .is_none());
         assert!(handle
-            .copy_grant("test", "uk", "t1")
+            .copy_grant("test", "uk", "t1", &[])
             .await
             .unwrap()
             .is_none());
         // A malformed ask is not answered as a copy.
         assert!(matches!(
-            handle.copy_grant("Not A Store", "us", "t1").await,
+            handle.copy_grant("Not A Store", "us", "t1", &[]).await,
             Err(bookclerk_node_client::OwnerCallError::Unavailable)
         ));
 
         let granted = handle
-            .copy_grant("test", "us", "t1")
+            .copy_grant("test", "us", "t1", &[])
             .await
             .unwrap()
             .expect("the library holds t1");

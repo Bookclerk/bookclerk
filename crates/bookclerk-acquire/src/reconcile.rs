@@ -369,12 +369,7 @@ async fn reconcile_one(
         TitleUpdate::Unchanged => summary.unchanged += 1,
         TitleUpdate::Acquired(key) => {
             library
-                .set_holding_acquire_status(
-                    &title.holding_id,
-                    AcquireStatus::Acquired,
-                    Some(&key),
-                    None,
-                )
+                .write_title_acquire_status(&title, AcquireStatus::Acquired, Some(&key), None)
                 .await?;
             walk.record_match(&title);
             summary.matched += 1;
@@ -394,12 +389,7 @@ async fn reconcile_one(
                 return Ok(summary);
             }
             library
-                .set_holding_acquire_status(
-                    &title.holding_id,
-                    AcquireStatus::NotAcquired,
-                    None,
-                    None,
-                )
+                .write_title_acquire_status(&title, AcquireStatus::NotAcquired, None, None)
                 .await?;
             walk.record_clear(&title);
             summary.cleared += 1;
@@ -839,6 +829,7 @@ pub(crate) fn request_from_title(
         library_copies: crate::LibraryCopySource::default(),
         destination_keys: crate::DestinationKeys::default(),
         record_as: None,
+        edition: None,
     }
 }
 

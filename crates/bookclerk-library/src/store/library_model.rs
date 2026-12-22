@@ -9,7 +9,7 @@
 //! leaves them for the next scan to write.
 
 use crate::EntityKind;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bookclerk_resolve as resolve;
 use chrono::Utc;
@@ -25,8 +25,8 @@ use super::{now_str, parse_dt, LibraryStore, NewBook};
 use crate::atomic_ops::atomic_status;
 use crate::atomic_txn::AtomicTxnBackend as _;
 use crate::entities::{
-    credits, edition_identifiers, editions, expressions, series_entries, store_listings,
-    work_identifiers, works,
+    contributor_identifiers, contributors, credits, edition_identifiers, editions, expressions,
+    series_entries, store_listings, work_identifiers, works,
 };
 use crate::error::{LibraryError, Result};
 use crate::library_link::{
@@ -898,12 +898,20 @@ impl LibraryStore {
     /// attached. A narrator or other credit of the same name is never
     /// matched, and a person may receive more than one id.
     ///
-    /// For each `(name, value)`: when another contributor already holds
-    /// the id, the work's contributor of that name merges into it (so the
-    /// person's works on both sides join); the id is then attached to the
-    /// work's contributor. A name the work does not credit attaches
-    /// nothing, and no credit or contributor is made. Each person is two
-    /// atomic batches: the merge, then the attach.
+    /// For each `(name, value)`: the id is attached to the work's
+    /// contributor of that name; when another contributor already holds
+    /// the id, the work's merges into it instead (so the person's works on
+    /// both sides join). A name the work does not credit attaches nothing,
+    /// and no credit or contributor is made. Several ids for one name are
+    /// one person: when the work's contributor of the name merged into an
+    /// id's holder, the later ids of that name go to that holder, whatever
+    /// name it is kept under.
+    ///
+    /// Each pair is two atomic batches, the attach and then the merge, so
+    /// each fits the smallest payload limit. The order makes them safe to
+    /// race and to repeat: only one contributor ever takes an id, and the
+    /// merge runs once the holder is settled, so of two callers attaching
+    /// one id to different works the one that lost it merges into the other.
     ///
     /// # Arguments
     ///
@@ -921,26 +929,32 @@ impl LibraryStore {
         scheme: &str,
         people: &[(String, String)],
     ) -> Result<()> {
-        let mut seen = BTreeSet::new();
+        let mut pairs: Vec<(String, String, String)> = Vec::new();
         for (name, value) in people {
-            let name_key = resolve::normalize::clean_author(name);
-            let value = value.trim();
-            if work_id.is_empty()
-                || name_key.is_empty()
-                || value.is_empty()
-                || !seen.insert((name_key.clone(), value.to_string()))
-            {
-                continue;
+            let pair = (
+                resolve::normalize::clean_author(name),
+                value.trim().to_string(),
+                name.trim().to_string(),
+            );
+            let known = pairs.iter().any(|(k, v, _)| *k == pair.0 && *v == pair.1);
+            if !(work_id.is_empty() || pair.0.is_empty() || pair.1.is_empty() || known) {
+                pairs.push(pair);
             }
+        }
+        // The cleaned name the work's contributor is kept under, for each
+        // name whose earlier id was held under another.
+        let mut kept_under: BTreeMap<String, String> = BTreeMap::new();
+        for (i, (given_key, value, name)) in pairs.iter().enumerate() {
+            let name_key = kept_under.get(given_key).unwrap_or(given_key).clone();
             let store_id = EntityStoreIdRow {
                 scheme: scheme.to_string(),
                 marketplace: String::new(),
-                value: value.to_string(),
+                value: value.clone(),
             };
             let row = ContributorRow {
                 id: entity_row_id("ctb", &name_key, work_id, Some(&store_id)),
-                name: name.trim().to_string(),
-                sort_name: sort_name(name.trim()),
+                name: name.clone(),
+                sort_name: sort_name(name),
                 name_key,
                 work_id: work_id.to_string(),
                 store_id: Some(store_id),
@@ -948,16 +962,21 @@ impl LibraryStore {
                 attach: false,
                 authors_only: true,
             };
-            // The merge, then the attach, as a listing's ids are written:
-            // each batch stays small, and a merge whose attach fails is
-            // attached by the next pass.
+            // Only a name the work credits is carried on: the holder may be
+            // another author of the work.
+            let carried = pairs[i + 1..].iter().any(|(key, _, _)| key == given_key)
+                && self
+                    .author_keys(work_id)
+                    .await?
+                    .values()
+                    .any(|key| *key == row.name_key);
             for step in [
                 ContributorRow {
-                    merge_id: Some(Uuid::new_v4().to_string()),
+                    attach: true,
                     ..row.clone()
                 },
                 ContributorRow {
-                    attach: true,
+                    merge_id: Some(Uuid::new_v4().to_string()),
                     ..row
                 },
             ] {
@@ -967,8 +986,69 @@ impl LibraryStore {
                 })
                 .await?;
             }
+            if carried {
+                if let Some(key) = self.author_holding_id(work_id, scheme, value).await? {
+                    kept_under.insert(given_key.clone(), key);
+                }
+            }
         }
         Ok(())
+    }
+
+    /// The cleaned name of the contributor that holds the catalog id
+    /// `value` of `scheme`, when `work_id` credits them as an author.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    async fn author_holding_id(
+        &self,
+        work_id: &str,
+        scheme: &str,
+        value: &str,
+    ) -> Result<Option<String>> {
+        let Some(holder) = contributor_identifiers::Entity::find()
+            .filter(contributor_identifiers::Column::Scheme.eq(scheme))
+            .filter(contributor_identifiers::Column::Marketplace.eq(""))
+            .filter(contributor_identifiers::Column::Value.eq(value))
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::from_db_err)?
+        else {
+            return Ok(None);
+        };
+        Ok(self
+            .author_keys(work_id)
+            .await?
+            .remove(&holder.contributor_id))
+    }
+
+    /// The cleaned name of each author `work_id` credits, by contributor
+    /// id.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    async fn author_keys(&self, work_id: &str) -> Result<BTreeMap<String, String>> {
+        let ids: Vec<String> = self
+            .people_of_works(
+                &[work_id.to_string()],
+                super::entity_pages::PersonRole::Author,
+            )
+            .await?
+            .into_iter()
+            .map(|a| a.entity.id)
+            .collect();
+        Ok(
+            find_chunked_paged(self, &ids, &[contributors::Column::Id], |chunk| {
+                contributors::Entity::find()
+                    .filter(contributors::Column::Id.is_in(chunk.iter().cloned()))
+            })
+            .await?
+            .into_iter()
+            .map(|c| (c.id, c.name_key))
+            .collect(),
+        )
     }
 }
 

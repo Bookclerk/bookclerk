@@ -24,8 +24,9 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use bookclerk_mp4::{
     brand_durations_from_chapter_info, brand_trim_range, parse_mp4,
-    rebase_chapters_after_brand_trim, remux_progressive, runtime_length_ms_from_chapter_info,
-    track_duration_ms, BrandDurations, CopySamples, RemuxOptions, TrimRange,
+    rebase_chapters_after_brand_trim, remux_progressive_in_place,
+    runtime_length_ms_from_chapter_info, track_duration_ms, BrandDurations, CopySamples,
+    RemuxOptions, TrimRange,
 };
 use bookclerk_plugin_sdk::{
     scan_page, FetchOptions, FetchScratch, FetchedFileRole, FetchedStream, LoginParams,
@@ -782,7 +783,7 @@ pub async fn guest_fetch_title(
             None => false,
         };
         if !trimmed {
-            tokio::fs::copy(&from, &m4b_path).await?;
+            tokio::fs::rename(&from, &m4b_path).await?;
         }
         m4b_path
     } else {
@@ -798,12 +799,6 @@ pub async fn guest_fetch_title(
         None => None,
     };
     let chapters = chapters_on_the_audio(chapters, applied);
-    // The encrypted (or untrimmed) download is not handed back; drop it so
-    // the scratch folder holds one copy of the title.
-    if downloaded.path != plain_path {
-        let _ = tokio::fs::remove_file(&downloaded.path).await;
-    }
-
     let mut files = vec![FetchedStream {
         content_type: Some("audio/mp4".into()),
         ..stream(scratch, "whole", FetchedFileRole::Whole, &plain_path)?
@@ -980,14 +975,16 @@ fn json_file(
     })
 }
 
-/// Copies a clear (not encrypted) MP4 download from `from` to `to` without
-/// Audible's brand intro and outro.
+/// Turns a clear (not encrypted) MP4 download at `from` into `to` without
+/// Audible's brand intro and outro, inside its own file, so scratch holds one
+/// copy of the title.
 ///
 /// # Returns
 ///
-/// `true` when `to` now holds the trimmed audio; `false` when `from` is not
-/// an MP4 file (a clear MP3 keeps its branding, as nothing here can cut
-/// MPEG audio without re-encoding it), so the caller copies it as is.
+/// `true` when `to` now holds the trimmed audio and `from` is gone; `false`
+/// when `from` is not an MP4 file (a clear MP3 keeps its branding, as nothing
+/// here can cut MPEG audio without re-encoding it), so the caller hands it
+/// back as is.
 ///
 /// # Errors
 ///
@@ -1004,7 +1001,7 @@ async fn trim_clear_mp4(from: &Path, to: &Path, range: TrimRange, title_id: &str
             );
             return Ok(false);
         }
-        remux_progressive(
+        remux_progressive_in_place(
             &from,
             &to,
             &RemuxOptions {

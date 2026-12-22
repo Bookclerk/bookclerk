@@ -1650,6 +1650,10 @@ impl HostClientHandle {
     /// named by its store listing, for this node's owner, and opens the
     /// sealed token (bound to this node and the copy).
     ///
+    /// `languages` are the languages this install keeps, best first: a
+    /// library that wrote the copy once per language lists the first of
+    /// them it holds.
+    ///
     /// # Returns
     ///
     /// `None` when the library answers `not_found`: the person cannot take
@@ -1665,6 +1669,7 @@ impl HostClientHandle {
         store: &str,
         marketplace: &str,
         product_id: &str,
+        languages: &[String],
     ) -> Result<Option<crate::GrantedCopy>, OwnerCallError> {
         let shared = &self.shared;
         let conn = shared
@@ -1676,6 +1681,7 @@ impl HostClientHandle {
                 store: store.to_string(),
                 marketplace: marketplace.to_string(),
                 product_id: product_id.to_string(),
+                languages: languages.to_vec(),
             })
             .await
             .map_err(|Unavailable| OwnerCallError::Unavailable)?;

@@ -26,6 +26,7 @@ use sea_orm::{
 use super::keyset::read_keyset;
 use super::personal_merge::CopyTimelineCut;
 use super::{now_str, LibraryStore};
+use crate::column_read::SelectColumnExt;
 use crate::entities::{
     accounts, edition_acquisitions, edition_file_streams, edition_files, editions, holdings,
     store_listings,
@@ -731,6 +732,24 @@ fn stored_stream(row: edition_file_streams::Model) -> AudioStream {
     }
 }
 
+/// How long after its key was recorded a file write still marked unfinished
+/// (`write_complete = 0`) is taken as over: longer than any write lasts.
+///
+/// A finished write clears the mark itself, best effort, and a crashed
+/// acquire never does; past this age the probe walk reads the file and
+/// completes the row (#1620).
+const STALE_WRITE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// The `written_at` before which an unfinished write is over
+/// ([`STALE_WRITE`]).
+fn stale_write_before() -> String {
+    chrono::Duration::from_std(STALE_WRITE)
+        .ok()
+        .and_then(|age| chrono::Utc::now().checked_sub_signed(age))
+        .map(|before| before.to_rfc3339())
+        .unwrap_or_default()
+}
+
 /// Which row a probe may be written on: what, besides the destination and
 /// key, the row must still say when the probe's batch runs.
 enum ProbeHolder<'a> {
@@ -739,8 +758,9 @@ enum ProbeHolder<'a> {
     /// The row still names this owner and the write that recorded it; the
     /// probe marks it write-complete.
     Written(&'a FileOwner, &'a AcquireWriter),
-    /// The row is still the unprobed, complete file the backfill walk
-    /// read.
+    /// The row is still the unprobed file the backfill walk read, whose
+    /// write finished or is over ([`STALE_WRITE`]); the probe marks it
+    /// write-complete.
     Backfill(&'a UnprobedFile),
 }
 
@@ -762,11 +782,12 @@ impl ProbeHolder<'_> {
             ),
             Self::Backfill(file) => (
                 "owner_kind = ? AND owner_id = ? AND written_at = ? \
-                 AND write_complete = 1 AND probed_at IS NULL",
+                 AND (write_complete = 1 OR written_at < ?) AND probed_at IS NULL",
                 vec![
                     batch::text(file.owner.kind()),
                     batch::text(file.owner.id()),
                     batch::text(&file.written_at),
+                    batch::text(&stale_write_before()),
                 ],
             ),
         }
@@ -783,8 +804,8 @@ impl ProbeHolder<'_> {
     /// True when the probe marks the row write-complete.
     fn completes(&self) -> bool {
         match self {
-            Self::Written(..) => true,
-            Self::Owner(_) | Self::Backfill(_) => false,
+            Self::Written(..) | Self::Backfill(_) => true,
+            Self::Owner(_) => false,
         }
     }
 }
@@ -1787,10 +1808,52 @@ impl LibraryStore {
             .collect())
     }
 
+    /// The writer of a branch's delivery that stored edition `edition_id`
+    /// ([`AcquireWriter::for_offer`]), which another copy of the same files
+    /// is recorded under too, so all of them stay known as that delivery.
+    ///
+    /// # Returns
+    ///
+    /// `None` when an acquire of this library wrote any of its audio, when
+    /// several deliveries did, or when none is recorded.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the read fails.
+    pub async fn delivery_writer(&self, edition_id: &str) -> Result<Option<AcquireWriter>> {
+        let mut writers: Vec<String> = edition_files::Entity::find()
+            .select_only()
+            .column(edition_files::Column::Writer)
+            .distinct()
+            .filter(edition_files::Column::OwnerKind.eq("edition"))
+            .filter(edition_files::Column::OwnerId.eq(edition_id))
+            .filter(edition_files::Column::Role.is_in([
+                FileRole::Audio.as_str(),
+                FileRole::Part.as_str(),
+                FileRole::Chapter.as_str(),
+            ]))
+            .order_by_asc(edition_files::Column::Writer)
+            .limit(2)
+            .into_column(edition_files::Column::Writer)
+            .all(self.db())
+            .await
+            .map_err(LibraryError::Orm)?;
+        Ok(match (writers.pop(), writers.is_empty()) {
+            (Some(writer), true) if !writer.is_empty() && !AcquireWriter::is_acquire(&writer) => {
+                Some(AcquireWriter::for_offer(&writer))
+            }
+            _ => None,
+        })
+    }
+
     /// One page of audio files (primary, parts and chapters) on
     /// `destinations` that were never probed (`probed_at` is empty): files
     /// stored before probes were recorded, or whose probe failed. In
     /// `(destination, storage_key)` order, after `after`.
+    ///
+    /// A row whose write is still marked unfinished counts once the key was
+    /// recorded a day ago: no write takes that long, so it either ended
+    /// without its mark being cleared or never will.
     ///
     /// # Arguments
     ///
@@ -1819,7 +1882,11 @@ impl LibraryStore {
         let mut query = edition_files::Entity::find()
             .filter(edition_files::Column::Destination.is_in(destinations.iter().cloned()))
             .filter(edition_files::Column::ProbedAt.is_null())
-            .filter(edition_files::Column::WriteComplete.eq(1))
+            .filter(
+                Condition::any()
+                    .add(edition_files::Column::WriteComplete.eq(1))
+                    .add(edition_files::Column::WrittenAt.lt(stale_write_before())),
+            )
             .filter(edition_files::Column::WrittenAt.lt(written_before))
             .filter(edition_files::Column::Role.is_in([
                 FileRole::Audio.as_str(),

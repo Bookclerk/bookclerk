@@ -34,7 +34,13 @@ import {
   readSnapshot,
 } from "./indexnow.ts";
 import { renderDoc, SEARCH_INDEX, timeHtml } from "./render.ts";
-import { docsTarget, pickEncoding, sitePageLocation } from "./worker.ts";
+import {
+  docsTarget,
+  pickEncoding,
+  renderAddress,
+  renderFormat,
+  sitePageLocation,
+} from "./worker.ts";
 import type { Encoding } from "./worker.ts";
 
 /**
@@ -1552,6 +1558,9 @@ test("the Web API index layout keeps mutated pages well formed and complete", ()
 
 /** Fragments path mutations splice in: separators, extensions, version prefixes and characters a URL path should not carry. */
 const PATH_FRAGMENTS = [
+  "/docs/v/",
+  "0123abc",
+  "d0be91e84e1bebc5c0794acc105b07f8cf78c807",
   "/",
   "//",
   ".",
@@ -1585,6 +1594,9 @@ const PATH_FRAGMENTS = [
 
 /** The website pages the redirect fuzzing serves, as the shell lists them. */
 const FUZZ_PAGES = ["/", "/download", "/privacy", "/security", "/sitemap"];
+
+/** The origin the render addresses are fuzzed against. */
+const FUZZ_ORIGIN = "https://bookclerk.app";
 
 /** Docs versions the redirect fuzzing serves, the default first. */
 const FUZZ_VERSIONS = [
@@ -1636,10 +1648,44 @@ function checkRedirects(path: string, context: string): void {
       "redirect",
       `${context}: ${location} redirects again`,
     );
-  } else if (target.kind === "search") {
+    return;
+  }
+  // The version a `/docs/v/<name>/` path may name, worked out without
+  // docsTarget: one the site was built with, else any commit id.
+  const named = path.startsWith("/docs/v/") ? (path.split("/")[3] ?? "") : null;
+  const listed = FUZZ_VERSIONS.find((v) => v.ref === named);
+  if (target.kind === "missing") {
+    // A path made of plain segments under a commit id always names something.
+    const rest = named === null ? null : path.slice(`/docs/v/${named}`.length);
+    if (named !== null && rest !== null && listed === undefined && /^[0-9a-f]{7,40}$/.test(named))
+      assert.doesNotMatch(rest, /^(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*\/?$/, context);
+    return;
+  }
+  const { version } = target;
+  if (FUZZ_VERSIONS.includes(version)) {
+    // Only the default version is served without a prefix.
+    assert.equal(version, named === null ? FUZZ_VERSIONS[0] : listed, context);
+  } else {
+    // A snapshot: the commit id the path names, served under that id.
+    assert.equal(version.ref, named, context);
+    assert.equal(listed, undefined, context);
+    assert.match(version.ref, /^[0-9a-f]{7,40}$/, context);
+    assert.equal(version.base, `/docs/v/${version.ref}/`, context);
+  }
+  assert.ok(path === version.base.slice(0, -1) || path.startsWith(version.base), context);
+  // The render request for the page keeps its path and format, whatever the
+  // commit and deploy it is addressed by.
+  for (const format of target.kind === "search" ? [null] : (["html", "md"] as const)) {
+    const address = new URL(renderAddress(FUZZ_ORIGIN, path, format, version.ref, "0f"));
+    assert.equal(address.origin, FUZZ_ORIGIN, context);
+    assert.equal(address.pathname, path, context);
+    assert.equal(renderFormat(address), format, context);
+    assert.deepEqual(docsTarget(address.pathname, FUZZ_VERSIONS), target, context);
+  }
+  if (target.kind === "search") {
     // Only the index's own name at a version's root.
     assert.equal(path, `${target.version.base}${SEARCH_INDEX}`, context);
-  } else if (target.kind !== "missing") {
+  } else {
     for (const key of target.keys) {
       for (const segment of key.split("/")) {
         assert.ok(

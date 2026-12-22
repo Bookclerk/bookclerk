@@ -1541,6 +1541,7 @@ dependencies = [
  "bookclerk-resolve",
  "bookclerk-sandbox",
  "bookclerk-storefront",
+ "bookclerk-tags",
  "chrono",
  "hex",
  "log",
@@ -2624,6 +2625,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
 ]

@@ -354,7 +354,8 @@ is not downloaded whole), stores the probe and the streams in one
 write, and takes the source store from the edition's holdings when they
 are all through one store. It leaves a row written in the last hour for
 a later job, since an acquire records a key before it writes the file and
-probes the file itself. It reads each file while no acquire is running on
+probes the file itself. A file whose write was never marked finished is
+taken as finished a day after it began, and probed then. It reads each file while no acquire is running on
 the node (it waits for the one that is), and a file written again since
 the job read its row keeps no probe from the old one. An acquire's own
 probe, taken once its write is done, replaces whatever a job on another
@@ -380,14 +381,22 @@ the file, the file is stored as before and its row stays unprobed.
 
 A branch that acquires a book probes it the same way before offering
 its copy, and sends the bitrate, lossless flag and source store beside
-each audio file's media type. The library checks them with the offer (a
-bitrate up to 20,000 kbps, a plain store id), and its own acquire takes
+each audio file's media type, with a summary of each audio stream:
+its track, language, role, codec, bitrate and running time, and which
+one is the default. The library checks them with the offer (a bitrate
+up to 20,000 kbps, a plain store id, at most 32 streams with distinct
+tracks and at most one default), and its own acquire takes
 the copy and records what it stores. An offer that never reaches
 that acquire's write describes nothing; a copy the acquire already wrote
 stays held, whether the offer is aborted afterwards or its commit never
 finishes. The values are the sender's word about its own file. They come
 from a node the library already trusts with the title, and they are only
-used to choose between two copies of the same edition.
+used to choose between two copies of the same edition, which are compared
+by the file's average bitrate on both sides, as this install measures its
+own download. The library sends the same summary with the files of a copy
+it grants a branch, and a branch asks for its copy in the languages it
+keeps (`output.languages`), so a copy written once per language comes in
+the one it plays.
 
 ### A file in several languages
 
@@ -768,6 +777,12 @@ delivery whose MP3 or Opus copy is written once per language (see
 [One file per language](output.md#one-file-per-language)); the track
 comes out enabled, with the same checks as any kept track. An id no
 audio track has, or one two tracks share, is refused.
+
+The Audible plugin repackages a download in place: the samples are
+decrypted and moved within the file they arrived in, and the new header is
+written around them, so a title needs scratch room for its download and
+its header, not for two copies. The result is byte for byte what the
+two-file remux writes.
 
 Any track that is not audio, such as the chapter `text` track in an
 Audible download, is left out along with the audio tracks' references to

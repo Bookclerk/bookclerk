@@ -313,6 +313,7 @@ async fn answer(
                     store: &store,
                     marketplace: &marketplace,
                     product_id: &product_id,
+                    languages: &[],
                 },
             )
             .await;

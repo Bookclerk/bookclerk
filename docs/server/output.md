@@ -811,6 +811,14 @@ copy keeps every stream, and an MP3, chapter-split MP3, Opus or M4B copy
 made from it holds only its default stream, whatever this list says. A
 player plays such a file's default stream too, with no language to pick.
 
+On a [branch](branches.md#taking-a-copy-from-the-library), the same list is
+sent with every request for the library's copy of a book: a library that
+wrote its copy once per language hands over only the recording in the
+first of those languages it holds, so a phone-sized branch fetches only
+its patrons' language. When it holds none of them, or the list is empty,
+it hands over the copy as it plays it, which may be in another language. Two copies are still compared by each file's
+average bitrate, whatever languages it holds.
+
 ```sh
 bookclerk config set output.languages "en,es"
 ```
@@ -976,7 +984,8 @@ time:
    hold the edition are left alone. An acquire of one title tries its
    pending copies at once, without waiting for the delay. A retry that
    fails counts as an attempt on the copy, and the title stays acquired
-   from the destinations that hold it.
+   from the destinations that hold it. A title only a branch shares gets
+   its missing copy the same way, always from the stored one.
 5. A destination that cannot be listed when an acquire run starts sits
    that run out. The titles go to the destinations that answer, and the
    run clears nothing as missing and moves no files, since a title it

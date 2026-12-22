@@ -33,6 +33,7 @@ instead of `main`'s.
 | `SITE_RELEASE_TAG`   | newest release tag (`v1.2.3`); empty means no release                                                                                                                                                                                              |
 | `SITE_RELEASE_DATE`  | that release's date, `YYYY-MM-DD`                                                                                                                                                                                                                  |
 | `SITE_DOCS_VERSIONS` | the release tags whose docs bookclerk-docs has tagged, whitespace-separated, newest first, for the docs version picker; needs `SITE_RELEASE_TAG`                                                                                                   |
+| `SITE_DOCS_COMMITS` | the bookclerk-docs commit of `main` and of each tag in `SITE_DOCS_VERSIONS`, as whitespace-separated `<ref>=<40 hex digits>` pairs; the Worker reads and caches each version by its commit (see [Caching](#caching)). A version left out is read by its ref and cached briefly |
 | `SITE_COMMIT`        | commit the site is built from                                                                                                                                                                                                                      |
 | `SITE_BUILT_ON`      | build date, `YYYY-MM-DD` (default: today)                                                                                                                                                                                                          |
 | `SITE_ORIGIN`        | `https://<host>` the site is served from, for canonical and preview URLs (default `https://bookclerk.app`)                                                                                                                                         |
@@ -203,7 +204,7 @@ it (`docs/contributing/ui/visual-testing.md`). Run it alone with
   generated pages from hand-written ones by it, so a reference can move in
   the tree without a change here. When it is missing or not a valid
   manifest, every page renders as hand-written. When the read fails, such
-  a page also stays out of the edge cache. It comes from outside the
+  a page also stays out of the shared cache. It comes from outside the
   Worker, so `fuzz.test.ts` replays
   `fuzz/generated/` and fuzzes mutations against an independent oracle.
 - `last-updated.ts` – reads `last-updated.json`, which the docs publishing
@@ -277,7 +278,9 @@ it (`docs/contributing/ui/visual-testing.md`). Run it alone with
   links to it from the docs point at `/security`.
 - `cross-origin.ts` – the files other origins may embed and read, and the
   `_headers` rules that open them (see [Cross-origin policy](#cross-origin-policy)).
-- `worker.ts` – the docs route, the sitemap and content negotiation (see below).
+- `worker.ts` – the docs route, the sitemap, content negotiation and the
+  split between the gateway and the cached entry point (see below and
+  [Caching](#caching)).
   `wrangler.toml` runs it only for page paths (`run_worker_first`). It
   compresses what it answers with (Brotli, else gzip) itself, because
   Cloudflare's edge leaves `text/markdown` uncompressed; files served without
@@ -368,6 +371,13 @@ versions.
   that finishes. `/docs/v/<ref>/<path>` is any other version
   the site was built with (`main` and every release tag); the default
   version's prefixed URLs redirect to `/docs/<path>`.
+- `/docs/v/<commit>/<path>` is a snapshot: the docs as they stood at any
+  commit of the docs repository, named by 7 to 40 lowercase hex digits of
+  its id. It is a permanent link to one state of a page. A snapshot says so
+  above the page with a link to the current one, names the commit in the
+  version picker and is `noindex`. A docs commit does not say which source
+  commit it was built from, so a snapshot's source links go to `main`. A
+  commit the docs repository does not have is a miss like any other.
 - Every URL is slash-free: `<path>` is the file's path without `.md`, a
   directory's `README.md` is `<dir>` and the docs home is `/docs` (or
   `/docs/v/<ref>`). The slash spelling (`<dir>/`) and old `.html` URLs
@@ -388,7 +398,7 @@ versions.
   site does not serve) is a temporary redirect, `no-store`, to that
   version's docs home page, or `/docs` (its Markdown copy for a `.md`
   path). Only a missing home page itself is a 404.
-- Only refs in the version list and paths of plain segments (letters,
+- Only refs in the version list, commit ids and paths of plain segments (letters,
   digits, `.`, `_`, `-`, none starting with `.`) are fetched, from
   `raw.githubusercontent.com` with redirects refused (`redirect: "manual"`
   and any 3xx is an error; the Workers runtime throws on
@@ -399,19 +409,15 @@ versions.
   GitHub, with `Retry-After: 60`, `no-store` and `noindex`. The version's
   `last-updated.json` and `generated.json` are fetched the same way (each
   capped at 2 MB), but a failure there only leaves out the page's date or
-  renders it as hand-written, and that page is kept out of the edge cache
+  renders it as hand-written, and that page is kept out of the shared cache
   so they return once the docs repository answers.
 - Each page is rendered into the shell `build.ts` bakes from `src/doc.html`
   (`%%name%%` holes take escaped values, `<!--name-->` markers take the
   rendered parts). Links between docs stay in the same version, links to
   other repository files go to GitHub at the version's ref, and raw HTML in
   Markdown is shown as text.
-- Caching: GitHub responses and rendered pages are cached at the edge, for
-  a day for release tags (which never move), five minutes for `main` and a
-  minute for missing files. Rendered pages are keyed by the version's ref
-  and a hash of the shell, so a deploy (a new release, sidebar, template or Worker)
-  starts fresh; browsers keep any docs page for five minutes, since each
-  carries the version picker.
+- Caching: see [Caching](#caching). Browsers keep any docs page for five
+  minutes, since each carries the version picker.
 - Cache classes: every `Cache-Control` the Worker sends or `src/_headers`
   sets is one of the classes in `cache-control.ts`, and `worker.test.ts`
   sends a request down each route to check it:
@@ -432,6 +438,65 @@ versions.
 - Only the default version is indexed: pages of `main` (once a release
   exists) and of older releases are sent with `X-Robots-Tag: noindex`. The
   picker lists the newest 100 releases.
+
+## Caching
+
+Docs pages, the search index and the sitemaps are rendered from the docs
+repository on request, which costs a few fetches and tens of milliseconds
+of CPU each. [Workers Cache](https://developers.cloudflare.com/workers/cache/)
+keeps the results: one cache shared by every Cloudflare location, in front
+of the code that renders.
+
+Nothing is ever cleared from it. Each entry is stored under everything the
+page depends on, so a page that changes is asked for under a new address,
+and the old entry is simply never asked for again.
+
+- **The deploy bakes a table of commits.** `site-deploy.yml` asks the docs
+  repository which commit `main` and each release tag stand at and passes
+  them to the build (`SITE_DOCS_COMMITS`), which writes them into the
+  shell (`commits`). The Worker reads a version's files at that commit, not
+  at its ref, so one deploy always serves one state of the docs.
+- **The address names the commit.** Workers Cache keeps an entry point's
+  answers by path and query. `entry.ts` exports two entry points:
+  - The default export, the gateway, is never cached. It runs for every
+    request, answers what needs no docs file (redirects, unknown versions,
+    the website's pages), and for the rest works out the version and the
+    format (HTML, or Markdown by `Accept` or by name).
+  - `CachedPages` renders. The gateway asks it through `ctx.exports` for
+    `<path>?format=<html|md>&at=<commit>&shell=<shell id>`
+    (`renderAddress` in `worker.ts`). `wrangler.toml` turns the cache on
+    for this entry point only.
+
+  The reader's query string, headers and method are not part of the
+  address, so a crawler's `?utm=…` links, `HEAD` requests and every
+  `Accept` spelling share one entry per page and format.
+- **Docs appear with the next deploy.** A docs publish moves the docs
+  repository's `main`; `site-deploy` runs after every `docs-publish` run
+  and bakes the new commit, and from then on `/docs/<path>` is asked for
+  under it. Until that deploy the site keeps serving the commit it has.
+  Because every page of `main` is addressed by `main`'s commit, a publish
+  starts all of them fresh, changed or not.
+- **Unchanged versions keep their entries.** The shell id covers the
+  sidebar, the page template, the renderers and their libraries, but not
+  the commits, and `cross_version_cache` lets a new Worker version read
+  what an earlier one stored. A deploy that only moves `main`'s commit
+  therefore leaves every release's and snapshot's pages cached.
+- **Lifetimes.** An answer read at a commit is kept for 30 days
+  (`s-maxage`), which only bounds how long a page nobody asks for stays.
+  A version whose commit the build did not get (a fork without a docs
+  repository, a local build) is read by its ref and kept as before: a day
+  for a release tag, five minutes for `main`. GitHub's raw files are cached
+  for the same times, a missing file for a minute. A page whose date or
+  manifest could not be read, a 404 and a 503 are not kept.
+- **What is not cached.** The gateway itself, the pages from `dist/` (the
+  assets binding serves them) and the homepage, whose catalog sample
+  differs per response. With Workers Cache on, Cloudflare bills every
+  request to the Worker at the request rate, static assets included, but
+  runs no code and bills no CPU time for a cached answer or an asset.
+- **Checking it.** `cf-cache-status` on a docs response says whether the
+  cache answered. The Workers Vitest integration and `wrangler dev` have
+  no Workers Cache, so `worker.test.ts` puts a stand-in in front of
+  `render()` that keeps answers the way the platform does.
 
 ## Search engines, link previews and agents
 

@@ -615,6 +615,14 @@ async fn undo_grant(store: &LibraryStore, upload_id: &str) {
 /// manifest as delivered on the branch's node holding instead
 /// (`branch_catalog`).
 ///
+/// The batch locks the job's row before it commits the session and checks
+/// the fence under that lock, so it serializes with a reclaim of the job: a
+/// reclaim that commits first leaves the session open
+/// ([`UploadCommit::Lost`]), and one that comes later finds the copy
+/// already committed. A lease that merely runs out while the batch waits
+/// for the lock is still this fence's, since only a reclaim passes the job
+/// on and it needs the same lock (#1603).
+///
 /// # Returns
 ///
 /// [`UploadCommit::Committed`] (never completing the job),
@@ -643,10 +651,33 @@ pub async fn commit_copy_offer(store: &LibraryStore, upload_id: &str) -> Result<
     statements.extend(offer_download(store, &session).await?);
     let live = session.state == STATE_OPEN && upload_fence_live(store, &session).await?;
     if live {
+        /// The fence still owns the running job.
+        const OWNED: &str = "id = ? AND state = 'running' AND lease_owner = ? \
+                              AND lease_generation = ? AND lease_expires_at > ?";
+        let fence = remote_job_fence(&session.node_id, &session.job_id, session.generation);
+        let checked_at = Utc::now().to_rfc3339();
+        let owned = || {
+            [
+                text(&fence.job_id),
+                text(&fence.owner),
+                batch::int(fence.generation),
+                text(&checked_at),
+            ]
+        };
+        // A no-op write that takes the job row's lock, as a reclaim does.
         statements.push(exec(
-            "UPDATE node_upload_sessions SET state = 'committed', committed_at = ? \
-              WHERE upload_id = ? AND state = 'open'",
-            vec![text(&now), text(upload_id)],
+            &format!("UPDATE jobs SET updated_at = updated_at WHERE {OWNED}"),
+            owned().to_vec(),
+        ));
+        let mut binds = vec![text(&now), text(upload_id)];
+        binds.extend(owned());
+        statements.push(exec(
+            &format!(
+                "UPDATE node_upload_sessions SET state = 'committed', committed_at = ? \
+                  WHERE upload_id = ? AND state = 'open' \
+                    AND EXISTS (SELECT 1 FROM jobs WHERE {OWNED})"
+            ),
+            binds,
         ));
     }
     let updated = statements.len().checked_sub(1);
