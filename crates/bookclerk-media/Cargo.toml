@@ -45,6 +45,7 @@ symphonia = { version = "0.6", default-features = false, features = [
     "caf",
     "flac",
     "isomp4",
+    "mkv",
     "mp1",
     "mp2",
     "mp3",

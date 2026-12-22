@@ -315,7 +315,9 @@ fn known_ext(name: &str, known: &[&'static str]) -> Option<&'static str> {
 
 /// Audio containers a copy's audio may be in: the ones the tag reader
 /// understands.
-const AUDIO_EXTS: [&str; 8] = ["m4b", "m4a", "mp4", "mp3", "flac", "opus", "ogg", "oga"];
+const AUDIO_EXTS: [&str; 11] = [
+    "m4b", "m4a", "mp4", "mp3", "flac", "opus", "ogg", "oga", "mka", "mkv", "webm",
+];
 
 /// Image types a copy's cover may be.
 const COVER_EXTS: [&str; 3] = ["jpg", "jpeg", "png"];
@@ -738,6 +740,8 @@ pub(crate) mod tests {
                 Some("flac") => "audio/flac",
                 Some("mp3") => "audio/mpeg",
                 Some("ogg" | "oga" | "opus") => "audio/ogg",
+                Some("mka" | "mkv") => "audio/x-matroska",
+                Some("webm") => "audio/webm",
                 _ => "audio/mp4",
             };
             bookclerk_library::FileProbe {

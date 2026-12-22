@@ -141,7 +141,7 @@ impl RecordBuilder {
                 Container::Mp3 => Some(AudioCodec::Mp3),
                 Container::Flac => Some(AudioCodec::Flac),
                 // Set by the parser from the stream's first header.
-                Container::Mp4 | Container::Ogg => None,
+                Container::Mp4 | Container::Ogg | Container::Matroska | Container::Webm => None,
             },
             format: AudioFormat::default(),
             streams: Vec::new(),

@@ -100,7 +100,8 @@ pub struct AudioStream {
     /// What the stream is for.
     pub role: StreamRole,
     /// True for the one stream a player should start with: the enabled
-    /// MP4 track, else the first.
+    /// MP4 track, the first enabled Matroska track flagged default, else
+    /// the first.
     pub is_default: bool,
     /// The MP4 alternate group the stream belongs to: streams in one group
     /// are alternatives. `None` when the file states none (group 0).
@@ -222,6 +223,12 @@ pub enum Container {
     /// Ogg (`.opus`, `.ogg`, `.oga`) holding Opus or Vorbis: the stream's
     /// comment header and the last page's granule position.
     Ogg,
+    /// Matroska (`.mka`, `.mkv`): the segment's tracks, chapters, tags and
+    /// attached cover.
+    Matroska,
+    /// WebM (`.webm`), the Matroska subset browsers play: read as
+    /// Matroska.
+    Webm,
 }
 
 /// The audio encodings the reader tells apart.
@@ -401,6 +408,8 @@ impl Container {
             Self::Mp3 => "audio/mpeg",
             Self::Flac => "audio/flac",
             Self::Ogg => "audio/ogg",
+            Self::Matroska => "audio/x-matroska",
+            Self::Webm => "audio/webm",
         }
     }
 }
@@ -524,6 +533,8 @@ pub enum ChapterSource {
     Id3Chap,
     /// Vorbis `CHAPTERnnn` / `CHAPTERnnnNAME` comments.
     VorbisComment,
+    /// Matroska `Chapters`: the default ordinary edition.
+    Matroska,
 }
 
 /// A running time and how it was found.
@@ -755,18 +766,20 @@ impl TagRecord {
         if refs.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err(RecordError::Streams("two streams share an id"));
         }
-        // Ids are MP4 track ids and Ogg serials, both 32 bits; the one
-        // stream of an MP3 or FLAC is 0.
+        // Ids are MP4 track ids, Ogg serials and Matroska track numbers,
+        // all 32 bits here; the one stream of an MP3 or FLAC is 0.
         let ids_fit = self.streams.iter().all(|s| match self.container {
             Container::Mp3 | Container::Flac => s.track_ref == 0,
-            Container::Mp4 | Container::Ogg => u32::try_from(s.track_ref).is_ok(),
+            Container::Mp4 | Container::Ogg | Container::Matroska | Container::Webm => {
+                u32::try_from(s.track_ref).is_ok()
+            }
         });
         if !ids_fit {
             return Err(RecordError::Streams("a stream id is out of range"));
         }
         let count_fits = match self.container {
             Container::Mp3 | Container::Flac => self.streams.len() == 1,
-            Container::Ogg => !self.streams.is_empty(),
+            Container::Ogg | Container::Matroska | Container::Webm => !self.streams.is_empty(),
             Container::Mp4 => true,
         };
         if !count_fits {
@@ -777,7 +790,7 @@ impl TagRecord {
                 (Container::Mp3, Some(AudioCodec::Mp3))
                 | (Container::Flac, Some(AudioCodec::Flac))
                 | (Container::Ogg, Some(AudioCodec::Opus | AudioCodec::Vorbis))
-                | (Container::Mp4, _) => true,
+                | (Container::Mp4 | Container::Matroska | Container::Webm, _) => true,
                 (Container::Mp3 | Container::Flac | Container::Ogg, _) => false,
             };
             if !codec_fits {
