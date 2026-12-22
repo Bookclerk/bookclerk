@@ -1267,6 +1267,41 @@ async fn offline_sessions_batches_and_downloads() {
     )
     .await;
     assert_eq!(gone.status, StatusCode::NOT_FOUND);
+    // One that reaches the end dates the finish by when it was played, not
+    // by when the app uploaded it.
+    let finished = send(
+        &world,
+        Method::POST,
+        "/player/api/session/local",
+        As::Card(&access),
+        Some(json!({
+            "id": "offline-4",
+            "libraryItemId": world.item,
+            "currentTime": 36000,
+            "timeListening": 90,
+            "duration": 36000,
+            "updatedAt": 1_763_700_000_000_i64,
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(finished.status, StatusCode::OK, "{:?}", finished.json());
+    let read = world
+        .store
+        .user_title_state(riley.id, &work)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        read.reading_status,
+        Some(bookclerk_library::models::ReadingShelf::Read)
+    );
+    let day = chrono::DateTime::from_timestamp_millis(1_763_700_000_000)
+        .unwrap()
+        .with_timezone(&chrono::Local)
+        .format("%Y-%m-%d")
+        .to_string();
+    assert_eq!(read.finished_on, Some(day));
 
     let download = format!("/player/api/items/{}/file/0/download", world.item);
     let saved = get(&world, &access, &download).await;

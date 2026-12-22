@@ -486,6 +486,33 @@ pub(crate) enum PositionCut {
     Of(Option<CopyTimelineCut>),
 }
 
+/// How [`progress_statements`] stores an edit: when, and what it knows of
+/// where the edit came from.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ProgressWrite<'a> {
+    /// The batch's timestamp.
+    pub(crate) now: &'a str,
+    /// When the edit's position changed; `None` for `now`.
+    pub(crate) position_at: Option<&'a str>,
+    /// The copy the position was measured on.
+    pub(crate) cut: PositionCut,
+    /// What the edit is, which decides whether a finish gets a day.
+    pub(crate) by: FinishedBy,
+}
+
+/// Which copy of the edition a position given to
+/// [`LibraryStore::store_playback_progress`] was measured on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PositionCopy<'a> {
+    /// The copy the stored position was measured on.
+    AsStored,
+    /// The copy on this destination, the one a player here plays.
+    On(&'a str),
+    /// A copy nobody can name, such as one played here while the
+    /// destinations could not be read.
+    Unknown,
+}
+
 /// Whose positions [`rebase_progress`] moves.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum RebasedPositions<'a> {
@@ -641,6 +668,7 @@ fn other_cut_condition(
 ///
 /// A position the edit carries is dated `position_at` when given (the
 /// store's change time for a position the store sync pulled), else `now`.
+/// `by` says what the edit is, which decides whether a finish gets a day.
 /// `cut` says which copy it was measured on. An edit without a position, or
 /// with the row's own position on a copy whose cut is unknown, leaves the
 /// row's cut. A position that moves the row to another cut drops the
@@ -650,10 +678,14 @@ pub(crate) fn progress_statements(
     edition_id: &str,
     work_id: Option<&str>,
     edit: &PlaybackProgressEdit,
-    now: &str,
-    position_at: Option<&str>,
-    cut: PositionCut,
+    write: ProgressWrite<'_>,
 ) -> ProgressStatements {
+    let ProgressWrite {
+        now,
+        position_at,
+        cut,
+        by,
+    } = write;
     let duration = match (edit.position, cut) {
         (None, _) | (_, PositionCut::AsStored) => {
             SqlOperand::bound_or(edit.duration, "duration_ms")
@@ -758,7 +790,7 @@ pub(crate) fn progress_statements(
             work_id,
             edition_id,
             now,
-            FinishedBy::Edit,
+            by,
         ));
         statements.extend(finish_is_taste_evidence(user_id, edition_id, now));
     }
@@ -899,9 +931,10 @@ fn work_reading(
 
 /// What finished an edition, which decides whether the day is known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FinishedBy {
-    /// A play session reached the end: the person finished it today.
-    Listening,
+pub(crate) enum FinishedBy {
+    /// Listening reached the end, at this time: the person finished it on
+    /// that day.
+    Listening(DateTime<Utc>),
     /// Progress was set outright, such as Mark finished: today is the day
     /// only for a work on the reading shelf. One marked without having
     /// been listened to here may have been read years ago.
@@ -912,8 +945,8 @@ enum FinishedBy {
 /// put it on the read shelf, as finishing it in the editor does, keeping
 /// their ratings and tags: `UPDATE`, then `INSERT OR IGNORE` guarded on
 /// the work existing. The shelf's change time moves only when the shelf
-/// does. The day they finished is today when `by` says it is known and no
-/// day is there yet.
+/// does. The day they finished is stored when `by` says it is known and
+/// no day is there yet.
 ///
 /// Both run only when the same batch finished the edition: its progress
 /// update stamped `finished_at` with the batch's timestamp
@@ -944,8 +977,11 @@ fn work_finished(
     };
     let read = ReadingShelf::Read.as_str();
     let reading = ReadingShelf::Reading.as_str();
-    let today = local_day(parse_dt(now));
-    let listened = by == FinishedBy::Listening;
+    let (listened, at) = match by {
+        FinishedBy::Listening(at) => (true, at),
+        FinishedBy::Edit => (false, parse_dt(now)),
+    };
+    let finished_on = local_day(at);
     let mut update = vec![
         batch::text(now),
         batch::int(i64::from(listened)),
@@ -953,7 +989,7 @@ fn work_finished(
         batch::text(now),
         batch::int(i64::from(listened)),
         batch::text(reading),
-        batch::text(&today),
+        batch::text(&finished_on),
         batch::text(read),
         batch::text(now),
         batch::text(read),
@@ -968,7 +1004,7 @@ fn work_finished(
         batch::text(now),
         batch::text(read),
         batch::text(now),
-        batch::text_opt(listened.then_some(today.as_str())),
+        batch::text_opt(listened.then_some(finished_on.as_str())),
         batch::text_opt(listened.then_some(now)),
         batch::text(now),
         batch::text(work_id),
@@ -1312,7 +1348,8 @@ impl LibraryStore {
         work_id: Option<&str>,
         edit: &PlaybackProgressEdit,
     ) -> Result<PlaybackChange> {
-        self.write_playback_progress(user_id, edition_id, work_id, edit, PositionCut::AsStored)
+        let copy = PositionCopy::AsStored;
+        self.store_playback_progress(user_id, edition_id, work_id, edit, copy, None)
             .await
     }
 
@@ -1330,8 +1367,8 @@ impl LibraryStore {
         edit: &PlaybackProgressEdit,
         destination: &str,
     ) -> Result<PlaybackChange> {
-        let cut = PositionCut::Of(self.copy_cut(edition_id, destination).await?);
-        self.write_playback_progress(user_id, edition_id, work_id, edit, cut)
+        let copy = PositionCopy::On(destination);
+        self.store_playback_progress(user_id, edition_id, work_id, edit, copy, None)
             .await
     }
 
@@ -1350,26 +1387,65 @@ impl LibraryStore {
         work_id: Option<&str>,
         edit: &PlaybackProgressEdit,
     ) -> Result<PlaybackChange> {
-        self.write_playback_progress(user_id, edition_id, work_id, edit, PositionCut::Of(None))
+        let copy = PositionCopy::Unknown;
+        self.store_playback_progress(user_id, edition_id, work_id, edit, copy, None)
             .await
     }
 
-    /// The batch behind [`Self::set_playback_progress`], with the copy the
-    /// position was measured on.
-    async fn write_playback_progress(
+    /// The batch behind [`Self::set_playback_progress`], for a position
+    /// measured on `copy`, which someone may have listened up to in a
+    /// session the library did not see.
+    ///
+    /// # Arguments
+    ///
+    /// * `user_id` - The listener.
+    /// * `edition_id` - The edition.
+    /// * `work_id` - The edition's work, for the finished flag.
+    /// * `edit` - What to store.
+    /// * `copy` - The copy the position was measured on.
+    /// * `heard_at` - When the listening ended there, which dates a finish;
+    ///   a time ahead of this server's clock counts as now. `None` for
+    ///   progress set outright.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn store_playback_progress(
         &self,
         user_id: i64,
         edition_id: &str,
         work_id: Option<&str>,
         edit: &PlaybackProgressEdit,
-        cut: PositionCut,
+        copy: PositionCopy<'_>,
+        heard_at: Option<DateTime<Utc>>,
     ) -> Result<PlaybackChange> {
+        let cut = match copy {
+            PositionCopy::AsStored => PositionCut::AsStored,
+            PositionCopy::On(destination) => {
+                PositionCut::Of(self.copy_cut(edition_id, destination).await?)
+            }
+            PositionCopy::Unknown => PositionCut::Of(None),
+        };
         let now = now_str();
+        let by = heard_at.map_or(FinishedBy::Edit, |at| {
+            FinishedBy::Listening(at.min(parse_dt(&now)))
+        });
         let ProgressStatements {
             mut statements,
             probe,
             browse,
-        } = progress_statements(user_id, edition_id, work_id, edit, &now, None, cut);
+        } = progress_statements(
+            user_id,
+            edition_id,
+            work_id,
+            edit,
+            ProgressWrite {
+                now: &now,
+                position_at: None,
+                cut,
+                by,
+            },
+        );
         statements.extend(person_change(
             user_id,
             PersonKind::Progress,
@@ -1670,10 +1746,10 @@ impl LibraryStore {
         let now = now_str();
         // Only the report that takes the session past the mark moves the
         // shelf, so a shelf the person picks while listening stays. The
-        // batch decides it again from the row ([`HEARD_ENOUGH_HERE`]).
-        let may_start = work_id.is_some()
-            && session.listened < READING_AFTER
-            && session.listened.get().saturating_add(sync.listened.get()) >= READING_AFTER_MS;
+        // batch decides that from the row ([`HEARD_ENOUGH_HERE`]):
+        // `session` may miss time an overlapping report has added since it
+        // was read, so its total only rules out a session already past it.
+        let may_start = work_id.is_some() && session.listened < READING_AFTER;
         let started_on = if may_start {
             Some(self.listening_since(session).await?)
         } else {
@@ -1816,7 +1892,7 @@ impl LibraryStore {
                 work_id,
                 &session.edition_id,
                 &now,
-                FinishedBy::Listening,
+                FinishedBy::Listening(parse_dt(&now)),
             ));
             statements.extend(finish_is_taste_evidence(
                 session.user_id,

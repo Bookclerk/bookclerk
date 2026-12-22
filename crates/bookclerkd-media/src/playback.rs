@@ -61,7 +61,7 @@ use bookclerk_library::{
     parse_progress_cursor, parse_track_path, progress_cursor_token, Bookmark, BookmarkEditBody,
     EntityKind, LibraryError, LibraryStore, NewBookmarkBody, NewPlaybackSession, OpenSessionBody,
     PlaybackChange, PlaybackEdition, PlaybackEvent, PlaybackMs, PlaybackProgress,
-    PlaybackProgressEdit, PlaybackSession, PlaybackSyncBody, ProgressEditBody,
+    PlaybackProgressEdit, PlaybackSession, PlaybackSyncBody, PositionCopy, ProgressEditBody,
     MAX_PLAYBACK_BODY_BYTES, MAX_PLAYBACK_SYNC_BYTES, MAX_PLAYBACK_TRACKS,
 };
 use serde::{Deserialize, Serialize};
@@ -247,6 +247,8 @@ pub fn playable_here<'a>(
 /// node would play them, whose timeline it is stored on; where it plays
 /// none, it stays on the timeline of the position it replaces, and when its
 /// destinations can't be read it is on a copy with an unknown cut.
+/// `heard_at` is when listening the library did not see ended at the
+/// position, which dates a finish; `None` for progress set outright.
 ///
 /// # Errors
 ///
@@ -258,38 +260,31 @@ pub(crate) async fn store_progress(
     edition_id: &str,
     work_id: Option<&str>,
     edit: &PlaybackProgressEdit,
+    heard_at: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Result<PlaybackChange, LibraryError> {
     let plan = match edit.position {
         Some(_) => plan_playback(library, user_id, edition_id).await?,
         None => None,
     };
-    if let Some(plan) = plan {
-        match owner_destinations(state).await {
-            Ok(destinations) => {
-                if let Some((destination, _)) = playable_here(&plan, &destinations) {
-                    return library
-                        .set_playback_progress_on(
-                            user_id,
-                            edition_id,
-                            work_id,
-                            edit,
-                            &destination.id,
-                        )
-                        .await;
-                }
-            }
-            Err(err) => {
-                // The player had a copy, but which one can't be told now:
-                // the replaced position's cut may be another copy's.
-                tracing::warn!(error = %err, "no destination to time a position by");
-                return library
-                    .set_playback_progress_on_unknown_copy(user_id, edition_id, work_id, edit)
-                    .await;
-            }
+    let destinations = match plan {
+        Some(_) => owner_destinations(state).await.map(Some),
+        None => Ok(None),
+    };
+    let copy = match (&plan, &destinations) {
+        (Some(plan), Ok(Some(destinations))) => playable_here(plan, destinations)
+            .map_or(PositionCopy::AsStored, |(destination, _)| {
+                PositionCopy::On(&destination.id)
+            }),
+        (_, Err(err)) => {
+            // The player had a copy, but which one can't be told now: the
+            // replaced position's cut may be another copy's.
+            tracing::warn!(error = %err, "no destination to time a position by");
+            PositionCopy::Unknown
         }
-    }
+        (_, Ok(_)) => PositionCopy::AsStored,
+    };
     library
-        .set_playback_progress(user_id, edition_id, work_id, edit)
+        .store_playback_progress(user_id, edition_id, work_id, edit, copy, heard_at)
         .await
 }
 
@@ -1420,6 +1415,7 @@ pub(crate) async fn put_progress(
         &edition.edition_id,
         edition.work_id.as_deref(),
         &edit,
+        None,
     )
     .await
     .map_err(|err| write_failed(ROUTE, &err))?;

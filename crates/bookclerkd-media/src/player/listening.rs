@@ -1173,6 +1173,7 @@ async fn apply_local(
         &item.edition_id,
         Some(&item.work_id),
         &edit,
+        Some(played_at),
     )
     .await
     .map_err(|err| PlayerError::failed(route, &err))?;
@@ -1341,6 +1342,7 @@ async fn apply_patch(
         &item.edition_id,
         Some(&item.work_id),
         &edit,
+        None,
     )
     .await
     .map_err(|err| PlayerError::failed(route, &err))?;

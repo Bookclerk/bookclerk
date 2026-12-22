@@ -194,7 +194,8 @@ Constraints:
     in one play session, here or offline in an app, puts a work that is on
     no shelf, *want to read* or *did not finish* on *reading* with the day
     the patron started; reaching the end puts it on *read* with the day they
-    finished. Only the report that passes the minute moves the shelf, so
+    finished: for a session played offline, the day it was played, not the
+    day the app uploaded it. Only the report that passes the minute moves the shelf, so
     one the patron picks while listening stays until the next session. A
     work on *read* stays there when it is played again, and a day already
     there is kept. Listening in a store's own app counts the same way: a
