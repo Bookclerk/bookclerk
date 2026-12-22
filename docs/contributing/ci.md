@@ -1420,7 +1420,9 @@ These run outside `CI Gate`:
   files (`tools/demo`, `tools/diagnostics-collector`, `tools/site`,
   `tools/catalog`, `tools/link`) exempt
   `node-domexception`, which reaches them only through wrangler's
-  Cloudflare SDK, with an `effectiveUntil` review date.
+  Cloudflare SDK, with an `effectiveUntil` review date. The two
+  TypeDoc packages (`ui/typedoc`, `packages/plugin-sdk/typedoc`) exempt
+  `minimatch` 10, which TypeDoc pins, the same way.
 - **SQL-v1 property** (`.github/workflows/sql-v1-proptest.yml`) runs a
   longer `proptest` suite (`PROPTEST_CASES=256`) on `bookclerk-plugin-abi-sql`
   and `bookclerk-db-exec`: grammar-aware sqlite admission, plus a
