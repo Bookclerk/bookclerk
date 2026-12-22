@@ -95,10 +95,10 @@ Constraints:
    the cut intro to a position it sends and takes it off one it pulls. A
    position keeps the cut of the copy it was measured on
    (`playback_progress`, `playback_sessions`), and it is that cut the
-   merge uses, since two destinations may hold differently trimmed audio;
+   merge uses, since two copies may hold differently trimmed audio;
    a person with no position yet gets the first destination's. When a
    copy with another cut replaces the one it was measured on, or is
-   played, the position moves onto its timeline in the same write. While another destination
+   played, the position moves onto its timeline in the same write. While another stored copy
    still holds audio cut like the replaced copy, the position may be on
    that one and moves only when it is played elsewhere. The baseline's position, and one the store refused, move with it
    when the next merge reads them, so the shift is no change on either

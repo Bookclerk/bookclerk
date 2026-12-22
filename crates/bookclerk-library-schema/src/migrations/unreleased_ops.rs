@@ -2296,13 +2296,18 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         announce_round TEXT NOT NULL DEFAULT ''
     )",
     ),
-    // Each edition's copy at each destination (docs/adr/storage-destinations.md,
-    // decision 3): `stored` once the destination holds the complete files at
-    // `storage_key` (the primary audio key there), `pending` while a failed
+    // Each edition's copies at each destination (docs/adr/storage-destinations.md,
+    // decision 3), one row per output copy (`copy_format` and `copy_quality`,
+    // the same words as the file's `edition_files` row) and, for a copy made
+    // once per language, per `copy_language`. Empty words name no output copy:
+    // audio a branch uploaded. A row is `stored` once the destination holds
+    // the complete files at `storage_key` (the copy's primary audio key
+    // there), `pending` while a failed
     // or unavailable target waits for its next attempt at `next_attempt_at`,
     // and `failed` once `attempts` reached the retry limit. An acquire
     // succeeds on the first stored copy; the rest are retried in the
     // background. A destination with no row has no copy of the edition.
+    // Playback and store sync read the cut of the copy they mean:
     // `lead_in_cut_ms` and `tail_cut_ms` say how much of the store's
     // timeline that copy leaves out (docs/adr/store-personal-state.md): what
     // the store fetch that made it cut from the start and the end (Audible's
@@ -2314,6 +2319,9 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         r"CREATE TABLE IF NOT EXISTS edition_copies (
         edition_id TEXT NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
         destination TEXT NOT NULL,
+        copy_format TEXT NOT NULL DEFAULT '' CHECK (copy_format IN ('', 'm4b', 'mp3', 'mp3_chapters', 'original', 'opus')),
+        copy_quality TEXT NOT NULL DEFAULT '',
+        copy_language TEXT NOT NULL DEFAULT '',
         state TEXT NOT NULL CHECK (state IN ('stored', 'pending', 'failed', 'missing')),
         storage_key TEXT,
         attempts INTEGER NOT NULL DEFAULT 0,
@@ -2323,7 +2331,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         write_id TEXT NOT NULL DEFAULT '',
         lead_in_cut_ms INTEGER,
         tail_cut_ms INTEGER,
-        PRIMARY KEY (edition_id, destination)
+        PRIMARY KEY (edition_id, destination, copy_format, copy_quality, copy_language)
     )",
     ),
     MigrationOp::Schema(

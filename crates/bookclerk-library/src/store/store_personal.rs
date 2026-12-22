@@ -838,16 +838,13 @@ impl LibraryStore {
             .map(|row| (row.edition_id.clone(), row))
             .collect();
         // The cut of each edition's stored copy, for a patron with no
-        // position yet: the first destination's, as `progress_statements`
+        // position yet: the first one's, as `progress_statements`
         // picks it.
         let mut cuts: HashMap<String, CopyTimelineCut> = HashMap::new();
         for row in super::library_model::find_chunked_paged::<edition_copies::Entity, _>(
             self,
             &editions,
-            &[
-                edition_copies::Column::EditionId,
-                edition_copies::Column::Destination,
-            ],
+            &super::edition_copies::COPY_KEY,
             |part| {
                 edition_copies::Entity::find()
                     .filter(edition_copies::Column::EditionId.is_in(part.iter().cloned()))
