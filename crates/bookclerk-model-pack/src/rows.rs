@@ -31,24 +31,29 @@ pub const MAX_ROW_BYTES: usize = 64 * 1024;
 /// Bytes one token id takes in a pack.
 const ID_BYTES: usize = 4;
 
-/// A checked row pack held in memory.
+/// Where a row pack keeps each token's row: its checked header and id
+/// column, without the rows.
 ///
-/// Built by [`Rows::parse`]; afterwards every lookup is a binary search
-/// over the id column and cannot fail on the pack's content.
+/// The rows are most of a pack (100 MB of bekko-a8m's), and a text needs a
+/// few hundred of them, so the reader keeps only this index in memory and
+/// reads a row from the file when a text needs it. Reading a pack takes two
+/// steps: [`RowIndex::head_bytes`] says how much of the file comes before
+/// the rows, and [`RowIndex::parse`] checks that part against the file's
+/// length. Afterwards [`RowIndex::offset`] is a binary search that cannot
+/// fail on the pack's content.
 #[derive(Clone, PartialEq, Eq)]
-pub struct Rows {
-    /// The whole file. Checked: header, length and ascending ids.
-    bytes: Vec<u8>,
-    /// Rows in the pack.
-    count: usize,
+pub struct RowIndex {
+    /// Token ids in the pack, strictly ascending; a row's position is its
+    /// id's position here.
+    ids: Vec<u32>,
     /// Bytes per row; never zero.
     row_bytes: usize,
 }
 
-impl std::fmt::Debug for Rows {
+impl std::fmt::Debug for RowIndex {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Rows")
-            .field("count", &self.count)
+        f.debug_struct("RowIndex")
+            .field("count", &self.ids.len())
             .field("row_bytes", &self.row_bytes)
             .finish_non_exhaustive()
     }
@@ -61,75 +66,106 @@ fn u32_at(bytes: &[u8], offset: usize) -> Option<u32> {
     Some(u32::from_le_bytes(field))
 }
 
-impl Rows {
-    /// Checks a row pack and takes ownership of it.
+/// Checks a pack's header and gives its row count.
+fn header(bytes: &[u8], row_bytes: usize) -> Result<usize, PackError> {
+    if bytes.len() < ROWS_HEADER_BYTES {
+        return Err(PackError::RowsTruncated);
+    }
+    if !bytes.starts_with(&ROWS_MAGIC) {
+        return Err(PackError::RowsMagic);
+    }
+    let field = |offset| {
+        u32_at(bytes, offset)
+            .and_then(|value| usize::try_from(value).ok())
+            .ok_or(PackError::RowsTruncated)
+    };
+    let (count, found) = (field(8)?, field(12)?);
+    if count > MAX_ROWS || found == 0 || found > MAX_ROW_BYTES {
+        return Err(PackError::RowsTooLarge);
+    }
+    if found != row_bytes {
+        return Err(PackError::RowsWidth {
+            expected: row_bytes,
+            found,
+        });
+    }
+    Ok(count)
+}
+
+/// Bytes before the rows of a pack of `count` rows; `count` is at most
+/// [`MAX_ROWS`], so this stays far below overflow on every platform.
+fn head_len(count: usize) -> usize {
+    ROWS_HEADER_BYTES + count * ID_BYTES
+}
+
+impl RowIndex {
+    /// Bytes at the start of a pack that [`RowIndex::parse`] needs: the
+    /// header and the token ids.
     ///
     /// # Arguments
     ///
-    /// * `bytes` - The whole file.
+    /// * `start` - The file's first [`ROWS_HEADER_BYTES`] bytes, or more.
+    /// * `row_bytes` - Bytes per row the model's tables add up to.
+    ///
+    /// # Returns
+    ///
+    /// At most 16 MB, whatever the header says.
+    ///
+    /// # Errors
+    ///
+    /// The first rule of the header's layout the file breaks; see
+    /// [`PackError`].
+    pub fn head_bytes(start: &[u8], row_bytes: usize) -> Result<usize, PackError> {
+        header(start, row_bytes).map(head_len)
+    }
+
+    /// Checks everything in a pack but the rows themselves.
+    ///
+    /// # Arguments
+    ///
+    /// * `head` - The start of the file, [`RowIndex::head_bytes`] long;
+    ///   anything after that is not read.
+    /// * `file_bytes` - Length of the whole file.
     /// * `row_bytes` - Bytes per row the model's tables add up to.
     ///
     /// # Errors
     ///
     /// The first rule of the layout the file breaks; see [`PackError`].
-    pub fn parse(bytes: Vec<u8>, row_bytes: usize) -> Result<Self, PackError> {
-        if bytes.len() < ROWS_HEADER_BYTES {
-            return Err(PackError::RowsTruncated);
-        }
-        if !bytes.starts_with(&ROWS_MAGIC) {
-            return Err(PackError::RowsMagic);
-        }
-        let count = u32_at(&bytes, 8)
-            .and_then(|count| usize::try_from(count).ok())
-            .ok_or(PackError::RowsTruncated)?;
-        let found = u32_at(&bytes, 12)
-            .and_then(|width| usize::try_from(width).ok())
-            .ok_or(PackError::RowsTruncated)?;
-        if count > MAX_ROWS || found == 0 || found > MAX_ROW_BYTES {
-            return Err(PackError::RowsTooLarge);
-        }
-        if found != row_bytes {
-            return Err(PackError::RowsWidth {
-                expected: row_bytes,
-                found,
-            });
-        }
-        // Within the limits above this cannot overflow a 64-bit length, and
-        // a 32-bit one is caught by the checked arithmetic.
-        let expected_len = ID_BYTES
-            .checked_add(found)
-            .and_then(|per_row| per_row.checked_mul(count))
-            .and_then(|body| body.checked_add(ROWS_HEADER_BYTES))
+    pub fn parse(head: &[u8], file_bytes: u64, row_bytes: usize) -> Result<Self, PackError> {
+        let count = header(head, row_bytes)?;
+        let head_bytes = head_len(count);
+        let expected_len = count
+            .checked_mul(row_bytes)
+            .and_then(|rows| rows.checked_add(head_bytes))
             .ok_or(PackError::RowsTooLarge)?;
-        if bytes.len() != expected_len {
+        if u64::try_from(expected_len) != Ok(file_bytes) {
             return Err(PackError::RowsLength);
         }
-        let pack = Self {
-            bytes,
-            count,
-            row_bytes: found,
-        };
-        let mut previous: Option<u32> = None;
-        for index in 0..count {
-            let id = pack.id_at(index).ok_or(PackError::RowsLength)?;
-            if previous.is_some_and(|before| before >= id) {
-                return Err(PackError::RowsOrder);
-            }
-            previous = Some(id);
+        let column = head
+            .get(ROWS_HEADER_BYTES..head_bytes)
+            .ok_or(PackError::RowsTruncated)?;
+        let ids: Vec<u32> = column
+            .as_chunks::<ID_BYTES>()
+            .0
+            .iter()
+            .map(|id| u32::from_le_bytes(*id))
+            .collect();
+        if !ids.is_sorted_by(|before, after| before < after) {
+            return Err(PackError::RowsOrder);
         }
-        Ok(pack)
+        Ok(Self { ids, row_bytes })
     }
 
     /// Rows in the pack.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.count
+        self.ids.len()
     }
 
     /// Whether the pack has no rows.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.count == 0
+        self.ids.is_empty()
     }
 
     /// Bytes per row.
@@ -138,23 +174,13 @@ impl Rows {
         self.row_bytes
     }
 
-    /// The token id of the row at position `index`, or `None` past the end.
-    fn id_at(&self, index: usize) -> Option<u32> {
-        if index >= self.count {
-            return None;
-        }
-        u32_at(
-            &self.bytes,
-            ROWS_HEADER_BYTES.checked_add(index.checked_mul(ID_BYTES)?)?,
-        )
-    }
-
     /// The token ids in the pack, ascending.
-    pub fn ids(&self) -> impl Iterator<Item = u32> + '_ {
-        (0..self.count).filter_map(|index| self.id_at(index))
+    #[must_use]
+    pub fn ids(&self) -> &[u32] {
+        &self.ids
     }
 
-    /// The row of token `id`.
+    /// Where the row of token `id` starts in the file.
     ///
     /// # Arguments
     ///
@@ -162,24 +188,13 @@ impl Rows {
     ///
     /// # Returns
     ///
-    /// The row's [`Rows::row_bytes`] bytes, or `None` when the pack does not
-    /// hold the token.
+    /// The offset of the row's [`RowIndex::row_bytes`] bytes from the start
+    /// of the file, or `None` when the pack does not hold the token.
     #[must_use]
-    pub fn row(&self, id: u32) -> Option<&[u8]> {
-        let (mut low, mut high) = (0usize, self.count);
-        while low < high {
-            let middle = low + (high - low) / 2;
-            match self.id_at(middle)?.cmp(&id) {
-                std::cmp::Ordering::Less => low = middle + 1,
-                std::cmp::Ordering::Greater => high = middle,
-                std::cmp::Ordering::Equal => {
-                    let rows_start = ROWS_HEADER_BYTES + self.count * ID_BYTES;
-                    let start = rows_start + middle * self.row_bytes;
-                    return self.bytes.get(start..start + self.row_bytes);
-                }
-            }
-        }
-        None
+    pub fn offset(&self, id: u32) -> Option<u64> {
+        let position = self.ids.binary_search(&id).ok()?;
+        let offset = head_len(self.ids.len()).checked_add(position.checked_mul(self.row_bytes)?)?;
+        u64::try_from(offset).ok()
     }
 }
 
@@ -192,7 +207,7 @@ impl Rows {
 ///
 /// # Returns
 ///
-/// The file, which [`Rows::parse`] accepts.
+/// The file, which [`RowIndex::parse`] accepts.
 ///
 /// # Errors
 ///
@@ -247,40 +262,51 @@ mod tests {
         .expect("encode")
     }
 
+    /// Reads a whole pack the way a file reader does: header, index, rows.
+    fn parse(bytes: &[u8], row_bytes: usize) -> Result<RowIndex, PackError> {
+        let head = RowIndex::head_bytes(bytes, row_bytes)?;
+        let file_bytes = u64::try_from(bytes.len()).expect("length");
+        RowIndex::parse(&bytes[..head.min(bytes.len())], file_bytes, row_bytes)
+    }
+
+    /// The bytes `pack` places token `id`'s row at.
+    fn row<'a>(pack: &RowIndex, bytes: &'a [u8], id: u32) -> Option<&'a [u8]> {
+        let start = usize::try_from(pack.offset(id)?).expect("offset");
+        bytes.get(start..start + pack.row_bytes())
+    }
+
     #[test]
     fn a_written_pack_reads_back_row_for_row() {
-        let pack = Rows::parse(sample(), 2).expect("parse");
+        let bytes = sample();
+        let pack = parse(&bytes, 2).expect("parse");
         assert_eq!(pack.len(), 3);
         assert!(!pack.is_empty());
         assert_eq!(pack.row_bytes(), 2);
-        assert_eq!(pack.ids().collect::<Vec<_>>(), [3, 7, 900_000]);
-        assert_eq!(pack.row(3), Some(&[30, 31][..]));
-        assert_eq!(pack.row(7), Some(&[70, 71][..]));
-        assert_eq!(pack.row(900_000), Some(&[9, 0][..]));
+        assert_eq!(pack.ids(), [3, 7, 900_000]);
+        assert_eq!(row(&pack, &bytes, 3), Some(&[30, 31][..]));
+        assert_eq!(row(&pack, &bytes, 7), Some(&[70, 71][..]));
+        assert_eq!(row(&pack, &bytes, 900_000), Some(&[9, 0][..]));
         for missing in [0, 4, 8, u32::MAX] {
-            assert_eq!(pack.row(missing), None);
+            assert_eq!(pack.offset(missing), None);
         }
         assert!(format!("{pack:?}").contains("count: 3"));
     }
 
     #[test]
     fn an_empty_pack_is_valid_and_holds_nothing() {
-        let pack = Rows::parse(encode_rows(5, &[]).expect("encode"), 5).expect("parse");
+        let pack = parse(&encode_rows(5, &[]).expect("encode"), 5).expect("parse");
         assert!(pack.is_empty());
-        assert_eq!(pack.row(0), None);
+        assert_eq!(pack.offset(0), None);
     }
 
     #[test]
     fn every_broken_layout_rule_is_refused() {
-        assert_eq!(
-            Rows::parse(vec![0; 15], 2).unwrap_err(),
-            PackError::RowsTruncated
-        );
+        assert_eq!(parse(&[0; 15], 2).unwrap_err(), PackError::RowsTruncated);
         let mut bad_magic = sample();
         bad_magic[0] = b'X';
-        assert_eq!(Rows::parse(bad_magic, 2).unwrap_err(), PackError::RowsMagic);
+        assert_eq!(parse(&bad_magic, 2).unwrap_err(), PackError::RowsMagic);
         assert_eq!(
-            Rows::parse(sample(), 3).unwrap_err(),
+            parse(&sample(), 3).unwrap_err(),
             PackError::RowsWidth {
                 expected: 3,
                 found: 2
@@ -288,22 +314,26 @@ mod tests {
         );
         let mut short = sample();
         short.pop();
-        assert_eq!(Rows::parse(short, 2).unwrap_err(), PackError::RowsLength);
+        assert_eq!(parse(&short, 2).unwrap_err(), PackError::RowsLength);
         let mut long = sample();
         long.push(0);
-        assert_eq!(Rows::parse(long, 2).unwrap_err(), PackError::RowsLength);
+        assert_eq!(parse(&long, 2).unwrap_err(), PackError::RowsLength);
+        // The ids cut off, though the stated file length is right.
+        let whole = sample();
+        let file_bytes = u64::try_from(whole.len()).expect("length");
+        assert_eq!(
+            RowIndex::parse(&whole[..20], file_bytes, 2).unwrap_err(),
+            PackError::RowsTruncated
+        );
         let mut unordered = sample();
         unordered[ROWS_HEADER_BYTES..ROWS_HEADER_BYTES + 4].copy_from_slice(&7u32.to_le_bytes());
-        assert_eq!(Rows::parse(unordered, 2).unwrap_err(), PackError::RowsOrder);
+        assert_eq!(parse(&unordered, 2).unwrap_err(), PackError::RowsOrder);
         let mut zero_width = sample();
         zero_width[12..16].copy_from_slice(&0u32.to_le_bytes());
-        assert_eq!(
-            Rows::parse(zero_width, 0).unwrap_err(),
-            PackError::RowsTooLarge
-        );
+        assert_eq!(parse(&zero_width, 0).unwrap_err(), PackError::RowsTooLarge);
         let mut huge = sample();
         huge[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert_eq!(Rows::parse(huge, 2).unwrap_err(), PackError::RowsTooLarge);
+        assert_eq!(parse(&huge, 2).unwrap_err(), PackError::RowsTooLarge);
     }
 
     #[test]

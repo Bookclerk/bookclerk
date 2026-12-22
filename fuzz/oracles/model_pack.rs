@@ -14,14 +14,15 @@
 //!   reads as the same description.
 //! - anything else: a row pack whose rows have that many bytes. The
 //!   verdict equals a layout check written apart from the crate's; an
-//!   accepted pack gives every listed token exactly the bytes at the
-//!   position the layout states, gives nothing for a token it does not
+//!   accepted pack places every listed token's row at exactly the offset
+//!   the layout states, gives nothing for a token it does not
 //!   list, and re-encodes to exactly its own bytes.
 
 use std::collections::BTreeSet;
 
 use bookclerk_model_pack::{
-    encode_rows, PackFile, PackManifest, Rows, MANIFEST_FILE, MAX_ROWS, MAX_ROW_BYTES,
+    encode_rows, PackError, PackFile, PackManifest, RowIndex, MANIFEST_FILE, MAX_ROWS,
+    MAX_ROW_BYTES,
 };
 
 /// Largest input worth checking.
@@ -103,10 +104,23 @@ fn layout(bytes: &[u8], row_bytes: usize) -> Option<(Vec<u32>, usize)> {
         .then_some((ids, rows_at))
 }
 
+/// Reads `bytes` as a row pack the way the plugin reads a file: as much as
+/// the header asks for, then the index over it.
+///
+/// # Errors
+///
+/// What [`RowIndex`] refuses the pack for.
+pub fn index(bytes: &[u8], row_bytes: usize) -> Result<RowIndex, PackError> {
+    let head = RowIndex::head_bytes(bytes, row_bytes)?;
+    assert!(head <= 16 + 4 * MAX_ROWS, "a header asks for {head} bytes");
+    let file_bytes = u64::try_from(bytes.len()).expect("fits");
+    RowIndex::parse(&bytes[..head.min(bytes.len())], file_bytes, row_bytes)
+}
+
 /// Checks the row-pack reader on `bytes` for rows of `row_bytes` bytes.
 fn check_rows(bytes: &[u8], row_bytes: usize) {
     let expected = layout(bytes, row_bytes);
-    let Ok(rows) = Rows::parse(bytes.to_vec(), row_bytes) else {
+    let Ok(rows) = index(bytes, row_bytes) else {
         assert!(expected.is_none(), "a well-formed pack was refused");
         return;
     };
@@ -114,16 +128,20 @@ fn check_rows(bytes: &[u8], row_bytes: usize) {
     assert_eq!(rows.len(), ids.len());
     assert_eq!(rows.is_empty(), ids.is_empty());
     assert_eq!(rows.row_bytes(), row_bytes);
-    assert_eq!(rows.ids().collect::<Vec<_>>(), ids);
+    assert_eq!(rows.ids(), ids);
     let mut listed = Vec::with_capacity(ids.len());
     for (index, id) in ids.iter().enumerate() {
         let start = rows_at + index * row_bytes;
-        let row = rows.row(*id).expect("listed token has a row");
-        assert_eq!(row, &bytes[start..start + row_bytes], "wrong row for {id}");
-        listed.push((*id, row));
+        let offset = rows.offset(*id).expect("listed token has a row");
+        assert_eq!(
+            offset,
+            u64::try_from(start).expect("fits"),
+            "wrong row for {id}"
+        );
+        listed.push((*id, &bytes[start..start + row_bytes]));
         for other in [id.wrapping_sub(1), id.wrapping_add(1)] {
             assert_eq!(
-                rows.row(other).is_some(),
+                rows.offset(other).is_some(),
                 ids.binary_search(&other).is_ok(),
                 "row for unlisted token {other}"
             );
