@@ -64766,6 +64766,7 @@
           "Accounts"
         ],
         "summary": "Starts interactive OAuth for an OAuth storefront and returns the browser login URL.",
+        "description": "Once the person finishes in the browser, the account is linked to them\nand a scan of it is queued.",
         "operationId": "portal_source_oauth_start",
         "parameters": [
           {
@@ -65167,6 +65168,7 @@
           "Accounts"
         ],
         "summary": "Lists store accounts linked to the signed-in identity, including disabled sources.",
+        "description": "`signing_in` names the stores the caller has a browser sign-in open for on\nthis host. A store leaves it once that sign-in ends, and a connected\naccount is listed by then.",
         "operationId": "portal_connections",
         "responses": {
           "200": {
@@ -70307,7 +70309,8 @@
         "type": "object",
         "description": "JSON body for `GET /connections`.",
         "required": [
-          "connections"
+          "connections",
+          "signing_in"
         ],
         "properties": {
           "connections": {
@@ -70316,6 +70319,16 @@
               "$ref": "#/components/schemas/ConnectionInfo"
             },
             "description": "Linked store accounts the SPA may show or revoke."
+          },
+          "signing_in": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ids of the stores the caller has a browser sign-in open for on this\nhost, in order. A sign-in ends when it connects an account, fails or\nruns out of time (five minutes).",
+            "example": [
+              "audible"
+            ]
           }
         }
       },

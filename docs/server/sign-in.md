@@ -823,6 +823,15 @@ sign-in answers `409` and asks you to sign in again, and a browser
 (OAuth) sign-in, which finishes after its start route answered, leaves
 the store unlisted and logs why.
 
+A browser sign-in runs in a tab of its own. When it ends, **Accounts** is
+told over the [live updates](#live-updates) socket and re-reads the
+connections, so the store appears (or the page says that the sign-in
+ended without connecting it) with no reload. The page also asks every 5
+seconds until the sign-in ends, in case an update is missed.
+
+Linking an account also [queues one scan of
+it](stores.md#the-first-scan).
+
 ### Settings → Account (everyone)
 
 - **Profile**: display name, email and picture. The role is shown;
@@ -973,9 +982,10 @@ See [Libraries and branches](branches.md).
 The web app keeps one WebSocket open: `GET /api/live`, subprotocol
 `bookclerk-live.v1`. It names topics whose data changed: `library`,
 `jobs`, `deliveries`, `nodes`, `config`, `consents`, `libraries`,
-`users`, `discover`, `playback` and `notifications`. Status, Library,
-Discover, Settings → Nodes, User Management, Settings → Library and the
-notification bell re-read their data when told.
+`users`, `discover`, `playback`, `notifications` and `accounts`. Status,
+Library, Discover, Accounts, Settings → Nodes, User Management,
+Settings → Library and the notification bell re-read their data when
+told.
 
 - The socket carries topic names only.
 - It needs an exact `Origin` match and a signed-in session, and is

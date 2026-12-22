@@ -40,6 +40,7 @@ use crate::models::{UserRole, UserStatus};
 use crate::secrets::{build_sealed_record, get_secret, secret_account_type, unseal_secret};
 use crate::store::write_batches::WriteBatches;
 use crate::store::LibraryStore;
+use crate::LiveTopic;
 
 /// `account_shares.direction` of an account this library sent to a branch.
 pub const SHARE_SENT: &str = "sent";
@@ -799,6 +800,7 @@ pub async fn revoke_unlinked_account(
     // after (and finds its sign-in gone), never in between.
     let mut statements = super::account_links::lock_account_statements(plugin_key, account_id);
     statements.extend(revoke_unlinked_statements(plugin_key, account_id));
+    statements.push(super::live::bump(LiveTopic::Accounts));
     let operation_id = format!("refused-login-{}", uuid::Uuid::new_v4());
     store
         .execute_host_batch(batch::request(&operation_id, statements))
@@ -896,6 +898,7 @@ pub async fn withdraw_person_account(
         vec![text(plugin_key), text(account_id), int(user_id)],
     ));
     statements.extend(revoke_unlinked_statements(plugin_key, account_id));
+    statements.push(super::live::bump(LiveTopic::Accounts));
     let operation_id = format!("withdraw-account-{}", uuid::Uuid::new_v4());
     let committed = store
         .execute_host_batch(batch::request(&operation_id, statements))
@@ -1122,6 +1125,7 @@ pub(super) async fn import_one(
             ],
         )),
     ));
+    statements.push(super::live::bump(LiveTopic::Accounts));
     let operation_id = format!("carried-account-{}", uuid::Uuid::new_v4());
     let reply = store
         .execute_host_batch(batch::request(&operation_id, statements))

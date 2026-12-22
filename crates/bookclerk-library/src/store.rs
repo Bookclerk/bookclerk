@@ -854,6 +854,7 @@ impl LibraryStore {
         am.connection_status = Set(String::from("revoked"));
         am.updated_at = Set(now_str());
         am.update(&self.db).await.map_err(LibraryError::Orm)?;
+        self.bump_live_topic(LiveTopic::Accounts).await?;
         self.remove_account_holdings(plugin_key, account_id, HoldingSelection::All)
             .await?;
         self.reset_scan_state(plugin_key, account_id).await?;
@@ -4401,6 +4402,7 @@ impl LibraryStore {
         let model = am.insert(&self.db).await.map_err(LibraryError::Orm)?;
         self.bump_taste_inputs(taste_inputs::TasteInputKey::Evidence)
             .await?;
+        self.bump_live_topic(LiveTopic::Accounts).await?;
         Ok(map_account_link(model))
     }
 
@@ -4456,6 +4458,7 @@ impl LibraryStore {
         }
         self.bump_taste_inputs(taste_inputs::TasteInputKey::Evidence)
             .await?;
+        self.bump_live_topic(LiveTopic::Accounts).await?;
         Ok(())
     }
 

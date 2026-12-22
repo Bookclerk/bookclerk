@@ -1338,6 +1338,54 @@ async fn shared_account_id_pins_a_members_title(owner_db: LibraryStore, host_db:
         .unwrap());
 }
 
+/// A just-connected account's scan is the job scan-all plans for it, and is
+/// pinned to its own store when another store holds the same id.
+async fn connected_scan_names_one_account(owner_db: LibraryStore, host_db: LibraryStore) {
+    let operator = ConfigActor::Operator {
+        id: "operator".into(),
+    };
+    add_account(&owner_db, PLUGIN, "solo", true).await;
+    add_account(&owner_db, PLUGIN, "off", false).await;
+    let solo = plan_connected_scan(&host_db, PLUGIN, "solo")
+        .await
+        .unwrap()
+        .expect("a connected account is scanned");
+    let all = plan_scan(&host_db, ScanRequester::Operator, None, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        JobKind::Scan.dedup_key(&solo),
+        JobKind::Scan.dedup_key(&all[0]),
+        "the two fold into one job"
+    );
+    for (plugin, account) in [(PLUGIN, "off"), (PLUGIN, "gone"), (OTHER_PLUGIN, "solo")] {
+        assert!(plan_connected_scan(&host_db, plugin, account)
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    // One email at two stores: only the store just connected is scanned.
+    add_account(&owner_db, PLUGIN, "both", true).await;
+    add_account(&owner_db, OTHER_PLUGIN, "both", true).await;
+    assert!(
+        plan_connected_scan(&host_db, PLUGIN, "both")
+            .await
+            .unwrap()
+            .is_none(),
+        "no instance to pin to yet"
+    );
+    let instance = super::instances::create_plugin_instance(&owner_db, &operator, PLUGIN, "")
+        .await
+        .unwrap();
+    let both = plan_connected_scan(&host_db, PLUGIN, "both")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(both.account.as_deref(), Some("both"));
+    assert_eq!(both.plugin_instance_id, Some(instance.id.to_string()));
+}
+
 /// Scan-all leaves a scan-disabled account alone even when another plugin
 /// holds the same id with scanning on, and a pinned scan does not stand in
 /// for the unpinned one.
@@ -1548,6 +1596,22 @@ async fn postgres_scan_all_respects_per_plugin_flags() {
     }
     let (a, b) = postgres_stores().await;
     scan_all_respects_per_plugin_flags(a, b).await;
+}
+
+#[tokio::test]
+async fn sqlite_connected_scan_names_one_account() {
+    let (_dir, a, b) = sqlite_stores().await;
+    connected_scan_names_one_account(a, b).await;
+}
+
+#[tokio::test]
+#[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+async fn postgres_connected_scan_names_one_account() {
+    if !postgres_tests_enabled() {
+        return;
+    }
+    let (a, b) = postgres_stores().await;
+    connected_scan_names_one_account(a, b).await;
 }
 
 #[tokio::test]

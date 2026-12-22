@@ -1676,6 +1676,44 @@ pub fn documented_groups() -> Vec<DocumentedGroup> {
     out
 }
 
+/// Follows up a store sign-in that ended: tells the open pages to re-read
+/// their connections, and scans the account when one was connected.
+///
+/// The scan is admitted in its own task, so the person's sign-in never
+/// waits for the job queue or fails with it; the scheduled scan reaches an
+/// account whose scan could not be queued.
+///
+/// # Arguments
+///
+/// * `state` - The daemon state.
+/// * `connected` - The account the sign-in connected, or `None` when it
+///   connected none.
+fn on_store_sign_in_end(
+    state: &Arc<AppState>,
+    connected: Option<bookclerk_integrations::ConnectedAccount>,
+) {
+    crate::live::poke(bookclerk_control_plane::LiveTopic::Accounts);
+    let Some(account) = connected else {
+        return;
+    };
+    let state = Arc::clone(state);
+    bookclerk_config::task::spawn(async move {
+        let plugin_key = account.plugin_key.as_str();
+        match crate::jobs::enqueue_connected_scan(&state, plugin_key, &account.account_id).await {
+            Ok(Some(crate::jobs::AdmitJob::QueueFull)) => {
+                tracing::warn!(
+                    plugin_key,
+                    "scan of a connected account refused: the job queue is full"
+                );
+            }
+            Ok(admit) => tracing::info!(plugin_key, ?admit, "connected account scan enqueued"),
+            Err(err) => {
+                tracing::warn!(plugin_key, error = %err, "connected account scan enqueue failed");
+            }
+        }
+    });
+}
+
 /// Build the HTTP router (API + optional static UI + SPA portal APIs).
 pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
     // A state a test built without the daemon gets the daemon's hooks here.
@@ -1690,6 +1728,10 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
             Arc::new(move |url: &str| covers.thumb_src(url))
         },
         sign_ins: bookclerk_integrations::SignInRoutes::default(),
+        on_sign_in_end: {
+            let state = Arc::clone(&state);
+            Arc::new(move |connected| on_store_sign_in_end(&state, connected))
+        },
     };
 
     // The document is built from the same route groups the router serves.

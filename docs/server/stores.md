@@ -57,6 +57,20 @@ Commands for the accounts once they are connected:
 | Scan one store | `bookclerk library scan --source <id> [--instance <plugin-instance-id>]` |
 | Acquire one title | `bookclerk library acquire <title-id> [--instance <plugin-instance-id>]` |
 
+### The first scan
+
+Connecting an account, again or for the first time, queues one scan of
+that account alone, so its books appear without waiting for the next
+scheduled scan.
+
+- It is an ordinary scan job, shown on **Status**. No second one is
+  queued while a scan of the same account waits or runs.
+- It downloads nothing itself. Books are downloaded afterwards only if
+  `library.auto_acquire` is on.
+- An account whose scans are turned off is not scanned. That is so for a
+  store that links its accounts with scans off, such as a metadata
+  provider's [lookup account](../plugins/abi.md#lookup-accounts).
+
 ### How a scan reads a library
 
 A scan reads each account's library a page at a time and saves its place

@@ -1424,7 +1424,8 @@ demo).
 4. The host calls `loginComplete({ sessionId })` at once; the guest
    resolves it when the browser flow has given it what it needs (an
    authorization code, say) and returns the account and credentials to
-   seal. The path stops answering a minute after the login's time limit.
+   seal. The host links the account and, unless `scanEnabled` is `false`,
+   queues a [scan of it](../server/stores.md#the-first-scan). The path stops answering a minute after the login's time limit.
 
 Calls run concurrently: `loginRequest` arrives while `loginComplete` is
 still waiting. The default in every SDK fails `loginRequest` with

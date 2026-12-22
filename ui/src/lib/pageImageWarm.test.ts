@@ -131,10 +131,10 @@ describe("warmPageImages", () => {
     vi.mocked(api.portalSources).mockResolvedValue([
       { brand: { logo: "/api/images/store" } },
     ] as unknown as Awaited<ReturnType<typeof api.portalSources>>);
-    vi.mocked(api.portalConnections).mockResolvedValue([
-      { brand: { logo: "/api/images/store" } },
-      {},
-    ] as unknown as Awaited<ReturnType<typeof api.portalConnections>>);
+    vi.mocked(api.portalConnections).mockResolvedValue({
+      connections: [{ brand: { logo: "/api/images/store" } }, {}],
+      signing_in: [],
+    } as unknown as Awaited<ReturnType<typeof api.portalConnections>>);
   });
 
   afterEach(() => {

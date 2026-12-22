@@ -929,6 +929,56 @@ pub async fn plan_scan(
     Ok(out)
 }
 
+/// Plans the scan of a store account someone just connected.
+///
+/// The job names the account exactly. It is pinned to the storefront's
+/// default instance only when another storefront has an account with the
+/// same id (one email used at two stores), so it never scans that one;
+/// otherwise it is the job a scheduled scan plans for the account, and the
+/// two fold into one.
+///
+/// # Arguments
+///
+/// * `store` - The library.
+/// * `plugin_key` - The storefront's PluginKey.
+/// * `account_id` - The store account that was connected.
+///
+/// # Returns
+///
+/// The job, or `None` when there is nothing to scan: the account is gone,
+/// its scans are off (it was disconnected meanwhile), or a pin is needed
+/// and the storefront has no default instance.
+///
+/// # Errors
+///
+/// Returns the read error when a read fails.
+pub async fn plan_connected_scan(
+    store: &LibraryStore,
+    plugin_key: &str,
+    account_id: &str,
+) -> Result<Option<JobPayload>> {
+    let same_id = accounts::Entity::find()
+        .filter(accounts::Column::AccountId.eq(account_id))
+        .all(store.db())
+        .await
+        .map_err(LibraryError::Orm)?;
+    if !same_id
+        .iter()
+        .any(|row| row.plugin_key == plugin_key && row.scan_enabled != 0)
+    {
+        return Ok(None);
+    }
+    let target = ScanTarget {
+        account_id: account_id.to_string(),
+        plugin_key: (same_id.len() > 1).then(|| plugin_key.to_string()),
+    };
+    target_payload(store, &target, &|account| JobPayload {
+        account: account.map(str::to_string),
+        ..Default::default()
+    })
+    .await
+}
+
 /// Plans the acquire jobs one request admits.
 ///
 /// `titles` are title ids (uuid, ASIN, ISBN, product id); each becomes its
