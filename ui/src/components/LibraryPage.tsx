@@ -862,7 +862,7 @@ export function LibraryPage({
   }
 
   async function onSignOut() {
-    await signOut(role);
+    await signOut();
     onLogout();
   }
 

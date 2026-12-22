@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { JoinShell } from "@/components/JoinShell";
 import { Button } from "@/components/ui/button";
+import { SIGN_OUT_FAILED } from "@/lib/api";
 import {
   answerClerkConsent,
   fetchClerkConsent,
@@ -75,8 +76,8 @@ export function ClerkApprovePage({ onSignOut }: ClerkApprovePageProps) {
     setError(null);
     try {
       await onSignOut();
-    } catch (err) {
-      setError(joinErrorMessage(err, "Could not sign out."));
+    } catch {
+      setError(SIGN_OUT_FAILED);
     } finally {
       setBusy(false);
     }
