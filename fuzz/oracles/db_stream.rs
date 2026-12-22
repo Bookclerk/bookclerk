@@ -21,13 +21,17 @@
 //!   an adapter's stream through) fed the same chunks forwards only a
 //!   prefix of the input, and what it forwards, ended with its `Err` frame
 //!   when it failed, decodes to the same reply one push accepts, or fails
-//!   where one push fails.
+//!   where one push fails;
+//! - the frame meter (`ExecuteFrameMeter`, what the host charges a wide
+//!   frame's memory by) fed the same chunks reports the widest frame's
+//!   length exactly, as a walk over the frame headers finds it, and before
+//!   the frame's last chunk is in, and names the frame still arriving.
 
 use bookclerk_plugin_abi::{
     decode_execute_stream, encode_execute_stream, encode_execute_stream_error, DbCapabilities,
-    DbRow, ExecuteReply, ExecuteStreamDecoder, ExecuteStreamFrame, ExecuteStreamLimits,
-    ExecuteStreamRelay, PluginError, PluginErrorCode, FINAL_ERR_ALLOWANCE_BYTES,
-    FIRST_PARTY_MAX_STREAMED_RESULT_BYTES,
+    DbRow, ExecuteFrameMeter, ExecuteReply, ExecuteStreamDecoder, ExecuteStreamFrame,
+    ExecuteStreamLimits, ExecuteStreamRelay, PluginError, PluginErrorCode,
+    FINAL_ERR_ALLOWANCE_BYTES, FIRST_PARTY_MAX_STREAMED_RESULT_BYTES,
 };
 
 /// Largest input worth checking; a frame the wire would carry is far
@@ -162,6 +166,9 @@ pub fn check(data: &[u8]) {
     }
 
     check_relay(stream, limits, chunk, whole.as_ref().ok());
+    if whole.is_ok() {
+        check_meter(stream, limits, chunk);
+    }
 
     match (whole, split) {
         (Ok(whole), Ok(split)) => {
@@ -231,6 +238,50 @@ fn stream_rows(
         }
     }
     Ok((rows, decoder.finish()?))
+}
+
+/// Checks the frame meter on an accepted `stream` fed in `chunk`-byte
+/// pieces: after each piece it has reported exactly the widest frame among
+/// those whose 8-byte header has arrived.
+///
+/// # Arguments
+///
+/// * `stream` - The frame bytes, which one push accepts.
+/// * `limits` - Budget the stream is held to.
+/// * `chunk` - Bytes per push.
+///
+/// # Panics
+///
+/// When the meter reports another length, or reports one late.
+fn check_meter(stream: &[u8], limits: ExecuteStreamLimits, chunk: usize) {
+    // (offset just past the header, frame length) of every frame.
+    let mut frames = Vec::new();
+    let mut at = 0usize;
+    while let Some(words) = stream.get(at + 4..at + 8) {
+        let mut count = [0u8; 4];
+        count.copy_from_slice(words);
+        let len = usize::try_from(u32::from_le_bytes(count)).unwrap_or(0) * 8 + 8;
+        frames.push((at + 8, len));
+        at += len;
+    }
+    let mut meter = ExecuteFrameMeter::new(limits);
+    let mut widest = None;
+    let mut fed = 0usize;
+    for piece in stream.chunks(chunk) {
+        widest = widest.max(meter.push(piece));
+        fed += piece.len();
+        let expected = frames
+            .iter()
+            .filter(|(header_end, _)| *header_end <= fed)
+            .map(|(_, len)| u64::try_from(*len).unwrap_or(u64::MAX))
+            .max();
+        assert_eq!(widest, expected, "widest frame after {fed} bytes");
+        let open = frames
+            .iter()
+            .find(|(header_end, len)| *header_end <= fed && header_end - 8 + len > fed)
+            .map(|(_, len)| u64::try_from(*len).unwrap_or(u64::MAX));
+        assert_eq!(meter.open_frame(), open, "open frame after {fed} bytes");
+    }
 }
 
 /// Checks the relay against one push: fed `stream` in `chunk`-byte pieces,

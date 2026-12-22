@@ -5,6 +5,9 @@ use thiserror::Error;
 /// Result alias for [`PluginError`].
 pub type Result<T> = std::result::Result<T, PluginError>;
 
+/// A guest error's structured detail object (`PluginError.details`).
+pub type ErrorDetails = serde_json::Map<String, serde_json::Value>;
+
 /// Failures from discovery, RPC, consent, or plugin adapters.
 #[derive(Debug, Error)]
 pub enum PluginError {
@@ -25,8 +28,13 @@ pub enum PluginError {
     NotFound(String),
     /// Backend or plugin transport is temporarily unreachable; retry the same
     /// idempotency key when the caller still holds consume-once material.
-    #[error("unavailable: {0}")]
-    Unavailable(String),
+    #[error("unavailable: {message}")]
+    Unavailable {
+        /// Operator-facing explanation.
+        message: String,
+        /// The guest's structured detail object, when it sent one.
+        details: Option<ErrorDetails>,
+    },
     /// Filesystem or process I/O failure.
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
@@ -50,6 +58,9 @@ pub enum PluginError {
         message: String,
         /// How long the backend asked to be left alone, when it said.
         retry_after: Option<std::time::Duration>,
+        /// The guest's structured detail object as it came
+        /// (`retryAfterMs` included), when it sent one.
+        details: Option<ErrorDetails>,
     },
     /// A single-keeper storefront refused an expired sign-in it was told
     /// another install keeps (ABI `unauthorized`, `details.reason =
@@ -66,7 +77,7 @@ pub enum PluginError {
         /// The guest's structured detail object (`PluginError.details`), kept
         /// so a binding guest receives what the adapter produced; `None`
         /// when the error carried none.
-        details: Option<serde_json::Map<String, serde_json::Value>>,
+        details: Option<ErrorDetails>,
     },
 }
 
@@ -94,7 +105,10 @@ impl PluginError {
     /// Builds a structured unavailable error (lost RPC, timeout, incomplete reply).
     #[must_use]
     pub fn unavailable(msg: impl Into<String>) -> Self {
-        Self::Unavailable(msg.into())
+        Self::Unavailable {
+            message: msg.into(),
+            details: None,
+        }
     }
 
     /// Instance id, plugin key, or alias cannot select exactly one instance.
@@ -133,12 +147,15 @@ impl PluginError {
     ///
     /// # Returns
     ///
-    /// [`Self::Unavailable`] for `unavailable` (which carries no details),
-    /// otherwise [`Self::Abi`] with the wire code, message and details.
+    /// [`Self::Unavailable`] for `unavailable`, otherwise [`Self::Abi`] with
+    /// the wire code; both keep the message and details.
     #[must_use]
     pub fn from_abi_error(err: bookclerk_plugin_abi::PluginError) -> Self {
         if err.code == bookclerk_plugin_abi::PluginErrorCode::Unavailable {
-            return Self::unavailable(err.message);
+            return Self::Unavailable {
+                message: err.message,
+                details: err.details,
+            };
         }
         Self::Abi {
             code: err.wire_str().to_string(),
@@ -155,7 +172,7 @@ impl PluginError {
     #[must_use]
     pub fn is_ambiguous_transport(&self) -> bool {
         match self {
-            Self::Unavailable(_) => true,
+            Self::Unavailable { .. } => true,
             Self::Io(err) => matches!(
                 err.kind(),
                 std::io::ErrorKind::ConnectionReset
@@ -181,6 +198,7 @@ impl From<PluginError> for bookclerk_integrations::IntegrationError {
             PluginError::RateLimited {
                 message,
                 retry_after,
+                details: _,
             } => bookclerk_integrations::IntegrationError::RateLimited {
                 message,
                 retry_after,

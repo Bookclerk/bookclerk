@@ -344,7 +344,9 @@ The others check:
   launcher forwards an adapter's stream through) fed the same chunks
   forwards only whole frames, a prefix of its input, and what it
   forwards, ended with its `err` frame when it failed, decodes to what one
-  push decodes, or fails where it fails. The host's binding path reads
+  push decodes, or fails where it fails. A frame meter (`ExecuteFrameMeter`,
+  which charges a wide frame before the rest of it is read) fed the same
+  chunks reports the lengths of the frames the decoder takes. The host's binding path reads
   the stream with `DbStream::frames` and checks each frame with
   `GuestReadRelay`, which is the `guest_read_relay` target. The shared oracle is
   `fuzz/oracles/db_stream.rs`, replayed from `bookclerk-plugin-abi`. The
@@ -1171,7 +1173,8 @@ The others check:
 - **`guest_read_relay`**: a binding read's frames, fed in chunks of any
   size through the streaming decoder and `GuestReadRelay`, are accepted
   exactly when decoding the whole stream and validating and unwrapping
-  it inline accepts it, and give the same guest reply; where a clean
+  it inline accepts it, under small and large byte budgets alike, and give the same
+  guest reply; where a clean
   stream is refused both report the same code, except that the relay may
   report a conflicting prior receipt first. The shared oracle is
   `fuzz/oracles/guest_read_relay.rs`, replayed from `bookclerk-library-schema`.

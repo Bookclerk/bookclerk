@@ -24,7 +24,9 @@
 //!   no binding can take every slot. A call's request bytes are charged when
 //!   it enters the waiting room, so waiting work counts against the byte
 //!   budget too, and a streamed call waits for its stream before it takes a
-//!   lane, so it never holds a lane another call could run on.
+//!   lane, so it never holds a lane another call could run on. An open
+//!   stream's wide frames are charged by their size as they arrive
+//!   ([`StreamSlots::widen`]).
 //! - [`Ingress::Handle`] and [`Ingress::ViewOpen`]: batches on an open read
 //!   view or staged unit, and view opens, on lanes, waiting rooms and (for
 //!   batches) request bytes of their own (an open can wait in the guest for
@@ -40,6 +42,8 @@
 //! [`VatStop`] signal the vat watches beside its queue.
 
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -80,13 +84,52 @@ pub(crate) const DB_REQUEST_BYTES: usize = 64 * 1024 * 1024;
 /// Database streams one vat has open at once, from the call that opens one
 /// until its reader is dropped.
 ///
-/// An open stream holds at most a few windows of
-/// [`bookclerk_plugin_abi::DB_STREAM_WINDOW_BYTES`] in host memory (the
-/// pull in flight, the frames the reader has not taken and the frame it is
-/// decoding), so this is also the vat's aggregate stream memory budget:
-/// about [`DB_STREAM_LANES`] × 1.5 MiB. A stream holds no call lane once it
-/// is open, so streams never keep other calls from running.
+/// While its frames fit one window
+/// ([`bookclerk_plugin_abi::DB_STREAM_WINDOW_BYTES`]), an open stream holds
+/// at most a few windows in host memory (the pull in flight, the frames the
+/// reader has not taken and the frame it is decoding), so for ordinary rows
+/// the vat's streams hold about [`DB_STREAM_LANES`] × 1.5 MiB. A frame wider
+/// than that, one row with a large value, is charged to
+/// [`DB_WIDE_FRAME_BYTES`] on top. A stream holds no call lane once it is
+/// open, so streams never keep other calls from running.
 pub(crate) const DB_STREAM_LANES: usize = 16;
+
+/// Bytes of host memory reckoned for each byte of a wide frame while it is
+/// read: the receive buffer (twice the frame while it grows), the decoded
+/// message, and the row's values as the decoder and its reader hold them.
+pub(crate) const DB_WIDE_FRAME_COPIES: usize = 8;
+
+/// Bytes of host memory reckoned for each byte of a wide frame once it is
+/// in, until its reader is done with it: the row's values, or the encoded
+/// frame a relay passes on, in a buffer up to twice its size. The receive
+/// buffers give a wide frame's memory back as soon as it is decoded.
+pub(crate) const DB_HELD_FRAME_COPIES: usize = 3;
+
+/// Most bytes one frame is charged: what the widest frame costs under the
+/// smallest streamed budget an adapter may advertise
+/// ([`bookclerk_plugin_abi::HOST_MIN_STREAMED_RESULT_BYTES`], 16 MiB and
+/// its framing). A wider one (a row past 18 MiB, under a larger budget) is
+/// charged this much rather than refused.
+pub(crate) const DB_WIDE_FRAME_MAX_CHARGE: usize = 146 * 1024 * 1024;
+
+/// Bytes the wide frames of one binding's open streams may be charged at
+/// once: one of the widest being read while two streams hold theirs, so a
+/// plugin can read a stream of large rows inside its loop over another.
+pub(crate) const DB_BINDING_WIDE_FRAME_BYTES: usize = 256 * 1024 * 1024;
+
+/// Bytes the wide frames of all of a vat's open streams may be charged at
+/// once: one binding's share and one more of the widest frames, so a binding
+/// holding its whole share never keeps another from reading.
+pub(crate) const DB_WIDE_FRAME_BYTES: usize =
+    DB_BINDING_WIDE_FRAME_BYTES + DB_WIDE_FRAME_MAX_CHARGE;
+
+/// Longest a stream waits for its wide frame's charge.
+///
+/// The streams that hold the budget may be waiting for this one: a plugin
+/// that reads it inside loops over them. Past this wait the read fails with
+/// `unavailable`, which names the cause, instead of standing still until
+/// the deadline.
+pub(crate) const DB_WIDE_FRAME_WAIT: Duration = Duration::from_secs(30);
 
 /// Numerator of the share of [`DB_CALL_LANES`], [`DB_CALL_QUEUE`],
 /// [`DB_REQUEST_BYTES`] and [`DB_STREAM_LANES`] one binding may hold.
@@ -202,15 +245,126 @@ pub(crate) struct Admission {
     /// [`Self::take_stream_slots`] hands to the open stream so they outlive
     /// the call that opened it.
     stream: Vec<OwnedSemaphorePermit>,
+    /// Where a streamed call's wide frames are charged (none for any other
+    /// call).
+    wide: Option<WideFrameBudget>,
 }
 
-/// The stream slots of one open database stream: held for as long as its
-/// reader exists, so [`DB_STREAM_LANES`] bounds how many streams one vat
-/// has open, and so how much stream memory it holds.
+/// The byte budgets a stream's wide frames are charged to.
+#[derive(Clone)]
+struct WideFrameBudget {
+    /// The binding's share ([`DB_BINDING_WIDE_FRAME_BYTES`]).
+    binding: Arc<Semaphore>,
+    /// The whole vat's budget ([`DB_WIDE_FRAME_BYTES`]).
+    vat: Arc<Semaphore>,
+}
+
+/// The slots of one open database stream: held for as long as its reader
+/// exists, so [`DB_STREAM_LANES`] bounds how many streams one vat has open,
+/// and [`DB_WIDE_FRAME_BYTES`] what their wide frames hold.
 #[must_use = "dropping the slots frees them"]
 pub(crate) struct StreamSlots {
-    /// The permits.
+    /// The stream permits.
     _permits: Vec<OwnedSemaphorePermit>,
+    /// Where wide frames are charged.
+    wide: Option<WideFrameBudget>,
+    /// Length of the last wide frame, the one `held` is for.
+    frame: usize,
+    /// The charge held for the last wide frame.
+    held: WideFrameCharge,
+}
+
+/// Bytes charged for a stream's wide frames.
+#[derive(Default)]
+pub(crate) struct WideFrameCharge {
+    /// Bytes each permit stands for.
+    bytes: usize,
+    /// The permits of the binding's share and the vat's budget.
+    permits: Vec<OwnedSemaphorePermit>,
+}
+
+/// A wait for a [`WideFrameCharge`].
+pub(crate) type WideFrameWait =
+    Pin<Box<dyn Future<Output = Result<WideFrameCharge, PluginError>> + Send>>;
+
+/// What a frame of `len` bytes is charged at `copies` bytes for each.
+fn frame_charge(len: usize, copies: usize) -> usize {
+    len.saturating_mul(copies).min(DB_WIDE_FRAME_MAX_CHARGE)
+}
+
+impl StreamSlots {
+    /// Starts charging a frame of `frame_len` bytes, before the rest of it
+    /// is read.
+    ///
+    /// A frame within one window is covered by the stream's slot. The charge
+    /// for the frame before is lowered to what its row takes, and given up
+    /// when the wait is first polled: only then has the reader come back for
+    /// more, so it is done with that row. A stream that waits so holds
+    /// nothing, and two streams that both read a wide frame never wait for
+    /// each other.
+    ///
+    /// # Returns
+    ///
+    /// The wait to finish before reading on, whose result goes to
+    /// [`Self::hold`], or `None` when nothing more need be charged. It fails
+    /// with `unavailable` once the vat has stopped or after
+    /// [`DB_WIDE_FRAME_WAIT`].
+    pub(crate) fn widen(&mut self, frame_len: u64) -> Option<WideFrameWait> {
+        if frame_len <= u64::from(bookclerk_plugin_abi::DB_STREAM_WINDOW_BYTES) {
+            return None;
+        }
+        // The frame before has ended, or this one's header could not follow.
+        self.settle();
+        self.frame = usize::try_from(frame_len).unwrap_or(usize::MAX);
+        let bytes = frame_charge(self.frame, DB_WIDE_FRAME_COPIES);
+        if bytes <= self.held.bytes {
+            return None;
+        }
+        let budget = self.wide.clone()?;
+        let previous = std::mem::take(&mut self.held);
+        Some(Box::pin(async move {
+            drop(previous);
+            // The binding's share first, so a binding at its share holds
+            // nothing of the vat's budget while it waits.
+            let charge = async {
+                let binding = acquire(&budget.binding, bytes).await?;
+                let vat = acquire(&budget.vat, bytes).await?;
+                Ok(WideFrameCharge {
+                    bytes,
+                    permits: vec![binding, vat],
+                })
+            };
+            tokio::time::timeout(DB_WIDE_FRAME_WAIT, charge)
+                .await
+                .unwrap_or_else(|_| {
+                    Err(PluginError::unavailable(
+                        "other open streams hold too many large rows; finish or close them first",
+                    ))
+                })
+        }))
+    }
+
+    /// Keeps a finished charge until the frame is in ([`Self::settle`]) or
+    /// the stream ends.
+    pub(crate) fn hold(&mut self, charge: WideFrameCharge) {
+        self.held = charge;
+    }
+
+    /// Lowers the charge to what the last wide frame still takes once no
+    /// wide frame is being read.
+    ///
+    /// The frame's last bytes are decoded right after this, in the same
+    /// poll, so that short peak is not covered.
+    pub(crate) fn settle(&mut self) {
+        let keep = frame_charge(self.frame, DB_HELD_FRAME_COPIES);
+        let Some(excess) = self.held.bytes.checked_sub(keep).filter(|n| *n > 0) else {
+            return;
+        };
+        for permit in &mut self.held.permits {
+            drop(permit.split(excess));
+        }
+        self.held.bytes = keep;
+    }
 }
 
 impl Admission {
@@ -219,6 +373,9 @@ impl Admission {
     pub(crate) fn take_stream_slots(&mut self) -> StreamSlots {
         StreamSlots {
             _permits: std::mem::take(&mut self.stream),
+            wide: self.wide.take(),
+            frame: 0,
+            held: WideFrameCharge::default(),
         }
     }
 }
@@ -237,6 +394,7 @@ impl VatAdmission {
                     && empty(&share.lanes)
                     && full(&share.bytes, binding_share(DB_REQUEST_BYTES))
                     && full(&share.streams, binding_share(DB_STREAM_LANES))
+                    && full(&share.wide_frames, DB_BINDING_WIDE_FRAME_BYTES)
             }),
             Err(_) => false,
         };
@@ -247,6 +405,7 @@ impl VatAdmission {
             && empty(&self.db)
             && full(&self.request_bytes, DB_REQUEST_BYTES)
             && full(&self.streams, DB_STREAM_LANES)
+            && full(&self.wide_frames, DB_WIDE_FRAME_BYTES)
             && full(&self.handles.lanes, DB_HANDLE_LANES)
             && empty(&self.handles)
             && full(&self.handle_bytes, DB_HANDLE_REQUEST_BYTES)
@@ -267,6 +426,7 @@ impl Admission {
         Self {
             _permits: Vec::new(),
             stream: Vec::new(),
+            wide: None,
         }
     }
 }
@@ -318,6 +478,8 @@ struct BindingShare {
     bytes: Arc<Semaphore>,
     /// The binding's share of streamed calls.
     streams: Arc<Semaphore>,
+    /// The binding's share of wide-frame bytes.
+    wide_frames: Arc<Semaphore>,
 }
 
 impl BindingShare {
@@ -327,6 +489,7 @@ impl BindingShare {
             lanes: Lanes::new(binding_share(DB_CALL_LANES), binding_share(DB_CALL_QUEUE)),
             bytes: Arc::new(Semaphore::new(binding_share(DB_REQUEST_BYTES))),
             streams: Arc::new(Semaphore::new(binding_share(DB_STREAM_LANES))),
+            wide_frames: Arc::new(Semaphore::new(DB_BINDING_WIDE_FRAME_BYTES)),
         }
     }
 
@@ -335,6 +498,7 @@ impl BindingShare {
         self.lanes.lanes.close();
         self.bytes.close();
         self.streams.close();
+        self.wide_frames.close();
     }
 }
 
@@ -352,6 +516,8 @@ pub(crate) struct VatAdmission {
     request_bytes: Arc<Semaphore>,
     /// Streamed calls collecting replies.
     streams: Arc<Semaphore>,
+    /// Bytes charged for the wide frames of open streams.
+    wide_frames: Arc<Semaphore>,
     /// Handle-batch lanes and their waiting room.
     handles: Lanes,
     /// Request bytes held by handle batches.
@@ -383,6 +549,7 @@ impl VatAdmission {
             bindings: Mutex::new(HashMap::new()),
             request_bytes: Arc::new(Semaphore::new(DB_REQUEST_BYTES)),
             streams: Arc::new(Semaphore::new(DB_STREAM_LANES)),
+            wide_frames: Arc::new(Semaphore::new(DB_WIDE_FRAME_BYTES)),
             handles: Lanes::new(DB_HANDLE_LANES, DB_HANDLE_QUEUE),
             handle_bytes: Arc::new(Semaphore::new(DB_HANDLE_REQUEST_BYTES)),
             view_opens: Lanes::new(DB_VIEW_OPEN_LANES, DB_VIEW_OPEN_QUEUE),
@@ -416,6 +583,7 @@ impl VatAdmission {
         self.db.lanes.close();
         self.request_bytes.close();
         self.streams.close();
+        self.wide_frames.close();
         self.handles.lanes.close();
         self.handle_bytes.close();
         self.view_opens.lanes.close();
@@ -504,6 +672,10 @@ impl VatAdmission {
                     request_bytes,
                     DB_REQUEST_BYTES,
                 )?);
+                let wide = streamed.then(|| WideFrameBudget {
+                    binding: Arc::clone(&share.wide_frames),
+                    vat: Arc::clone(&self.wide_frames),
+                });
                 let acquire = async move {
                     // A streamed call waits for its stream before it takes a
                     // lane, so it never holds a lane while streams are full.
@@ -521,6 +693,7 @@ impl VatAdmission {
                     // The two stream permits follow the two byte permits.
                     admission.stream = admission._permits.drain(2..4).collect();
                 }
+                admission.wide = wide;
                 Ok(admission)
             }
             Ingress::Handle {
@@ -651,6 +824,7 @@ where
     Ok(Admission {
         _permits: permits,
         stream: Vec::new(),
+        wide: None,
     })
 }
 

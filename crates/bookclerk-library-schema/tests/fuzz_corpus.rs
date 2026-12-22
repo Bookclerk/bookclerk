@@ -74,7 +74,8 @@ fn fuzz_corpus_guest_read_relay_agrees_with_the_inline_path() {
 /// Builds the `guest_read_relay` seeds from the encoder: accepted reads,
 /// a matching, a conflicting, a malformed and a doubled prior receipt, a
 /// row past the cap, a cell
-/// past the cap, a wrong echo and a short reply. `UPDATE_FUZZ_SEEDS=1`
+/// past the cap, a statement and a reply past their byte budgets, a wrong
+/// echo and a short reply. `UPDATE_FUZZ_SEEDS=1`
 /// rewrites them; otherwise they must be current.
 #[test]
 fn guest_read_relay_seeds_are_current() {
@@ -156,6 +157,26 @@ fn guest_read_relay_seeds_are_current() {
         ),
         ("row_cap", 3, reply(None, &[&["a", "b"]], "op-read")),
         ("cell_cap", 0, reply(None, &[&[long.as_str()]], "op-read")),
+        // Past the statement's byte budget, inside the frame decoder's.
+        (
+            "byte_budget",
+            0,
+            reply(None, &[["xxxxxxxxxxxxxxxx"; 40].as_slice()], "op-read"),
+        ),
+        // Each statement within its budget, the reply past its own.
+        (
+            "reply_budget",
+            2,
+            reply(
+                None,
+                &[
+                    ["xxxxxxxx"; 13].as_slice(),
+                    ["xxxxxxxx"; 13].as_slice(),
+                    ["xxxxxxxx"; 13].as_slice(),
+                ],
+                "op-read",
+            ),
+        ),
         ("wrong_echo", 0, reply(None, &[&["a"]], "op-other")),
         ("short", 1, reply(None, &[&["a"]], "op-read")),
     ];

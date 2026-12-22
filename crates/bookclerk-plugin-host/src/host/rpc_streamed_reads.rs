@@ -11,7 +11,9 @@
 use bookclerk_library::{LibraryStore, NewBook};
 use sea_orm::{ConnectionTrait, Value};
 
-use super::database::{open_library_store, DatabaseRegistry, ExternalDatabase};
+use super::database::{
+    capture_adapter_calls, open_library_store, AdapterMethod, DatabaseRegistry, ExternalDatabase,
+};
 use super::rpc_proxy_like::{
     approve_guest, guest_config, missing_guest, stage_first_party_guest, StagedGuest,
 };
@@ -89,10 +91,12 @@ async fn oversized_enriched_page_reads_whole_through_sqlite_guest() {
     let store = open_store(&staged).await;
     seed_wide_books(&store).await;
 
-    let page = store
-        .acquire_titles_page(Some("stream-account"), None, u64::from(BOOKS))
-        .await
-        .unwrap_or_else(|err| panic!("oversized page must stream through the guest: {err}"));
+    let (page, calls) = capture_adapter_calls(|| {
+        store.acquire_titles_page(Some("stream-account"), None, u64::from(BOOKS))
+    })
+    .await;
+    let page =
+        page.unwrap_or_else(|err| panic!("oversized page must stream through the guest: {err}"));
     assert_eq!(page.titles.len(), BOOKS as usize);
     assert!(
         page.titles
@@ -100,5 +104,36 @@ async fn oversized_enriched_page_reads_whole_through_sqlite_guest() {
             .all(|title| title.title.starts_with("Wide ")
                 && title.authors.as_deref().map(str::len) == Some(WIDE_TEXT_BYTES)),
         "every seeded title is on the page, whole"
+    );
+    // The answer alone would also come out of a reader that shrinks its
+    // page until each part fits an inline reply, so hold the reads
+    // themselves to the streamed method and to one full page.
+    let summary: Vec<_> = calls
+        .iter()
+        .map(|call| {
+            (
+                call.method,
+                call.rows,
+                call.sql.chars().take(120).collect::<String>(),
+            )
+        })
+        .collect();
+    assert!(!calls.is_empty(), "the page was read through the proxy");
+    assert!(
+        calls
+            .iter()
+            .all(|call| call.method == AdapterMethod::Streamed && call.rows.is_some()),
+        "every read of the page streams and none is refused: {summary:#?}"
+    );
+    let full_pages = calls
+        .iter()
+        .filter(|call| {
+            call.rows == usize::try_from(BOOKS).ok() && call.sql.contains("store_listings")
+        })
+        .count();
+    let mut seen = std::collections::HashSet::new();
+    assert!(
+        full_pages >= 1 && calls.iter().all(|call| seen.insert(call.sql.as_str())),
+        "the listings come in one read of the whole page: {summary:#?}"
     );
 }

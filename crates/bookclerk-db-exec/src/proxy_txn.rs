@@ -91,6 +91,10 @@ pub struct ExecBudget {
     /// time instead of returning them, for a streamed read (crosses
     /// `spawn_blocking`; taken by the first query that sees it).
     row_pages: Mutex<Option<RowPageSender>>,
+    /// Watches the reader of the last page sink set here, also after a proxy
+    /// has taken the sink ([`Self::streamed_reader_gone`]). Weak, so it never
+    /// keeps the page channel open.
+    row_page_reader: Mutex<Option<tokio::sync::mpsc::WeakSender<Vec<sea_orm::ProxyRow>>>>,
 }
 
 /// The sending half an engine proxy hands a streamed read's row pages to
@@ -147,6 +151,7 @@ impl ExecBudget {
             positional_columns: Mutex::new(None),
             cancel,
             row_pages: Mutex::new(None),
+            row_page_reader: Mutex::new(None),
         })
     }
 
@@ -161,6 +166,38 @@ impl ExecBudget {
     pub fn deadline_expired(&self) -> bool {
         let dl = self.deadline_unix_ms.load(Ordering::SeqCst);
         dl > 0 && unix_now_ms() >= dl
+    }
+
+    /// True when the running statement's result has nowhere to go or no time
+    /// left: the deadline has elapsed, or the streamed read it feeds was
+    /// dropped. An engine's progress handler stops the statement on it.
+    #[must_use]
+    pub fn interrupted(&self) -> bool {
+        self.deadline_expired() || self.streamed_reader_gone()
+    }
+
+    /// True while a query still holds the page sink
+    /// ([`Self::set_row_pages`]) of a streamed read that was dropped.
+    ///
+    /// `false` again once that query has ended and let go of the sink, so a
+    /// later statement of the request (its `ROLLBACK`) is not stopped.
+    #[must_use]
+    pub fn streamed_reader_gone(&self) -> bool {
+        // A sink no query has taken stops nothing.
+        if self
+            .row_pages
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+        {
+            return false;
+        }
+        self.row_page_reader
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(tokio::sync::mpsc::WeakSender::upgrade)
+            .is_some_and(|sender| sender.is_closed())
     }
 
     /// True when the owning session's host cancel flag is raised.
@@ -249,6 +286,10 @@ impl ExecBudget {
     /// page at a time, and to return none itself. A proxy that cannot
     /// leaves it unset and returns its rows as usual.
     pub fn set_row_pages(&self, pages: RowPageSender) {
+        *self
+            .row_page_reader
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(pages.downgrade());
         *self.row_pages.lock().unwrap_or_else(|e| e.into_inner()) = Some(pages);
     }
 

@@ -13,7 +13,7 @@
 use bookclerk_plugin_abi::{
     DbCapabilities, DbColumn, DbResultSelection, DbRow, DbTiming, ExecuteFrames, ExecuteRequest,
     ExecuteStream, ExecuteStreamFrame, ExecuteStreamWriter, GuestSqlPolicy, LimitExceeded,
-    PluginError,
+    PluginError, ReplySizeMeter,
 };
 
 use super::guest_receipt::{
@@ -59,11 +59,9 @@ pub struct GuestReadRelay {
     caps: DbCapabilities,
     /// Where the relay stands.
     state: RelayState,
-    /// Encoded bytes the open statement's rows take at least
-    /// ([`row_encoded_lower_bound`]).
-    statement_bytes: u64,
-    /// Encoded bytes every row so far takes at least, all statements.
-    reply_bytes: u64,
+    /// Encoded size of the adapter's reply so far, the prior-receipt select
+    /// included, as the inline path measures it.
+    size: ReplySizeMeter,
 }
 
 /// Progress of a [`GuestReadRelay`].
@@ -95,13 +93,13 @@ impl GuestReadRelay {
     /// whose hash is `guest_hash`, against `caps`.
     #[must_use]
     pub fn new(wrapped: ExecuteRequest, guest_hash: String, caps: DbCapabilities) -> Self {
+        let size = ReplySizeMeter::new(&wrapped.operation_id);
         Self {
             wrapped,
             guest_hash,
             caps,
             state: RelayState::Head,
-            statement_bytes: 0,
-            reply_bytes: 0,
+            size,
         }
     }
 
@@ -119,7 +117,8 @@ impl GuestReadRelay {
     /// The adapter's own error for an `Err` frame; `unavailable` for a
     /// frame out of order, a missing echo, a wrong statement count or a
     /// shape the request's selection forbids; `limit_exceeded` for a row or
-    /// cell cap; `conflict` for a prior receipt under another hash.
+    /// cell cap or the byte budget; `conflict` for a prior receipt under
+    /// another hash.
     pub fn push(&mut self, frame: ExecuteStreamFrame) -> Result<Vec<RelayedFrame>, PluginError> {
         let state = std::mem::replace(&mut self.state, RelayState::Done);
         match (state, frame) {
@@ -163,7 +162,8 @@ impl GuestReadRelay {
                     index: 0, columns, ..
                 },
             ) => {
-                self.statement_bytes = 0;
+                self.size.statement(&columns);
+                self.check_size()?;
                 self.state = RelayState::Prior {
                     rows,
                     columns: Some(columns),
@@ -232,7 +232,8 @@ impl GuestReadRelay {
                 rows_affected,
             } if usize::try_from(got).ok() == Some(index) && index < total => {
                 self.check_columns(index, &columns)?;
-                self.statement_bytes = 0;
+                self.size.statement(&columns);
+                self.check_size()?;
                 self.state = RelayState::Guest { index, rows: 0 };
                 Ok(vec![RelayedFrame::Statement {
                     index: u32::try_from(index - WRAP_PREFIX).unwrap_or(u32::MAX),
@@ -241,6 +242,8 @@ impl GuestReadRelay {
                 }])
             }
             ExecuteStreamFrame::End(timing) if index == total => {
+                self.size.end(&timing);
+                self.check_size()?;
                 self.state = RelayState::Done;
                 Ok(vec![RelayedFrame::End(timing)])
             }
@@ -289,7 +292,8 @@ impl GuestReadRelay {
     /// # Errors
     ///
     /// `unavailable` for rows on a statement that returns none;
-    /// `limit_exceeded` for `maxResultRows` or `maxCellBytes`.
+    /// `limit_exceeded` for `maxResultRows`, `maxCellBytes` or
+    /// `maxStreamedResultBytes`.
     fn check_rows(&mut self, index: usize, seen: usize, more: &[DbRow]) -> Result<(), PluginError> {
         if !returns_rows(&self.wrapped, index) {
             return Err(unavailable(format!(
@@ -324,23 +328,23 @@ impl GuestReadRelay {
                 }
             }
         }
-        // The inline path measures the encoded statement and reply exactly,
-        // which takes the whole result; a relay holds rows only until it
-        // forwards them, so it counts a lower bound of their encoded size
-        // instead. It never refuses a reply the inline path accepts, and it
-        // refuses a result that passes the budget by more than its framing
-        // (the frame decoder alone allows framing slack past the budget).
-        let added = more
-            .iter()
-            .map(row_encoded_lower_bound)
-            .fold(0u64, u64::saturating_add);
-        self.statement_bytes = self.statement_bytes.saturating_add(added);
-        self.reply_bytes = self.reply_bytes.saturating_add(added);
+        self.size.rows(more);
+        self.check_size()
+    }
+
+    /// Checks the encoded size of the open statement and of the whole reply
+    /// so far against the byte budgets: exactly the sizes the inline path
+    /// measures, so both accept the same replies.
+    ///
+    /// # Errors
+    ///
+    /// `limit_exceeded` for `maxStreamedResultBytes`.
+    fn check_size(&self) -> Result<(), PluginError> {
         for (cap, used) in [
-            (u64::from(self.caps.max_result_bytes), self.statement_bytes),
+            (u64::from(self.caps.max_result_bytes), self.size.statement_bytes()),
             (
                 u64::from(self.caps.max_atomic_result_bytes),
-                self.reply_bytes,
+                self.size.reply_bytes(),
             ),
         ] {
             if cap > 0 && used > cap {
@@ -353,21 +357,6 @@ impl GuestReadRelay {
         }
         Ok(())
     }
-}
-
-/// Encoded bytes a result row takes at least: each text or blob cell's
-/// payload plus the row's and each cell's framing words (a pointer and a
-/// list tag per row, two data words per cell). The encoded result is never
-/// smaller.
-fn row_encoded_lower_bound(row: &DbRow) -> u64 {
-    /// Row framing: its pointer in the `rows` list and its `values` tag.
-    const ROW_FRAMING: u64 = 16;
-    /// Cell framing: a `DbValue`'s two data words.
-    const CELL_FRAMING: u64 = 16;
-    row.values.iter().fold(ROW_FRAMING, |sum, cell| {
-        let payload = u64::try_from(db_value_cell_len(cell)).unwrap_or(u64::MAX);
-        sum.saturating_add(CELL_FRAMING).saturating_add(payload)
-    })
 }
 
 /// True when wrapped statement `index` of `req` selects rows.

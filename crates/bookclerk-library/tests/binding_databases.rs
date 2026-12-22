@@ -1792,3 +1792,93 @@ async fn binding_execute_many_applies_once_and_refuses_bad_sets() {
         .expect_err("a SELECT takes no sets");
     assert_eq!(err.code, PluginErrorCode::InvalidParams, "{err:?}");
 }
+
+/// Runs one gated execute-many insert of `sets` straight on the executor,
+/// as the receipt wrap spells it but without the wrap around it.
+///
+/// Returns the rows it reports as inserted.
+async fn run_gated(db: &DatabaseConnection, insert: &str, sets: Vec<Vec<DbValue>>) -> u64 {
+    let mut write = stmt(
+        &format!(
+            "{insert} SELECT ?, ? WHERE {}",
+            bookclerk_db_exec::GUEST_RECEIPT_WRITE_GATE
+        ),
+        vec![],
+    );
+    write.result_selection = DbResultSelection::AffectedRows;
+    write.parameter_sets = sets;
+    let request = req("gated", vec![write]);
+    let mut env = bookclerk_plugin_abi::sql_host_bookkeeping_type_env();
+    env.merge(
+        &bookclerk_db_exec::load_sql_type_env(db)
+            .await
+            .expect("load binding catalog"),
+    );
+    let proofs =
+        bookclerk_plugin_abi::typecheck_execute_request_proofs(&request, &env).expect("typechecks");
+    let envelope = bookclerk_plugin_abi::CanonicalExecuteRequest::from_desugared(request)
+        .bind_proofs(proofs)
+        .expect("proofs");
+    let reply = bookclerk_db_exec::execute_typed_envelope(
+        bookclerk_db_exec::PhysicalEngine::sqlite(),
+        db,
+        &envelope,
+        "sqlite_txn",
+        bookclerk_db_exec::ExecCaps::from_capabilities(&DbCapabilities::advertised_sqlite()),
+        bookclerk_db_exec::AtomicSession::from_deadline(None),
+    )
+    .await
+    .expect("gated insert");
+    reply.statements[0].rows_affected
+}
+
+/// The receipt gate of a bulk insert is asked once and means what it means
+/// per set: an operation that has its receipt inserts nothing, one that has
+/// none inserts every row (skipping conflicts under `OR IGNORE`), and sets
+/// that ask about different operations are each gated on their own.
+#[tokio::test]
+async fn binding_bulk_inserts_keep_the_receipt_gate() {
+    let db = binding_db().await;
+    apply_plugin_tables(
+        &db,
+        &["CREATE TABLE IF NOT EXISTS seen (id INTEGER PRIMARY KEY, title TEXT)"],
+    )
+    .await;
+    db.execute_unprepared(
+        "INSERT INTO bookclerk_receipts (operation_id, operation_kind, request_hash, status, \
+         payload, created_at, expires_at) VALUES ('done', 'guestTyped', 'h', 'ok', '{}', \
+         '2026-01-01T00:00:00Z', '2999-01-01T00:00:00Z')",
+    )
+    .await
+    .expect("receipt");
+    let set = |id: i64, op: &str| {
+        vec![
+            DbValue::Int64(id),
+            DbValue::Text(format!("t{id}")),
+            DbValue::Text(op.into()),
+        ]
+    };
+    let plain = "INSERT INTO seen (id, title)";
+    let ignore = "INSERT OR IGNORE INTO seen (id, title)";
+    assert_eq!(
+        run_gated(&db, plain, vec![set(1, "done"), set(2, "done")]).await,
+        0
+    );
+    assert_eq!(
+        run_gated(&db, plain, vec![set(1, "new"), set(2, "new")]).await,
+        2
+    );
+    assert_eq!(
+        run_gated(
+            &db,
+            ignore,
+            vec![set(2, "new"), set(3, "new"), set(3, "new")]
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        run_gated(&db, plain, vec![set(4, "done"), set(5, "new")]).await,
+        1
+    );
+}

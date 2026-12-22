@@ -456,6 +456,12 @@ fn take_dispatch_page_fault() -> bool {
     })
 }
 
+/// Pauses between the tries to read back a delivery just claimed.
+const CLAIM_READ_BACK_PAUSES: [std::time::Duration; 2] = [
+    std::time::Duration::from_millis(50),
+    std::time::Duration::from_millis(250),
+];
+
 impl LibraryStore {
     /// Persist a domain event. Duplicate `(account_id, source, event_type, dedup_key)`
     /// coalesces. Wake processing is left to [`Self::process_pending_wakes`].
@@ -926,7 +932,7 @@ impl LibraryStore {
         let Some(atomic) = &self.atomic else {
             return Ok(None);
         };
-        let page = claim_page_size();
+        let mut page = claim_page_size();
         let now_s = Utc::now().to_rfc3339();
         let due_s = due_by.min(Utc::now()).to_rfc3339();
         sanitize_unknown_event_resource_class_on(&self.db, Some(self), &now_s).await?;
@@ -940,13 +946,17 @@ impl LibraryStore {
             if let Some((created_at, id)) = &cursor {
                 query = query.filter(claim_keyset_after(created_at, id));
             }
-            let candidates = query
+            let query = query
                 .order_by_asc(event_deliveries::Column::CreatedAt)
-                .order_by_asc(event_deliveries::Column::Id)
-                .limit(page)
-                .all(&self.db)
-                .await
-                .map_err(LibraryError::Orm)?;
+                .order_by_asc(event_deliveries::Column::Id);
+            // Suspended deliveries carry checkpoints of up to 64 KiB each, so
+            // a full page may pass the adapter's result cap.
+            let (candidates, fits) = shrink_on_large_result(page, |take| {
+                let query = query.clone().limit(take);
+                async move { query.all(&self.db).await.map_err(LibraryError::Orm) }
+            })
+            .await?;
+            page = fits;
             if candidates.is_empty() {
                 return Ok(None);
             }
@@ -963,7 +973,7 @@ impl LibraryStore {
                     continue;
                 }
                 let op = format!("{operation_id}:{}", model.id);
-                if let Some(row) = atomic
+                let Some(fence) = atomic
                     .claim_event_delivery(
                         &model.id,
                         owner,
@@ -974,11 +984,79 @@ impl LibraryStore {
                         max_in_flight,
                     )
                     .await?
-                {
-                    return Ok(Some(row));
+                else {
+                    continue;
+                };
+                // A replayed receipt may name a lease that has since been
+                // lost; the row then no longer matches its fence.
+                match self.read_leased_event_delivery(&fence).await {
+                    Ok(Some(row)) => return Ok(Some(row)),
+                    Ok(None) => {}
+                    Err(err) => {
+                        // Nobody will run what this claim leased, so give it
+                        // back rather than block its lane until the lease
+                        // expires.
+                        if let Err(release) = self
+                            .release_unexecuted_event_delivery(&fence, model.resume_pending != 0)
+                            .await
+                        {
+                            tracing::warn!(
+                                delivery_id = %fence.delivery_id,
+                                error = %release,
+                                "could not release a delivery whose claim could not be read back"
+                            );
+                        }
+                        return Err(err);
+                    }
                 }
             }
         }
+    }
+
+    /// [`Self::leased_event_delivery`], tried again after a failure: the
+    /// claim has committed, so a passing fault here must not lose it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when every try fails.
+    async fn read_leased_event_delivery(
+        &self,
+        fence: &EventDeliveryFence,
+    ) -> Result<Option<EventDeliveryRecord>> {
+        for pause in CLAIM_READ_BACK_PAUSES {
+            match self.leased_event_delivery(fence).await {
+                Ok(row) => return Ok(row),
+                Err(err) => {
+                    tracing::debug!(
+                        delivery_id = %fence.delivery_id,
+                        error = %err,
+                        "reading back a claimed delivery failed; trying again"
+                    );
+                    tokio::time::sleep(pause).await;
+                }
+            }
+        }
+        self.leased_event_delivery(fence).await
+    }
+
+    /// Reads the delivery `fence` leases, as long as the lease is held.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when the read fails.
+    async fn leased_event_delivery(
+        &self,
+        fence: &EventDeliveryFence,
+    ) -> Result<Option<EventDeliveryRecord>> {
+        event_deliveries::Entity::find_by_id(&fence.delivery_id)
+            .filter(event_deliveries::Column::State.eq(STATE_RUNNING))
+            .filter(event_deliveries::Column::LeaseOwner.eq(&fence.owner))
+            .filter(event_deliveries::Column::LeaseGeneration.eq(fence.generation))
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?
+            .map(map_delivery)
+            .transpose()
     }
 
     /// Release a claimed row when this node’s catalog cannot handle it.

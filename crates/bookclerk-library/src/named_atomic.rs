@@ -20,7 +20,7 @@ use crate::db_atomic::{
 };
 use crate::error::{LibraryError, Result};
 use crate::models::{
-    AcquireStatus, EnqueueJobSpec, EnqueueOutcome, EventDeliveryRecord, EventSubscriber,
+    AcquireStatus, EnqueueJobSpec, EnqueueOutcome, EventDeliveryFence, EventSubscriber,
     PortalIdentity, PublishDomainEventOutcome, PublishDomainEventSpec, UserRecord, UserRole,
     UserStatus,
 };
@@ -441,7 +441,7 @@ impl<R: NamedAtomicRunner> AtomicTxnBackend for NamedAtomicBackend<R> {
         plugin_id: &str,
         resource_class: &str,
         max_in_flight: u32,
-    ) -> Result<Option<EventDeliveryRecord>> {
+    ) -> Result<Option<EventDeliveryFence>> {
         let now = Utc::now().to_rfc3339();
         let compiled = compile_claim_event_delivery(
             operation_id,

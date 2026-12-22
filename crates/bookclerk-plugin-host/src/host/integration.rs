@@ -1398,27 +1398,14 @@ fn brand_from_abi(brand: Option<&bookclerk_plugin_sdk::Brand>) -> Option<Brand> 
 fn abi_error(err: crate::PluginError) -> bookclerk_plugin_sdk::PluginError {
     use bookclerk_plugin_sdk::PluginError as AbiError;
     match err {
-        crate::PluginError::Abi {
-            code,
-            message,
-            details,
-        } => {
-            let mut err = AbiError::from_wire(&code, message);
-            err.details = details;
-            err
-        }
-        crate::PluginError::RateLimited {
-            retry_after,
-            message,
-        } => AbiError::rate_limited(message, retry_after),
+        err @ (crate::PluginError::Abi { .. }
+        | crate::PluginError::Unavailable { .. }
+        | crate::PluginError::RateLimited { .. }
+        | crate::PluginError::RefreshKeptElsewhere(_)) => crate::rpc_session::host_err_to_abi(err),
         crate::PluginError::NotFound(message) => AbiError::not_found(message),
-        crate::PluginError::RefreshKeptElsewhere(message) => {
-            AbiError::refresh_kept_elsewhere(message)
-        }
         err @ (crate::PluginError::Message(_)
         | crate::PluginError::InstanceSelection(_)
         | crate::PluginError::Conflict(_)
-        | crate::PluginError::Unavailable(_)
         | crate::PluginError::Io(_)
         | crate::PluginError::Json(_)
         | crate::PluginError::Toml(_)

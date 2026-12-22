@@ -41,7 +41,7 @@ use tokio::task::{try_id, Id as TaskId};
 
 use crate::discover::DiscoveredPlugin;
 use crate::jail::plugin_data_dir;
-use crate::rpc_session::{PluginSession, SessionServices, OPERATOR_ACCOUNT};
+use crate::rpc_session::{host_err_to_abi, PluginSession, SessionServices, OPERATOR_ACCOUNT};
 use crate::{PluginError, Result as PluginResult};
 use bookclerk_library::unquote_sea_identifiers;
 use bookclerk_library::{
@@ -78,6 +78,77 @@ where
             let value = f().await;
             let sql = ADAPTER_SQL_CAPTURE.with(|slot| slot.borrow().clone());
             (value, sql)
+        })
+        .await
+}
+
+/// The adapter method a proxy batch went out on.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AdapterMethod {
+    /// `executeStreamed`, collected under the streamed result budget.
+    Streamed,
+    /// `execute`, answered whole under the inline caps.
+    Inline,
+    /// `execute` on an open transaction or unit handle, which answers inline.
+    Handle,
+}
+
+/// One statement sent through the proxy while [`capture_adapter_calls`] ran.
+#[cfg(test)]
+#[derive(Debug, Clone)]
+pub(super) struct AdapterCall {
+    /// The statement's SQL, as the host authored it.
+    pub(super) sql: String,
+    /// The method that carried it.
+    pub(super) method: AdapterMethod,
+    /// Rows it answered with, or `None` when the call failed.
+    pub(super) rows: Option<usize>,
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    /// Calls recorded for [`capture_adapter_calls`].
+    static ADAPTER_CALLS: RefCell<Vec<AdapterCall>>;
+}
+
+/// Records each statement of `req` with the method it went out on and the
+/// rows that came back, when a test has [`capture_adapter_calls`] in scope.
+#[cfg(test)]
+fn note_adapter_call(
+    method: AdapterMethod,
+    req: &ExecuteRequest,
+    reply: &crate::Result<bookclerk_plugin_sdk::ExecuteReply>,
+) {
+    let _ = ADAPTER_CALLS.try_with(|slot| {
+        slot.borrow_mut()
+            .extend(req.statements.iter().enumerate().map(|(i, stmt)| {
+                AdapterCall {
+                    sql: stmt.sql.clone(),
+                    method,
+                    rows: reply
+                        .as_ref()
+                        .ok()
+                        .and_then(|reply| reply.statements.get(i))
+                        .map(|result| result.rows.len()),
+                }
+            }));
+    });
+}
+
+/// Runs `f` and returns the statements [`RpcDatabaseProxy`] sent for it, in
+/// order.
+#[cfg(test)]
+pub(super) async fn capture_adapter_calls<F, Fut, T>(f: F) -> (T, Vec<AdapterCall>)
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = T>,
+{
+    ADAPTER_CALLS
+        .scope(RefCell::new(Vec::new()), async {
+            let value = f().await;
+            let calls = ADAPTER_CALLS.with(|slot| slot.borrow().clone());
+            (value, calls)
         })
         .await
 }
@@ -2340,7 +2411,7 @@ impl bookclerk_plugin_abi::AdapterBackupOps for RpcHandleOps {
         self.session
             .db_export_handle_identity(self.binding.as_deref(), &self.handle)
             .await
-            .map_err(crate::rpc_session::host_err_to_abi)
+            .map_err(host_err_to_abi)
     }
 
     async fn import_identity(
@@ -2350,7 +2421,7 @@ impl bookclerk_plugin_abi::AdapterBackupOps for RpcHandleOps {
         self.session
             .db_import_handle_identity(self.binding.as_deref(), &self.handle, rows.to_vec())
             .await
-            .map_err(crate::rpc_session::host_err_to_abi)
+            .map_err(host_err_to_abi)
     }
 
     async fn list_user_relations(&self) -> bookclerk_plugin_abi::Result<Vec<String>> {
@@ -2374,7 +2445,7 @@ impl bookclerk_plugin_abi::AdapterBackupOps for RpcHandleOps {
         self.session
             .db_assert_handle_constraints(self.binding.as_deref(), &self.handle)
             .await
-            .map_err(crate::rpc_session::host_err_to_abi)
+            .map_err(host_err_to_abi)
     }
 }
 
@@ -2626,11 +2697,13 @@ impl RpcDatabaseProxy {
             if self.binding.is_none() {
                 stamped = with_library_notices(stamped, &self.caps);
             }
-            let reply = match self
+            let reply = self
                 .session
                 .db_execute_on_handle(self.binding.as_deref(), handle, stamped)
-                .await
-            {
+                .await;
+            #[cfg(test)]
+            note_adapter_call(AdapterMethod::Handle, &validate_req, &reply);
+            let reply = match reply {
                 Ok(reply) => reply,
                 Err(err) => {
                     if let Some(attempt) = &self.store_attempt {
@@ -2661,7 +2734,10 @@ impl RpcDatabaseProxy {
             let reply = self
                 .session
                 .db_execute_on_handle(self.binding.as_deref(), &txn, stamped)
-                .await?;
+                .await;
+            #[cfg(test)]
+            note_adapter_call(AdapterMethod::Handle, &validate_req, &reply);
+            let reply = reply?;
             bookclerk_library::validate_execute_reply(&validate_req, &reply, &self.caps)
                 .map_err(map_reply_validation_err)?;
             if self.binding.is_none() {
@@ -2697,7 +2773,18 @@ impl RpcDatabaseProxy {
                 .await
         } else {
             self.session.db_execute_request(stamped, cancel).await
-        }?;
+        };
+        #[cfg(test)]
+        note_adapter_call(
+            if streamed.is_some() {
+                AdapterMethod::Streamed
+            } else {
+                AdapterMethod::Inline
+            },
+            &validate_req,
+            &reply,
+        );
+        let reply = reply?;
         match &streamed {
             Some(caps) => {
                 bookclerk_library::validate_streamed_execute_reply(&validate_req, &reply, caps)
@@ -3302,24 +3389,6 @@ fn map_atomic_rpc_err(err: crate::PluginError) -> bookclerk_library::LibraryErro
     }
 }
 
-/// Maps host RPC failures onto the ABI [`PluginError`](AbiPluginError) the
-/// granted job session returns to guests.
-fn host_err_to_abi(err: crate::PluginError) -> AbiPluginError {
-    match err {
-        crate::PluginError::Abi {
-            code,
-            message,
-            details,
-        } => {
-            let mut err = AbiPluginError::from_wire(&code, message);
-            err.details = details;
-            err
-        }
-        crate::PluginError::Unavailable(message) => AbiPluginError::unavailable(message),
-        other => AbiPluginError::internal(other.to_string()),
-    }
-}
-
 /// Sets `cancel` when an in-flight `db_execute_request` future is dropped.
 struct CancelOnDrop(Arc<AtomicBool>);
 
@@ -3878,7 +3947,7 @@ impl bookclerk_library::AtomicTxnBackend for RpcAtomicBackend {
         plugin_id: &str,
         resource_class: &str,
         max_in_flight: u32,
-    ) -> bookclerk_library::Result<Option<bookclerk_library::EventDeliveryRecord>> {
+    ) -> bookclerk_library::Result<Option<bookclerk_library::EventDeliveryFence>> {
         let now = chrono::Utc::now().to_rfc3339();
         let compiled = bookclerk_library::compile_claim_event_delivery(
             operation_id,
@@ -4135,7 +4204,7 @@ fn sqlite_connect_params(config: &Config, plugin_data_dir: &Path) -> DbConnectPa
 fn map_reply_validation_err(err: bookclerk_library::LibraryError) -> crate::PluginError {
     match err {
         bookclerk_library::LibraryError::Unavailable(message) => {
-            crate::PluginError::Unavailable(message)
+            crate::PluginError::unavailable(message)
         }
         bookclerk_library::LibraryError::LimitExceeded(limit) => {
             crate::PluginError::from_abi(Some("limit_exceeded"), limit.to_message())
@@ -5044,7 +5113,7 @@ mode = "deny"
             },
             bookclerk_plugin_abi::GuestReceiptPersist::default(),
         );
-        let refused = |err: PluginError| crate::rpc_session::host_err_to_abi(err).code;
+        let refused = |err: PluginError| host_err_to_abi(err).code;
         ext.session
             .db_execute_on_handle(None, &view.id, write)
             .await
