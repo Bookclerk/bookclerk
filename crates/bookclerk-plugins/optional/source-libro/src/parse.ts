@@ -134,3 +134,14 @@ export function firstField(object: JsonObject, ...keys: string[]): unknown {
 export function integerText(value: unknown): string | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) ? String(value) : undefined;
 }
+
+/**
+ * A scheme-relative URL (`//covers.libro.fm/…`, as the app API sends
+ * covers) made absolute over HTTPS; other values pass through.
+ *
+ * @param raw - The URL.
+ * @returns The absolute URL.
+ */
+export function absoluteUrl(raw: string): string {
+  return raw.startsWith("//") ? `https:${raw}` : raw;
+}

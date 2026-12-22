@@ -870,20 +870,23 @@ for (const place of ["other", "yours", "host:ana.example.net"]) {
  */
 async function hitSentinelBeforeRender(page: Page): Promise<void> {
   await page.addInitScript(() => {
-    const live = new Map<IntersectionObserver, IntersectionObserverCallback>();
+    const live = new Map<Element, () => void>();
     window.IntersectionObserver = class extends IntersectionObserver {
-      private readonly sentinel: IntersectionObserverCallback | null;
+      private readonly report: IntersectionObserverCallback;
       constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
         super(callback, options);
-        this.sentinel = options?.rootMargin === "200px" ? callback : null;
+        this.report = callback;
       }
       override observe(target: Element) {
-        if (this.sentinel) live.set(this, this.sentinel);
+        if (target.hasAttribute("data-load-more")) {
+          const hit = [{ target, isIntersecting: true } as unknown as IntersectionObserverEntry];
+          live.set(target, () => this.report(hit, this));
+        }
         super.observe(target);
       }
-      override disconnect() {
-        live.delete(this);
-        super.disconnect();
+      override unobserve(target: Element) {
+        live.delete(target);
+        super.unobserve(target);
       }
     };
     const original = window.fetch.bind(window);
@@ -904,9 +907,8 @@ async function hitSentinelBeforeRender(page: Page): Promise<void> {
         // render is a later task than this one.
         const { port1, port2 } = new MessageChannel();
         port1.onmessage = () => {
-          const hit = [{ isIntersecting: true } as IntersectionObserverEntry];
-          for (const [observer, callback] of [...live]) {
-            callback(hit, observer);
+          for (const report of [...live.values()]) {
+            report();
             document.body.dataset.earlyHits = "true";
           }
         };
@@ -1051,12 +1053,15 @@ async function holdInitialSentinel(page: Page) {
     window.IntersectionObserver = class extends IntersectionObserver {
       constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
         super((entries, observer) => {
-          const sentinel = options?.rootMargin === "200px";
-          if (sentinel && !document.body?.dataset.checkSentinel) return;
-          callback(entries, observer);
+          // The rows' covers share the sentinel's observer; they pass through.
+          const isSentinel = (entry: IntersectionObserverEntry) =>
+            entry.target.hasAttribute("data-load-more");
+          const held = !document.body?.dataset.checkSentinel;
+          callback(held ? entries.filter((entry) => !isSentinel(entry)) : entries, observer);
+          const sentinel = !held && entries.some(isSentinel);
           // Count each intersecting notification the app handled, so a test
           // can tell the busy-loader path actually ran.
-          if (sentinel && entries.some((entry) => entry.isIntersecting)) {
+          if (sentinel && entries.some((entry) => isSentinel(entry) && entry.isIntersecting)) {
             document.body.dataset.sentinelHits = String(
               Number(document.body.dataset.sentinelHits ?? 0) + 1,
             );
@@ -1160,6 +1165,62 @@ test("a failed revision reset retries page one without restoring its invalidated
   await expect(page.getByText("Recovered page", { exact: true })).toBeVisible();
   await expect(retry).toHaveCount(0);
   expect(calls).toEqual(["first", "old", "first", "first"]);
+});
+
+test("Library covers load within a screen of the viewport and drop ones scrolled past", async ({
+  page,
+}) => {
+  await serveSamples(page, "owner");
+  const rows = localPageRows(300).map((row, i) => ({ ...row, cover_path: `/api/covers/row-${i}` }));
+  await page.route(/\/api\/library\/works\?/, (route) =>
+    route.fulfill({ json: { works: rows, revision: "r1" } }),
+  );
+  // Covers never answer, so each stays loading until the page drops it.
+  const asked = new Set<number>();
+  const dropped = new Set<number>();
+  const indexOf = (url: string) => Number(/\/api\/covers\/row-(\d+)/.exec(url)?.[1] ?? NaN);
+  await page.route(/\/api\/covers\/row-/, (route) => {
+    asked.add(indexOf(route.request().url()));
+  });
+  page.on("requestfailed", (request) => {
+    const index = indexOf(request.url());
+    if (!Number.isNaN(index)) dropped.add(index);
+  });
+  await page.goto(APP_ORIGIN + "/library");
+  const first = page.getByText("volume-000", { exact: true });
+  await expect(first).toBeVisible();
+  // Which rows are within `screens` of the list's visible part now.
+  const within = (screens: number) =>
+    page.evaluate((reach) => {
+      const area = document.querySelector("[data-page-scroll]")!.getBoundingClientRect();
+      const margin = area.height * reach;
+      return [...document.querySelectorAll("[data-work-id]")].flatMap((row, i) => {
+        const box = row.getBoundingClientRect();
+        return box.bottom > area.top - margin && box.top < area.bottom + margin ? [i] : [];
+      });
+    }, screens);
+  // Chromium sends at most six requests at once to one HTTP/1.1 origin, so
+  // what the page wants is read from its images, not from the requests.
+  const wanted = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll("[data-work-id]")].flatMap((row, i) =>
+        row.querySelector('img[src*="/api/covers/"]') ? [i] : [],
+      ),
+    );
+  await expect.poll(async () => (await wanted()).length).toBeGreaterThan(0);
+  const opening = await wanted();
+  expect(opening).toEqual(expect.arrayContaining(await within(0.9)));
+  expect(Math.max(...opening)).toBeLessThanOrEqual(Math.max(...(await within(1.1))));
+  await expect.poll(() => asked.size).toBeGreaterThan(0);
+  const started = [...asked];
+
+  await page.getByText("volume-299", { exact: true }).scrollIntoViewIfNeeded();
+  await expect.poll(async () => (await wanted()).includes(299)).toBe(true);
+  expect(Math.min(...(await wanted()))).toBeGreaterThanOrEqual(Math.min(...(await within(1.1))));
+  await expect.poll(() => started.every((index) => dropped.has(index))).toBe(true);
+  await expect.poll(() => [...asked].some((index) => index > 250)).toBe(true);
+  // Nothing in between was asked for on the way.
+  expect([...asked].filter((index) => index > 60 && index < 240)).toEqual([]);
 });
 
 test("removed offscreen Library rows leave the visibility observer", async ({ page }) => {

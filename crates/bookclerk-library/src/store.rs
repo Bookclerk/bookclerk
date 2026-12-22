@@ -4615,7 +4615,7 @@ impl LibraryStore {
     /// Records `listing` as held by `book`'s account, with `book`'s store
     /// text and the fields it offers its work, and reads the title back.
     /// `title` adds what the scan knew beyond `book`: the store's explicit
-    /// flag and its synopsis; `holding` is the holding written (its access
+    /// flag, its synopsis and its cover; `holding` is the holding written (its access
     /// is `None` when the write is not a scan).
     ///
     /// # Errors
@@ -4630,7 +4630,9 @@ impl LibraryStore {
         holding: &bookclerk_resolve::HoldingDraft,
     ) -> Result<AcquireTitle> {
         let plan = self.record_listing(listing, holding).await?;
-        self.record_listing_detail(&plan.listing.id, &scanned_listing_detail(book, title))
+        let detail = scanned_listing_detail(book, title);
+        let covered = self.gains_cover(&plan.listing.id, &detail).await?;
+        self.record_listing_detail(&plan.listing.id, &detail)
             .await?;
         self.fill_work_from_book(&plan.listing.edition_id, &scanned_work_fields(book, title))
             .await?;
@@ -4638,6 +4640,10 @@ impl LibraryStore {
         // event announces a change to either alone.
         self.refresh_taste_rows_of_listings(std::slice::from_ref(&plan.listing.id))
             .await?;
+        if covered {
+            self.refresh_covered_works(std::slice::from_ref(&plan.listing.edition_id))
+                .await?;
+        }
         self.acquire_title(
             &plan.listing.key.plugin_key,
             &book.account_id,
@@ -7018,6 +7024,10 @@ pub struct ScannedTitle {
     /// and offered to the work, which takes it only while it has no
     /// description of its own.
     pub description: Option<String>,
+    /// The store's cover image URL, when the scan carried one. Kept on the
+    /// listing (`store_listings.cover_url`) and on the edition it sells
+    /// while that edition has no cover of its own.
+    pub cover_url: Option<String>,
     /// On what terms the account holds the title: bought, or included with
     /// a membership while it lasts (`holdings.entitlement`).
     pub entitlement: bookclerk_resolve::Entitlement,
@@ -7033,6 +7043,7 @@ impl From<NewBook> for ScannedTitle {
             listing: None,
             is_explicit: None,
             description: None,
+            cover_url: None,
             entitlement: bookclerk_resolve::Entitlement::Purchase,
             access: bookclerk_resolve::HoldingAccess::Available,
         }
@@ -7050,11 +7061,17 @@ fn scanned_holding(book: &NewBook, title: &ScannedTitle) -> bookclerk_resolve::H
 }
 
 /// The store text a scanned title records on its listing: `book`'s, with
-/// the explicit flag and the synopsis the scan carried.
+/// the explicit flag, the synopsis and the cover the scan carried.
 fn scanned_listing_detail(book: &NewBook, title: &ScannedTitle) -> crate::ListingDetail {
     let mut detail = crate::ListingDetail::of_new_book(book);
     detail.is_explicit = title.is_explicit;
     detail.description = scanned_description(title);
+    detail.cover_url = title
+        .cover_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .map(str::to_string);
     detail
 }
 
