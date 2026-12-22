@@ -4511,7 +4511,7 @@ async fn refuse_bucket_cycle(
         (status = 200, description = "The grant was stored.", body = PluginConsentResponse),
         (status = 400, description = "An override is not allowed.", body = crate::http_error::ErrorJson),
         (status = 404, description = "No such plugin.", body = crate::http_error::ErrorJson),
-        (status = 409, description = "The plugin id is ambiguous (`conflict`), or the bucket mappings form a loop of storage plugins (`bucket_cycle`).", body = crate::http_error::ErrorJson),
+        (status = 409, description = "The plugin id is ambiguous (`conflict`), or the bucket mappings form a loop of storage plugins (`bucket_cycle`).", body = crate::http_error::ErrorJson, examples(("conflict" = (summary = "Two installed plugins share the id", value = json!({"error": "conflict", "message": "Conflict", "status": 409}))), ("bucket_cycle" = (summary = "The bucket mappings would make storage plugins wait for each other", value = json!({"error": "bucket_cycle", "message": "These bucket mappings form a loop: Archive → Mirror → Archive. Each storage plugin in it would wait for the next one. Choose another destination for one of them.", "status": 409}))))),
         (status = 500, description = "The grant could not be stored.", body = crate::http_error::ErrorJson),
     ),
 )]

@@ -2966,8 +2966,11 @@ fn stage_native_fixture(files: &Path, entrypoints: &str) -> PathBuf {
     install
 }
 
+/// One guest answers for both families, and a storage call gets through while
+/// a fetch is running.
 #[tokio::test]
 async fn a_storefront_with_storage_serves_both_registries_from_one_guest() {
+    /// The fixture's capabilities, as the manifest lists them.
     const BOTH: &str = "\"storefront\", \"storage\"";
     let _guard = crate::PROCESS_DEK_TEST_LOCK.lock().await;
     let dir = tempfile::tempdir().unwrap();

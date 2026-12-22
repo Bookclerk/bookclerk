@@ -277,6 +277,22 @@ impl LocalFsBackend {
         }
     }
 
+    /// Whether the path of `key` goes through a link inside the root, which
+    /// listings and batch probes report as a missing object.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError::InvalidKey`] for a malformed key, and the I/O
+    /// error when a component of the path can't be inspected.
+    fn goes_through_link(&self, key: &str) -> Result<bool> {
+        validate_key(key)?;
+        match refuse_links(&self.root, &self.full_key(key), key) {
+            Ok(()) => Ok(false),
+            Err(StorageError::InvalidKey(_)) => Ok(true),
+            Err(err) => Err(err),
+        }
+    }
+
     /// Maps a key to an absolute path, rejecting `..`, escapes above `root`
     /// and paths through a symbolic link (see [`refuse_links`]).
     fn resolve(&self, key: &str) -> Result<PathBuf> {
@@ -608,11 +624,10 @@ impl StorageBackend for LocalFsBackend {
     async fn head_many(&self, keys: &[String]) -> Result<Vec<Option<ObjectProbe>>> {
         let mut probes = Vec::with_capacity(keys.len());
         for key in keys {
-            validate_key(key)?;
-            probes.push(match refuse_links(&self.root, &self.full_key(key), key) {
-                Err(StorageError::InvalidKey(_)) => None,
-                Err(err) => return Err(err),
-                Ok(()) => self.head(key).await?,
+            probes.push(if self.goes_through_link(key)? {
+                None
+            } else {
+                self.head(key).await?
             });
         }
         Ok(probes)
@@ -841,13 +856,18 @@ impl StorageBackend for LocalFsBackend {
         if wants_stat {
             let mut kept = Vec::with_capacity(page.objects.len());
             for mut object in page.objects {
-                let Some(meta) = metadata_if_present(&self.resolve(&object.key)?).await? else {
-                    // Removed since the listing; the next listing drops it.
+                // Replaced by a link or removed since the index was built;
+                // the next listing drops it.
+                if self.goes_through_link(&object.key)? {
+                    continue;
+                }
+                let path = self.resolve(&object.key)?;
+                let Some(meta) = metadata_if_present(&path).await? else {
                     continue;
                 };
                 object.size = meta.len();
                 object.modified_at_ms = modified_ms(&meta);
-                object.signature = self.signature_at(&self.resolve(&object.key)?, &meta).await;
+                object.signature = self.signature_at(&path, &meta).await;
                 object.etag.clone_from(&object.signature);
                 let older = matches!(
                     (request.modified_since_ms, object.modified_at_ms),
@@ -1557,6 +1577,35 @@ mod tests {
             !target.exists(),
             "dangling symlink must not create the outside target"
         );
+    }
+
+    /// An index built before a file became a link still names it; a later
+    /// page leaves that key out and keeps the rest.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_hinted_listing_skips_a_file_that_became_a_link() {
+        let dir = tempdir().unwrap();
+        let backend = LocalFsBackend::new(dir.path().to_path_buf()).unwrap();
+        for key in ["a.txt", "b.txt", "c.txt"] {
+            backend
+                .put(key, Bytes::from_static(b"kept"), ObjectMeta::default())
+                .await
+                .unwrap();
+        }
+        let mut request = ListRequest {
+            limit: 1,
+            with_signatures: true,
+            ..ListRequest::default()
+        };
+        let first = backend.list_hinted(&request).await.unwrap();
+        assert_eq!(first.page.objects[0].key, "a.txt");
+        std::fs::remove_file(dir.path().join("b.txt")).unwrap();
+        std::os::unix::fs::symlink("a.txt", dir.path().join("b.txt")).unwrap();
+        request.cursor = first.page.next_cursor;
+        request.limit = 10;
+        let rest = backend.list_hinted(&request).await.unwrap();
+        let keys: Vec<_> = rest.page.objects.iter().map(|o| o.key.as_str()).collect();
+        assert_eq!(keys, ["c.txt"]);
     }
 
     /// A link inside the root must not let a key in one folder reach a file

@@ -315,6 +315,10 @@ fn generation_path(final_path: &Path) -> PathBuf {
 
 /// Claims the next generation for a build of `final_path`: past every earlier
 /// claim, and past the published index in case the generation file was lost.
+///
+/// The number is written over the old one at a fixed width and the file is
+/// never emptied first, so a write that fails part way leaves either the old
+/// number or a larger one, never one an earlier build already holds.
 fn claim_generation(final_path: &Path) -> Result<u64> {
     let path = generation_path(final_path);
     if let Some(parent) = path.parent() {
@@ -333,9 +337,12 @@ fn claim_generation(final_path: &Path) -> Result<u64> {
     let next = claimed
         .max(published_generation(final_path))
         .saturating_add(1);
-    file.set_len(0)?;
+    // 20 digits hold any `u64`.
+    let digits = format!("{next:020}");
     file.seek(SeekFrom::Start(0))?;
-    write!(file, "{next}")?;
+    file.write_all(digits.as_bytes())?;
+    // Drops the rest of a longer, unreadable file.
+    file.set_len(20)?;
     file.sync_all()?;
     fs4::FileExt::unlock(&file)?;
     Ok(next)
@@ -995,6 +1002,31 @@ mod tests {
             keys_of(&read_page(&final_path, None, 10).unwrap()),
             ["a.txt"]
         );
+    }
+
+    /// Every prefix of a claim's write leaves a number no earlier build holds.
+    #[test]
+    fn a_partly_written_generation_is_never_reused() {
+        let root = tempfile::tempdir().unwrap();
+        let final_path = index_path(root.path(), "", "");
+        let path = generation_path(&final_path);
+        for held in [1, 9, 99, 1999] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, format!("{:020}", held - 1)).unwrap();
+            assert_eq!(claim_generation(&final_path).unwrap(), held);
+            let before = fs::read(&path).unwrap();
+            assert_eq!(claim_generation(&final_path).unwrap(), held + 1);
+            let after = fs::read(&path).unwrap();
+            assert_eq!(before.len(), after.len());
+            for written in 0..=after.len() {
+                let torn = [&after[..written], &before[written..]].concat();
+                fs::write(&path, torn).unwrap();
+                assert!(claim_generation(&final_path).unwrap() > held);
+            }
+        }
+        fs::write(&path, "not a number, and longer than any claim").unwrap();
+        assert_eq!(claim_generation(&final_path).unwrap(), 1);
+        assert_eq!(fs::read(&path).unwrap().len(), 20);
     }
 
     #[test]

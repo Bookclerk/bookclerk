@@ -114,10 +114,12 @@ type Objects = Rc<RefCell<BTreeMap<String, Vec<u8>>>>;
 
 /// A destination kept in memory for as long as the guest runs.
 struct FixtureStorage {
+    /// Contents by key.
     objects: Objects,
 }
 
 impl FixtureStorage {
+    /// What a probe of `key` reports for `bytes`: the size and nothing else.
     fn metadata(key: &str, bytes: &[u8]) -> ObjectMetadata {
         ObjectMetadata {
             key: key.to_string(),
@@ -195,6 +197,7 @@ impl Destination for FixtureStorage {
 
 struct FixtureStorefront {
     env: String,
+    /// The objects [`FixtureStorage`] holds, read to see a store happen.
     objects: Objects,
 }
 
