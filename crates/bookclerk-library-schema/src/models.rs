@@ -638,6 +638,18 @@ pub struct TasteHolder {
     pub purchased_at: Option<DateTime<Utc>>,
 }
 
+/// How the library came by a recording, as evidence of what its people
+/// choose. Ordered by how much it says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeldAs {
+    /// It cost nothing to add: included with a membership, given away or
+    /// on loan.
+    Included,
+    /// Someone bought it, or brought in a copy of their own.
+    Bought,
+}
+
 /// One work the library holds, as Discover reads it for taste and seeds.
 ///
 /// Bibliographic fields come from the work (credits, series, subjects) and
@@ -699,6 +711,13 @@ pub struct TasteTitle {
     pub published_at: Option<String>,
     /// Whether the expression is abridged.
     pub is_abridged: bool,
+    /// How the library came by a dramatisation of the work; `None` when it
+    /// holds none. A listing is one when its expression is, or when its
+    /// title, subtitle or narrators say so.
+    pub dramatised: Option<HeldAs>,
+    /// How the library came by a recording of the work that is no
+    /// dramatisation; `None` when it holds none.
+    pub narrated: Option<HeldAs>,
     /// Whether the work is a podcast show or episode.
     pub is_podcast: bool,
     /// The newest purchase date of any listing of the work, whichever

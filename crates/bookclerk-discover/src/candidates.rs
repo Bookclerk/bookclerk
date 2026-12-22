@@ -90,6 +90,11 @@ pub struct StorefrontCandidate {
     /// Abridged flag when the storefront provided one.
     #[serde(default)]
     pub is_abridged: Option<bool>,
+    /// Whether the edition is a dramatisation: its store or the shared
+    /// listing pool types it as one, or its title, subtitle or
+    /// narrators say so.
+    #[serde(default)]
+    pub is_dramatised: bool,
     /// Whether the storefront marks the edition explicit (adult) content;
     /// `None` when it did not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -456,6 +461,12 @@ pub(crate) fn hit_to_candidate(source_id: &str, hit: CatalogHit) -> StorefrontCa
     let (authors, narrators) = (hit.authors(), hit.narrators());
     let (series, series_index) = (hit.series(), hit.series_index());
     let (asin, isbn) = (hit.asin(), hit.isbn());
+    let is_dramatised = is_dramatisation(
+        bookclerk_source::listing::expression_kind(hit.expression_kind),
+        &hit.title,
+        hit.subtitle.as_deref(),
+        narrators.as_deref(),
+    );
     StorefrontCandidate {
         source: source_id.to_string(),
         product_id: hit.product_id,
@@ -485,6 +496,7 @@ pub(crate) fn hit_to_candidate(source_id: &str, hit: CatalogHit) -> StorefrontCa
         rating_overall: hit.rating_overall,
         rating_count: hit.rating_count,
         is_abridged: hit.is_abridged,
+        is_dramatised,
         is_explicit: hit.is_explicit,
         store_rank: None,
         work_id: None,
@@ -492,6 +504,31 @@ pub(crate) fn hit_to_candidate(source_id: &str, hit: CatalogHit) -> StorefrontCa
         publisher_votes: Vec::new(),
         store_url: None,
     }
+}
+
+/// Whether a store listing is a dramatisation: its recording is typed as
+/// one, or, since several stores type every audiobook as a narration, its
+/// title, subtitle or narrators say so
+/// ([`bookclerk_resolve::labels::names_dramatisation`],
+/// [`bookclerk_resolve::labels::credits_full_cast`]).
+///
+/// # Arguments
+///
+/// * `kind` - The recording's kind, when known.
+/// * `title` - The title as the store gives it.
+/// * `subtitle` - The subtitle as the store gives it.
+/// * `narrators` - The narrators as the store prints them.
+pub(crate) fn is_dramatisation(
+    kind: Option<bookclerk_resolve::ExpressionKind>,
+    title: &str,
+    subtitle: Option<&str>,
+    narrators: Option<&str>,
+) -> bool {
+    use bookclerk_resolve::labels::{credits_full_cast, names_dramatisation};
+    kind == Some(bookclerk_resolve::ExpressionKind::Dramatisation)
+        || names_dramatisation(title)
+        || subtitle.is_some_and(names_dramatisation)
+        || narrators.is_some_and(credits_full_cast)
 }
 
 /// True when the title looks like a boxed series set (usually dropped from recs).
@@ -1234,6 +1271,7 @@ mod tests {
                 rating_overall: None,
                 rating_count: None,
                 is_abridged: None,
+                is_dramatised: false,
                 is_explicit: None,
                 store_rank: None,
                 work_id: None,
@@ -1276,6 +1314,7 @@ mod tests {
                 rating_overall: None,
                 rating_count: None,
                 is_abridged: None,
+                is_dramatised: false,
                 is_explicit: None,
                 store_rank: None,
                 work_id: None,
@@ -1318,6 +1357,7 @@ mod tests {
                 rating_overall: None,
                 rating_count: None,
                 is_abridged: None,
+                is_dramatised: false,
                 is_explicit: None,
                 store_rank: None,
                 work_id: None,
@@ -1376,6 +1416,7 @@ mod tests {
             rating_overall: None,
             rating_count: None,
             is_abridged: None,
+            is_dramatised: false,
             is_explicit: None,
             store_rank: None,
             work_id: Some("w-sunlit".into()),
@@ -1433,6 +1474,7 @@ mod tests {
             rating_overall: None,
             rating_count: None,
             is_abridged: None,
+            is_dramatised: false,
             is_explicit: None,
             store_rank: None,
             work_id: None,

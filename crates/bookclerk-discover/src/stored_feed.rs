@@ -979,6 +979,7 @@ mod tests {
                 edition_id: String::from("e"),
                 work_id: None,
                 expression_id: None,
+                expression_kind: None,
                 title: c.title.clone(),
                 categories: c.categories.clone(),
                 detail: bookclerk_library::ListingDetail {

@@ -1362,6 +1362,8 @@ pub(crate) struct EditionPlacement {
     pub(crate) expression_id: String,
     /// `works.id` of that expression.
     pub(crate) work_id: String,
+    /// What the expression is; `None` for a kind a newer release wrote.
+    pub(crate) kind: Option<resolve::ExpressionKind>,
 }
 
 /// A title someone asks about (a wish, a catalog card): what the resolver
@@ -3152,17 +3154,19 @@ impl LibraryStore {
         })
         .await?
         {
-            work_of_expression.insert(x.id, x.work_id);
+            let kind = resolve::ExpressionKind::parse(&x.kind);
+            work_of_expression.insert(x.id, (x.work_id, kind));
         }
         Ok(expression_of
             .into_iter()
             .filter_map(|(edition, expression_id)| {
-                let work_id = work_of_expression.get(&expression_id)?.clone();
+                let (work_id, kind) = work_of_expression.get(&expression_id)?.clone();
                 Some((
                     edition,
                     EditionPlacement {
                         expression_id,
                         work_id,
+                        kind,
                     },
                 ))
             })

@@ -1,6 +1,7 @@
 //! Taste row tests against a store under the kit, each under every
 //! database profile.
 
+use bookclerk_resolve as resolve;
 use sea_orm::EntityTrait;
 
 use super::TASTE_ROWS_LAYOUT_KEY;
@@ -1020,5 +1021,155 @@ async fn a_catalog_title_nobody_holds_marks_nothing_under_every_profile() {
             .unwrap();
         assert!(recorded.ids[0].is_some(), "{profile:?}");
         assert!(marked(&store).await.is_empty(), "{profile:?}");
+    }
+}
+
+/// A store's listing of `product`, as the stores that type every audiobook
+/// as a narration give it unless `kind` says otherwise.
+fn recording(
+    product: &str,
+    title: &str,
+    subtitle: Option<&str>,
+    narrators: &[&str],
+    kind: resolve::ExpressionKind,
+) -> resolve::Listing {
+    resolve::Listing::from_draft(&resolve::ListingDraft {
+        plugin_key: "audible".into(),
+        marketplace: Some("us".into()),
+        product_id: product.into(),
+        work_kind: Some(resolve::WorkKind::Book),
+        expression_kind: Some(kind),
+        media_kind: Some(resolve::MediaKind::Audio),
+        title: title.into(),
+        subtitle: subtitle.map(Into::into),
+        credits: narrators
+            .iter()
+            .map(|name| ((*name).into(), resolve::CreditRole::Narrator, None))
+            .collect(),
+        identifiers: vec![(resolve::IdentifierScheme::Asin, product.into(), None)],
+        ..resolve::ListingDraft::default()
+    })
+    .unwrap()
+}
+
+/// `acct-1`'s holding of a title under `entitlement`, as a scan reports it.
+fn held_under(entitlement: resolve::Entitlement) -> resolve::HoldingDraft {
+    resolve::HoldingDraft {
+        holder: resolve::Holder::Account("acct-1".into()),
+        entitlement,
+        access: Some(resolve::HoldingAccess::Available),
+        purchased_at: None,
+    }
+}
+
+/// A held dramatisation is told by its kind, its title, its subtitle or a
+/// full-cast credit, and its row says whether someone bought it. A
+/// membership title bought later says so after the next scan, though such
+/// a scan announces no library event.
+#[tokio::test]
+async fn a_row_says_which_recordings_are_held_and_how_under_every_profile() {
+    use crate::models::HeldAs;
+    use resolve::{Entitlement, ExpressionKind};
+
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = store_under(profile).await;
+        let narration = ExpressionKind::Narration;
+        let plain = recording("B0PLAIN001", "Plain", None, &["Nat Narrator"], narration);
+        let expected = [
+            (
+                plain.clone(),
+                Entitlement::Plus,
+                None,
+                Some(HeldAs::Included),
+            ),
+            (
+                recording(
+                    "B0TYPED001",
+                    "Typed",
+                    None,
+                    &[],
+                    ExpressionKind::Dramatisation,
+                ),
+                Entitlement::Purchase,
+                Some(HeldAs::Bought),
+                None,
+            ),
+            (
+                recording(
+                    "B0TITLE001",
+                    "Titled [Dramatized Adaptation]",
+                    None,
+                    &[],
+                    narration,
+                ),
+                Entitlement::Plus,
+                Some(HeldAs::Included),
+                None,
+            ),
+            (
+                recording(
+                    "B0SUBTI001",
+                    "Subtitled",
+                    Some("An Audible Original Drama"),
+                    &["Nat Narrator"],
+                    narration,
+                ),
+                Entitlement::Purchase,
+                Some(HeldAs::Bought),
+                None,
+            ),
+            (
+                recording("B0CASTS001", "Credited", None, &["full cast"], narration),
+                Entitlement::Plus,
+                Some(HeldAs::Included),
+                None,
+            ),
+        ];
+        let mut works = Vec::new();
+        for (listing, entitlement, ..) in &expected {
+            store
+                .record_listing(listing, &held_under(*entitlement))
+                .await
+                .unwrap();
+            // A scan writes the store's text beside the listing.
+            let narrators: Vec<String> = listing.credits.iter().map(|c| c.name.clone()).collect();
+            let text = crate::ListingDetail {
+                subtitle: listing.subtitle.clone(),
+                narrators: (!narrators.is_empty()).then(|| narrators.join(", ")),
+                ..crate::ListingDetail::default()
+            };
+            store
+                .record_store_text(&[(listing.key.clone(), text)])
+                .await
+                .unwrap();
+        }
+        for title in store.read_taste_titles().await.unwrap() {
+            works.push(title.work_id);
+        }
+        assert_eq!(works.len(), expected.len(), "{name}");
+        store.refresh_library_works(&works).await.unwrap();
+
+        let titles = store.read_taste_rows().await.unwrap().titles;
+        let of = |titles: &[crate::models::TasteTitle], wanted: &str| {
+            let title = titles.iter().find(|title| title.title == wanted);
+            let title = title.unwrap_or_else(|| panic!("{name}: no {wanted}"));
+            (title.dramatised, title.narrated)
+        };
+        for (listing, _, dramatised, narrated) in &expected {
+            assert_eq!(
+                of(&titles, &listing.title),
+                (*dramatised, *narrated),
+                "{name}: {}",
+                listing.title
+            );
+        }
+
+        store
+            .record_listing(&plain, &held_under(Entitlement::Purchase))
+            .await
+            .unwrap();
+        let titles = store.read_taste_rows().await.unwrap().titles;
+        assert_eq!(of(&titles, "Plain"), (None, Some(HeldAs::Bought)), "{name}");
     }
 }

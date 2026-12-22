@@ -1515,7 +1515,9 @@ builds the profile again before it scores.
 
 A taste reads the same few things of every held work: its authors,
 narrators, genres and series, the identifiers that mark a store's book
-as owned, who holds it and which edition stands for it. The library
+as owned, who holds it, which edition stands for it, and whether the
+library holds it as a narration, a dramatisation or both, each bought or
+only included with a membership. The library
 keeps that per work in `taste_work_rows`, one row with the work's title
 record as JSON and its SHA-256, so a build reads one narrow table
 instead of every held work's works, editions, listings, holdings,
@@ -1530,8 +1532,9 @@ The rows are kept current work by work:
   episode's under its own work. A metadata fill refreshes the work it
   filled. Adding one book costs one book's reads.
 - Some writes to a listing announce no event, so each refreshes the rows
-  itself: a rescan that only corrects a listing's categories or attaches
-  an identifier, and store text (subtitle, series id, cover) filled after
+  itself: a rescan that only corrects a listing's categories, attaches
+  an identifier or finds a membership title bought, and store text
+  (subtitle, series id, cover) filled after
   the listing was resolved. The listing's work is followed under its own
   id, a podcast episode's too, and only when its row says somebody holds
   it. A title that still matches its checksum moves no counter.
@@ -2062,6 +2065,9 @@ Candidates are **unowned** storefront hits (plus open wishlist items), scored by
    up by the seed's ASIN; a seed with no ASIN or no genres gets none.
    Narrators also record children's books, so the narrator of *The Silent
    Patient* brought *Panda Panic*.
+   A [dramatisation](#dramatisations) gets no series points, and no place
+   on **Finish these series**, when more of the held books of the series
+   are narrations than dramatisations.
 3. Liked **authors and narrators**. A candidate gets points for the
    strongest of its liked authors only, rising with that author's weight
    and saturating at 3 (narrators at 2): `most × (1 − e^(−weight / 3))`
@@ -2074,7 +2080,8 @@ Candidates are **unowned** storefront hits (plus open wishlist items), scored by
    A liked author's book of another kind still names the author as a
    reason but no longer outranks better fits by others. Without axes, or
    for a candidate with no vector, the points are given in full. Series
-   completion keeps its own points.
+   completion keeps its own points. A narrator credit of "Full Cast" names
+   nobody, so it is never a liked narrator.
 4. **Genres** the person likes, read from the candidate's own genres
    (`genre_match` in `bookclerk-discover`). The genres of the seed the
    store was asked about count only for a candidate whose store gave none,
@@ -2092,6 +2099,36 @@ Candidates are **unowned** storefront hits (plus open wishlist items), scored by
    (see [Scoring similarity](#scoring-similarity))
 6. Wishlist boost (`wish_count × 40` on the shared queue / Discover merge)
 7. Purchase hints resolved at view time (see below)
+
+### Dramatisations
+
+A dramatisation is a full-cast production sold beside the plain narration
+of the same book. Some people avoid them, so the ranking learns from the
+library how the taste takes to them; there is nothing to set.
+
+**Which editions are one.** An edition typed `dramatisation` is. Several
+stores type every audiobook as a narration, so an edition is one too when
+its title or subtitle says so ("Dramatized Adaptation", "Audio Drama",
+"An Audible Original Drama") or its narrators are credited as a full cast
+(`names_dramatisation` and `credits_full_cast` in `bookclerk-resolve`).
+Held books and candidates are told apart by the same rules.
+
+**What the taste says.** `HeldDramatisations` in `bookclerk-discover`
+counts the taste's books and how many are dramatisations. A book someone
+bought, played, finished or rated counts 1. One that only came with a
+membership counts 0.1, since adding it is a click. The share is taken
+with one dramatisation added, so a small library hardly moves it.
+
+| Share of dramatisations | Effect on a dramatisation |
+| --- | --- |
+| 10% or more | None: it ranks like any other edition. |
+| Under 10% | Its score, and its points on the similar and wish shelves, are multiplied by a weight that falls evenly from 1 to 0.25 at none. |
+| 5% or less | It is also **off taste**: on no "Popular in" or store shelf nor among the Top picks. |
+
+A dramatisation that goes on with a series held mostly dramatised, or one
+from a series or person the subject follows, keeps its full score.
+
+### Languages, ownership and shelves
 
 Before scoring, a candidate in a language the reader does not listen in is
 dropped (`retain_reader_languages` in `bookclerk-discover`). The reader's
@@ -2121,6 +2158,9 @@ way (`LibraryStore::work_for`), and one whose work has a library title is
 dropped when the feed is ranked. Another store's edition of an owned book
 (a different ASIN, ISBN or narrator) therefore never reaches a shelf, such
 as **Because you wishlisted**, while a sequel stays.
+A dramatisation titled "… [Dramatized Adaptation]" is dropped the same
+way when the library holds the book it adapts: the resolver places it in a
+work of its own, so that book is looked up by the title without the note.
 
 Shelves are then built from the ranked list in page order: the wishlist
 first, then the series shelves, the person's own wishes, similar taste,
@@ -2143,7 +2183,9 @@ or less and no liked author, narrator, series or follow behind it, is
 or store shelf nor among the Top picks, and only a store feed that lists it shows it. A title
 whose fit is not known yet is never off taste, and neither is any title
 while the taste's interests hold fewer than five works, since the starter
-genres are there to widen such a taste. The store shelves hold every other
+genres are there to widen such a taste. A
+[dramatisation](#dramatisations) is off taste for someone who passes those
+over. The store shelves hold every other
 title that is not wished, each under the
 store where it costs the person least (member price on stores they have an
 account with, list price elsewhere, its own store when no price is known

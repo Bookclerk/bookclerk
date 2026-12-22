@@ -780,6 +780,8 @@ pub fn merge_candidate_metadata(into: &mut StorefrontCandidate, from: &Storefron
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
     };
+    // One store's label is enough: the two list the same recording.
+    into.is_dramatised |= from.is_dramatised;
     if into.is_abridged.is_none() {
         into.is_abridged = from.is_abridged;
     }
@@ -1128,6 +1130,7 @@ mod tests {
             rating_overall: rating,
             rating_count: count,
             is_abridged: None,
+            is_dramatised: false,
             is_explicit: None,
             store_rank: None,
             work_id: None,

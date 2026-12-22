@@ -117,6 +117,12 @@ pub(crate) fn candidate_from_listing(
         rating_overall: detail.rating_overall,
         rating_count: detail.rating_count,
         is_abridged: detail.is_abridged,
+        is_dramatised: crate::candidates::is_dramatisation(
+            listing.expression_kind,
+            &listing.title,
+            detail.subtitle.as_deref(),
+            detail.narrators.as_deref(),
+        ),
         is_explicit: detail.is_explicit,
         store_rank: None,
         work_id: listing.work_id.clone(),
@@ -159,6 +165,7 @@ mod tests {
             edition_id: "e1".into(),
             work_id: Some("w1".into()),
             expression_id: Some("x1".into()),
+            expression_kind: Some(bookclerk_resolve::ExpressionKind::Narration),
             title: "Dune".into(),
             categories: Some("Science Fiction".into()),
             detail: ListingDetail {
