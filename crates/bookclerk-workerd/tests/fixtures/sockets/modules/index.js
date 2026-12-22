@@ -129,6 +129,6 @@ export default class SocketsPlugin extends BookclerkEntrypoint {
       intervalMs: 30_000,
       acks: [{ json: { type: "beat-ack" } }],
     });
-    ws.send(`echo ${message}`);
+    await ws.send(`echo ${message}`);
   }
 }

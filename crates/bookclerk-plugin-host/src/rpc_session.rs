@@ -923,6 +923,9 @@ pub struct PluginSession {
     /// Webhook requests the guest answers beside the vat's loop, bounded by
     /// `admission`.
     ask_tx: mpsc::Sender<Admitted<WebhookAsk>>,
+    /// Whether the covering grant has the `webhooks` token. The webhook's URL
+    /// outlives a grant that lost it, so an answered request checks this.
+    webhooks_granted: bool,
     /// Asks the vat to stop, apart from the queues.
     stop: Arc<VatStop>,
     /// The vat's admission slots, taken before a call is queued.
@@ -1129,6 +1132,8 @@ impl PluginSession {
             .event_outbox
             .clone()
             .and_then(|store| QueueOutbox::new(store, &id, &manifest, &grant));
+        let webhooks_granted =
+            crate::consent::grant_has_binding(&grant, crate::WEBHOOKS_GRANT_BINDING);
         // `WEBHOOKS` needs the library, the deployed instance, a
         // `[[webhooks]]` row and the `webhooks` grant token.
         let webhooks = crate::webhook_binding::granted(
@@ -1355,6 +1360,7 @@ impl PluginSession {
             tx,
             db_tx,
             ask_tx,
+            webhooks_granted,
             stop,
             admission,
             id,
@@ -2054,12 +2060,18 @@ impl PluginSession {
     ///
     /// Returns a plugin error when the guest did not export
     /// `webhookHandler`, its handler failed, or its response breaks the
-    /// contract's bounds.
+    /// contract's bounds, and without calling the guest when the operator's
+    /// grant lacks the `webhooks` token.
     pub async fn respond_webhook(
         &self,
         request: bookclerk_plugin_abi::WebhookRequest,
     ) -> Result<bookclerk_plugin_abi::WebhookResponse> {
         self.fence_check()?;
+        if !self.webhooks_granted {
+            return Err(PluginError::message(
+                "the operator's grant does not include `webhooks`",
+            ));
+        }
         let admission = self
             .admission
             .admit(Ingress::Loop, &self.authority_fence)

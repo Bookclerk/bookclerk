@@ -67,8 +67,12 @@ export default class Answerer extends BookclerkEntrypoint {
 }
 "#;
 
-/// Starts the plugin, unjailed: the jail is not what these tests check.
-async fn session(files: &tempfile::TempDir) -> PluginSession {
+/// Starts the plugin with every binding it asks for except `withheld`,
+/// unjailed: the jail is not what these tests check.
+async fn spawn(
+    files: &tempfile::TempDir,
+    withheld: &[&str],
+) -> bookclerk_plugin_host::Result<PluginSession> {
     let paths = Paths::from_files_dir(files.path().to_path_buf());
     let install = paths.files_dir.join("plugins").join("answerer");
     std::fs::create_dir_all(install.join("modules")).expect("install dir");
@@ -85,11 +89,13 @@ async fn session(files: &tempfile::TempDir) -> PluginSession {
         .find(|found| found.manifest.id == "answerer")
         .expect("the plugin");
     let mut grants = PluginGrantStore::default();
-    grants.upsert(consent_request(&plugin.manifest, plugin.plugin_key()));
+    let mut grant = consent_request(&plugin.manifest, plugin.plugin_key());
+    let asked = grant.bindings.len();
+    grant.bindings.retain(|b| !withheld.contains(&b.as_str()));
+    assert_eq!(grant.bindings.len() + withheld.len(), asked);
+    grants.upsert(grant);
     grants.save(&config.paths().files_dir).expect("grants");
-    PluginSession::spawn_for_account(&plugin, &config, serde_json::json!({}), "team")
-        .await
-        .expect("spawn")
+    PluginSession::spawn_for_account(&plugin, &config, serde_json::json!({}), "team").await
 }
 
 /// A request whose body is `body`.
@@ -106,7 +112,7 @@ fn request(body: &str) -> WebhookRequest {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn answers_run_beside_the_queue_and_end_with_the_sender() {
     let files = tempfile::tempdir().expect("tempdir");
-    let session = session(&files).await;
+    let session = spawn(&files, &[]).await.expect("spawn");
     let wake = |waiting| WebhookDelivered {
         name: "commands".into(),
         waiting,
@@ -142,4 +148,16 @@ async fn answers_run_beside_the_queue_and_end_with_the_sender() {
     })
     .await
     .expect("nothing waits behind the abandoned answer");
+}
+
+/// A webhook's URL outlives the grant that made it, but a guest whose grant
+/// lost `webhooks` does not start, so nothing reaches it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_guest_without_the_webhooks_grant_does_not_start() {
+    let files = tempfile::tempdir().expect("tempdir");
+    let err = spawn(&files, &["webhooks"]).await.err().expect("refused");
+    assert!(
+        err.to_string().contains("lacks binding `webhooks`"),
+        "{err}"
+    );
 }

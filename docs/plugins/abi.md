@@ -965,7 +965,9 @@ await env.WEBHOOKS.ack("b2-events", { acks: messages.map((m) => m.leaseId) });
   a stored request brings forward.
 - **Consent.** Declaring any row adds the `webhooks` token to the grant.
   The binding is handed only to a deployed instance whose grant has it,
-  and only for the rows its manifest declares.
+  and only for the rows its manifest declares. Without the token a
+  `respond = true` row answers 503 and the plugin is not called, even when
+  a URL from an earlier grant still exists.
 
 ### Answering a webhook
 

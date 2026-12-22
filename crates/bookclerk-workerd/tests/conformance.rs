@@ -43,9 +43,9 @@ use bookclerk_plugin_abi::{
     PluginClient, PluginError, PluginErrorCode, PluginEvent, ProgressSink, PublishOk,
     PurchaseHintParams, PutResult, ReadResult, ResolvedStatement, RevokeAccountParams,
     SearchCatalogParams, SocketClosed, SocketConnectRequest, SocketFrame, SocketFrameMatch,
-    SocketHeartbeat, SocketInfo, SocketMessage, Sockets, Source, StatementResult, TypedDbStatement,
-    WebhookHandler, WebhookHeader, WebhookRequest, WriteOptions, MAX_EVENT_PAYLOAD_BYTES,
-    MAX_SCALAR_BYTES, PRODUCT_API_VERSION,
+    SocketHandler, SocketHeartbeat, SocketInfo, SocketMessage, Sockets, Source, StatementResult,
+    TypedDbStatement, WebhookHandler, WebhookHeader, WebhookRequest, WriteOptions,
+    MAX_EVENT_PAYLOAD_BYTES, MAX_SCALAR_BYTES, PRODUCT_API_VERSION,
 };
 use bookclerk_workerd::pin::binary_name;
 use tokio::io::AsyncReadExt;

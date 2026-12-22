@@ -254,9 +254,9 @@ pub fn check_webhook_request(request: &WebhookRequest) -> Result<()> {
     check_webhook_content(&request.headers, &request.body)
 }
 
-/// Media types a [`WebhookResponse`] may carry. None of them runs script
-/// when a browser opens it, which matters because the webhook route shares
-/// the library's origin.
+/// Media types a [`WebhookResponse`] may carry. HTML and SVG are left out
+/// because the webhook route shares the library's origin. XML can still name
+/// scripts, so the route must also send a policy that lets none run.
 pub const WEBHOOK_RESPONSE_TYPES: [&str; 4] = [
     "application/json",
     "text/plain",
