@@ -33,6 +33,9 @@ const MAX_TOP_LEVEL: usize = 256;
 /// Most `SeekHead` elements read (a muxer writes one at the start and may
 /// write a second at the end).
 const MAX_SEEK_HEADS: usize = 4;
+/// Most top-level `Tags` elements read; a segment may hold several (an
+/// encoder's statistics, then the book's tags), and more are left out.
+const MAX_TAGS_ELEMENTS: usize = 4;
 
 /// Largest EBML header body read.
 const MAX_EBML_HEADER: u64 = 4 * 1024;
@@ -451,20 +454,41 @@ struct Found {
     chapters: Option<ByteSpan>,
     /// `Attachments`.
     attachments: Option<ByteSpan>,
-    /// `Tags`.
-    tags: Option<ByteSpan>,
+    /// Each `Tags` element, at most [`MAX_TAGS_ELEMENTS`].
+    tags: Vec<ByteSpan>,
 }
 
 impl Found {
-    /// The slot for top-level element `id`, if it is one the reader wants.
+    /// The slot for a unique top-level element `id`, if it is one the
+    /// reader wants.
     fn slot(&mut self, id: u32) -> Option<&mut Option<ByteSpan>> {
         match id {
             INFO => Some(&mut self.info),
             TRACKS => Some(&mut self.tracks),
             CHAPTERS => Some(&mut self.chapters),
             ATTACHMENTS => Some(&mut self.attachments),
-            TAGS => Some(&mut self.tags),
             _ => None,
+        }
+    }
+
+    /// Whether the reader still wants a top-level element `id` at `body`.
+    fn wants(&mut self, id: u32, body: Option<ByteSpan>) -> bool {
+        if id == TAGS {
+            return self.tags.len() < MAX_TAGS_ELEMENTS
+                && body.is_none_or(|body| !self.tags.contains(&body));
+        }
+        self.slot(id).is_some_and(|slot| slot.is_none())
+    }
+
+    /// Keeps the top-level element `id` at `body` when the reader wants it:
+    /// the first of a unique element, each `Tags` up to the limit.
+    fn keep(&mut self, id: u32, body: ByteSpan) {
+        if id == TAGS {
+            if self.wants(TAGS, Some(body)) {
+                self.tags.push(body);
+            }
+        } else if let Some(slot) = self.slot(id) {
+            slot.get_or_insert(body);
         }
     }
 }
@@ -548,7 +572,11 @@ pub(crate) fn read(src: &Source<'_>) -> Step<TagRecord> {
     };
     let info_span = capped(found.info, MAX_INFO, &mut builder);
     let chapters_span = capped(found.chapters, MAX_CHAPTERS_OR_TAGS, &mut builder);
-    let tags_span = capped(found.tags, MAX_CHAPTERS_OR_TAGS, &mut builder);
+    let tags_spans: Vec<ByteSpan> = found
+        .tags
+        .iter()
+        .filter_map(|&span| capped(Some(span), MAX_CHAPTERS_OR_TAGS, &mut builder))
+        .collect();
     let attachments_span = capped(found.attachments, MAX_ATTACHMENTS, &mut builder);
     if tracks_span.len > MAX_TRACKS {
         return Err(Miss::Fail(TagError::TooLarge));
@@ -557,11 +585,11 @@ pub(crate) fn read(src: &Source<'_>) -> Step<TagRecord> {
         Some(tracks_span),
         info_span,
         chapters_span,
-        tags_span,
         attachments_span,
     ]
     .into_iter()
     .flatten()
+    .chain(tags_spans.iter().copied())
     .collect();
     let bodies = src.many(&wanted, NAME)?;
     let body_of = |span: Option<ByteSpan>| {
@@ -582,9 +610,13 @@ pub(crate) fn read(src: &Source<'_>) -> Step<TagRecord> {
     }
     builder.duration = duration;
 
-    if let (Some(span), Some(body)) = (tags_span, body_of(tags_span)) {
-        builder.region(span);
-        tags(body, &mut tracks, &mut builder)?;
+    // Each `Tags` element in file order: a book-level value the first
+    // states stands, and statistics a later one states replace earlier.
+    for &span in &tags_spans {
+        if let Some(body) = body_of(Some(span)) {
+            builder.region(span);
+            tags(body, &mut tracks, &mut builder)?;
+        }
     }
     if let Some(title) = title.filter(|_| builder.first_value(&TagField::Title).is_none()) {
         // The title is metadata, so its element counts in the digest.
@@ -641,8 +673,8 @@ fn locate(
         };
         if head.id == SEEK_HEAD {
             seek_heads.push(body);
-        } else if let Some(slot) = found.slot(head.id) {
-            slot.get_or_insert(body);
+        } else {
+            found.keep(head.id, body);
         }
         at = body
             .end()
@@ -673,16 +705,15 @@ fn locate(
                 .and_then(|id| u32::try_from(id).ok());
             let position = child(&kids, SEEK_POSITION).and_then(uint);
             if let (Some(target), Some(position)) = (target, position) {
-                let wanted =
-                    target == SEEK_HEAD || found.slot(target).is_some_and(|slot| slot.is_none());
+                let wanted = target == SEEK_HEAD || found.wants(target, None);
                 // One entry per element, and a bounded number of further
                 // indexes, keep each round a handful of spans however
                 // many entries the index holds.
                 let named = targets.iter().filter(|(id, _)| *id == target).count();
-                let room = if target == SEEK_HEAD {
-                    named < MAX_SEEK_HEADS
-                } else {
-                    named == 0
+                let room = match target {
+                    SEEK_HEAD => named < MAX_SEEK_HEADS,
+                    TAGS => named < MAX_TAGS_ELEMENTS,
+                    _ => named == 0,
                 };
                 if let Some(offset) = data_start.checked_add(position).filter(|_| wanted && room) {
                     if offset < data_end && offset != index.offset {
@@ -715,11 +746,12 @@ fn locate(
                 if !seek_heads.contains(&body) {
                     seek_heads.push(body);
                 }
-            } else if let Some(slot) = found.slot(target) {
-                slot.get_or_insert(body);
+            } else {
+                found.keep(target, body);
             }
         }
     }
+    found.tags.sort_by_key(|span| span.offset);
     Ok(found)
 }
 
@@ -1285,6 +1317,7 @@ mod tests {
             tags: Vec::new(),
             cover: None,
             tail_metadata,
+            split_tags: false,
         }
     }
 
@@ -1447,6 +1480,25 @@ mod tests {
         let at = usize::try_from(span.offset).expect("fits");
         assert_eq!(&file[at..at + 4], &[0xFF, 0xD8, 0xFF, 0xE0]);
         assert!(record.region.len > 0);
+    }
+
+    #[test]
+    fn every_tags_element_is_read() {
+        // The book's tags and the tracks' statistics in two `Tags`
+        // elements, before the audio and after it.
+        for tail in [false, true] {
+            let mut track = MkaTrack::opus(1, "eng");
+            track.stats = Some(("64000", "00:00:01.000000000"));
+            let record = read_all(&matroska_audio(&MkaFile {
+                tags: vec![("TITLE", "Split Book")],
+                tracks: vec![track],
+                split_tags: true,
+                ..plain("matroska", tail)
+            }))
+            .expect("reads");
+            assert_eq!(record.entries[0].value, "Split Book", "tail {tail}");
+            assert_eq!(record.streams[0].bitrate_kbps, Some(64), "tail {tail}");
+        }
     }
 
     #[test]

@@ -222,6 +222,7 @@ fn matroska_seeds() -> Vec<(&'static str, Vec<u8>)> {
         tags: vec![("TITLE", "Up Front"), ("ARTIST", "Somebody")],
         cover: Some(("cover.png", "image/png", b"\x89PNG\r\n\x1a\n".to_vec())),
         tail_metadata: false,
+        split_tags: false,
     });
     let webm = matroska_audio(&MkaFile {
         doc_type: "webm",
@@ -232,6 +233,7 @@ fn matroska_seeds() -> Vec<(&'static str, Vec<u8>)> {
         tags: Vec::new(),
         cover: None,
         tail_metadata: false,
+        split_tags: false,
     });
     // Tracks claiming to run past the file, and a segment of unknown size.
     let mut huge_tracks = two.clone();

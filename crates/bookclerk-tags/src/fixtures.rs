@@ -824,6 +824,9 @@ pub struct MkaFile {
     /// Write `Tags` and `Attachments` after the cluster, found through the
     /// `SeekHead` (as mkvmerge does with tags), rather than before it.
     pub tail_metadata: bool,
+    /// Write the tracks' statistics in a `Tags` element of their own,
+    /// after the book's, rather than in the same one.
+    pub split_tags: bool,
 }
 
 /// A Matroska file with one cluster of fake audio, built from `file`.
@@ -955,6 +958,7 @@ pub fn matroska_audio(file: &MkaFile) -> Vec<u8> {
             &[ebml(0x63C0, &ebml_uint(0x68CA, 50)), simple].concat(),
         ));
     }
+    let mut stats_list: Vec<u8> = Vec::new();
     for track in &file.tracks {
         if let Some((bps, duration)) = track.stats {
             let simple = [
@@ -968,13 +972,22 @@ pub fn matroska_audio(file: &MkaFile) -> Vec<u8> {
                 ),
             ]
             .concat();
-            tag_list.extend(ebml(
+            stats_list.extend(ebml(
                 0x7373,
                 &[ebml(0x63C0, &ebml_uint(0x63C5, track.uid)), simple].concat(),
             ));
         }
     }
-    let tags = (!tag_list.is_empty()).then(|| ebml(0x1254_C367, &tag_list));
+    let lists = if file.split_tags {
+        vec![tag_list, stats_list]
+    } else {
+        vec![[tag_list, stats_list].concat()]
+    };
+    let tags: Vec<Vec<u8>> = lists
+        .into_iter()
+        .filter(|list| !list.is_empty())
+        .map(|list| ebml(0x1254_C367, &list))
+        .collect();
     let attachments = file.cover.as_ref().map(|(name, media_type, bytes)| {
         ebml(
             0x1941_A469,
@@ -1121,5 +1134,6 @@ pub fn two_language_matroska() -> Vec<u8> {
             vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4],
         )),
         tail_metadata: true,
+        split_tags: false,
     })
 }
