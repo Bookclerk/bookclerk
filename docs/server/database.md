@@ -1487,7 +1487,8 @@ library holds as works, expressions and editions:
 - `patron_follows`: the series, authors and narrators a person follows,
   keyed `(subject_key, entity_kind, entity_id)` with the Discover subject
   key, with whether they are notified, the series track new entries are
-  wished in, and when the follow was last checked for new titles (see
+  wished in, since when the entries the series had at the start are still
+  to be wished for, and when the follow was last checked for new titles (see
   [Follows](../internals/discovery.md#follows)). Removed with its user.
 - `user_title_state`: one user's finished flag, ratings (half stars, 0.5
   to 5), tags, reading status (`want_to_read`, `reading`, `read`,

@@ -26,6 +26,10 @@ pub struct Model {
     /// For a series: the recording track key every new entry is wished
     /// for in; `None` when the follow wishes for nothing.
     pub wish_track: Option<String>,
+    /// For a series follow whose wishes for the entries it started with are
+    /// not all made yet: the RFC 3339 time it started wishing in
+    /// `wish_track`. `None` once they are.
+    pub wish_backlog_since: Option<String>,
     /// RFC 3339 time up to which titles have been seen: one first listed
     /// later is new.
     pub seen_at: String,
