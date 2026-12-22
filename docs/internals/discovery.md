@@ -1852,8 +1852,10 @@ ranks by none and names no genre) the answer is `no_taste`.
 Every spoke's share is against the heaviest interest's part of the
 taste (below), which is 1; a genre spoke's leaves the book itself out,
 so it can differ between books of one genre. A genre the book has is not
-drawn as a spoke of its own where an interest drawn already carries its
-name. The web app
+drawn as a spoke of its own where an interest drawn is named after it or
+after a rung above it in the store's ladder ("Family Life" beside a
+drawn "Children's Audiobooks"), or where a genre spoke already drawn sits
+under the same rung: similar spokes are drawn once. The web app
 draws three or more axes as a radar and one or two as a row each, and
 marks a spoke shown because the book is near it and a spoke that is a
 genre of the book.
@@ -1903,13 +1905,13 @@ never weighed.
 **Strength and share.** Each axis also carries its strength in the
 viewer's taste, which a ranking reads, and its `share`, how much of the
 taste it carries. Both are properties of the taste, not of the book.
-On the radar the share counts each of the viewer's works the way the
-book is counted: a work is shared out over the interests by where it
-sits on each (its position without its own part of its axis, lifted by
-half the share of the interest that carries its narrowest genres, from
-0 to 1, cubed so the interests a work is nearest hold most of it, over
-the sum across the interests), and an interest's part is the sum by the
-works' weights. The share is the square root of that part over the
+On the radar the share counts each of the viewer's works in full in the
+interest it belongs to, and lends it to each other interest by half the
+share of that interest that carries its narrowest genres (the genre
+lift a book gets), the whole shared out over those; an interest's part
+is the sum by the works' weights. A work is not lent by how alike the
+texts are: interests near a heavy one would borrow from every work of
+it, and four books would outweigh thirty. The share is the square root of that part over the
 heaviest interest's, so the heaviest interest is 1. It is worked out once for each
 profile and kept with it in memory. The web app words it ("one of the
 strongest parts of your taste"), so a few heavy wishes do not read as
@@ -1920,8 +1922,9 @@ out over the viewer's interests by where it sits on each (with the
 genre lift, cubed), with each genre spoke a full part, and its part on
 the spoke scaled as the taste's are (over the heaviest interest's part
 of the whole taste, square root). One book leans much further than a
-whole taste, so the shape is then drawn with as much in all as the
-taste's outline over the spokes drawn, and only as far out as the book
+whole taste, so the shape is then drawn with as much area as the
+taste's outline over the spokes drawn (the same sum of squares), and
+only as far out as the book
 comes to the taste: times its highest lifted position, from 0 to 1. A
 book unlike every interest draws small whatever its mix, while one as
 close as an interest's own works has as much as the outline. The two
