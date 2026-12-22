@@ -9481,6 +9481,35 @@ mod tests {
             })
         }
 
+        async fn list_wanted_titles(
+            &self,
+            params: crate::ListWantedTitlesParams,
+        ) -> Result<crate::WantedTitles> {
+            if params.account_id.is_empty() {
+                return Err(PluginError::rate_limited("slow down", None));
+            }
+            Ok(crate::WantedTitles {
+                titles: vec![crate::WantedTitle {
+                    store_ref: format!("{}:{}", params.account_id, params.cursor),
+                    title: "Book One".into(),
+                    authors: vec!["Ann Author".into()],
+                    identifiers: vec![crate::Identifier {
+                        scheme: crate::IdentifierScheme::Isbn,
+                        value: "9780000000001".into(),
+                        marketplace: None,
+                    }],
+                    cover_url: Some("https://img.example/1.jpg".into()),
+                    ..crate::WantedTitle::default()
+                }],
+                next_cursor: if params.cursor.is_empty() {
+                    "p2".into()
+                } else {
+                    String::new()
+                },
+                refreshed_credentials: Some(params.credential.credentials),
+            })
+        }
+
         async fn quality_offers(
             &self,
             params: crate::QualityOffersParams,
@@ -9858,6 +9887,73 @@ mod tests {
                     .await
                     .expect_err("too many entries");
                 assert_eq!(err.code, PluginErrorCode::LimitExceeded, "{err}");
+            })
+            .await;
+    }
+
+    /// A page of wanted titles crosses the wire with its account, cursor and
+    /// refreshed sign-in, a rate limit keeps its code, and a store without
+    /// the method answers `unsupported`.
+    #[tokio::test(flavor = "current_thread")]
+    async fn wanted_titles_round_trip_over_capnp() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let client = ContentSourceClient {
+                    client: capnp_rpc::new_client(ContentSourceServer {
+                        inner: Arc::new(OfferStore),
+                    }),
+                };
+                let params = crate::ListWantedTitlesParams {
+                    account_id: "a".into(),
+                    credential: crate::AccountCredential {
+                        account_id: "a".into(),
+                        credentials: b"{}".to_vec(),
+                        ..crate::AccountCredential::default()
+                    },
+                    cursor: String::new(),
+                };
+                let first = client
+                    .list_wanted_titles(params.clone())
+                    .await
+                    .expect("first page");
+                assert_eq!(first.next_cursor, "p2");
+                assert_eq!(first.refreshed_credentials.as_deref(), Some(&b"{}"[..]));
+                let title = &first.titles[0];
+                assert_eq!(title.store_ref, "a:");
+                assert_eq!(title.title, "Book One");
+                assert_eq!(title.authors, ["Ann Author"]);
+                assert_eq!(title.identifiers[0].value, "9780000000001");
+                assert_eq!(
+                    title.cover_url.as_deref(),
+                    Some("https://img.example/1.jpg")
+                );
+                let last = client
+                    .list_wanted_titles(crate::ListWantedTitlesParams {
+                        cursor: "p2".into(),
+                        ..params.clone()
+                    })
+                    .await
+                    .expect("last page");
+                assert_eq!(last.titles[0].store_ref, "a:p2");
+                assert!(last.next_cursor.is_empty());
+
+                let err = client
+                    .list_wanted_titles(crate::ListWantedTitlesParams::default())
+                    .await
+                    .expect_err("a rate limit");
+                assert_eq!(err.code, PluginErrorCode::RateLimited, "{err}");
+
+                let plain = ContentSourceClient {
+                    client: capnp_rpc::new_client(ContentSourceServer {
+                        inner: Arc::new(PricingStore { limited: false }),
+                    }),
+                };
+                let err = plain
+                    .list_wanted_titles(params)
+                    .await
+                    .expect_err("unsupported");
+                assert_eq!(err.code, PluginErrorCode::Unsupported, "{err}");
             })
             .await;
     }
