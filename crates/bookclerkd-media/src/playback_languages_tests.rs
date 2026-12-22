@@ -92,9 +92,23 @@ fn only_a_file_with_several_readings_offers_a_choice() {
     if let Some(probe) = matroska.probe.as_mut() {
         probe.content_type = "audio/x-matroska".into();
     }
-    assert!(CopyLanguages::of(&[matroska], "local", &["a.mka".into()])
-        .languages()
-        .is_empty());
+    let whole = CopyLanguages::of(&[matroska], "local", &["a.mka".into()]);
+    assert!(whole.languages().is_empty());
+    // It plays its English default stream, so a Spanish edition plays the
+    // English chapters with it.
+    assert_eq!(
+        whole.chapter_language(None, &edition(Some("es"))),
+        ChapterLanguage::Other("en".into())
+    );
+    assert_eq!(
+        whole.chapter_language(None, &edition(Some("en"))),
+        ChapterLanguage::Edition
+    );
+    assert_eq!(
+        plain.chapter_language(None, &edition(Some("es"))),
+        ChapterLanguage::Edition,
+        "one stream: no language in particular"
+    );
 }
 
 #[test]

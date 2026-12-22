@@ -33,6 +33,10 @@ const MAX_TOP_LEVEL: usize = 256;
 /// Most `SeekHead` elements read (a muxer writes one at the start and may
 /// write a second at the end).
 const MAX_SEEK_HEADS: usize = 4;
+/// Most distinct languages kept from one track or chapter title.
+const MAX_LANGUAGES_NAMED: usize = 8;
+/// Most titles kept from one chapter, one per language as a rule.
+const MAX_DISPLAYS: usize = 16;
 /// Most top-level `Tags` elements read; a segment may hold several (an
 /// encoder's statistics, then the book's tags), and more are left out.
 const MAX_TAGS_ELEMENTS: usize = 4;
@@ -400,47 +404,50 @@ fn language_of(kids: &[(u32, &[u8])], legacy: u32, bcp47: u32) -> Option<String>
 
 /// Every language an element's children name, to match a track against a
 /// chapter title: each usable BCP 47 tag and each ISO 639-2 code it
-/// states, so a track and a title naming the language in different forms
-/// still match. The specification's `eng` default applies only to an
-/// element that names its language in neither form, so a title stated
-/// only in BCP 47 as Spanish never also reads as English.
+/// states, as its primary language in one form ([`language_key`]), so a
+/// track and a title naming the language in different forms still match.
+/// The specification's `eng` default applies only to an element that
+/// names its language in neither form, so a title stated only in BCP 47
+/// as Spanish never also reads as English. At most
+/// [`MAX_LANGUAGES_NAMED`] distinct languages are kept, so matching stays
+/// bounded however many an element repeats.
 fn languages_named(kids: &[(u32, &[u8])], legacy: u32, bcp47: u32) -> Vec<String> {
-    let mut named: Vec<String> = kids
+    let stated = kids
         .iter()
         .filter(|(id, _)| *id == bcp47)
         .map(|(_, body)| text(body))
-        .filter(|tag| usable_language(tag))
-        .collect();
-    named.extend(
-        kids.iter()
-            .filter(|(id, _)| *id == legacy)
-            .map(|(_, body)| terminology_code(&text(body)))
-            .filter(|code| usable_language(code)),
-    );
-    let stated = kids.iter().any(|(id, _)| *id == bcp47 || *id == legacy);
-    if !stated {
-        named.push("eng".to_owned());
+        .chain(
+            kids.iter()
+                .filter(|(id, _)| *id == legacy)
+                .map(|(_, body)| terminology_code(&text(body))),
+        )
+        .filter(|tag| usable_language(tag));
+    let mut named: Vec<String> = Vec::new();
+    for key in stated.map(|tag| language_key(&tag)) {
+        if named.len() >= MAX_LANGUAGES_NAMED {
+            break;
+        }
+        if !named.contains(&key) {
+            named.push(key);
+        }
+    }
+    if !kids.iter().any(|(id, _)| *id == bcp47 || *id == legacy) {
+        named.push(language_key("eng"));
     }
     named
 }
 
-/// Whether two language tags name the same language: equal ignoring case,
-/// or with the same primary language, whatever its form (`en-US` and
-/// `en`, `es-MX` and the ISO 639-2 `spa`).
-fn same_language(a: &str, b: &str) -> bool {
-    use bookclerk_resolve::language::normalize_language;
-    if let (Some(a), Some(b)) = (normalize_language(a), normalize_language(b)) {
-        if a == b {
-            return true;
-        }
-    }
-    let primary = |tag: &str| {
+/// A language tag's primary language in one form, so tags naming the same
+/// language compare equal whatever their form (`en-US` and `en`, `es-MX`
+/// and the ISO 639-2 `spa`): the host's normalization, else the primary
+/// subtag in lower case.
+fn language_key(tag: &str) -> String {
+    bookclerk_resolve::language::normalize_language(tag).unwrap_or_else(|| {
         tag.split('-')
             .next()
             .unwrap_or_default()
             .to_ascii_lowercase()
-    };
-    a.eq_ignore_ascii_case(b) || primary(a) == primary(b)
+    })
 }
 
 /// Where the segment's wanted top-level elements lie: each body's span.
@@ -456,6 +463,8 @@ struct Found {
     attachments: Option<ByteSpan>,
     /// Each `Tags` element, at most [`MAX_TAGS_ELEMENTS`].
     tags: Vec<ByteSpan>,
+    /// Whether a further distinct `Tags` element was left out.
+    tags_left_out: bool,
 }
 
 impl Found {
@@ -471,21 +480,26 @@ impl Found {
         }
     }
 
-    /// Whether the reader still wants a top-level element `id` at `body`.
-    fn wants(&mut self, id: u32, body: Option<ByteSpan>) -> bool {
-        if id == TAGS {
-            return self.tags.len() < MAX_TAGS_ELEMENTS
-                && body.is_none_or(|body| !self.tags.contains(&body));
-        }
-        self.slot(id).is_some_and(|slot| slot.is_none())
+    /// Whether an index entry for top-level element `id` is worth
+    /// following: a unique element not found yet, or any `Tags` (whether
+    /// it is one already kept shows only at its header, and one past the
+    /// limit marks the record truncated).
+    fn wants(&mut self, id: u32) -> bool {
+        id == TAGS || self.slot(id).is_some_and(|slot| slot.is_none())
     }
 
     /// Keeps the top-level element `id` at `body` when the reader wants it:
-    /// the first of a unique element, each `Tags` up to the limit.
+    /// the first of a unique element, each distinct `Tags` up to the limit
+    /// (one past it is noted as left out).
     fn keep(&mut self, id: u32, body: ByteSpan) {
         if id == TAGS {
-            if self.wants(TAGS, Some(body)) {
+            if self.tags.contains(&body) {
+                return;
+            }
+            if self.tags.len() < MAX_TAGS_ELEMENTS {
                 self.tags.push(body);
+            } else {
+                self.tags_left_out = true;
             }
         } else if let Some(slot) = self.slot(id) {
             slot.get_or_insert(body);
@@ -515,8 +529,8 @@ struct Track {
     stream: AudioStream,
     /// `FlagOriginal`, when stated.
     original: Option<bool>,
-    /// Every language the track names (BCP 47 and ISO 639-2), to match
-    /// chapter titles in either form.
+    /// Every language the track names (BCP 47 and ISO 639-2), as language
+    /// keys, to match chapter titles in either form.
     languages: Vec<String>,
 }
 
@@ -559,6 +573,9 @@ pub(crate) fn read(src: &Source<'_>) -> Step<TagRecord> {
     let mut builder = RecordBuilder::new(container);
     let found = locate(src, data_start, data_end, &mut builder)?;
     let tracks_span = found.tracks.ok_or(Miss::Fail(TagError::Unsupported))?;
+    if found.tags_left_out {
+        builder.mark_truncated();
+    }
 
     // Every wanted body at once, so they come in one round.
     let capped = |span: Option<ByteSpan>, cap: u64, builder: &mut RecordBuilder| {
@@ -705,7 +722,7 @@ fn locate(
                 .and_then(|id| u32::try_from(id).ok());
             let position = child(&kids, SEEK_POSITION).and_then(uint);
             if let (Some(target), Some(position)) = (target, position) {
-                let wanted = target == SEEK_HEAD || found.wants(target, None);
+                let wanted = target == SEEK_HEAD || found.wants(target);
                 // One entry per element, and a bounded number of further
                 // indexes, keep each round a handful of spans however
                 // many entries the index holds.
@@ -988,6 +1005,17 @@ fn tags(body: &[u8], tracks: &mut [Track], builder: &mut RecordBuilder) -> Step<
         if targets.other {
             continue;
         }
+        // The tracks the tag names, once per tag (UID 0 names every
+        // track), however many simple tags it holds.
+        let named: Vec<bool> = tracks
+            .iter()
+            .map(|track| {
+                targets
+                    .tracks
+                    .iter()
+                    .any(|&uid| uid == 0 || Some(uid) == track.uid)
+            })
+            .collect();
         for (id, simple) in kids {
             if id != SIMPLE_TAG {
                 continue;
@@ -1004,15 +1032,7 @@ fn tags(body: &[u8], tracks: &mut [Track], builder: &mut RecordBuilder) -> Step<
                 }
                 continue;
             }
-            for track in tracks.iter_mut() {
-                // UID 0 names every track.
-                let named = targets
-                    .tracks
-                    .iter()
-                    .any(|&uid| uid == 0 || Some(uid) == track.uid);
-                if !named {
-                    continue;
-                }
+            for (track, _) in tracks.iter_mut().zip(&named).filter(|(_, named)| **named) {
                 match upper.as_str() {
                     "BPS" => {
                         track.stream.bitrate_kbps = value
@@ -1087,17 +1107,12 @@ impl Atom {
         self.tracks.is_empty() || track.uid.is_some_and(|uid| self.tracks.contains(&uid))
     }
 
-    /// The title in one of `languages`, else the first title, else none.
+    /// The title in one of `languages` (language keys, as
+    /// [`languages_named`] gives them), else the first title, else none.
     fn title(&self, languages: &[String]) -> &str {
         self.displays
             .iter()
-            .find(|(_, titled)| {
-                titled.iter().any(|known| {
-                    languages
-                        .iter()
-                        .any(|language| same_language(known, language))
-                })
-            })
+            .find(|(_, titled)| titled.iter().any(|known| languages.contains(known)))
             .or_else(|| self.displays.first())
             .map_or("", |(title, _)| title.as_str())
     }
@@ -1223,6 +1238,9 @@ fn collect_atoms(kids: &[(u32, &[u8])], depth: usize, atoms: &mut Vec<Atom>) -> 
         for (id, display) in &kids {
             if *id != CHAPTER_DISPLAY {
                 continue;
+            }
+            if displays.len() >= MAX_DISPLAYS {
+                break;
             }
             let display = children(display)?;
             let title = child(&display, CHAP_STRING).map(text).unwrap_or_default();
@@ -1480,6 +1498,22 @@ mod tests {
         let at = usize::try_from(span.offset).expect("fits");
         assert_eq!(&file[at..at + 4], &[0xFF, 0xD8, 0xFF, 0xE0]);
         assert!(record.region.len > 0);
+    }
+
+    #[test]
+    fn tags_elements_past_the_limit_are_noted_and_repeats_are_not() {
+        let mut found = Found::default();
+        let span = |offset: u64| ByteSpan { offset, len: 8 };
+        for offset in 0..4 {
+            found.keep(TAGS, span(offset));
+            found.keep(TAGS, span(offset));
+        }
+        assert_eq!(found.tags.len(), MAX_TAGS_ELEMENTS);
+        assert!(!found.tags_left_out, "a repeat is no new element");
+        found.keep(TAGS, span(0));
+        assert!(!found.tags_left_out);
+        found.keep(TAGS, span(9));
+        assert!(found.tags_left_out);
     }
 
     #[test]

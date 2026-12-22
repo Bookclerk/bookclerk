@@ -170,14 +170,27 @@ impl CopyLanguages {
     /// The chapter timeline `language` plays on: the edition's own when it
     /// is the edition's language, or, when the edition's is unknown, the
     /// language of the first file's default stream (which the edition's
-    /// chapters were measured on).
+    /// chapters were measured on). With no language, a copy that holds a
+    /// file of several streams but offers no choice (a Matroska or WebM
+    /// file, served whole) plays its default stream, so it plays that
+    /// stream's language's chapters.
     #[must_use]
     pub fn chapter_language(
         &self,
         language: Option<&str>,
         edition: &PlaybackEdition,
     ) -> ChapterLanguage {
-        let Some(language) = language else {
+        let whole_default = || {
+            let several = self
+                .files
+                .iter()
+                .flatten()
+                .any(|file| file.streams.len() > 1);
+            (self.languages.is_empty() && several)
+                .then(|| self.default_language())
+                .flatten()
+        };
+        let Some(language) = language.or_else(whole_default) else {
             return ChapterLanguage::Edition;
         };
         let own = edition
