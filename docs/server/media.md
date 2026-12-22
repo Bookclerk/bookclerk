@@ -345,7 +345,8 @@ is not downloaded whole), stores the probe and the streams in one
 write, and takes the source store from the edition's holdings when they
 are all through one store. It leaves a row written in the last hour for
 a later job, since an acquire records a key before it writes the file and
-probes the file itself. It reads each file while no acquire is running on
+probes the file itself. A file whose write was never marked finished is
+taken as finished a day after it began, and probed then. It reads each file while no acquire is running on
 the node (it waits for the one that is), and a file written again since
 the job read its row keeps no probe from the old one. An acquire's own
 probe, taken once its write is done, replaces whatever a job on another
@@ -759,6 +760,12 @@ delivery whose MP3 or Opus copy is written once per language (see
 [One file per language](output.md#one-file-per-language)); the track
 comes out enabled, with the same checks as any kept track. An id no
 audio track has, or one two tracks share, is refused.
+
+The Audible plugin repackages a download in place: the samples are
+decrypted and moved within the file they arrived in, and the new header is
+written around them, so a title needs scratch room for its download and
+its header, not for two copies. The result is byte for byte what the
+two-file remux writes.
 
 Any track that is not audio, such as the chapter `text` track in an
 Audible download, is left out along with the audio tracks' references to

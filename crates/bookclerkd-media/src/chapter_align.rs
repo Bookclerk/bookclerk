@@ -169,9 +169,16 @@ pub async fn run_chapter_align(
         "chapter alignment exceeds the scratch quota"
     );
     if let Some(ctx) = ctx {
-        library
-            .reserve_job_temp_path(&ctx.fence.job_id, &scratch_path, required, quota)
-            .await?;
+        let cache_dir = state.config.read().await.download_cache_dir();
+        bookclerk_acquire::reserve_scratch(
+            &library,
+            &cache_dir,
+            &ctx.fence.job_id,
+            &scratch,
+            required,
+            quota,
+        )
+        .await?;
     }
     let outcome: anyhow::Result<_> = async {
         tokio::fs::create_dir_all(&scratch).await?;

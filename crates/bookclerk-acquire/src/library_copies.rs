@@ -34,6 +34,8 @@ use bookclerk_library::FileRole;
 use bookclerk_media::{FileRange, MediaPool};
 use bookclerk_source::{PlainAudioPart, PlainFetch};
 
+use crate::scratch::ScratchLease;
+
 /// Why a library's copy could not be asked for, downloaded or used. The
 /// acquire logs it and fetches from the store instead.
 pub type LibraryCopyError = Box<dyn std::error::Error + Send + Sync>;
@@ -504,20 +506,23 @@ pub(crate) struct LibraryFetch {
 /// * `copy` - The copy the library offered.
 /// * `dir` - A scratch directory of this acquire alone; files are written
 ///   as `<index>.<ext>`, never under a name the library gave.
-/// * `budget` - Most bytes the files may take together.
+/// * `room` - The share of the scratch quota the work directory around `dir`
+///   grows in, when bounded; the files' listed sizes are reserved in it
+///   before the first is downloaded.
 /// * `media` - Reads the downloaded audio file's tags.
 /// * `wants` - What the acquire's output options ask of the copy.
 ///
 /// # Errors
 ///
 /// Returns an error when the copy has no usable audio (see
-/// [`plan_files`]), is larger than `budget`, a download fails or leaves a
+/// [`plan_files`]), does not fit the scratch
+/// quota, a download fails or leaves a
 /// file of another size than listed, or the tag reader cannot read the
 /// audio. `dir` may then hold partial files; the caller removes it.
 pub(crate) async fn fetch_library_copy(
     copy: &dyn LibraryCopy,
     dir: &Path,
-    budget: u64,
+    room: Option<&ScratchLease>,
     media: &MediaPool,
     wants: CopyWants,
 ) -> Result<LibraryFetch, LibraryCopyError> {
@@ -526,8 +531,8 @@ pub(crate) async fn fetch_library_copy(
     let total = taken
         .iter()
         .fold(0u64, |sum, file| sum.saturating_add(file.size));
-    if total > budget {
-        return Err(format!("the copy is {total} bytes and {budget} are left for scratch").into());
+    if let Some(room) = room {
+        room.cover_more(total).await?;
     }
     tokio::fs::create_dir_all(dir).await?;
 
@@ -1111,7 +1116,7 @@ pub(crate) mod tests {
             ],
         );
         let dir = tmp.path().join("one");
-        let taken = fetch_library_copy(&copy, &dir, u64::MAX, &media, PDF)
+        let taken = fetch_library_copy(&copy, &dir, None, &media, PDF)
             .await
             .unwrap();
         let fetch = taken.fetch;
@@ -1141,7 +1146,7 @@ pub(crate) mod tests {
 
         // An acquire that keeps no PDFs leaves the library's where it is.
         let dir = tmp.path().join("no-pdf");
-        let taken = fetch_library_copy(&copy, &dir, u64::MAX, &media, CopyWants::default())
+        let taken = fetch_library_copy(&copy, &dir, None, &media, CopyWants::default())
             .await
             .unwrap();
         assert_eq!(taken.pdf, None);
@@ -1153,7 +1158,7 @@ pub(crate) mod tests {
             vec![("Book.mp3", FileRole::Audio, tagged_mp3())],
         );
         let dir = tmp.path().join("mp3");
-        let fetch = fetch_library_copy(&copy, &dir, u64::MAX, &media, PDF)
+        let fetch = fetch_library_copy(&copy, &dir, None, &media, PDF)
             .await
             .unwrap()
             .fetch;
@@ -1181,7 +1186,7 @@ pub(crate) mod tests {
             metadata: true,
             ..PDF
         };
-        let taken = fetch_library_copy(&copy, &dir, u64::MAX, &media, wants)
+        let taken = fetch_library_copy(&copy, &dir, None, &media, wants)
             .await
             .unwrap();
         assert_eq!(taken.fetch.m4b_path, None);
@@ -1216,7 +1221,7 @@ pub(crate) mod tests {
         );
         copy.listed[0].track = Some(1);
         copy.listed[1].track = Some(2);
-        let taken = fetch_library_copy(&copy, &tmp.path().join("mixed"), u64::MAX, &media, PDF)
+        let taken = fetch_library_copy(&copy, &tmp.path().join("mixed"), None, &media, PDF)
             .await
             .unwrap();
         assert_eq!(taken.fetch.parts.len(), 2);
@@ -1231,7 +1236,7 @@ pub(crate) mod tests {
             ],
         );
         let dir = tmp.path().join("parts");
-        let err = fetch_library_copy(&copy, &dir, u64::MAX, &media, PDF)
+        let err = fetch_library_copy(&copy, &dir, None, &media, PDF)
             .await
             .unwrap_err();
         assert!(
@@ -1250,11 +1255,18 @@ pub(crate) mod tests {
 
         // Larger than the scratch budget: nothing is asked for.
         let copy = MemoryCopy::new(Some("a"), vec![("Book.m4b", FileRole::Audio, tagged_m4b())]);
-        let size = copy.listed[0].size;
-        let err = fetch_library_copy(&copy, &tmp.path().join("big"), size - 1, &media, PDF)
+        let library = crate::pipeline::tests::test_store().await;
+        let room = ScratchLease::new(
+            &library,
+            tmp.path(),
+            None,
+            &tmp.path().join("acquire").join("title"),
+            copy.listed[0].size - 1,
+        );
+        let err = fetch_library_copy(&copy, &tmp.path().join("big"), Some(&room), &media, PDF)
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("left for scratch"), "{err}");
+        assert!(err.to_string().contains("scratch quota"), "{err}");
         assert_eq!(copy.fetched.load(Ordering::SeqCst), 0);
         assert!(!tmp.path().join("big").exists());
 
@@ -1262,7 +1274,7 @@ pub(crate) mod tests {
         let mut copy =
             MemoryCopy::new(Some("a"), vec![("Book.m4b", FileRole::Audio, tagged_m4b())]);
         copy.failing = Some(0);
-        let err = fetch_library_copy(&copy, &tmp.path().join("cut"), u64::MAX, &media, PDF)
+        let err = fetch_library_copy(&copy, &tmp.path().join("cut"), None, &media, PDF)
             .await
             .unwrap_err();
         assert!(err.to_string().contains("cut"), "{err}");
@@ -1271,7 +1283,7 @@ pub(crate) mod tests {
         let mut copy =
             MemoryCopy::new(Some("a"), vec![("Book.m4b", FileRole::Audio, tagged_m4b())]);
         copy.listed[0].size += 1;
-        let err = fetch_library_copy(&copy, &tmp.path().join("size"), u64::MAX, &media, PDF)
+        let err = fetch_library_copy(&copy, &tmp.path().join("size"), None, &media, PDF)
             .await
             .unwrap_err();
         assert!(err.to_string().contains("not the"), "{err}");
@@ -1282,14 +1294,14 @@ pub(crate) mod tests {
             vec![("Book.m4b", FileRole::Audio, b"not audio".to_vec())],
         );
         assert!(
-            fetch_library_copy(&copy, &tmp.path().join("bad"), u64::MAX, &media, PDF)
+            fetch_library_copy(&copy, &tmp.path().join("bad"), None, &media, PDF)
                 .await
                 .is_err()
         );
 
         // No audio at all.
         let copy = MemoryCopy::new(Some("a"), vec![("cover.jpg", FileRole::Cover, vec![1])]);
-        let err = fetch_library_copy(&copy, &tmp.path().join("none"), u64::MAX, &media, PDF)
+        let err = fetch_library_copy(&copy, &tmp.path().join("none"), None, &media, PDF)
             .await
             .unwrap_err();
         assert!(

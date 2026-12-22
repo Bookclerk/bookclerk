@@ -18,7 +18,9 @@ use bookclerk_media::{
     OpusEncodeOptions, PackageM4bRequest,
 };
 use bookclerk_plugin_abi::MetadataChaptersParams;
-use bookclerk_source::{ContentSource, DownloadOptions, FetchOptions, PlainFetch};
+use bookclerk_source::{
+    ContentSource, DownloadOptions, FetchOptions, PlainFetch, ScratchBudget, ScratchDenied,
+};
 use bookclerk_storage::{ObjectMeta, StorageBackend};
 use chrono::Datelike;
 use serde::{Deserialize, Serialize};
@@ -40,6 +42,7 @@ use crate::naming::{
 };
 use crate::reconcile::StorageIndex;
 use crate::record::{recording_copy_destinations, recording_destinations, AcquireRun};
+use crate::scratch::{release_scratch, used_beside, ScratchLease};
 use crate::split::split_audio_by_chapters;
 
 mod convert_copy;
@@ -85,7 +88,8 @@ pub struct AcquireRequest {
     /// none does. `None` writes to every destination given: a host
     /// acquiring for an owner gets destinations the owner already chose.
     pub placement: Option<bookclerk_config::PlacementFacts>,
-    /// Durable daemon job id that owns this acquire's scratch directory.
+    /// Who owns this acquire's scratch reservations: the durable daemon job
+    /// that runs it, or the upload of a branch's catalog offer no job runs.
     pub job_id: Option<String>,
     /// Refuse a new scratch dir when registered temps already exceed this.
     pub temp_quota_bytes: Option<u64>,
@@ -117,6 +121,12 @@ pub struct AcquireRequest {
     /// ([`bookclerk_library::AcquireWriter::for_offer`]), so they stay
     /// known as that branch's delivery. `None` for every other acquire.
     pub record_as: Option<bookclerk_library::AcquireWriter>,
+    /// The edition (`editions.id`) the title sold when the caller read it.
+    /// `None` takes the one it sells when the acquire starts. The files are
+    /// recorded for that edition, and the acquire fails rather than mark
+    /// another one acquired when the title's listing is linked to it in the
+    /// meantime.
+    pub edition: Option<String>,
 }
 
 /// Turns a cover URL a metadata provider named into an image the acquire can
@@ -303,6 +313,13 @@ pub async fn acquire_book_indexed(
     let destinations = placed.as_ref().unwrap_or(destinations);
     let owner = file_owner_of_request(library, &req).await?;
     pin_call_number(&mut req, owner.as_ref());
+    if req.edition.is_some() {
+        // The caller's edition: refused here before anything is fetched
+        // when the listing already sells another.
+        title_of_request(library, &req).await?;
+    } else {
+        req.edition = owner.as_ref().map(|owner| owner.id().to_owned());
+    }
     req.library_copies = req.library_copies.for_one_acquire();
     // Every write of this acquire is recorded under one run, so a failed
     // write releases only this run's record and no copy writes at a key
@@ -1136,16 +1153,15 @@ async fn acquire_book_recorded(
             cleaned_up_on_error(
                 library,
                 &req,
-                library
-                    .set_acquire_status(
-                        status_key(&req),
-                        &req.account_id,
-                        AcquireStatus::Acquired,
-                        Some(&primary_key),
-                        None,
-                    )
-                    .await
-                    .map_err(Into::into),
+                record_status(
+                    library,
+                    &req,
+                    AcquireStatus::Acquired,
+                    Some(&primary_key),
+                    None,
+                )
+                .await
+                .map_err(Into::into),
             )
             .await?;
             if rate_limited {
@@ -1181,7 +1197,17 @@ async fn acquire_book_recorded(
         // keeps the folder for the next one.
         remove_resume_dir(&resume_dir_for(&req)).await;
     }
+    release_resume_dir(library, &req).await;
     result
+}
+
+/// Drops the reservation of the title's resume folder at the end of an
+/// attempt. A folder kept for a retry counts at its size on disk until
+/// then.
+async fn release_resume_dir(library: &LibraryStore, req: &AcquireRequest) {
+    if let Some(job_id) = req.job_id.as_deref() {
+        release_scratch(library, job_id, &resume_dir_for(req)).await;
+    }
 }
 
 /// Passes `result` through, first cleaning up the attempt's scratch folder
@@ -1196,13 +1222,14 @@ async fn cleaned_up_on_error<T>(
     if result.is_err() {
         let work_dir = req.cache_dir.join("acquire").join(status_key(req));
         cleanup_work_dir(library, req.job_id.as_deref(), &work_dir).await;
+        release_resume_dir(library, req).await;
     }
     result
 }
 
 /// Folder under the download cache holding one resume folder per title
 /// ([`FetchOptions::resume_dir`]).
-const RESUME_ROOT: &str = "acquire-resume";
+pub(crate) const RESUME_ROOT: &str = "acquire-resume";
 
 /// How long a title's resume folder is kept when no attempt touches it.
 const RESUME_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
@@ -1213,11 +1240,58 @@ const RESUME_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 /// attempts drained, and two acquires of one title (another job, another
 /// payload) never share, so neither removes or rewrites the other's files.
 fn resume_dir_for(req: &AcquireRequest) -> PathBuf {
-    let name = match req.job_id.as_deref().filter(|id| !id.is_empty()) {
-        Some(job) => format!("{}-{job}", status_key(req)),
-        None => status_key(req).to_string(),
+    resume_dir_of(&req.cache_dir, status_key(req), req.job_id.as_deref())
+}
+
+/// The resume folder of the title with scratch key `key` ([`status_key`])
+/// under `cache_dir`, for the job `job_id` if any ([`resume_dir_for`]).
+fn resume_dir_of(cache_dir: &Path, key: &str, job_id: Option<&str>) -> PathBuf {
+    let name = match job_id.filter(|id| !id.is_empty()) {
+        Some(job) => format!("{key}-{job}"),
+        None => key.to_string(),
     };
-    req.cache_dir.join(RESUME_ROOT).join(name)
+    cache_dir.join(RESUME_ROOT).join(name)
+}
+
+/// Whether `path` is a title's resume folder, kept between two attempts at
+/// it, going by where it lies.
+#[must_use]
+pub fn is_resume_dir(path: &Path) -> bool {
+    path.parent()
+        .and_then(Path::file_name)
+        .is_some_and(|parent| parent == RESUME_ROOT)
+}
+
+/// The scratch folder an acquire of the account holding `holding_id` works
+/// in, under the download cache `cache_dir`.
+#[must_use]
+pub fn acquire_work_dir(cache_dir: &Path, holding_id: &str) -> PathBuf {
+    cache_dir.join("acquire").join(holding_id)
+}
+
+/// Removes everything an acquire of the account holding `holding_id` left
+/// in scratch, with its reservations: for a caller that ended the acquire
+/// itself (a deadline), so none of its own cleanup ran.
+///
+/// # Arguments
+///
+/// * `library` - Holds the reservations.
+/// * `cache_dir` - The download cache root.
+/// * `holding_id` - The holding the acquire was for.
+/// * `job_id` - [`AcquireRequest::job_id`] of the acquire.
+pub async fn clear_acquire_scratch(
+    library: &LibraryStore,
+    cache_dir: &Path,
+    holding_id: &str,
+    job_id: Option<&str>,
+) {
+    let work_dir = acquire_work_dir(cache_dir, holding_id);
+    cleanup_work_dir(library, job_id, &work_dir).await;
+    let resume_dir = resume_dir_of(cache_dir, holding_id, job_id);
+    remove_resume_dir(&resume_dir).await;
+    if let Some(job_id) = job_id {
+        release_scratch(library, job_id, &resume_dir).await;
+    }
 }
 
 /// Removes a title's resume folder; a missing folder is fine.
@@ -1286,13 +1360,49 @@ fn status_key(req: &AcquireRequest) -> &str {
         .unwrap_or(&req.asin)
 }
 
-/// Records `req`'s acquire state: under its account holding when known
-/// ([`LibraryStore::set_holding_acquire_status`]), otherwise on the title
-/// its product id names.
+/// The library title `req` acquires, read again: its holding's when known,
+/// otherwise the one its product id names.
 ///
 /// # Errors
 ///
-/// Returns the library's error when the write fails or the title is gone.
+/// Returns [`bookclerk_library::LibraryError::NotFound`] when the title is
+/// gone, [`bookclerk_library::LibraryError::Conflict`] when its listing
+/// now sells another edition than the one being acquired
+/// ([`AcquireRequest::edition`]), whose state this acquire's files say
+/// nothing about, or the library's error when the read fails.
+async fn title_of_request(
+    library: &LibraryStore,
+    req: &AcquireRequest,
+) -> bookclerk_library::Result<bookclerk_library::AcquireTitle> {
+    let title = match req.holding_id.as_deref().filter(|id| !id.is_empty()) {
+        Some(holding) => library.title_of_holding(holding).await?,
+        None => library.held_title(&req.asin, &req.account_id).await?,
+    }
+    .ok_or_else(|| {
+        bookclerk_library::LibraryError::not_found(
+            bookclerk_library::EntityKind::Book,
+            status_key(req),
+        )
+    })?;
+    match req.edition.as_deref() {
+        Some(edition) if edition != title.edition_id => {
+            Err(bookclerk_library::LibraryError::Conflict(format!(
+                "the title's listing was linked to another edition while it was acquired \
+                 (`{}`, no longer `{edition}`)",
+                title.edition_id
+            )))
+        }
+        _ => Ok(title),
+    }
+}
+
+/// Records `req`'s acquire state on the edition being acquired, as the
+/// title [`title_of_request`] reads.
+///
+/// # Errors
+///
+/// Returns the library's error when the write fails, the title is gone or
+/// its listing sells another edition now.
 async fn record_status(
     library: &LibraryStore,
     req: &AcquireRequest,
@@ -1300,24 +1410,10 @@ async fn record_status(
     storage_key: Option<&str>,
     error_message: Option<&str>,
 ) -> bookclerk_library::Result<()> {
-    match req.holding_id.as_deref().filter(|id| !id.is_empty()) {
-        Some(holding) => {
-            library
-                .set_holding_acquire_status(holding, status, storage_key, error_message)
-                .await
-        }
-        None => {
-            library
-                .set_acquire_status(
-                    &req.asin,
-                    &req.account_id,
-                    status,
-                    storage_key,
-                    error_message,
-                )
-                .await
-        }
-    }
+    let title = title_of_request(library, req).await?;
+    library
+        .write_title_acquire_status(&title, status, storage_key, error_message)
+        .await
 }
 
 /// Records `req`'s companion PDF state, keyed as [`record_status`] keys
@@ -1332,18 +1428,15 @@ async fn record_pdf_status(
     status: AcquireStatus,
     pdf_storage_key: Option<&str>,
 ) -> bookclerk_library::Result<()> {
-    match req.holding_id.as_deref().filter(|id| !id.is_empty()) {
-        Some(holding) => {
-            library
-                .set_holding_pdf_status(holding, status, pdf_storage_key)
-                .await
-        }
-        None => {
-            library
-                .set_pdf_status(&req.asin, &req.account_id, status, pdf_storage_key)
-                .await
-        }
-    }
+    let title = title_of_request(library, req).await?;
+    library
+        .write_pdf_status(
+            &title.edition_id,
+            &title.holding_id,
+            status,
+            pdf_storage_key,
+        )
+        .await
 }
 
 /// Initial scratch reservation held until the real directory size is known.
@@ -1369,6 +1462,11 @@ async fn prepare_work_dir(
     )
     .await;
     let quota = req.temp_quota_bytes.unwrap_or(u64::MAX);
+    if let Some(job_id) = req.job_id.as_deref() {
+        // Left by an attempt that ended without cleaning up: the folder
+        // counts at its size on disk until the fetch reserves it again.
+        release_scratch(library, job_id, &resume_dir).await;
+    }
     let own = if quota == u64::MAX {
         0
     } else {
@@ -1385,7 +1483,9 @@ async fn prepare_work_dir(
         )));
     }
     if let Some(job_id) = req.job_id.as_deref() {
-        let reserve = INITIAL_TEMP_RESERVE_BYTES.min(remaining);
+        // A branch's offered copy comes with its room already reserved.
+        let had = reserved_for(library, job_id, work_dir).await?;
+        let reserve = INITIAL_TEMP_RESERVE_BYTES.min(remaining).max(had);
         library
             .reserve_job_temp_path(job_id, &work_dir.to_string_lossy(), reserve, quota)
             .await?;
@@ -1404,34 +1504,53 @@ async fn prepare_work_dir(
     Ok(())
 }
 
-/// Expands the path reservation to the on-disk size, or fails when over quota.
+/// Bytes reserved for the folder `path` of `job_id`; 0 without a
+/// reservation.
+///
+/// # Errors
+///
+/// Returns the library's error when the reservations cannot be read.
+async fn reserved_for(library: &LibraryStore, job_id: &str, path: &Path) -> Result<u64> {
+    let named = path.to_string_lossy();
+    Ok(library
+        .list_job_temp_paths(job_id)
+        .await?
+        .into_iter()
+        .find(|row| row.path == named)
+        .map_or(0, |row| row.reserved_bytes))
+}
+
+/// The share of the scratch quota that `dir`, a folder of `req`'s acquire,
+/// takes as it grows; `None` for an acquire without a quota.
+fn scratch_lease(library: &LibraryStore, req: &AcquireRequest, dir: &Path) -> Option<ScratchLease> {
+    req.temp_quota_bytes
+        .map(|quota| ScratchLease::new(library, &req.cache_dir, req.job_id.as_deref(), dir, quota))
+}
+
+/// The error of an acquire that found no scratch room for `what`.
+fn scratch_error(what: &str, denied: &ScratchDenied) -> AcquireError {
+    AcquireError::Other(anyhow::anyhow!("{what}: {denied}"))
+}
+
+/// Sets the work directory's reservation to its size on disk, or fails when
+/// that is over the quota.
 async fn enforce_work_dir_quota(
     library: &LibraryStore,
     req: &AcquireRequest,
     work_dir: &Path,
 ) -> Result<()> {
-    let Some(quota) = req.temp_quota_bytes else {
+    let Some(lease) = scratch_lease(library, req, work_dir) else {
         return Ok(());
     };
-    let used = dir_size(work_dir).await;
-    if let Some(job_id) = req.job_id.as_deref() {
-        library
-            .reserve_job_temp_path(job_id, &work_dir.to_string_lossy(), used.max(1), quota)
-            .await?;
-        return Ok(());
-    }
-    let total = scratch_usage(&req.cache_dir).await;
-    if total > quota {
-        return Err(AcquireError::Other(anyhow::anyhow!(
-            "acquire scratch quota exceeded ({total} > {quota} bytes)"
-        )));
-    }
-    Ok(())
+    lease
+        .reserve(dir_size(work_dir).await)
+        .await
+        .map_err(|denied| scratch_error("the acquire's work directory", &denied))
 }
 
 /// Best-effort size of `{cache}/acquire`, `{cache}/acquire-pdf` and the
 /// fetch resume folders (`{cache}/acquire-resume`).
-async fn scratch_usage(cache_dir: &Path) -> u64 {
+pub(crate) async fn scratch_usage(cache_dir: &Path) -> u64 {
     let mut total = 0u64;
     for name in ["acquire", "acquire-pdf", RESUME_ROOT] {
         total = total.saturating_add(dir_size(&cache_dir.join(name)).await);
@@ -1441,7 +1560,7 @@ async fn scratch_usage(cache_dir: &Path) -> u64 {
 
 /// Recursive directory size; missing paths count as zero, and resume
 /// manifests ([`bookclerk_source::RESUME_MANIFEST`]) are left out.
-async fn dir_size(path: &Path) -> u64 {
+pub(crate) async fn dir_size(path: &Path) -> u64 {
     let mut total = 0u64;
     let mut stack = vec![path.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -1474,8 +1593,9 @@ async fn dir_size(path: &Path) -> u64 {
 /// paths (its reservation on a job, its size on disk without one), because
 /// every caller compares the remainder with `dir_size(work_dir)`: counting
 /// them in both places would fail a work directory over half the quota.
-/// Fetch resume folders count as used on both paths (on disk, since no job
-/// reserves them): they hold a fetch's input until packaging is done.
+/// Fetch resume folders count as used on both paths (at their size on disk
+/// while no job reserves them): they hold a fetch's input until packaging is
+/// done.
 async fn remaining_temp_budget(
     library: &LibraryStore,
     req: &AcquireRequest,
@@ -1510,18 +1630,10 @@ async fn remaining_temp_budget_beside(
         return Ok(u64::MAX);
     };
     if let Some(job_id) = req.job_id.as_deref() {
-        // Resume folders (every acquire's, kept or still filling) hold the
-        // streamed input until packaging is done, in no job's reservation.
-        let held = dir_size(&req.cache_dir.join(RESUME_ROOT)).await;
-        let used = library.reserved_temp_bytes().await?.saturating_add(held);
-        let this = library
-            .list_job_temp_paths(job_id)
+        let others = used_beside(library, &req.cache_dir, job_id, work_dir)
             .await?
-            .into_iter()
-            .find(|row| row.path == work_dir.to_string_lossy())
-            .map(|row| row.reserved_bytes)
-            .unwrap_or(0);
-        let others = used.saturating_sub(this).saturating_sub(own);
+            .others()
+            .saturating_sub(own);
         return Ok(quota.saturating_sub(others));
     }
     let used = scratch_usage(&req.cache_dir).await;
@@ -1553,8 +1665,8 @@ async fn remaining_for_new_file(
 }
 
 /// Whether `work_dir` lies under a directory [`scratch_usage`] counts.
-fn counted_in_scratch(cache_dir: &Path, work_dir: &Path) -> bool {
-    ["acquire", "acquire-pdf"]
+pub(crate) fn counted_in_scratch(cache_dir: &Path, work_dir: &Path) -> bool {
+    ["acquire", "acquire-pdf", RESUME_ROOT]
         .iter()
         .any(|name| work_dir.starts_with(cache_dir.join(name)))
 }
@@ -1562,12 +1674,17 @@ fn counted_in_scratch(cache_dir: &Path, work_dir: &Path) -> bool {
 /// Fetches a title while a watchdog cancels the source if the cache exceeds
 /// quota or the acquire is cancelled ([`AcquireRequest::cancel`]).
 ///
-/// The source gets the remaining budget, a cancel flag and the title's
-/// resume folder ([`FetchOptions`]): a plugin host drains the guest's
-/// streamed files into that folder, charging the bytes against the budget
-/// and stopping on the flag itself, and keeps them there for a retry. What
-/// an earlier attempt left there counts against the budget. The watchdog
-/// here covers a source that writes into `work_dir`.
+/// The source gets a share of the scratch quota ([`ScratchLease`]), a cancel
+/// flag and the title's resume folder ([`FetchOptions`]): a plugin host
+/// drains the guest's streamed files into that folder, reserving the bytes
+/// before they land and stopping on the flag itself, and keeps them there
+/// for a retry. What an earlier attempt left there counts as the fetch's.
+/// Every byte is reserved in the ledger all acquires share, so fetches that
+/// run at the same time cannot pass the quota together. The watchdog here
+/// covers a source that writes into `work_dir`.
+///
+/// Once the fetch is done the folder's reservation becomes its size; it
+/// lasts until the acquire ends.
 ///
 /// # Errors
 ///
@@ -1586,12 +1703,10 @@ async fn fetch_title_enforcing_quota(
         RESUME_MAX_AGE,
     )
     .await;
-    // The fetch's budget covers its own resume folder (what it holds and
+    // The fetch's share covers its own resume folder (what it holds and
     // what the drain adds; a file the guest starts over gives its bytes
-    // back), so those bytes are left out of the used total rather than
-    // counted twice, before the remainder is taken: the budget is the quota
-    // less what everything else uses. That lets a retry with no other
-    // headroom restart a file without ever passing the quota.
+    // back), so a retry with no other headroom can restart a file without
+    // ever passing the quota.
     let own = if req.temp_quota_bytes.is_some() {
         dir_size(&resume_dir).await
     } else {
@@ -1603,7 +1718,19 @@ async fn fetch_title_enforcing_quota(
             "acquire scratch quota exceeded (0 bytes remaining)"
         )));
     }
-    let bounded = remaining != u64::MAX;
+    let work = scratch_lease(library, req, work_dir);
+    let drained = scratch_lease(library, req, &resume_dir);
+    if let Some(work) = &work {
+        // The download goes to the resume folder: give back the room held
+        // for the work directory until now.
+        work.settle().await;
+    }
+    if let Some(drained) = &drained {
+        // What an earlier attempt left is reserved again when it fits; when
+        // it does not, it keeps counting at its size on disk, and the
+        // drain's own first reservation says so.
+        let _ = drained.cover(own).await;
+    }
     let cancelled = || {
         req.cancel
             .as_ref()
@@ -1615,65 +1742,81 @@ async fn fetch_title_enforcing_quota(
         )));
     }
     let cancel = Arc::new(AtomicBool::new(false));
-    let watched = bounded || req.cancel.is_some();
+    let watched = work.is_some() || req.cancel.is_some();
     let opts = FetchOptions {
         download: req.options.clone(),
         cache_dir: work_dir.to_path_buf(),
         files_dir: req.files_dir.clone(),
-        max_cache_bytes: bounded.then_some(remaining),
+        budget: drained
+            .clone()
+            .map(|lease| Arc::new(lease) as Arc<dyn ScratchBudget>),
         cancel: watched.then(|| cancel.clone()),
         resume_dir: Some(resume_dir),
     };
     let scope = bookclerk_source::source_scope(library, source);
     let fetch_fut = source.fetch_title(&scope, &req.account_id, &req.asin, &opts);
-    let fetch = if watched {
-        let watchdog = async {
-            loop {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                if cancelled() || (bounded && dir_size(work_dir).await > remaining) {
-                    cancel.store(true, Ordering::SeqCst);
-                    break;
-                }
-                if cancel.load(Ordering::SeqCst) {
-                    break;
-                }
+    let watchdog = async {
+        loop {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if cancelled() {
+                return AcquireError::Other(anyhow::anyhow!(
+                    "the acquire was cancelled during the fetch"
+                ));
             }
-        };
-        tokio::select! {
-            result = fetch_fut => result?,
-            () = watchdog => {
-                return Err(stopped_fetch(cancelled(), remaining));
+            if let Err(err) = cover_work_dir(work.as_ref(), work_dir, "the fetch").await {
+                return err;
             }
         }
-    } else {
-        fetch_fut.await?
     };
-    if cancelled() || cancel.load(Ordering::SeqCst) || dir_size(work_dir).await > remaining {
-        return Err(stopped_fetch(cancelled(), remaining));
-    }
-    Ok(fetch)
-}
-
-/// The error of a fetch the watchdog stopped: cancelled when the acquire
-/// was, else over its `remaining` scratch budget.
-fn stopped_fetch(cancelled: bool, remaining: u64) -> AcquireError {
-    if cancelled {
-        AcquireError::Other(anyhow::anyhow!(
+    let fetched = tokio::select! {
+        result = fetch_fut => result.map_err(AcquireError::from),
+        err = watchdog, if watched => Err(err),
+    };
+    let fetched = match fetched {
+        Ok(_) if cancelled() => Err(AcquireError::Other(anyhow::anyhow!(
             "the acquire was cancelled during the fetch"
-        ))
-    } else {
-        AcquireError::Other(anyhow::anyhow!(
-            "acquire scratch quota exceeded during fetch ({remaining} byte budget)"
-        ))
+        ))),
+        Ok(fetch) => cover_work_dir(work.as_ref(), work_dir, "the fetch")
+            .await
+            .map(|()| fetch),
+        Err(err) => Err(err),
+    };
+    match (&drained, &fetched) {
+        (Some(drained), Ok(_)) => drained.settle().await,
+        (Some(drained), Err(_)) => {
+            // A drain that is still stopping gets no more room, and what
+            // stays for a retry counts at its size on disk.
+            cancel.store(true, Ordering::SeqCst);
+            drained.close().await;
+        }
+        (None, Ok(_)) => {}
+        (None, Err(_)) => cancel.store(true, Ordering::SeqCst),
     }
+    fetched
 }
 
-/// Runs a temp-producing stage and fails if `work_dir` exceeds the remaining budget.
+/// Reserves what the work directory holds now, for the step `what`.
 ///
-/// A 50 ms watchdog cancels the stage when growth is incremental. A post-check
-/// catches a single write that overshoots the budget before the next poll.
+/// # Errors
 ///
-/// A budget of 0 still runs the stage: a fetch that filled the quota exactly
+/// Returns [`AcquireError::Other`] when it does not fit the scratch quota.
+async fn cover_work_dir(work: Option<&ScratchLease>, work_dir: &Path, what: &str) -> Result<()> {
+    let Some(work) = work else {
+        return Ok(());
+    };
+    work.cover(dir_size(work_dir).await)
+        .await
+        .map_err(|denied| scratch_error(what, &denied))
+}
+
+/// Runs a temp-producing stage and fails if `work_dir` outgrows the scratch
+/// quota.
+///
+/// A 50 ms watchdog reserves what the directory grew by and cancels the
+/// stage when nothing is left. A post-check catches a single write that
+/// overshoots the quota before the next poll.
+///
+/// A stage runs with no room left: a fetch that filled the quota exactly
 /// holds its files in the resume folder, and a stage that stores them
 /// without writing scratch (an Original copy) fits. Any byte it writes into
 /// `work_dir` then fails the stage.
@@ -1686,34 +1829,23 @@ async fn run_stage_enforcing_quota<T, F>(
 where
     F: std::future::Future<Output = Result<T>>,
 {
-    let remaining = remaining_temp_budget(library, req, work_dir).await?;
-    if remaining == u64::MAX {
+    let Some(work) = scratch_lease(library, req, work_dir) else {
         return fut.await;
-    }
-    let result = tokio::select! {
-        result = fut => result,
-        () = quota_watchdog(work_dir, remaining) => {
-            Err(AcquireError::Other(anyhow::anyhow!(
-                "acquire scratch quota exceeded during packaging ({remaining} byte budget)"
-            )))
+    };
+    let watchdog = async {
+        loop {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if let Err(err) = cover_work_dir(Some(&work), work_dir, "packaging").await {
+                return err;
+            }
         }
     };
-    if dir_size(work_dir).await > remaining {
-        return Err(AcquireError::Other(anyhow::anyhow!(
-            "acquire scratch quota exceeded during packaging ({remaining} byte budget)"
-        )));
-    }
+    let result = tokio::select! {
+        result = fut => result,
+        err = watchdog => Err(err),
+    };
+    cover_work_dir(Some(&work), work_dir, "packaging").await?;
     result
-}
-
-/// Polls `work_dir` until it exceeds `remaining` bytes.
-async fn quota_watchdog(work_dir: &Path, remaining: u64) {
-    loop {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        if dir_size(work_dir).await > remaining {
-            break;
-        }
-    }
 }
 
 /// Streams an HTTP body to `path`, aborting once `max_bytes` would be exceeded.
@@ -3303,6 +3435,17 @@ async fn store_copies_from(
             // Boxed: the packaging future is large, and an acquire already
             // runs deep in its caller's stack.
             None => {
+                // Every later target that applies may still need the files,
+                // even one that turns out to have nothing to write.
+                let fetched = if copies
+                    .iter()
+                    .skip(at + 1)
+                    .any(|later| later.when.applies(several_streams))
+                {
+                    FetchedFiles::Kept
+                } else {
+                    FetchedFiles::LastUse
+                };
                 Box::pin(store_plain_fetch(
                     library,
                     &target.destinations,
@@ -3311,6 +3454,7 @@ async fn store_copies_from(
                     fetch.clone(),
                     library_pdf,
                     delivered.as_ref(),
+                    fetched,
                 ))
                 .await
             }
@@ -3482,6 +3626,8 @@ async fn store_copy_per_language(
             language.fetch.clone(),
             library_pdf,
             delivered,
+            // Languages may share the delivered file.
+            FetchedFiles::Kept,
         ))
         .await;
         target.language.set(None);
@@ -3828,9 +3974,9 @@ async fn take_library_copy(
     offer: &OfferedCopy,
     cover: CopyCover,
 ) -> Option<LibraryFetch> {
-    // The work directory already holds the store's download when a copy
-    // from another store is compared.
-    let budget = remaining_for_new_file(library, req, work_dir).await.ok()?;
+    // The files are listed with their sizes, so their room is reserved
+    // before any is fetched.
+    let room = scratch_lease(library, req, work_dir);
     let dir = work_dir.join(LIBRARY_COPY_DIR);
     let media = req.library_copies.media();
     let wants = CopyWants {
@@ -3843,18 +3989,19 @@ async fn take_library_copy(
         // taken from a copy.
         metadata: offer.same_store && req.options.save_metadata_json,
     };
-    let taken = match fetch_library_copy(offer.copy.as_ref(), &dir, budget, &media, wants).await {
-        Ok(taken) => taken,
-        Err(err) => {
-            tracing::warn!(
-                id = %status_key(req),
-                error = %err,
-                "the library's copy could not be taken; using the store's download"
-            );
-            remove_library_copy(&dir).await;
-            return None;
-        }
-    };
+    let taken =
+        match fetch_library_copy(offer.copy.as_ref(), &dir, room.as_ref(), &media, wants).await {
+            Ok(taken) => taken,
+            Err(err) => {
+                tracing::warn!(
+                    id = %status_key(req),
+                    error = %err,
+                    "the library's copy could not be taken; using the store's download"
+                );
+                remove_library_copy(&dir).await;
+                return None;
+            }
+        };
     if offer.same_store {
         // A copy from the title's own store is taken without a store
         // download to compare: one whose audio the output must decode but
@@ -4127,7 +4274,104 @@ async fn read_delivery(
     .await
 }
 
+/// Whether the files an acquire fetched are needed after the copy being
+/// made of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FetchedFiles {
+    /// Another copy is made from them.
+    Kept,
+    /// No other copy is.
+    LastUse,
+}
+
+/// The file to write tags into, on its way to `output` in `work_dir`:
+/// `audio` itself to be copied there, or `output` when `audio` was moved.
+///
+/// Tags are written into a copy, so that a file whose tags cannot be
+/// written is stored as it was, and a retry finds the download whole. A
+/// copy needs as much room again as the audio, which a long book may not
+/// have left in the scratch quota: `audio` that `may_move` (nothing else
+/// reads it) is then renamed to `output` and tagged in place, along with
+/// its reservation when it lies in the title's resume folder. A failed
+/// write of tags is then a failure of the copy.
+async fn tagging_input(
+    library: &LibraryStore,
+    req: &AcquireRequest,
+    work_dir: &Path,
+    audio: &Path,
+    output: &Path,
+    may_move: bool,
+) -> PathBuf {
+    if !may_move || req.temp_quota_bytes.is_none() {
+        return audio.to_path_buf();
+    }
+    let Ok(size) = tokio::fs::metadata(audio).await.map(|meta| meta.len()) else {
+        return audio.to_path_buf();
+    };
+    // The reservation is the whole work directory's, also for a copy made in
+    // a folder of its own inside it.
+    let root = acquire_work_dir(&req.cache_dir, status_key(req));
+    let work_dir = if work_dir.starts_with(&root) {
+        root.as_path()
+    } else {
+        work_dir
+    };
+    // Room that cannot be read is treated as room there is: the stage's own
+    // check then decides.
+    if remaining_for_new_file(library, req, work_dir)
+        .await
+        .unwrap_or(u64::MAX)
+        >= size
+    {
+        return audio.to_path_buf();
+    }
+    let resume_dir = resume_dir_for(req);
+    let from_resume = audio.starts_with(&resume_dir);
+    // The room follows the file: taken for the work directory before the
+    // file arrives there, given back by the resume folder right away.
+    if let Some(job_id) = req.job_id.as_deref().filter(|_| from_resume) {
+        let left = dir_size(&resume_dir).await.saturating_sub(size);
+        let held = dir_size(work_dir).await.saturating_add(size);
+        let moved = async {
+            library
+                .reserve_job_temp_path(job_id, &work_dir.to_string_lossy(), held, u64::MAX)
+                .await?;
+            library
+                .reserve_job_temp_path(job_id, &resume_dir.to_string_lossy(), left, u64::MAX)
+                .await
+        };
+        if let Err(err) = moved.await {
+            tracing::warn!(id = %status_key(req), error = %err, "could not move a download's scratch reservation");
+            return audio.to_path_buf();
+        }
+    }
+    match tokio::fs::rename(audio, output).await {
+        Ok(()) => {
+            tracing::info!(
+                id = %status_key(req),
+                bytes = size,
+                "scratch is short; writing tags into the downloaded audio itself"
+            );
+            output.to_path_buf()
+        }
+        Err(err) => {
+            tracing::warn!(id = %status_key(req), error = %err, "could not move the audio to tag; copying it");
+            audio.to_path_buf()
+        }
+    }
+}
+
 /// Packages or stores a source `PlainFetch` according to output options and chapter overlay.
+///
+/// `fetched` says whether the delivered files are needed again; when they
+/// are not and scratch is short, their audio may be used up
+/// ([`tagging_input`]).
+///
+/// # Errors
+///
+/// Returns the failure of the packaging, of writing tags into audio that
+/// was used up, or of storing the files.
+#[allow(clippy::too_many_arguments)] // One copy's inputs, each read by a different step.
 async fn store_plain_fetch(
     library: &LibraryStore,
     destinations: &AcquireDestinations,
@@ -4136,6 +4380,7 @@ async fn store_plain_fetch(
     plain: PlainFetch,
     library_pdf: Option<&Path>,
     delivered: Option<&crate::file_evidence::Delivered>,
+    fetched: FetchedFiles,
 ) -> Result<AcquireResult> {
     let want_mp3 = req.options.wants_mp3();
     let want_opus = req.options.wants_opus();
@@ -4196,7 +4441,7 @@ async fn store_plain_fetch(
                     req.asin
                 ))
             })?;
-        let path = fixup_passthrough(library, req, work_dir, path, &plain).await;
+        let path = fixup_passthrough(library, req, work_dir, path, &plain, fetched).await?;
         return store_plain_parts(
             library,
             destinations,
@@ -4424,13 +4669,19 @@ async fn store_plain_fetch(
     let cover_path = catalog.cover_path.clone().or(plain.cover_path.clone());
     if writes_tags(req) && !will_split {
         let fixed = work_dir.join(format!("{}.fixed.{}", status_key(req), ext));
+        // Audio this packaging made is its own to move.
+        let delivered_file = plain.m4b_path.as_ref() == Some(&acquired_path)
+            || plain.parts.iter().any(|part| part.path == acquired_path);
+        let may_move = fetched == FetchedFiles::LastUse || !delivered_file;
+        let input = tagging_input(library, req, work_dir, &acquired_path, &fixed, may_move).await;
+        let used_up = input == fixed;
         match fixup_audiobook(tags_to_write(
             req,
             build_fixup_request(
                 library,
                 req,
-                acquired_path.clone(),
-                fixed.clone(),
+                input,
+                fixed,
                 cover_path.clone(),
                 chapters,
                 None,
@@ -4442,6 +4693,9 @@ async fn store_plain_fetch(
         .await
         {
             Ok(outcome) => acquired_path = outcome.output,
+            // The audio was tagged in place: what is left of it is not
+            // known to be whole.
+            Err(err) if used_up => return Err(err.into()),
             Err(err) => {
                 tracing::warn!(
                     id = %status_key(req),
@@ -4715,6 +4969,11 @@ async fn store_record_sidecars(
 /// packaging would embed. An Audible chapter overlay is left to the
 /// library's acquire, which looks it up itself.
 ///
+/// # Errors
+///
+/// Returns the fixup's failure when it used the store's file up
+/// ([`tagging_input`]).
+///
 /// [`DownloadOptions::fixup_passthrough`]: bookclerk_source::DownloadOptions::fixup_passthrough
 async fn fixup_passthrough(
     library: &LibraryStore,
@@ -4722,9 +4981,10 @@ async fn fixup_passthrough(
     work_dir: &Path,
     path: PathBuf,
     plain: &PlainFetch,
-) -> PathBuf {
+    fetched: FetchedFiles,
+) -> Result<PathBuf> {
     if !(req.options.fixup_passthrough && req.options.fixup_metadata) {
-        return path;
+        return Ok(path);
     }
     let ext = path
         .extension()
@@ -4732,10 +4992,13 @@ async fn fixup_passthrough(
         .unwrap_or("mp3")
         .to_string();
     let fixed = work_dir.join(format!("{}.delivered.{ext}", status_key(req)));
+    let may_move = fetched == FetchedFiles::LastUse;
+    let input = tagging_input(library, req, work_dir, &path, &fixed, may_move).await;
+    let used_up = input == fixed;
     let request = build_fixup_request(
         library,
         req,
-        path.clone(),
+        input,
         fixed,
         plain.cover_path.clone(),
         plain.chapters.clone(),
@@ -4745,14 +5008,15 @@ async fn fixup_passthrough(
     )
     .await;
     match fixup_audiobook(request).await {
-        Ok(outcome) => outcome.output,
+        Ok(outcome) => Ok(outcome.output),
+        Err(err) if used_up => Err(err.into()),
         Err(err) => {
             tracing::warn!(
                 id = %status_key(req),
                 error = %err,
                 "metadata fixup of the store's audio failed; storing it as delivered"
             );
-            path
+            Ok(path)
         }
     }
 }
@@ -6590,6 +6854,7 @@ async fn acquire_pdf_only_recorded(
     // The fetch drained the audio too; only the PDF was wanted, so nothing
     // there is worth resuming.
     remove_resume_dir(&resume_dir_for(&primary_req)).await;
+    release_resume_dir(library, &primary_req).await;
     result
 }
 
@@ -6660,8 +6925,13 @@ async fn download_and_store_companion_pdf(
         .map_err(|e| AcquireError::Other(anyhow::anyhow!("PDF download failed: {e}")))?
         .error_for_status()
         .map_err(|e| AcquireError::Other(anyhow::anyhow!("PDF download failed: {e}")))?;
-    write_http_body_capped(response, &pdf_path, remaining).await?;
-    enforce_work_dir_quota(library, primary_req, work_dir).await?;
+    run_stage_enforcing_quota(
+        library,
+        primary_req,
+        work_dir,
+        write_http_body_capped(response, &pdf_path, remaining),
+    )
+    .await?;
 
     let asin_str = object_asin_for(library, primary_req).await;
     let mut primary_pdf_key = None;
@@ -6710,7 +6980,7 @@ fn download_http_client() -> reqwest::Client {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use bookclerk_library::{EnqueueJobSpec, EnqueueOutcome, JobKind, JobPayload};
 
@@ -6771,7 +7041,7 @@ mod tests {
         assert_eq!(release_year("May 2021"), None);
     }
 
-    pub(super) async fn test_store() -> LibraryStore {
+    pub(crate) async fn test_store() -> LibraryStore {
         LibraryStore::from_connection(
             bookclerk_plugin_database_sqlite::open_memory()
                 .await
@@ -6779,7 +7049,7 @@ mod tests {
         )
     }
 
-    pub(super) async fn job_id(store: &LibraryStore) -> String {
+    pub(crate) async fn job_id(store: &LibraryStore) -> String {
         let created = store
             .enqueue_job(EnqueueJobSpec {
                 kind: JobKind::Acquire,
@@ -6823,6 +7093,7 @@ mod tests {
             library_copies: LibraryCopySource::default(),
             destination_keys: crate::keys::DestinationKeys::default(),
             record_as: None,
+            edition: None,
         }
     }
 
@@ -6925,7 +7196,6 @@ mod tests {
                     vec![0u8; self.chunk],
                 )
                 .await?;
-                opts.enforce_cache_budget()?;
                 tokio::task::yield_now().await;
             }
             Ok(PlainFetch {
@@ -7001,9 +7271,29 @@ mod tests {
             chunk: 16,
             chunks: 1,
         };
-        fetch_title_enforcing_quota(&store, &req, &source, &work_dir)
+        let err = fetch_title_enforcing_quota(&store, &req, &source, &work_dir)
             .await
-            .expect("the title's own held bytes are the fetch's to spend");
+            .expect_err("30 held bytes and 16 new ones pass the 40 together");
+        assert!(err.to_string().contains("quota"), "unexpected error: {err}");
+        assert!(
+            reserved_for(&store, &id, &resume).await.unwrap() == 0,
+            "a failed fetch keeps no reservation"
+        );
+        tokio::fs::remove_file(work_dir.join("chunk-0"))
+            .await
+            .unwrap();
+        let small = QuotaBurstSource {
+            chunk: 10,
+            chunks: 1,
+        };
+        fetch_title_enforcing_quota(&store, &req, &small, &work_dir)
+            .await
+            .expect("the title's own held bytes are the fetch's to keep");
+        assert_eq!(
+            reserved_for(&store, &id, &resume).await.unwrap(),
+            30,
+            "the download is reserved until the acquire ends"
+        );
         assert!(resume.join("whole").exists(), "a recent folder is kept");
 
         // Another acquire's resume folder counts against this job's fetch.
@@ -7149,6 +7439,44 @@ mod tests {
         .await
         .expect_err("a scratch byte past the exact quota must fail");
         assert!(err.to_string().contains("quota"), "unexpected error: {err}");
+    }
+
+    #[tokio::test]
+    async fn audio_is_moved_to_be_tagged_only_when_a_copy_does_not_fit() {
+        let store = test_store().await;
+        let id = job_id(&store).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path();
+        let work_dir = cache.join("acquire").join("B00TEST");
+        let copy_dir = work_dir.join("copy-1");
+        tokio::fs::create_dir_all(&copy_dir).await.unwrap();
+        let out = copy_dir.join("out.m4b");
+        let resume = resume_dir_for(&dummy_req(cache, Some(id.clone()), None));
+        tokio::fs::create_dir_all(&resume).await.unwrap();
+        let audio = resume.join("audio.m4b");
+        tokio::fs::write(&audio, vec![0u8; 60]).await.unwrap();
+        for (path, bytes) in [(&work_dir, 0), (&resume, 60)] {
+            store
+                .reserve_job_temp_path(&id, &path.to_string_lossy(), bytes, 1000)
+                .await
+                .unwrap();
+        }
+        let input = |quota: Option<u64>, may_move: bool| {
+            let req = dummy_req(cache, Some(id.clone()), quota);
+            let (store, copy_dir, audio, out) = (&store, &copy_dir, &audio, &out);
+            async move { tagging_input(store, &req, copy_dir, audio, out, may_move).await }
+        };
+        assert_eq!(input(Some(120), true).await, audio, "a copy fits");
+        assert_eq!(input(None, true).await, audio, "nothing bounds it");
+        assert_eq!(input(Some(100), false).await, audio, "it is needed again");
+        assert!(audio.exists());
+
+        assert_eq!(input(Some(100), true).await, out);
+        assert!(!audio.exists() && out.exists());
+        // The room moved along, to the whole work directory's reservation.
+        assert_eq!(reserved_for(&store, &id, &work_dir).await.unwrap(), 60);
+        assert_eq!(reserved_for(&store, &id, &resume).await.unwrap(), 0);
+        assert_eq!(input(Some(100), true).await, audio, "it is gone");
     }
 
     #[tokio::test]
@@ -7377,11 +7705,29 @@ mod tests {
         };
         // A user's `original` copy keeps the store's bytes.
         assert_eq!(
-            fixup_passthrough(&store, &req, tmp.path(), path.clone(), &plain).await,
+            fixup_passthrough(
+                &store,
+                &req,
+                tmp.path(),
+                path.clone(),
+                &plain,
+                FetchedFiles::Kept
+            )
+            .await
+            .unwrap(),
             path
         );
         req.options.fixup_passthrough = true;
-        let fixed = fixup_passthrough(&store, &req, tmp.path(), path.clone(), &plain).await;
+        let fixed = fixup_passthrough(
+            &store,
+            &req,
+            tmp.path(),
+            path.clone(),
+            &plain,
+            FetchedFiles::Kept,
+        )
+        .await
+        .unwrap();
         assert_ne!(fixed, path);
         assert_eq!(fixed.extension().and_then(|e| e.to_str()), Some("mp3"));
         let tags = bookclerk_media::pool()
@@ -7399,7 +7745,16 @@ mod tests {
         // A file the fixup cannot read is stored as delivered.
         let missing = tmp.path().join("missing.mp3");
         assert_eq!(
-            fixup_passthrough(&store, &req, tmp.path(), missing.clone(), &plain).await,
+            fixup_passthrough(
+                &store,
+                &req,
+                tmp.path(),
+                missing.clone(),
+                &plain,
+                FetchedFiles::Kept
+            )
+            .await
+            .unwrap(),
             missing
         );
     }
@@ -11409,9 +11764,18 @@ mod tests {
                 store_records: Default::default(),
                 timeline_cut: Default::default(),
             };
-            store_plain_fetch(&store, &destinations, &req, &work_dir, fetch, None, None)
-                .await
-                .unwrap();
+            store_plain_fetch(
+                &store,
+                &destinations,
+                &req,
+                &work_dir,
+                fetch,
+                None,
+                None,
+                FetchedFiles::LastUse,
+            )
+            .await
+            .unwrap();
             let edition = store.edition_of_holding(&uuid).await.unwrap().unwrap();
             let claims = store.chapter_claims(&edition).await.unwrap();
             assert_eq!(claims.is_empty(), alternate, "{claims:?}");
@@ -13816,6 +14180,146 @@ mod tests {
             }
             self.0.fetch_title(scope, account_id, title_id, opts).await
         }
+    }
+
+    /// [`CountingSource`] whose title's listing is linked to another edition
+    /// while it is fetched.
+    struct RelinksWhileFetching {
+        store: CountingSource,
+        library: LibraryStore,
+        listing: String,
+        edition: String,
+    }
+
+    #[async_trait::async_trait]
+    impl ContentSource for RelinksWhileFetching {
+        fn id(&self) -> &str {
+            self.store.id()
+        }
+
+        fn portal_auth_mode(&self) -> bookclerk_source::PortalAuthMode {
+            self.store.portal_auth_mode()
+        }
+
+        fn portal_brand(&self) -> bookclerk_source::SourceBrand {
+            self.store.portal_brand()
+        }
+
+        async fn login(
+            &self,
+            scope: &bookclerk_library::SourceScope,
+            opts: bookclerk_source::LoginOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::SourceAccount> {
+            self.store.login(scope, opts).await
+        }
+
+        async fn list_accounts(
+            &self,
+            scope: &bookclerk_library::SourceScope,
+        ) -> bookclerk_source::Result<Vec<bookclerk_source::SourceAccount>> {
+            self.store.list_accounts(scope).await
+        }
+
+        async fn scan(
+            &self,
+            scope: &bookclerk_library::SourceScope,
+            opts: bookclerk_source::ScanOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::ScanSummary> {
+            self.store.scan(scope, opts).await
+        }
+
+        async fn fetch_title(
+            &self,
+            scope: &bookclerk_library::SourceScope,
+            account_id: &str,
+            title_id: &str,
+            opts: &FetchOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::SourceFetch> {
+            self.library
+                .pin_listing(&self.listing, &self.edition, None)
+                .await
+                .expect("relink");
+            self.store
+                .fetch_title(scope, account_id, title_id, opts)
+                .await
+        }
+    }
+
+    /// The files of a title whose listing was linked to another edition
+    /// while it was fetched mark neither edition acquired (#1644), and a
+    /// caller that read the title before the relink is refused before
+    /// anything is fetched.
+    #[tokio::test]
+    async fn an_acquire_of_a_relinked_title_marks_neither_edition() {
+        let store = test_store().await;
+        store
+            .upsert_account("audible", "user-1", "us", None, true, "audible")
+            .await
+            .unwrap();
+        let mut titles = Vec::new();
+        for (asin, name) in [("B00LEFT", "Left"), ("B00RIGHT", "Right")] {
+            let book = store
+                .upsert_book(&bookclerk_library::NewBook::minimal(
+                    asin, "user-1", "us", name,
+                ))
+                .await
+                .unwrap();
+            titles.push(
+                store
+                    .title_of_holding(&book.holding_id)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+            );
+        }
+        let (left, right) = (&titles[0], &titles[1]);
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        tokio::fs::create_dir_all(&cache).await.unwrap();
+        let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let destinations = counting_destinations_with(
+            &tmp.path().join("dest"),
+            Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            true,
+        );
+        let source = RelinksWhileFetching {
+            store: CountingSource {
+                fetches: fetches.clone(),
+                pdf_url: None,
+            },
+            library: store.clone(),
+            listing: left.listing_id.clone(),
+            edition: right.edition_id.clone(),
+        };
+        let mut req = dummy_req(&cache, None, None);
+        req.asin = "B00LEFT".into();
+        req.holding_id = Some(left.holding_id.clone());
+        req.title = "Left".into();
+        let relinked = |err: &AcquireError| {
+            matches!(
+                err,
+                AcquireError::Library(bookclerk_library::LibraryError::Conflict(_))
+            )
+        };
+        let err = acquire_book(&store, &destinations, req.clone(), &source)
+            .await
+            .expect_err("the title sells another edition now");
+        assert!(relinked(&err), "unexpected error: {err}");
+        for title in [left, right] {
+            let status = store
+                .edition_acquisition(&title.edition_id)
+                .await
+                .unwrap()
+                .map_or(AcquireStatus::NotAcquired, |row| row.status);
+            assert_eq!(status, AcquireStatus::NotAcquired, "{}", title.title);
+        }
+
+        req.edition = Some(left.edition_id.clone());
+        let err = acquire_book(&store, &destinations, req, &source)
+            .await
+            .expect_err("the caller read the title before the relink");
+        assert!(relinked(&err), "unexpected error: {err}");
+        assert_eq!(fetches.load(Ordering::SeqCst), 1);
     }
 
     /// A store that refuses the resumed companion PDF for downloading too

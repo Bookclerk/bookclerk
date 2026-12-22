@@ -164,7 +164,7 @@ async fn prepare_named(
 ) -> Result<crate::StorageIndex> {
     let mut index = crate::StorageIndex::for_named_acquire();
     let titles = library
-        .acquire_titles_named(options.account.as_deref(), id)
+        .acquire_job_titles(options.account.as_deref(), id)
         .await?;
     let editions: Vec<_> = titles
         .iter()
@@ -226,23 +226,13 @@ async fn prepare_named(
         match title_update(&title, &walk, found.as_deref()) {
             TitleUpdate::Acquired(key) if !options.only_clear_missing => {
                 library
-                    .set_holding_acquire_status(
-                        &title.holding_id,
-                        AcquireStatus::Acquired,
-                        Some(&key),
-                        None,
-                    )
+                    .write_title_acquire_status(&title, AcquireStatus::Acquired, Some(&key), None)
                     .await?;
                 walk.record_match(&title);
             }
             TitleUpdate::Cleared if options.clear_missing && !options.only_mark_found => {
                 library
-                    .set_holding_acquire_status(
-                        &title.holding_id,
-                        AcquireStatus::NotAcquired,
-                        None,
-                        None,
-                    )
+                    .write_title_acquire_status(&title, AcquireStatus::NotAcquired, None, None)
                     .await?;
                 walk.record_clear(&title);
             }
@@ -308,12 +298,7 @@ pub async fn match_storage_using_index(
                     continue;
                 }
                 library
-                    .set_holding_acquire_status(
-                        &title.holding_id,
-                        AcquireStatus::NotAcquired,
-                        None,
-                        None,
-                    )
+                    .write_title_acquire_status(title, AcquireStatus::NotAcquired, None, None)
                     .await?;
                 summary.cleared += 1;
                 continue;
@@ -353,8 +338,8 @@ pub async fn match_storage_using_index(
             match title_update(title, &walk, Some(&key)) {
                 TitleUpdate::Acquired(key) => {
                     library
-                        .set_holding_acquire_status(
-                            &title.holding_id,
+                        .write_title_acquire_status(
+                            title,
                             AcquireStatus::Acquired,
                             Some(&key),
                             None,

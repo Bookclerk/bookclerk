@@ -114,7 +114,41 @@ pub async fn sweep_orphan_temp_dirs(
     ] {
         swept += sweep_dir(&cache_dir.join(name), &active_keep, min_age).await;
     }
+    release_dead_reservations(library).await?;
     Ok(swept)
+}
+
+/// Drops the scratch reservations whose owner is done, so an acquire that
+/// ended without cleaning up (a crash, a deleted job) does not take part of
+/// `jobs.temp_quota_bytes` for good.
+///
+/// An owner is a job, or the upload of a branch's offered copy. A
+/// reservation stays while its job is pending or running, while its upload
+/// is open, and while its folder is still on this disk: such a folder is
+/// swept first, and its room is given back on the next pass. A fetch's
+/// resume folder is the exception, since one without a reservation counts
+/// at its size on disk.
+///
+/// # Errors
+///
+/// Returns the library error when the reservations or their owners cannot
+/// be read.
+async fn release_dead_reservations(library: &LibraryStore) -> anyhow::Result<()> {
+    for row in library.list_all_job_temp_paths().await? {
+        let live = match library.get_job(&row.job_id).await? {
+            Some(job) => job.state.is_active(),
+            None => bookclerk_control_plane::load_upload(library, &row.job_id)
+                .await?
+                .is_some_and(|upload| upload.state == "open"),
+        };
+        let path = Path::new(&row.path);
+        if live || (path.exists() && !bookclerk_acquire::is_resume_dir(path)) {
+            continue;
+        }
+        bookclerk_acquire::release_scratch(library, &row.job_id, path).await;
+        info!(owner = %row.job_id, path = %row.path, bytes = row.reserved_bytes, "released the scratch reservation of finished work");
+    }
+    Ok(())
 }
 
 /// Canonical path when the target exists; otherwise the input path.
@@ -746,6 +780,72 @@ mod tests {
             assert!(d >= Duration::from_secs(90));
             assert!(d <= Duration::from_secs(110));
         }
+    }
+
+    #[tokio::test]
+    async fn the_sweep_releases_the_reservations_of_finished_work() {
+        use bookclerk_library::{EnqueueJobSpec, JobKind, JobPayload};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        let store = LibraryStore::from_connection(
+            bookclerk_plugin_database_sqlite::open_memory()
+                .await
+                .unwrap(),
+        );
+        let created = store
+            .enqueue_job(EnqueueJobSpec {
+                kind: JobKind::Acquire,
+                payload: JobPayload::default(),
+                priority: 0,
+                max_attempts: 3,
+                max_pending: 8,
+                run_after: None,
+            })
+            .await
+            .unwrap();
+        let bookclerk_library::EnqueueOutcome::Created { id } = created else {
+            panic!("expected created");
+        };
+        let resume = cache.join("acquire-resume").join("title-gone");
+        tokio::fs::create_dir_all(&resume).await.unwrap();
+        // Outside the swept roots, so the sweep leaves it on disk.
+        let staged = tmp.path().join("offers").join("u-1");
+        tokio::fs::create_dir_all(&staged).await.unwrap();
+        for (owner, path) in [
+            (id.as_str(), cache.join("acquire").join("queued")),
+            ("gone", cache.join("acquire").join("crashed")),
+            ("gone", resume.clone()),
+            ("u-1", staged.clone()),
+        ] {
+            store
+                .reserve_job_temp_path(owner, &path.to_string_lossy(), 10, u64::MAX)
+                .await
+                .unwrap();
+        }
+        sweep_orphan_temp_dirs(&store, &cache, Duration::ZERO)
+            .await
+            .unwrap();
+        let mut left: Vec<String> = store
+            .list_all_job_temp_paths()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.job_id)
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            [id.as_str(), "u-1"],
+            "a queued job's and one still on disk"
+        );
+        assert!(resume.exists(), "a download kept for a retry stays");
+
+        tokio::fs::remove_dir_all(&staged).await.unwrap();
+        sweep_orphan_temp_dirs(&store, &cache, Duration::ZERO)
+            .await
+            .unwrap();
+        assert_eq!(store.reserved_temp_bytes().await.unwrap(), 10);
     }
 
     #[tokio::test]

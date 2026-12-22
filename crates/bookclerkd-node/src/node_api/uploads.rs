@@ -205,7 +205,7 @@ pub(crate) async fn discard_received(
 ) {
     // An offer's files are kept aside here even before one is received
     // whole, so its staging is always looked at.
-    if discard_received_here(state, session).await {
+    if discard_received_here(state, library, session).await {
         if let Err(err) = mark_discarded(library, &session.upload_id).await {
             tracing::warn!(upload_id = %session.upload_id, error = %err, "could not mark an aborted upload's files deleted; the next sweep retries");
         }
@@ -216,7 +216,11 @@ pub(crate) async fn discard_received(
 /// true once it is gone. Answers false, leaving the upload `discarding`,
 /// when another shared node received it (that node's sweep deletes its
 /// files) or the folder could not be deleted (the next sweep retries).
-async fn discard_received_here(state: &AppState, session: &UploadSession) -> bool {
+async fn discard_received_here(
+    state: &AppState,
+    library: &LibraryStore,
+    session: &UploadSession,
+) -> bool {
     let files_dir = state.config.read().await.paths().files_dir.clone();
     if this_node(&files_dir).as_deref() != Some(session.receiving_node_id.as_str()) {
         tracing::warn!(
@@ -227,7 +231,7 @@ async fn discard_received_here(state: &AppState, session: &UploadSession) -> boo
         );
         return false;
     }
-    super::offers::discard_staged(&files_dir, &session.upload_id).await
+    super::offers::discard_staged(library, &files_dir, &session.upload_id).await
 }
 
 /// Aborts `upload_id` and deletes what it had received.
@@ -297,14 +301,15 @@ pub async fn sweep_uploads_once(state: &AppState) -> anyhow::Result<usize> {
             abort_and_discard(state, &library, &session.upload_id).await;
             settled += 1;
         } else if session.received.is_empty() {
-            // Nothing of it reached this node after all.
+            // Nothing of it reached this node whole.
+            super::offers::discard_staged(&library, &files_dir, &session.upload_id).await;
             match mark_discarded(&library, &session.upload_id).await {
                 Ok(()) => settled += 1,
                 Err(err) => {
                     tracing::warn!(upload_id = %session.upload_id, error = %err, "could not mark an aborted upload's files deleted; the next sweep retries");
                 }
             }
-        } else if discard_received_here(state, &session).await {
+        } else if discard_received_here(state, &library, &session).await {
             match mark_discarded(&library, &session.upload_id).await {
                 Ok(()) => settled += 1,
                 Err(err) => {
@@ -1121,12 +1126,12 @@ async fn settle_staged(
         (status = 404, description = "The node API is not mounted on this listener (`node_api_unmounted`).", body = crate::http_error::ErrorMessage, example = json!({"error": "node_api_unmounted"})),
         (status = 409, description = "The upload lost its fence to a newer one (`lost`).", body = bookclerk_node_proto::UploadAnswer, example = json!({"status": "lost"})),
         (status = 421, description = "This node is not the upload's receiving node (`misdirected`).", body = bookclerk_node_proto::UploadAnswer, example = json!({"status": "misdirected"})),
-        (status = 422, description = "The commit was refused (`refused`), with the cause in `reason`: the body does not parse (`invalid_body`); the upload is unknown, aborted (superseded, or already ended by an answered refusal), or its job was cancelled (`unknown_upload`, `upload_aborted`, `job_cancelled`); the upload is not an offer (`not_an_offer`); not every offered file arrived (`files_missing`); the title's holding is gone (`unknown_title`); the library's own acquire could not take the copy, so the title fails on the branch; the acquire may have written part of it before it failed (`copy_not_taken`); the acquire failed after it took the copy, or whether it did is unknown (`take_failed`); no output destination is deployed here any more (`no_destination`); the commit could not be recorded, after the acquire took the copy, kept a copy already in its destinations, or, for a catalog title this library already held, without taking it (`commit_failed`); the title's listing now sells another edition than the one the offer was granted for (`edition_changed`); or an earlier take already acquired the title, so the branch shares its files (`edition_acquired`).", body = bookclerk_node_proto::UploadAnswer, examples(
+        (status = 422, description = "The commit was refused (`refused`), with the cause in `reason`: the body does not parse (`invalid_body`); the upload is unknown, aborted (superseded, or already ended by an answered refusal), or its job was cancelled (`unknown_upload`, `upload_aborted`, `job_cancelled`); the upload is not an offer (`not_an_offer`); not every offered file is here: one never arrived, or a restart of the library ended a take that had begun to use them (`files_missing`); the title's holding is gone (`unknown_title`); the library's own acquire could not take the copy, so the title fails on the branch; the acquire may have written part of it before it failed (`copy_not_taken`); the acquire failed after it took the copy, or whether it did is unknown (`take_failed`); no output destination is deployed here any more (`no_destination`); the commit could not be recorded, after the acquire took the copy, kept a copy already in its destinations, or, for a catalog title this library already held, without taking it (`commit_failed`); the title's listing now sells another edition than the one the offer was granted for (`edition_changed`); or an earlier take already acquired the title, so the branch shares its files (`edition_acquired`).", body = bookclerk_node_proto::UploadAnswer, examples(
             ("invalid_body" = (summary = "The body does not parse as a commit request.", value = json!({"status": "refused", "reason": "invalid_body"}))),
             ("unknown_upload" = (summary = "No live upload has this id.", value = json!({"status": "refused", "reason": "unknown_upload"}))),
             ("upload_aborted" = (summary = "The upload was aborted before the commit.", value = json!({"status": "refused", "reason": "upload_aborted"}))),
             ("job_cancelled" = (summary = "The job was cancelled before the commit.", value = json!({"status": "refused", "reason": "job_cancelled"}))),
-            ("files_missing" = (summary = "Not every offered file was received.", value = json!({"status": "refused", "reason": "files_missing"}))),
+            ("files_missing" = (summary = "Not every offered file is here.", value = json!({"status": "refused", "reason": "files_missing"}))),
             ("copy_not_taken" = (summary = "The library's acquire could not take the copy.", value = json!({"status": "refused", "reason": "copy_not_taken"}))),
             ("edition_acquired" = (summary = "An earlier take already acquired the title.", value = json!({"status": "refused", "reason": "edition_acquired"}))),
         )),

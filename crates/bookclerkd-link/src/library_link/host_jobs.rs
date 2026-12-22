@@ -920,6 +920,7 @@ pub fn acquire_request(
         library_copies: bookclerk_acquire::LibraryCopySource::default(),
         destination_keys: bookclerk_acquire::DestinationKeys::default(),
         record_as: None,
+        edition: None,
     }
 }
 
@@ -2531,6 +2532,45 @@ struct KeptCopy<'a> {
 /// owner's acquire of it runs.
 const OFFER_POLL: Duration = Duration::from_secs(2);
 
+/// The reason a library answers an offer it has no scratch room for now.
+const STAGING_FULL: &str = "staging_full";
+
+/// How long a host keeps asking a library that has no scratch room for an
+/// offered copy before the title fails here, to be tried by a later job.
+const STAGING_WAIT: Duration = Duration::from_secs(10 * 60);
+
+/// How long a host waits between offers to a library without scratch room.
+const STAGING_POLL: Duration = Duration::from_secs(15);
+
+/// Calls `offer` until the library has scratch room for it, for at most
+/// about `wait`, asking again every `poll`: the room is held by the
+/// library's other acquires and comes back as they end. The copy is
+/// packaged here already, so waiting is cheaper than another download.
+///
+/// # Errors
+///
+/// Returns the last answer's error.
+async fn granted_when_room<T, F, Fut>(
+    mut offer: F,
+    wait: Duration,
+    poll: Duration,
+) -> Result<T, OwnerCallError>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, OwnerCallError>>,
+{
+    let mut waited = Duration::ZERO;
+    loop {
+        match offer().await {
+            Err(OwnerCallError::Refused(reason)) if reason == STAGING_FULL && waited < wait => {
+                tokio::time::sleep(poll).await;
+                waited = waited.saturating_add(poll);
+            }
+            answer => return answer,
+        }
+    }
+}
+
 /// How offering one title's copy ended ([`offer_title`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Offered {
@@ -2580,7 +2620,13 @@ async fn offer_title(
     if let Some(problem) = bookclerk_node_proto::copy_offer_problem(book_uuid, &files) {
         anyhow::bail!("the title's copy cannot be offered: {problem}");
     }
-    let upload = match with_retries(|| host.offer_copy(book_uuid, files.clone())).await {
+    let offered = granted_when_room(
+        || with_retries(|| host.offer_copy(book_uuid, files.clone())),
+        STAGING_WAIT,
+        STAGING_POLL,
+    )
+    .await;
+    let upload = match offered {
         Ok(upload) => upload,
         Err(OwnerCallError::Refused(reason)) if reason == bookclerk_node_client::UNSUPPORTED => {
             anyhow::bail!("the library does not take copy offers; update it to the same version as this branch");
@@ -2709,6 +2755,47 @@ async fn deliver_title<G: HostGuests>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_offer_waits_for_the_librarys_scratch_room() {
+        let calls = std::cell::Cell::new(0);
+        let answer = |frees_at: u32| {
+            calls.set(calls.get() + 1);
+            let call = calls.get();
+            async move {
+                if call >= frees_at {
+                    Ok(call)
+                } else {
+                    Err(OwnerCallError::Refused(STAGING_FULL.into()))
+                }
+            }
+        };
+        let (wait, poll) = (Duration::from_millis(4), Duration::from_millis(1));
+        assert!(matches!(
+            granted_when_room(|| answer(3), wait, poll).await,
+            Ok(3)
+        ));
+        // A library that stays full is given up on.
+        calls.set(0);
+        assert!(matches!(
+            granted_when_room(|| answer(u32::MAX), wait, poll).await,
+            Err(OwnerCallError::Refused(reason)) if reason == STAGING_FULL
+        ));
+        assert_eq!(calls.get(), 5);
+        // Any other refusal is answered at once.
+        calls.set(0);
+        let refused = granted_when_room(
+            || {
+                calls.set(calls.get() + 1);
+                async { Err::<(), _>(OwnerCallError::Refused("copy_too_large".into())) }
+            },
+            wait,
+            poll,
+        )
+        .await;
+        assert!(refused.is_err());
+        assert_eq!(calls.get(), 1);
+    }
 
     #[test]
     fn a_recorded_refusal_marks_the_job_error_kept_elsewhere() {

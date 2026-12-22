@@ -497,9 +497,11 @@ const COPY_RETRY_BATCH: u64 = 32;
 /// another destination already holds them.
 ///
 /// Each acquire names one title of the edition, and every title of it is
-/// queued. The acquire's candidate selection sees the due copy and visits
-/// the title though it is acquired, when a destination with the due copy
-/// takes that title (see `titles_lacking_copies`). Admission drops a duplicate of a job
+/// queued, a branch's shared one too: its copy comes from the library's own
+/// stored one, never from a store. The acquire's candidate selection sees
+/// the due copy and visits the title though it is acquired, when a
+/// destination with the due copy takes that title (see
+/// `titles_lacking_copies`). Admission drops a duplicate of a job
 /// still queued, so a pass that runs before the last one's jobs did adds
 /// nothing.
 ///
@@ -546,7 +548,7 @@ pub async fn queue_copy_retries_on(
     for edition in &due {
         titles.extend(
             library
-                .held_titles_of_edition(edition)
+                .stored_titles_of_edition(edition)
                 .await?
                 .into_iter()
                 .map(|title| title.holding_id),
@@ -735,8 +737,8 @@ pub enum TakeFor<'a> {
     /// temporary space counts toward that job's quota, and the files are
     /// recorded under the run's own writer.
     Job(&'a str),
-    /// A branch's catalog title: no job runs it (its size was checked
-    /// against the quota when the offer was granted), and its files are
+    /// A branch's catalog title: no job runs it (its temporary space is
+    /// reserved under the offer's upload id), and its files are
     /// recorded under this writer, the offer's, so they stay known as the
     /// branch's delivery.
     Catalog(bookclerk_library::AcquireWriter),

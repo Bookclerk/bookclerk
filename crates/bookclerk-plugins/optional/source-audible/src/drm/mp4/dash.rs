@@ -11,9 +11,7 @@ use bookclerk_mp4::boxutil::{
     SCHI, SCHM, SENC, SIDX, SINF, STBL, STSD, TENC, TFHD, TRAF, TRAK, TRUN,
 };
 use bookclerk_mp4::edit::{find_box_range, find_direct_child, splice_replace};
-use bookclerk_mp4::{
-    write_progressive_m4b, Mp4Error, ProgressiveWriteInput, SampleReader, TrimRange,
-};
+use bookclerk_mp4::{write_progressive_m4b_in_place, Mp4Error, ProgressiveWriteInput, TrimRange};
 
 use crate::drm::crypto::{decrypt_cenc_sample_in_place, parse_aes128_hex};
 use crate::drm::error::{DrmError, Result};
@@ -52,6 +50,8 @@ pub fn looks_like_dash(path: &Path) -> Result<bool> {
 }
 
 /// Decrypt an Audible DASH / CENC fragmented MP4 into a progressive DRM-free M4B.
+///
+/// The input's file becomes the output, so scratch holds one copy of the title.
 pub fn decrypt_dash_cenc(
     input: &Path,
     output: &Path,
@@ -90,6 +90,7 @@ pub fn decrypt_dash_cenc(
 
     let mut src = File::open(input)?;
     let plan = collect_sample_plan(&mut src, &dash, &key)?;
+    drop(src);
     let selected = if let Some(trim) = trim {
         filter_sample_plan_by_ms(&plan, dash.timescale, trim.start_ms, trim.end_ms)
     } else {
@@ -99,12 +100,26 @@ pub fn decrypt_dash_cenc(
         return Err(DrmError::Mp4("no DASH samples remain after trim".into()));
     }
 
+    // Checked before the first byte moves, so a file with a gap in its IV
+    // table is refused whole.
+    if let Some((i, sample)) = selected
+        .iter()
+        .enumerate()
+        .find(|(_, sample)| sample.iv.is_none())
+    {
+        return Err(DrmError::Mp4(format!(
+            "DASH sample {i} (offset {}) missing CENC IV — refusing to copy encrypted bytes",
+            sample.offset
+        )));
+    }
+
     let sample_sizes: Vec<u32> = selected.iter().map(|s| s.size).collect();
     let durations: Vec<u32> = selected.iter().map(|s| s.duration).collect();
+    let offsets: Vec<u64> = selected.iter().map(|s| s.offset).collect();
     let moov = patch_dash_moov(&dash.moov_bytes)?;
-    let mut sample_src = SampleReader::open(input)?;
 
-    write_progressive_m4b(
+    write_progressive_m4b_in_place(
+        input,
         output,
         ProgressiveWriteInput {
             moov_bytes: &moov,
@@ -116,16 +131,12 @@ pub fn decrypt_dash_cenc(
             sample_sizes: &sample_sizes,
             durations: &durations,
         },
-        |i, buf| {
-            let sample = &selected[i];
-            sample_src.read_sample(sample.offset, sample.size as usize, buf)?;
-            let iv = sample.iv.ok_or_else(|| {
-                Mp4Error::transform(format!(
-                    "DASH sample {i} (offset {}) missing CENC IV — refusing to copy encrypted bytes",
-                    sample.offset
-                ))
-            })?;
-            decrypt_cenc_sample_in_place(&key, &iv, buf);
+        &offsets,
+        |i, payload| {
+            let iv = selected[i]
+                .iv
+                .ok_or_else(|| Mp4Error::transform(format!("no CENC IV for DASH sample {i}")))?;
+            decrypt_cenc_sample_in_place(&key, &iv, payload);
             Ok(())
         },
     )?;
