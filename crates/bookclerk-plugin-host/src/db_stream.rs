@@ -9,7 +9,11 @@
 //!
 //! A stream holds one of its vat's stream slots ([`crate::vat_admission`])
 //! until it is dropped, and no call lane, so open streams never keep other
-//! calls from the guest. Its life is bounded by the request's deadline, the
+//! calls from the guest. A frame wider than a window (one row with a large
+//! value) is charged to the vat's wide-frame budget as soon as its header
+//! arrives, and the rest of it is pulled only once the charge is held, so
+//! streams of large values wait for one another instead of adding up in host
+//! memory. Its life is bounded by the request's deadline, the
 //! caller's cancel flag and the session's authority fence: past any of them
 //! a read fails, a pending one included, and the source is dropped, which
 //! cancels the guest's producer through the released `ByteSource`. A request
@@ -22,10 +26,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use bookclerk_plugin_abi::{ExecuteFrames, ExecuteStream, ExecuteStreamBody, ExecuteStreamLimits};
+use bookclerk_plugin_abi::{
+    ExecuteFrameMeter, ExecuteFrames, ExecuteStream, ExecuteStreamBody, ExecuteStreamLimits,
+};
 use tokio::io::{AsyncRead, ReadBuf};
 
-use crate::vat_admission::StreamSlots;
+use crate::vat_admission::{StreamSlots, WideFrameWait};
 use crate::PluginError;
 
 /// One open streamed reply from a database adapter.
@@ -67,7 +73,9 @@ impl DbStream {
             ExecuteStreamBody::Inline(bytes) => ExecuteStream::inline(bytes),
             ExecuteStreamBody::Reader(inner) => ExecuteStream::reader(Box::pin(Bounded {
                 inner,
-                _slots: slots,
+                slots,
+                meter: ExecuteFrameMeter::new(limits),
+                widening: None,
                 cancel,
                 fence,
                 deadline_unix_ms,
@@ -128,7 +136,12 @@ struct Bounded {
     /// The adapter's frames.
     inner: Pin<Box<dyn AsyncRead + Send>>,
     /// Held until the reader is dropped.
-    _slots: StreamSlots,
+    slots: StreamSlots,
+    /// Finds the length of each frame as it arrives.
+    meter: ExecuteFrameMeter,
+    /// The wait for the charge of a wide frame whose header has arrived;
+    /// nothing more is read until it is held.
+    widening: Option<WideFrameWait>,
     /// The caller's cancel flag.
     cancel: Arc<AtomicBool>,
     /// The session's authority fence.
@@ -153,6 +166,23 @@ fn now_unix_ms() -> u64 {
 /// deadline.
 const FLAG_RECHECK: std::time::Duration = std::time::Duration::from_millis(20);
 
+impl Bounded {
+    /// Stays pending, but wakes the read again within [`FLAG_RECHECK`] so
+    /// it looks at the flags and the deadline.
+    fn pending(&mut self, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        let recheck = self
+            .recheck
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(FLAG_RECHECK)));
+        if recheck.as_mut().poll(cx).is_ready() {
+            // Polled again at once: the flags are read first, then a fresh
+            // timer is armed while the read stays pending.
+            self.recheck = None;
+            cx.waker().wake_by_ref();
+        }
+        Poll::Pending
+    }
+}
+
 impl AsyncRead for Bounded {
     fn poll_read(
         mut self: Pin<&mut Self>,
@@ -176,23 +206,36 @@ impl AsyncRead for Bounded {
                 ),
             )));
         }
-        match self.inner.as_mut().poll_read(cx, buf) {
-            Poll::Pending => {
-                let recheck = self
-                    .recheck
-                    .get_or_insert_with(|| Box::pin(tokio::time::sleep(FLAG_RECHECK)));
-                if recheck.as_mut().poll(cx).is_ready() {
-                    // Polled again at once: the flags are read first, then a
-                    // fresh timer is armed while the read stays pending.
-                    self.recheck = None;
-                    cx.waker().wake_by_ref();
+        if let Some(widening) = self.widening.as_mut() {
+            match widening.as_mut().poll(cx) {
+                Poll::Pending => return self.pending(cx),
+                Poll::Ready(Ok(charge)) => {
+                    self.widening = None;
+                    self.slots.hold(charge);
                 }
-                Poll::Pending
+                Poll::Ready(Err(err)) => {
+                    self.widening = None;
+                    return Poll::Ready(Err(std::io::Error::other(
+                        crate::rpc_session::host_err_to_abi(err),
+                    )));
+                }
             }
-            ready => {
+        }
+        let before = buf.filled().len();
+        match self.inner.as_mut().poll_read(cx, buf) {
+            Poll::Pending => self.pending(cx),
+            Poll::Ready(result) => {
                 self.recheck = None;
-                ready
+                let read = buf.filled().get(before..).unwrap_or_default();
+                if let Some(frame_len) = self.meter.push(read) {
+                    self.widening = self.slots.widen(frame_len);
+                }
+                Poll::Ready(result)
             }
         }
     }
 }
+
+#[cfg(test)]
+#[path = "db_stream_tests.rs"]
+mod tests;

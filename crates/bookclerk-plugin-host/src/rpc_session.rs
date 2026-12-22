@@ -3033,6 +3033,7 @@ pub(crate) fn map_abi(err: bookclerk_plugin_sdk::PluginError) -> PluginError {
         return PluginError::RateLimited {
             retry_after: err.retry_after(),
             message: err.message,
+            details: err.details,
         };
     }
     if err.is_refresh_kept_elsewhere() {
@@ -3043,7 +3044,8 @@ pub(crate) fn map_abi(err: bookclerk_plugin_sdk::PluginError) -> PluginError {
 
 /// Maps a host-side [`PluginError`] back to the guest ABI error, keeping the
 /// wire code (and `unavailable`) so callers can branch on
-/// [`bookclerk_plugin_abi::PluginErrorCode`].
+/// [`bookclerk_plugin_abi::PluginErrorCode`], and the details the adapter
+/// sent with it.
 pub(crate) fn host_err_to_abi(err: PluginError) -> bookclerk_plugin_abi::PluginError {
     match err {
         PluginError::Abi {
@@ -3055,17 +3057,37 @@ pub(crate) fn host_err_to_abi(err: PluginError) -> bookclerk_plugin_abi::PluginE
             err.details = details;
             err
         }
-        PluginError::Unavailable(message) => {
-            bookclerk_plugin_abi::PluginError::unavailable(message)
+        PluginError::Unavailable { message, details } => {
+            let mut err = bookclerk_plugin_abi::PluginError::unavailable(message);
+            err.details = details;
+            err
         }
         PluginError::RateLimited {
             message,
             retry_after,
-        } => bookclerk_plugin_abi::PluginError::rate_limited(message, retry_after),
+            details,
+        } => {
+            let mut err = bookclerk_plugin_abi::PluginError::rate_limited(message, retry_after);
+            if let Some(sent) = details {
+                let kept = err.details.get_or_insert_default();
+                for (key, value) in sent {
+                    kept.entry(key).or_insert(value);
+                }
+            }
+            err
+        }
         PluginError::RefreshKeptElsewhere(message) => {
             bookclerk_plugin_abi::PluginError::refresh_kept_elsewhere(message)
         }
-        other => bookclerk_plugin_abi::PluginError::internal(other.to_string()),
+        err @ (PluginError::Message(_)
+        | PluginError::InstanceSelection(_)
+        | PluginError::Conflict(_)
+        | PluginError::NotFound(_)
+        | PluginError::Io(_)
+        | PluginError::Json(_)
+        | PluginError::Toml(_)
+        | PluginError::Manifest(_)
+        | PluginError::Other(_)) => bookclerk_plugin_abi::PluginError::internal(err.to_string()),
     }
 }
 
@@ -7563,6 +7585,49 @@ mod tests {
         assert_eq!(back.details, Some(details));
         let unknown = map_abi(bookclerk_sdk_error("brand_new_code", "later"));
         assert_eq!(host_err_to_abi(unknown).wire_str(), "brand_new_code");
+    }
+
+    /// Every detail-carrying shape survives the host error type and back,
+    /// `unavailable` and `rate_limited` included.
+    #[test]
+    fn retryable_error_details_survive_the_host_error_type() {
+        let mut details = serde_json::Map::new();
+        details.insert("engineCode".into(), serde_json::Value::from("SQLITE_BUSY"));
+        let mut guest = bookclerk_plugin_abi::PluginError::unavailable("busy");
+        guest.details = Some(details.clone());
+        let host = map_abi(guest);
+        assert!(host.is_ambiguous_transport(), "{host:?}");
+        let back = host_err_to_abi(host);
+        assert_eq!(back.wire_str(), "unavailable");
+        assert_eq!(back.message, "busy");
+        assert_eq!(back.details, Some(details));
+
+        let wait = std::time::Duration::from_secs(7);
+        let mut guest = bookclerk_plugin_abi::PluginError::rate_limited("slow down", Some(wait));
+        guest
+            .details
+            .get_or_insert_default()
+            .insert("bucket".into(), serde_json::Value::from("reads"));
+        let sent = guest.details.clone();
+        let host = map_abi(guest);
+        assert!(
+            matches!(&host, PluginError::RateLimited { retry_after: Some(w), .. } if *w == wait),
+            "{host:?}"
+        );
+        let back = host_err_to_abi(host);
+        assert_eq!(back.wire_str(), "rate_limited");
+        assert_eq!(back.retry_after(), Some(wait));
+        assert_eq!(back.details, sent);
+
+        // A host-made error has none to carry.
+        assert_eq!(
+            host_err_to_abi(PluginError::unavailable("down")).details,
+            None
+        );
+        assert_eq!(
+            host_err_to_abi(PluginError::message("odd")).wire_str(),
+            "internal"
+        );
     }
 
     /// A guest ABI error with `code` and `message`.

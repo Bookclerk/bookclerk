@@ -175,8 +175,16 @@ fn relayed(
 /// Both paths agree on `reply`: the same guest reply, or errors of the
 /// same code.
 fn assert_agree(guest: &ExecuteRequest, reply: &ExecuteReply) -> Option<PluginErrorCode> {
-    let caps = caps();
-    match (inline(guest, reply, &caps), relayed(guest, reply, &caps)) {
+    assert_agree_under(guest, reply, &caps())
+}
+
+/// [`assert_agree`] under `caps`.
+fn assert_agree_under(
+    guest: &ExecuteRequest,
+    reply: &ExecuteReply,
+    caps: &DbCapabilities,
+) -> Option<PluginErrorCode> {
+    match (inline(guest, reply, caps), relayed(guest, reply, caps)) {
         (Ok(a), Ok(b)) => {
             assert_eq!(a, b, "the relay hands out the inline reply");
             None
@@ -252,13 +260,13 @@ fn rows_past_the_statement_cap_are_refused() {
 
 #[test]
 fn rows_past_the_streamed_byte_budget_are_refused() {
-    // Five 64-byte cells pass a 256-byte budget on their payload alone,
+    // Five 64-byte cells pass a 320-byte budget on their payload alone,
     // inside the frame decoder's framing slack.
     let guest = guest_request(1, 0);
     let reply = adapter_reply(None, &[texts(5, 64)]);
     let mut tight = caps();
-    tight.max_result_bytes = 256;
-    tight.max_atomic_result_bytes = 256;
+    tight.max_result_bytes = 320;
+    tight.max_atomic_result_bytes = 0;
     let refused = relayed(&guest, &reply, &tight).expect_err("refused");
     assert_eq!(refused.code, PluginErrorCode::LimitExceeded, "{refused:?}");
     assert!(
@@ -270,6 +278,42 @@ fn rows_past_the_streamed_byte_budget_are_refused() {
     // A result within the budget still relays.
     let small = adapter_reply(None, &[texts(1, 8)]);
     relayed(&guest, &small, &tight).expect("a small result relays");
+}
+
+/// The relay draws the byte budgets where the inline path does, to the
+/// byte: framing and column names count, for one statement and for the
+/// whole reply (its receipt select, operation id and timing included).
+#[test]
+fn the_byte_budgets_bind_exactly_where_the_inline_path_draws_them() {
+    let guest = guest_request(2, 0);
+    let mut reply = adapter_reply(Some("hash-a"), &[texts(9, 3), texts(4, 5)]);
+    reply.statements[1].columns[0].name = "a_column_name_longer_than_its_cells".into();
+    reply.timing.db_timing_source = "engine".into();
+    let len = |bytes: Result<Vec<u8>, PluginError>| {
+        u32::try_from(bytes.expect("encode").len()).expect("small")
+    };
+    let widest = reply
+        .statements
+        .iter()
+        .map(|stmt| len(bookclerk_plugin_abi::encoded_statement_result_bytes(stmt)))
+        .max()
+        .expect("statements");
+    let whole = len(bookclerk_plugin_abi::encoded_execute_reply_bytes(&reply));
+    for (statement_cap, reply_cap, accepted) in [
+        (widest, 0, true),
+        (widest - 1, 0, false),
+        (0, whole, true),
+        (0, whole - 1, false),
+    ] {
+        let mut tight = caps();
+        tight.max_result_bytes = statement_cap;
+        tight.max_atomic_result_bytes = reply_cap;
+        assert_eq!(
+            assert_agree_under(&guest, &reply, &tight),
+            (!accepted).then_some(PluginErrorCode::LimitExceeded),
+            "statement cap {statement_cap}, reply cap {reply_cap}"
+        );
+    }
 }
 
 #[test]
@@ -412,6 +456,9 @@ fn the_relay_agrees_with_the_inline_path_on_generated_replies() {
         if next(9) == 0 {
             reply.operation_id = "op-elsewhere".into();
         }
-        let _ = assert_agree(&guest, &reply);
+        let mut caps = caps();
+        caps.max_result_bytes = u32::try_from(200 + next(900)).unwrap_or(0);
+        caps.max_atomic_result_bytes = u32::try_from(500 + next(2_000)).unwrap_or(0);
+        let _ = assert_agree_under(&guest, &reply, &caps);
     }
 }

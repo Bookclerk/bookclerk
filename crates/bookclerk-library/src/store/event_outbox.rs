@@ -926,7 +926,7 @@ impl LibraryStore {
         let Some(atomic) = &self.atomic else {
             return Ok(None);
         };
-        let page = claim_page_size();
+        let mut page = claim_page_size();
         let now_s = Utc::now().to_rfc3339();
         let due_s = due_by.min(Utc::now()).to_rfc3339();
         sanitize_unknown_event_resource_class_on(&self.db, Some(self), &now_s).await?;
@@ -940,13 +940,17 @@ impl LibraryStore {
             if let Some((created_at, id)) = &cursor {
                 query = query.filter(claim_keyset_after(created_at, id));
             }
-            let candidates = query
+            let query = query
                 .order_by_asc(event_deliveries::Column::CreatedAt)
-                .order_by_asc(event_deliveries::Column::Id)
-                .limit(page)
-                .all(&self.db)
-                .await
-                .map_err(LibraryError::Orm)?;
+                .order_by_asc(event_deliveries::Column::Id);
+            // Suspended deliveries carry checkpoints of up to 64 KiB each, so
+            // a full page may pass the adapter's result cap.
+            let (candidates, fits) = shrink_on_large_result(page, |take| {
+                let query = query.clone().limit(take);
+                async move { query.all(&self.db).await.map_err(LibraryError::Orm) }
+            })
+            .await?;
+            page = fits;
             if candidates.is_empty() {
                 return Ok(None);
             }
@@ -963,7 +967,7 @@ impl LibraryStore {
                     continue;
                 }
                 let op = format!("{operation_id}:{}", model.id);
-                if let Some(row) = atomic
+                let Some(fence) = atomic
                     .claim_event_delivery(
                         &model.id,
                         owner,
@@ -974,11 +978,36 @@ impl LibraryStore {
                         max_in_flight,
                     )
                     .await?
-                {
+                else {
+                    continue;
+                };
+                // A replayed receipt may name a lease that has since been
+                // lost; the row then no longer matches its fence.
+                if let Some(row) = self.leased_event_delivery(&fence).await? {
                     return Ok(Some(row));
                 }
             }
         }
+    }
+
+    /// Reads the delivery `fence` leases, as long as the lease is held.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when the read fails.
+    async fn leased_event_delivery(
+        &self,
+        fence: &EventDeliveryFence,
+    ) -> Result<Option<EventDeliveryRecord>> {
+        event_deliveries::Entity::find_by_id(&fence.delivery_id)
+            .filter(event_deliveries::Column::State.eq(STATE_RUNNING))
+            .filter(event_deliveries::Column::LeaseOwner.eq(&fence.owner))
+            .filter(event_deliveries::Column::LeaseGeneration.eq(fence.generation))
+            .one(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?
+            .map(map_delivery)
+            .transpose()
     }
 
     /// Release a claimed row when this node’s catalog cannot handle it.

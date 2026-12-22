@@ -245,6 +245,90 @@ impl ExecuteStreamLimits {
     }
 }
 
+/// Bytes of a frame's segment table, in front of its one segment.
+const FRAME_HEADER_BYTES: usize = 8;
+
+/// Whole length in bytes of the frame that starts with `header`, or `None`
+/// when it is not a single-segment message.
+fn frame_len(header: [u8; FRAME_HEADER_BYTES]) -> Option<u64> {
+    let [a, b, c, d, e, f, g, h] = header;
+    (u32::from_le_bytes([a, b, c, d]) == 0)
+        .then(|| (u64::from(u32::from_le_bytes([e, f, g, h])) * 8).saturating_add(8))
+}
+
+/// Reads the length of each frame of a stream from its header as the bytes
+/// pass by, holding none of them, so a relay can account for a wide frame
+/// before the rest of it arrives.
+///
+/// It follows the bytes [`ExecuteStreamDecoder`] accepts: at a header the
+/// decoder refuses (several segments, or a frame past the budget's ceiling)
+/// it stops, because the stream ends there.
+#[derive(Debug, Clone)]
+pub struct ExecuteFrameMeter {
+    /// Widest frame the decoder would take.
+    ceiling: u64,
+    /// Header bytes of the next frame received so far.
+    header: [u8; FRAME_HEADER_BYTES],
+    /// How many bytes of `header` are filled.
+    filled: usize,
+    /// Bytes of the current frame still to come after its header.
+    left: u64,
+    /// A header was refused; nothing after it is a frame.
+    stopped: bool,
+}
+
+impl ExecuteFrameMeter {
+    /// A meter for a stream held to `limits`.
+    #[must_use]
+    pub fn new(limits: ExecuteStreamLimits) -> Self {
+        Self {
+            ceiling: u64::from(limits.frame_ceiling()),
+            header: [0; FRAME_HEADER_BYTES],
+            filled: 0,
+            left: 0,
+            stopped: false,
+        }
+    }
+
+    /// Follows the next bytes of the stream.
+    ///
+    /// # Returns
+    ///
+    /// The length in bytes of the widest frame whose header these bytes
+    /// completed, or `None` when they completed none.
+    pub fn push(&mut self, mut bytes: &[u8]) -> Option<u64> {
+        let mut widest = None;
+        while !bytes.is_empty() && !self.stopped {
+            if self.left > 0 {
+                let skip = usize::try_from(self.left)
+                    .unwrap_or(usize::MAX)
+                    .min(bytes.len());
+                self.left = self
+                    .left
+                    .saturating_sub(u64::try_from(skip).unwrap_or(u64::MAX));
+                bytes = &bytes[skip..];
+                continue;
+            }
+            let take = (FRAME_HEADER_BYTES - self.filled).min(bytes.len());
+            self.header[self.filled..self.filled + take].copy_from_slice(&bytes[..take]);
+            self.filled += take;
+            bytes = &bytes[take..];
+            if self.filled < FRAME_HEADER_BYTES {
+                break;
+            }
+            self.filled = 0;
+            match frame_len(self.header) {
+                Some(len) if len <= self.ceiling => {
+                    self.left = len.saturating_sub(8);
+                    widest = widest.max(Some(len));
+                }
+                Some(_) | None => self.stopped = true,
+            }
+        }
+        widest
+    }
+}
+
 /// Bytes past [`ExecuteStreamLimits::raw_ceiling`] a final `Err` frame may
 /// end at (an error frame is a code and a short message).
 pub const FINAL_ERR_ALLOWANCE_BYTES: u64 = 16 * 1024;
@@ -397,16 +481,12 @@ impl ExecuteStreamDecoder {
             return self.fail(err);
         }
         self.buf.extend_from_slice(bytes);
-        while self.buf.len() >= 8 {
-            let mut word = [0u8; 4];
-            word.copy_from_slice(&self.buf[..4]);
-            if u32::from_le_bytes(word) != 0 {
+        while let Some(header) = self.buf.first_chunk::<FRAME_HEADER_BYTES>() {
+            let Some(frame_len) = frame_len(*header) else {
                 return self.fail(PluginError::invalid_params(
                     "streamed reply frame is not a single-segment Cap'n message",
                 ));
-            }
-            word.copy_from_slice(&self.buf[4..8]);
-            let frame_len = (u64::from(u32::from_le_bytes(word)) * 8).saturating_add(8);
+            };
             if frame_len > u64::from(self.limits.frame_ceiling()) {
                 let err = self.bytes_exceeded(frame_len);
                 return self.fail(err);

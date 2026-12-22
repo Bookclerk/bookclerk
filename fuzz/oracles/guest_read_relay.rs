@@ -74,7 +74,11 @@ pub fn wrapped(guest: &ExecuteRequest) -> ExecuteRequest {
     wrapped
 }
 
-/// Streamed caps with a small cell cap, so every check is reachable.
+/// Streamed caps with a small cell cap and byte budgets a small input can
+/// pass, so every check is reachable. The frame decoder allows far more
+/// (its own budget and slack), so a result past these budgets is refused by
+/// the relay's and the inline path's measurement of it, which must agree to
+/// the byte.
 #[must_use]
 pub fn caps() -> DbCapabilities {
     let mut caps = DbCapabilities::advertised_sqlite()
@@ -82,6 +86,8 @@ pub fn caps() -> DbCapabilities {
         .unwrap_or_else(DbCapabilities::advertised_sqlite);
     caps.max_cell_bytes = 64;
     caps.max_result_rows = 0;
+    caps.max_result_bytes = 1024;
+    caps.max_atomic_result_bytes = 2048;
     caps
 }
 

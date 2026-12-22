@@ -5346,6 +5346,80 @@ async fn postgres_reclaim_expired_resume_restores_resume_pending() {
     reclaim_expired_resume_restores(&postgres_test_store().await).await;
 }
 
+/// A delivery whose wide columns together pass one cell is still claimed:
+/// the claim's receipt carries its fence only, and the row comes back a
+/// cell per column. Several of them pass one result, which only makes the
+/// claim read a smaller page.
+#[tokio::test]
+async fn deliveries_with_checkpoints_near_the_cap_are_claimed_under_every_profile() {
+    for profile in crate::test_support::Profile::ALL {
+        let kit = crate::test_support::sqlite::memory(profile).await;
+        let store = kit.store();
+        let name = profile.name();
+        let checkpoint = format!("\"{}\"", "c".repeat(65_536 - 2));
+        let filter = format!(r#"{{"titleId":"{}"}}"#, "f".repeat(4_000));
+        let error = "e".repeat(4_000);
+        let mut parked = Vec::new();
+        for i in 0..6 {
+            let created = persist_outbox_event(
+                store,
+                outbox_spec(
+                    "book_acquired",
+                    &format!("book_acquired:wide-{i}"),
+                    r#"{"titleId":"wide"}"#,
+                ),
+            )
+            .await
+            .unwrap();
+            let id = expect_created(created);
+            store
+                .dispatch_event_deliveries(&id, &[EventSubscriber::plugin("echo")], &id)
+                .await
+                .unwrap();
+            let first = claim_delivery(store, "worker-park").await;
+            assert!(store
+                .suspend_event_delivery(
+                    &first.fence(),
+                    &checkpoint,
+                    1,
+                    chrono::Utc::now() + chrono::Duration::hours(1),
+                    "book_acquired",
+                    &filter,
+                    "",
+                )
+                .await
+                .unwrap());
+            parked.push(first.id);
+        }
+        parked.sort();
+        crate::entities::event_deliveries::Entity::update_many()
+            .col_expr(
+                crate::entities::event_deliveries::Column::ErrorMessage,
+                sea_orm::sea_query::Expr::value(Some(error.clone())),
+            )
+            .col_expr(
+                crate::entities::event_deliveries::Column::RunAfter,
+                sea_orm::sea_query::Expr::value("2020-01-01T00:00:00+00:00"),
+            )
+            .exec(store.db())
+            .await
+            .unwrap();
+
+        let mut claimed = Vec::new();
+        for _ in 0..parked.len() {
+            let row = claim_delivery(store, "worker-wide").await;
+            assert_eq!(row.state, "running", "{name}");
+            assert_eq!(row.lease_owner.as_deref(), Some("worker-wide"), "{name}");
+            assert_eq!(row.checkpoint_json.as_deref(), Some(checkpoint.as_str()));
+            assert_eq!(row.wake_filter_json, filter, "{name}");
+            assert_eq!(row.error_message.as_deref(), Some(error.as_str()));
+            claimed.push(row.id);
+        }
+        claimed.sort();
+        assert_eq!(claimed, parked, "{name}");
+    }
+}
+
 async fn reclaim_expired_resume_restores(store: &LibraryStore) {
     let created = persist_outbox_event(
         store,
