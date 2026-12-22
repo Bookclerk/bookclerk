@@ -309,7 +309,7 @@ test("ISBN-10s as the scan lists them are read; one ending in X cannot be synced
   ]);
 });
 
-test("a position without track lengths, or at the start, is no report", async () => {
+test("a place without track lengths is a time alone, and the start no report", async () => {
   fake = installFake((seen) => {
     if (seen.path.includes("/by_isbn/")) {
       return seen.path.endsWith(ISBN_A)
@@ -334,7 +334,12 @@ test("a position without track lengths, or at the start, is no report", async ()
     }),
   );
   assert.deepEqual(out.entries, [
-    { productId: ISBN_A, finished: "unknown", readingStatus: "none" },
+    {
+      productId: ISBN_A,
+      finished: "unknown",
+      readingStatus: "none",
+      positionChangedAtUnixMs: Date.parse("2026-12-02T10:00:00Z"),
+    },
     { productId: ISBN_B, finished: "unknown", readingStatus: "none" },
   ]);
 });

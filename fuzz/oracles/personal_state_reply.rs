@@ -133,6 +133,16 @@ fn read_kept(result: &ReadPersonalStateResult, asked: &[String], cursor: &str) -
         && credentials_kept(result.refreshed_credentials.as_ref())
 }
 
+/// Whether the stop is told whole and within its bounds, restated: with a
+/// code, both texts fit; without one, nothing else is said either.
+fn stop_kept(result: &WritePersonalStateResult) -> bool {
+    let reason = result.stop_message.as_deref().map_or(0, str::len);
+    match result.stop_code.as_deref().map_or(0, str::len) {
+        0 => reason == 0 && matches!(result.stop_retry_after_ms, None | Some(0)),
+        code => code <= OUTCOME_TEXT_BYTES && reason <= OUTCOME_TEXT_BYTES,
+    }
+}
+
 /// The write rules restated.
 fn write_kept(result: &WritePersonalStateResult, sent: &[String]) -> bool {
     result.outcomes.len() <= MAX_PERSONAL_STATE_BATCH
@@ -150,6 +160,7 @@ fn write_kept(result: &WritePersonalStateResult, sent: &[String]) -> bool {
                     .as_deref()
                     .is_none_or(|t| t.len() <= OUTCOME_TEXT_BYTES)
         })
+        && stop_kept(result)
         && credentials_kept(result.refreshed_credentials.as_ref())
 }
 

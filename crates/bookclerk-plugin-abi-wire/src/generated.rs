@@ -6894,6 +6894,25 @@ pub struct WritePersonalStateResult {
         with = "crate::json_bytes::opt_b64"
     )]
     pub refreshed_credentials: Option<Vec<u8>>,
+    /// Why the store took no more changes part-way through the batch, as a
+    /// `PluginErrorCode` wire string: `rate_limited` when it asked to slow
+    /// down, `unauthorized` when it refused the sign-in. Empty when every
+    /// change was tried. The outcomes still count; the host sends the changes
+    /// that are neither applied nor refused again, after `stopRetryAfterMs` for
+    /// `rate_limited`, and ends the sync for any other code. When nothing was
+    /// saved, fail the call with the error instead.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_code: Option<String>,
+    /// Human-readable reason for `stopCode`; never a credential.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_message: Option<String>,
+    /// How long the store asked to be left alone, in milliseconds, with a
+    /// `stopCode` of `rate_limited`; 0 when it did not say.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_retry_after_ms: Option<u64>,
 }
 
 /// Encode a [`EventConsumerSpec`] onto a Cap'n Proto builder.
@@ -16055,6 +16074,15 @@ pub fn write_write_personal_state_result(
     if let Some(value) = &v.refreshed_credentials {
         b.set_refreshed_credentials(value);
     }
+    if let Some(value) = &v.stop_code {
+        b.set_stop_code(value);
+    }
+    if let Some(value) = &v.stop_message {
+        b.set_stop_message(value);
+    }
+    if let Some(value) = v.stop_retry_after_ms {
+        b.set_stop_retry_after_ms(value);
+    }
     Ok(())
 }
 
@@ -16073,6 +16101,9 @@ pub fn read_write_personal_state_result(
             .map(|item| read_personal_write_outcome(item))
             .collect::<capnp::Result<Vec<_>>>()?,
         refreshed_credentials: opt_data(r.get_refreshed_credentials()?),
+        stop_code: opt_text(r.get_stop_code()?)?,
+        stop_message: opt_text(r.get_stop_message()?)?,
+        stop_retry_after_ms: opt_num(r.get_stop_retry_after_ms()),
     })
 }
 

@@ -92,6 +92,18 @@ export function parseBookmark(value) {
     return { positionMs: position, atMs };
 }
 /**
+ * Whether an answer holds a bookmark that {@link parseBookmark} cannot read,
+ * as opposed to none.
+ *
+ * @param value - The parsed answer, or `undefined` for a 404.
+ * @param bookmark - What it read as.
+ * @returns True for a `bookmark` of the wrong type or out of range.
+ */
+export function bookmarkUnread(value, bookmark) {
+    const raw = asObject(value)?.["bookmark"];
+    return bookmark === undefined && raw !== undefined && raw !== null;
+}
+/**
  * A product's runtime in milliseconds, from the running time the products
  * list shows.
  *
@@ -122,8 +134,9 @@ export function entryFor(productId, bookmark, product, fields) {
     const runtime = runtimeMs(product);
     if (runtime !== undefined)
         entry.runtimeMs = runtime;
-    // A bookmark of 0 is what an unplayed product has too, so it is no report.
-    if (bookmark !== undefined && bookmark.positionMs > 0) {
+    // An unplayed product has no bookmark, so a stored 0 with its time is a
+    // restart; a 0 without a time tells nothing.
+    if (bookmark !== undefined && (bookmark.positionMs > 0 || bookmark.atMs > 0)) {
         entry.positionMs = bookmark.positionMs;
         if (bookmark.atMs > 0)
             entry.positionChangedAtUnixMs = bookmark.atMs;
@@ -233,7 +246,9 @@ function cursorOffset(cursor) {
 /**
  * `readPersonalState`: the asked products' bookmarks, or, with no ids, the
  * owned products a batch at a time (GraphicAudio has no change feed, so
- * there is no sync token). Products the account does not own are left out.
+ * there is no sync token). Products the account does not own are left out,
+ * and so is one whose bookmark does not read: an entry without a position
+ * would say it was never played.
  *
  * @param config - The instance settings.
  * @param params - The host's request.
@@ -260,9 +275,14 @@ export async function readPersonalState(config, params) {
             nextCursor = String(offset + MAX_PERSONAL_STATE_BATCH);
         }
     }
-    const bookmarks = await pooled(ids, async (id) => parseBookmark(await client.bookmark(id)));
-    const entries = ids.map((id, i) => entryFor(id, bookmarks[i], owned.get(id), params.fields));
-    return { entries, nextCursor, syncToken: "" };
+    const entries = await pooled(ids, async (id) => {
+        const answer = await client.bookmark(id);
+        const bookmark = parseBookmark(answer);
+        if (bookmarkUnread(answer, bookmark))
+            return undefined;
+        return entryFor(id, bookmark, owned.get(id), params.fields);
+    });
+    return { entries: entries.filter((e) => e !== undefined), nextCursor, syncToken: "" };
 }
 /**
  * Whether an error stops the whole batch: a rate limit or a refused
@@ -273,6 +293,21 @@ export async function readPersonalState(config, params) {
  */
 function stopsBatch(err) {
     return err instanceof PluginError && (err.code === "rate_limited" || err.code === "unauthorized");
+}
+/**
+ * Why a write stopped part-way, as the host reads it.
+ *
+ * @param err - The error that stopped the batch.
+ * @returns The `stop*` fields of the reply, with the store's wait when it
+ *   named one.
+ */
+function stopOf(err) {
+    const wait = Number(err.details?.["retryAfterMs"]);
+    return {
+        stopCode: err.code,
+        stopMessage: outcomeMessage(err.message),
+        ...(Number.isSafeInteger(wait) && wait > 0 ? { stopRetryAfterMs: wait } : {}),
+    };
 }
 /**
  * The outcome for an error a write hit.
@@ -327,8 +362,10 @@ async function applyChange(client, change) {
  *
  * @param config - The instance settings.
  * @param params - The host's request.
- * @returns One outcome per change.
- * @throws `rate_limited` or `unauthorized` when GraphicAudio stops the whole call.
+ * @returns One outcome per change tried, and why GraphicAudio stopped when it
+ *   did part-way.
+ * @throws `rate_limited` or `unauthorized` when GraphicAudio stops the call before
+ *   any change was answered.
  */
 export async function writePersonalState(config, params) {
     const client = deviceClient(config, params.accountId, params.credential);
@@ -371,21 +408,12 @@ export async function writePersonalState(config, params) {
                 outcomes.push(failure(productId, err));
                 continue;
             }
-            // Nothing saved yet: the error itself tells the host to wait or sign
-            // in again. Otherwise keep what was saved, and fail the rest with the
-            // error's code so the host retries them.
-            if (!outcomes.some((o) => o.status === "applied"))
+            // Nothing answered yet: the error itself tells the host to wait or
+            // sign in again. Otherwise keep the answers and say why the rest was
+            // not tried, so the host sends it again.
+            if (outcomes.length === 0)
                 throw err;
-            const message = outcomeMessage(err.message);
-            for (const rest of changes.slice(changes.indexOf(change))) {
-                outcomes.push({
-                    productId: rest.entry.productId,
-                    status: "failed",
-                    code: err.code,
-                    message,
-                });
-            }
-            break;
+            return { outcomes, ...stopOf(err) };
         }
     }
     return { outcomes };

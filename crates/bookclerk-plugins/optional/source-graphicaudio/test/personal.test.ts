@@ -176,10 +176,17 @@ test("the readers take a bookmark in milliseconds and its time in seconds", () =
   assert.equal(runtimeMs(undefined), undefined);
   assert.equal(runtimeMs({ id: "1", runningTime: "0 mins" }), undefined);
   assert.equal(runtimeMs({ id: "1", runningTime: "2 hrs" }), 7_200_000);
+  assert.deepEqual(entryFor("1", { positionMs: 0, atMs: 0 }, undefined, POSITION), {
+    productId: "1",
+    finished: "unknown",
+    readingStatus: "none",
+  });
   assert.deepEqual(entryFor("1", { positionMs: 0, atMs: 5 }, undefined, POSITION), {
     productId: "1",
     finished: "unknown",
     readingStatus: "none",
+    positionMs: 0,
+    positionChangedAtUnixMs: 5,
   });
   assert.deepEqual(
     entryFor("1", { positionMs: 9, atMs: 5 }, undefined, { ...POSITION, position: false }),
@@ -212,13 +219,28 @@ test("a read by id maps owned products' bookmarks and runtimes", async () => {
         positionMs: 90_000,
         positionChangedAtUnixMs: 1_765_000_000_000,
       },
-      { productId: "2", finished: "unknown", readingStatus: "none" },
+      {
+        productId: "2",
+        finished: "unknown",
+        readingStatus: "none",
+        positionMs: 0,
+        positionChangedAtUnixMs: 1_765_000_000_000,
+      },
     ],
     nextCursor: "",
     syncToken: "",
   });
   const auth = fake.seen.find((s) => s.path.endsWith(BOOKMARK_PATH))?.headers["authorization"];
   assert.equal(auth, "dev-tok");
+});
+
+test("a product whose bookmark does not read is left out", async () => {
+  fake = access({ "1": { bookmark: "soon" }, "2": { bookmark: null } });
+  const out = await readPersonalState(CONFIG, readParams({ productIds: ["1", "2"] }));
+  assert.deepEqual(
+    out.entries.map((e) => e.productId),
+    ["2"],
+  );
 });
 
 test("a full read walks the owned products a batch at a time", async () => {
@@ -398,7 +420,7 @@ test("a rate limit or refused token during a write stops the call", async () => 
   });
 });
 
-test("a stop after a saved change keeps the saved outcome and fails the rest", async () => {
+test("a stop after a saved change keeps the saved outcome and says why it stopped", async () => {
   for (const [status, code] of [
     [429, "rate_limited"],
     [401, "unauthorized"],
@@ -411,11 +433,10 @@ test("a stop after a saved change keeps the saved outcome and fails the rest", a
     const out = await writePersonalState(CONFIG, writeParams([moveTo("1", 5), moveTo("2", 5)]));
     assert.deepEqual(
       out.outcomes.map((o) => [o.productId, o.status, o.code]),
-      [
-        ["1", "applied", undefined],
-        ["2", "failed", code],
-      ],
+      [["1", "applied", undefined]],
     );
+    assert.equal(out.stopCode, code);
+    assert.equal(out.stopRetryAfterMs, undefined, "no Retry-After was sent");
     fake.restore();
   }
 });

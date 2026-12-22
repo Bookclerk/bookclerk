@@ -23011,8 +23011,8 @@
     "WritePersonalStateResult": {
       "name": "WritePersonalStateResult",
       "file": "plugin.capnp",
-      "dataWords": 0,
-      "pointerCount": 2,
+      "dataWords": 1,
+      "pointerCount": 4,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -23037,6 +23037,33 @@
             "kind": "data"
           },
           "offset": 1
+        },
+        {
+          "name": "stopCode",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        },
+        {
+          "name": "stopMessage",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 3
+        },
+        {
+          "name": "stopRetryAfterMs",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 0
         }
       ]
     }

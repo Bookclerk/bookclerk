@@ -1887,8 +1887,7 @@ Two more catalog fields shape the exchange:
    `maxPersonalStateBatch` (50) product ids as the account's scan listed
    them; an empty list asks for every title whose state changed since
    `syncToken` (a delta read). Return `{ entries, nextCursor, syncToken }`:
-   one `PersonalStateEntry` per title with state, leaving out titles with
-   none. Each entry carries `positionMs` and `runtimeMs`, `finished`
+   one `PersonalStateEntry` per title with state. Each entry carries `positionMs` and `runtimeMs`, `finished`
    (`unknown`, `unfinished` or `finished`), `ratingOverall`,
    `ratingPerformance` and `ratingStory` (1 to 5, 0 unrated) or
    `ratingSteps`, `reviewTitle` and `reviewText` (plain text),
@@ -1900,7 +1899,14 @@ Two more catalog fields shape the exchange:
    it belongs to: the host ignores a position without one, and one whose
    runtime differs from the library's by more than 1%. A `positionMs` of
    0 with a change time says the patron restarted the book; without a
-   change time the host reads it as no position. In the same way, three
+   change time the host reads it as no position, and may then send
+   Bookclerk's when the runtime your scan listed matches the library's.
+   So return an entry, even an otherwise empty one, for each title you
+   were asked about that the store has no position for, and leave out a
+   title you could not look up: the host sends no first position to a
+   title without an entry. When the store has a position you can't place,
+   send its change time (1 when unknown) and no `runtimeMs`, and the host
+   leaves the position alone. In the same way, three
    ratings of 0 with no `ratingsChangedAtUnixMs` read as not reported, so
    the host keeps its own: send the change time when the store says the
    patron cleared a rating. The host follows at most 20 pages of one read
@@ -1912,11 +1918,22 @@ Two more catalog fields shape the exchange:
    rating and an empty review clears the review. A `positionMs` of 0 with
    a change time is a restart: the patron chose to start the book over. Answer one
    `PersonalWriteOutcome` per change: `applied`, `refused` (the store
-   will not take it; the host stops resending until the value changes
-   again) or `failed` (it may pass, such as throttling; the host retries
-   later), with a `code` and a short `message` that never repeats the
-   review text or a credential. A change you leave out counts as
-   `unknown` and is retried.
+   will not take it; the patron keeps the value in Bookclerk and the host
+   does not resend it until it changes) or `failed` (it may pass, such as
+   a server error; the host retries later), with a `code` and a short
+   `message` that never repeats the review text or a credential. A change
+   you leave out counts as `unknown` and is retried. When you refuse a
+   change of several fields, the host sends them again one at a time to
+   learn which one it was, so saving a field twice must be harmless.
+
+   When the store throttles or refuses the sign-in after it answered some
+   changes, stop there and return their outcomes with `stopCode` (the
+   error code a failed call would carry, usually
+   `rate_limited` or `unauthorized`), `stopMessage` and, for
+   `rate_limited`, `stopRetryAfterMs`. The host keeps the outcomes, waits
+   and sends the other changes again after `rate_limited`, and ends the
+   run on any other code. When nothing was answered yet, fail the call
+   instead.
 
 The host refuses the whole reply when it has more than 50 entries or
 outcomes, names a product id it did not ask for (any id is allowed on a
@@ -1927,7 +1944,8 @@ that is not a real `YYYY-MM-DD` date, a `storeRef` over 256 bytes or
 holding a control character, a review title over 256 bytes or holding a
 control character, a review text over 8 KiB or holding a control
 character other than a line break or tab, an outcome code or message
-over 1,024 bytes, a `nextCursor` or `syncToken` over 512 bytes, a
+over 1,024 bytes, a `stopMessage` or `stopRetryAfterMs` without a
+`stopCode`, a `nextCursor` or `syncToken` over 512 bytes, a
 `nextCursor` equal to the cursor it sent, or refreshed credentials over
 their cap. Both methods may return `refreshedCredentials` like `scan`
 (see [Refreshed credentials](#refreshed-credentials)). Fail with

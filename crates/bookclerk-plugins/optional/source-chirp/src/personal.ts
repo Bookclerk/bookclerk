@@ -514,6 +514,24 @@ function stopsBatch(err: unknown): err is PluginError {
 }
 
 /**
+ * Why a write stopped part-way, as the host reads it.
+ *
+ * @param err - The error that stopped the batch.
+ * @returns The `stop*` fields of the reply, with the store's wait when it
+ *   named one.
+ */
+function stopOf(
+  err: PluginError,
+): Pick<WritePersonalStateResult, "stopCode" | "stopMessage" | "stopRetryAfterMs"> {
+  const wait = Number(err.details?.["retryAfterMs"]);
+  return {
+    stopCode: err.code,
+    stopMessage: outcomeMessage(err.message),
+    ...(Number.isSafeInteger(wait) && wait > 0 ? { stopRetryAfterMs: wait } : {}),
+  };
+}
+
+/**
  * The outcome for an error a change hit.
  *
  * @param productId - The title.
@@ -718,8 +736,10 @@ async function applyChange(
  *
  * @param graphqlUrl - The API endpoint.
  * @param params - The host's request.
- * @returns One outcome per change.
- * @throws `rate_limited` or `unauthorized` when Chirp stops the whole call.
+ * @returns One outcome per change tried, and why Chirp stopped when it
+ *   did part-way.
+ * @throws `rate_limited` or `unauthorized` when Chirp stops the call before
+ *   any change was answered.
  */
 export async function writePersonalState(
   graphqlUrl: string,
@@ -757,20 +777,11 @@ export async function writePersonalState(
         outcomes.push(failure(productId, err));
         continue;
       }
-      // Nothing saved yet: the error itself tells the host to wait or sign
-      // in again. Otherwise keep what was saved, and fail the rest with the
-      // error's code so the host retries them.
-      if (!outcomes.some((o) => o.status === "applied")) throw err;
-      const message = outcomeMessage(err.message);
-      for (const rest of changes.slice(changes.indexOf(change))) {
-        outcomes.push({
-          productId: rest.entry.productId,
-          status: "failed",
-          code: err.code,
-          message,
-        });
-      }
-      break;
+      // Nothing answered yet: the error itself tells the host to wait or
+      // sign in again. Otherwise keep the answers and say why the rest was
+      // not tried, so the host sends it again.
+      if (outcomes.length === 0) throw err;
+      return { outcomes, ...stopOf(err) };
     }
   }
   return { outcomes };

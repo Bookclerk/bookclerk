@@ -14256,13 +14256,13 @@ export const PersonalWriteOutcomeCodec: StructCodec<T.PersonalWriteOutcome> = {
 };
 
 /**
- * Wire codec for `WritePersonalStateResult` (0 data words, 2 pointers).
+ * Wire codec for `WritePersonalStateResult` (1 data words, 4 pointers).
  *
  * @internal
  */
 export const WritePersonalStateResultCodec: StructCodec<T.WritePersonalStateResult> = {
-  dataWords: 0,
-  pointerCount: 2,
+  dataWords: 1,
+  pointerCount: 4,
   write(s, v, caps) {
     {
       const list = v.outcomes ?? [];
@@ -14274,6 +14274,15 @@ export const WritePersonalStateResultCodec: StructCodec<T.WritePersonalStateResu
     if (v.refreshedCredentials !== undefined) {
       s.setData(1, v.refreshedCredentials ?? EMPTY_BYTES);
     }
+    if (v.stopCode !== undefined) {
+      s.setText(2, v.stopCode ?? "");
+    }
+    if (v.stopMessage !== undefined) {
+      s.setText(3, v.stopMessage ?? "");
+    }
+    if (v.stopRetryAfterMs !== undefined) {
+      s.setUint64(0, BigInt(v.stopRetryAfterMs ?? 0));
+    }
   },
   read(s, caps) {
     const out: T.WritePersonalStateResult = {
@@ -14282,6 +14291,18 @@ export const WritePersonalStateResultCodec: StructCodec<T.WritePersonalStateResu
     const refreshedCredentialsValue = s.getData(1);
     if (!(refreshedCredentialsValue.length === 0)) {
       out.refreshedCredentials = refreshedCredentialsValue;
+    }
+    const stopCodeValue = s.getText(2);
+    if (!(stopCodeValue === "")) {
+      out.stopCode = stopCodeValue;
+    }
+    const stopMessageValue = s.getText(3);
+    if (!(stopMessageValue === "")) {
+      out.stopMessage = stopMessageValue;
+    }
+    const stopRetryAfterMsValue = Number(s.getUint64(0));
+    if (!(stopRetryAfterMsValue === 0)) {
+      out.stopRetryAfterMs = stopRetryAfterMsValue;
     }
     return out;
   },
@@ -14300,7 +14321,7 @@ export const WritePersonalStateReplyCodec: StructCodec<T.WritePersonalStateReply
       case "ok":
         s.setUint16(0, 0);
         if (v.value != null) {
-          WritePersonalStateResultCodec.write(s.initStruct(0, 0, 2), v.value, caps);
+          WritePersonalStateResultCodec.write(s.initStruct(0, 1, 4), v.value, caps);
         }
         break;
       case "err":
@@ -14317,7 +14338,7 @@ export const WritePersonalStateReplyCodec: StructCodec<T.WritePersonalStateReply
     const disc = s.getUint16(0);
     switch (disc) {
       case 0:
-        return { kind: "ok", value: WritePersonalStateResultCodec.read(s.getStruct(0, 0, 2), caps) };
+        return { kind: "ok", value: WritePersonalStateResultCodec.read(s.getStruct(0, 1, 4), caps) };
       case 1:
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:

@@ -994,7 +994,9 @@ pub trait ContentSource {
     /// finished flag, ratings, review) for `params.product_ids`, or every
     /// title that changed since `params.sync_token` when the list is empty.
     /// It must not download, license or change anything; the host asks only
-    /// when the guest declares `CatalogCapabilities.personal_reads`.
+    /// when the guest declares `CatalogCapabilities.personal_reads`. An
+    /// entry without a position says the store has none and may get
+    /// Bookclerk's: leave a title that could not be looked up out.
     ///
     /// # Errors
     ///
@@ -1010,11 +1012,16 @@ pub trait ContentSource {
     /// change. The host sends only fields the guest declares in
     /// `CatalogCapabilities.personal_writes`.
     ///
+    /// A store that throttles or refuses the sign-in part-way answers the
+    /// outcomes it has with `stop_code` (and `stop_message`,
+    /// `stop_retry_after_ms`): the host keeps them and, after
+    /// `rate_limited`, sends the other changes again.
+    ///
     /// # Errors
     ///
     /// The default answers `unsupported`; a failure of the whole call (bad
-    /// sign-in, store down) is an error, a refusal of one title is its
-    /// outcome.
+    /// sign-in, store down) before any change was answered is an error, a
+    /// refusal of one title is its outcome.
     async fn write_personal_state(
         &self,
         _params: WritePersonalStateParams,
