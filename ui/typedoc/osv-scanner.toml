@@ -1,11 +1,11 @@
 # OSV-Scanner config for this TypeDoc package's lockfile (documentation tooling,
 # never shipped). The scanner reads the config beside each lockfile, not the
-# repository root's. Exceptions must be non-actionable, with the reason written
-# down, and expire so they are re-reviewed (see the root osv-scanner.toml).
+# repository root's, so these exceptions reach no other package. They have no
+# `ignoreUntil` on purpose: nothing here ships or reads outside input, and the
+# scanner reports an exception as unused once TypeDoc drops the version.
 
 [[IgnoredVulns]]
 id = "GHSA-g3hv-75wg-m249"
-ignoreUntil = 2027-02-23
 reason = """
 minimatch 10.2.6: a hostile glob *pattern* can use excessive CPU and memory.
 Fixed in 11.0.1, but typedoc 0.28.20 (the latest release) requires
@@ -17,7 +17,6 @@ minimatch 11.
 
 [[IgnoredVulns]]
 id = "GHSA-c859-jr93-m5j4"
-ignoreUntil = 2027-02-23
 reason = """
 minimatch 10.2.6: `minimatch.escape()` can return a pattern that matches more or
 less than the literal text. Fixed in 11.0.8. Same dependency path, exposure and
