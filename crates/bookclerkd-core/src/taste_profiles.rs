@@ -35,6 +35,12 @@ pub struct KeptProfile {
     /// ([`bookclerk_discover::genre_paths`]): what a radar matches the
     /// book's genres against.
     pub genres: HashMap<String, Vec<String>>,
+    /// How much of the taste each interest holds, in the profile's axis
+    /// order, with each work shared out over the interests as a radar
+    /// shares a book out: by how well it fits each and the genres it
+    /// shares with each. Worked out by the first radar that reads the
+    /// profile, and kept with it.
+    pub taste_parts: std::sync::OnceLock<Vec<f64>>,
 }
 
 impl KeptProfile {

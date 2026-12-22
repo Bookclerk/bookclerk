@@ -55,8 +55,10 @@ pub const MAX_PROFILE_SEEDS: usize = 10_000;
 /// narrower genre most of an interest carries over a rung as common
 /// outside it, and catch-all genres name nothing. 6: an interest named
 /// by the top rung of a store's ladder is split in two where each half
-/// is named by something narrower.
-const PROFILE_GROUPING: u32 = 6;
+/// is named by something narrower. 7: so is one named by the rung just
+/// under the top, and a half may keep the old name when the other half
+/// is named apart from it.
+const PROFILE_GROUPING: u32 = 7;
 
 /// Format of the stored profile this release writes and reads. A profile
 /// of another format does not decode and the taste is built again.
@@ -2115,16 +2117,17 @@ pub(crate) fn profile_of_groups(
     )
 }
 
-/// The fewest works an interest named by a top genre rung must have to be
-/// split in two ([`split_mixed`]).
+/// The fewest works an interest named by a broad genre rung must have to
+/// be split in two ([`split_mixed`]).
 const MIXED_MIN_WORKS: usize = 12;
 
 /// The fewest works each half of a split interest must keep.
 const MIXED_MIN_HALF: usize = 5;
 
-/// Interests named by the top rung of a store's genre ladder ("Mystery,
-/// Thriller & Suspense", "Science Fiction & Fantasy"), split in two by
-/// meaning where each half is named by something narrower.
+/// Interests named by a broad rung of a store's genre ladder, the top one
+/// or the one just under it ("Mystery, Thriller & Suspense", "Thriller &
+/// Suspense", "Science Fiction"), split in two by meaning where the
+/// halves are named apart.
 ///
 /// Such a name is what an interest falls back to when its works are of
 /// several kinds the store files under one shelf (military thrillers,
@@ -2132,8 +2135,11 @@ const MIXED_MIN_HALF: usize = 5;
 /// covers enough of it. An interest of at least [`MIXED_MIN_WORKS`] works
 /// is split ([`crate::taste_interests::split_in_two`]) when each half
 /// keeps [`MIXED_MIN_HALF`] works and both halves are named, among the
-/// other interests, by a genre or series that is neither the old name,
-/// the other half's nor a work's title. One split per interest.
+/// other interests, by a genre or series other than each other's and a
+/// work's title. One half may keep the old name: a mixed "Thriller &
+/// Suspense" of spy thrillers and detective mysteries leaves the spy
+/// thrillers under it and names the rest "Mystery". One split per
+/// interest.
 ///
 /// # Arguments
 ///
@@ -2156,7 +2162,7 @@ fn split_mixed(
         let Some(name) = names.get(at) else {
             continue;
         };
-        if groups[at].len() < MIXED_MIN_WORKS || !names_top_rung(name, &groups[at], books) {
+        if groups[at].len() < MIXED_MIN_WORKS || !names_broad_rung(name, &groups[at], books) {
             continue;
         }
         let vectors: Vec<&[f32]> = groups[at]
@@ -2188,8 +2194,8 @@ fn split_mixed(
         let (Some(one), Some(other)) = (renamed.get(at), renamed.last()) else {
             continue;
         };
-        let narrower = |half: &String| half != name && !half.starts_with("Like ");
-        if narrower(one) && narrower(other) && one != other {
+        let named = |half: &String| !half.starts_with("Like ");
+        if named(one) && named(other) && one != other {
             groups = tried;
         }
     }
@@ -2206,15 +2212,16 @@ fn split_mixed(
     groups
 }
 
-/// Whether `name` is a genre at the top of the ladders `members` file it
-/// in: no rung that names a genre sits above it in any of them.
-fn names_top_rung(name: &str, members: &[usize], books: &[AxisBook]) -> bool {
+/// Whether `name` is a broad genre of the ladders `members` file it in:
+/// at most one rung that names a genre sits above it in any of them (the
+/// top of a ladder, or the shelf just under it).
+fn names_broad_rung(name: &str, members: &[usize], books: &[AxisBook]) -> bool {
     let key = name.to_lowercase();
     let mut found = false;
     for book in members.iter().filter_map(|m| books.get(*m)) {
         for rung in crate::taste_axes::genre_rungs(book.genres.as_deref().unwrap_or_default()) {
             if rung.key == key {
-                if !rung.above.is_empty() {
+                if rung.above.len() > 1 {
                     return false;
                 }
                 found = true;
@@ -2549,6 +2556,40 @@ mod tests {
             small,
         );
         assert_eq!(kept.axes.len(), 2);
+    }
+
+    #[test]
+    fn the_top_rung_and_the_shelf_under_it_are_broad_and_narrower_ones_are_not() {
+        let book = |genres: &str| AxisBook {
+            title: "t".into(),
+            genres: Some(genres.into()),
+            weight: 1.0,
+            ..AxisBook::default()
+        };
+        let books = [
+            book("Mystery, Thriller & Suspense > Thriller & Suspense > Military"),
+            book("Mystery, Thriller & Suspense > Mystery > Traditional Detectives"),
+        ];
+        let all = [0, 1];
+        assert!(names_broad_rung(
+            "Mystery, Thriller & Suspense",
+            &all,
+            &books
+        ));
+        // The shelf just under the top: a mixed "Thriller & Suspense" of
+        // spy thrillers and detective mysteries is split too.
+        assert!(names_broad_rung("Thriller & Suspense", &all, &books));
+        assert!(names_broad_rung("Mystery", &all, &books));
+        assert!(!names_broad_rung("Military", &all, &books));
+        assert!(!names_broad_rung("Traditional Detectives", &all, &books));
+        // A name no member's ladder holds is no genre of theirs.
+        assert!(!names_broad_rung("Space Opera", &all, &books));
+        // Two rungs above it in any ladder make it narrow.
+        let deep = [book(
+            "Mystery, Thriller & Suspense > Thriller & Suspense > Military; \
+             Mystery, Thriller & Suspense > Mystery > Thriller & Suspense > Military",
+        )];
+        assert!(!names_broad_rung("Military", &[0], &deep));
     }
 
     #[test]

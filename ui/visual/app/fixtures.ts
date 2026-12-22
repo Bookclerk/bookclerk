@@ -1370,6 +1370,9 @@ function signedIn(viewer: "owner" | "operator"): Routes {
           contribution: axis.score * (0.5 + 0.5 * axis.strength) * (i === 1 ? 1.5 : 1),
           strength: axis.strength,
           share: axis.strength,
+          // The book's own part of each axis, on the taste's scale: it
+          // reaches past the outline where it is more of the axis.
+          book_share: axis.score * 1.2,
           picked: "taste",
           confidence: axis.books / (axis.books + 2),
           books: axis.books,

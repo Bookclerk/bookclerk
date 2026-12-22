@@ -85997,6 +85997,7 @@
           "contribution",
           "strength",
           "share",
+          "book_share",
           "confidence",
           "books",
           "provenance",
@@ -86039,7 +86040,7 @@
           "position": {
             "type": "number",
             "format": "float",
-            "description": "Where the book sits on the axis's scale before `score` clamps it\nto 0 to 1: 0 where a fit starts, 1 as close as the axis's own\nworks, below 0 the further the book's closeness falls below where\na fit starts. What the radar draws the book's shape with, so\na book that fits one axis still shows which of the others it leans\ntowards; nothing is ranked by it. 1 on a genre spoke.",
+            "description": "Where the book sits on the axis's scale before `score` clamps it\nto 0 to 1: 0 where a fit starts, 1 as close as the axis's own\nworks, below 0 the further the book's closeness falls below where\na fit starts. What the radar draws the book's shape with, so\na book that fits one axis still shows which of the others it leans\ntowards; nothing is ranked by it. On a spoke it is lifted by half\nthe share of the interest's weight that carries the book's genres,\nso a book filed with the interest's works moves out along it even\nwhere its text reads unlike them. 1 on a genre spoke.",
             "example": -0.35
           },
           "importance_factor": {
@@ -86063,8 +86064,14 @@
           "share": {
             "type": "number",
             "format": "float",
-            "description": "How much of the caller's taste the spoke carries, 0 to 1: the square\nroot of its weight (all its works' weights together) over the\nheaviest broad group's (the heaviest interest's when the taste has\nno broad groups), so even the heaviest interest of a taste of\nseveral groups may be below 1. It grows with the spoke's books, where `strength` is how much each weighs on average;\nthe radar draws and words the taste's shape from it. A property of\nthe taste, not of the book, except on a genre spoke (`picked`\n`genre`): there it is the weight of the caller's works that carry\nthe genre, leaving out the book itself, so the book shown can\nchange it, and it is capped at 1 where those works outweigh the\nheaviest group.",
+            "description": "How much of the caller's taste the spoke carries: the square root\nof the interest's part of the taste over the heaviest broad\ngroup's (the heaviest interest's when the taste has no broad\ngroups), so even the heaviest interest of a taste of several groups\nmay be below 1. Each of the caller's works is shared out over the\ninterests as `book_share` shares the book out (by how well it fits\neach, lifted by the genres it shares with each), and an interest's\npart is the sum of those shares by the works' weights. It grows\nwith the spoke's books, where `strength` is how much each weighs\non average; the radar draws and words the taste's shape from it. A\nproperty of the taste, not of the book, except on a genre spoke\n(`picked` `genre`): there it is the weight of the caller's works\nthat carry the genre, leaving out the book itself, so the book\nshown can change it; it may pass 1 where those works outweigh the\nheaviest group.",
             "example": 0.71
+          },
+          "book_share": {
+            "type": "number",
+            "format": "float",
+            "description": "How much of the book the spoke carries, on the same scale as\n`share` so the two compare directly: the book is shared out over\nthe caller's interests by how well it fits each (its position with\nthe genre lift, from 0 to 1) and over its genre spokes (1 each),\nand its part here goes through the transform the taste's does\n(over the heaviest broad group's part of the whole taste, square\nroot). A book that is all of one interest reaches past a taste\nthat is partly of it; one that fits nothing is 0 on every spoke.\nNot capped at 1.",
+            "example": 0.9
           },
           "confidence": {
             "type": "number",

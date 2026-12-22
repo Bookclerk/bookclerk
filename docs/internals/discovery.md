@@ -775,6 +775,14 @@ none of its own. A wishlist entry is ranked from the same fields. When a
 wish learns more of its book, the next embedding pass sees another text
 and embeds the work again.
 
+A work the catalog adds from a store's series or author shelf is kept
+the same way, with a title and credits, while the store listing it came
+from has the whole synopsis. When neither the work nor a wish for it has
+a description, the first synopsis among the work's pooled listings (in
+listing id order) is used, with those listings' categories and series
+where the work and its wish name none. Without it such a book is placed
+from its title alone, far from books of its kind.
+
 ### Which space serves
 
 A space **covers** the library when it holds a vector for every work. A
@@ -1213,16 +1221,18 @@ read with the genres, series and description its wish holds.
 
 No two axes of a taste share a name.
 
-**Mixed axes.** An axis of at least 12 works named by the top rung of a
-store's ladder ("Mystery, Thriller & Suspense", "Science Fiction &
-Fantasy") holds several kinds the store shelves together, such as
-military thrillers, detective mysteries and westerns, none of which
-covers enough of it to name it. Such an axis is split in two by
-meaning (k-means from its heaviest work and the work least like it,
-with what its works share taken out), and the split is kept when each
-half has at least 5 works and both are named, beside the other axes,
-by something other than the old name, each other's or a work's title.
-One split per axis; the axes are then ordered by weight again, heaviest
+**Mixed axes.** An axis of at least 12 works named by a broad rung of
+a store's ladder, the top one or the one just under it ("Mystery,
+Thriller & Suspense", "Thriller & Suspense", "Science Fiction"), holds
+several kinds the store shelves together, such as military thrillers,
+detective mysteries and westerns, none of which covers enough of it to
+name it. Such an axis is split in two by meaning (k-means from its
+heaviest work and the work least like it, with what its works share
+taken out), and the split is kept when each half has at least 5 works
+and both are named, beside the other axes, by a genre or series other
+than each other's and a work's title. One half may keep the old name:
+a "Thriller & Suspense" of spy thrillers and detective mysteries keeps
+the spy thrillers and names the rest "Mystery". One split per axis; the axes are then ordered by weight again, heaviest
 first.
 
 A phrase or genre label written all in lower case or all in capitals is
@@ -1868,8 +1878,14 @@ the score clamps it to 0 to 1 (`AxisScale::position`): 0 where a fit
 starts, 1 as close as the axis's own works, and below 0 the further
 the book's closeness falls below where a fit starts (the scale's lower
 end). A book that fits one axis scores 0 on the others, and its
-positions still say which of them it is nearer. Nothing is ranked by
-it.
+positions still say which of them it is nearer. On an interest the
+radar draws, the position is then lifted by half the share of the
+interest's weight that carries the book's genres (the same share that
+picks the spoke), so a book the store files with an interest's works
+moves out along its spoke even where its description reads unlike
+them: one all of whose works carry the book's genre lifts it by 0.5.
+The score, and what a ranking adds, keep the text's fit. Nothing is
+ranked by the position.
 
 **Contribution.** What an axis adds to the book's place on the
 viewer's shelves is `contribution`: the score times the axis's pull
@@ -1881,13 +1897,26 @@ never weighed.
 
 **Strength and share.** Each axis also carries its strength in the
 viewer's taste, which a ranking reads, and its `share`, how much of the
-taste it carries ([Share](#taste-axes)). Both are properties of the
-taste, not of the book. The web app draws the share as a dashed outline
-beside the book's filled shape and words it ("one of the strongest parts
-of your taste"), so a few heavy wishes do not read as outweighing a
-shelf of books. A book
-need not reach it to be a good match, and the gap between the two is
-not a measure of anything: the chart does not draw it as a score.
+taste it carries. Both are properties of the taste, not of the book.
+On the radar the share counts each of the viewer's works the way the
+book is counted: a work is shared out over the interests by where it
+sits on each (its position without its own part of its axis, lifted by
+half the share of the interest that carries its narrowest genres, from
+0 to 1, over the sum across the interests), and an interest's part is
+the sum by the works' weights. The share is the square root of that
+part over the heaviest broad group's. It is worked out once for each
+profile and kept with it in memory. The web app words it ("one of the
+strongest parts of your taste"), so a few heavy wishes do not read as
+outweighing a shelf of books.
+
+**Book share.** `book_share` is the book measured the same way: shared
+out over the viewer's interests by where it sits on each (with the
+genre lift), with each genre spoke a full part, and its part on the
+spoke scaled as the taste's are (over the heaviest group's part of the
+whole taste, square root). The two compare directly: a book that is
+all of one interest reaches past a taste that is partly of it, and a
+book that fits nothing is 0 on every interest spoke. It is not capped
+at 1.
 
 **Confidence.** Each axis also carries its confidence,
 `ProfileAxis::confidence()`: `n / (n + 2)` for its works counted by
@@ -1907,11 +1936,11 @@ the book has little overlap with every part the chart is nearly empty,
 and a line under it says that this is how alike the book is to their
 books and wishes, not a guess at whether they would enjoy it.
 
-**Drawing.** The book's shape is drawn by position, from 0 at the
-centre, where a fit starts, to 1 at the rim; a book further from a part
-than that sits at the centre. The spokes the book picks (its genres and
-the interests it reaches) keep its shape a shape. The taste's dashed
-outline uses the same scale. Each axis answers a pointer, focus
+**Drawing.** The book's filled shape is drawn by `book_share` and the
+taste's dashed outline by `share`, on one scale from 0 at the centre to
+the larger of 1 and the largest of either at the rim, so where the book
+reaches past the outline it is more of that part than the taste is.
+The overall closeness is said in words under the chart. Each axis answers a pointer, focus
 or tap over its whole wedge, out to the chart's edge, so an axis near
 the centre is as easy to reach as one at the rim. The axis names are drawn outside the
 wedges' buttons, since a long name is cut short on the chart; each

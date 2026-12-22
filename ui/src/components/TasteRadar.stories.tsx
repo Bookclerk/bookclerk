@@ -33,6 +33,7 @@ function axis(
     contribution: score * (0.5 + 0.5 * strength),
     strength,
     share: strength,
+    book_share: Math.max(score, 0) * 1.2,
     picked: "taste",
     confidence: books / (books + 2),
     books,

@@ -184,7 +184,10 @@ pub(crate) struct RadarAxis {
     /// works, below 0 the further the book's closeness falls below where
     /// a fit starts. What the radar draws the book's shape with, so
     /// a book that fits one axis still shows which of the others it leans
-    /// towards; nothing is ranked by it. 1 on a genre spoke.
+    /// towards; nothing is ranked by it. On a spoke it is lifted by half
+    /// the share of the interest's weight that carries the book's genres,
+    /// so a book filed with the interest's works moves out along it even
+    /// where its text reads unlike them. 1 on a genre spoke.
     #[schema(example = -0.35)]
     position: f32,
     /// What the caller asked of the axis, as the factor a ranking applies:
@@ -204,19 +207,34 @@ pub(crate) struct RadarAxis {
     /// measure of a match.
     #[schema(example = 0.82)]
     pub(crate) strength: f32,
-    /// How much of the caller's taste the spoke carries, 0 to 1: the square
-    /// root of its weight (all its works' weights together) over the
-    /// heaviest broad group's (the heaviest interest's when the taste has
-    /// no broad groups), so even the heaviest interest of a taste of
-    /// several groups may be below 1. It grows with the spoke's books, where `strength` is how much each weighs on average;
-    /// the radar draws and words the taste's shape from it. A property of
-    /// the taste, not of the book, except on a genre spoke (`picked`
-    /// `genre`): there it is the weight of the caller's works that carry
-    /// the genre, leaving out the book itself, so the book shown can
-    /// change it, and it is capped at 1 where those works outweigh the
+    /// How much of the caller's taste the spoke carries: the square root
+    /// of the interest's part of the taste over the heaviest broad
+    /// group's (the heaviest interest's when the taste has no broad
+    /// groups), so even the heaviest interest of a taste of several groups
+    /// may be below 1. Each of the caller's works is shared out over the
+    /// interests as `book_share` shares the book out (by how well it fits
+    /// each, lifted by the genres it shares with each), and an interest's
+    /// part is the sum of those shares by the works' weights. It grows
+    /// with the spoke's books, where `strength` is how much each weighs
+    /// on average; the radar draws and words the taste's shape from it. A
+    /// property of the taste, not of the book, except on a genre spoke
+    /// (`picked` `genre`): there it is the weight of the caller's works
+    /// that carry the genre, leaving out the book itself, so the book
+    /// shown can change it; it may pass 1 where those works outweigh the
     /// heaviest group.
     #[schema(example = 0.71)]
     pub(crate) share: f32,
+    /// How much of the book the spoke carries, on the same scale as
+    /// `share` so the two compare directly: the book is shared out over
+    /// the caller's interests by how well it fits each (its position with
+    /// the genre lift, from 0 to 1) and over its genre spokes (1 each),
+    /// and its part here goes through the transform the taste's does
+    /// (over the heaviest broad group's part of the whole taste, square
+    /// root). A book that is all of one interest reaches past a taste
+    /// that is partly of it; one that fits nothing is 0 on every spoke.
+    /// Not capped at 1.
+    #[schema(example = 0.9)]
+    pub(crate) book_share: f32,
     /// How far the axis can be trusted as a lasting interest, 0 to below
     /// 1: two equally weighted works give 0.5 and eight give 0.8. Told to
     /// the reader; it does not change the score.
@@ -341,6 +359,7 @@ async fn kept_profile(
         profile,
         titles,
         genres,
+        taste_parts: std::sync::OnceLock::new(),
     });
     cache.put(Arc::clone(&kept)).await;
     Ok(kept)
@@ -857,6 +876,7 @@ fn placed(
                 contribution: fit.fit * weighed.pull(),
                 strength: axis.strength,
                 share,
+                book_share: 0.0,
                 confidence: axis.confidence(),
                 books: axis.support(),
                 provenance: provenance(axis),
@@ -937,6 +957,101 @@ const GENRE_LIFT: f64 = 2.0;
 /// the caller's stands for.
 const GENRE_SPOKES: usize = 2;
 
+/// How far a shared genre moves the book out along an interest's spoke:
+/// this times the share of the interest's weight that carries the book's
+/// genre, added to where its text places it. An interest all of whose
+/// works carry the book's genre lifts it half the way from where a fit
+/// starts to the interest's own works, so a book filed with a reader's
+/// books but described unlike them does not sit at the centre.
+const GENRE_BLEND: f32 = 0.5;
+
+/// Where a book or work is drawn on an interest, from 0 to 1: its text's
+/// `position` there lifted by [`GENRE_BLEND`] times the share of the
+/// interest that carries its genres, inside the scale. A book's or a
+/// work's part of the interest is this over its sum across them all.
+fn blended(position: f32, carried: f64) -> f64 {
+    #[allow(clippy::cast_possible_truncation)] // A share is 0 to 1.
+    let lift = GENRE_BLEND * carried as f32;
+    f64::from((position + lift).clamp(0.0, 1.0))
+}
+
+/// The narrowest of a work's genre paths ([`bookclerk_discover::genre_paths`]):
+/// those whose key is above no other of them. What a radar matches a
+/// book's own narrowest genres by.
+fn narrowest_paths(paths: &[String]) -> Vec<String> {
+    let parent = |path: &str| path.rsplit_once(" > ").map(|(above, _)| above.to_string());
+    let key = |path: &str| {
+        path.rsplit_once(" > ")
+            .map_or(path, |(_, key)| key)
+            .to_string()
+    };
+    let parents: HashSet<String> = paths.iter().filter_map(|path| parent(path)).collect();
+    paths
+        .iter()
+        .filter(|path| !parents.contains(&key(path)))
+        .cloned()
+        .collect()
+}
+
+/// How much of the caller's taste each interest holds, measured as a
+/// radar measures a book: each work on the profile (once, by its weight)
+/// is shared out over the interests by [`blended`], its fit to each
+/// without its own share of its axis and the share of each that carries
+/// its narrowest genres, and the parts are summed. A work with no vector
+/// in `kept`'s matrix, or one that fits nothing, adds nothing.
+///
+/// # Returns
+///
+/// One part per interest, in the profile's axis order.
+fn taste_parts(kept: &KeptProfile) -> Vec<f64> {
+    let profile = &kept.profile;
+    let space = kept.space();
+    let mut parts = vec![0.0_f64; profile.axes.len()];
+    let mut seen: HashSet<&str> = HashSet::new();
+    for member in profile.axes.iter().flat_map(|axis| axis.members.iter()) {
+        let id = member.work_id.as_str();
+        if !seen.insert(id) || member.weight <= 0.0 {
+            continue;
+        }
+        let Some((vector, stamp)) = kept.matrix.vector_of(id).zip(kept.matrix.stamp_of(id)) else {
+            continue;
+        };
+        let Ok(fit) = profile.fit_known_stamped(&space, vector, id, stamp) else {
+            continue;
+        };
+        let paths = kept
+            .genres
+            .get(id)
+            .map(|paths| narrowest_paths(paths))
+            .unwrap_or_default();
+        let reader = SpokeGenres {
+            book: Vec::new(),
+            works: &kept.genres,
+            own: Some(id),
+        };
+        let carries: Vec<f64> = reader
+            .stands_for_paths(profile, &paths)
+            .iter()
+            .map(|row| row.iter().copied().fold(0.0, f64::max))
+            .collect();
+        let shares: Vec<f64> = profile
+            .axes
+            .iter()
+            .zip(&fit.axes)
+            .zip(&carries)
+            .map(|((axis, fit), carried)| blended(axis.scale().position(fit.closeness), *carried))
+            .collect();
+        let whole: f64 = shares.iter().sum();
+        if whole <= 0.0 {
+            continue;
+        }
+        for (part, share) in parts.iter_mut().zip(&shares) {
+            *part += member.weight * share / whole;
+        }
+    }
+    parts
+}
+
 /// What a radar reads of the book and the caller's works to pick spokes.
 pub(crate) struct SpokeGenres<'a> {
     /// The book's narrowest genres ([`bookclerk_discover::narrowest_genres`]).
@@ -1008,6 +1123,12 @@ impl SpokeGenres<'_> {
             .iter()
             .map(bookclerk_discover::GenreRung::path)
             .collect();
+        self.stands_for_paths(profile, &paths)
+    }
+
+    /// [`Self::stands_for`] for the genre paths `paths` in place of the
+    /// book's.
+    fn stands_for_paths(&self, profile: &SemanticProfile, paths: &[String]) -> Vec<Vec<f64>> {
         let common: Vec<f64> = paths
             .iter()
             .map(|path| self.in_taste(profile, path))
@@ -1071,7 +1192,9 @@ fn may_be_spoke(axis: &ProfileAxis) -> bool {
 /// genre itself, where a mismatch shows), then interests where its
 /// position is above 0. Spokes of one group sit together, the heaviest
 /// group's first, and genre spokes last. Each spoke's share is of the
-/// heaviest group's weight.
+/// heaviest group's weight. An interest spoke's position is then lifted
+/// by the share of the interest that carries the book's genres
+/// ([`GENRE_BLEND`]).
 ///
 /// # Arguments
 ///
@@ -1083,6 +1206,7 @@ fn spokes(
     profile: &SemanticProfile,
     interests: Vec<RadarAxis>,
     genres: &SpokeGenres<'_>,
+    parts: &[f64],
 ) -> Vec<RadarAxis> {
     let groups = profile.broad_groups();
     let mass = |at: usize| profile.axes.get(at).map_or(0.0, |axis| axis.mass);
@@ -1090,14 +1214,48 @@ fn spokes(
         .iter()
         .map(|group| group.axes.iter().map(|at| mass(*at)).sum())
         .collect();
-    let heaviest = masses.iter().copied().fold(0.0_f64, f64::max);
-    let share = |weight: f64| {
-        if heaviest > 0.0 {
-            // A genre's works may lie in several groups and outweigh the
-            // heaviest one: its share is capped at the whole of it.
-            #[allow(clippy::cast_possible_truncation)] // A share is 0 to 1.
-            let share = (weight.max(0.0) / heaviest).sqrt().min(1.0) as f32;
+    // What the spokes draw the taste by: each interest's part of it with
+    // its works shared out as a book is ([`taste_parts`]); its works'
+    // weight where no part was worked out.
+    let parted = parts.len() == profile.axes.len() && parts.iter().any(|part| *part > 0.0);
+    let part = |at: usize| {
+        if parted {
+            parts.get(at).copied().unwrap_or(0.0)
+        } else {
+            mass(at)
+        }
+    };
+    let whole_taste: f64 = (0..profile.axes.len()).map(part).sum();
+    let heaviest = groups
+        .iter()
+        .map(|group| group.axes.iter().map(|at| part(*at)).sum::<f64>())
+        .fold(0.0_f64, f64::max);
+    // The whole of a fraction of the taste or of the book, as the rim
+    // reads it: over the heaviest group's fraction of the taste, square
+    // root. Not capped: a book that is all of one interest reaches past
+    // the taste's part of it.
+    let scaled = |fraction: f64| -> f32 {
+        if heaviest > 0.0 && whole_taste > 0.0 {
+            #[allow(clippy::cast_possible_truncation)] // A share's square root.
+            let share = (fraction.max(0.0) * whole_taste / heaviest).sqrt() as f32;
             share
+        } else {
+            0.0
+        }
+    };
+    let raw_whole: f64 = profile.axes.iter().map(|axis| axis.mass.max(0.0)).sum();
+    // An interest's part of the taste, or a genre's by the weight of the
+    // works that carry it (at most the whole taste).
+    let share = |weight: f64| {
+        if raw_whole > 0.0 {
+            scaled((weight / raw_whole).min(1.0))
+        } else {
+            0.0
+        }
+    };
+    let interest_share = |at: usize| {
+        if whole_taste > 0.0 {
+            scaled(part(at) / whole_taste)
         } else {
             0.0
         }
@@ -1155,7 +1313,7 @@ fn spokes(
         for interest in order.into_iter().take(slots[at]) {
             if let (Some(axis), Some((_, rank))) = (interests.get(interest), place(interest)) {
                 let mut axis = axis.clone();
-                axis.share = share(mass(interest));
+                axis.share = interest_share(interest);
                 chosen.push((at, rank, axis));
                 shown.insert(interest);
             }
@@ -1172,7 +1330,7 @@ fn spokes(
             return;
         };
         let mut axis = axis.clone();
-        axis.share = share(mass(interest));
+        axis.share = interest_share(interest);
         axis.picked = RadarPick::Book;
         chosen.push((at, rank, axis));
         shown.insert(interest);
@@ -1253,6 +1411,7 @@ fn spokes(
             contribution: 0.0,
             strength: 0.0,
             share: share(weight),
+            book_share: 0.0,
             confidence: 0.0,
             books,
             provenance,
@@ -1277,6 +1436,41 @@ fn spokes(
             break;
         }
         add(interest, &mut chosen);
+    }
+    // Where the drawn spokes place the book: its text's position, lifted
+    // by how much of each interest carries its genres ([`GENRE_BLEND`]).
+    // Only the drawing moves; `score` and what a ranking adds keep the
+    // text's fit.
+    let carried = |at: usize| carries.get(at).copied().unwrap_or(0.0);
+    for (_, _, axis) in &mut chosen {
+        if let Some(at) = interests.iter().position(|placed| placed.id == axis.id) {
+            #[allow(clippy::cast_possible_truncation)] // A share is 0 to 1.
+            let lift = GENRE_BLEND * carried(at) as f32;
+            axis.position += lift;
+        }
+    }
+    // The book shared out as each of the taste's works is ([`blended`]),
+    // with each genre spoke's part in full, and scaled as the taste's
+    // parts are.
+    let fits: Vec<f64> = (0..interests.len())
+        .map(|at| blended(interests[at].position, carried(at)))
+        .collect();
+    #[allow(clippy::cast_precision_loss)] // At most two genre spokes.
+    let whole_book = fits.iter().sum::<f64>() + genre_axes.len() as f64;
+    let book_share = |part: f64| -> f32 {
+        if whole_book > 0.0 {
+            scaled(part / whole_book)
+        } else {
+            0.0
+        }
+    };
+    for (_, _, axis) in &mut chosen {
+        if let Some(at) = interests.iter().position(|placed| placed.id == axis.id) {
+            axis.book_share = book_share(fits[at]);
+        }
+    }
+    for axis in &mut genre_axes {
+        axis.book_share = book_share(1.0);
     }
     chosen.sort_by_key(|(at, rank, _)| (*at, *rank));
     chosen
@@ -1599,6 +1793,7 @@ pub(crate) async fn taste_radar(
     // Chosen in the profile's order, as the shelves choose it, before the
     // spokes are ordered for drawing; `spokes` always shows it.
     let ranked = ranked_by(&interests);
+    let parts = kept.taste_parts.get_or_init(|| taste_parts(&kept));
     let axes = spokes(
         &kept.profile,
         interests,
@@ -1607,6 +1802,7 @@ pub(crate) async fn taste_radar(
             works: &kept.genres,
             own: work_id,
         },
+        parts,
     );
     // A taste whose every interest is named after a work the caller has
     // not finished or rated, for a book that ranks by none and names no
@@ -1877,8 +2073,11 @@ pub(crate) mod tests {
             .filter(|axis| axis.name != "Cooking")
             .all(|axis| axis.score.abs() < 1e-3));
         // Its positions keep what the scores clamp: no further fit than
-        // none, and the position of a fit inside the scale is the fit.
-        for axis in &bread.axes {
+        // none, and the position of a fit inside the scale is the fit,
+        // on the axes that carry none of its genres. The cooking axis
+        // that does is drawn no nearer the centre than its fit.
+        assert!(axis(&bread, "Cooking").position >= 1.0 - 1e-3);
+        for axis in bread.axes.iter().filter(|axis| axis.name != "Cooking") {
             assert!(axis.position <= axis.score + 1e-6, "{}", axis.name);
             if axis.score > 1e-3 && axis.score < 1.0 - 1e-3 {
                 assert!((axis.position - axis.score).abs() < 1e-5, "{}", axis.name);
@@ -2080,6 +2279,7 @@ pub(crate) mod tests {
             contribution,
             strength: 0.5,
             share: 0.5,
+            book_share: 0.0,
             confidence: 0.5,
             books: 2,
             provenance: AxisProvenance::Own,
@@ -2156,7 +2356,7 @@ pub(crate) mod tests {
             own: None,
         };
 
-        let axes = spokes(&profile, placed_all(), &genres);
+        let axes = spokes(&profile, placed_all(), &genres, &[]);
 
         let shown: Vec<(&str, RadarPick)> = axes
             .iter()
@@ -2193,7 +2393,7 @@ pub(crate) mod tests {
         // An interest named after one work the caller did not finish or
         // rate is no spoke; the next heaviest takes its place.
         profile.axes[1].named_after = Some("w1".into());
-        let axes = spokes(&profile, placed_all(), &genres);
+        let axes = spokes(&profile, placed_all(), &genres, &[]);
         let taste: Vec<&str> = axes
             .iter()
             .filter(|axis| axis.picked == RadarPick::Taste)
@@ -2202,7 +2402,7 @@ pub(crate) mod tests {
         assert_eq!(taste, ["ax_0", "ax_2", "ax_3", "ax_5"]);
         // Once that work is finished, it is one again.
         profile.axes[1].members[0].evidence = vec![Evidence::Finished];
-        let axes = spokes(&profile, placed_all(), &genres);
+        let axes = spokes(&profile, placed_all(), &genres, &[]);
         assert_eq!(axes[1].id, "ax_1");
 
         // A book with no genres, below every left-out interest but the one
@@ -2216,7 +2416,7 @@ pub(crate) mod tests {
             works: &works,
             own: None,
         };
-        let axes = spokes(&profile, interests, &bare);
+        let axes = spokes(&profile, interests, &bare, &[]);
         let books: Vec<&str> = axes
             .iter()
             .filter(|axis| axis.picked != RadarPick::Taste)
@@ -2231,10 +2431,58 @@ pub(crate) mod tests {
         let mut interests = placed_all();
         interests[5].position = -0.8;
         interests[4].position = 0.6;
-        let axes = spokes(&profile, interests, &genres);
+        let axes = spokes(&profile, interests, &genres, &[]);
         let techno = axes.iter().find(|axis| axis.id == "ax_5");
         assert!(techno.is_some_and(|axis| axis.position < 0.0));
+        // Its genre lifts it out along the spoke by half the share of the
+        // interest that carries it (all of it here), from where its text
+        // places it; the score is the text's.
+        assert!(techno.is_some_and(|axis| (axis.position - (-0.8 + GENRE_BLEND)).abs() < 1e-5));
+        // An interest that carries none of the book's genres is drawn
+        // where its text places it.
+        let heavy = axes.iter().find(|axis| axis.id == "ax_0");
+        assert!(heavy.is_some_and(|axis| (axis.position - 0.1).abs() < 1e-5));
+
+        // With the taste's parts worked out as a book's are, a spoke's
+        // share reads from them (groups of 5, 5 and 0 of 10), and the
+        // book is shared out the same way on the same scale: 0.1 on each
+        // interest, 0.6 on the technothrillers its genre lifts, and a full
+        // part on its genre spoke, 2.2 in all.
+        let parts = [2.0, 1.0, 1.0, 1.0, 4.0, 1.0, 0.0];
+        let axes = spokes(&profile, placed_all(), &genres, &parts);
+        let on = |id: &str| axes.iter().find(|axis| axis.id == id).unwrap();
+        assert!((on("ax_0").share - 0.4_f32.sqrt()).abs() < 1e-6);
+        assert!((on("ax_5").share - 0.2_f32.sqrt()).abs() < 1e-6);
+        let book = |part: f32| (part / 2.2 * 10.0 / 5.0).sqrt();
+        assert!((on("ax_0").book_share - book(0.1)).abs() < 1e-5);
+        assert!((on("ax_5").book_share - book(0.6)).abs() < 1e-5);
+        let genre = on("genre:science fiction > cyberpunk");
+        assert!((genre.book_share - book(1.0)).abs() < 1e-5);
+        // A book that fits nothing and has no genre spoke has no part.
+        let mut far = placed_all();
+        for axis in &mut far {
+            axis.position = -0.5;
+        }
+        let axes = spokes(&profile, far, &bare, &parts);
+        assert!(axes.iter().all(|axis| axis.book_share == 0.0));
         assert!(!axes.iter().any(|axis| axis.id.contains("technothrillers")));
+    }
+
+    #[test]
+    fn a_works_narrowest_paths_are_those_above_no_other() {
+        let paths = bookclerk_discover::genre_paths(
+            "Science Fiction & Fantasy > Science Fiction > Space Opera; \
+             Science Fiction & Fantasy > Fantasy > Epic",
+        );
+        let mut narrowest = narrowest_paths(&paths);
+        narrowest.sort();
+        assert_eq!(
+            narrowest,
+            ["fantasy > epic", "science fiction > space opera"]
+        );
+        assert!((blended(0.3, 1.0) - 0.8).abs() < 1e-6);
+        assert!((blended(0.9, 1.0) - 1.0).abs() < 1e-6);
+        assert!(blended(-0.8, 0.5).abs() < 1e-6);
     }
 
     /// Taste slots are shared out among broad groups by weight (largest
@@ -2392,6 +2640,7 @@ pub(crate) mod tests {
             titles: kept.titles.clone(),
             genres: kept.genres.clone(),
             profile: wished,
+            taste_parts: std::sync::OnceLock::new(),
         };
         let candidates = example_candidates(&kept, &book, Some(&song));
         let axes = placed(
@@ -2656,6 +2905,7 @@ pub(crate) mod tests {
             profile: dragon_profile(&space, "Fantasy", ["a", "b"]),
             titles: HashMap::new(),
             genres: HashMap::new(),
+            taste_parts: std::sync::OnceLock::new(),
         });
         let near = dragons.fit(&space, &[1.0, 0.0, 0.5]).unwrap();
         assert!((near - 1.0).abs() < 1e-3, "{near}");

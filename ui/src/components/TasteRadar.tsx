@@ -34,12 +34,7 @@ const LABEL_LINE_HEIGHT = 12;
 /** Distance from the centre to a score of 1. */
 const RADIUS = 78;
 
-/**
- * The position at the centre: where a fit starts. A book further from an
- * axis than that sits at the centre, as far from it as a book of another
- * kind; the spokes the book picks are ones it reaches, so its shape keeps
- * a shape.
- */
+/** The share drawn at the centre: none of the taste or of the book. */
 const LOWEST = 0;
 
 /** Distance from the centre to an axis label. */
@@ -51,9 +46,16 @@ const REACH = HEIGHT / 2 - 2;
 /** The rings drawn behind the shape, as positions. */
 const RINGS = [0.25, 0.5, 0.75, 1];
 
-/** How far from the centre a position is drawn: `LOWEST` at the centre, 1 at `RADIUS`. */
-function reach(position: number): number {
-  return (RADIUS * (Math.min(Math.max(position, LOWEST), 1) - LOWEST)) / (1 - LOWEST);
+/**
+ * How far from the centre a share is drawn: `LOWEST` at the centre, `top`
+ * at `RADIUS`.
+ *
+ * @param value - The share, of the taste or of the book.
+ * @param top - The share drawn at the rim: the largest on the chart, at
+ *   least 1.
+ */
+function reach(value: number, top: number): number {
+  return (RADIUS * (Math.min(Math.max(value, LOWEST), top) - LOWEST)) / (top - LOWEST);
 }
 
 /** A point `distance` from the centre toward `turn` (0 is up, 1 a full turn). */
@@ -188,12 +190,12 @@ export interface TasteRadarChartProps {
 
 /**
  * The radar itself: one wedge for each axis of a person's taste (their
- * books and wishes, grouped by meaning), the filled shape reaching further
- * out where the book lands closer to that group, from the centre where a
- * fit starts. A spoke that is a genre of the book no part of the taste
- * carries has the book on it in full, so a mismatch shows. A dashed outline shows how much each axis weighs in the
- * person's taste; it belongs to the taste, not the book, so the book need
- * not fill it to be a good match and the gap between the two is no score.
+ * books and wishes, grouped by meaning). The dashed outline is how much of
+ * the taste each axis holds and the filled shape how much of the book it
+ * holds, measured the same way and drawn on one scale, so the two compare
+ * directly: the book reaches past the outline where it is more of that
+ * part than the taste is. A spoke that is a genre of the book no part of
+ * the taste carries holds a full part of the book, so a mismatch shows.
  * Pointing at a wedge, focusing it or tapping it shows that axis's tile:
  * how close the book is and which of the person's own books are nearest.
  * A tap keeps the tile until another wedge is tapped, so it also works
@@ -209,9 +211,12 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
   const shownIndex = hovered ?? pinned ?? strongest;
   const shown = axes[Math.min(shownIndex, axes.length - 1)]!;
   const step = 1 / axes.length;
-  // Positions, not scores, so the shape stays a shape.
-  const shape = axes.map((axis, i) => point(i * step, reach(axis.position)));
-  const weights = axes.map((axis, i) => point(i * step, reach(axis.share)));
+  // The book and the taste on one scale, out to the largest share either
+  // reaches: a book that is more of a part than the taste is reaches past
+  // its outline.
+  const top = Math.max(1, ...axes.map((axis) => Math.max(axis.book_share, axis.share)));
+  const shape = axes.map((axis, i) => point(i * step, reach(axis.book_share, top)));
+  const weights = axes.map((axis, i) => point(i * step, reach(axis.share, top)));
   return (
     <div className="flex flex-col items-center gap-3 sm:flex-row sm:items-start">
       <svg
@@ -223,7 +228,7 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
         {RINGS.map((ring) => (
           <polygon
             key={ring}
-            points={polygon(axes.map((_, i) => point(i * step, reach(ring))))}
+            points={polygon(axes.map((_, i) => point(i * step, reach(ring * top, top))))}
             className="fill-none stroke-ink/15"
             strokeWidth={1}
           />
@@ -309,7 +314,7 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
                 className={cn("lit", active ? "fill-teal/10" : "fill-transparent")}
                 strokeWidth={1.5}
               />
-              {axis.position > LOWEST ? (
+              {axis.book_share > LOWEST ? (
                 <circle
                   cx={dotX}
                   cy={dotY}

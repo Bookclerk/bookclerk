@@ -4619,8 +4619,9 @@ export interface TasteRadarAxis {
   /**
    * Where the book sits on the axis's scale before `score` clamps it: 0
    * where a fit starts, 1 as close as the axis's own works, below 0 the
-   * further it is from the axis than books that do not fit it. The radar
-   * draws the book's shape with it; nothing is ranked by it.
+   * further it is from the axis than books that do not fit it, lifted on
+   * an interest by half the share of it that carries the book's genres.
+   * Nothing is ranked by it.
    */
   position: number;
   /** What the viewer asked of the axis, as the factor a ranking applies (0.5, 1 or 1.5). */
@@ -4638,13 +4639,23 @@ export interface TasteRadarAxis {
    */
   strength: number;
   /**
-   * How much of the viewer's taste the spoke carries, 0 to 1: the square
-   * root of its weight over the heaviest broad group's (the heaviest
-   * interest's when the taste has none), so the heaviest interest may be
-   * below 1. It grows with the spoke's books, where `strength` is how
-   * much each weighs on average; the radar draws the taste's shape from it.
+   * How much of the viewer's taste the spoke carries: the square root of
+   * the interest's part of the taste over the heaviest broad group's (the
+   * heaviest interest's when the taste has none), each of the viewer's
+   * works shared out over the interests as the book is for `book_share`.
+   * It grows with the spoke's books, where `strength` is how much each
+   * weighs on average; the radar draws the taste's shape from it.
    */
   share: number;
+  /**
+   * How much of the book the spoke carries, on the same scale as `share`
+   * so the two compare directly: the book shared out over the viewer's
+   * interests by how well it fits each and over its genre spokes, scaled
+   * as the taste's parts are. Not capped at 1: a book that is all of one
+   * interest reaches past a taste that is partly of it. The radar draws
+   * the book's shape from it.
+   */
+  book_share: number;
   /**
    * How far the axis can be trusted as a lasting interest, 0 to below 1:
    * two equally weighted works give 0.5 and eight give 0.8.
