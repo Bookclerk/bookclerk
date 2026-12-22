@@ -37,8 +37,7 @@ use crate::library_copies::{
     fetch_library_copy, from_store, CopyWants, LibraryCopyListing, LibraryCopySource, LibraryFetch,
 };
 use crate::naming::{
-    audio_basename, chapter_storage_key_with_folder, sidecar_key, storage_key_with_contexts,
-    NamingContext,
+    audio_basename, sidecar_key, storage_key_with_contexts, ChapterNaming, NamingContext,
 };
 use crate::reconcile::StorageIndex;
 use crate::record::{recording_copy_destinations, recording_destinations, AcquireRun};
@@ -2981,8 +2980,8 @@ async fn write_prepared_files_to_destination(
     // edition and up to four name probes, and a split book has hundreds
     // of files.
     let contexts = naming_contexts(library, dest_req).await;
-    for (idx, file) in files.iter().enumerate() {
-        let key = planned_key_for_prepared_file(dest_req, &contexts, file, idx, plan).await;
+    let keys = planned_keys_for_prepared_files(dest_req, &contexts, files, plan).await;
+    for (file, key) in files.iter().zip(keys) {
         let meta = object_meta_for(
             library,
             dest_req,
@@ -3000,56 +2999,71 @@ async fn write_prepared_files_to_destination(
     Ok((first_key.unwrap_or_default(), written_keys))
 }
 
-/// Storage key for one prepared file under the single, chapter, or part
-/// naming plan, from the request's folder and file naming `contexts`
+/// Storage keys for the prepared files, in order, under the single, chapter,
+/// or part naming plan, from the request's folder and file naming `contexts`
 /// ([`naming_contexts`]), translated by the request's destination
 /// ([`AcquireRequest::destination_keys`]).
-async fn planned_key_for_prepared_file(
+async fn planned_keys_for_prepared_files(
     req: &AcquireRequest,
     contexts: &(NamingContext, NamingContext),
-    file: &PreparedAudioFile,
-    idx: usize,
+    files: &[PreparedAudioFile],
     plan: AudioKeyPlan,
-) -> String {
+) -> Vec<String> {
+    let mut keys = Vec::with_capacity(files.len());
     match plan {
         AudioKeyPlan::Single => {
             let templates = req.options.naming_templates();
-            let host_key = storage_key_with_contexts(
-                &contexts.0,
-                &contexts.1,
-                Some(templates.folder.as_str()),
-                Some(templates.file.as_str()),
-                &file.ext,
-                &req.options.replacement_characters,
-                req.options.path_limits,
-            );
-            req.destination_keys.translate(host_key).await
+            for file in files {
+                let host_key = storage_key_with_contexts(
+                    &contexts.0,
+                    &contexts.1,
+                    Some(templates.folder.as_str()),
+                    Some(templates.file.as_str()),
+                    &file.ext,
+                    &req.options.replacement_characters,
+                    req.options.path_limits,
+                );
+                keys.push(req.destination_keys.translate(host_key).await);
+            }
         }
-        AudioKeyPlan::SplitChapters => planned_chapter_storage_key(req, contexts, idx, file).await,
-        AudioKeyPlan::PlainParts => planned_plain_part_storage_key(req, contexts, idx, file).await,
+        AudioKeyPlan::SplitChapters => {
+            keys = planned_chapter_storage_keys(req, contexts, files).await;
+        }
+        AudioKeyPlan::PlainParts => {
+            for (idx, file) in files.iter().enumerate() {
+                keys.push(planned_plain_part_storage_key(req, contexts, idx, file).await);
+            }
+        }
     }
+    keys
 }
 
-/// Chapter-file storage key using 1-based index and the chapter title.
-async fn planned_chapter_storage_key(
+/// The storage keys of a split book's `files`, from their 1-based index and
+/// chapter titles, no two alike ([`ChapterNaming::keys`]).
+async fn planned_chapter_storage_keys(
     req: &AcquireRequest,
     (folder_ctx, file_ctx): &(NamingContext, NamingContext),
-    idx: usize,
-    file: &PreparedAudioFile,
-) -> String {
+    files: &[PreparedAudioFile],
+) -> Vec<String> {
     let templates = req.options.naming_templates();
-    let host_key = chapter_storage_key_with_folder(
+    let chapters: Vec<(&str, &str)> = files
+        .iter()
+        .map(|file| (file.title.as_str(), file.ext.as_str()))
+        .collect();
+    let host_keys = ChapterNaming {
         folder_ctx,
         file_ctx,
-        Some(templates.folder.as_str()),
-        Some(templates.chapter_file.as_str()),
-        &req.options.replacement_characters,
-        idx + 1,
-        &file.title,
-        &file.ext,
-        req.options.path_limits,
-    );
-    req.destination_keys.translate(host_key).await
+        folder_template: Some(templates.folder.as_str()),
+        chapter_file_template: Some(templates.chapter_file.as_str()),
+        replacement_rules: &req.options.replacement_characters,
+        path_limits: req.options.path_limits,
+    }
+    .keys(&chapters);
+    let mut keys = Vec::with_capacity(host_keys.len());
+    for host_key in host_keys {
+        keys.push(req.destination_keys.translate(host_key).await);
+    }
+    keys
 }
 
 /// Part-file storage key with a `-pNNN` product-id suffix so parts do not collide.
@@ -4731,16 +4745,12 @@ async fn store_plain_fetch(
             })
             .unwrap_or(3_600_000);
         let split_dir = work_dir.join("chapters");
-        let (folder_ctx, file_ctx) = naming_contexts(library, req).await;
         let split_chapters = split_audio_by_chapters(
             &acquired_path,
             &split_dir,
             &flat_chapters,
             total_ms,
-            &folder_ctx,
-            &file_ctx,
             &req.options,
-            "m4b",
         )
         .await?;
         let mut prepared = Vec::new();
@@ -12593,6 +12603,76 @@ pub(crate) mod tests {
         let kept = store.edition_file("local", key).await.unwrap().unwrap();
         assert_eq!(kept.owner, owner);
         assert!(bookclerk_library::AcquireWriter::is_acquire(&kept.writer));
+    }
+
+    /// The cut a run writes its copy with is recorded before the first byte
+    /// lands, and a write over a file the edition holds that fails puts back
+    /// the cut of the bytes still there.
+    #[tokio::test]
+    async fn a_copys_cut_is_recorded_before_its_bytes_and_put_back_when_they_fail() {
+        use tokio::io::AsyncWriteExt as _;
+
+        let store = test_store().await;
+        let uuid = edition_book(&store, "B00CUTKEY", "user-1", "Cut", None).await;
+        let owner = store.file_owner_of_holding(&uuid).await.unwrap().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("dest");
+        let destinations = counting_destinations(&root, Arc::default());
+        let key = "Cut/Cut.m4b";
+        let cut = |lead_in_ms| {
+            Some(bookclerk_library::CopyTimelineCut {
+                lead_in_ms,
+                tail_ms: 0,
+            })
+        };
+        let run_with = |lead_in_ms| {
+            let stored_from = crate::library_copies::StoredFrom::default();
+            stored_from.set_cut(cut(lead_in_ms));
+            recording_destinations(
+                &store,
+                &destinations,
+                Some(&owner),
+                "audible",
+                &stored_from,
+                &crate::record::AcquireRun::new(),
+            )
+        };
+
+        let first = run_with(4_000);
+        let (mut bytes, body) = tokio::io::duplex(16);
+        let write = first.primary_destination().backend.put_stream(
+            key,
+            Box::pin(body),
+            ObjectMeta::default(),
+        );
+        let check = async {
+            while store.file_cut("local", key).await.unwrap().is_none() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            bytes.write_all(b"audio").await.unwrap();
+            drop(bytes);
+        };
+        let (written, ()) = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            futures::future::join(write, check),
+        )
+        .await
+        .expect("the cut is recorded while the body still waits");
+        written.unwrap();
+        assert_eq!(store.file_cut("local", key).await.unwrap(), cut(4_000));
+
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::write(&root, b"not a folder").unwrap();
+        let src = tmp.path().join("audio.m4b");
+        std::fs::write(&src, b"audio").unwrap();
+        let second = run_with(0);
+        assert!(second
+            .primary_destination()
+            .backend
+            .put_file(key, &src, ObjectMeta::default())
+            .await
+            .is_err());
+        assert_eq!(store.file_cut("local", key).await.unwrap(), cut(4_000));
     }
 
     /// A file synced from one destination to another is streamed through a

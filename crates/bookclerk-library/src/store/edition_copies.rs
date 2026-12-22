@@ -206,7 +206,10 @@ impl LibraryStore {
             // Before the copy's row takes the new cut, which tells the
             // positions measured on the replaced one; the bump reads them
             // before they move.
-            let whose = RebasedPositions::MeasuredOn(destination);
+            let whose = RebasedPositions::MeasuredOn {
+                destination,
+                write_id: None,
+            };
             statements.push(bump_if_any(
                 LiveTopic::Playback,
                 rebase_probe(edition_id, whose, cut),

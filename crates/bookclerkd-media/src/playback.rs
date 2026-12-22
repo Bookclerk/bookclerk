@@ -245,7 +245,8 @@ pub fn playable_here<'a>(
 
 /// Sets a listener's progress outright. A position is one in the copy this
 /// node would play them, whose timeline it is stored on; where it plays
-/// none, it stays on the timeline of the position it replaces.
+/// none, it stays on the timeline of the position it replaces, and when its
+/// destinations can't be read it is on a copy with an unknown cut.
 ///
 /// # Errors
 ///
@@ -277,7 +278,14 @@ pub(crate) async fn store_progress(
                         .await;
                 }
             }
-            Err(err) => tracing::debug!(error = %err, "no destination to time a position by"),
+            Err(err) => {
+                // The player had a copy, but which one can't be told now:
+                // the replaced position's cut may be another copy's.
+                tracing::warn!(error = %err, "no destination to time a position by");
+                return library
+                    .set_playback_progress_on_unknown_copy(user_id, edition_id, work_id, edit)
+                    .await;
+            }
         }
     }
     library

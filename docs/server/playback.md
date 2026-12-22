@@ -101,7 +101,11 @@ and plays one language at a time:
   recording (or at the new audio's end, when that part was cut), and the
   runtime the player reported for the old audio is forgotten. A position
   reported or set on such a copy forgets it too, unless it comes with a
-  runtime of its own.
+  runtime of its own. A session played offline is taken as played on the
+  copy this server plays now, which is the one it hands apps to download:
+  the app does not say which file it had. When that copy was replaced
+  with one cut differently between the download and the upload, the
+  position is off by the difference.
 - A position records the language it was measured in (`language` in a
   progress row); one recorded before languages were kept was measured on
   the default stream, and opening a session in a language labels it with

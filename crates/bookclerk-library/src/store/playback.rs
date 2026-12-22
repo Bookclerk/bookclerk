@@ -477,7 +477,14 @@ pub(crate) enum RebasedPositions<'a> {
     /// its destination, so none moves while another stored copy has that cut
     /// too: a listener on that one keeps their place, and one who plays the
     /// new copy moves then.
-    MeasuredOn(&'a str),
+    MeasuredOn {
+        /// The destination whose copy is about to change.
+        destination: &'a str,
+        /// The version of that copy the write was planned from
+        /// (`edition_copies.write_id`): nothing moves once another write
+        /// replaced it. `None` for a write that applies to any version.
+        write_id: Option<&'a str>,
+    },
 }
 
 /// The statement that moves positions measured on a copy of `edition_id`
@@ -569,7 +576,10 @@ fn other_cut_condition(
             sql.push_str(" AND user_id = ?");
             binds.push(batch::int(user_id));
         }
-        RebasedPositions::MeasuredOn(destination) => {
+        RebasedPositions::MeasuredOn {
+            destination,
+            write_id,
+        } => {
             sql.push_str(
                 " AND EXISTS (SELECT 1 FROM edition_copies c WHERE c.edition_id = ? \
                  AND c.destination = ? AND c.lead_in_cut_ms = playback_progress.lead_in_cut_ms \
@@ -582,6 +592,15 @@ fn other_cut_condition(
             for _ in 0..2 {
                 binds.push(batch::text(edition_id));
                 binds.push(batch::text(destination));
+            }
+            if let Some(write_id) = write_id {
+                sql.push_str(
+                    " AND EXISTS (SELECT 1 FROM edition_copies w WHERE w.edition_id = ? \
+                     AND w.destination = ? AND w.state = 'stored' AND w.write_id = ?)",
+                );
+                binds.push(batch::text(edition_id));
+                binds.push(batch::text(destination));
+                binds.push(batch::text(write_id));
             }
         }
     }
@@ -1182,6 +1201,25 @@ impl LibraryStore {
     ) -> Result<PlaybackChange> {
         let cut = PositionCut::Of(self.copy_cut(edition_id, destination).await?);
         self.write_playback_progress(user_id, edition_id, work_id, edit, cut)
+            .await
+    }
+
+    /// [`Self::set_playback_progress`] with a position measured on a copy
+    /// nobody can name, such as one played here while the destinations
+    /// could not be read. A position other than the row's own is then on a
+    /// copy whose cut is unknown.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn set_playback_progress_on_unknown_copy(
+        &self,
+        user_id: i64,
+        edition_id: &str,
+        work_id: Option<&str>,
+        edit: &PlaybackProgressEdit,
+    ) -> Result<PlaybackChange> {
+        self.write_playback_progress(user_id, edition_id, work_id, edit, PositionCut::Of(None))
             .await
     }
 

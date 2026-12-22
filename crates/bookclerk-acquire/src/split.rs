@@ -7,7 +7,6 @@ use bookclerk_source::DownloadOptions;
 
 use crate::cue::FlatChapter;
 use crate::error::{AcquireError, Result};
-use crate::naming::{chapter_storage_key_with_folder, NamingContext};
 
 /// One output chapter file after splitting.
 #[derive(Debug, Clone)]
@@ -22,16 +21,12 @@ pub struct SplitChapterFile {
 ///
 /// `input` must be a progressive M4B/M4A. Callers that want MP3 chapter files
 /// should split the M4B first, then re-encode each chapter.
-#[allow(clippy::too_many_arguments)]
 pub async fn split_audio_by_chapters(
     input: &Path,
     output_dir: &Path,
     chapters: &[FlatChapter],
     total_duration_ms: u64,
-    folder_ctx: &NamingContext,
-    file_ctx: &NamingContext,
     options: &DownloadOptions,
-    ext: &str,
 ) -> Result<Vec<SplitChapterFile>> {
     if chapters.is_empty() {
         return Err(AcquireError::Other(anyhow::anyhow!(
@@ -68,32 +63,9 @@ pub async fn split_audio_by_chapters(
             .map(|c| c.title.as_str())
             .collect::<Vec<_>>()
             .join(": ");
-        let chapter_no = idx + 1;
-        let templates = options.naming_templates();
-        let filename = chapter_storage_key_with_folder(
-            folder_ctx,
-            file_ctx,
-            Some(templates.folder.as_str()),
-            Some(templates.chapter_file.as_str()),
-            &options.replacement_characters,
-            chapter_no,
-            &title,
-            ext,
-            options.path_limits,
-        );
-        // The scratch file is named on this host's own file system, so the
-        // name follows its rules; the stored key is planned separately.
-        let name = filename.rsplit('/').next().unwrap_or(&filename);
-        let name = bookclerk_storage::key_syntax::HostKey::parse(name).map_or_else(
-            |_| format!("chapter-{chapter_no:04}.{}", ext.trim_start_matches('.')),
-            |key| {
-                bookclerk_storage::key_syntax::translate_for_filesystem(
-                    &key,
-                    bookclerk_storage::key_syntax::FilesystemRules::native(),
-                )
-            },
-        );
-        let out_path = output_dir.join(name);
+        // A scratch file, named by number alone: the stored key is planned
+        // separately from the title.
+        let out_path = output_dir.join(format!("chapter-{:04}.m4b", idx + 1));
         remux_trimmed_async(
             input,
             &out_path,

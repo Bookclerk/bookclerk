@@ -916,6 +916,74 @@ async fn a_recorded_cut_shapes_the_copys_timeline_under_every_profile() {
     }
 }
 
+/// When the destination's own copy is found at a key cut differently, a
+/// position measured on it moves with it, and one set on a copy nobody can
+/// name has no known cut, under every database profile.
+#[tokio::test]
+async fn a_position_follows_a_copy_whose_file_moved_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (kit, user, _work) = library(profile, "B0SYNC0MOV").await;
+        let store = kit.store();
+        let edition = only_title(store, user, name).await.edition_id;
+        let (trimmed, whole) = (cut_of(4_000, 5_000), cut_of(0, 0));
+        store_copy(store, &edition, "d", "A/a.m4b", Some(trimmed)).await;
+        let edit = |ms| crate::PlaybackProgressEdit {
+            position: PlaybackMs::new(ms),
+            duration: None,
+            finished: None,
+        };
+        store
+            .set_playback_progress_on(user, &edition, None, &edit(600_000), "d")
+            .await
+            .unwrap();
+        write_copy_file(store, &edition, "d", "B/a.m4b", Some(whole)).await;
+        let now = chrono::Utc::now();
+        let there = crate::SeenObject {
+            key: "B/a.m4b".into(),
+            size: 1,
+            signature: Some("s".into()),
+            modified_at_ms: Some(1),
+        };
+        store
+            .record_seen_objects("d", 1, &[there], now)
+            .await
+            .unwrap();
+        store
+            .lose_copies(
+                "d",
+                &["A/a.m4b".into()],
+                bookclerk_config::MissingFileAction::Restore,
+                now,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            store.copy_cut(&edition, "d").await.unwrap(),
+            Some(whole),
+            "{name}"
+        );
+        let title = only_title(store, user, name).await;
+        assert_eq!(title.local.position.value, Some(604_000), "{name}");
+        assert_eq!(title.local.cut, Some(whole), "{name}");
+
+        // A position on a copy nobody can name has no known cut, unless it
+        // is the one already there.
+        let on_unknown = |ms| {
+            let (edition, edit) = (edition.clone(), edit(ms));
+            async move {
+                store
+                    .set_playback_progress_on_unknown_copy(user, &edition, None, &edit)
+                    .await
+                    .unwrap();
+                only_title(store, user, name).await.local.cut
+            }
+        };
+        assert_eq!(on_unknown(604_000).await, Some(whole), "{name}");
+        assert_eq!(on_unknown(700_000).await, None, "{name}");
+    }
+}
+
 /// Destinations that hold differently trimmed audio each keep their own
 /// cut, a listener's position moves to the copy a player opens, and the
 /// sync reads the position by the copy it was measured on, under every

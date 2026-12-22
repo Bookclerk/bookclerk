@@ -23,8 +23,8 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use bookclerk_library::{
-    AcquireWriter, AudioStream, CopyHolder, FileOwner, FileProbe, FileRole, LibraryStore,
-    RecordedFile, UnlabelledAudio,
+    AcquireWriter, AudioStream, CopyHolder, CopyTimelineCut, FileOwner, FileProbe, FileRole,
+    LibraryStore, RecordedFile, UnlabelledAudio,
 };
 use bookclerk_storage::{
     ByteRange, ListPage, ObjectInfo, ObjectMeta, ObjectProbe, PutStreamResult, StorageBackend,
@@ -182,6 +182,18 @@ pub(crate) struct RecordingBackend {
     language: CopyLanguage,
     /// What the run's backends share.
     run: Arc<AcquireRun>,
+}
+
+/// A key recorded for a write that is about to start
+/// ([`RecordingBackend::record_with_cut`]).
+struct StartedWrite {
+    /// The role the key was recorded with.
+    role: FileRole,
+    /// Whether the record is new or the edition's earlier one.
+    recorded: RecordedFile,
+    /// The timeline cut an earlier record of the primary audio held: what
+    /// its bytes left out, put back when the write fails.
+    earlier_cut: Option<CopyTimelineCut>,
 }
 
 impl RecordingBackend {
@@ -395,9 +407,15 @@ impl RecordingBackend {
     /// made when it was new, so a later host upload of the same title may
     /// claim the key. A record that was already the edition's stays, since
     /// its earlier file may still be there, and is marked complete again
-    /// with no probe (`role` says whether it is probed). Best effort: a release that
-    /// fails is logged, and the write's own error is what the caller sees.
-    async fn release(&self, key: &str, role: FileRole, recorded: RecordedFile) {
+    /// with no probe (`role` says whether it is probed) and with the cut its
+    /// earlier file had. Best effort: a release that fails is logged, and
+    /// the write's own error is what the caller sees.
+    async fn release(&self, key: &str, started: StartedWrite) {
+        let StartedWrite {
+            role,
+            recorded,
+            earlier_cut,
+        } = started;
         match recorded {
             RecordedFile::New => {}
             RecordedFile::TakenOver => {
@@ -405,6 +423,9 @@ impl RecordingBackend {
                 // it was marked incomplete for this write: complete it again
                 // with no probe so the probe walk describes whatever bytes
                 // the destination kept.
+                if let Err(err) = self.record_cut(key, role, earlier_cut).await {
+                    tracing::warn!(key, error = %err, "could not put a kept file's cut back");
+                }
                 self.complete_unprobed(key, role).await;
                 return;
             }
@@ -419,8 +440,47 @@ impl RecordingBackend {
         }
     }
 
-    /// Records `key`, runs `write`, and releases a new record when the
-    /// write fails ([`Self::release`]).
+    /// Records `key` for a write that is about to start ([`Self::record`]),
+    /// with what the copy cuts from the store's timeline.
+    ///
+    /// The cut goes in before the bytes: were it written after them, a
+    /// failure in between would leave a file whose cut nobody knows, and the
+    /// next acquire finds the file there and never writes it again. When it
+    /// can't be written no byte is, so the write is tried again whole.
+    ///
+    /// # Errors
+    ///
+    /// Returns the record's refusal, or [`StorageError::Other`] when the
+    /// cut can't be read or written; the record is then released.
+    async fn record_with_cut(&self, key: &str) -> bookclerk_storage::Result<StartedWrite> {
+        let (role, recorded) = self.record(key).await?;
+        let mut started = StartedWrite {
+            role,
+            recorded,
+            earlier_cut: None,
+        };
+        if role == FileRole::Audio && recorded == RecordedFile::TakenOver {
+            match self.library.file_cut(self.destination.as_str(), key).await {
+                Ok(cut) => started.earlier_cut = cut,
+                Err(err) => {
+                    // Nothing changed the cut yet, so there is none to put
+                    // back; the record is complete again as it was.
+                    self.complete_unprobed(key, role).await;
+                    return Err(StorageError::Other(anyhow::anyhow!(
+                        "could not read what a stored copy cut from the store's timeline: {err}"
+                    )));
+                }
+            }
+        }
+        if let Err(err) = self.record_cut(key, role, self.stored_from.cut()).await {
+            self.release(key, started).await;
+            return Err(err);
+        }
+        Ok(started)
+    }
+
+    /// Records `key` ([`Self::record_with_cut`]), runs `write`, and releases
+    /// a new record when the write fails ([`Self::release`]).
     ///
     /// # Returns
     ///
@@ -433,29 +493,31 @@ impl RecordingBackend {
     where
         F: std::future::Future<Output = bookclerk_storage::Result<()>>,
     {
-        let (role, recorded) = self.record(key).await?;
+        let started = self.record_with_cut(key).await?;
         if let Err(err) = write.await {
-            self.release(key, role, recorded).await;
+            self.release(key, started).await;
             return Err(err);
         }
-        if recorded == RecordedFile::TakenOver {
-            self.record_language(key, role).await?;
+        if started.recorded == RecordedFile::TakenOver {
+            self.record_language(key, started.role).await?;
         }
-        self.record_cut(key, role).await?;
-        Ok(role)
+        Ok(started.role)
     }
 
-    /// Records what the copy just written at `key` leaves out of the store's
+    /// Records `cut` as what the copy at `key` leaves out of the store's
     /// timeline ([`LibraryStore::set_written_file_cut`]), on its primary
     /// audio's row, where [`LibraryStore::set_copy_stored`] reads it. The
     /// copy's other files share its timeline and say nothing.
     ///
     /// # Errors
     ///
-    /// Returns [`StorageError::Other`] when it cannot be written: the write
-    /// then fails and is tried again, so a cut is never lost while its copy
-    /// is kept.
-    async fn record_cut(&self, key: &str, role: FileRole) -> bookclerk_storage::Result<()> {
+    /// Returns [`StorageError::Other`] when it cannot be written.
+    async fn record_cut(
+        &self,
+        key: &str,
+        role: FileRole,
+        cut: Option<CopyTimelineCut>,
+    ) -> bookclerk_storage::Result<()> {
         if role != FileRole::Audio {
             return Ok(());
         }
@@ -465,7 +527,7 @@ impl RecordingBackend {
                 key,
                 &self.owner,
                 &self.run.writer,
-                self.stored_from.cut(),
+                cut,
             )
             .await
             .map(|_| ())
@@ -778,15 +840,14 @@ impl StorageBackend for RecordingBackend {
         if bookclerk_storage::is_transfer_stage_key(key) {
             return self.inner.put_stream(key, body, meta).await;
         }
-        let (role, recorded) = self.record(key).await?;
+        let started = self.record_with_cut(key).await?;
         match self.inner.put_stream(key, body, meta).await {
             Ok(put) => {
-                self.record_cut(key, role).await?;
-                self.complete_unprobed(key, role).await;
+                self.complete_unprobed(key, started.role).await;
                 Ok(put)
             }
             Err(err) => {
-                self.release(key, role, recorded).await;
+                self.release(key, started).await;
                 Err(err)
             }
         }

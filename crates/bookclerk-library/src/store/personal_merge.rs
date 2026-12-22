@@ -1552,9 +1552,16 @@ pub fn plan_title_on(
             (Some(from), Some(to)) if from != to => kept.value.map(|ms| {
                 let moved = from.rebase(ms, to);
                 // The patron's own position stopped at the new copy's end
-                // when the old one was in an outro it cuts.
+                // when the old one was in an outro it cuts: it is then
+                // short of the plain move by no more than the outro cut on
+                // top. Any other place near the end is a seek.
+                let outro_cut = to.tail_ms.saturating_sub(from.tail_ms);
                 match (local.position.value, local.runtime_ms) {
-                    (Some(at), Some(runtime)) if at < moved && at_end(at, runtime) => at,
+                    (Some(at), Some(runtime))
+                        if at < moved && moved - at <= outro_cut && at_end(at, runtime) =>
+                    {
+                        at
+                    }
                     _ => moved,
                 }
             }),
@@ -2404,6 +2411,34 @@ mod tests {
         mine.position = seen(Some(600_000), 50);
         let plan = plan_title("B01", &mine, Some(&remote), Some(&base), ALL, ALL, 1_000);
         assert_eq!(plan.push.unwrap().entry.position_ms, Some(602_000));
+    }
+
+    /// A seek near the end of a copy that cuts no more of the outro is the
+    /// patron's own change, not the end its position stopped at.
+    #[test]
+    fn a_seek_near_the_end_of_a_recut_copy_is_sent() {
+        let trimmed = CopyTimelineCut {
+            lead_in_ms: 2_000,
+            tail_ms: 3_000,
+        };
+        let base = PersonalBaseline {
+            position: Some(Agreed {
+                value: Some(3_580_000),
+            }),
+            position_cut: Some(trimmed),
+            ..PersonalBaseline::default()
+        };
+        let mut mine = local();
+        mine.position = seen(Some(3_575_000), 50);
+        mine.cut = Some(CopyTimelineCut::default());
+        mine.runtime_ms = Some(3_600_000);
+        let mut remote = store("B01");
+        remote.position_ms = Some(3_582_000);
+        remote.position_changed_at_unix_ms = Some(30);
+        remote.runtime_ms = Some(3_600_000);
+        let plan = plan_title("B01", &mine, Some(&remote), Some(&base), ALL, ALL, 1_000);
+        assert_eq!(plan.pull.position, None, "{plan:?}");
+        assert_eq!(plan.push.unwrap().entry.position_ms, Some(3_575_000));
     }
 
     /// Moving a position between cuts keeps the place in the recording and

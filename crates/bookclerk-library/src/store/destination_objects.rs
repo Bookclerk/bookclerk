@@ -24,9 +24,11 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use sea_orm::sea_query::{Expr, OnConflict};
 use sea_orm::{ActiveValue::Set, ColumnTrait, Condition, EntityTrait, PaginatorTrait, QueryFilter};
 
+use super::playback::{rebase_probe, rebase_progress, RebasedPositions};
 use super::LibraryStore;
 use crate::entities::{destination_feeds, destination_objects, edition_copies, edition_files};
 use crate::error::{LibraryError, Result};
+use crate::store_support::{batch, bump_if_any, LiveTopic};
 use bookclerk_config::MissingFileAction;
 
 use crate::{AcquireStatus, CopyState, FileRole};
@@ -766,26 +768,23 @@ impl LibraryStore {
                 let moved_to = self
                     .present_audio_file(destination, &copy.edition_id, copy.storage_key.as_deref())
                     .await?;
+                if let Some(file) = moved_to {
+                    self.follow_moved_copy(&edition, &read, &file, now).await?;
+                    continue;
+                }
                 let mut release_after = false;
                 let mut row: edition_copies::ActiveModel = copy.into();
                 row.updated_at = Set(stored_time(now));
                 row.write_id = Set(crate::store::edition_copies::new_write_id());
                 row.last_error = Set(Some("the file is no longer at the destination".to_owned()));
                 let mut counted = LostCopies::default();
-                match (moved_to, action) {
-                    (Some(file), _) => {
-                        // The copy is that file now, with what it cut.
-                        row.storage_key = Set(Some(file.storage_key));
-                        row.lead_in_cut_ms = Set(file.lead_in_cut_ms);
-                        row.tail_cut_ms = Set(file.tail_cut_ms);
-                        row.last_error = Set(None);
-                    }
-                    (None, MissingFileAction::Restore) => {
+                match action {
+                    MissingFileAction::Restore => {
                         row.state = Set(CopyState::Pending.as_str().to_owned());
                         row.next_attempt_at = Set(Some(stored_time(now)));
                         counted.restoring = 1;
                     }
-                    (None, MissingFileAction::MarkMissing) => {
+                    MissingFileAction::MarkMissing => {
                         // The edition is released before its copy turns
                         // missing: if either write fails, the copy is still
                         // stored and the next pass retries both.
@@ -831,6 +830,59 @@ impl LibraryStore {
             }
         }
         Ok(lost)
+    }
+
+    /// Makes the copy `read` of `edition_id` name `file`, where its audio
+    /// was moved to: with what that file cuts from the store's timeline,
+    /// and the positions measured on the copy moved with it, in one batch.
+    /// Nothing changes when the copy was written since it was read.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the write fails.
+    async fn follow_moved_copy(
+        &self,
+        edition_id: &str,
+        read: &crate::LosingCopy,
+        file: &edition_files::Model,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        let write_id = crate::store::edition_copies::new_write_id();
+        let mut statements = Vec::new();
+        if let Some(cut) = crate::CopyTimelineCut::from_stored(file.lead_in_cut_ms, file.tail_cut_ms)
+        {
+            // Before the copy's row takes the new cut, as in
+            // `Self::set_copy_stored`.
+            let whose = RebasedPositions::MeasuredOn {
+                destination: &read.destination,
+                write_id: Some(&read.write_id),
+            };
+            statements.push(bump_if_any(
+                LiveTopic::Playback,
+                rebase_probe(edition_id, whose, cut),
+            ));
+            statements.push(rebase_progress(edition_id, whose, cut));
+        }
+        statements.push(batch::exec(
+            "UPDATE edition_copies SET storage_key = ?, lead_in_cut_ms = ?, tail_cut_ms = ?, \
+             last_error = NULL, updated_at = ?, write_id = ? \
+             WHERE edition_id = ? AND destination = ? AND state = ? AND write_id = ?",
+            vec![
+                batch::text(&file.storage_key),
+                batch::int_opt(file.lead_in_cut_ms),
+                batch::int_opt(file.tail_cut_ms),
+                batch::text(&stored_time(now)),
+                batch::text(&write_id),
+                batch::text(edition_id),
+                batch::text(&read.destination),
+                batch::text(CopyState::Stored.as_str()),
+                batch::text(&read.write_id),
+            ],
+        ));
+        let operation_id = format!("copy-moved-{write_id}");
+        self.execute_host_batch(batch::request(&operation_id, statements))
+            .await?;
+        Ok(())
     }
 
     /// Releases every edition with a missing copy at `destination` that is

@@ -410,40 +410,131 @@ pub fn chapter_storage_key_with_folder(
     ext: &str,
     path_limits: PathLimits,
 ) -> String {
-    let render = |number: usize, folder_ctx: &NamingContext, file_ctx: &NamingContext| {
-        render_chapter_key(
-            folder_ctx,
-            file_ctx,
-            folder_template,
-            chapter_file_template,
-            replacement_rules,
-            number,
-            chapter_title,
-            ext,
-        )
+    let naming = ChapterNaming {
+        folder_ctx,
+        file_ctx,
+        folder_template,
+        chapter_file_template,
+        replacement_rules,
+        path_limits,
     };
-    let shorten = |number: usize| {
-        let key = render(number, folder_ctx, file_ctx);
-        let altered = render(
-            number,
-            &altered_language(folder_ctx),
-            &altered_language(file_ctx),
-        );
-        let limited = limit_keeping_language(&key, &altered, path_limits, file_ctx);
-        (key, limited)
-    };
-    let (key, limited) = shorten(chapter_number);
-    let limited = keep_chapter_number(&key, limited, chapter_number, path_limits, file_ctx, || {
-        shorten(altered_number(chapter_number)).1
-    });
-    if limited != key {
-        tracing::debug!(
-            original = %key,
-            truncated = %limited,
-            "chapter storage key truncated to filesystem path limits"
-        );
+    naming.key(chapter_number, chapter_title, ext, NumberPlace::Template)
+}
+
+/// How a split book's chapter files are named: what
+/// [`chapter_storage_key_with_folder`] takes for every chapter alike.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ChapterNaming<'a> {
+    /// The context the folder is named by.
+    pub(crate) folder_ctx: &'a NamingContext,
+    /// The context the files are named by.
+    pub(crate) file_ctx: &'a NamingContext,
+    /// The folder template; the default profile's when `None`.
+    pub(crate) folder_template: Option<&'a str>,
+    /// The chapter file template; the default profile's when `None`.
+    pub(crate) chapter_file_template: Option<&'a str>,
+    /// What replaces the characters a file name can't hold.
+    pub(crate) replacement_rules: &'a [ReplacementRule],
+    /// The file name and whole-key limits.
+    pub(crate) path_limits: PathLimits,
+}
+
+/// Where a chapter's file name says its number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NumberPlace {
+    /// Where the template writes it, or at the end when it is not in the
+    /// name ([`keep_chapter_number`]).
+    Template,
+    /// At the end, whatever the template writes.
+    End,
+}
+
+impl ChapterNaming<'_> {
+    /// The storage keys of a whole split, no two alike.
+    ///
+    /// Each chapter is named on its own first. Titles that spell out
+    /// numbers can still give two chapters one name (one keeps the number
+    /// its template wrote, the other gets one at the end); every name of
+    /// the split then ends with its chapter's number, which no two share.
+    /// Names that differ only in case count as one, as a destination may
+    /// not tell them apart.
+    ///
+    /// # Arguments
+    ///
+    /// * `chapters` - Each chapter's title and file extension, in order.
+    ///
+    /// # Returns
+    ///
+    /// One key per chapter, in the same order.
+    pub(crate) fn keys(&self, chapters: &[(&str, &str)]) -> Vec<String> {
+        let named = |place: NumberPlace| -> Vec<String> {
+            chapters
+                .iter()
+                .enumerate()
+                .map(|(idx, (title, ext))| self.key(idx + 1, title, ext, place))
+                .collect()
+        };
+        let keys = named(NumberPlace::Template);
+        let distinct: std::collections::HashSet<String> =
+            keys.iter().map(|key| key.to_lowercase()).collect();
+        if distinct.len() == keys.len() {
+            keys
+        } else {
+            named(NumberPlace::End)
+        }
     }
-    limited
+
+    /// The storage key of chapter `chapter_number` (from 1), its number
+    /// written at `place`.
+    fn key(
+        &self,
+        chapter_number: usize,
+        chapter_title: &str,
+        ext: &str,
+        place: NumberPlace,
+    ) -> String {
+        let (folder_ctx, file_ctx) = (self.folder_ctx, self.file_ctx);
+        let path_limits = self.path_limits;
+        let render = |number: usize, folder_ctx: &NamingContext, file_ctx: &NamingContext| {
+            render_chapter_key(
+                folder_ctx,
+                file_ctx,
+                self.folder_template,
+                self.chapter_file_template,
+                self.replacement_rules,
+                number,
+                chapter_title,
+                ext,
+            )
+        };
+        let shorten = |number: usize| {
+            let key = render(number, folder_ctx, file_ctx);
+            let altered = render(
+                number,
+                &altered_language(folder_ctx),
+                &altered_language(file_ctx),
+            );
+            let limited = limit_keeping_language(&key, &altered, path_limits, file_ctx);
+            (key, limited)
+        };
+        let (key, limited) = shorten(chapter_number);
+        let limited = match place {
+            NumberPlace::Template => {
+                keep_chapter_number(&key, limited, chapter_number, path_limits, file_ctx, || {
+                    shorten(altered_number(chapter_number)).1
+                })
+            }
+            NumberPlace::End => end_with_number(&key, chapter_number, path_limits, file_ctx),
+        };
+        if limited != key {
+            tracing::debug!(
+                original = %key,
+                truncated = %limited,
+                "chapter storage key truncated to filesystem path limits"
+            );
+        }
+        limited
+    }
 }
 
 /// `number` with its last digit changed: a name rendered with it differs
@@ -495,6 +586,14 @@ fn keep_chapter_number(
     if kept != stored(&other()) {
         return limited;
     }
+    end_with_number(key, number, limits, ctx)
+}
+
+/// `key`, a chapter's key before limits, shortened to `limits` with
+/// ` - <number>` at the end of its file name, before the ` (<language>)` of a
+/// copy written once per language.
+fn end_with_number(key: &str, number: usize, limits: PathLimits, ctx: &NamingContext) -> String {
+    let language = language_suffix(ctx);
     let keep = format!(" - {number}{language}");
     let numbered = with_file_stem(key, |stem| {
         format!("{}{keep}", stem.strip_suffix(&language).unwrap_or(stem))
@@ -1038,6 +1137,40 @@ mod tests {
             names("<title> - <ch#>", Some("en"), 64),
             names("<title> - <ch#>", Some("es"), 64)
         );
+    }
+
+    /// Chapter 1's number is cut and goes at the end, where chapter 2's
+    /// title and kept number spell the same name: the split numbers every
+    /// name at the end instead.
+    #[test]
+    fn titles_that_spell_out_numbers_never_share_a_chapter_name() {
+        let ctx = NamingContext {
+            title: "B - 1".into(),
+            ..Default::default()
+        };
+        let long = "\u{e9}".repeat(24);
+        let first = format!("{long} - 2 - B{}", "Z".repeat(100));
+        let naming = ChapterNaming {
+            folder_ctx: &ctx,
+            file_ctx: &ctx,
+            folder_template: Some("d"),
+            chapter_file_template: Some("<ch title> - <ch#> - <title>"),
+            replacement_rules: &[],
+            path_limits: PathLimits {
+                max_filename_length: 64,
+                ..PathLimits::default()
+            },
+        };
+        let alone =
+            |number: usize, title: &str| naming.key(number, title, "m4b", NumberPlace::Template);
+        assert_eq!(alone(1, &first), alone(2, &long), "the names collide");
+        let keys = naming.keys(&[(&first, "m4b"), (&long, "m4b")]);
+        assert!(keys[0].ends_with(" - 1.m4b"), "{keys:?}");
+        assert!(keys[1].ends_with(" - 2.m4b"), "{keys:?}");
+        assert!(keys.iter().all(|key| key.len() <= 66), "{keys:?}");
+        // A split whose names differ keeps the template's.
+        let keys = naming.keys(&[("One", "m4b"), ("Two", "m4b")]);
+        assert_eq!(keys, ["d/One - 1 - B - 1.m4b", "d/Two - 2 - B - 1.m4b"]);
     }
 
     #[test]

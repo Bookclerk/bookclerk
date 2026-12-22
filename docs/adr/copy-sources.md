@@ -111,7 +111,9 @@ choose between copies, and the receiver probes what it stores.
   copy or the catalog record, is filled through the acquire from another
   destination's stored copy, not from the store (#689). Only one that
   keeps clips is downloaded again. A run that cannot ask the store fills
-  the audio with whatever record and cover the copy has.
+  the audio with whatever record and cover the copy has. A destination
+  still owed a safety-net copy ([audio streams](audio-streams.md)) waits
+  for a run that can, unless the store ended the account's access.
 - A branch is a copy source for its library: it offers the copy it made
   for the library's primary destination (`copy.offer`), streams the files
   to the library's upload endpoint, where the receiving node keeps them

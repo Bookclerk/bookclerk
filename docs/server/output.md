@@ -843,8 +843,9 @@ one already stored reads as 64.
 A file split by chapter keeps its chapter number the same way. When a
 long title pushes the template's `<ch#>` out of a shortened name, or the
 template has none, the name ends with the number instead (`Title - 12.m4b`,
-or `Title - 12 (es).m4b` beside a language), so no two chapters share a
-name.
+or `Title - 12 (es).m4b` beside a language). Should two chapters of a book
+still get one name, because their titles spell out numbers too, every
+chapter file of the book ends with its number, so no two share a name.
 
 Each file also carries its language in its tags (`TLAN` in an MP3, a
 `LANGUAGE` comment in an Opus file), even with metadata fix-up off and
@@ -1059,7 +1060,11 @@ ended your access to it, such as one from a lapsed membership. Such a run
 gives the destination the audio from a stored copy, with the record and
 cover that copy has, and leaves out the ones it lacks. When several
 destinations hold the title, the copy with the most of what is wanted is
-used.
+used. The exception is a destination still owed the `original` copy of a
+file with several audio streams (see [Keeping several
+copies](#keeping-several-copies)): it waits for a run that can ask the
+store, unless the store ended your access, since then there is no other
+delivery to wait for.
 
 ## Noticing changes made outside Bookclerk
 
