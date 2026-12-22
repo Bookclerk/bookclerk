@@ -16,7 +16,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use bookclerk_control_plane::{common_deployment_nodes, default_instance_for_key};
+use bookclerk_control_plane::{default_instance_for_key, deployed_on_database_node};
 use bookclerk_library::{
     DomainEventRecord, EnqueueJobSpec, EventCatalogSubscription, EventDeliveryRecord, JobKind,
     JobPayload, JobTrigger, LibraryStore, PROGRESS_FINISHED, PROGRESS_UPDATED, RATING_REMOVED,
@@ -191,13 +191,10 @@ async fn queue_syncs(
             debug!(plugin_key, "the account's storefront is not installed");
             continue;
         };
-        // The scan that follows its next deployment merges the change.
-        let required = [instance.id.as_str().to_owned()];
-        if common_deployment_nodes(library, &required)
-            .await?
-            .is_empty()
-        {
-            debug!(plugin_key, "no node runs the account's storefront");
+        // A branch with its own database never claims a sync. The scan that
+        // follows the storefront's next deployment merges the change.
+        if !deployed_on_database_node(library, instance.id.as_str()).await? {
+            debug!(plugin_key, "no node that can sync runs the storefront");
             continue;
         }
         let payload = JobPayload {

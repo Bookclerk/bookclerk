@@ -247,6 +247,11 @@ past the requirements sweep's grace period, the sweep fails the fire as
 on branch nodes owned by members. See
 [Scheduled triggers](../plugins/abi.md#scheduled-triggers).
 
+A `personal_sync` job reads and writes the library database, so a branch
+with its own database never claims one. None is queued while the storefront
+is deployed only on such branches, and the sweep fails one whose storefront
+moved there as `unroutable`.
+
 The two Discover kinds carry a subject key (`operator`, `user:{id}` or
 `portal:{id}`) and build that person's stored shelves. Reads, the daily
 scheduler and Discover's host event consumer (`host:discover`, which

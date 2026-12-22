@@ -482,6 +482,26 @@ async fn a_change_during_a_running_sync_comes_back() {
     assert_ne!(delivery.state.as_str(), "dead_letter");
 }
 
+/// A storefront deployed only on a branch with its own database gets no
+/// job, since no node could ever claim it.
+#[tokio::test]
+async fn a_storefront_only_on_a_branch_queues_nothing() {
+    use sea_orm::ActiveModelTrait as _;
+    let daemon = Daemon::new(true).await;
+    bookclerk_library::entities::nodes::ActiveModel {
+        node_id: sea_orm::ActiveValue::Unchanged(this_node(&daemon.library).await),
+        kind: sea_orm::ActiveValue::Set("branch".into()),
+        ..Default::default()
+    }
+    .update(daemon.library.db())
+    .await
+    .unwrap();
+    daemon.rate(4.0).await;
+    let delivery = daemon.deliver(RATING_SAVED).await.expect("subscribed");
+    assert_eq!(delivery.state.as_str(), "acked", "{delivery:?}");
+    assert!(daemon.syncs().await.is_empty());
+}
+
 /// Nothing is queued for a store that keeps no reading state, for one
 /// deployed nowhere, or for a work the library does not know.
 #[tokio::test]

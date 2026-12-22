@@ -269,10 +269,10 @@ pub use intake_items::{
 };
 pub use job_routing::{
     account_semaphore, claim_routed_job, class_semaphore, common_deployment_nodes,
-    instance_running_on_database_node, instance_semaphore, job_permit_holder_prefix,
-    job_plugin_keys, job_semaphores, job_source_plugin_key, node_can_run_job,
-    prefer_metadata_providers, resolve_job_requirements, JobClaimFilter, JobClaimLimits,
-    JobClaimRequest, NodeBoundKey, RoutedJobClaim, ACCOUNT_SEMAPHORE_LIMIT,
+    deployed_on_database_node, instance_running_on_database_node, instance_semaphore,
+    job_permit_holder_prefix, job_plugin_keys, job_semaphores, job_source_plugin_key,
+    node_can_run_job, prefer_metadata_providers, resolve_job_requirements, JobClaimFilter,
+    JobClaimLimits, JobClaimRequest, NodeBoundKey, RoutedJobClaim, ACCOUNT_SEMAPHORE_LIMIT,
     ROUTED_CLAIM_CANDIDATES,
 };
 pub use keeper::{
