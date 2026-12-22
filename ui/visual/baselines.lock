@@ -100,13 +100,17 @@ desktop/app--now-playing--dark.png 41bfddffbe6cbf7dbd23e52a10df0bcdc293510c
 
 desktop/app--now-playing--light.png 848049e0f6fa4ec963639f501ae41f9472039bc9
 
-desktop/app--observability--dark.png b937f5ea9b33fca07511687d2a551cc5696155db
+desktop/app--observability--dark.png 0004f796d4ffe6c9ea784ca7214de713dd332e41
 
-desktop/app--observability--light.png b937f5ea9b33fca07511687d2a551cc5696155db
+desktop/app--observability--light.png 0004f796d4ffe6c9ea784ca7214de713dd332e41
 
 desktop/app--observability-dashboards--dark.png b937f5ea9b33fca07511687d2a551cc5696155db
 
 desktop/app--observability-dashboards--light.png b937f5ea9b33fca07511687d2a551cc5696155db
+
+desktop/app--observability-data-points--dark.png 0004f796d4ffe6c9ea784ca7214de713dd332e41
+
+desktop/app--observability-data-points--light.png 0004f796d4ffe6c9ea784ca7214de713dd332e41
 
 desktop/app--observability-trace--dark.png b937f5ea9b33fca07511687d2a551cc5696155db
 
@@ -840,13 +844,13 @@ phone/app--now-playing--full--light.png 848049e0f6fa4ec963639f501ae41f9472039bc9
 
 phone/app--now-playing--light.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
 
-phone/app--observability--dark.png b937f5ea9b33fca07511687d2a551cc5696155db
+phone/app--observability--dark.png 0004f796d4ffe6c9ea784ca7214de713dd332e41
 
-phone/app--observability--full--dark.png b937f5ea9b33fca07511687d2a551cc5696155db
+phone/app--observability--full--dark.png 0004f796d4ffe6c9ea784ca7214de713dd332e41
 
-phone/app--observability--full--light.png b937f5ea9b33fca07511687d2a551cc5696155db
+phone/app--observability--full--light.png 0004f796d4ffe6c9ea784ca7214de713dd332e41
 
-phone/app--observability--light.png b937f5ea9b33fca07511687d2a551cc5696155db
+phone/app--observability--light.png 0004f796d4ffe6c9ea784ca7214de713dd332e41
 
 phone/app--observability-dashboards--dark.png b937f5ea9b33fca07511687d2a551cc5696155db
 
@@ -855,6 +859,14 @@ phone/app--observability-dashboards--full--dark.png b937f5ea9b33fca07511687d2a55
 phone/app--observability-dashboards--full--light.png b937f5ea9b33fca07511687d2a551cc5696155db
 
 phone/app--observability-dashboards--light.png b937f5ea9b33fca07511687d2a551cc5696155db
+
+phone/app--observability-data-points--dark.png 0004f796d4ffe6c9ea784ca7214de713dd332e41
+
+phone/app--observability-data-points--full--dark.png 0004f796d4ffe6c9ea784ca7214de713dd332e41
+
+phone/app--observability-data-points--full--light.png 0004f796d4ffe6c9ea784ca7214de713dd332e41
+
+phone/app--observability-data-points--light.png 0004f796d4ffe6c9ea784ca7214de713dd332e41
 
 phone/app--observability-trace--dark.png b937f5ea9b33fca07511687d2a551cc5696155db
 
