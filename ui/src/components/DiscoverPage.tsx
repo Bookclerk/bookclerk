@@ -12,7 +12,9 @@ import {
   Sparkles,
 } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
+import { inAppClick } from "@/lib/links";
 import { AppTopBar } from "@/components/AppTopBar";
+import { PageHeading } from "@/components/PageHeading";
 import { CoverThumb } from "@/components/CoverThumb";
 import { DiscoverFilterRail } from "@/components/DiscoverFilterRail";
 import { StarRating } from "@/components/StarRating";
@@ -29,7 +31,7 @@ import { type TitleDetail } from "@/lib/titleDetail";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { loadEnabledSources } from "@/lib/enabledSources";
-import { cn, pageWidthClass } from "@/lib/utils";
+import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
 import {
   applyTitleMeta,
   attachWishersFromQueue,
@@ -930,41 +932,9 @@ export function DiscoverPage({
 
   return (
     <div className="flex h-full flex-col">
-      <header className="sticky top-0 z-10 border-b border-ink/10 bg-paper/85 px-3 py-3 backdrop-blur-md sm:px-5">
+      <header className={pageHeaderClass}>
         <div className={cn("flex flex-col gap-3", pageWidthClass)}>
-          <AppTopBar
-            nav={nav}
-            onSignOut={onSignOut}
-            actions={
-              <>
-                {/* Below `lg` the menu holds this link, under Discover. */}
-                <a
-                  href={pathForView("taste")}
-                  onClick={(e) => {
-                    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-                    e.preventDefault();
-                    nav.onNavigate("taste");
-                  }}
-                  className="hidden items-center gap-1.5 rounded-md px-2 py-1 text-sm font-medium text-ink/70 hover:bg-ink/5 hover:text-ink lg:inline-flex"
-                >
-                  <SlidersHorizontal className="h-4 w-4" aria-hidden />
-                  My taste
-                </a>
-                <Button
-                  variant="secondary"
-                  onClick={() => void rebuild()}
-                  disabled={busy || feed.state === "refreshing"}
-                >
-                  {feed.state === "refreshing" ? (
-                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
-                  ) : (
-                    <Sparkles className="h-4 w-4" />
-                  )}
-                  Refresh
-                </Button>
-              </>
-            }
-          />
+          <AppTopBar nav={nav} onSignOut={onSignOut} />
 
           <div ref={searchWrapRef} className="relative">
             <div className="relative">
@@ -1350,10 +1320,33 @@ export function DiscoverPage({
                   {error}
                 </p>
               ) : null}
-              <div className="space-y-1">
-                <h1 className="font-display text-2xl font-semibold tracking-tight text-ink">
-                  Discover
-                </h1>
+              <PageHeading
+                title="Discover"
+                actions={
+                  <>
+                    <a
+                      href={pathForView("taste")}
+                      onClick={inAppClick(() => nav.onNavigate("taste"))}
+                      className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-sm font-medium text-ink/70 hover:bg-ink/5 hover:text-ink"
+                    >
+                      <SlidersHorizontal className="h-4 w-4" aria-hidden />
+                      My taste
+                    </a>
+                    <Button
+                      variant="secondary"
+                      onClick={() => void rebuild()}
+                      disabled={busy || feed.state === "refreshing"}
+                    >
+                      {feed.state === "refreshing" ? (
+                        <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                      ) : (
+                        <Sparkles className="h-4 w-4" />
+                      )}
+                      Refresh
+                    </Button>
+                  </>
+                }
+              >
                 <p className="text-sm text-ink/70">
                   Personalized shelves from your library, listening, and storefront catalogs.
                 </p>
@@ -1371,7 +1364,7 @@ export function DiscoverPage({
                     New shelves are ready. Press Refresh to see them.
                   </p>
                 ) : null}
-              </div>
+              </PageHeading>
 
               {seeAll ? (
                 <ShelfSeeAll

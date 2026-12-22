@@ -16,8 +16,7 @@ import { cn, pageWidthClass } from "@/lib/utils";
 import { usePlayerState, useSampleState, webPlayer, webSamplePlayer } from "@/lib/webPlayer";
 
 /** The bar's frame: a strip along the bottom, as wide as the page. */
-const barClass =
-  "shrink-0 border-t border-ink/15 bg-paper/95 px-3 py-2 shadow-[0_-4px_16px_rgba(11,53,83,0.08)] backdrop-blur-md sm:px-5";
+const barClass = "shrink-0 border-t border-ink/15 bg-bar px-3 py-2 sm:px-5";
 
 /** The bar's small icon buttons (open, close). */
 const barButtonClass =

@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { navLinksForRole, showObservabilityNav, showStatusNav } from "./nav";
+import {
+  PRIMARY_LINKS,
+  accountLinksForRole,
+  primaryViewFor,
+  showObservabilityNav,
+  showStatusNav,
+} from "./nav";
 
 describe("showStatusNav", () => {
   it("follows the session's administers_nodes when the server sends it", () => {
@@ -17,23 +23,42 @@ describe("showStatusNav", () => {
   });
 });
 
-describe("navLinksForRole", () => {
+describe("primaryViewFor", () => {
+  it("marks each primary page's own link", () => {
+    for (const { id } of PRIMARY_LINKS) expect(primaryViewFor(id)).toBe(id);
+  });
+
+  it("keeps My taste under Discover and marks nothing for menu pages", () => {
+    expect(primaryViewFor("taste")).toBe("discover");
+    for (const view of ["accounts", "settings", "status", "observability"] as const) {
+      expect(primaryViewFor(view)).toBeNull();
+    }
+  });
+});
+
+describe("accountLinksForRole", () => {
   it("adds Status for a member who owns a node", () => {
-    const ids = navLinksForRole("member", true).map((link) => link.id);
-    expect(ids).toContain("status");
-    expect(ids[ids.length - 1]).toBe("settings");
+    const ids = accountLinksForRole("member", true).map((link) => link.id);
+    expect(ids).toEqual(["taste", "accounts", "settings", "status"]);
+  });
+
+  it("repeats no primary page, so every page has one place", () => {
+    const primary = PRIMARY_LINKS.map((link) => link.id);
+    for (const { id } of accountLinksForRole("owner", true)) expect(primary).not.toContain(id);
   });
 
   it("leaves Status out for a member who owns none", () => {
-    expect(navLinksForRole("member", false).map((link) => link.id)).not.toContain("status");
+    expect(accountLinksForRole("member", false).map((link) => link.id)).not.toContain("status");
   });
 
   it("adds Observability for the operator, Owners and Administrators only", () => {
     for (const role of ["operator", "owner", "administrator"] as const) {
-      expect(navLinksForRole(role).map((link) => link.id)).toContain("observability");
+      expect(accountLinksForRole(role).map((link) => link.id)).toContain("observability");
       expect(showObservabilityNav(role)).toBe(true);
     }
-    expect(navLinksForRole("member", true).map((link) => link.id)).not.toContain("observability");
+    expect(accountLinksForRole("member", true).map((link) => link.id)).not.toContain(
+      "observability",
+    );
     expect(showObservabilityNav(undefined)).toBe(false);
   });
 });

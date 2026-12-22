@@ -6,6 +6,11 @@ gives you.
 
 ## Screens
 
+**Discover**, **Library** and **Wishlist** are across the top of every page,
+or along the bottom on a phone. Everything else is in the account menu: press
+your picture at the top right. It also holds **Preferences**, the light and
+dark switch, **Add a branch** and **Sign out**.
+
 - **Discover**: suggestions and catalog search across every store. See
   [Discover and wishlist](discover.md). **My taste**, at the top of
   Discover, shows the groups your suggestions are ranked by and lets you
@@ -48,8 +53,9 @@ lists each store's own words. Open a book to mark it
   the people who run the library, users, sign-in options, plugins and
   server settings.
 
-Bookclerk opens on Discover. To start somewhere else, or to switch between
-light and dark, open **Preferences** in the top bar.
+Bookclerk opens on Discover. To start somewhere else, open **Preferences** in
+the account menu. To switch between light and dark, use **System**, **Light**
+or **Dark** in the same menu; your choice follows you to your other devices.
 
 ## Roles
 

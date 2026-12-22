@@ -65,7 +65,7 @@ rebuild to the next unless another author, genre or wish clearly takes over.
 **Refresh** shows new rows that are ready, or asks for a rebuild right away
 and shows its rows when it lands.
 
-To hide rows you do not want, open **Preferences** in the top bar.
+To hide rows you do not want, open **Preferences** in the account menu.
 
 ## Series, author and narrator pages
 
@@ -146,8 +146,8 @@ and a book close to several ranks higher still.
 
 ## My taste
 
-Open **My taste** at the top of Discover (on a phone, under Discover in
-the menu) to see the groups your rows are
+Open **My taste** at the top of Discover, or in the account menu, to see the
+groups your rows are
 ranked by, the books behind each one, how much each weighs, and whether
 it is a settled interest or still taking shape. There you can:
 

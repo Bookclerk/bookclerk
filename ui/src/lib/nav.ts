@@ -1,23 +1,32 @@
 import type { AppView, AuthRole } from "@/lib/api";
 
-const BASE_LINKS: { id: AppView; label: string }[] = [
+/** A link to one of the app's pages. */
+export interface NavLink {
+  /** The page it opens. */
+  id: AppView;
+  /** The link's text. */
+  label: string;
+}
+
+/**
+ * The pages for finding and listening to books, always in view: across the
+ * top bar on a wide screen, along the bottom on a phone.
+ */
+export const PRIMARY_LINKS: readonly NavLink[] = [
   { id: "discover", label: "Discover" },
-  { id: "wishlist", label: "Wishlist" },
   { id: "library", label: "Library" },
-  { id: "accounts", label: "Accounts" },
+  { id: "wishlist", label: "Wishlist" },
 ];
 
 /**
- * Whether Settings appears in primary nav for this role.
+ * The primary page a page belongs to, whose link is marked while it shows.
  *
- * All signed-in roles get Settings (Account with Profile / Security / Sessions).
- * User Management / Server / Plugins tabs are gated inside the page by role.
- *
- * @param _role - Effective session role (unused; Settings is always shown).
- * @returns Always `true` for signed-in chrome.
+ * @param view - The page showing.
+ * @returns A primary page, or `null` for the account menu's own pages.
  */
-export function showSettingsNav(_role?: AuthRole): boolean {
-  return true;
+export function primaryViewFor(view: AppView): AppView | null {
+  if (view === "taste") return "discover";
+  return PRIMARY_LINKS.some((link) => link.id === view) ? view : null;
 }
 
 /**
@@ -48,20 +57,22 @@ export function showObservabilityNav(role?: AuthRole): boolean {
 }
 
 /**
- * Primary nav links for an effective role (Settings always included).
+ * The account menu's pages for an effective role. Everyone signed in gets
+ * My taste, Accounts and Settings, whose own sections depend on the role.
  *
  * @param role - Effective session role; Status is added for node
  *   administrators, Observability for the operator, Owners and
  *   Administrators.
  * @param administersNodes - The session's `administers_nodes`, if sent.
- * @returns Nav link ids and labels.
+ * @returns The links, in menu order.
  */
-export function navLinksForRole(
-  role?: AuthRole,
-  administersNodes?: boolean,
-): { id: AppView; label: string }[] {
-  const links = [...BASE_LINKS];
+export function accountLinksForRole(role?: AuthRole, administersNodes?: boolean): NavLink[] {
+  const links: NavLink[] = [
+    { id: "taste", label: "My taste" },
+    { id: "accounts", label: "Accounts" },
+    { id: "settings", label: "Settings" },
+  ];
   if (showStatusNav(role, administersNodes)) links.push({ id: "status", label: "Status" });
   if (showObservabilityNav(role)) links.push({ id: "observability", label: "Observability" });
-  return [...links, { id: "settings", label: "Settings" }];
+  return links;
 }

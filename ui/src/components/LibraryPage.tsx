@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { RefreshCw, ScanSearch } from "lucide-react";
+import { Download, RefreshCw, ScanSearch } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
 import { ContinueListening } from "@/components/ContinueListening";
@@ -72,7 +72,7 @@ import { canListenAs } from "@/lib/desktop";
 import { useLiveRefresh } from "@/lib/live";
 import { playableEdition } from "@/lib/playTarget";
 import { playWork } from "@/lib/webPlayer";
-import { cn, pageWidthClass } from "@/lib/utils";
+import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
 
 const PAGE_SIZE = 40;
 
@@ -868,68 +868,78 @@ export function LibraryPage({
 
   return (
     <div className="flex h-full flex-col">
-      <header className="sticky top-0 z-10 border-b border-ink/10 bg-paper/85 px-3 py-3 backdrop-blur-md sm:px-5">
+      <header className={pageHeaderClass}>
         <div className={cn("flex flex-col gap-3", pageWidthClass)}>
-          <AppTopBar
-            nav={nav}
-            onSignOut={onSignOut}
-            actions={
-              canAcquire ? (
+          <AppTopBar nav={nav} onSignOut={onSignOut} />
+          <div className="flex items-center gap-3">
+            <h1 className="sr-only font-display text-2xl font-semibold tracking-tight text-ink sm:not-sr-only">
+              Library
+            </h1>
+            <div
+              role="group"
+              aria-label="Show"
+              className="flex min-w-0 flex-1 overflow-hidden rounded-md border border-ink/15 bg-card-strong text-sm shadow-sm sm:flex-none"
+            >
+              {BROWSE_MODES.map((mode) => (
+                <button
+                  key={mode.value}
+                  type="button"
+                  aria-pressed={browse === mode.value}
+                  onClick={() => setBrowse(mode.value)}
+                  className={cn(
+                    "flex-1 px-2 py-1.5 sm:px-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal/50",
+                    browse === mode.value
+                      ? "bg-teal/15 font-semibold text-ink"
+                      : "text-ink hover:bg-card-mid",
+                  )}
+                >
+                  {mode.label}
+                </button>
+              ))}
+            </div>
+            <div className="flex shrink-0 items-center gap-2 sm:ml-auto">
+              {/* A phone shows the icons alone, so the row stays one line. */}
+              {canAcquire ? (
                 <>
                   <Button
                     variant="secondary"
+                    className="px-2.5 sm:px-3.5"
                     onClick={() => void onScan()}
                     disabled={busyKey !== null}
+                    aria-label="Scan"
+                    title="Scan"
                   >
-                    <ScanSearch className="h-4 w-4" />
-                    Scan
+                    <ScanSearch className="h-4 w-4" aria-hidden />
+                    <span className="hidden sm:inline">Scan</span>
                   </Button>
                   <Button
+                    className="px-2.5 sm:px-3.5"
                     onClick={() => void onAcquirePending()}
                     disabled={busyKey !== null || pendingCount === 0}
+                    aria-label="Acquire pending"
                     title="Acquire all pending"
                   >
-                    <RefreshCw className="h-4 w-4" />
-                    <span className="sm:hidden">Acquire</span>
+                    <Download className="h-4 w-4" aria-hidden />
                     <span className="hidden sm:inline">Acquire pending</span>
                   </Button>
                 </>
               ) : (
                 <Button
                   variant="secondary"
+                  className="px-2.5 sm:px-3.5"
                   onClick={() => {
                     setGridReloads((n) => n + 1);
                     void refresh();
                   }}
                   disabled={busyKey !== null}
+                  aria-label="Refresh"
+                  title="Refresh"
                 >
-                  <RefreshCw className="h-4 w-4" />
-                  Refresh
+                  <RefreshCw className="h-4 w-4" aria-hidden />
+                  <span className="hidden sm:inline">Refresh</span>
                 </Button>
-              )
-            }
-          />
-          <div
-            role="group"
-            aria-label="Show"
-            className="flex w-full overflow-hidden rounded-md border border-ink/15 bg-card-strong text-sm shadow-sm sm:w-fit"
-          >
-            {BROWSE_MODES.map((mode) => (
-              <button
-                key={mode.value}
-                type="button"
-                aria-pressed={browse === mode.value}
-                onClick={() => setBrowse(mode.value)}
-                className={cn(
-                  "flex-1 px-3 py-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal/50",
-                  browse === mode.value
-                    ? "bg-teal/15 font-semibold text-ink"
-                    : "text-ink hover:bg-card-mid",
-                )}
-              >
-                {mode.label}
-              </button>
-            ))}
+              )}
+            </div>
           </div>
           {browse === "titles" ? (
             <div className="flex flex-col gap-2">
@@ -978,7 +988,7 @@ export function LibraryPage({
               </div>
               <div
                 className={cn(
-                  "grid grid-cols-1 gap-2 sm:grid-cols-3",
+                  "grid grid-cols-2 gap-2 sm:grid-cols-3",
                   otherHosts.length > 0 ? "lg:grid-cols-6" : "lg:grid-cols-5",
                 )}
               >
