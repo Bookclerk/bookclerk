@@ -10851,6 +10851,75 @@ async fn a_scan_keeps_the_stores_synopsis_on_the_listing_and_its_work_under_ever
 }
 
 #[tokio::test]
+async fn a_scan_gives_a_title_its_cover_and_tells_the_library_page_under_every_profile() {
+    for profile in crate::test_support::Profile::ALL {
+        let name = profile.name();
+        let kit = crate::test_support::sqlite::memory(profile).await;
+        let store = kit.store();
+        store
+            .upsert_account("audible", "acct", "us", None, true, "audible")
+            .await
+            .unwrap();
+        let title = |asin: &str, cover: Option<&str>| ScannedTitle {
+            cover_url: cover.map(str::to_string),
+            ..ScannedTitle::from(NewBook::minimal(asin, "acct", "us", asin))
+        };
+        let covers = |asin: &'static str| async move {
+            let listing = crate::entities::store_listings::Entity::find()
+                .filter(crate::entities::store_listings::Column::ProductId.eq(asin))
+                .one(store.db())
+                .await
+                .unwrap()
+                .expect("listing");
+            let shown = store
+                .edition_cover_urls(std::slice::from_ref(&listing.edition_id))
+                .await
+                .unwrap()
+                .remove(&listing.edition_id);
+            (listing.cover_url, shown)
+        };
+        let red = "https://covers.example/red.jpg";
+        let both = |cover: &str| (Some(cover.to_string()), Some(cover.to_string()));
+
+        // Held before the store's scans carried covers.
+        store
+            .upsert_scanned_titles(&[title("B0COVER01", None), title("B0COVER02", Some("  "))])
+            .await
+            .unwrap();
+        assert_eq!(covers("B0COVER01").await, (None, None), "{name}");
+        assert_eq!(covers("B0COVER02").await, (None, None), "{name}");
+
+        // The next scan fills it, and an open library page hears of it.
+        let before = store.browse_revision().await.unwrap();
+        store
+            .upsert_scanned_titles(&[title("B0COVER01", Some(red))])
+            .await
+            .unwrap();
+        assert_eq!(covers("B0COVER01").await, both(red), "{name}");
+        let filled = store.browse_revision().await.unwrap();
+        assert!(filled > before, "{name}: {filled} after {before}");
+
+        // The same cover again, or none, changes nothing.
+        for cover in [Some(red), None] {
+            store
+                .upsert_scanned_titles(&[title("B0COVER01", cover)])
+                .await
+                .unwrap();
+            assert_eq!(covers("B0COVER01").await, both(red), "{name}");
+            assert_eq!(store.browse_revision().await.unwrap(), filled, "{name}");
+        }
+
+        // One title at a time fills it too.
+        store
+            .upsert_scanned_title(&title("B0COVER02", Some(red)))
+            .await
+            .unwrap();
+        assert_eq!(covers("B0COVER02").await, both(red), "{name}");
+        assert!(store.browse_revision().await.unwrap() > filled, "{name}");
+    }
+}
+
+#[tokio::test]
 async fn a_scanned_page_writes_store_text_only_when_it_changes_under_every_profile() {
     for profile in crate::test_support::Profile::ALL {
         let kit = crate::test_support::sqlite::memory(profile).await;

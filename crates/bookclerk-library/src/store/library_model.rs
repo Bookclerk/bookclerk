@@ -2416,7 +2416,9 @@ impl LibraryStore {
     /// order as `items`; a missing entry writes none). A settled listing
     /// whose stored text already says the same costs no write; the rest
     /// are written together once the page is resolved, and a failed write
-    /// is logged.
+    /// is logged. The works whose listings gained a cover then have their
+    /// page index rows refreshed: a list that read a row before its cover
+    /// was written would otherwise count as current and stay coverless.
     pub(crate) async fn record_listing_page_with_details(
         &self,
         items: &[(resolve::Listing, resolve::HoldingDraft, WorkEnrichment)],
@@ -2443,8 +2445,15 @@ impl LibraryStore {
         let mut written_editions: std::collections::HashSet<String> =
             std::collections::HashSet::new();
         let mut text_writes: Vec<(String, crate::ListingDetail)> = Vec::new();
+        let mut covered_editions: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
         for (index, (listing, holding, fill)) in items.iter().enumerate() {
             let detail = details.get(index);
+            // The text the listing stored before this page, when it had any.
+            let stored = pool.as_ref().and_then(|p| p.stored_listing(&listing.key));
+            let gains_cover = detail.is_some_and(|detail| {
+                detail.cover_url.is_some() && stored.is_none_or(|row| detail.changes_cover(row))
+            });
             let settled = match &pool {
                 Some(_)
                     if written_keys.contains(&listing.key)
@@ -2465,7 +2474,9 @@ impl LibraryStore {
             let result = match settled {
                 Ok(Some(plan)) => {
                     if let Some(detail) = detail {
-                        let stored = pool.as_ref().and_then(|p| p.stored_listing(&listing.key));
+                        if gains_cover {
+                            covered_editions.insert(plan.listing.edition_id.clone());
+                        }
                         if stored.is_none_or(|row| detail.changes(row)) {
                             text_writes.push((plan.listing.id.clone(), detail.clone()));
                         }
@@ -2484,6 +2495,9 @@ impl LibraryStore {
                         Ok(plan) => {
                             written_editions.insert(plan.listing.edition_id.clone());
                             if let Some(detail) = detail {
+                                if gains_cover {
+                                    covered_editions.insert(plan.listing.edition_id.clone());
+                                }
                                 text_writes.push((plan.listing.id.clone(), detail.clone()));
                             }
                             self.fill_work_from_book(&plan.listing.edition_id, fill)
@@ -2510,6 +2524,13 @@ impl LibraryStore {
             tracing::warn!(
                 error = %err,
                 "store text of a page of listings not written; the next scan retries"
+            );
+        }
+        let covered: Vec<String> = covered_editions.into_iter().collect();
+        if let Err(err) = self.refresh_covered_works(&covered).await {
+            tracing::warn!(
+                error = %err,
+                "library rows of newly covered titles not refreshed; the next change to each does it"
             );
         }
         recorded

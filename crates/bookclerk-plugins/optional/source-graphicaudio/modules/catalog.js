@@ -9,7 +9,7 @@
  * a miss. The page readers are sans-IO over the SDK's HTML reader.
  */
 import { decodeHtmlEntities, entityPageWindow, parseHtml, seriesEntries, } from "@bookclerk/plugin-sdk/workerd";
-import { DEFAULT_STORE_URL } from "./magento.js";
+import { DEFAULT_STORE_URL, itemCover } from "./magento.js";
 import { MAX_PRICE_CENTS, parseProductDetail } from "./detail.js";
 import { asciiLower, collapse, isRateLimited, rateLimited, seriesPath, storeError, trim, } from "./util.js";
 /** This guest's id, as seeds and purchase queries name it. */
@@ -165,25 +165,6 @@ function itemTitle(el) {
     }
     const name = trim(decoded);
     return name === "" ? undefined : name;
-}
-/**
- * A grid item's cover: the first image source that is not a placeholder.
- *
- * @param el - The grid item.
- * @returns The URL, or `undefined`.
- */
-function itemCover(el) {
-    const imgs = el.select("img.product-image-photo, .product-item-photo img, .product-image-wrapper img, img");
-    for (const img of imgs) {
-        const src = trim(img.attr("data-src") ?? img.attr("src") ?? "");
-        if (src !== "" &&
-            !src.startsWith("data:") &&
-            !src.includes("placeholder") &&
-            !src.includes("blank.gif")) {
-            return src;
-        }
-    }
-    return undefined;
 }
 /**
  * A `data-price-amount` value as cents and their dollar label: a plain

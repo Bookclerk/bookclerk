@@ -1524,7 +1524,9 @@ async fn read_browse_revision(
         .map_err(|err| read_failed("GET /api/library/works", &err))
 }
 
-/// `rows` as the API lists works, each with the path of its cover.
+/// `rows` as the API lists works, each with the path of its cover. The
+/// first covers are warmed in the background before the browser asks, as
+/// the Discover feed's are.
 ///
 /// # Errors
 ///
@@ -1543,6 +1545,10 @@ pub(crate) async fn summaries(
         .edition_cover_urls(&cover_ids)
         .await
         .map_err(|err| read_failed(route, &err))?;
+    crate::covers::prefetch(
+        state,
+        cover_ids.iter().filter_map(|id| urls.get(id).cloned()),
+    );
     Ok(rows
         .into_iter()
         .map(|row| {
