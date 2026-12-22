@@ -14,12 +14,15 @@ use crate::FetchedFileRole;
 /// Every extension the host names drained files with: what acquire reads a
 /// fetched file's format from.
 pub const FETCHED_EXTENSIONS: &[&str] = &[
-    "mp3", "m4b", "m4a", "aac", "flac", "ogg", "opus", "wav", "wma", "jpg", "png", "webp", "json",
+    "mp3", "m4b", "m4a", "aac", "flac", "ogg", "opus", "wav", "wma", "mka", "webm", "jpg", "png",
+    "webp", "json",
 ];
 
 /// How many of a file's first bytes [`sniff_extension`] looks at; bytes past
-/// it never change the answer.
-pub const SNIFF_HEAD_BYTES: usize = 40;
+/// it never change the answer. Room for a whole EBML header, whose
+/// `DocType` follows at most a few small elements in any muxer's output
+/// (WebM's is about 31 bytes).
+pub const SNIFF_HEAD_BYTES: usize = 64;
 
 /// The extension MP4 audio gets in a file of `role`: an `.m4b` as the whole
 /// edition and an `.m4a` in any other role.
@@ -71,6 +74,8 @@ pub fn extension_for(content_type: Option<&str>, role: FetchedFileRole) -> Optio
         "audio/opus" => "opus",
         "audio/wav" | "audio/x-wav" | "audio/wave" => "wav",
         "audio/x-ms-wma" => "wma",
+        "audio/x-matroska" | "audio/matroska" => "mka",
+        "audio/webm" => "webm",
         "image/jpeg" => "jpg",
         "image/png" => "png",
         "image/webp" => "webp",
@@ -124,6 +129,17 @@ pub fn sniff_extension(head: &[u8], role: FetchedFileRole) -> Option<&'static st
     if at(0, &[0x30, 0x26, 0xB2, 0x75]) {
         return Some("wma");
     }
+    if at(0, &[0x1A, 0x45, 0xDF, 0xA3]) {
+        // The EBML header's `DocType` says WebM or Matroska; a header
+        // whose `DocType` lies past the sniffed bytes reads as Matroska,
+        // the family's general name, which a WebM file (a Matroska
+        // subset) still is.
+        return Some(if ebml_doc_type(head) == Some(&b"webm"[..]) {
+            "webm"
+        } else {
+            "mka"
+        });
+    }
     if at(0, &[0xFF, 0xD8, 0xFF]) {
         return Some("jpg");
     }
@@ -136,6 +152,55 @@ pub fn sniff_extension(head: &[u8], role: FetchedFileRole) -> Option<&'static st
         [0xFF, second, ..] if second & 0xE0 == 0xE0 => Some("mp3"),
         _ => None,
     }
+}
+
+/// The `DocType` an EBML header at the start of `head` states, when its
+/// element lies whole inside `head`: a bounded walk of the header's
+/// children, each an ID of one to four bytes and a size of one to eight.
+///
+/// # Arguments
+///
+/// * `head` - The file's first bytes, beginning with the EBML magic.
+///
+/// # Returns
+///
+/// The `DocType` payload, or `None` when the header is cut off before it,
+/// malformed, or names none.
+fn ebml_doc_type(head: &[u8]) -> Option<&[u8]> {
+    /// `DocType`'s element ID.
+    const DOC_TYPE: [u8; 2] = [0x42, 0x82];
+    /// The length of a variable-length integer from its first byte, up to
+    /// `max` bytes.
+    fn vint_len(first: u8, max: u32) -> Option<usize> {
+        let len = first.leading_zeros() + 1;
+        (len <= max).then(|| usize::try_from(len).ok()).flatten()
+    }
+    /// A size: its length and value with the marker bit cleared.
+    fn size(bytes: &[u8]) -> Option<(usize, u64)> {
+        let len = vint_len(*bytes.first()?, 8)?;
+        let (first, rest) = bytes.get(..len)?.split_first()?;
+        let mut value = u64::from(*first) & (0xFF_u64 >> len);
+        for byte in rest {
+            value = (value << 8) | u64::from(*byte);
+        }
+        Some((len, value))
+    }
+    let mut at = 4;
+    let (len, _) = size(head.get(at..)?)?;
+    at += len;
+    while at < head.len() {
+        let id_len = vint_len(*head.get(at)?, 4)?;
+        let id = head.get(at..at.checked_add(id_len)?)?;
+        at += id_len;
+        let (len, body) = size(head.get(at..)?)?;
+        at += len;
+        let end = at.checked_add(usize::try_from(body).ok()?)?;
+        if id == DOC_TYPE {
+            return head.get(at..end);
+        }
+        at = end;
+    }
+    None
 }
 
 #[cfg(test)]
@@ -156,6 +221,8 @@ mod tests {
             ("audio/opus", "opus"),
             ("audio/wav", "wav"),
             ("audio/x-ms-wma", "wma"),
+            ("audio/x-matroska", "mka"),
+            ("audio/webm", "webm"),
             ("image/png", "png"),
             ("image/webp", "webp"),
             ("application/json", "json"),
@@ -193,6 +260,20 @@ mod tests {
             (b"OggS\0", Some("ogg")),
             (&opus, Some("opus")),
             (&[0x30, 0x26, 0xB2, 0x75], Some("wma")),
+            (b"\x1aE\xdf\xa3\xa3B\x82\x88matroska", Some("mka")),
+            (b"\x1aE\xdf\xa3\x9fB\x82\x84webm", Some("webm")),
+            // `webm` in another element is not the document type.
+            (
+                b"\x1aE\xdf\xa3\x9fB\x87\x84webmB\x82\x88matroska",
+                Some("mka"),
+            ),
+            // A wide version element before a WebM `DocType`.
+            (
+                b"\x1aE\xdf\xa3\x9fB\x86\x88\0\0\0\0\0\0\0\x01B\x82\x84webm",
+                Some("webm"),
+            ),
+            // A `DocType` past the sniffed bytes reads as Matroska.
+            (b"\x1aE\xdf\xa3\x9fB\x86\x01\x01\xec\xa0", Some("mka")),
             (&[0xFF, 0xD8, 0xFF, 0xE0], Some("jpg")),
             (b"\x89PNG", Some("png")),
             (&[0xFF, 0xF1], Some("aac")),
@@ -202,6 +283,14 @@ mod tests {
         ] {
             assert_eq!(sniff_extension(head, part), ext, "{head:?}");
         }
+        // A WebM `DocType` behind a void element that fills the window.
+        let late = [
+            &b"\x1aE\xdf\xa3\xc9\xec\xc0"[..],
+            &[0; 64],
+            b"B\x82\x84webm",
+        ]
+        .concat();
+        assert_eq!(sniff_extension(&late, part), Some("mka"));
         assert_eq!(
             sniff_extension(b"\0\0\0\x20ftypM4A ", FetchedFileRole::Whole),
             Some("m4b")

@@ -1,7 +1,8 @@
 //! Match acquired audio in storage to library rows via list + metadata probe.
 //!
 //! Unlike path-template reconciliation, this flow:
-//! 1. Lists only audio objects (`.m4b` / `.mp3` / `.m4a` / `.flac` / `.aac` / `.ogg` / `.oga`)
+//! 1. Lists only audio objects (`.m4b` / `.mp3` / `.m4a` / `.flac` / `.aac` /
+//!    `.ogg` / `.oga` / `.opus` / `.mka` / `.webm`)
 //! 2. Probes each object for identity (`asin` user-metadata / local meta sidecar)
 //!    without downloading bodies
 //! 3. Falls back to ASIN/ISBN tokens embedded in the object key

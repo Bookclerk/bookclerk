@@ -521,6 +521,10 @@ package = "bookclerk-tags"
 paths = [
     "fuzz/corpus/tags_read/**",
     "fuzz/oracles/tags_read.rs",
+    "fuzz/corpus/tags_matroska/**",
+    "fuzz/oracles/tags_matroska.rs",
+    # A Matroska seed another muxer wrote, read by the reader's unit tests.
+    "fuzz/corpus/media_decode/tone_two_tracks.mka",
     "fuzz/corpus/tags_wire/**",
     "fuzz/oracles/tags_wire.rs",
 ]

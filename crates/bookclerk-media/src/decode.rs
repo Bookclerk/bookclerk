@@ -833,6 +833,45 @@ mod tests {
     }
 
     #[test]
+    fn matroska_and_webm_decode_their_default_track() {
+        // ffmpeg remuxes of the Ogg and FLAC tones, also `media_decode`
+        // seeds. The two-track file holds a mono English default track and
+        // a stereo Spanish one: the default track is the one decoded.
+        let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/media_decode");
+        for (name, rate, channels) in [
+            ("tone_two_tracks.mka", 48_000, 1),
+            ("tone_2ch_flac.mka", 16_000, 2),
+            ("tone_2ch.webm", 16_000, 2),
+        ] {
+            let bytes = std::fs::read(corpus.join(name)).expect(name);
+            let mut frames = 0usize;
+            let mut peak = 0i16;
+            let format = decode_pcm_bytes(bytes, OutChannels::SourceUpToStereo, |f, pcm| {
+                frames += pcm.len() / usize::from(f.channels);
+                peak = pcm
+                    .iter()
+                    .fold(peak, |peak, s| peak.max(s.saturating_abs()));
+                Ok(())
+            })
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+            assert_eq!(
+                format,
+                PcmFormat {
+                    sample_rate: rate,
+                    channels
+                },
+                "{name}"
+            );
+            let expected = usize::try_from(rate / 4).expect("frames");
+            assert!(
+                (expected * 3 / 4..=expected * 3 / 2).contains(&frames),
+                "{name}: {frames} frames"
+            );
+            assert!(peak > 2_000, "{name}: peak {peak}");
+        }
+    }
+
+    #[test]
     fn mix_interleaved_folds_and_widens() {
         let discrete = |n| Downmix::for_channels(&Channels::Discrete(n));
         let mut dst = Vec::new();

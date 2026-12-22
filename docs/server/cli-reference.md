@@ -189,7 +189,7 @@ Options:
 - `--account <ACCOUNT>`: Limit sync to one account (alias for positional account list)
 - `--source <SOURCE>`: Limit to one content source (`audible`, `libro`, `graphicaudio`, or `chirp`). Default: all
 - `--instance <INSTANCE>`: Pin the scan to one deployed plugin instance (default: each plugin's default instance)
-- `--match-storage`: After scan, match existing files in storage to library rows. Lists `.m4b` / `.mp3` / `.m4a` / `.flac` / `.aac` / `.ogg` / `.oga`, probes object metadata (no body download), and falls back to ASIN/ISBN tokens in the path.
+- `--match-storage`: After scan, match existing files in storage to library rows. Lists `.m4b` / `.mp3` / `.m4a` / `.flac` / `.aac` / `.ogg` / `.oga` / `.opus` / `.mka` / `.webm`, probes object metadata (no body download), and falls back to ASIN/ISBN tokens in the path.
 - `--fix-layout`: With `--match-storage`, relocate matched audio + sidecars onto the configured naming-profile layout (also `library.fix_storage_layout`)
 - `--no-wait`: Queue the scan jobs and print their ids without waiting for a bookclerkd node to run them
 
