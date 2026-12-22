@@ -630,7 +630,8 @@ Per [Open Library API guidelines](https://openlibrary.org/developers/api):
   plugin key as the scheme and no marketplace. When another person
   already holds the id, the work's person merges into them, as a store id
   joins people ([Series and contributor identity](../adr/entity-identity.md)),
-  so one author's works join across stores. A name the work does not
+  so one author's works join across stores. A record that lists several
+  ids for one name gives them all to one person. A name the work does not
   credit attaches nothing
 - With no provider deployed, nothing is read or asked
 - For bulk data, use [monthly dumps](https://openlibrary.org/data), not the API
@@ -2242,17 +2243,18 @@ run later in one job with every other wish made meanwhile:
    with any member price a hint quoted. One wish's lookups share a 20 s
    deadline; a store that is not deployed, fails or does not answer in
    time only leaves fewer rows.
-4. It writes the wish's store rows, points the wish at the work of the
-   first edition the stores placed (or cancels it in favour of the
-   wisher's earlier open wish for that work, one wish at a time so two
-   that converge on a work fold into one; the store rows of a cancelled
-   wish move to the wish it folded into), and publishes
-   `wishlist_changed`, so the wishlist and Discover read the new sources
-   and prices. A wish removed or closed meanwhile is skipped, and a wish
-   the person changed after the job read it (naming a track, say) is
-   left as they made it. A fold is one atomic batch: the wish is
-   cancelled and a surviving wish for any recording takes its track
-   together, or neither changes.
+4. It points the wish at the work of the first edition the stores placed,
+   or cancels it in favour of the wisher's earlier open wish for that
+   work, one wish at a time so two that converge on a work fold into one;
+   the store rows of a cancelled wish move to the wish it folded into. A
+   fold is one atomic batch: the wish is cancelled and a surviving wish
+   for any recording takes its track together, or neither changes.
+5. It writes the store rows it found to the wish that stands (the
+   survivor of a fold) and publishes `wishlist_changed`, so the wishlist
+   and Discover read the new sources and prices. A wish removed or closed
+   meanwhile is skipped. A wish the person changed after the job read it
+   (naming a track, say) is left as they made it, and the rows found for
+   the earlier choice are dropped.
 
 Every item the job takes is removed, whether its stores answered or not. A
 cancelled job stops before its next item and leaves the rest for the next
@@ -2279,8 +2281,9 @@ holds or wishes for, through each store that can list them (see
    held since its last check (a scan writes store ids after the holding,
    so its event can arrive before them). A row that exists stays as it is.
    A [follow](#follows) wants the followed series' or person's own store
-   ids when it is made, and the weekly pass marks them due again once
-   their listing is more than seven days old, so a followed series is
+   ids when it is made, and the weekly pass wants them again (a
+   `wanted_at` after the `filled_at` of the last listing) once their
+   listing is more than seven days old, so a followed series is
    listed four times as often as the rest.
 2. **One lane per store.** Each store has one `catalog_fill` job at a
    time, whichever instance runs it: its dedup key is the store's plugin
@@ -2289,7 +2292,8 @@ holds or wishes for, through each store that can list them (see
    scan fold into one job, and every six hours the scheduler queues it for
    each local store with due ids.
 3. **Listing.** The job takes the store's due ids, oldest wanted first: an
-   id never listed, or listed more than 30 days ago. It lists each one in
+   id never listed, wanted again since its last listing, or listed more
+   than 30 days ago. It lists each one in
    pages of 50, at most 10 pages, one id at a time with a second between
    them, and records every book in the [shared listing
    pool](#shared-listing-pool), placed in its series and under its people
@@ -2387,8 +2391,9 @@ stored.
 - **Store text.** The description, image, store page and book count come
   from the fullest `store_entities` profile of the page's store ids. When
   none is listed, or the newest is more than seven days old, opening the
-  page marks those ids as never listed and queues the store's
-  [catalog fill](#catalog-fill) at once; the answer says `filling`, and
+  page wants those ids listed again and queues the store's
+  [catalog fill](#catalog-fill) at once; the stored text stays on the
+  page until the fill replaces it. The answer says `filling`, and
   the page reads again when the caller's jobs change (and every 30
   seconds, since only staff see the jobs topic). A store without listing
   support, a fill turned off (`discovery.catalog_fill_daily_calls = 0`),
@@ -2507,7 +2512,11 @@ per person and series or person, keyed by the Discover subject key
   the 100, so asking again wishes for the next ones (the page's **Wish
   for the rest**). A `PUT` that starts a follow with a `wish_track`, or
   changes its track, does the same; one that keeps the track does not,
-  so a wish the person dropped stays dropped. Only entries the caller's
+  so a wish the person dropped stays dropped. When those first wishes
+  stop part way, the `PUT` answers 500 but the follow is saved and still
+  owes them (`patron_follows.wish_backlog_since`): the same `PUT` again,
+  or the next `follow_check`, makes the rest, leaving out an entry whose
+  wish the person dropped since. Only entries the caller's
   scope admits are wished for, judged as the series page judges them.
 - **New titles.** The library-wide `follow_check` job runs a minute
   after a follow changes and after a [catalog fill](#catalog-fill) pools
@@ -2531,7 +2540,9 @@ per person and series or person, keyed by the Discover subject key
   held only in another recording included), and for the new entries
   only, so an entry the person stopped wishing for is not wished for
   again; the wishes come before the notification. The follow is then
-  marked checked (its time only moves forward). A follow whose wish or
+  marked checked (its time only moves forward), in the same write that
+  stores the notification when there is one, so no title is named twice.
+  A follow whose wish or
   notification fails is logged and keeps its time, the rest are still
   checked, and the job then fails so it is retried after a backoff; a
   notification that can never be accepted (its patron is gone) is

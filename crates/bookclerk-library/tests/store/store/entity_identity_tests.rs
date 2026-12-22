@@ -377,3 +377,142 @@ async fn a_catalog_author_id_joins_the_people_of_two_works() {
         assert_eq!(held, 1, "{profile:?}");
     }
 }
+
+/// `product`'s draft of `title`, by the author `name`.
+fn book_by(product: &str, title: (&str, &str), name: &str) -> resolve::ListingDraft {
+    let mut draft = book("libro", product, title.0, title.1, "1");
+    draft.credits = vec![(name.into(), resolve::CreditRole::Author, None)];
+    draft
+}
+
+/// Two ids a catalog gives one name are one person, also when each is
+/// already held under another spelling of it.
+#[tokio::test]
+async fn several_catalog_ids_of_one_name_keep_one_contributor() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        let others = [
+            ("L1", LEVIATHAN, "Ty Franck", "OL7A"),
+            ("L2", CALIBAN, "Daniel Abraham", "OL8A"),
+        ];
+        for (product, title, name, id) in others {
+            record(&store, &book_by(product, title, name)).await;
+            let work = work_titled(&store, title.0).await;
+            store
+                .attach_catalog_contributor_ids(
+                    &work,
+                    "openlibrary",
+                    &[(name.to_string(), id.to_string())],
+                )
+                .await
+                .unwrap();
+        }
+        let third = ("Abaddon's Gate", "9781478951735");
+        record(&store, &book_by("L3", third, "James S. A. Corey")).await;
+        let work = work_titled(&store, third.0).await;
+        let ids =
+            ["OL7A", "OL8A", "OL9A"].map(|id| ("James S. A. Corey".to_string(), id.to_string()));
+        // Asking again changes nothing.
+        for _ in 0..2 {
+            store
+                .attach_catalog_contributor_ids(&work, "openlibrary", &ids)
+                .await
+                .unwrap();
+            let held = contributor_identifiers::Entity::find()
+                .all(store.db())
+                .await
+                .unwrap();
+            assert_eq!(held.len(), 3, "{profile:?}");
+            let person = &held[0].contributor_id;
+            assert!(
+                held.iter().all(|i| i.contributor_id == *person),
+                "{profile:?}: {held:?}"
+            );
+            let credited = credits::Entity::find().all(store.db()).await.unwrap();
+            assert_eq!(credited.len(), 3, "{profile:?}");
+            assert!(
+                credited.iter().all(|c| c.contributor_id == *person),
+                "{profile:?}: {credited:?}"
+            );
+        }
+    }
+}
+
+/// Ids listed under a name the work does not credit attach to nobody, even
+/// when one is held by another author of the work.
+#[tokio::test]
+async fn catalog_ids_of_an_uncredited_name_join_nobody() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        for (product, title, name, id) in [
+            ("L1", LEVIATHAN, "Ty Franck", "OL7A"),
+            ("L2", CALIBAN, "Daniel Abraham", "OL8A"),
+        ] {
+            record(&store, &book_by(product, title, name)).await;
+            let work = work_titled(&store, title.0).await;
+            store
+                .attach_catalog_contributor_ids(
+                    &work,
+                    "openlibrary",
+                    &[(name.to_string(), id.to_string())],
+                )
+                .await
+                .unwrap();
+        }
+        let work = work_titled(&store, LEVIATHAN.0).await;
+        let ids =
+            ["OL7A", "OL8A", "OL9A"].map(|id| ("James S. A. Corey".to_string(), id.to_string()));
+        store
+            .attach_catalog_contributor_ids(&work, "openlibrary", &ids)
+            .await
+            .unwrap();
+        for name in ["Ty Franck", "Daniel Abraham"] {
+            assert_eq!(people_named(&store, name).await.len(), 1, "{profile:?}");
+        }
+        let held = contributor_identifiers::Entity::find()
+            .all(store.db())
+            .await
+            .unwrap();
+        assert_eq!(held.len(), 2, "{profile:?}: {held:?}");
+    }
+}
+
+/// An id another caller claims just as this one attaches it still joins
+/// the two people: the merge runs once the id has its holder.
+#[tokio::test]
+async fn a_catalog_id_claimed_meanwhile_still_joins_the_people() {
+    use sea_orm::ConnectionTrait as _;
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        record(&store, &book_by("L1", LEVIATHAN, "James S. A. Corey")).await;
+        let rival = people_named(&store, "James S. A. Corey").await[0].clone();
+        record(&store, &book_by("L2", CALIBAN, "James S. A. Corey")).await;
+        assert_eq!(people_named(&store, "James S. A. Corey").await.len(), 2);
+        // The other caller's attach lands right before this one's.
+        store
+            .db()
+            .execute_unprepared(&format!(
+                "CREATE TRIGGER rival_attach BEFORE INSERT ON contributor_identifiers \
+                 WHEN NEW.contributor_id <> '{rival}' \
+                 BEGIN INSERT INTO contributor_identifiers \
+                   (contributor_id, scheme, marketplace, value, created_at) \
+                 VALUES ('{rival}', NEW.scheme, NEW.marketplace, NEW.value, NEW.created_at); END"
+            ))
+            .await
+            .unwrap();
+        let work = work_titled(&store, CALIBAN.0).await;
+        store
+            .attach_catalog_contributor_ids(
+                &work,
+                "openlibrary",
+                &[("James S. A. Corey".to_string(), "OL7A".to_string())],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            people_named(&store, "James S. A. Corey").await,
+            [rival],
+            "{profile:?}"
+        );
+    }
+}

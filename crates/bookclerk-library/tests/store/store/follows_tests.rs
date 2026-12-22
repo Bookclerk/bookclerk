@@ -115,7 +115,9 @@ async fn a_follow_is_kept_once_and_announced() {
             .await
             .unwrap()
             .expect("the series exists");
-        assert!(!follow.existed);
+        let owed = follow.backlog.expect("the track's entries are owed");
+        assert_eq!(owed.track, "narration:full:en");
+        assert_eq!(owed.entity_id, series);
         let follow = follow.follow;
         assert_eq!(follow.name, "The Expanse");
         assert_eq!(follow.wish_track.as_deref(), Some("narration:full:en"));
@@ -134,11 +136,7 @@ async fn a_follow_is_kept_once_and_announced() {
             .await
             .unwrap()
             .unwrap();
-        assert!(changed.existed);
-        assert_eq!(
-            changed.previous_wish_track.as_deref(),
-            Some("narration:full:en")
-        );
+        assert_eq!(changed.backlog, None, "no track, nothing owed");
         assert_eq!(changed.follow.created_at, follow.created_at, "{profile:?}");
         let listed = store.list_follows(&subject).await.unwrap();
         assert_eq!(listed.len(), 1, "{profile:?}");
@@ -246,6 +244,7 @@ async fn a_person_keeps_a_bounded_number_of_follows() {
             entity_id: Set(format!("person-{i}")),
             notify: Set(1),
             wish_track: Set(None),
+            wish_backlog_since: Set(None),
             seen_at: Set(now.clone()),
             created_at: Set(now.clone()),
             updated_at: Set(now.clone()),
@@ -361,6 +360,7 @@ async fn stored_follow(store: &LibraryStore, subject: &DiscoverSubject, id: &str
         entity_id: Set(id.into()),
         notify: Set(1),
         wish_track: Set(Some("narration:full:en".into())),
+        wish_backlog_since: Set(None),
         seen_at: Set(at.into()),
         created_at: Set(at.into()),
         updated_at: Set(at.into()),
@@ -423,11 +423,7 @@ async fn a_follow_under_a_merged_id_is_changed_and_removed_as_one() {
             .await
             .unwrap()
             .unwrap();
-        assert!(set.existed, "{profile:?}");
-        assert_eq!(
-            set.previous_wish_track.as_deref(),
-            Some("narration:full:en")
-        );
+        assert_eq!(set.backlog, None, "the track had started before");
         assert_eq!(set.follow.created_at, "2026-01-01T00:00:00.000000Z");
         let rows = stored_rows(&store, &subject).await;
         assert_eq!(rows.len(), 1, "{profile:?}");
@@ -500,8 +496,8 @@ async fn a_follow_under_a_merged_id_is_changed_and_removed_as_one() {
             .unwrap()
             .unwrap();
         assert!(!folded.follow.notify, "{profile:?}");
-        assert_eq!(
-            folded.previous_wish_track, None,
+        assert!(
+            folded.backlog.is_some(),
             "the oldest row's track decides whether wishing started"
         );
         let rows = stored_rows(&store, &other).await;
@@ -550,4 +546,245 @@ async fn a_follow_seen_time_only_moves_forward() {
         .unwrap();
     let after = store.follows_page(None, 10).await.unwrap().remove(0);
     assert_eq!(after.seen_at, later);
+}
+
+/// A backlog that stops part way is owed until a later pass ends it, and
+/// that pass leaves out an entry the person dropped in between.
+#[tokio::test]
+async fn an_interrupted_backlog_is_finished_without_the_dropped_entries() {
+    use sea_orm::ConnectionTrait as _;
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        for (product, title, n) in [
+            ("B1", "Leviathan Wakes", "1"),
+            ("B2", "Caliban's War", "2"),
+            ("B3", "Abaddon's Gate", "3"),
+        ] {
+            store
+                .record_catalog_listing(&expanse(product, title, n))
+                .await
+                .unwrap();
+        }
+        let series = the_series(&store).await;
+        let works = store
+            .followed_works(FollowKind::Series, &series)
+            .await
+            .unwrap()
+            .unwrap()
+            .work_ids;
+        let subject = DiscoverSubject::Operator;
+        let follow = |track: Option<&'static str>| {
+            let (store, series, subject) = (&store, &series, &subject);
+            async move {
+                store
+                    .set_follow(
+                        subject,
+                        None,
+                        &FollowChoice {
+                            kind: FollowKind::Series,
+                            id: series,
+                            notify: None,
+                            wish_track: track,
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .backlog
+            }
+        };
+        let owed = follow(Some("narration:full:en")).await.expect("owed");
+        store
+            .db()
+            .execute_unprepared(
+                "CREATE TRIGGER one_wish BEFORE INSERT ON title_requests \
+                 WHEN (SELECT COUNT(*) FROM title_requests) >= 1 \
+                 BEGIN SELECT RAISE(ABORT, 'injected wish fault'); END",
+            )
+            .await
+            .unwrap();
+        store
+            .wish_follow_backlog(None, &works, &owed, 10)
+            .await
+            .unwrap_err();
+        store
+            .db()
+            .execute_unprepared("DROP TRIGGER one_wish")
+            .await
+            .unwrap();
+        let first = store.list_wishlist(None).await.unwrap();
+        assert_eq!(first.len(), 1, "{profile:?}");
+        store
+            .update_title_request_status(&first[0].uuid, crate::RequestStatus::Cancelled, None)
+            .await
+            .unwrap();
+
+        // The same choice again still owes the same entries, and the check
+        // reads them too.
+        assert_eq!(follow(Some("narration:full:en")).await, Some(owed.clone()));
+        let row = store
+            .effective_follow_row(&subject.key(), FollowKind::Series, &series)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.backlog, Some(owed.clone()), "{profile:?}");
+        let made = store
+            .wish_follow_backlog(None, &works, &owed, 10)
+            .await
+            .unwrap();
+        assert_eq!(made, 2, "{profile:?}");
+        let wishes = store.list_wishlist(None).await.unwrap();
+        assert!(
+            wishes.iter().all(|w| w.work_id != first[0].work_id),
+            "{profile:?}: the dropped entry stays dropped"
+        );
+        assert_eq!(follow(Some("narration:full:en")).await, None);
+
+        // Wishing for nothing owes nothing; starting again owes afresh, and
+        // an old pass ending does not settle the new one.
+        assert_eq!(follow(None).await, None);
+        let again = follow(Some("narration:full:en")).await.expect("owed");
+        assert_ne!(again.since, owed.since);
+        store.finish_follow_backlog(&owed).await.unwrap();
+        assert_eq!(follow(Some("narration:full:en")).await, Some(again));
+    }
+}
+
+/// What one of two follows a merge joined still owes is found through the
+/// follow the list shows, and folding the rows keeps it owed without
+/// bringing back what the older follow's person dropped.
+#[tokio::test]
+async fn a_merged_follow_still_owes_what_either_did() {
+    use sea_orm::ColumnTrait as _;
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        store
+            .record_catalog_listing(&expanse("B1", "Leviathan Wakes", "1"))
+            .await
+            .unwrap();
+        let series = the_series(&store).await;
+        let subject = DiscoverSubject::User(7);
+        let (older, newer) = ("2026-01-01T00:00:00.000000Z", "2026-02-01T00:00:00.000000Z");
+        stored_follow(&store, &subject, "old-a", older).await;
+        stored_follow(&store, &subject, "old-b", newer).await;
+        crate::entities::patron_follows::Entity::update_many()
+            .col_expr(
+                crate::entities::patron_follows::Column::WishBacklogSince,
+                sea_orm::sea_query::Expr::value(newer),
+            )
+            .filter(crate::entities::patron_follows::Column::EntityId.eq("old-b"))
+            .exec(store.db())
+            .await
+            .unwrap();
+        merge_series(&store, "old-a", &series).await;
+        merge_series(&store, "old-b", &series).await;
+        let effective = store
+            .effective_follow_row(&subject.key(), FollowKind::Series, &series)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(effective.entity_id, "old-a", "{profile:?}");
+        let owed = effective.backlog.expect("the newer row owes");
+        assert_eq!(owed.entity_id, "old-b");
+        assert_eq!(owed.since, newer);
+        assert_eq!(owed.dropped_since, older);
+
+        // No recording in the track to wish for: still owed.
+        assert_eq!(
+            store
+                .wish_follow_backlog(Some(9), &[], &owed, 10)
+                .await
+                .unwrap(),
+            0
+        );
+        let set = store
+            .set_follow(
+                &subject,
+                None,
+                &FollowChoice {
+                    kind: FollowKind::Series,
+                    id: &series,
+                    notify: None,
+                    wish_track: Some("narration:full:en"),
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let folded = set.backlog.expect("still owed");
+        assert_eq!(folded.entity_id, series);
+        assert_eq!(folded.since, older);
+        let rows = stored_rows(&store, &subject).await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].wish_backlog_since.as_deref(), Some(older));
+        store.finish_follow_backlog(&folded).await.unwrap();
+        let rows = stored_rows(&store, &subject).await;
+        assert_eq!(rows[0].wish_backlog_since, None, "{profile:?}");
+    }
+}
+
+/// Two passes over one backlog at once, a route still wishing and a check,
+/// make each wish once; asking for the whole series brings back a dropped
+/// entry all the same.
+#[tokio::test]
+async fn two_passes_over_one_backlog_wish_once() {
+    use sea_orm::ConnectionTrait as _;
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        // The second entry's store never said its language.
+        let mut unsaid = expanse("B2", "Caliban's War", "2");
+        unsaid.language = None;
+        for listing in [expanse("B1", "Leviathan Wakes", "1"), unsaid] {
+            store.record_catalog_listing(&listing).await.unwrap();
+        }
+        let series = the_series(&store).await;
+        let works = store
+            .followed_works(FollowKind::Series, &series)
+            .await
+            .unwrap()
+            .unwrap()
+            .work_ids;
+        let track = "narration:full:en";
+        let owed = store
+            .set_follow(
+                &DiscoverSubject::Operator,
+                None,
+                &FollowChoice {
+                    kind: FollowKind::Series,
+                    id: &series,
+                    notify: None,
+                    wish_track: Some(track),
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .backlog
+            .expect("owed");
+        let (one, two) = tokio::join!(
+            store.wish_follow_backlog(None, &works, &owed, 10),
+            store.wish_follow_backlog(None, &works, &owed, 10),
+        );
+        assert_eq!(one.unwrap() + two.unwrap(), 2, "{profile:?}");
+        let wishes = store.list_wishlist(None).await.unwrap();
+        assert_eq!(wishes.len(), 2, "{profile:?}: {wishes:?}");
+
+        // Closed, both stay dropped for a pass over the backlog, also the
+        // one whose recording names no language.
+        store
+            .db()
+            .execute_unprepared("UPDATE title_requests SET status = 'cancelled'")
+            .await
+            .unwrap();
+        let again = store
+            .wish_follow_backlog(None, &works, &owed, 10)
+            .await
+            .unwrap();
+        assert_eq!(again, 0, "{profile:?}");
+        let whole = store
+            .wish_whole_series(None, &works, track, Some(&owed), 10)
+            .await
+            .unwrap();
+        assert_eq!(whole, 2, "{profile:?}: the person asked for the series");
+    }
 }

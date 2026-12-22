@@ -573,8 +573,10 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // subject (`operator`, `user:<id>`, `portal:<id>`); `identity_id` is the
     // portal identity a series follow wishes as. `notify` sends them a
     // notification when a new title appears; `wish_track` (series only)
-    // keeps wishing for every entry of that recording track. Titles first
-    // listed after `seen_at` are new.
+    // keeps wishing for every entry of that recording track, and
+    // `wish_backlog_since` is when that started, until the entries the
+    // series had then are wished for. Titles first listed after `seen_at`
+    // are new.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS patron_follows (
         subject_key TEXT NOT NULL,
@@ -583,6 +585,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         entity_id TEXT NOT NULL,
         notify INTEGER NOT NULL DEFAULT 1,
         wish_track TEXT,
+        wish_backlog_since TEXT,
         seen_at TEXT NOT NULL,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,

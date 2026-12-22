@@ -8080,10 +8080,10 @@ pub use follow_request::{
     SeriesWishRequest, MAX_FOLLOW_ID_BYTES, MAX_TRACK_KEY_BYTES,
 };
 pub use follows::{
-    Follow, FollowChoice, FollowKind, FollowRow, FollowSet, FollowedWorks, MAX_FOLLOWS,
+    Follow, FollowChoice, FollowKind, FollowRow, FollowSet, FollowedWorks, WishBacklog, MAX_FOLLOWS,
 };
 pub use holdings::{HoldingSelection, NodeHoldingSelection, HOLDING_REMOVED};
-pub use notifications::{NotifyCursor, NotifyPage, NotifyQueueLimits, MAX_NOTIFY_PAGE};
+pub use notifications::{FollowSeen, NotifyCursor, NotifyPage, NotifyQueueLimits, MAX_NOTIFY_PAGE};
 pub use person_records::{
     linked_source, linked_store_key, parse_linked_store_key, LinkedRow, PersonLink,
     PersonOutboxPage, PersonReceipt, LINKED_CARD_TTL, LINKED_FEED_EVERY, LINKED_SOURCE_PREFIX,
