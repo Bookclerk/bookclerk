@@ -16,6 +16,7 @@ mod scan_pass;
 mod scratch_remove;
 mod source;
 pub(crate) mod statement_trace;
+mod store_download;
 
 pub use database::{
     backup_adapter_id, database_connect_bindings, load_external_database, migrate_database_plugin,
