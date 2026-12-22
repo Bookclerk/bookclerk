@@ -61,6 +61,7 @@ pub fn build_acquire_destinations(
         items,
         primary,
         multi_destination: config.output.multi_destination,
+        store: bookclerk_acquire::StoreAccess::Open,
     })
 }
 

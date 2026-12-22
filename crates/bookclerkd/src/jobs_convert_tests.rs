@@ -78,6 +78,7 @@ fn local(root: &std::path::Path) -> AcquireDestinations {
         }],
         primary: DestinationId::new("local").unwrap(),
         multi_destination: MultiDestinationMode::SyncMissing,
+        store: bookclerk_acquire::StoreAccess::Open,
     }
 }
 
@@ -107,6 +108,58 @@ async fn a_convert_job_adds_the_copy_and_then_matches_it() {
         .unwrap();
     assert_eq!(again, "converted=0 matched=1 failed=0");
     assert!(root.join(&main_key).exists(), "the original stays");
+
+    // Made again from audio cut otherwise, the edition's recorded copy
+    // takes the new audio's cut.
+    let title = store
+        .acquire_title("audible", "user-1", "us", ASIN)
+        .await
+        .unwrap()
+        .expect("title");
+    let edition = title.edition_id;
+    let made = store
+        .edition_audio_files(&edition)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|file| file.copy.as_ref() == Some(&copy))
+        .expect("the converted copy");
+    store
+        .set_copy_stored(&edition, "local", &made.storage_key)
+        .await
+        .unwrap();
+    assert_eq!(store.copy_cut(&edition, "local").await.unwrap(), None);
+    let cut = bookclerk_library::CopyTimelineCut {
+        lead_in_ms: 4_000,
+        tail_ms: 0,
+    };
+    let owner = FileOwner::Edition(edition.clone());
+    let writer = bookclerk_library::AcquireWriter::for_run();
+    store
+        .record_run_edition_file(
+            "local",
+            &main_key,
+            &owner,
+            FileRole::Audio,
+            Some(&OutputCopy::parse("m4b:original").unwrap()),
+            None,
+            &writer,
+        )
+        .await
+        .unwrap();
+    assert!(store
+        .set_written_file_cut("local", &main_key, &owner, &writer, Some(cut))
+        .await
+        .unwrap());
+    assert!(store
+        .clear_edition_file_probe("local", &main_key, &owner, &writer)
+        .await
+        .unwrap());
+    let remade = convert_titles(&state, &destinations, ASIN, None, &copy, true, None)
+        .await
+        .unwrap();
+    assert_eq!(remade, "converted=1 matched=0 failed=0");
+    assert_eq!(store.copy_cut(&edition, "local").await.unwrap(), Some(cut));
 
     let main = OutputCopy::parse("m4b:original").unwrap();
     let err = convert_titles(&state, &destinations, ASIN, None, &main, false, None)
