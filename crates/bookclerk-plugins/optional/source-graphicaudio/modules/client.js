@@ -8,6 +8,7 @@
  * against the current Android app; keep each a one-line string literal.
  */
 import { PluginError } from "@bookclerk/plugin-sdk/workerd";
+import { FRAME_HEAD_BYTES, ID3_HEADER_BYTES, id3TagBytes, mp3DurationMs } from "./mp3.js";
 import { asObject, asciiLower, rateLimited, storeError, trim } from "./util.js";
 /** Default API origin (no trailing slash after `/access`). */
 export const DEFAULT_BASE_URL = "https://www.graphicaudio.net/access";
@@ -166,6 +167,46 @@ function parseJson(body, what) {
         throw storeError(`${what} is not JSON`);
     }
 }
+/**
+ * Reads a few bytes of a media file.
+ *
+ * @param url - The file.
+ * @param start - The first byte.
+ * @param length - How many bytes, at least 1.
+ * @returns At most `length` bytes, or `undefined` when the server does not
+ *   answer with that range.
+ * @throws `rate_limited` for a 429.
+ */
+async function mediaRange(url, start, length) {
+    const response = await fetch(url, {
+        headers: {
+            "user-agent": USER_AGENT_VALUE,
+            range: `bytes=${start}-${start + length - 1}`,
+        },
+    });
+    const limited = rateLimited(response);
+    // A 200 is the whole file: never read it for its header.
+    const ranged = response.headers.get("content-range") ?? "";
+    if (limited || response.status !== 206 || !ranged.startsWith(`bytes ${start}-`)) {
+        await response.body?.cancel();
+        if (limited)
+            throw limited;
+        return undefined;
+    }
+    const out = new Uint8Array(length);
+    let filled = 0;
+    const reader = response.body?.getReader();
+    while (reader !== undefined && filled < length) {
+        const { done, value } = await reader.read();
+        if (done)
+            break;
+        const part = value.subarray(0, length - filled);
+        out.set(part, filled);
+        filled += part.length;
+    }
+    await reader?.cancel();
+    return out.subarray(0, filled);
+}
 /** A client for the Access App API, signed in or not. */
 export class AccessClient {
     /** API origin with no trailing slash. */
@@ -286,6 +327,29 @@ export class AccessClient {
         if (typeof hi === "string")
             links.hi = hi;
         return links;
+    }
+    /**
+     * The exact length of one product's stream, from the audio file's own
+     * header: the links, then two small reads of the file (its tag's size,
+     * then its first frame). Nothing else of the file is read.
+     *
+     * @param productId - The product.
+     * @returns The length in milliseconds, or `undefined` when there is no
+     *   stream, the server sends no ranges or the file does not say.
+     * @throws What {@link AccessClient.links} throws, and `rate_limited` for a
+     *   429 from the media server.
+     */
+    async streamDurationMs(productId) {
+        // Both bitrates are one recording; either tells its length.
+        const url = urlForQuality(await this.links(productId), false);
+        if (url === undefined)
+            return undefined;
+        const head = await mediaRange(url, 0, ID3_HEADER_BYTES);
+        const tag = head === undefined ? undefined : id3TagBytes(head);
+        if (tag === undefined)
+            return undefined;
+        const frame = await mediaRange(url, tag, FRAME_HEAD_BYTES);
+        return frame === undefined ? undefined : mp3DurationMs(frame);
     }
     /**
      * `GET api/bookmark?product=`: one product's listening position.

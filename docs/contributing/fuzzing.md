@@ -3469,6 +3469,18 @@ parsed JSON tree or spliced page fragments) against an independent oracle, in `n
   Readers `parseBookmark` and `entryFor` in
   `source-graphicaudio/src/personal.ts`; corpus
   `fuzz/graphicaudio_personal/`.
+- **`graphicaudio_mp3`**: the bytes one ranged read of a GraphicAudio audio
+  file returned, given to both header readers. Neither throws.
+
+  A tag's size is its four seven-bit groups plus its header and footer, 0
+  without a tag, and refused when a group's top bit is set or the header is
+  cut off. A length reads exactly when the bytes are a layer III frame whose
+  `Xing` or `Info` header counts at least one frame, and is that count in
+  milliseconds. The oracle reads the same bytes as a string of bits. The
+  mutation fuzzing is in `test/fuzz-mp3.test.ts`.
+
+  Readers `id3TagBytes` and `mp3DurationMs` in
+  `source-graphicaudio/src/mp3.ts`; corpus `fuzz/graphicaudio_mp3/`.
 
 ### Metadata provider guests
 
