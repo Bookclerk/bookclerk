@@ -815,8 +815,8 @@ On a [branch](branches.md#taking-a-copy-from-the-library), the same list is
 sent with every request for the library's copy of a book: a library that
 wrote its copy once per language hands over only the recording in the
 first of those languages it holds, so a phone-sized branch fetches only
-its patrons' language. Between two copies of a file in several
-languages, the stream in that language decides which copy is better.
+its patrons' language. Two copies are still compared by each file's
+average bitrate, whatever languages it holds.
 
 ```sh
 bookclerk config set output.languages "en,es"

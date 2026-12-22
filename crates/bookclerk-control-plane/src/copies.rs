@@ -492,11 +492,24 @@ fn probe_stream(stream: &bookclerk_library::AudioStream) -> ProbeStream {
 
 /// The languages a copy of `files` was written in once per language: each
 /// `copy_language` an audio file of a library copy records, lowercase,
-/// in order.
-fn recorded_languages(files: &[bookclerk_library::ProbedAudioFile]) -> Vec<String> {
+/// in order; with `primary` (the primary audio's key), only those of the
+/// main copy, the one at that key.
+fn recorded_languages(
+    files: &[bookclerk_library::ProbedAudioFile],
+    primary: Option<&str>,
+) -> Vec<String> {
+    // Only the main copy is offered (the copy of the file at the primary
+    // audio's key), so only its languages can be chosen.
+    let main_copy = primary.and_then(|primary| {
+        files
+            .iter()
+            .find(|file| file.storage_key == primary)
+            .and_then(|file| file.copy.as_ref())
+    });
     let mut languages: Vec<String> = files
         .iter()
         .filter(|file| file.copy.is_some())
+        .filter(|file| main_copy.is_none_or(|main| file.copy.as_ref() == Some(main)))
         .filter_map(|file| file.copy_language.as_deref())
         .map(str::to_ascii_lowercase)
         .collect();
@@ -805,12 +818,29 @@ async fn edition_plan(
         Asked::Wanted([]) | Asked::Plain => None,
         Asked::Wanted(wanted) => chosen_language(
             wanted,
-            &recorded_languages(&store.edition_audio_files(edition_id).await?),
+            &recorded_languages(
+                &store.edition_audio_files(edition_id).await?,
+                Some(&primary),
+            ),
         ),
         Asked::Recording(language) => Some(language.to_string()),
     };
     let (destinations, digests) =
         files_of(store, edition_id, &primary, language.as_deref()).await?;
+    let mut copy = copy;
+    if language.is_some() {
+        // One language's recording is described by its own primary audio,
+        // not by the recording the copy plays by default.
+        let measured = destinations
+            .values()
+            .flatten()
+            .find(|file| file.file.role == CopyRole::Audio)
+            .and_then(|file| file.file.probe.as_ref())
+            .and_then(|probe| probe.bitrate_kbps);
+        if measured.is_some() {
+            copy.bitrate_kbps = measured;
+        }
+    }
     Ok((!destinations.is_empty()).then(|| CopyPlan {
         person,
         edition_id: edition_id.to_string(),
@@ -1130,7 +1160,7 @@ pub async fn authorize_copy(
     // recording of it: the one whose files still digest the same is it.
     let mut asks = vec![None];
     asks.extend(
-        recorded_languages(&store.edition_audio_files(&row.edition_id).await?)
+        recorded_languages(&store.edition_audio_files(&row.edition_id).await?, None)
             .into_iter()
             .map(Some),
     );

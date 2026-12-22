@@ -1170,6 +1170,11 @@ async fn a_copy_written_per_language_is_offered_in_the_asked_language() {
                 FileRole::Part,
                 "es",
             ),
+            (
+                "Ann Author/Title/opus 96k/Title (de).opus",
+                FileRole::Part,
+                "de",
+            ),
         ] {
             store
                 .record_run_edition_file(
@@ -1197,7 +1202,7 @@ async fn a_copy_written_per_language_is_offered_in_the_asked_language() {
             duration_ms: Some(3_600_000),
             expression_id: None,
         };
-        for (key, language) in [(EN, "en"), (ES, "es")] {
+        for (key, language, kbps) in [(EN, "en", 64), (ES, "es", 48)] {
             assert!(store
                 .set_edition_file_probe(
                     "local",
@@ -1205,7 +1210,7 @@ async fn a_copy_written_per_language_is_offered_in_the_asked_language() {
                     &owner,
                     &crate::FileProbe {
                         content_type: "audio/ogg".into(),
-                        bitrate_kbps: Some(64),
+                        bitrate_kbps: Some(kbps),
                         lossless: false,
                         source_store: Some("audible".into()),
                     },
@@ -1241,8 +1246,11 @@ async fn a_copy_written_per_language_is_offered_in_the_asked_language() {
         };
         static SPANISH: std::sync::LazyLock<Vec<String>> =
             std::sync::LazyLock::new(|| vec!["de".into(), "es-MX".into()]);
+        // German is only in the extra copy, which is never offered.
         static GERMAN: std::sync::LazyLock<Vec<String>> =
             std::sync::LazyLock::new(|| vec!["de".into()]);
+        static GERMAN_THEN_SPANISH: std::sync::LazyLock<Vec<String>> =
+            std::sync::LazyLock::new(|| vec!["de".into(), "es".into()]);
         static SPA: std::sync::LazyLock<Vec<String>> =
             std::sync::LazyLock::new(|| vec!["spa".into()]);
 
@@ -1284,6 +1292,13 @@ async fn a_copy_written_per_language_is_offered_in_the_asked_language() {
         );
 
         assert_eq!(listed(&ask(&SPA).await), listed(&spanish), "{name}");
+        assert_eq!(
+            listed(&ask(&GERMAN_THEN_SPANISH).await),
+            listed(&spanish),
+            "{name}"
+        );
+        // The Spanish recording is described by its own audio.
+        assert_eq!(spanish.copy.bitrate_kbps, Some(48), "{name}");
 
         // The Spanish grant downloads the Spanish files.
         let opened = open_copy(
