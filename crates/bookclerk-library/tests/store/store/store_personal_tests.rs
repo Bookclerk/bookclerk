@@ -1479,6 +1479,7 @@ async fn wanted_entries_follow_the_account_and_its_patron_under_every_profile() 
 async fn a_wanted_entry_follows_its_wish_under_every_profile() {
     use bookclerk_library::{LinkedWish, WantedTitleOutcome as Outcome};
     use bookclerk_plugin_abi::IdentifierScheme as Scheme;
+    use sea_orm::ConnectionTrait as _;
     for profile in Profile::ALL {
         let name = profile.name();
         let (kit, user, _) = library(profile, "B0SYNCW021").await;
@@ -1579,8 +1580,16 @@ async fn a_wanted_entry_follows_its_wish_under_every_profile() {
             "{name}"
         );
 
-        // The sync began before the wish was made again, whatever time that
-        // wish says it was made at: the store's removal is older.
+        // The wish was made again after the sync began, by a request that
+        // started before it: its own time is older, and it stays.
+        store
+            .db()
+            .execute_unprepared(&format!(
+                "UPDATE title_requests SET created_at = '2000-01-01T00:00:00+00:00' \
+                 WHERE uuid = '{again}'"
+            ))
+            .await
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
         assert!(
             !store
                 .unwish_wanted_title(user, &first, &before)

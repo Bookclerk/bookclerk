@@ -461,12 +461,16 @@ impl WantedSync<'_> {
             changes.push(shelve(store_ref, store_ref, ReadingStatus::None));
         }
         self.forget(&moved).await?;
-        self.send(&changes, summary, |_| None).await
+        self.send(&changes, summary, |_| None, &mut Vec::new())
+            .await
     }
 
     /// Puts wishes on the store's want-to-read list. One the store has on
     /// another shelf stays there, and one it cannot find is tried again on
-    /// the next run.
+    /// the next run. A wish cancelled while its title was being put on the
+    /// list comes off it again at once: the store's time for the shelf would
+    /// otherwise be this sync's own, later than the cancel, and read as the
+    /// patron wanting the title after all.
     async fn put_on(
         &self,
         part: &[bookclerk_library::WishToList],
@@ -517,10 +521,29 @@ impl WantedSync<'_> {
             .iter()
             .map(|wish| (wish.work_id.as_str(), wish.uuid.as_str()))
             .collect();
-        self.send(&changes, summary, |product_id| {
-            uuids.get(product_id).copied()
-        })
-        .await
+        let mut listed = Vec::new();
+        let sent = self
+            .send(
+                &changes,
+                summary,
+                |product_id| uuids.get(product_id).copied(),
+                &mut listed,
+            )
+            .await;
+        // Before a stop part-way is reported, since what was put on stays.
+        let wishes: Vec<String> = listed.iter().map(|(_, uuid)| uuid.clone()).collect();
+        let cancelled = self
+            .library
+            .cancelled_wishes(&wishes)
+            .await
+            .map_err(library_error)?;
+        let undo: Vec<PersonalStateChange> = listed
+            .iter()
+            .filter(|(_, uuid)| cancelled.contains(uuid))
+            .map(|(store_ref, _)| shelve(store_ref, store_ref, ReadingStatus::None))
+            .collect();
+        let undone = self.send(&undo, summary, |_| None, &mut Vec::new()).await;
+        Ok(sent? && undone?)
     }
 
     /// The store's shelf for each of `asked` (at most
@@ -568,7 +591,8 @@ impl WantedSync<'_> {
 
     /// Sends shelf changes and records each outcome. When the store stops
     /// part-way to slow the sync down, what it did not save is sent again
-    /// after the wait it named, as `send_batch` does.
+    /// after the wait it named, as `send_batch` does. A wish cancelled
+    /// before its change goes out is left out.
     ///
     /// # Arguments
     ///
@@ -576,6 +600,8 @@ impl WantedSync<'_> {
     /// * `summary` - Counts the outcomes.
     /// * `wish_of` - The wish a change puts on the list, by product id;
     ///   `None` for one that takes a title off.
+    /// * `put` - Takes each entry put on the list: the store's reference and
+    ///   the wish it stands for.
     ///
     /// # Returns
     ///
@@ -591,6 +617,7 @@ impl WantedSync<'_> {
         changes: &[PersonalStateChange],
         summary: &mut PersonalSyncSummary,
         wish_of: impl Fn(&str) -> Option<&'w str>,
+        put: &mut Vec<(String, String)>,
     ) -> Result<bool> {
         summary.pushed += changes.len();
         let mut left = changes.to_vec();
@@ -598,6 +625,24 @@ impl WantedSync<'_> {
         while !left.is_empty() {
             if !self.still_on().await? {
                 return Ok(false);
+            }
+            let wishes: Vec<String> = left
+                .iter()
+                .filter_map(|change| wish_of(&change.entry.product_id))
+                .map(str::to_owned)
+                .collect();
+            let cancelled = self
+                .library
+                .cancelled_wishes(&wishes)
+                .await
+                .map_err(library_error)?;
+            let all = left.len();
+            left.retain(|change| {
+                wish_of(&change.entry.product_id).is_none_or(|uuid| !cancelled.contains(uuid))
+            });
+            summary.pushed = summary.pushed.saturating_sub(all - left.len());
+            if left.is_empty() {
+                break;
             }
             let reply = paced(|| {
                 self.source
@@ -623,7 +668,10 @@ impl WantedSync<'_> {
                     PersonalWriteStatus::Applied => {
                         summary.applied += 1;
                         match wish {
-                            Some(uuid) => self.record(store_ref, Some(uuid), true).await?,
+                            Some(uuid) => {
+                                self.record(store_ref, Some(uuid), true).await?;
+                                put.push((store_ref.to_owned(), uuid.to_owned()));
+                            }
                             None => self.forget(&[store_ref.to_owned()]).await?,
                         }
                     }

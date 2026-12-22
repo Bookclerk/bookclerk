@@ -45,6 +45,22 @@ struct Tracker {
     slow_down: Mutex<bool>,
     /// Every shelf written, as `(book, shelf)`.
     writes: Mutex<Vec<(String, ReadingStatus)>>,
+    /// A wish its patron cancels in this library while the store is asked
+    /// for a shelf, once.
+    cancel_in_read: Mutex<Option<(LibraryStore, String)>>,
+    /// The same, after a write reached the store and before it answers.
+    cancel_in_write: Mutex<Option<(LibraryStore, String)>>,
+}
+
+/// Cancels the wish `slot` holds, if any, and empties it.
+async fn cancel_from(slot: &Mutex<Option<(LibraryStore, String)>>) {
+    let taken = slot.lock().unwrap().take();
+    if let Some((store, uuid)) = taken {
+        store
+            .update_title_request_status(&uuid, RequestStatus::Cancelled, None)
+            .await
+            .unwrap();
+    }
 }
 
 impl Tracker {
@@ -128,6 +144,7 @@ impl ContentSource for Tracker {
         _account_id: &str,
         query: &PersonalStateQuery,
     ) -> Result<Option<ReadPersonalStateResult>> {
+        cancel_from(&self.cancel_in_read).await;
         let shelves = self.shelves.lock().unwrap();
         let entries = query
             .titles
@@ -181,6 +198,7 @@ impl ContentSource for Tracker {
                 message: None,
             });
         }
+        cancel_from(&self.cancel_in_write).await;
         Ok(PersonalWriteReply {
             outcomes,
             stop: stop_after.map(|_| {
@@ -594,4 +612,43 @@ async fn a_slow_down_part_way_sends_the_rest_after_the_wait() {
     assert_eq!((synced.pushed, synced.applied, synced.failed), (2, 2, 0));
     assert_eq!(s.tracker.wanted(), ["1", "2"]);
     assert_eq!(s.tracker.writes.lock().unwrap().len(), 2);
+}
+
+/// A wish cancelled while the store is asked for its shelf is never sent.
+#[tokio::test]
+async fn a_wish_cancelled_before_its_write_is_not_sent() {
+    let s = Setup::new().await;
+    let wish = s.wish(1).await;
+    s.wish(2).await;
+    *s.tracker.cancel_in_read.lock().unwrap() = Some((s.store.clone(), wish.uuid));
+    let synced = s.sync().await;
+    assert_eq!((synced.pushed, synced.applied), (1, 1));
+    assert_eq!(s.tracker.wanted(), ["2"]);
+    s.sync().await;
+    assert_eq!(s.titles().await, ["Book 2"]);
+    assert_eq!(s.tracker.wanted(), ["2"]);
+}
+
+/// A wish cancelled while its write is under way comes off the store's list
+/// in the same run, also when the store stops part-way, and stays cancelled.
+#[tokio::test]
+async fn a_wish_cancelled_during_its_write_comes_off_again() {
+    for stops in [false, true] {
+        let s = Setup::new().await;
+        let wish = s.wish(1).await;
+        *s.tracker.cancel_in_write.lock().unwrap() = Some((s.store.clone(), wish.uuid));
+        *s.tracker.stop_after.lock().unwrap() = stops.then_some(1);
+        assert_eq!(s.try_sync(None).await.is_err(), stops);
+        assert!(s.tracker.wanted().is_empty());
+        assert_eq!(
+            *s.tracker.writes.lock().unwrap(),
+            [
+                ("1".into(), ReadingStatus::WantToRead),
+                ("1".into(), ReadingStatus::None)
+            ]
+        );
+        s.sync().await;
+        assert!(s.titles().await.is_empty());
+        assert!(s.tracker.wanted().is_empty());
+    }
 }

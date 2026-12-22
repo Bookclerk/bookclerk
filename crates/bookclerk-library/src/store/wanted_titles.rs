@@ -15,7 +15,9 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, Value};
 use super::library_model::find_chunked_by;
 use super::write_batches::WriteBatches;
 use super::{now_str, LibraryStore, NewTitleRequest, WishWork};
-use crate::entities::{edition_identifiers, editions, expressions, work_identifiers};
+use crate::entities::{
+    edition_identifiers, editions, expressions, title_requests, work_identifiers,
+};
 use crate::error::{LibraryError, Result};
 use crate::models::RequestStatus;
 use crate::store_support::batch;
@@ -514,6 +516,30 @@ impl LibraryStore {
                 return Ok(uuids);
             }
         }
+    }
+
+    /// Which of these wishes are cancelled, or gone, now.
+    ///
+    /// # Arguments
+    ///
+    /// * `uuids` - The wishes (`title_requests.uuid`).
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn cancelled_wishes(&self, uuids: &[String]) -> Result<BTreeSet<String>> {
+        let rows = find_chunked_by::<_, title_requests::Entity, _>(self, uuids, 1, |part| {
+            title_requests::Entity::find()
+                .filter(title_requests::Column::Uuid.is_in(part.iter().cloned()))
+        })
+        .await?;
+        let mut cancelled: BTreeSet<String> = uuids.iter().cloned().collect();
+        for row in rows {
+            if row.status != RequestStatus::Cancelled.as_str() {
+                cancelled.remove(&row.uuid);
+            }
+        }
+        Ok(cancelled)
     }
 
     /// Forgets entries that are off an account's want-to-read list and off

@@ -251,7 +251,10 @@ Constraints:
       reads and writes it takes wishes. A new wish is put on *want to read*
       when the title is on no shelf; a title on another shelf stays there. A
       cancelled wish takes the title off only while it is still on *want to
-      read*. A wish is matched by identifiers alone, never by title, since a
+      read*. A wish cancelled before its title is sent is not sent, and one
+      cancelled while the store saves it comes off again in the same sync,
+      so the sync's own write never counts as the store's later change. A
+      wish is matched by identifiers alone, never by title, since a
       wrong guess would change the patron's account. Wishes for books the
       library holds are not sent, and taking such a wish back clears the
       wishlist alone.
