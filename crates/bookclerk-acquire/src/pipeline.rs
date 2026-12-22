@@ -1668,17 +1668,31 @@ async fn remaining_temp_budget_beside(
 /// [`remaining_temp_budget`] leaves the work directory out of the used total
 /// because its callers measure the whole directory; a single new download
 /// (a companion PDF, a library's copy) is measured alone, so it is capped
-/// at what is left beside the files already there.
+/// at what is left beside the files already there. `work_dir` may be a
+/// folder inside the acquire's own ([`reserved_folder`]).
 async fn remaining_for_new_file(
     library: &LibraryStore,
     req: &AcquireRequest,
     work_dir: &Path,
 ) -> Result<u64> {
+    let work_dir = &reserved_folder(req, work_dir);
     let budget = remaining_temp_budget(library, req, work_dir).await?;
     if budget == u64::MAX {
         return Ok(budget);
     }
     Ok(budget.saturating_sub(dir_size(work_dir).await))
+}
+
+/// The folder whose scratch reservation covers `dir`: the acquire's work
+/// directory for a folder inside it (a further copy's, a library's copy),
+/// which has no reservation of its own, and `dir` itself otherwise.
+fn reserved_folder(req: &AcquireRequest, dir: &Path) -> PathBuf {
+    let root = acquire_work_dir(&req.cache_dir, status_key(req));
+    if dir.starts_with(&root) {
+        root
+    } else {
+        dir.to_path_buf()
+    }
 }
 
 /// Whether `work_dir` lies under a directory [`scratch_usage`] counts.
@@ -4461,12 +4475,8 @@ async fn tagging_input(
     };
     // The reservation is the whole work directory's, also for a copy made in
     // a folder of its own inside it.
-    let root = acquire_work_dir(&req.cache_dir, status_key(req));
-    let work_dir = if work_dir.starts_with(&root) {
-        root.as_path()
-    } else {
-        work_dir
-    };
+    let work_dir = reserved_folder(req, work_dir);
+    let work_dir = work_dir.as_path();
     // Room that cannot be read is treated as room there is: the stage's own
     // check then decides.
     if remaining_for_new_file(library, req, work_dir)
@@ -7708,6 +7718,32 @@ pub(crate) mod tests {
                 .unwrap(),
             10
         );
+    }
+
+    #[tokio::test]
+    async fn a_folder_inside_the_work_dir_shares_its_reservation() {
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path();
+        let job_id = job_id(&store).await;
+        let req = dummy_req(cache, Some(job_id), Some(100));
+        let work_dir = acquire_work_dir(cache, status_key(&req));
+        let copy_dir = work_dir.join(LIBRARY_COPY_DIR);
+        tokio::fs::create_dir_all(&copy_dir).await.unwrap();
+        tokio::fs::write(work_dir.join("fetched.mp3"), vec![0u8; 30])
+            .await
+            .unwrap();
+        tokio::fs::write(copy_dir.join("000.flac"), vec![0u8; 40])
+            .await
+            .unwrap();
+        enforce_work_dir_quota(&store, &req, &work_dir)
+            .await
+            .unwrap();
+
+        // The 70 bytes held count once, whichever folder the file goes to.
+        for dir in [&work_dir, &copy_dir] {
+            assert_eq!(remaining_for_new_file(&store, &req, dir).await.unwrap(), 30);
+        }
     }
 
     #[tokio::test]
