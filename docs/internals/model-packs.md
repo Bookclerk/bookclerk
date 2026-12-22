@@ -19,10 +19,12 @@ numbers for each of about 256,000 tokens. bekko-a8m's published file is
 130 MB, of which the transformer is 31 MB.
 
 The table is taken out of the graph and stored as **row packs**, files of
-token rows that the plugin looks up itself:
+token rows that the plugin looks up itself. It reads a row from disk when
+a text needs it, so the table takes disk space but almost no memory
+([below](#rows-stay-on-disk)):
 
-- the **base rows** are loaded for every text;
-- a **language row pack** adds the rows of one language, and is loaded
+- the **base rows** hold the tokens every text may need;
+- a **language row pack** adds the rows of one language, and is used
   only when it is on disk.
 
 The packs published today put every token's row in the base rows and have
@@ -38,7 +40,7 @@ changes. At run time the plugin:
 
 1. tokenizes the text with the full vocabulary, so token ids are the
    published model's own;
-2. looks up each token's row in the loaded row packs;
+2. reads each token's row from the row packs on disk;
 3. passes the rows as the table inputs, one row per token in order, and
    `input_ids` as `0, 1, 2, …`, so the graph's own lookup picks row *n*
    for token *n*;
@@ -94,16 +96,38 @@ A row pack is one little-endian file:
 | 4 × `count` | token ids, strictly ascending |
 | `row_bytes` × `count` | rows, in the order of the ids |
 
-One row is the token's row of every table, concatenated. The reader
-checks the whole layout once; after that a lookup is a binary search.
+One row is the token's row of every table, concatenated.
+
+### Rows stay on disk
+
+A text uses a few hundred of a pack's 256,000 rows. When the plugin loads
+a model it checks each row pack's SHA-256, reading the file in pieces, then
+its layout, and keeps only the token ids in memory (4 bytes a token). For
+each token of a text it finds the id by binary search and reads that one
+row from the file.
+
+- The file stays open while the model is loaded, and the rows come from
+  the file that was checked even when another takes its name. The host
+  replaces a model by moving a directory into place, never by writing
+  into a file. Do the same when placing a model by hand: sleep or stop
+  the plugin before changing a file in place.
+- A row that cannot be read fails the request. It never becomes a wrong
+  vector.
+- On Windows a directory with an open file cannot be moved. A new version
+  of the model in use then waits: the host keeps the finished download and
+  tries again after a minute, then less often, and succeeds once the plugin
+  sleeps.
+
+[Measured below](#what-reading-rows-from-disk-saves), this saves 93 MiB for
+bekko-a8m and gives the same vectors.
 
 ### Revision
 
 Vectors made by different models, or by the same model with different
-languages loaded, are never compared. The plugin reports a **revision**
+languages present, are never compared. The plugin reports a **revision**
 with every reply: the first 32 hexadecimal characters of a SHA-256 over
 the digest of `model.json` and the sorted language tags whose row packs
-are loaded. The host stores it with each vector.
+are on disk. The host stores it with each vector.
 
 ## What the plugin does
 
@@ -111,17 +135,17 @@ are loaded. The host stores it with each vector.
   reads only that file, so it is cheap.
 - **`run`** loads the model on first use: it checks every file against
   the size and SHA-256 in `model.json`, then starts one ONNX Runtime
-  session with one thread. A model stays in memory until the plugin
-  sleeps, and is loaded again when the files on disk give another
-  revision.
+  session with one thread. The graph and the tokenizer stay in memory
+  until the plugin sleeps, and are loaded again when the files on disk
+  give another revision.
 - **`health`** reports whether the ONNX Runtime library is beside the
   plugin, how many models are installed, and any directory it skipped.
 
 ### A token with no row
 
 A published pack has a row for every token, so this does not happen with
-one. With a pack split by language, a token with no row in the loaded
-packs is spelled with single-character pieces, which the base rows always
+one. With a pack split by language, a token with no row in the packs on
+disk is spelled with single-character pieces, which the base rows always
 hold. The vector is still returned, and the text's index is listed in the
 reply's `fallbacks`, so the caller knows the vector is weaker and can
 embed the text again once the language is added.
@@ -292,7 +316,7 @@ The plugin package carries its own `models.json`
       "summary": "Fast on any machine: about 30 ms per book description on one core.",
       "model_json": { "bytes": 6330, "sha256": "f826a998…" },
       "download_bytes": 140609206,
-      "memory_bytes": 230686720
+      "memory_bytes": 136314880
     }
   }
 }
@@ -303,7 +327,7 @@ The plugin package carries its own `models.json`
   fixes the whole model.
 - `download_bytes` and `memory_bytes` are what the picker shows.
   `memory_bytes` is the plugin's measured peak memory on the check texts
-  (210 MiB for bekko-a8m, 372 MiB for Harrier), rounded up.
+  (124 MiB for bekko-a8m, 287 MiB for Harrier), rounded up.
 - A test holds this file to the builder's pins
   (`scripts/model-packs/models.json`) and to the values of the plugin's
   `model` setting, so the three cannot drift apart.
@@ -377,9 +401,10 @@ as any host does, embeds the sample library with it, and ships the model
 under `/opt/bookclerk/models` and the vectors in the seeded library; a
 container copies the model into the plugin's data directory when it
 starts (`packaging/demo/bake-seed.sh` and `boot.sh`). Measured at a
-container's limits (a quarter of a CPU, 1 GiB), the plugin's code takes
-211 MiB at its peak, loads the model in about 1.4 s, and embeds a book
-description in about 0.25 s and a search query in about 0.1 s.
+container's limits (a quarter of a CPU, 1 GiB), the plugin's code loads
+the model in about 1.4 s, and embeds a book description in about 0.25 s
+and a search query in about 0.1 s. It took 211 MiB at its peak then; it
+needs about 93 MiB less since the rows stay on disk.
 
 A model takes 141 to 217 MB of the plugin's data directory, whose
 budget is 512 MiB by default. While a library changes from one model to
@@ -428,7 +453,7 @@ single characters went to the base rows (29,400 tokens, 11 MB).
 | Portuguese | 45,300 | 18 MB |
 | Japanese | 27,400 | 11 MB |
 
-Three results decided against it:
+These results decided against it:
 
 - **The packs overlap.** The seven packs add up to 151 MB but hold only
   146,000 different tokens (57 MB): languages written in Latin letters
@@ -443,8 +468,8 @@ Three results decided against it:
 - **The saving is small.** An English-only library would store about 85
   MB in place of 141 MB.
 
-Loading the whole vocabulary costs memory, not time. Peak memory for 200
-descriptions, model load included:
+Peak memory for 200 descriptions, model load included, measured when the
+plugin still held every loaded row in memory:
 
 | Rows loaded | Peak memory | Time | Texts that fell back |
 | --- | --- | --- | --- |
@@ -463,6 +488,48 @@ it as fast as the whole vocabulary does.
 With the whole vocabulary there is no language to choose, no text is
 embedded again when a language is added, and a vector never depends on
 which packs a node holds.
+
+**Better-built packs were measured later**, in December 2026, for both
+models: tokens from 1.14 million book descriptions in the seven languages
+(Open Library, and openBD for Japanese) as well as the Wikipedia articles
+(whose counts had their own thresholds: 1, 3 and 50 passages),
+with a pack shared by the six languages in Latin letters. The same 765
+descriptions were kept out of the counts. For an English-only library:
+
+| | Whole vocabulary | Every token seen once, one Latin pack | Tokens in 2 or more descriptions | Tokens in 20 or more |
+| --- | --- | --- | --- | --- |
+| bekko-a8m, stored | 140.6 MB | 116.7 MB | 104.3 MB | 83.6 MB |
+| bekko-a8m, descriptions with a missing token | 0% | 0.5% | 4.7% | 28.8% |
+| Harrier, stored | 217.3 MB | 179.3 MB | 170.3 MB | 155.0 MB |
+| Harrier, descriptions with a missing token | 0% | 0.5% | 3.9% | 22.4% |
+| Lowest similarity to the true vector, either model | 1.00 | 0.54 | 0.32 | 0.61 |
+
+The packs rarely miss a token only when they save little, and a text in a
+language the library did not choose is still weaker: every Japanese
+description missed a token without the Japanese pack. Since the rows stay
+on disk, a pack would save disk space and download only, not memory.
+
+### What reading rows from disk saves
+
+Peak resident memory of the plugin's code (its `embed` example) for the
+200 descriptions, model load included, one thread:
+
+| | Rows in memory | Rows read from disk |
+| --- | --- | --- |
+| bekko-a8m | 220 MiB | 127 MiB |
+| Harrier 270m (4-bit) | 385 MiB | 295 MiB |
+
+The vectors are the same to the last bit, and the time is the same within
+the spread between runs (about 7 to 9 s for bekko-a8m). Dropping the
+system's file cache three times a second during a run did not slow it
+beyond that spread either, on a virtual machine's disk; a spinning disk was
+not measured.
+
+Mapping the file into memory was measured too and saves little: 214 MiB
+for bekko-a8m, or 202 MiB with the rows ordered by language, where reading
+each row took 120 MiB in the same series. The system maps the pages around
+each one touched, so most of the file ends up resident. That is also why
+the rows need no particular order.
 
 ### In the test suite
 
