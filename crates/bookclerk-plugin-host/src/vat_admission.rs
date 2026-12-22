@@ -94,26 +94,41 @@ pub(crate) const DB_REQUEST_BYTES: usize = 64 * 1024 * 1024;
 /// open, so streams never keep other calls from running.
 pub(crate) const DB_STREAM_LANES: usize = 16;
 
-/// Bytes of host memory reckoned for each byte of a wide frame: the receive
-/// buffer (twice the frame while it grows), the decoded message, and the
-/// row's values as the decoder and its reader hold them.
+/// Bytes of host memory reckoned for each byte of a wide frame while it is
+/// read: the receive buffer (twice the frame while it grows), the decoded
+/// message, and the row's values as the decoder and its reader hold them.
 pub(crate) const DB_WIDE_FRAME_COPIES: usize = 8;
 
-/// Bytes the wide frames of one binding's open streams may be charged at
-/// once: what the widest frame costs under the smallest streamed budget an
-/// adapter may advertise
+/// Bytes of host memory reckoned for each byte of a wide frame once it is
+/// in: the buffer, which keeps its size, and the row until its reader is
+/// done with it.
+pub(crate) const DB_HELD_FRAME_COPIES: usize = 3;
+
+/// Most bytes one frame is charged: what the widest frame costs under the
+/// smallest streamed budget an adapter may advertise
 /// ([`bookclerk_plugin_abi::HOST_MIN_STREAMED_RESULT_BYTES`], 16 MiB and
-/// its framing).
-///
-/// A wider frame (one row past 18 MiB, under a larger budget) is charged the
-/// whole share, so it is read while no other wide frame of its binding is
-/// held rather than refused.
-pub(crate) const DB_BINDING_WIDE_FRAME_BYTES: usize = 146 * 1024 * 1024;
+/// its framing). A wider one (a row past 18 MiB, under a larger budget) is
+/// charged this much rather than refused.
+pub(crate) const DB_WIDE_FRAME_MAX_CHARGE: usize = 146 * 1024 * 1024;
+
+/// Bytes the wide frames of one binding's open streams may be charged at
+/// once: one of the widest being read while two streams hold theirs, so a
+/// plugin can read a stream of large rows inside its loop over another.
+pub(crate) const DB_BINDING_WIDE_FRAME_BYTES: usize = 256 * 1024 * 1024;
 
 /// Bytes the wide frames of all of a vat's open streams may be charged at
-/// once: two bindings' shares, so one binding holding its whole share never
-/// keeps another from reading its widest frame.
-pub(crate) const DB_WIDE_FRAME_BYTES: usize = 2 * DB_BINDING_WIDE_FRAME_BYTES;
+/// once: one binding's share and one more of the widest frames, so a binding
+/// holding its whole share never keeps another from reading.
+pub(crate) const DB_WIDE_FRAME_BYTES: usize =
+    DB_BINDING_WIDE_FRAME_BYTES + DB_WIDE_FRAME_MAX_CHARGE;
+
+/// Longest a stream waits for its wide frame's charge.
+///
+/// The streams that hold the budget may be waiting for this one: a plugin
+/// that reads it inside loops over them. Past this wait the read fails with
+/// `unavailable`, which names the cause, instead of standing still until
+/// the deadline.
+pub(crate) const DB_WIDE_FRAME_WAIT: Duration = Duration::from_secs(30);
 
 /// Numerator of the share of [`DB_CALL_LANES`], [`DB_CALL_QUEUE`],
 /// [`DB_REQUEST_BYTES`] and [`DB_STREAM_LANES`] one binding may hold.
@@ -252,46 +267,52 @@ pub(crate) struct StreamSlots {
     _permits: Vec<OwnedSemaphorePermit>,
     /// Where wide frames are charged.
     wide: Option<WideFrameBudget>,
-    /// The charge held for the widest frame so far.
+    /// Length of the widest frame charged so far.
+    widest: usize,
+    /// The charge held for the widest frame.
     held: WideFrameCharge,
 }
 
-/// Bytes charged for a stream's widest frame.
+/// Bytes charged for a stream's wide frames.
 #[derive(Default)]
 pub(crate) struct WideFrameCharge {
-    /// Bytes the permits stand for.
+    /// Bytes each permit stands for.
     bytes: usize,
     /// The permits of the binding's share and the vat's budget.
-    _permits: Vec<OwnedSemaphorePermit>,
+    permits: Vec<OwnedSemaphorePermit>,
 }
 
 /// A wait for a [`WideFrameCharge`].
 pub(crate) type WideFrameWait =
     Pin<Box<dyn Future<Output = Result<WideFrameCharge, PluginError>> + Send>>;
 
+/// What a frame of `len` bytes is charged at `copies` bytes for each.
+fn frame_charge(len: usize, copies: usize) -> usize {
+    len.saturating_mul(copies).min(DB_WIDE_FRAME_MAX_CHARGE)
+}
+
 impl StreamSlots {
     /// Starts charging a frame of `frame_len` bytes, before the rest of it
     /// is read.
     ///
-    /// A frame within one window is covered by the stream's slot. The charge
-    /// is for the stream's widest frame and stays until the stream ends,
-    /// because the buffers that held the frame keep their size. A smaller
-    /// charge is given up before the wait for a larger one, so two streams
-    /// that both widen never wait for each other.
+    /// A frame within one window is covered by the stream's slot. What the
+    /// stream holds from an earlier frame is given up before the wait, so
+    /// two streams that both read a wide frame never wait for each other.
     ///
     /// # Returns
     ///
     /// The wait to finish before reading on, whose result goes to
     /// [`Self::hold`], or `None` when nothing more need be charged. It fails
-    /// with `unavailable` once the vat has stopped.
+    /// with `unavailable` once the vat has stopped or after
+    /// [`DB_WIDE_FRAME_WAIT`].
     pub(crate) fn widen(&mut self, frame_len: u64) -> Option<WideFrameWait> {
         if frame_len <= u64::from(bookclerk_plugin_abi::DB_STREAM_WINDOW_BYTES) {
             return None;
         }
-        let bytes = usize::try_from(frame_len)
-            .unwrap_or(usize::MAX)
-            .saturating_mul(DB_WIDE_FRAME_COPIES)
-            .min(DB_BINDING_WIDE_FRAME_BYTES);
+        let len = usize::try_from(frame_len).unwrap_or(usize::MAX);
+        self.widest = self.widest.max(len);
+        let bytes = frame_charge(len, DB_WIDE_FRAME_COPIES)
+            .max(frame_charge(self.widest, DB_HELD_FRAME_COPIES));
         if bytes <= self.held.bytes {
             return None;
         }
@@ -300,18 +321,44 @@ impl StreamSlots {
         Some(Box::pin(async move {
             // The binding's share first, so a binding at its share holds
             // nothing of the vat's budget while it waits.
-            let binding = acquire(&budget.binding, bytes).await?;
-            let vat = acquire(&budget.vat, bytes).await?;
-            Ok(WideFrameCharge {
-                bytes,
-                _permits: vec![binding, vat],
-            })
+            let charge = async {
+                let binding = acquire(&budget.binding, bytes).await?;
+                let vat = acquire(&budget.vat, bytes).await?;
+                Ok(WideFrameCharge {
+                    bytes,
+                    permits: vec![binding, vat],
+                })
+            };
+            tokio::time::timeout(DB_WIDE_FRAME_WAIT, charge)
+                .await
+                .unwrap_or_else(|_| {
+                    Err(PluginError::unavailable(
+                        "other open streams hold too many large rows; finish or close them first",
+                    ))
+                })
         }))
     }
 
-    /// Keeps a finished charge until the stream ends or widens again.
+    /// Keeps a finished charge until the frame is in ([`Self::settle`]) or
+    /// the stream ends.
     pub(crate) fn hold(&mut self, charge: WideFrameCharge) {
         self.held = charge;
+    }
+
+    /// Lowers the charge to what the stream keeps of its widest frame once
+    /// no wide frame is being read.
+    ///
+    /// The frame's last bytes are decoded right after this, in the same
+    /// poll, so that short peak is not covered.
+    pub(crate) fn settle(&mut self) {
+        let keep = frame_charge(self.widest, DB_HELD_FRAME_COPIES);
+        let Some(excess) = self.held.bytes.checked_sub(keep).filter(|n| *n > 0) else {
+            return;
+        };
+        for permit in &mut self.held.permits {
+            drop(permit.split(excess));
+        }
+        self.held.bytes = keep;
     }
 }
 
@@ -322,6 +369,7 @@ impl Admission {
         StreamSlots {
             _permits: std::mem::take(&mut self.stream),
             wide: self.wide.take(),
+            widest: 0,
             held: WideFrameCharge::default(),
         }
     }

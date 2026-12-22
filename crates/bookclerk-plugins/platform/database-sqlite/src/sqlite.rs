@@ -71,8 +71,9 @@ struct SqliteState {
 /// transaction, so no statement may run in it and nothing may commit it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TxnFault {
-    /// `ROLLBACK TO SAVEPOINT` failed: the outer transaction still holds the
-    /// savepoint's writes and can only be rolled back as a whole.
+    /// `ROLLBACK TO SAVEPOINT` failed, so the outer transaction still holds
+    /// the savepoint's writes, or a nested level never got its savepoint.
+    /// Either way it can only be rolled back as a whole.
     SavepointKept,
     /// The outer `ROLLBACK` failed: the transaction is still open and
     /// belongs to no caller. The next use of the writer rolls it back first.
@@ -149,27 +150,38 @@ impl SqliteState {
 
     /// Starts `BEGIN IMMEDIATE` or a numbered savepoint; increments `txn_depth`.
     ///
+    /// A savepoint level opens even when this fails, because the caller holds
+    /// a nested transaction either way and will end it: that end must not be
+    /// taken for the outer transaction's. The whole transaction is then only
+    /// good for a rollback ([`TxnFault::SavepointKept`]).
+    ///
     /// # Errors
     ///
     /// Returns a rusqlite error when the writer is not [`Self::ready`] or the
     /// engine rejects `BEGIN` or `SAVEPOINT`.
     fn begin(&mut self) -> rusqlite::Result<()> {
-        self.ready()?;
-        if self.txn_depth == 0 {
-            // Depth can be 0 while SQLite still has a transaction open when a
-            // previous attempt ended without COMMIT/ROLLBACK (a dropped BEGIN
-            // whose cleanup flag was already clear). The next BEGIN would fail
-            // immediately with "cannot start a transaction within a transaction",
-            // which redeem maps to HTTP 400. That work was not committed; roll
-            // it back and start clean.
-            if !self.conn.is_autocommit() {
-                self.rollback_root()?;
+        if self.txn_depth > 0 && !self.closed {
+            let opened = self.ready().and_then(|()| {
+                self.conn
+                    .execute_batch(&format!("SAVEPOINT sp_{}", self.txn_depth))
+            });
+            self.txn_depth += 1;
+            if opened.is_err() {
+                self.fault.get_or_insert(TxnFault::SavepointKept);
             }
-            self.conn.execute_batch("BEGIN IMMEDIATE")?;
-        } else {
-            self.conn
-                .execute_batch(&format!("SAVEPOINT sp_{}", self.txn_depth))?;
+            return opened;
         }
+        self.ready()?;
+        // Depth can be 0 while SQLite still has a transaction open when a
+        // previous attempt ended without COMMIT/ROLLBACK (a dropped BEGIN
+        // whose cleanup flag was already clear). The next BEGIN would fail
+        // immediately with "cannot start a transaction within a transaction",
+        // which redeem maps to HTTP 400. That work was not committed; roll
+        // it back and start clean.
+        if !self.conn.is_autocommit() {
+            self.rollback_root()?;
+        }
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
         self.txn_depth += 1;
         Ok(())
     }
@@ -2749,6 +2761,19 @@ mod tests {
             .await
             .expect("the proxy cannot fail the call");
         assert!(bookclerk_db_exec::take_rollback_failure().is_some());
+        assert!(outer
+            .execute_unprepared("INSERT INTO t (id) VALUES (2)")
+            .await
+            .is_err());
+        // A nested transaction opened now fails, and ending it must not end
+        // the outer one: what runs next would be durable at once.
+        let nested = outer.begin().await.expect("the proxy cannot fail the call");
+        assert!(bookclerk_db_exec::take_txn_fault().is_some());
+        nested
+            .rollback()
+            .await
+            .expect("the proxy cannot fail the call");
+        assert!(!state.lock().expect("state").conn.is_autocommit());
         assert!(outer
             .execute_unprepared("INSERT INTO t (id) VALUES (2)")
             .await

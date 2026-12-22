@@ -273,6 +273,8 @@ pub struct ExecuteFrameMeter {
     filled: usize,
     /// Bytes of the current frame still to come after its header.
     left: u64,
+    /// Whole length of the current frame while `left` is not zero.
+    current: u64,
     /// A header was refused; nothing after it is a frame.
     stopped: bool,
 }
@@ -286,8 +288,16 @@ impl ExecuteFrameMeter {
             header: [0; FRAME_HEADER_BYTES],
             filled: 0,
             left: 0,
+            current: 0,
             stopped: false,
         }
+    }
+
+    /// Whole length of the frame whose header has arrived and whose end has
+    /// not, or `None` between frames.
+    #[must_use]
+    pub fn open_frame(&self) -> Option<u64> {
+        (self.left > 0).then_some(self.current)
     }
 
     /// Follows the next bytes of the stream.
@@ -320,6 +330,7 @@ impl ExecuteFrameMeter {
             match frame_len(self.header) {
                 Some(len) if len <= self.ceiling => {
                     self.left = len.saturating_sub(8);
+                    self.current = len;
                     widest = widest.max(Some(len));
                 }
                 Some(_) | None => self.stopped = true,

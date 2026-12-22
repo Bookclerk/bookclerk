@@ -17,7 +17,10 @@ use bookclerk_plugin_abi::{
 use tokio::io::{AsyncRead, ReadBuf};
 
 use super::DbStream;
-use crate::vat_admission::{Ingress, StreamSlots, VatAdmission};
+use crate::vat_admission::{
+    Ingress, StreamSlots, VatAdmission, DB_BINDING_WIDE_FRAME_BYTES, DB_WIDE_FRAME_COPIES,
+    DB_WIDE_FRAME_MAX_CHARGE,
+};
 
 /// A flag that never rises.
 static UNSET: AtomicBool = AtomicBool::new(false);
@@ -112,16 +115,21 @@ async fn open(
     (stream, read, cancel)
 }
 
-/// Slots holding the library's whole wide-frame share.
-async fn hold_share(admission: &VatAdmission) -> StreamSlots {
-    let mut held = slots(admission).await;
-    let charge = held
-        .widen(u64::MAX)
-        .expect("charged")
-        .await
-        .expect("the share is free");
-    held.hold(charge);
-    held
+/// Slots of two streams that hold the library's whole wide-frame share.
+async fn hold_share(admission: &VatAdmission) -> Vec<StreamSlots> {
+    let rest = (DB_BINDING_WIDE_FRAME_BYTES - DB_WIDE_FRAME_MAX_CHARGE) / DB_WIDE_FRAME_COPIES;
+    let mut all = Vec::new();
+    for len in [u64::MAX, u64::try_from(rest).unwrap()] {
+        let mut held = slots(admission).await;
+        let charge = held
+            .widen(len)
+            .expect("charged")
+            .await
+            .expect("the share is free");
+        held.hold(charge);
+        all.push(held);
+    }
+    all
 }
 
 #[tokio::test]
@@ -150,6 +158,31 @@ async fn a_wide_frame_is_pulled_only_once_its_charge_is_held() {
         .expect("reply");
     assert_eq!(got.statements, reply.statements);
     assert!(admission.is_idle(), "a finished stream frees its charge");
+}
+
+/// A plugin may read one stream of large rows inside its loop over another:
+/// the outer one, stopped between its rows, keeps too little to block it.
+#[tokio::test]
+async fn a_stream_read_inside_the_loop_over_another_is_not_blocked() {
+    let admission = VatAdmission::new();
+    // About 17 MiB a row, so two charges for reading one do not fit.
+    let reply = wide_reply(175);
+    let (outer, _, _) = open(&admission, &reply).await;
+    let mut outer = outer.frames();
+    loop {
+        match outer.next().await.expect("a row").expect("frame") {
+            bookclerk_plugin_abi::ExecuteStreamFrame::Rows(_) => break,
+            _ => continue,
+        }
+    }
+    let (inner, _, _) = open(&admission, &reply).await;
+    let got = tokio::time::timeout(Duration::from_secs(20), inner.collect())
+        .await
+        .expect("the inner stream runs while the outer one holds a row")
+        .expect("reply");
+    assert_eq!(got.statements, reply.statements);
+    drop(outer);
+    assert!(admission.is_idle());
 }
 
 #[tokio::test]

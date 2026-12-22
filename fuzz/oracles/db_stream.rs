@@ -25,7 +25,7 @@
 //! - the frame meter (`ExecuteFrameMeter`, what the host charges a wide
 //!   frame's memory by) fed the same chunks reports the widest frame's
 //!   length exactly, as a walk over the frame headers finds it, and before
-//!   the frame's last chunk is in.
+//!   the frame's last chunk is in, and names the frame still arriving.
 
 use bookclerk_plugin_abi::{
     decode_execute_stream, encode_execute_stream, encode_execute_stream_error, DbCapabilities,
@@ -276,6 +276,11 @@ fn check_meter(stream: &[u8], limits: ExecuteStreamLimits, chunk: usize) {
             .map(|(_, len)| u64::try_from(*len).unwrap_or(u64::MAX))
             .max();
         assert_eq!(widest, expected, "widest frame after {fed} bytes");
+        let open = frames
+            .iter()
+            .find(|(header_end, len)| *header_end <= fed && header_end - 8 + len > fed)
+            .map(|(_, len)| u64::try_from(*len).unwrap_or(u64::MAX));
+        assert_eq!(meter.open_frame(), open, "open frame after {fed} bytes");
     }
 }
 

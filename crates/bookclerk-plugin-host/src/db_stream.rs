@@ -13,7 +13,9 @@
 //! value) is charged to the vat's wide-frame budget as soon as its header
 //! arrives, and the rest of it is pulled only once the charge is held, so
 //! streams of large values wait for one another instead of adding up in host
-//! memory. Its life is bounded by the request's deadline, the
+//! memory. Once the frame is in, the stream keeps only what its row still
+//! takes, so a plugin can read one such stream inside its loop over
+//! another. Its life is bounded by the request's deadline, the
 //! caller's cancel flag and the session's authority fence: past any of them
 //! a read fails, a pending one included, and the source is dropped, which
 //! cancels the guest's producer through the released `ByteSource`. A request
@@ -28,6 +30,7 @@ use std::task::{Context, Poll};
 
 use bookclerk_plugin_abi::{
     ExecuteFrameMeter, ExecuteFrames, ExecuteStream, ExecuteStreamBody, ExecuteStreamLimits,
+    DB_STREAM_WINDOW_BYTES,
 };
 use tokio::io::{AsyncRead, ReadBuf};
 
@@ -167,6 +170,17 @@ fn now_unix_ms() -> u64 {
 const FLAG_RECHECK: std::time::Duration = std::time::Duration::from_millis(20);
 
 impl Bounded {
+    /// Lowers the charge once the wide frame it was taken for is in.
+    fn settle(&mut self) {
+        let reading_wide = self
+            .meter
+            .open_frame()
+            .is_some_and(|len| len > u64::from(DB_STREAM_WINDOW_BYTES));
+        if self.widening.is_none() && !reading_wide {
+            self.slots.settle();
+        }
+    }
+
     /// Stays pending, but wakes the read again within [`FLAG_RECHECK`] so
     /// it looks at the flags and the deadline.
     fn pending(&mut self, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
@@ -212,6 +226,7 @@ impl AsyncRead for Bounded {
                 Poll::Ready(Ok(charge)) => {
                     self.widening = None;
                     self.slots.hold(charge);
+                    self.settle();
                 }
                 Poll::Ready(Err(err)) => {
                     self.widening = None;
@@ -230,6 +245,7 @@ impl AsyncRead for Bounded {
                 if let Some(frame_len) = self.meter.push(read) {
                     self.widening = self.slots.widen(frame_len);
                 }
+                self.settle();
                 Poll::Ready(result)
             }
         }

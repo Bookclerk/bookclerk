@@ -3481,11 +3481,11 @@ an adapter must not assume one call ends before the next begins.
   - A stream's slot covers frames up to its 256 KiB window. A wider frame
     (one row with several large values, which is never split) is charged
     8 bytes of host memory for each of its own, as soon as its header
-    arrives and before the rest is pulled. One binding's open streams may
-    hold 146 MiB of such charges and a guest's 292 MiB; past that a stream
-    waits, under its own deadline, until another one ends. A frame that
-    costs more than the whole share takes the share rather than being
-    refused.
+    arrives and before the rest is pulled, and 3 bytes once it is in, until
+    the stream ends. A frame is charged at most 146 MiB. One binding's open
+    streams may hold 256 MiB of such charges and a guest's 402 MiB. Past
+    that a stream waits for others to end, for up to 30 seconds or its own
+    deadline, then fails with `unavailable`.
   - `executeOnHandle` has 8 lanes, 256 waiting places and 16 MiB of
     request bytes of its own, and `openReadView` 4 lanes and 64 waiting
     places more (shared with `openSnapshot` and `beginTransaction`), so

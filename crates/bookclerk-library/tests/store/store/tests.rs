@@ -5420,6 +5420,59 @@ async fn deliveries_with_checkpoints_near_the_cap_are_claimed_under_every_profil
     }
 }
 
+/// A claim commits before its row is read back. When that read keeps
+/// failing, the lease is given back, so the delivery is not stuck in
+/// `running` with nobody to run it.
+#[tokio::test]
+async fn a_claim_that_cannot_be_read_back_is_released() {
+    use sea_orm::{ConnectionTrait as _, Statement};
+    let kit = crate::test_support::sqlite::memory(crate::test_support::Profile::ALL[0]).await;
+    let store = kit.store();
+    let created = persist_outbox_event(
+        store,
+        outbox_spec(
+            "book_acquired",
+            "book_acquired:unreadable",
+            r#"{"titleId":"unreadable"}"#,
+        ),
+    )
+    .await
+    .unwrap();
+    let id = expect_created(created);
+    store
+        .dispatch_event_deliveries(&id, &[EventSubscriber::plugin("echo")], &id)
+        .await
+        .unwrap();
+    // The claim itself makes its row undecodable.
+    store
+        .db()
+        .execute_unprepared(
+            "CREATE TRIGGER unreadable AFTER UPDATE OF state ON event_deliveries \
+             WHEN NEW.state = 'running' BEGIN \
+             UPDATE event_deliveries SET max_attempts = 'x' WHERE id = NEW.id; END",
+        )
+        .await
+        .unwrap();
+    let claim = store
+        .lease_next_event_delivery("worker", 60, "op-unreadable", &["echo".to_string()], 16, "")
+        .await;
+    assert!(claim.is_err(), "the row cannot be decoded: {claim:?}");
+    let row = store
+        .db()
+        .query_one_raw(Statement::from_string(
+            store.db().get_database_backend(),
+            "SELECT state, lease_owner FROM event_deliveries",
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.try_get::<String>("", "state").unwrap(), "pending");
+    assert_eq!(
+        row.try_get::<Option<String>>("", "lease_owner").unwrap(),
+        None
+    );
+}
+
 async fn reclaim_expired_resume_restores(store: &LibraryStore) {
     let created = persist_outbox_event(
         store,
