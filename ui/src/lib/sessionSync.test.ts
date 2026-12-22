@@ -51,8 +51,8 @@ describe("session changes across tabs", () => {
     first.sync.onSessionChange(own);
     const stop = second.sync.onSessionChange((change) => heard.push(change));
 
-    await first.api.signOut("member");
-    await first.api.signOut("operator");
+    await first.api.signOut();
+    await first.api.portalLogout();
     await first.api.startImpersonate(7);
     await first.api.stopImpersonate();
     expect(heard).toEqual(["identity", "identity", "identity", "identity"]);
@@ -76,7 +76,7 @@ describe("session changes across tabs", () => {
     const heard = vi.fn();
     second.sync.onSessionChange(heard);
     await expect(first.api.logout()).rejects.toThrow();
-    await first.api.portalLogout();
+    await expect(first.api.portalLogout()).rejects.toThrow();
     await expect(first.api.startImpersonate(7)).rejects.toThrow();
     await expect(first.api.elevate("")).rejects.toThrow();
     expect(heard).not.toHaveBeenCalled();

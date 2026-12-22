@@ -19,7 +19,6 @@ import {
   setFollow,
   signOut,
   wishForSeries,
-  type AuthRole,
   type EntityKind,
   type EntityStoreText,
   type Follow,
@@ -283,13 +282,11 @@ function EntityLinkButton({ route, children }: { route: EntityRoute; children: R
 export function EntityPage({
   route,
   nav,
-  role,
   onLogout,
   library,
 }: {
   route: EntityRoute;
   nav: AppNavProps;
-  role?: AuthRole;
   onLogout: () => void;
   library: LibraryActions;
 }) {
@@ -439,7 +436,7 @@ export function EntityPage({
   );
 
   async function onSignOut() {
-    await signOut(role);
+    await signOut();
     onLogout();
   }
 

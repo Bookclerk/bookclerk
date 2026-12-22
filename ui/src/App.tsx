@@ -501,7 +501,7 @@ export default function App() {
   if (needsSecondFactorEnrollment(session)) {
     return (
       <PageSuspense>
-        <MfaEnrollDialog role={session.role} onEnrolled={refreshSession} onLoggedOut={onLogout} />
+        <MfaEnrollDialog onEnrolled={refreshSession} onLoggedOut={onLogout} />
       </PageSuspense>
     );
   }
@@ -511,7 +511,8 @@ export default function App() {
       <PageSuspense>
         <JoinApprovePage
           onSignOut={async () => {
-            await logout().catch(() => undefined);
+            // A failure reaches the page, which says so and stays signed in.
+            await logout();
             onLogout();
           }}
         />
@@ -609,9 +610,9 @@ export default function App() {
   if (view === "accounts") {
     page = <AccountsPage onLogout={onLogout} nav={nav} role={role} />;
   } else if (view === "wishlist") {
-    page = <WishlistPage onLogout={onLogout} nav={nav} role={role} />;
+    page = <WishlistPage onLogout={onLogout} nav={nav} />;
   } else if (view === "taste") {
-    page = <TastePage onLogout={onLogout} nav={nav} role={role} />;
+    page = <TastePage onLogout={onLogout} nav={nav} />;
   } else if (view === "settings") {
     page = (
       <SettingsPage
@@ -630,14 +631,13 @@ export default function App() {
       <DiscoverPage
         onLogout={onLogout}
         nav={nav}
-        role={role}
         library={{ canAcquire, canListen: canListenAs(role, session.elevated) }}
       />
     );
   } else if (view === "status" && showStatusNav(role, session.administers_nodes)) {
-    page = <StatusPage onLogout={onLogout} nav={nav} role={role} />;
+    page = <StatusPage onLogout={onLogout} nav={nav} />;
   } else if (view === "observability" && showObservabilityNav(role)) {
-    page = <ObservabilityPage onLogout={onLogout} nav={nav} role={role} />;
+    page = <ObservabilityPage onLogout={onLogout} nav={nav} />;
   }
   if (entity) {
     // A new identity (sign-in or impersonation) reads the page afresh.
@@ -647,7 +647,6 @@ export default function App() {
         route={entity}
         onLogout={onLogout}
         nav={nav}
-        role={role}
         library={{ canAcquire, canListen: canListenAs(role, session.elevated) }}
       />
     );

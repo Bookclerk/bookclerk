@@ -1796,6 +1796,88 @@ async fn ending_impersonation_gives_an_elevated_owner_their_session_back() {
     assert_eq!(body["user"]["id"], owner_id);
 }
 
+/// Signing out while impersonating ends the impersonator's session as well as
+/// the impersonated one, so neither cookie works if the browser keeps it.
+#[tokio::test]
+async fn signing_out_while_impersonating_ends_both_sessions() {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    let (state, app, library) = phase2_harness("op-token-phase2").await;
+    let op_cookie = super::operator_session_cookie(&state).await;
+    let member_id = library
+        .get_portal_identity("test", "member-ext")
+        .await
+        .unwrap()
+        .unwrap()
+        .user_id
+        .expect("bridged");
+    let send = |method: &str, uri: &str, cookies: &str, body: String| {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::COOKIE, cookies)
+            .body(Body::from(body))
+            .unwrap()
+    };
+
+    let started = app
+        .clone()
+        .oneshot(send(
+            "POST",
+            "/api/auth/impersonate",
+            &op_cookie,
+            format!(r#"{{"user_id":{member_id}}}"#),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(started.status(), StatusCode::OK);
+    let member_portal = cookie_from_set_cookie(
+        started
+            .headers()
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+    );
+
+    let out = app
+        .clone()
+        .oneshot(send(
+            "POST",
+            "/api/auth/logout",
+            &format!("{op_cookie}; {member_portal}"),
+            String::from("{}"),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(out.status(), StatusCode::OK);
+    let cleared: Vec<String> = out
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|value| cookie_from_set_cookie(value.to_str().unwrap()))
+        .collect();
+    assert_eq!(
+        cleared,
+        [
+            format!("{SESSION_COOKIE}="),
+            format!("{PORTAL_SESSION_COOKIE}=")
+        ]
+    );
+
+    for cookie in [op_cookie, member_portal] {
+        let me = app
+            .clone()
+            .oneshot(send("GET", "/api/auth/me", &cookie, String::new()))
+            .await
+            .unwrap();
+        assert_eq!(me.status(), StatusCode::UNAUTHORIZED);
+    }
+}
+
 #[tokio::test]
 async fn impersonating_owner_or_admin_keeps_their_settings_apis() {
     use axum::body::Body;

@@ -24,7 +24,6 @@ import {
   fetchWishlist,
   removeWishlistItem,
   signOut,
-  type AuthRole,
   type GlobalQueueEntry,
   type TitleRequest,
 } from "@/lib/api";
@@ -38,17 +37,9 @@ import { useLoadOn } from "@/lib/hooks";
 /**
  * Wishlist view — personal wishes and the global request queue.
  *
- * @param props - Logout handler, nav props, and optional session role.
+ * @param props - Logout handler and nav props.
  */
-export function WishlistPage({
-  onLogout,
-  nav,
-  role,
-}: {
-  onLogout: () => void;
-  nav: AppNavProps;
-  role?: AuthRole;
-}) {
+export function WishlistPage({ onLogout, nav }: { onLogout: () => void; nav: AppNavProps }) {
   const [mine, setMine] = useState<TitleRequest[]>([]);
   const [mineTitles, setMineTitles] = useState<CatalogTitle[]>([]);
   const [queue, setQueue] = useState<GlobalQueueEntry[]>([]);
@@ -195,7 +186,7 @@ export function WishlistPage({
   }
 
   async function onSignOut() {
-    await signOut(role);
+    await signOut();
     onLogout();
   }
 

@@ -1788,7 +1788,7 @@ for (const change of ["a sign-out", "an ended elevation"] as const) {
         const me = answer("signed-out", "GET", "/api/auth/me", null);
         await route.fulfill({ status: me?.status ?? 200, json: me?.json });
       });
-      await tab.route("**/api/portal/logout", async (route) => {
+      await tab.route("**/api/auth/logout", async (route) => {
         signedOut = true;
         await route.fulfill({ json: { ok: true } });
       });
@@ -1810,6 +1810,28 @@ for (const change of ["a sign-out", "an ended elevation"] as const) {
     }
   });
 }
+
+test("a sign-out the library did not confirm keeps the page and says so", async ({
+  page,
+}, testInfo) => {
+  await serveSamples(page, "owner");
+  let up = false;
+  await page.route("**/api/auth/logout", (route) =>
+    up ? route.fulfill({ json: { ok: true } }) : route.fulfill({ status: 502, body: "" }),
+  );
+  await page.goto(APP_ORIGIN + "/wishlist");
+  const signOut = async (): Promise<void> => {
+    if (testInfo.project.name === "phone")
+      await page.getByRole("button", { name: "Open menu" }).click();
+    await page.getByRole("button", { name: "Sign out" }).click();
+  };
+  await signOut();
+  await expect(page.getByRole("alert")).toContainText("you may still be signed in");
+  await expect(page).toHaveURL(/\/wishlist$/);
+  up = true;
+  await signOut();
+  await expect(page.getByLabel("Password", { exact: true })).toBeVisible();
+});
 
 test("an older session check cannot undo a newer elevation change", async ({ page }) => {
   await serveSamples(page, "owner");
