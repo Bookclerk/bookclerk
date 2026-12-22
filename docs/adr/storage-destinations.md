@@ -1,6 +1,7 @@
 # ADR: Storage destinations are plugin instances
 
-- **Status:** Accepted (decisions made with the maintainer on 2026-11-18)
+- **Status:** Accepted (decisions made with the maintainer on 2026-11-18).
+  Amended 2026-12-22: decision 6 lets a webhook row have the plugin answer
 - **Date:** 2026-11-18
 - **Related:** [Event delivery model](event-delivery-model.md),
   [Metadata claims and file sync](metadata-claims-and-file-sync.md),
@@ -90,6 +91,12 @@ signature rule the manifest declares. By default it stores a verified
 request, answers at once and wakes the guest to handle it, as it does for
 socket messages. Without an Internet address there is no webhook URL, and
 the plugin uses its fallback.
+
+(Amended 2026-12-22: a row may opt out of storing with `respond = true`,
+for senders that need the plugin's own answer. The host still checks the
+signature first, wakes the guest with the request, waits at most the row's
+response time and relays a bounded answer. Ed25519 joins HMAC-SHA256 as a
+signature rule.)
 
 ### 7. Cloud setup through the plugin
 

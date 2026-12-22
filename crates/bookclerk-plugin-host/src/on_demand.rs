@@ -194,6 +194,13 @@ impl Guest for crate::ExternalIntegration {
     async fn stop_guest(&self) -> std::result::Result<(), String> {
         Integration::stop(self).await.map_err(|err| err.to_string())
     }
+
+    async fn respond_webhook(
+        &self,
+        request: bookclerk_plugin_abi::WebhookRequest,
+    ) -> crate::Result<bookclerk_plugin_abi::WebhookResponse> {
+        self.session().respond_webhook(request).await
+    }
 }
 
 /// Lifecycle context shared between a proxy and its starter, so a guest
@@ -423,6 +430,13 @@ impl OnDemandStatus for OnDemandIntegration {
 
     fn idle_timeout(&self) -> Duration {
         self.activation.idle_timeout()
+    }
+
+    async fn respond_webhook(
+        &self,
+        request: bookclerk_plugin_abi::WebhookRequest,
+    ) -> crate::Result<bookclerk_plugin_abi::WebhookResponse> {
+        self.activation.respond_webhook(request).await
     }
 }
 

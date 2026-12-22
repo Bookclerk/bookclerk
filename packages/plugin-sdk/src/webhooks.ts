@@ -13,15 +13,18 @@ import {
   MAX_WEBHOOK_LEASE_ID_BYTES,
   MAX_WEBHOOK_NAME_BYTES,
   MAX_WEBHOOK_PULL_BATCH,
+  MAX_WEBHOOK_RESPONSE_BYTES,
   MAX_WEBHOOK_VISIBILITY_MS,
 } from "./abi.js";
 import type {
+  IncomingWebhookRequest,
   WebhookMessage,
   WebhookPullOptions,
   WebhookPullResult,
   WebhooksBinding,
 } from "./env.js";
 import { PluginError } from "./errors.js";
+import type { WebhookRequest, WebhookResponse } from "./generated.js";
 
 /** Operations of the `/webhooks/<op>` route. */
 export type WebhookOp = "url" | "pull" | "ack";
@@ -131,25 +134,76 @@ async function call(
 }
 
 /**
+ * Kept headers as a name-to-value record.
+ *
+ * @param wire - Wire header list.
+ * @returns The frozen record.
+ */
+function headersOf(wire: unknown): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (Array.isArray(wire)) {
+    for (const header of wire as Array<Record<string, unknown>>) {
+      if (header && typeof header.name === "string") {
+        headers[header.name] = String(header.value ?? "");
+      }
+    }
+  }
+  return Object.freeze(headers);
+}
+
+/**
+ * The author view of one request the plugin answers itself.
+ *
+ * @param wire - Wire `WebhookRequest`.
+ * @returns The argument of `webhookRequest`.
+ */
+export function incomingWebhookRequest(wire: Partial<WebhookRequest>): IncomingWebhookRequest {
+  return Object.freeze({
+    name: String(wire?.name ?? ""),
+    timestamp: new Date(Number(wire?.receivedAtUnixMs ?? 0) || 0),
+    deadline: new Date(Number(wire?.deadlineUnixMs ?? 0) || 0),
+    headers: headersOf(wire?.headers),
+    body: wire?.body instanceof Uint8Array ? wire.body : new Uint8Array(),
+  });
+}
+
+/**
+ * The wire answer for the `Response` an author returned: its status, body
+ * and `content-type`. Every other header is dropped, since the host sets the
+ * rest; the host checks the status and the type.
+ *
+ * @param response - What `webhookRequest` returned.
+ * @returns Wire `WebhookResponse`.
+ * @throws PluginError `invalid_params` when it is not a `Response`,
+ *   `payload_too_large` for a body over `MAX_WEBHOOK_RESPONSE_BYTES`.
+ */
+export async function webhookResponseOf(response: unknown): Promise<WebhookResponse> {
+  if (!(response instanceof Response)) {
+    throw PluginError.fromWire("invalid_params", "webhookRequest must return a Response");
+  }
+  const body = new Uint8Array(await response.arrayBuffer());
+  if (body.byteLength > MAX_WEBHOOK_RESPONSE_BYTES) {
+    throw PluginError.fromWire(
+      "payload_too_large",
+      `webhook response of ${body.byteLength} bytes exceeds ${MAX_WEBHOOK_RESPONSE_BYTES}`,
+    );
+  }
+  const contentType = response.headers.get("content-type");
+  return { status: response.status, ...(contentType ? { contentType } : {}), body };
+}
+
+/**
  * The author view of one stored request from the route's JSON.
  *
  * @param wire - One `deliveries` entry.
  * @returns The message.
  */
 function messageOf(wire: Record<string, unknown>): WebhookMessage {
-  const headers: Record<string, string> = {};
-  if (Array.isArray(wire.headers)) {
-    for (const header of wire.headers as Array<Record<string, unknown>>) {
-      if (header && typeof header.name === "string") {
-        headers[header.name] = String(header.value ?? "");
-      }
-    }
-  }
   return Object.freeze({
     leaseId: String(wire.leaseId ?? ""),
     timestamp: new Date(Number(wire.receivedAtUnixMs ?? 0) || 0),
     attempts: Number(wire.attempt ?? 0) || 0,
-    headers: Object.freeze(headers),
+    headers: headersOf(wire.headers),
     body: fromBase64(wire.body),
   });
 }

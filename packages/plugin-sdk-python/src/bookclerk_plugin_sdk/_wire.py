@@ -6824,6 +6824,56 @@ _socket_auto_response_codec = _Codec(0, 2, _write_socket_auto_response, _read_so
 """Wire codec for ``SocketAutoResponse`` (0 data words, 2 pointers)."""
 
 
+def _write_socket_frame_match(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "exact":
+        s.set_u16(0, 0)
+        _socket_frame_codec.write(s.init_struct(0, 1, 1), v["value"], caps)
+    elif kind == "json":
+        s.set_u16(0, 1)
+        s.set_text(0, v["value"])
+    else:
+        raise ValueError(f"unknown SocketFrameMatch union member: {kind}")
+
+
+def _read_socket_frame_match(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "exact", "value": _socket_frame_codec.read(s.get_struct(0, 1, 1), caps)}
+    elif disc == 1:
+        return {"kind": "json", "value": s.get_text(0)}
+    raise ValueError(f"unknown SocketFrameMatch union member: {disc}")
+
+
+_socket_frame_match_codec = _Codec(1, 1, _write_socket_frame_match, _read_socket_frame_match)
+"""Wire codec for ``SocketFrameMatch`` (1 data words, 1 pointers)."""
+
+
+def _write_socket_heartbeat(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("frame") is not None:
+        _socket_frame_codec.write(s.init_struct(0, 1, 1), v["frame"], caps)
+    s.set_u32(0, v["intervalMs"])
+    items = s.init_struct_list(1, len(v["acks"]), 1, 1)
+    for item, elem in zip(items, v["acks"], strict=True):
+        _socket_frame_match_codec.write(item, elem, caps)
+    items = s.init_struct_list(2, len(v["requests"]), 1, 1)
+    for item, elem in zip(items, v["requests"], strict=True):
+        _socket_frame_match_codec.write(item, elem, caps)
+
+
+def _read_socket_heartbeat(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "frame": _socket_frame_codec.read(s.get_struct(0, 1, 1), caps),
+        "intervalMs": s.get_u32(0),
+        "acks": [_socket_frame_match_codec.read(item, caps) for item in s.get_struct_list(1, 1, 1)],
+        "requests": [_socket_frame_match_codec.read(item, caps) for item in s.get_struct_list(2, 1, 1)],
+    }
+
+
+_socket_heartbeat_codec = _Codec(1, 3, _write_socket_heartbeat, _read_socket_heartbeat)
+"""Wire codec for ``SocketHeartbeat`` (1 data words, 3 pointers)."""
+
+
 def _write_socket_connect_request(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_text(0, v["url"])
     s.set_text_list(1, v["protocols"])
@@ -7400,6 +7450,77 @@ def _read_webhook_delivered(s: _StructReader, caps: _CapTable) -> Any:
 
 _webhook_delivered_codec = _Codec(1, 1, _write_webhook_delivered, _read_webhook_delivered)
 """Wire codec for ``WebhookDelivered`` (1 data words, 1 pointers)."""
+
+
+def _write_webhook_request(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["name"])
+    s.set_u64(0, v["receivedAtUnixMs"])
+    s.set_u64(1, v["deadlineUnixMs"])
+    items = s.init_struct_list(1, len(v["headers"]), 0, 2)
+    for item, elem in zip(items, v["headers"], strict=True):
+        _webhook_header_codec.write(item, elem, caps)
+    s.set_data(2, v["body"])
+
+
+def _read_webhook_request(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "name": s.get_text(0),
+        "receivedAtUnixMs": s.get_u64(0),
+        "deadlineUnixMs": s.get_u64(1),
+        "headers": [_webhook_header_codec.read(item, caps) for item in s.get_struct_list(1, 0, 2)],
+        "body": s.get_data(2),
+    }
+
+
+_webhook_request_codec = _Codec(2, 3, _write_webhook_request, _read_webhook_request)
+"""Wire codec for ``WebhookRequest`` (2 data words, 3 pointers)."""
+
+
+def _write_webhook_response(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_u16(0, v["status"])
+    if v.get("contentType") is not None:
+        s.set_text(0, v["contentType"])
+    s.set_data(1, v["body"])
+
+
+def _read_webhook_response(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "status": s.get_u16(0),
+        "body": s.get_data(1),
+    }
+    content_type = s.get_text(0)
+    if not (content_type == ""):
+        out["contentType"] = content_type
+    return out
+
+
+_webhook_response_codec = _Codec(1, 2, _write_webhook_response, _read_webhook_response)
+"""Wire codec for ``WebhookResponse`` (1 data words, 2 pointers)."""
+
+
+def _write_webhook_respond_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _webhook_response_codec.write(s.init_struct(0, 1, 2), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown WebhookRespondReply union member: {kind}")
+
+
+def _read_webhook_respond_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _webhook_response_codec.read(s.get_struct(0, 1, 2), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown WebhookRespondReply union member: {disc}")
+
+
+_webhook_respond_reply_codec = _Codec(1, 1, _write_webhook_respond_reply, _read_webhook_respond_reply)
+"""Wire codec for ``WebhookRespondReply`` (1 data words, 1 pointers)."""
 
 
 def _write_provision_grant(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -10734,6 +10855,38 @@ _sockets_list_results_codec = _Codec(0, 1, _write_sockets_list_results, _read_so
 """Wire codec for ``SocketsListResults`` (0 data words, 1 pointers)."""
 
 
+def _write_sockets_set_heartbeat_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["socket"])
+    if v.get("heartbeat") is not None:
+        _socket_heartbeat_codec.write(s.init_struct(1, 1, 3), v["heartbeat"], caps)
+
+
+def _read_sockets_set_heartbeat_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "socket": s.get_text(0),
+        "heartbeat": _socket_heartbeat_codec.read(s.get_struct(1, 1, 3), caps),
+    }
+
+
+_sockets_set_heartbeat_params_codec = _Codec(0, 2, _write_sockets_set_heartbeat_params, _read_sockets_set_heartbeat_params)
+"""Wire codec for ``SocketsSetHeartbeatParams`` (0 data words, 2 pointers)."""
+
+
+def _write_sockets_set_heartbeat_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _empty_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_sockets_set_heartbeat_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _empty_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_sockets_set_heartbeat_results_codec = _Codec(0, 1, _write_sockets_set_heartbeat_results, _read_sockets_set_heartbeat_results)
+"""Wire codec for ``SocketsSetHeartbeatResults`` (0 data words, 1 pointers)."""
+
+
 def _write_socket_handler_message_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("event") is not None:
         _socket_message_codec.write(s.init_struct(0, 0, 3), v["event"], caps)
@@ -11358,6 +11511,36 @@ def _read_webhook_handler_delivered_results(s: _StructReader, caps: _CapTable) -
 
 _webhook_handler_delivered_results_codec = _Codec(0, 1, _write_webhook_handler_delivered_results, _read_webhook_handler_delivered_results)
 """Wire codec for ``WebhookHandlerDeliveredResults`` (0 data words, 1 pointers)."""
+
+
+def _write_webhook_handler_respond_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("request") is not None:
+        _webhook_request_codec.write(s.init_struct(0, 2, 3), v["request"], caps)
+
+
+def _read_webhook_handler_respond_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "request": _webhook_request_codec.read(s.get_struct(0, 2, 3), caps),
+    }
+
+
+_webhook_handler_respond_params_codec = _Codec(0, 1, _write_webhook_handler_respond_params, _read_webhook_handler_respond_params)
+"""Wire codec for ``WebhookHandlerRespondParams`` (0 data words, 1 pointers)."""
+
+
+def _write_webhook_handler_respond_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _webhook_respond_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_webhook_handler_respond_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _webhook_respond_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_webhook_handler_respond_results_codec = _Codec(0, 1, _write_webhook_handler_respond_results, _read_webhook_handler_respond_results)
+"""Wire codec for ``WebhookHandlerRespondResults`` (0 data words, 1 pointers)."""
 
 
 def _write_content_source_login_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:

@@ -2,7 +2,7 @@
 //! (`bookclerk-plugin-abi`): every value a `read_*` codec accepts must come
 //! back equal after `write_*` and `read_*` again.
 //!
-//! The first input byte selects the root struct, the rest is the unpacked
+//! The first two input bytes (little-endian) select the root struct, the rest is the unpacked
 //! single-segment message, as in `abi_decode`. Bytes the decoder rejects are
 //! not findings; a decoded value that re-encodes differently, fails to
 //! re-decode, or compares unequal is a defect in a generated codec pair
@@ -20,9 +20,10 @@ fuzz_target!(|data: &[u8]| {
     if data.len() > MAX_INPUT_BYTES {
         return;
     }
-    let Some((&selector, bytes)) = data.split_first() else {
+    let Some((selector, bytes)) = data.split_first_chunk::<2>() else {
         return;
     };
+    let selector = u16::from_le_bytes(*selector);
     match roundtrip_any_message(selector % READ_ANY_COUNT, bytes) {
         Ok(()) | Err(RoundTripFailure::Rejected(_)) => {}
         Err(RoundTripFailure::Codec(why)) => panic!("selector {selector}: {why}"),

@@ -1224,6 +1224,13 @@ impl crate::activation::Guest for ExternalSource {
     fn guest_pid(&self) -> Option<u32> {
         self.session.guest_pid()
     }
+
+    async fn respond_webhook(
+        &self,
+        request: bookclerk_plugin_abi::WebhookRequest,
+    ) -> crate::Result<bookclerk_plugin_abi::WebhookResponse> {
+        self.session.respond_webhook(request).await
+    }
 }
 
 #[async_trait]

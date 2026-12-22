@@ -2,11 +2,12 @@
 //! `bookclerk-plugin-abi` corpus replay test
 //! (`docs/adr/untrusted-input-fuzzing.md`).
 //!
-//! The input is one host-brokered socket message. Byte 0 modulo 3 selects
+//! The input is one host-brokered socket message. Byte 0 modulo 4 selects
 //! the form: 0 is a socket URL (lossy UTF-8), 1 is a Cap'n Proto
-//! `SocketConnectRequest` a guest sends to `Sockets.connect`, and 2 is a
-//! Cap'n Proto `SocketMessage` delivered to a guest's `SocketHandler` (both
-//! unpacked, single segment). The invariants:
+//! `SocketConnectRequest` a guest sends to `Sockets.connect`, 2 is a
+//! Cap'n Proto `SocketMessage` delivered to a guest's `SocketHandler`, and 3
+//! is a Cap'n Proto `SocketHeartbeat` a guest sends to
+//! `Sockets.setHeartbeat` (all unpacked, single segment). The invariants:
 //!
 //! - parsing, decoding and validation never panic;
 //! - every URL [`parse_socket_url`] accepts is one a WHATWG URL parser (the
@@ -26,6 +27,11 @@
 //!   otherwise agrees with the frame size check;
 //! - [`auto_response_for`] answers exactly the frames equal (same kind, same
 //!   bytes) to a declared heartbeat request, with the first such pair;
+//! - [`check_socket_heartbeat`] accepts exactly the heartbeats inside the
+//!   restated bounds, and [`matches_heartbeat_frame`] agrees with a
+//!   restatement: an exact matcher takes the equal frame, a JSON matcher the
+//!   objects that merging its members into leaves unchanged, and neither
+//!   takes a frame over `MAX_SOCKET_AUTO_RESPONSE_BYTES`;
 //! - a delivery passes the id, frame and attachment checks exactly when the
 //!   restated bounds hold;
 //! - a Cap'n Proto value the RPC codec accepts survives `write` then `read`
@@ -33,14 +39,15 @@
 
 use bookclerk_plugin_abi::sockets::{
     auto_response_for, check_socket_attachment, check_socket_frame, check_socket_frame_for,
-    check_socket_id, parse_socket_url, validate_socket_connect, SocketScheme, SocketTarget,
+    check_socket_heartbeat, check_socket_id, matches_heartbeat_frame, parse_socket_url,
+    validate_socket_connect, SocketScheme, SocketTarget,
 };
 use bookclerk_plugin_abi::{
     roundtrip_socket_message, RoundTripFailure, SocketAutoResponse, SocketCodec,
-    SocketConnectRequest, SocketFrame, SocketWireMessage, MAX_SOCKET_ATTACHMENT_BYTES,
-    MAX_SOCKET_AUTO_RESPONSES, MAX_SOCKET_AUTO_RESPONSE_BYTES, MAX_SOCKET_FRAME_BYTES,
-    MAX_SOCKET_HEADERS, MAX_SOCKET_SERVER_NAME_BYTES, MAX_SOCKET_TRUST_ANCHORS,
-    MAX_SOCKET_TRUST_ANCHOR_BYTES, MAX_SOCKET_URL_BYTES,
+    SocketConnectRequest, SocketFrame, SocketFrameMatch, SocketHeartbeat, SocketWireMessage,
+    MAX_SOCKET_ATTACHMENT_BYTES, MAX_SOCKET_AUTO_RESPONSES, MAX_SOCKET_AUTO_RESPONSE_BYTES,
+    MAX_SOCKET_FRAME_BYTES, MAX_SOCKET_HEADERS, MAX_SOCKET_SERVER_NAME_BYTES,
+    MAX_SOCKET_TRUST_ANCHORS, MAX_SOCKET_TRUST_ANCHOR_BYTES, MAX_SOCKET_URL_BYTES,
 };
 
 /// Largest input worth parsing; a real connect request is under 64 KiB.
@@ -281,6 +288,88 @@ fn check_heartbeats(pairs: &[SocketAutoResponse]) {
     }
 }
 
+/// The members of a JSON object, or `None` for anything else.
+fn json_object(text: &str) -> Option<serde_json::Value> {
+    serde_json::from_str::<serde_json::Value>(text)
+        .ok()
+        .filter(serde_json::Value::is_object)
+}
+
+/// The matcher rules restated.
+fn matcher_ok(matcher: &SocketFrameMatch) -> bool {
+    let max = MAX_SOCKET_AUTO_RESPONSE_BYTES as usize;
+    match matcher {
+        SocketFrameMatch::Exact(frame) => (1..=max).contains(&frame_len(frame)),
+        SocketFrameMatch::Json(text) => {
+            text.len() <= max
+                && json_object(text)
+                    .and_then(|v| v.as_object().map(|o| !o.is_empty()))
+                    .unwrap_or(false)
+        }
+    }
+}
+
+/// Whether `frame` satisfies one accepted matcher, restated: a JSON object
+/// has every wanted member exactly when writing those members over it
+/// changes nothing.
+pub fn matcher_takes(matcher: &SocketFrameMatch, frame: &SocketFrame) -> bool {
+    if frame_len(frame) > MAX_SOCKET_AUTO_RESPONSE_BYTES as usize {
+        return false;
+    }
+    match (matcher, frame) {
+        (SocketFrameMatch::Exact(exact), _) => exact == frame,
+        (SocketFrameMatch::Json(wanted), SocketFrame::Text(text)) => {
+            let (Some(wanted), Some(got)) = (json_object(wanted), json_object(text)) else {
+                return false;
+            };
+            let mut merged = got.clone();
+            if let (Some(merged), Some(wanted)) = (merged.as_object_mut(), wanted.as_object()) {
+                for (name, value) in wanted {
+                    merged.insert(name.clone(), value.clone());
+                }
+            }
+            merged == got
+        }
+        (SocketFrameMatch::Json(_), SocketFrame::Binary(_)) => false,
+    }
+}
+
+/// Checks a decoded heartbeat against the restated rules, and its matchers
+/// against every frame it carries.
+pub fn check_heartbeat(heartbeat: &SocketHeartbeat) {
+    let expected = heartbeat.interval_ms == 0
+        || ((1_000..=3_600_000).contains(&heartbeat.interval_ms)
+            && (1..=MAX_SOCKET_AUTO_RESPONSE_BYTES as usize)
+                .contains(&frame_len(&heartbeat.frame))
+            && [&heartbeat.acks, &heartbeat.requests]
+                .iter()
+                .all(|list| list.len() <= 4 && list.iter().all(matcher_ok)));
+    assert_eq!(
+        check_socket_heartbeat(heartbeat).is_ok(),
+        expected,
+        "heartbeat rules on {heartbeat:?}"
+    );
+    if !expected || heartbeat.interval_ms == 0 {
+        return;
+    }
+    let mut probes = vec![heartbeat.frame.clone()];
+    for matcher in heartbeat.acks.iter().chain(&heartbeat.requests) {
+        probes.push(match matcher {
+            SocketFrameMatch::Exact(frame) => frame.clone(),
+            SocketFrameMatch::Json(text) => SocketFrame::Text(text.clone()),
+        });
+    }
+    for list in [&heartbeat.acks, &heartbeat.requests] {
+        for probe in &probes {
+            assert_eq!(
+                matches_heartbeat_frame(probe, list),
+                list.iter().any(|m| matcher_takes(m, probe)),
+                "{probe:?} against {list:?}"
+            );
+        }
+    }
+}
+
 /// Checks the delivery checks against restated bounds.
 fn check_delivery(socket: &str, frame: &SocketFrame, attachment: &[u8]) {
     let id_ok = !socket.is_empty()
@@ -318,7 +407,7 @@ pub fn check(data: &[u8]) {
     let Some((&selector, bytes)) = data.split_first() else {
         return;
     };
-    match selector % 3 {
+    match selector % 4 {
         0 => check_url(&String::from_utf8_lossy(bytes)),
         1 => match roundtrip_socket_message(SocketCodec::ConnectRequest, bytes) {
             Ok(SocketWireMessage::ConnectRequest(request)) => check_connect(&request),
@@ -326,11 +415,17 @@ pub fn check(data: &[u8]) {
             Err(RoundTripFailure::Codec(why)) => panic!("{why}"),
             Err(RoundTripFailure::Rejected(_)) => {}
         },
-        _ => match roundtrip_socket_message(SocketCodec::Message, bytes) {
+        2 => match roundtrip_socket_message(SocketCodec::Message, bytes) {
             Ok(SocketWireMessage::Message(event)) => {
                 check_delivery(&event.socket, &event.frame, &event.attachment);
             }
             Ok(other) => panic!("message codec returned {other:?}"),
+            Err(RoundTripFailure::Codec(why)) => panic!("{why}"),
+            Err(RoundTripFailure::Rejected(_)) => {}
+        },
+        _ => match roundtrip_socket_message(SocketCodec::Heartbeat, bytes) {
+            Ok(SocketWireMessage::Heartbeat(heartbeat)) => check_heartbeat(&heartbeat),
+            Ok(other) => panic!("heartbeat codec returned {other:?}"),
             Err(RoundTripFailure::Codec(why)) => panic!("{why}"),
             Err(RoundTripFailure::Rejected(_)) => {}
         },

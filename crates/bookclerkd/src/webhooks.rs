@@ -3,30 +3,32 @@
 //!
 //! The route is outside operator auth, CSRF and the session layers: the
 //! unguessable token in the path is the only credential, and a row with an
-//! `hmac-sha256` rule also needs a valid signature. The request checks run
+//! `hmac-sha256` or `ed25519` rule also needs a valid signature. The request
+//! checks run
 //! in `bookclerk_workerd::webhook_request` (re-exported by
 //! `bookclerk_plugin_host`), sans-IO, so the fuzzer and
 //! the unit tests drive the same code. A stored request waits in the
 //! library until the instance's guest pulls it through its `WEBHOOKS`
-//! binding.
+//! binding. A row with `respond = true` stores nothing: the guest is started
+//! when it sleeps and its own answer goes back to the sender.
 //!
 //! The route answers on a node that runs the instance; elsewhere it answers
 //! 503 so the sender retries.
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::extract::{Path, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use bookclerk_config::{Config, WebhooksExposure};
 use bookclerk_control_plane::{
     find_webhook, store_webhook_request, WebhookRequest, WebhookStoreOutcome, WebhookUrlToken,
 };
 use bookclerk_plugin_abi::webhooks::is_valid_webhook_name;
-use bookclerk_plugin_abi::WebhookDelivered;
+use bookclerk_plugin_abi::{WebhookDelivered, WebhookResponse};
 use bookclerk_plugin_host::webhook_request::{
     check_webhook_head, verify_webhook_request, WebhookRateLimiter, WebhookRefusal,
 };
@@ -202,10 +204,12 @@ fn take_rate(instance: &str, name: &str, rate: u32, now_ms: i64) -> Result<(), W
         .take(instance, name, rate, now_ms)
 }
 
-/// Stores one inbound webhook request for a plugin instance.
+/// Takes one inbound webhook request for a plugin instance.
 ///
 /// The token is the credential; a row with a signing rule also needs a
-/// valid signature. The reply body never says more than the status.
+/// valid signature. The request is stored for the plugin, or, for a row
+/// with `respond = true`, answered by the plugin itself. A refusal's body
+/// never says more than its status.
 #[utoipa::path(
     post,
     path = "/hooks/{token}/{name}",
@@ -215,13 +219,15 @@ fn take_rate(instance: &str, name: &str, rate: u32, now_ms: i64) -> Result<(), W
     ),
     request_body(content = crate::openapi::BinaryBody, description = "The request body, kept as sent, at most the row's `max_body_bytes`.", content_type = "*/*"),
     responses(
+        (status = 200, description = "The plugin's own answer, for a row with `respond = true`. The plugin picks any status from 200 to 299 or 400 to 599; its body is JSON, plain text or XML.", content_type = "*/*", body = crate::openapi::BinaryBody),
         (status = 204, description = "Stored; the plugin reads it on its next pull."),
         (status = 400, description = "A kept header repeats, is too long or holds a control character."),
-        (status = 401, description = "The signature is missing or does not match."),
+        (status = 401, description = "The signature is missing or does not match, or its timestamp is stale."),
         (status = 404, description = "The token or name matches no webhook."),
         (status = 413, description = "The body is larger than the row allows."),
         (status = 429, description = "The webhook is over its `rate_per_minute`."),
-        (status = 503, description = "The webhook cannot take requests now: webhooks are off, the signing secret is not set, this node does not run the instance, the library is unavailable, or the instance already holds its cap of waiting requests. Retry later."),
+        (status = 503, description = "The webhook cannot take requests now: webhooks are off, the signing key is not set, this node does not run the instance, the library is unavailable, the instance already holds its cap of waiting requests, or the plugin that should answer failed. Retry later."),
+        (status = 504, description = "The plugin did not answer within the row's `response_timeout_ms`."),
     ),
 )]
 pub async fn post_hook(
@@ -231,19 +237,59 @@ pub async fn post_hook(
     body: Body,
 ) -> Response {
     match accept(&state, &token, &name, &headers, body).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Accepted::Stored) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Accepted::Answered(response)) => plugin_response(response),
         Err(refusal) => refuse(refusal),
     }
 }
 
-/// Runs the route's checks in order and stores the request.
+/// What became of a request that passed the route's checks.
+enum Accepted {
+    /// Stored for the plugin to pull.
+    Stored,
+    /// Answered by the plugin.
+    Answered(WebhookResponse),
+}
+
+/// Policy sent with a plugin's answer. The route shares the library's
+/// origin, so a browser that opens one must not run or load anything.
+const ANSWER_CSP: HeaderValue = HeaderValue::from_static("sandbox; default-src 'none'");
+
+/// Builds the HTTP response of a plugin's answer, which
+/// [`check_webhook_response`](bookclerk_plugin_abi::webhooks::check_webhook_response)
+/// already passed. The plugin picks the status, the body and one of the
+/// allowed content types; every other header is the host's.
+fn plugin_response(answer: WebhookResponse) -> Response {
+    let Ok(status) = StatusCode::from_u16(answer.status) else {
+        return refuse(WebhookRefusal::Unavailable);
+    };
+    let mut response = (status, Body::from(answer.body)).into_response();
+    let headers = response.headers_mut();
+    if let Some(content_type) = answer.content_type {
+        let Ok(value) = HeaderValue::from_str(&content_type) else {
+            return refuse(WebhookRefusal::Unavailable);
+        };
+        headers.insert(header::CONTENT_TYPE, value);
+    }
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::CONTENT_SECURITY_POLICY, ANSWER_CSP);
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+/// Runs the route's checks in order, then stores the request or has the
+/// plugin answer it.
 async fn accept(
     state: &Arc<AppState>,
     token: &str,
     name: &str,
     headers: &HeaderMap,
     body: Body,
-) -> Result<(), WebhookRefusal> {
+) -> Result<Accepted, WebhookRefusal> {
+    let started = Instant::now();
     match state.config.read().await.plugins.webhooks {
         WebhooksExposure::Off => return Err(WebhookRefusal::Unavailable),
         WebhooksExposure::Auto => {}
@@ -282,8 +328,26 @@ async fn accept(
         .iter()
         .map(|(key, value)| (key.as_str().to_string(), value.as_bytes().to_vec()))
         .collect();
-    let secret = endpoint.secret.as_ref().map(|secret| secret.as_slice());
-    let kept = verify_webhook_request(row, secret, &pairs, &body)?;
+    let key = endpoint.key.as_ref().map(|key| key.as_slice());
+    let kept = verify_webhook_request(row, key, &pairs, &body, now_ms())?;
+    if row.respond {
+        // The sender's clock runs from when it sent the request.
+        let budget = Duration::from_millis(u64::from(row.response_timeout_ms));
+        let request = bookclerk_plugin_abi::WebhookRequest {
+            name: name.to_string(),
+            received_at_unix_ms: u64::try_from(now).unwrap_or(0),
+            deadline_unix_ms: u64::try_from(now)
+                .unwrap_or(0)
+                .saturating_add(u64::from(row.response_timeout_ms)),
+            headers: kept,
+            body: body.to_vec(),
+        };
+        return state
+            .deployment_runtime()
+            .respond_webhook(&instance, request, budget.saturating_sub(started.elapsed()))
+            .await
+            .map(Accepted::Answered);
+    }
     let request = WebhookRequest {
         headers: kept,
         body: body.to_vec(),
@@ -306,7 +370,7 @@ async fn accept(
                 },
             );
             crate::destination_sync::nudge_destination_sync();
-            Ok(())
+            Ok(Accepted::Stored)
         }
         WebhookStoreOutcome::Full => Err(WebhookRefusal::Unavailable),
     }

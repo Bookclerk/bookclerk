@@ -120,6 +120,7 @@ from ._abi import (  # noqa: E402  (re-export)
     MAX_WEBHOOK_LEASE_ID_BYTES,
     MAX_WEBHOOK_NAME_BYTES,
     MAX_WEBHOOK_PULL_BATCH,
+    MAX_WEBHOOK_RESPONSE_BYTES,
     MAX_WEBHOOK_VISIBILITY_MS,
     OBSERVABILITY_DATA_POINT_EVENT,
     PLUGIN_ERROR_CODES,
@@ -167,6 +168,7 @@ __all__ = [
     "EventMessage",
     "GuestDatabase",
     "HostWebSocket",
+    "IncomingWebhookRequest",
     "JobController",
     "Bucket",
     "DataPointValue",
@@ -225,9 +227,11 @@ __all__ = [
     "QueueMessage",
     "RemoteLibraryEntrypoint",
     "ScheduledController",
+    "SocketHeartbeat",
     "SocketsBinding",
     "StorageEntrypoint",
     "StorefrontEntrypoint",
+    "WebhookAnswer",
     "WebhookMessage",
     "WebhookPullResult",
     "WebhooksBinding",
@@ -1146,6 +1150,7 @@ _AUTHOR_DISPATCH_METHODS = (
     "bookclerkSocketMessage",
     "bookclerkSocketClosed",
     "bookclerkWebhookDelivered",
+    "bookclerkWebhookRequest",
     "bookclerkJob",
     "bookclerkDatabaseMigrations",
     "bookclerkShutdown",
@@ -2029,6 +2034,87 @@ def _route_frame(data: str | bytes | bytearray | memoryview) -> dict[str, str]:
     return {"binary": _b64(raw)} if raw is not None else {"text": data}  # type: ignore[dict-item]
 
 
+@dataclass(frozen=True)
+class SocketHeartbeat:
+    """A message the host sends on a timer while the guest sleeps.
+
+    A matcher in ``acks`` or ``requests`` is one exact message (``str`` or
+    bytes), or a ``dict``: it then matches a text message that is a JSON object
+    with every one of these members, each equal, whatever other members it has.
+    Only messages of at most 256 bytes are compared, and none of the matched
+    ones wakes the guest.
+
+    Attributes:
+        message: What the host sends at each beat.
+        interval_ms: Time between beats, ``MIN_SOCKET_HEARTBEAT_MS`` to
+            ``MAX_SOCKET_HEARTBEAT_MS``. The first beat goes out at a random
+            point of the first interval.
+        acks: Messages that acknowledge a beat, at most
+            ``MAX_SOCKET_HEARTBEAT_MATCHES``. When a beat is due and none
+            arrived since the last one, the host drops the connection without
+            a close message and ``web_socket_close`` gets code 1006. Empty
+            expects no acknowledgement.
+        requests: Messages by which the server asks for a beat at once, at
+            most ``MAX_SOCKET_HEARTBEAT_MATCHES``.
+    """
+
+    message: str | bytes
+    interval_ms: int
+    acks: Sequence[str | bytes | dict[str, Any]] = ()
+    requests: Sequence[str | bytes | dict[str, Any]] = ()
+
+
+def _route_match(match: Any) -> dict[str, Any]:
+    """Route JSON form of one heartbeat matcher.
+
+    Args:
+        match: Exact message, or a ``dict`` of JSON members to compare.
+
+    Returns:
+        ``{"exact": ...}`` or ``{"json": <text>}``.
+
+    Raises:
+        PluginError: ``invalid_params`` for another type or members JSON
+            cannot encode.
+    """
+    if not isinstance(match, dict):
+        return {"exact": _route_frame(match)}
+    try:
+        return {"json": json.dumps(match, separators=(",", ":"), allow_nan=False)}
+    except (TypeError, ValueError) as err:
+        raise PluginError.from_wire(
+            "invalid_params", f"socket heartbeat matcher is not JSON: {err}"
+        ) from err
+
+
+def _heartbeat_body(heartbeat: SocketHeartbeat | None) -> dict[str, Any]:
+    """Route JSON fields of one heartbeat; a zero interval stops it.
+
+    Args:
+        heartbeat: What to send and when, or ``None``.
+
+    Returns:
+        The ``heartbeat`` body without the socket id.
+
+    Raises:
+        PluginError: ``invalid_params`` for an interval that is not a positive
+            whole number.
+    """
+    if heartbeat is None:
+        return {"intervalMs": 0}
+    interval = heartbeat.interval_ms
+    if not isinstance(interval, int) or isinstance(interval, bool) or interval <= 0:
+        raise PluginError.from_wire(
+            "invalid_params", "a heartbeat interval is a whole number of milliseconds"
+        )
+    return {
+        "intervalMs": interval,
+        "frame": _route_frame(heartbeat.message),
+        "acks": [_route_match(m) for m in heartbeat.acks],
+        "requests": [_route_match(m) for m in heartbeat.requests],
+    }
+
+
 def encode_socket_attachment(value: Any) -> bytes:
     """Encode a socket attachment as the host stores it: UTF-8 JSON.
 
@@ -2114,7 +2200,7 @@ async def _socket_call(stub: Any, op: str, body: dict[str, Any]) -> dict[str, An
 
     Args:
         stub: The adapter's ``SocketsTransport`` stub, or ``None`` when not granted.
-        op: ``connect``, ``send``, ``close``, ``attachment`` or ``list``.
+        op: ``connect``, ``send``, ``close``, ``attachment``, ``list`` or ``heartbeat``.
         body: That operation's JSON fields (bytes already base64).
 
     Returns:
@@ -2202,6 +2288,21 @@ class HostWebSocket:
         data = encode_socket_attachment(value)
         await _socket_call(self._stub, "attachment", {"socket": self.id, "attachment": _b64(data)})
         self._attachment = data
+
+    async def set_heartbeat(self, heartbeat: SocketHeartbeat | None) -> None:
+        """Have the host send a message on a timer while the guest sleeps.
+
+        For a server that expects heartbeats from its client. Calling it again
+        replaces the message; a heartbeat whose interval stays the same keeps
+        its timer, so a guest can update a sequence number in the message each
+        time it handles one.
+
+        Args:
+            heartbeat: What to send and when, or ``None`` to stop.
+        """
+        await _socket_call(
+            self._stub, "heartbeat", {"socket": self.id, **_heartbeat_body(heartbeat)}
+        )
 
     def deserialize_attachment(self) -> Any:
         """The stored attachment value, or ``None`` when none is set."""
@@ -2373,19 +2474,130 @@ class WebhookPullResult:
     missed: bool
 
 
-def _webhook_message(wire: Any) -> WebhookMessage:
-    """The author view of one route ``deliveries`` entry."""
+@dataclass(frozen=True)
+class IncomingWebhookRequest:
+    """One verified request for a ``[[webhooks]]`` row with ``respond = true``.
+
+    Attributes:
+        name: The ``[[webhooks]]`` row.
+        timestamp: When the host received the request.
+        deadline: When the host stops waiting and answers the sender
+            with 504. Work that takes longer belongs in a queue or a job.
+        headers: Kept request headers, lowercase names: those the row lists,
+            plus ``content-type``.
+        body: Request body as received.
+    """
+
+    name: str
+    timestamp: datetime
+    deadline: datetime
+    headers: dict[str, str]
+    body: bytes
+
+
+@dataclass(frozen=True)
+class WebhookAnswer:
+    """What ``webhook_request`` returns, sent back to the sender.
+
+    Attributes:
+        status: HTTP status, 200 to 299 or 400 to 599.
+        body: ``bytes`` as they are, ``str`` as UTF-8 text, a ``dict`` or
+            ``list`` as JSON, or ``None`` for none; at most
+            ``MAX_WEBHOOK_RESPONSE_BYTES``.
+        content_type: JSON, plain text or XML. Left out, it follows the
+            body: ``application/json`` for JSON, ``text/plain`` for text.
+            Bytes need one.
+    """
+
+    status: int = 200
+    body: bytes | str | dict[str, Any] | list[Any] | None = None
+    content_type: str | None = None
+
+
+def _webhook_headers(wire: Any) -> dict[str, str]:
+    """Kept headers of a wire request as a name-to-value ``dict``."""
     headers: dict[str, str] = {}
     for header in _get(wire, "headers") or []:
         name = _get(header, "name")
         if isinstance(name, str):
             headers[name] = str(_get(header, "value", "") or "")
-    millis = int(_get(wire, "receivedAtUnixMs", 0) or 0)
+    return headers
+
+
+def _datetime_from_unix_ms(value: Any) -> datetime:
+    """A wire Unix time in milliseconds as an aware ``datetime``."""
+    return datetime.fromtimestamp(int(value or 0) / 1000, tz=UTC)
+
+
+def _incoming_webhook_request(wire: Any) -> IncomingWebhookRequest:
+    """The author view of a wire ``WebhookRequest``.
+
+    Args:
+        wire: The decoded request.
+
+    Returns:
+        The argument of ``webhook_request``.
+    """
+    return IncomingWebhookRequest(
+        name=str(_get(wire, "name", "") or ""),
+        timestamp=_datetime_from_unix_ms(_get(wire, "receivedAtUnixMs")),
+        deadline=_datetime_from_unix_ms(_get(wire, "deadlineUnixMs")),
+        headers=_webhook_headers(wire),
+        body=_bytes(_get(wire, "body")),
+    )
+
+
+def _webhook_response(answer: Any) -> dict[str, Any]:
+    """The wire ``WebhookResponse`` for what ``webhook_request`` returned.
+
+    Args:
+        answer: The author's :class:`WebhookAnswer`.
+
+    Returns:
+        ``status``, ``body`` and, when known, ``contentType``. The host checks
+        the status and the type.
+
+    Raises:
+        PluginError: ``invalid_params`` for anything but a
+            :class:`WebhookAnswer` with a sendable body, ``payload_too_large``
+            for a body over ``MAX_WEBHOOK_RESPONSE_BYTES``.
+    """
+    if not isinstance(answer, WebhookAnswer):
+        raise PluginError.from_wire("invalid_params", "webhook_request must return a WebhookAnswer")
+    content_type = answer.content_type
+    if answer.body is None:
+        body = b""
+    elif isinstance(answer.body, (bytes, bytearray, memoryview)):
+        body = bytes(answer.body)
+    elif isinstance(answer.body, str):
+        body = answer.body.encode("utf-8")
+        content_type = content_type or "text/plain; charset=utf-8"
+    else:
+        try:
+            body = json.dumps(answer.body, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        except (TypeError, ValueError) as err:
+            raise PluginError.from_wire(
+                "invalid_params", f"webhook answer is not JSON: {err}"
+            ) from err
+        content_type = content_type or "application/json"
+    if len(body) > MAX_WEBHOOK_RESPONSE_BYTES:
+        raise PluginError.from_wire(
+            "payload_too_large",
+            f"webhook response of {len(body)} bytes exceeds {MAX_WEBHOOK_RESPONSE_BYTES}",
+        )
+    response: dict[str, Any] = {"status": int(answer.status), "body": body}
+    if content_type:
+        response["contentType"] = content_type
+    return response
+
+
+def _webhook_message(wire: Any) -> WebhookMessage:
+    """The author view of one route ``deliveries`` entry."""
     return WebhookMessage(
         lease_id=str(_get(wire, "leaseId", "") or ""),
-        timestamp=datetime.fromtimestamp(millis / 1000, tz=UTC),
+        timestamp=_datetime_from_unix_ms(_get(wire, "receivedAtUnixMs")),
         attempts=int(_get(wire, "attempt", 0) or 0),
-        headers=headers,
+        headers=_webhook_headers(wire),
         body=_from_b64(_get(wire, "body")),
     )
 
@@ -3072,6 +3284,26 @@ class BookclerkEntrypoint(WorkerEntrypoint):
         await _await_maybe(
             handler(str(_get(wire, "name", "") or ""), int(_get(wire, "waiting", 0) or 0))
         )
+
+    async def bookclerkWebhookRequest(self, context: Any = None, wire: Any = None) -> Any:
+        """Adapter dispatch: answer one verified request, to ``webhook_request(request)``.
+
+        Serves ``[[webhooks]]`` rows with ``respond = true``. The handler gets an
+        :class:`IncomingWebhookRequest` and returns a :class:`WebhookAnswer`.
+        Raising, or defining no handler, answers the sender with 503.
+
+        Returns:
+            The wire ``WebhookResponse``.
+
+        Raises:
+            PluginError: ``unsupported`` when the author defines no handler.
+        """
+        handler = getattr(self, "webhook_request", None) or getattr(self, "webhookRequest", None)
+        if not callable(handler):
+            raise _unsupported("webhookRequest")
+        _apply_invocation_env(self, context)
+        answer = await _await_maybe(handler(_incoming_webhook_request(py(wire) or {})))
+        return js(_webhook_response(answer))
 
     async def bookclerkJob(self, context=None, invocation=None, granted=None):
         """Adapter dispatch: run one durable job through ``job(controller)``.

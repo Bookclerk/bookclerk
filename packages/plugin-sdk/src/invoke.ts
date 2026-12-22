@@ -61,6 +61,7 @@ import type {
   PurchaseHintResult,
   QueueResult,
   SocketMessageOk,
+  WebhookResponse,
   SourceAccount,
   StagedUnitCommit,
 } from "./generated.js";
@@ -1522,6 +1523,14 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
       call: (s, p, cx) =>
         (s as AuthorStub).bookclerkWebhookDelivered(cx.host.bindContext(cx.ctx), p.event ?? {}),
       ok: okEmpty,
+    }),
+    respond: spec<W.WebhookHandlerRespondParams, W.WebhookHandlerRespondResults["result"]>({
+      params: W.WebhookHandlerRespondParamsCodec,
+      results: W.WebhookHandlerRespondResultsCodec,
+      stub: "author",
+      call: (s, p, cx) =>
+        (s as AuthorStub).bookclerkWebhookRequest(cx.host.bindContext(cx.ctx), p.request ?? {}),
+      ok: (value) => okValue(value as WebhookResponse),
     }),
   },
   JobRunner: {

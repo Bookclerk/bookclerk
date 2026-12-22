@@ -54,6 +54,56 @@ fn only_public_https_origins_get_webhook_urls() {
     );
 }
 
+#[tokio::test]
+async fn a_plugin_answer_keeps_only_its_status_type_and_body() {
+    let response = plugin_response(WebhookResponse {
+        status: 201,
+        content_type: Some("application/json".into()),
+        body: br#"{"type":"ready"}"#.to_vec(),
+    });
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let headers = response.headers();
+    for (name, value) in [
+        (header::CONTENT_TYPE, "application/json"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (
+            header::CONTENT_SECURITY_POLICY,
+            "sandbox; default-src 'none'",
+        ),
+        (header::CACHE_CONTROL, "no-store"),
+    ] {
+        assert_eq!(headers.get(&name).unwrap(), value, "{name}");
+    }
+    let body = axum::body::to_bytes(response.into_body(), 1024)
+        .await
+        .unwrap();
+    assert_eq!(&body[..], br#"{"type":"ready"}"#);
+
+    let empty = plugin_response(WebhookResponse {
+        status: 204,
+        ..WebhookResponse::default()
+    });
+    assert_eq!(empty.status(), StatusCode::NO_CONTENT);
+
+    // The host checks these before; nothing slips through if it did not.
+    for bad in [
+        WebhookResponse {
+            status: 7,
+            ..WebhookResponse::default()
+        },
+        WebhookResponse {
+            status: 200,
+            content_type: Some("text/plain\r\nx-a: b".into()),
+            ..WebhookResponse::default()
+        },
+    ] {
+        assert_eq!(
+            plugin_response(bad).status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+}
+
 mod route {
     //! The public route's refusals before a request reaches a running guest.
 

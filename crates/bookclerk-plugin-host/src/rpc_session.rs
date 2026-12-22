@@ -258,7 +258,8 @@ enum Work {
         /// Typed call; replies through the sender it captured.
         call: SocketHandlerCall,
     },
-    /// One `WebhookHandler.delivered` wake on the opened primary entrypoints.
+    /// One `webhookHandler` call (`delivered` or `respond`) on the opened
+    /// primary entrypoints.
     WebhookHandler {
         /// Typed call; replies through the sender it captured.
         call: WebhookHandlerCall,
@@ -2019,6 +2020,31 @@ impl PluginSession {
         self.entrypoint_call(
             move |handler: Box<dyn bookclerk_plugin_abi::WebhookHandler>| async move {
                 handler.delivered(event).await
+            },
+            |call| Work::WebhookHandler { call },
+        )
+        .await
+    }
+
+    /// Has the guest's `webhookHandler` entrypoint answer one verified
+    /// request, for a `[[webhooks]]` row with `respond = true`.
+    ///
+    /// # Returns
+    ///
+    /// The checked response the sender gets.
+    ///
+    /// # Errors
+    ///
+    /// Returns a plugin error when the guest did not export
+    /// `webhookHandler`, its handler failed, or its response breaks the
+    /// contract's bounds.
+    pub async fn respond_webhook(
+        &self,
+        request: bookclerk_plugin_abi::WebhookRequest,
+    ) -> Result<bookclerk_plugin_abi::WebhookResponse> {
+        self.entrypoint_call(
+            move |handler: Box<dyn bookclerk_plugin_abi::WebhookHandler>| async move {
+                handler.respond(request).await
             },
             |call| Work::WebhookHandler { call },
         )

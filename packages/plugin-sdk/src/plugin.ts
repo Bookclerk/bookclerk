@@ -76,6 +76,7 @@ import type {
   QueueSendBatchEntry,
   QueueSendOptions,
   HostWebSocket,
+  IncomingWebhookRequest,
   SocketMessageData,
   StorageBinding,
   WebhookDeliveredEvent,
@@ -115,6 +116,8 @@ import {
   type OriginTransportReply,
 } from "./origin.js";
 import {
+  incomingWebhookRequest,
+  webhookResponseOf,
   webhooksBinding,
   type WebhookOp,
   type WebhooksTransport,
@@ -229,6 +232,8 @@ import type {
   SearchCatalogParams,
   SourceAccount,
   StagedUnitCommit,
+  WebhookRequest,
+  WebhookResponse,
 } from "./generated.js";
 
 export { PluginError } from "./errors.js";
@@ -2612,6 +2617,17 @@ export class BookclerkEntrypoint<
   webhookDelivered?(event: WebhookDeliveredEvent): Promise<void> | void;
 
   /**
+   * `[[webhooks]]` handler for a row with `respond = true`: answer one
+   * verified request. The host starts the plugin when it sleeps and sends the
+   * response's status, body and `content-type` back to the sender; other
+   * headers are dropped. The status must be 200 to 299 or 400 to 599, and the
+   * type JSON, plain text or XML. Throwing, or not implementing this, answers
+   * the sender with 503. The host does not store the request, and a sender
+   * may repeat one.
+   */
+  webhookRequest?(request: IncomingWebhookRequest): Promise<Response> | Response;
+
+  /**
    * Complete ordered plugin-owned migration sequence for one named binding.
    * The host calls this at binding initialization, before ordinary execute.
    */
@@ -2790,6 +2806,24 @@ export class BookclerkEntrypoint<
         waiting: Number(wire?.waiting ?? 0) || 0,
       }),
     );
+  }
+
+  /**
+   * Adapter dispatch for `WebhookHandler.respond`.
+   *
+   * @param context - Granted bindings for this invocation.
+   * @param wire - Wire `WebhookRequest`.
+   * @returns Wire `WebhookResponse`.
+   * @throws PluginError `unsupported` without a `webhookRequest` handler.
+   * @internal
+   */
+  async bookclerkWebhookRequest(
+    context: GrantedContext,
+    wire: Partial<WebhookRequest>,
+  ): Promise<WebhookResponse> {
+    if (typeof this.webhookRequest !== "function") throw unsupported("webhookRequest");
+    applyInvocationEnv(this, context);
+    return await webhookResponseOf(await this.webhookRequest(incomingWebhookRequest(wire)));
   }
 
   /**
@@ -4469,6 +4503,7 @@ export type AuthorStub = Pick<
   | "bookclerkSocketMessage"
   | "bookclerkSocketClosed"
   | "bookclerkWebhookDelivered"
+  | "bookclerkWebhookRequest"
   | "bookclerkJob"
   | "bookclerkDatabaseMigrations"
   | "bookclerkShutdown"
@@ -4486,6 +4521,7 @@ const AUTHOR_DISPATCH_METHODS = Object.freeze([
   "bookclerkSocketMessage",
   "bookclerkSocketClosed",
   "bookclerkWebhookDelivered",
+  "bookclerkWebhookRequest",
   "bookclerkJob",
   "bookclerkDatabaseMigrations",
   "bookclerkShutdown",

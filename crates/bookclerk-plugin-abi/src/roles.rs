@@ -23,9 +23,9 @@ use crate::generated::{
     QualityOffersResult, ReadFeedParams, ReadPersonalStateParams, ReadPersonalStateResult,
     RefreshCredentialsParams, RefreshCredentialsResult, RevokeAccountParams, ScanLibraryParams,
     ScanPage, ScanParams, SearchCatalogParams, SignInRequest, SignInResponse, SocketClosed,
-    SocketConnectRequest, SocketFrame, SocketInfo, SocketMessage, SocketMessageOk, SourceAccount,
-    WebhookAckRequest, WebhookDelivered, WebhookPullPage, WebhookPullRequest,
-    WritePersonalStateParams, WritePersonalStateResult,
+    SocketConnectRequest, SocketFrame, SocketHeartbeat, SocketInfo, SocketMessage, SocketMessageOk,
+    SourceAccount, WebhookAckRequest, WebhookDelivered, WebhookPullPage, WebhookPullRequest,
+    WebhookRequest, WebhookResponse, WritePersonalStateParams, WritePersonalStateResult,
 };
 use crate::rpc_types::{
     CopyResult, DomainEvent, EventResult, ExtensibleConfig, JobInvocation, JobOutcome, ListOptions,
@@ -574,6 +574,9 @@ pub trait Sockets {
     async fn set_attachment(&self, socket: String, attachment: Vec<u8>) -> Result<()>;
     /// The instance's open sockets, oldest first.
     async fn list(&self) -> Result<Vec<SocketInfo>>;
+    /// Sets, replaces or (with a zero interval) stops the heartbeat the
+    /// broker sends on a socket while the guest sleeps.
+    async fn set_heartbeat(&self, socket: String, heartbeat: SocketHeartbeat) -> Result<()>;
 }
 
 /// `[sockets]` handler: what arrives on host-brokered sockets.
@@ -794,7 +797,8 @@ pub trait Webhooks {
     async fn ack(&self, request: WebhookAckRequest) -> Result<()>;
 }
 
-/// `[[webhooks]]` handler: told when the host stored deliveries.
+/// `[[webhooks]]` handler: told when the host stored deliveries, and asked
+/// to answer requests to a row that sets `respond`.
 #[async_trait::async_trait(?Send)]
 pub trait WebhookHandler {
     /// The host stored deliveries for one webhook; the guest pulls them
@@ -802,6 +806,13 @@ pub trait WebhookHandler {
     /// plugin reads deliveries on its own schedule.
     async fn delivered(&self, _event: WebhookDelivered) -> Result<()> {
         Ok(())
+    }
+
+    /// Answers one checked request to a webhook whose row sets `respond`,
+    /// before [`WebhookRequest::deadline_unix_ms`]. The host sends the
+    /// response to the waiting caller and stores nothing.
+    async fn respond(&self, _request: WebhookRequest) -> Result<WebhookResponse> {
+        Err(PluginError::unsupported("respond"))
     }
 }
 

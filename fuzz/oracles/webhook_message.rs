@@ -3,22 +3,27 @@
 //! (`docs/adr/untrusted-input-fuzzing.md`).
 //!
 //! The input is one Cap'n Proto `Webhooks` message a native guest sends
-//! the host (a pull or an ack request), or a delivery as the host hands it
-//! out: the first byte picks the codec (`0` pull request, `1` ack request,
-//! anything else a delivery) and the rest is the serialized message.
+//! the host (a pull or an ack request, or its response to a webhook it
+//! answers itself), or a delivery or request as the host hands it out: the
+//! first byte picks the codec (`0` pull request, `1` ack request, `3`
+//! response, `4` request, anything else a delivery) and the rest is the
+//! serialized message.
 //! [`roundtrip_webhook_message`] must decode only what re-encodes to an
 //! equal value, and the host's checks must agree with the ABI rules
 //! restated here: a pull or ack request passes
-//! [`check_webhook_pull`] or [`check_webhook_ack`] exactly when it is
-//! inside them.
+//! [`check_webhook_pull`] or [`check_webhook_ack`], and a response
+//! [`check_webhook_response`], exactly when it is inside them. No accepted
+//! response redirects, carries a body its status forbids, or has a content
+//! type a browser would run.
 
 use bookclerk_plugin_abi::webhooks::{
-    check_webhook_ack, check_webhook_delivery, check_webhook_pull,
+    check_webhook_ack, check_webhook_delivery, check_webhook_pull, check_webhook_request,
+    check_webhook_response,
 };
 use bookclerk_plugin_abi::{
-    roundtrip_webhook_message, RoundTripFailure, WebhookCodec, WebhookWireMessage,
-    MAX_WEBHOOK_LEASE_ID_BYTES, MAX_WEBHOOK_NAME_BYTES, MAX_WEBHOOK_PULL_BATCH,
-    MAX_WEBHOOK_VISIBILITY_MS,
+    roundtrip_webhook_message, RoundTripFailure, WebhookCodec, WebhookResponse, WebhookWireMessage,
+    MAX_WEBHOOK_BODY_BYTES, MAX_WEBHOOK_LEASE_ID_BYTES, MAX_WEBHOOK_NAME_BYTES,
+    MAX_WEBHOOK_PULL_BATCH, MAX_WEBHOOK_VISIBILITY_MS,
 };
 
 /// The name rule, restated: 1 to `maxWebhookNameBytes` bytes of
@@ -45,6 +50,37 @@ fn lease_ok(lease: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// The response rules, restated over the lowercased content type's exact
+/// spellings.
+pub fn response_ok(response: &WebhookResponse) -> bool {
+    let status = response.status / 100;
+    let content_type = response
+        .content_type
+        .as_deref()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let essence = match content_type.split_once(';') {
+        Some((essence, rest)) if rest.trim_start_matches(' ') == "charset=utf-8" => Some(essence),
+        Some(_) => None,
+        None => Some(content_type.as_str()),
+    };
+    let type_ok = match essence {
+        Some("") => content_type.is_empty() && response.body.is_empty(),
+        Some(essence) => [
+            "application/json",
+            "text/plain",
+            "application/xml",
+            "text/xml",
+        ]
+        .contains(&essence),
+        None => false,
+    };
+    matches!(status, 2 | 4 | 5)
+        && type_ok
+        && response.body.len() <= 256 * 1024
+        && (response.body.is_empty() || !matches!(response.status, 204 | 205))
+}
+
 /// Checks one input.
 ///
 /// # Panics
@@ -57,6 +93,8 @@ pub fn check(data: &[u8]) {
     let codec = match selector {
         0 => WebhookCodec::PullRequest,
         1 => WebhookCodec::AckRequest,
+        3 => WebhookCodec::Response,
+        4 => WebhookCodec::Request,
         _ => WebhookCodec::Delivery,
     };
     let message = match roundtrip_webhook_message(codec, bytes) {
@@ -89,6 +127,22 @@ pub fn check(data: &[u8]) {
         }
         WebhookWireMessage::Delivery(delivery) => {
             let _ = check_webhook_delivery(&delivery);
+        }
+        WebhookWireMessage::Response(response) => {
+            assert_eq!(
+                check_webhook_response(&response).is_ok(),
+                response_ok(&response),
+                "{response:?}"
+            );
+        }
+        WebhookWireMessage::Request(request) => {
+            if check_webhook_request(&request).is_ok() {
+                assert!(name_ok(&request.name));
+                assert!(
+                    request.body.len()
+                        <= usize::try_from(MAX_WEBHOOK_BODY_BYTES).unwrap_or(usize::MAX)
+                );
+            }
         }
     }
 }

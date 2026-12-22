@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use tracing::Instrument as _;
 
 use async_trait::async_trait;
+use bookclerk_plugin_abi::{WebhookRequest, WebhookResponse};
 
 /// A running guest the activation forwards to, with the process facts it
 /// needs.
@@ -41,6 +42,20 @@ pub(crate) trait Guest: Send + Sync {
     /// Returns the guest's stop failure as text; the guest is dropped anyway.
     async fn stop_guest(&self) -> std::result::Result<(), String> {
         Ok(())
+    }
+
+    /// Has the guest's `webhookHandler` answer one verified request.
+    ///
+    /// The default refuses, for guests without a session (test doubles).
+    ///
+    /// # Errors
+    ///
+    /// Returns the guest's failure, or `unsupported` when it answers no
+    /// webhooks.
+    async fn respond_webhook(&self, _request: WebhookRequest) -> crate::Result<WebhookResponse> {
+        Err(crate::PluginError::message(
+            "this guest answers no webhook requests",
+        ))
     }
 }
 
@@ -79,6 +94,15 @@ pub trait OnDemandStatus: Send + Sync {
 
     /// Idle time after which the guest is stopped.
     fn idle_timeout(&self) -> Duration;
+
+    /// Has the guest's `webhookHandler` answer one verified request,
+    /// starting the guest when it sleeps.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the proxy is retired, the guest cannot start,
+    /// or its handler is missing or fails.
+    async fn respond_webhook(&self, request: WebhookRequest) -> crate::Result<WebhookResponse>;
 }
 
 /// Why [`Activation::awake`] returned no guest.
@@ -314,6 +338,27 @@ impl<G: ?Sized + Guest + 'static> Activation<G> {
             .await
             .map_err(|err| WakeError::Start(format!("plugin start task ended: {err}")))??;
         Ok((guest, busy))
+    }
+
+    /// Wakes the guest to answer one verified webhook request.
+    ///
+    /// # Errors
+    ///
+    /// Returns the wake failure or the guest's.
+    pub(crate) async fn respond_webhook(
+        &self,
+        request: WebhookRequest,
+    ) -> crate::Result<WebhookResponse> {
+        let (guest, _busy) = self.awake().await.map_err(|err| {
+            crate::PluginError::message(match err {
+                WakeError::Retired => format!("plugin instance `{}` was stopped", self.instance),
+                WakeError::Start(detail) => format!(
+                    "plugin instance `{}` did not start on demand: {detail}",
+                    self.instance
+                ),
+            })
+        })?;
+        guest.respond_webhook(request).await
     }
 
     /// Marks one call in flight until the returned guard drops.

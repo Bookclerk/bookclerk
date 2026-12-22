@@ -378,6 +378,15 @@ export const MAX_SOCKET_AUTO_RESPONSES = 4 as const;
 /** Largest heartbeat request or response frame, in bytes. */
 export const MAX_SOCKET_AUTO_RESPONSE_BYTES = 256 as const;
 
+/** Shortest `SocketHeartbeat.intervalMs`, in milliseconds (one second). */
+export const MIN_SOCKET_HEARTBEAT_MS = 1000 as const;
+
+/** Longest `SocketHeartbeat.intervalMs`, in milliseconds (one hour). */
+export const MAX_SOCKET_HEARTBEAT_MS = 3600000 as const;
+
+/** Most matchers in `SocketHeartbeat.acks`, and separately in its `requests`. */
+export const MAX_SOCKET_HEARTBEAT_MATCHES = 4 as const;
+
 /** Most trust anchors one `tls://` `Sockets.connect` may supply. */
 export const MAX_SOCKET_TRUST_ANCHORS = 4 as const;
 
@@ -473,6 +482,15 @@ export const MAX_WEBHOOK_NAME_BYTES = 32 as const;
 
 /** Longest kept request header value, in bytes. */
 export const MAX_WEBHOOK_HEADER_VALUE_BYTES = 8192 as const;
+
+/** Largest `WebhookResponse.body`, in bytes. */
+export const MAX_WEBHOOK_RESPONSE_BYTES = 262144 as const;
+
+/**
+ * Longest a `[[webhooks]]` row may give its plugin to answer a request, in
+ * milliseconds.
+ */
+export const MAX_WEBHOOK_RESPONSE_MS = 10000 as const;
 
 /** Longest `ProvisionGrant.token`, in bytes. */
 export const MAX_PROVISION_TOKEN_BYTES = 4096 as const;

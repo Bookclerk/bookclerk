@@ -10,7 +10,7 @@
 //! answer, checked against the outcome oracle in
 //! `fuzz/oracles/commit_reply.rs`.
 //!
-//! The first input byte selects the decoder; the rest is the unpacked
+//! The first two input bytes (little-endian) select the decoder; the rest is the unpacked
 //! single-segment message. Each decoder runs with the traversal budget the
 //! host uses, so the oracle is "no panic and no unbounded allocation" on
 //! arbitrary bytes a plugin could return. A decoded `err` member also runs
@@ -32,11 +32,11 @@ use bookclerk_plugin_abi::{
 use libfuzzer_sys::fuzz_target;
 
 /// Hand-written decoders ahead of the generated table.
-const HAND_WRITTEN: u8 = 6;
+const HAND_WRITTEN: u16 = 6;
 
 /// Hand-written decoders after the generated table (appended so existing
 /// seeds keep their selectors).
-const TRAILING: u8 = 5;
+const TRAILING: u16 = 5;
 
 #[path = "../oracles/commit_reply.rs"]
 mod commit_reply;
@@ -48,9 +48,10 @@ fuzz_target!(|data: &[u8]| {
     if data.len() > MAX_INPUT_BYTES {
         return;
     }
-    let Some((&selector, bytes)) = data.split_first() else {
+    let Some((selector, bytes)) = data.split_first_chunk::<2>() else {
         return;
     };
+    let selector = u16::from_le_bytes(*selector);
     let total = HAND_WRITTEN + READ_ANY_COUNT;
     match selector % (total + TRAILING) {
         0 => {

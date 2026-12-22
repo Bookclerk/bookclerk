@@ -185,6 +185,26 @@ Text arrives as `str` and binary as `bytes`. `await ws.send(...)`,
 act on the host's socket; the attachment is JSON of at most 2 KiB, kept
 for the socket's life.
 
+For a server that expects its client to send heartbeats, describe one and
+the host sends it while the plugin sleeps:
+
+```python
+async def web_socket_message(self, ws, message):
+    event = json.loads(message)
+    await ws.set_heartbeat(
+        SocketHeartbeat(
+            message=json.dumps({"type": "ping", "seen": event["seq"]}),
+            interval_ms=30_000,
+            acks=[{"type": "pong"}],  # none in time: closed with 1006
+        )
+    )
+```
+
+Calling it again with the same interval replaces the message and keeps the
+timer, and `set_heartbeat(None)` stops it. See
+[Pushed sockets](../../abi.md#pushed-sockets-sockets) for the matching rules
+and limits.
+
 A remote library whose message announced a new user returns
 `{"poll_events": True}` from `web_socket_message`, and the host calls
 `poll_events` right away instead of at its next scheduled poll.
@@ -213,6 +233,20 @@ class Default(BookclerkEntrypoint):
 outside service, or `None` when the library has no public `https`
 address or webhooks are off. Each `WebhookMessage` has `lease_id`,
 `timestamp` (a UTC `datetime`), `attempts`, `headers` and `body` (`bytes`).
+
+A row with `respond = true` asks the plugin for the answer instead (see
+[Answering a webhook](../../abi.md#answering-a-webhook)). The host starts a
+sleeping plugin for it, and only after checking the signature:
+
+```python
+async def webhook_request(self, request: IncomingWebhookRequest) -> WebhookAnswer:
+    command = json.loads(request.body)
+    return WebhookAnswer(body={"type": "accepted", "id": command["id"]})
+```
+
+`request` has `name`, `timestamp`, `deadline`, `headers` and `body`. A
+`WebhookAnswer` body may be a `dict` or `list` (sent as JSON), `str`, or
+`bytes` with a `content_type`.
 
 ## Network grant
 

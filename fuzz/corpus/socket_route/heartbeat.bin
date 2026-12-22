@@ -1,0 +1,1 @@
+{"socket":"g1_abc","intervalMs":30000,"frame":{"text":"{\"type\":\"ping\",\"seq\":7}"},"acks":[{"json":"{\"type\":\"pong\"}"}],"requests":[{"exact":{"text":"ping?"}}]}

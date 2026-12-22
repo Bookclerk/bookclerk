@@ -29,25 +29,32 @@ fn corpus_files(target: &str) -> Vec<PathBuf> {
     files
 }
 
+/// Splits an `abi_decode` or `abi_roundtrip` input into its little-endian
+/// two-byte selector and the message, as the fuzz targets do.
+fn split_selector(data: &[u8]) -> Option<(u16, &[u8])> {
+    let (selector, bytes) = data.split_first_chunk::<2>()?;
+    Some((u16::from_le_bytes(*selector), bytes))
+}
+
 /// Hand-written decoders `abi_decode` puts ahead of the generated table;
 /// matches `HAND_WRITTEN` in `fuzz/fuzz_targets/abi_decode.rs`.
-const ABI_DECODE_HAND_WRITTEN: u8 = 6;
+const ABI_DECODE_HAND_WRITTEN: u16 = 6;
 
 /// Hand-written decoders `abi_decode` appends after the generated table;
 /// matches `TRAILING` in `fuzz/fuzz_targets/abi_decode.rs`.
-const ABI_DECODE_TRAILING: u8 = 5;
+const ABI_DECODE_TRAILING: u16 = 5;
 
 #[path = "../../../fuzz/oracles/commit_reply.rs"]
 mod commit_reply_oracle;
 
-/// Mirrors `fuzz/fuzz_targets/abi_decode.rs`: the first byte selects the
-/// decoder, the rest is the message.
+/// Mirrors `fuzz/fuzz_targets/abi_decode.rs`: the first two bytes select
+/// the decoder, the rest is the message.
 #[test]
 fn fuzz_corpus_abi_decode_does_not_panic() {
-    const HAND_WRITTEN: u8 = ABI_DECODE_HAND_WRITTEN;
+    const HAND_WRITTEN: u16 = ABI_DECODE_HAND_WRITTEN;
     for path in corpus_files("abi_decode") {
         let data = std::fs::read(&path).expect("read");
-        let Some((&selector, bytes)) = data.split_first() else {
+        let Some((selector, bytes)) = split_selector(&data) else {
             continue;
         };
         let total = HAND_WRITTEN + bookclerk_plugin_abi::READ_ANY_COUNT;
@@ -161,14 +168,14 @@ fn check_admission(heard: &bookclerk_plugin_abi::DbNotifications, path: &Path) {
 }
 
 /// Writes (with `UPDATE_FUZZ_SEEDS`) or checks the `abi_decode` seeds in
-/// `seeds`: each file holds its selector byte, then the message.
+/// `seeds`: each file holds its two selector bytes, then the message.
 // Test helper: an unreadable seed is a failed test, not a handled error.
 #[allow(clippy::expect_used)]
-fn check_abi_decode_seeds(seeds: &[(&str, u8, &Vec<u8>)]) {
+fn check_abi_decode_seeds(seeds: &[(&str, u16, &Vec<u8>)]) {
     let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/abi_decode");
     for (name, selector, bytes) in seeds {
         let path = corpus.join(name);
-        let mut seed = vec![*selector];
+        let mut seed = selector.to_le_bytes().to_vec();
         seed.extend_from_slice(bytes);
         if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
             std::fs::write(&path, &seed).expect("write seed");
@@ -339,7 +346,7 @@ fn unit_handle_reply_seeds_are_current() {
         ("staged_commit_reply_err.bin", total + 1, &commit_err),
     ] {
         let path = corpus.join(name);
-        let mut seed = vec![selector];
+        let mut seed = selector.to_le_bytes().to_vec();
         seed.extend_from_slice(bytes);
         if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
             std::fs::write(&path, &seed).expect("write seed");
@@ -388,7 +395,7 @@ fn fuzz_corpus_abi_roundtrip_is_identity() {
     let mut decoded = 0;
     for path in corpus_files("abi_roundtrip") {
         let data = std::fs::read(&path).expect("read");
-        let Some((&selector, bytes)) = data.split_first() else {
+        let Some((selector, bytes)) = split_selector(&data) else {
             continue;
         };
         match roundtrip_any_message(selector % READ_ANY_COUNT, bytes) {
@@ -404,17 +411,17 @@ fn fuzz_corpus_abi_roundtrip_is_identity() {
 
 /// `read_any_message` selectors of the structured book records, whose seeds
 /// live in `fuzz/corpus/{abi_decode,abi_roundtrip}/structured_*.bin`.
-const SCAN_PAGE_SELECTOR: u8 = 39;
+const SCAN_PAGE_SELECTOR: u16 = 39;
 /// See [`SCAN_PAGE_SELECTOR`].
-const CATALOG_HITS_SELECTOR: u8 = 54;
+const CATALOG_HITS_SELECTOR: u16 = 54;
 /// See [`SCAN_PAGE_SELECTOR`].
-const METADATA_RECORDS_SELECTOR: u8 = 121;
+const METADATA_RECORDS_SELECTOR: u16 = 121;
 /// See [`SCAN_PAGE_SELECTOR`].
-const METADATA_CHAPTERS_SELECTOR: u8 = 124;
+const METADATA_CHAPTERS_SELECTOR: u16 = 124;
 /// See [`SCAN_PAGE_SELECTOR`].
-const COVER_FETCH_PARAMS_SELECTOR: u8 = 134;
+const COVER_FETCH_PARAMS_SELECTOR: u16 = 134;
 /// See [`SCAN_PAGE_SELECTOR`].
-const COVER_IMAGES_SELECTOR: u8 = 137;
+const COVER_IMAGES_SELECTOR: u16 = 137;
 
 /// A scan page with every structured book record and paging field filled.
 fn structured_scan_page() -> bookclerk_plugin_abi::ScanPage {
@@ -842,7 +849,7 @@ fn structured_book_record_seeds_are_current() {
             ("abi_roundtrip", selector),
         ] {
             let path = corpus.join(target).join(name);
-            let mut seed = vec![prefix];
+            let mut seed = prefix.to_le_bytes().to_vec();
             seed.extend_from_slice(bytes);
             if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
                 std::fs::write(&path, &seed).expect("write seed");
@@ -859,11 +866,11 @@ fn structured_book_record_seeds_are_current() {
 
 /// `read_any_message` selectors of `ContentSource.refreshCredentials`, whose
 /// seeds live in `fuzz/corpus/{abi_decode,abi_roundtrip}/refresh_credentials_*.bin`.
-const REFRESH_CREDENTIALS_PARAMS_SELECTOR: u8 = 214;
+const REFRESH_CREDENTIALS_PARAMS_SELECTOR: u16 = 219;
 /// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
-const REFRESH_CREDENTIALS_RESULT_SELECTOR: u8 = 215;
+const REFRESH_CREDENTIALS_RESULT_SELECTOR: u16 = 220;
 /// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
-const REFRESH_CREDENTIALS_REPLY_SELECTOR: u8 = 216;
+const REFRESH_CREDENTIALS_REPLY_SELECTOR: u16 = 221;
 
 /// The committed `refreshCredentials` seeds (the host's params, a guest's
 /// result with refreshed credentials and an expiry, an empty result, and the
@@ -984,7 +991,7 @@ fn refresh_credentials_seeds_are_current() {
             ("abi_roundtrip", selector),
         ] {
             let path = corpus.join(target).join(name);
-            let mut seed = vec![prefix];
+            let mut seed = prefix.to_le_bytes().to_vec();
             seed.extend_from_slice(bytes);
             if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
                 std::fs::write(&path, &seed).expect("write seed");
@@ -1191,13 +1198,17 @@ fn limit_error_envelope_seeds_are_current() {
 
     let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/abi_decode");
     for (name, selector, bytes) in [
-        ("limit_error_reply.bin", 1u8, &reply_err),
-        ("caps_reply_ok.bin", 3u8, &caps_ok),
-        ("caps_reply_limit_error.bin", 3u8, &caps_err),
-        ("empty_reply_ok.bin", 4u8, &empty_ok),
-        ("empty_reply_limit_error.bin", 4u8, &empty_err),
-        ("commit_reply_transaction_aborted.bin", 4u8, &commit_aborted),
-        ("commit_reply_outcome_unknown.bin", 4u8, &commit_unknown),
+        ("limit_error_reply.bin", 1u16, &reply_err),
+        ("caps_reply_ok.bin", 3u16, &caps_ok),
+        ("caps_reply_limit_error.bin", 3u16, &caps_err),
+        ("empty_reply_ok.bin", 4u16, &empty_ok),
+        ("empty_reply_limit_error.bin", 4u16, &empty_err),
+        (
+            "commit_reply_transaction_aborted.bin",
+            4u16,
+            &commit_aborted,
+        ),
+        ("commit_reply_outcome_unknown.bin", 4u16, &commit_unknown),
         ("commit_results_ok.bin", commit_selector, &results_ok),
         (
             "commit_results_aborted.bin",
@@ -1234,11 +1245,11 @@ fn limit_error_envelope_seeds_are_current() {
             commit_selector,
             &results_short_payload,
         ),
-        ("plugin_error_limit_details.bin", 5u8, &error_details),
-        ("plugin_error_array_details.bin", 5u8, &error_bad_details),
+        ("plugin_error_limit_details.bin", 5u16, &error_details),
+        ("plugin_error_array_details.bin", 5u16, &error_bad_details),
     ] {
         let path = corpus.join(name);
-        let mut seed = vec![selector];
+        let mut seed = selector.to_le_bytes().to_vec();
         seed.extend_from_slice(bytes);
         if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
             std::fs::write(&path, &seed).expect("write seed");
@@ -2317,18 +2328,45 @@ fn capnp_socket_message(event: &bookclerk_plugin_abi::SocketMessage) -> Vec<u8> 
     seed
 }
 
-/// Seeds for `socket_request`: accepted and refused URLs, connect requests
-/// and deliveries. Byte 0 is `0` for a URL, `1` for a Cap'n Proto
-/// `SocketConnectRequest` and `2` for a Cap'n Proto `SocketMessage`.
+/// A `3`-prefixed Cap'n Proto `SocketHeartbeat` seed.
+// Test helper: an encoding failure is the test failing.
+#[allow(clippy::expect_used)]
+fn capnp_socket_heartbeat(heartbeat: &bookclerk_plugin_abi::SocketHeartbeat) -> Vec<u8> {
+    let mut message = capnp::message::Builder::new_default();
+    bookclerk_plugin_abi::write_socket_heartbeat(message.init_root(), heartbeat)
+        .expect("encode heartbeat");
+    let mut seed = vec![3u8];
+    seed.extend(capnp::serialize::write_message_to_words(&message));
+    seed
+}
+
+/// Seeds for `socket_request`: accepted and refused URLs, connect requests,
+/// deliveries and heartbeats. Byte 0 is `0` for a URL, `1` for a Cap'n Proto
+/// `SocketConnectRequest`, `2` for a `SocketMessage` and `3` for a
+/// `SocketHeartbeat`.
 /// Refresh with `UPDATE_FUZZ_SEEDS=1`.
 // Test code: failed I/O or encoding is the test failing.
 #[allow(clippy::expect_used)]
 #[test]
 fn socket_request_seeds_are_current() {
     use bookclerk_plugin_abi::{
-        SocketAutoResponse, SocketConnectRequest, SocketFrame, SocketHeader, SocketMessage,
+        SocketAutoResponse, SocketConnectRequest, SocketFrame, SocketFrameMatch, SocketHeader,
+        SocketHeartbeat, SocketMessage,
     };
 
+    let beat = SocketHeartbeat {
+        frame: SocketFrame::Text("{\"type\":\"ping\",\"seq\":42}".into()),
+        interval_ms: 30_000,
+        acks: vec![SocketFrameMatch::Json("{\"type\":\"pong\"}".into())],
+        requests: vec![
+            SocketFrameMatch::Json("{\"type\":\"ping\"}".into()),
+            SocketFrameMatch::Exact(SocketFrame::Binary(vec![9])),
+        ],
+    };
+    let mut beat_fast = beat.clone();
+    beat_fast.interval_ms = 999;
+    let mut beat_bad_json = beat.clone();
+    beat_bad_json.acks = vec![SocketFrameMatch::Json("[]".into())];
     let url = |text: &str| {
         let mut seed = vec![0u8];
         seed.extend_from_slice(text.as_bytes());
@@ -2438,6 +2476,16 @@ fn socket_request_seeds_are_current() {
         ("connect_aliased_ipv4.bin", capnp_socket_connect(&aliased)),
         ("message.bin", capnp_socket_message(&delivery)),
         ("message_bad_id.bin", capnp_socket_message(&bad_id)),
+        ("heartbeat.bin", capnp_socket_heartbeat(&beat)),
+        ("heartbeat_too_fast.bin", capnp_socket_heartbeat(&beat_fast)),
+        (
+            "heartbeat_bad_json.bin",
+            capnp_socket_heartbeat(&beat_bad_json),
+        ),
+        (
+            "heartbeat_stop.bin",
+            capnp_socket_heartbeat(&SocketHeartbeat::default()),
+        ),
     ];
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/socket_request");
     if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
@@ -3083,14 +3131,16 @@ fn fuzz_corpus_webhook_message_holds_invariants() {
 }
 
 /// Seeds for `webhook_message`: byte 0 is `0` for a Cap'n Proto
-/// `WebhookPullRequest`, `1` for a `WebhookAckRequest` and `2` for a
-/// `WebhookDelivery`. Refresh with `UPDATE_FUZZ_SEEDS=1`.
+/// `WebhookPullRequest`, `1` for a `WebhookAckRequest`, `2` for a
+/// `WebhookDelivery`, `3` for a `WebhookResponse` and `4` for a
+/// `WebhookRequest`. Refresh with `UPDATE_FUZZ_SEEDS=1`.
 // Test code: failed I/O or encoding is the test failing.
 #[allow(clippy::expect_used)]
 #[test]
 fn webhook_message_seeds_are_current() {
     use bookclerk_plugin_abi::{
-        WebhookAckRequest, WebhookDelivery, WebhookHeader, WebhookPullRequest,
+        WebhookAckRequest, WebhookDelivery, WebhookHeader, WebhookPullRequest, WebhookRequest,
+        WebhookResponse,
     };
 
     fn seed<F>(tag: u8, write: F) -> Vec<u8>
@@ -3119,6 +3169,33 @@ fn webhook_message_seeds_are_current() {
         seed(2, |m| {
             bookclerk_plugin_abi::write_webhook_delivery(m.init_root(), &value)
                 .expect("encode delivery");
+        })
+    };
+    let response = |status: u16, content_type: Option<&str>, body: &[u8]| {
+        let value = WebhookResponse {
+            status,
+            content_type: content_type.map(str::to_string),
+            body: body.to_vec(),
+        };
+        seed(3, |m| {
+            bookclerk_plugin_abi::write_webhook_response(m.init_root(), &value)
+                .expect("encode response");
+        })
+    };
+    let request = |name: &str| {
+        let value = WebhookRequest {
+            name: name.into(),
+            received_at_unix_ms: 1_700_000_000_000,
+            deadline_unix_ms: 1_700_000_002_500,
+            headers: vec![WebhookHeader {
+                name: "content-type".into(),
+                value: "application/json".into(),
+            }],
+            body: b"{\"type\":1}".to_vec(),
+        };
+        seed(4, |m| {
+            bookclerk_plugin_abi::write_webhook_request(m.init_root(), &value)
+                .expect("encode request");
         })
     };
     let good_pull = WebhookPullRequest {
@@ -3179,6 +3256,26 @@ fn webhook_message_seeds_are_current() {
                 ..good_ack
             }),
         ),
+        (
+            "response_json.bin",
+            response(200, Some("application/json"), b"{\"type\":1}"),
+        ),
+        (
+            "response_charset.bin",
+            response(400, Some("Text/Plain; charset=UTF-8"), b"no"),
+        ),
+        (
+            "response_html.bin",
+            response(200, Some("text/html"), b"<script>"),
+        ),
+        ("response_redirect.bin", response(302, None, b"")),
+        (
+            "response_body_on_204.bin",
+            response(204, Some("text/plain"), b"x"),
+        ),
+        ("response_untyped_body.bin", response(200, None, b"x")),
+        ("request.bin", request("events")),
+        ("request_bad_name.bin", request("../events")),
         ("delivery.bin", delivery(good_delivery.clone())),
         (
             "delivery_control_value.bin",

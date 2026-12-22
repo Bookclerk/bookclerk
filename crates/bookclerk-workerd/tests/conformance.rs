@@ -42,8 +42,8 @@ use bookclerk_plugin_abi::{
     JobInvocation, JobOutcome, ListOptions, ListPage, LoginParams, ObjectMetadata, PluginCli,
     PluginClient, PluginError, PluginErrorCode, PluginEvent, ProgressSink, PublishOk,
     PurchaseHintParams, PutResult, ReadResult, ResolvedStatement, RevokeAccountParams,
-    SearchCatalogParams, Source, StatementResult, TypedDbStatement, WriteOptions,
-    MAX_EVENT_PAYLOAD_BYTES, MAX_SCALAR_BYTES, PRODUCT_API_VERSION,
+    SearchCatalogParams, Source, StatementResult, TypedDbStatement, WebhookHandler, WebhookHeader,
+    WebhookRequest, WriteOptions, MAX_EVENT_PAYLOAD_BYTES, MAX_SCALAR_BYTES, PRODUCT_API_VERSION,
 };
 use bookclerk_workerd::pin::binary_name;
 use tokio::io::AsyncReadExt;
@@ -796,6 +796,47 @@ fn old_compatibility_date_copy(name: &str) -> tempfile::TempDir {
     copy
 }
 
+/// A guest answers a webhook request with its own `Response`: status, type
+/// and body arrive, and a failure or a disallowed status is an error.
+async fn webhook_answer_vectors(client: &PluginClient) {
+    let handler = client
+        .open(
+            &Invocation {
+                id: "webhook".into(),
+                ..Default::default()
+            },
+            HostBindings::default(),
+        )
+        .await
+        .expect("open")
+        .webhook_handler
+        .expect("guest exports a webhook handler");
+    let request = |body: &str| WebhookRequest {
+        name: "commands".into(),
+        received_at_unix_ms: 1_000,
+        deadline_unix_ms: 3_500,
+        headers: vec![WebhookHeader {
+            name: "x-id".into(),
+            value: "7".into(),
+        }],
+        body: body.as_bytes().to_vec(),
+    };
+    let answer = handler.respond(request("hello")).await.expect("answered");
+    assert_eq!(answer.status, 202);
+    assert_eq!(answer.content_type.as_deref(), Some("application/json"));
+    let body: serde_json::Value = serde_json::from_slice(&answer.body).expect("JSON body");
+    assert_eq!(
+        body,
+        serde_json::json!({ "name": "commands", "id": "7", "echo": "hello" })
+    );
+    for bad in ["fail", "redirect"] {
+        handler
+            .respond(request(bad))
+            .await
+            .expect_err("a failed handler and a redirect are refused");
+    }
+}
+
 /// Spawns the events fixture at `fixture` behind `bookclerk-workerd` and
 /// runs the event vectors against it.
 ///
@@ -838,6 +879,7 @@ async fn run_events_fixture(fixture: &Path, all: bool) {
                 event_result_vectors(&client).await;
             }
             events_binding_vectors(&client).await;
+            webhook_answer_vectors(&client).await;
             if all {
                 databases_binding_vectors(&client).await;
             }
