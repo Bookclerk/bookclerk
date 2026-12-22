@@ -2030,7 +2030,7 @@ impl LibraryStore {
     /// A volume that ignores letter case or Unicode spelling (NTFS, APFS,
     /// many network shares) keeps `Live.m4b` and `live.m4b` as one file, so
     /// a key that differs from the name only there holds it too
-    /// ([`fold_name`]). Every destination is held to that, whatever its own
+    /// (`fold_name`). Every destination is held to that, whatever its own
     /// volume does: the files of one library move between them.
     ///
     /// # Arguments
