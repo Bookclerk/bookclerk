@@ -1396,7 +1396,9 @@ library holds as works, expressions and editions:
   `writer`, can complete it, so an earlier write of the same key never
   completes a later one's row. The `file_probe` walk reads and writes only
   rows with `write_complete` 1, so it never stores a probe of bytes a
-  write is replacing.
+  write is replacing. A row still at 0 a day after its key was recorded
+  belongs to a write that ended without completing it (the node stopped,
+  or that last update failed): the walk probes and completes it too.
 - `edition_copies`: each edition's copy on each destination: `stored`
   with the edition's primary audio key there, `pending` with the last
   error and when the next background attempt is due, `failed` after 8
@@ -1423,12 +1425,22 @@ library holds as works, expressions and editions:
 - `edition_acquisitions`: each edition's acquire state (status, primary
   storage key, last error) and the account holding (`holding_id`) whose
   title's write set it, written with the title's own status. Only that
-  holding changes an acquired edition while it exists, so a sibling
-  title's failed attempt never hides its files. A write applies only
+  holding changes an acquired edition while it sells it, so a sibling
+  title's failed attempt never hides its files. The one exception is an
+  acquire that replaced the stored copy: once its key is recorded in
+  `edition_copies` and the row's key no longer is, the row takes the new
+  key, whichever title acquired the edition first. A write applies only
   while its holding still holds the edition when it runs, so a status read
-  before a revoke or rescan cannot name a holding that is gone. Once the
-  acquiring holding is gone, the edition has no owner and any title that
-  holds it (reconcile included) may change it. The companion PDF's state
+  before a revoke or rescan cannot name a holding that is gone. An acquire
+  is bound to the edition it started for: when the title's listing is
+  linked to another edition meanwhile, the acquire fails and marks neither
+  edition acquired. The relink itself clears a queued, downloading or
+  failed state from the edition the listing left. Once the
+  acquiring holding is gone or sells another edition, the edition has no
+  owner and any title that
+  holds it (reconcile included) may change it. An edition that loses its
+  last stored copy turns not acquired even when no title sells it any
+  more. The companion PDF's state
   (`pdf_status`, `pdf_storage_key`) and the holding that set it
   (`pdf_holding_id`) follow the same rule. Every write of this row
   (a title's status, its PDF, a branch's upload, an imported file) is

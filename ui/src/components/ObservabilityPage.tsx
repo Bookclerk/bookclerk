@@ -12,7 +12,6 @@ import {
   isApiError,
   queryObservability,
   signOut,
-  type AuthRole,
   type ObservabilityAnswer,
   type ObservabilityPartialNode,
   type ObservabilityTraceResponse,
@@ -380,17 +379,9 @@ function QueryBuilder({
  * metrics; and a trace view that opens from any trace id. Only the
  * operator, Owners and Administrators reach it.
  *
- * @param props - Sign-out callback, navigation, and the session role.
+ * @param props - Sign-out callback and navigation.
  */
-export function ObservabilityPage({
-  onLogout,
-  nav,
-  role,
-}: {
-  onLogout: () => void;
-  nav: AppNavProps;
-  role?: AuthRole;
-}) {
+export function ObservabilityPage({ onLogout, nav }: { onLogout: () => void; nav: AppNavProps }) {
   const initialTrace = new URLSearchParams(window.location.search).get("trace") ?? "";
   const [tab, setTab] = useState<Tab>(isTraceId(initialTrace) ? "trace" : "explore");
   const [rangeKey, setRangeKey] = useState<RangeKey>("1h");
@@ -680,7 +671,7 @@ export function ObservabilityPage({
   }
 
   async function onSignOut() {
-    await signOut(role);
+    await signOut();
     onLogout();
   }
 

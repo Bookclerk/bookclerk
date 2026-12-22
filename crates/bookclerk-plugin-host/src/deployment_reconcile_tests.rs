@@ -3055,7 +3055,7 @@ async fn a_storefront_with_storage_serves_both_registries_from_one_guest() {
         download: bookclerk_source::DownloadOptions::default(),
         cache_dir: files.join("cache"),
         files_dir: files.to_path_buf(),
-        max_cache_bytes: None,
+        budget: None,
         cancel: None,
         resume_dir: None,
     };

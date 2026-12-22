@@ -700,6 +700,14 @@ identities) answer the same way.
 Signing out is not held back by an operator session that cannot be checked:
 the cookies are cleared either way.
 
+**Sign out** in the web app ends every session the browser holds
+(`POST /api/auth/logout`). While you impersonate someone, that includes your
+own operator or elevated session, not only the impersonated one; use **Stop**
+to go back to yourself without signing out.
+
+When the library does not confirm the sign-out (it is restarting, say), the
+page stays open and says that you may still be signed in.
+
 A `401` says which sign-in the route accepts: operator-only routes ask for
 the operator token, the others ask you to sign in.
 

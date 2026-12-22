@@ -7,7 +7,8 @@ use std::path::Path;
 use crate::boxutil::FourCC;
 use crate::edit::{find_child_in_range, find_direct_child, splice_replace};
 use crate::error::{Mp4Error, Result};
-use crate::parser::parse_mp4;
+use crate::in_place;
+use crate::parser::{parse_mp4, Mp4File};
 use crate::patch::{pad_moov_to, RESERVED_MOOV_SLACK};
 use crate::read::{SampleReader, IO_BUFFER_BYTES};
 use crate::samples::select_samples_by_ms;
@@ -66,7 +67,9 @@ pub trait SampleTransform {
     }
 
     /// Rewrite output sample `index` of `track` in place. The length must not
-    /// change.
+    /// change. Each sample is handed over exactly once, in output order by
+    /// [`remux_progressive`] and in any order by
+    /// [`remux_progressive_in_place`].
     ///
     /// # Arguments
     ///
@@ -176,6 +179,84 @@ pub fn remux_progressive(
     let input = crate::fs_path::validated(input)?;
     let output = crate::fs_path::validated(output)?;
     let mp4 = parse_mp4(&input)?;
+    let kept_tracks = keep_tracks(&mp4, opts, transform)?;
+    let plans = plans_of(&kept_tracks);
+
+    let mut src = SampleReader::open(&input)?;
+    write_tracks(
+        &output,
+        mp4.moov_bytes.as_slice(),
+        mp4.moov.start,
+        mp4.mvhd_timescale,
+        &plans,
+        |track, i, buf| {
+            let kept = &kept_tracks[track];
+            let size = usize::try_from(kept.sample_sizes[i])
+                .map_err(|_| Mp4Error::container("sample size overflow"))?;
+            src.read_sample(kept.offsets[i], size, buf)?;
+            transform.sample(kept.source, i, buf)
+        },
+    )
+}
+
+/// [`remux_progressive`] that uses the input up, so the title is never on
+/// disk twice: the input's own file becomes the output.
+///
+/// The payloads are moved to their places inside the input a few MiB at a
+/// time and the new `ftyp` and `moov` written in front of them, so the disk
+/// holds the larger of the two files and no more. That needs the kept
+/// samples to lie in the file in the order they are written, which one
+/// audio track's always do; an input whose tracks interleave is remuxed
+/// into a second file instead, and the input deleted after it.
+///
+/// # Arguments
+///
+/// * `input` - The progressive MP4; gone once this returns `Ok`.
+/// * `output` - Where the M4B ends up, on the input's file system.
+/// * `opts` - The trim window, if any.
+/// * `transform` - Rewrites each payload on its way through. Samples may
+///   reach it in any order, each exactly once.
+///
+/// # Errors
+///
+/// As [`remux_progressive`]. An input that is refused before a byte of it
+/// is moved is left as it was; one whose move fails is deleted, since what
+/// is left of it is neither file.
+pub fn remux_progressive_in_place(
+    input: &Path,
+    output: &Path,
+    opts: &RemuxOptions,
+    transform: &mut dyn SampleTransform,
+) -> Result<()> {
+    let input = crate::fs_path::validated(input)?;
+    let output = crate::fs_path::validated(output)?;
+    let mp4 = parse_mp4(&input)?;
+    let kept_tracks = keep_tracks(&mp4, opts, transform)?;
+    let plans = plans_of(&kept_tracks);
+    let offsets: Vec<&[u64]> = kept_tracks.iter().map(|t| t.offsets.as_slice()).collect();
+    rewrite_tracks(
+        &input,
+        &output,
+        (mp4.moov_bytes.as_slice(), mp4.moov.start),
+        mp4.mvhd_timescale,
+        &plans,
+        &offsets,
+        |track, i, payload| transform.sample(kept_tracks[track].source, i, payload),
+    )
+}
+
+/// Chooses the audio tracks a remux keeps and the samples of each,
+/// telling `transform` which samples of every kept track are written.
+///
+/// # Errors
+///
+/// A wanted track that is missing or ambiguous, a trim that leaves the
+/// first track empty, or a transform that refuses a track.
+fn keep_tracks(
+    mp4: &Mp4File,
+    opts: &RemuxOptions,
+    transform: &mut dyn SampleTransform,
+) -> Result<Vec<KeptTrack>> {
     if let Some(wanted) = opts.track {
         let matching = std::iter::once(&mp4.audio)
             .chain(&mp4.more_audio)
@@ -241,8 +322,12 @@ pub fn remux_progressive(
         }
         kept_tracks.push(plan);
     }
+    Ok(kept_tracks)
+}
 
-    let plans: Vec<TrackPlan<'_>> = kept_tracks
+/// What [`write_tracks`] needs of each kept track.
+fn plans_of(kept_tracks: &[KeptTrack]) -> Vec<TrackPlan<'_>> {
+    kept_tracks
         .iter()
         .map(|track| TrackPlan {
             sample_entry_type_offset: track.sample_entry_type_offset,
@@ -251,23 +336,7 @@ pub fn remux_progressive(
             durations: &track.durations,
             descriptions: Some(&track.descriptions),
         })
-        .collect();
-
-    let mut src = SampleReader::open(&input)?;
-    write_tracks(
-        &output,
-        mp4.moov_bytes.as_slice(),
-        mp4.moov.start,
-        mp4.mvhd_timescale,
-        &plans,
-        |track, i, buf| {
-            let kept = &kept_tracks[track];
-            let size = usize::try_from(kept.sample_sizes[i])
-                .map_err(|_| Mp4Error::container("sample size overflow"))?;
-            src.read_sample(kept.offsets[i], size, buf)?;
-            transform.sample(kept.source, i, buf)
-        },
-    )
+        .collect()
 }
 
 /// Write a progressive faststart M4B by streaming one sample at a time.
@@ -315,6 +384,128 @@ where
     )
 }
 
+/// [`write_progressive_m4b`] that uses `source` up, as
+/// [`remux_progressive_in_place`] does: the samples are moved to their
+/// places inside `source` and the file is renamed to `output`.
+///
+/// # Arguments
+///
+/// * `source` - The file the samples are in; gone once this returns `Ok`.
+/// * `output` - Where the M4B ends up, on `source`'s file system.
+/// * `input` - The source `moov`, the track and its samples.
+/// * `offsets` - Where in `source` each sample's payload starts.
+/// * `transform` - Rewrites sample `i`'s payload (`transform(i, payload)`);
+///   samples may reach it in any order, each exactly once.
+///
+/// # Errors
+///
+/// No samples, mismatched tables, a sample past the end of `source`, a
+/// transform that refuses, or an I/O failure. A `source` refused before a
+/// byte of it is moved is left as it was; one whose move fails is deleted.
+pub fn write_progressive_m4b_in_place<F>(
+    source: &Path,
+    output: &Path,
+    input: ProgressiveWriteInput<'_>,
+    offsets: &[u64],
+    mut transform: F,
+) -> Result<()>
+where
+    F: FnMut(usize, &mut [u8]) -> Result<()>,
+{
+    let source = crate::fs_path::validated(source)?;
+    let output = crate::fs_path::validated(output)?;
+    rewrite_tracks(
+        &source,
+        &output,
+        (input.moov_bytes, input.moov_file_start),
+        input.mvhd_timescale,
+        &[TrackPlan {
+            sample_entry_type_offset: input.sample_entry_type_offset,
+            timescale: input.audio_timescale,
+            sample_sizes: input.sample_sizes,
+            durations: input.durations,
+            descriptions: None,
+        }],
+        &[offsets],
+        |_, i, payload| transform(i, payload),
+    )
+}
+
+/// Turns `source` into a faststart M4B holding `tracks` without a second
+/// copy of its payloads, and renames it to `output`; when the samples do
+/// not lie in the order they are written, writes `output` beside it and
+/// deletes `source`.
+///
+/// # Arguments
+///
+/// * `source` - The file the samples are in.
+/// * `output` - Where the M4B ends up.
+/// * `moov` - The source `moov`, header included, and the source file
+///   offset its bytes came from.
+/// * `mvhd_timescale` - The movie timescale.
+/// * `tracks` - The audio tracks kept, in `moov` order.
+/// * `offsets` - Per track, where in `source` each sample starts.
+/// * `transform` - Rewrites sample `i` of track `t` in place.
+///
+/// # Errors
+///
+/// As [`write_progressive_m4b_in_place`].
+fn rewrite_tracks<F>(
+    source: &Path,
+    output: &Path,
+    moov: (&[u8], u64),
+    mvhd_timescale: u32,
+    tracks: &[TrackPlan<'_>],
+    offsets: &[&[u64]],
+    mut transform: F,
+) -> Result<()>
+where
+    F: FnMut(usize, usize, &mut [u8]) -> Result<()>,
+{
+    let (moov_bytes, moov_file_start) = moov;
+    if tracks.len() != offsets.len()
+        || tracks
+            .iter()
+            .zip(offsets)
+            .any(|(track, offsets)| track.sample_sizes.len() != offsets.len())
+    {
+        return Err(Mp4Error::container("payload/offset count mismatch"));
+    }
+    let header = layout_tracks(moov_bytes, moov_file_start, mvhd_timescale, tracks)?;
+    let slots: Vec<in_place::Slots<'_>> = tracks
+        .iter()
+        .zip(offsets)
+        .map(|(track, offsets)| in_place::Slots {
+            offsets,
+            sizes: track.sample_sizes,
+        })
+        .collect();
+    if in_place::in_file_order(&slots, std::fs::metadata(source)?.len())? {
+        if let Some(parent) = output.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        return in_place::rewrite(source, output, &header, &slots, &mut transform);
+    }
+    let mut src = SampleReader::open(source)?;
+    let written = write_tracks(
+        output,
+        moov_bytes,
+        moov_file_start,
+        mvhd_timescale,
+        tracks,
+        |t, i, buf| {
+            let size = usize::try_from(tracks[t].sample_sizes[i])
+                .map_err(|_| Mp4Error::container("sample size overflow"))?;
+            src.read_sample(offsets[t][i], size, buf)?;
+            transform(t, i, buf)
+        },
+    );
+    drop(src);
+    written?;
+    std::fs::remove_file(source)?;
+    Ok(())
+}
+
 /// Write a faststart M4B holding `tracks`, each track's samples in one run
 /// of `mdat`, in the order given.
 ///
@@ -343,6 +534,55 @@ fn write_tracks<F>(
 where
     F: FnMut(usize, usize, &mut Vec<u8>) -> Result<()>,
 {
+    let header = layout_tracks(moov_bytes, moov_file_start, mvhd_timescale, tracks)?;
+    let output = crate::fs_path::validated(output)?;
+    if let Some(parent) = output.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+
+    let mut out = BufWriter::with_capacity(IO_BUFFER_BYTES, File::create(&output)?);
+    out.write_all(&header)?;
+
+    let mut sample_buf = Vec::new();
+    for (t, track) in tracks.iter().enumerate() {
+        for (i, &expected) in track.sample_sizes.iter().enumerate() {
+            fill_sample(t, i, &mut sample_buf)?;
+            if sample_buf.len() as u64 != u64::from(expected) {
+                return Err(Mp4Error::container(format!(
+                    "track {t} sample {i} size {} != expected {expected}",
+                    sample_buf.len()
+                )));
+            }
+            out.write_all(&sample_buf)?;
+        }
+    }
+    out.into_inner()
+        .map_err(std::io::IntoInnerError::into_error)?
+        .sync_all()?;
+    Ok(())
+}
+
+/// The bytes in front of the payloads of a faststart M4B holding `tracks`:
+/// `ftyp`, the rebuilt `moov` with its reserved slack, and the `mdat`
+/// header. The payloads follow it, track after track, with nothing between
+/// them.
+///
+/// # Arguments
+///
+/// * `moov_bytes` - The source `moov`, header included.
+/// * `moov_file_start` - The source file offset `moov_bytes` came from.
+/// * `mvhd_timescale` - The movie timescale.
+/// * `tracks` - The audio tracks kept, in `moov` order.
+///
+/// # Errors
+///
+/// No samples, mismatched tables, or a `moov` that cannot be rebuilt.
+fn layout_tracks(
+    moov_bytes: &[u8],
+    moov_file_start: u64,
+    mvhd_timescale: u32,
+    tracks: &[TrackPlan<'_>],
+) -> Result<Vec<u8>> {
     let Some(first) = tracks.first() else {
         return Err(Mp4Error::container("no track to write"));
     };
@@ -370,11 +610,6 @@ where
         .flat_map(|t| t.sample_sizes)
         .map(|s| u64::from(*s))
         .sum();
-
-    let output = crate::fs_path::validated(output)?;
-    if let Some(parent) = output.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
 
     let ftyp_bytes = build_m4b_ftyp();
     let ftyp_len = ftyp_bytes.len() as u64;
@@ -418,32 +653,12 @@ where
         moov_len = built_len;
     };
 
-    let mut out = BufWriter::with_capacity(IO_BUFFER_BYTES, File::create(&output)?);
-    out.write_all(&ftyp_bytes)?;
-    out.write_all(&moov)?;
-
-    let mdat_size = MDAT_HEADER_LEN + payload_total;
-    out.write_all(&1u32.to_be_bytes())?; // size=1 → 64-bit
-    out.write_all(b"mdat")?;
-    out.write_all(&mdat_size.to_be_bytes())?;
-
-    let mut sample_buf = Vec::new();
-    for (t, track) in tracks.iter().enumerate() {
-        for (i, &expected) in track.sample_sizes.iter().enumerate() {
-            fill_sample(t, i, &mut sample_buf)?;
-            if sample_buf.len() as u64 != u64::from(expected) {
-                return Err(Mp4Error::container(format!(
-                    "track {t} sample {i} size {} != expected {expected}",
-                    sample_buf.len()
-                )));
-            }
-            out.write_all(&sample_buf)?;
-        }
-    }
-    out.into_inner()
-        .map_err(std::io::IntoInnerError::into_error)?
-        .sync_all()?;
-    Ok(())
+    let mut header = ftyp_bytes;
+    header.extend_from_slice(&moov);
+    header.extend_from_slice(&1u32.to_be_bytes()); // size=1 → 64-bit
+    header.extend_from_slice(b"mdat");
+    header.extend_from_slice(&(MDAT_HEADER_LEN + payload_total).to_be_bytes());
+    Ok(header)
 }
 
 /// Encodes an `ftyp` box with major brand `M4B ` and compatible `mp42`/`isom`/`iso2`.

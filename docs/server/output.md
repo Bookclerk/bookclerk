@@ -985,7 +985,8 @@ time:
    hold the edition are left alone. An acquire of one title tries its
    pending copies at once, without waiting for the delay. A retry that
    fails counts as an attempt on the copy, and the title stays acquired
-   from the destinations that hold it.
+   from the destinations that hold it. A title only a branch shares gets
+   its missing copy the same way, always from the stored one.
 5. A destination that cannot be listed when an acquire run starts sits
    that run out. The titles go to the destinations that answer, and the
    run clears nothing as missing and moves no files, since a title it

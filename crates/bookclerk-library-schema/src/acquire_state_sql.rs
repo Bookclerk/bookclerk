@@ -26,6 +26,67 @@ pub(crate) type SqlParts = (String, Vec<DbValue>);
 pub(crate) const HOLDS: &str = "EXISTS (SELECT 1 FROM holdings WHERE id = ? \
      AND listing_id IN (SELECT id FROM store_listings WHERE edition_id = ?))";
 
+/// True when the holding that wrote an `edition_acquisitions` row's audio
+/// state no longer sells the row's edition (no binds; read inside a
+/// statement over `edition_acquisitions`): it is gone, or its listing was
+/// linked to another edition since (#1602).
+///
+/// Such a holding writes nothing about the edition any more ([`HOLDS`]), so
+/// its acquired state protects nothing: any holding that still sells the
+/// edition may take it over.
+#[doc(hidden)]
+pub const WRITER_GONE: &str = "NOT EXISTS (SELECT 1 FROM holdings \
+     WHERE id = edition_acquisitions.holding_id AND listing_id IN \
+       (SELECT id FROM store_listings WHERE edition_id = edition_acquisitions.edition_id))";
+
+/// [`WRITER_GONE`] for the holding that wrote the companion PDF's state.
+const PDF_WRITER_GONE: &str = "NOT EXISTS (SELECT 1 FROM holdings \
+     WHERE id = edition_acquisitions.pdf_holding_id AND listing_id IN \
+       (SELECT id FROM store_listings WHERE edition_id = edition_acquisitions.edition_id))";
+
+/// True when an acquire replaced the copy an `edition_acquisitions` row
+/// names (binds: [`replaced_binds`]; read inside a statement over that
+/// table): a destination stores the edition under the new key, and none
+/// stores it under the row's key any more (#1644).
+///
+/// Copies are recorded before the acquired state that names them, so a
+/// forced acquire that wrote the title anew moves the row to its key,
+/// whichever holding first acquired it. A write that replaced nothing, such
+/// as another account's acquire of a copy only one destination took, finds
+/// the row's key still stored and leaves it.
+pub(crate) const REPLACED: &str = "(EXISTS (SELECT 1 FROM edition_copies \
+     WHERE edition_id = ? AND state = 'stored' AND storage_key = ?) \
+     AND NOT EXISTS (SELECT 1 FROM edition_copies \
+       WHERE edition_id = edition_acquisitions.edition_id AND state = 'stored' \
+         AND storage_key = edition_acquisitions.storage_key))";
+
+/// The binds of [`REPLACED`] for edition `edition_id` stored at
+/// `storage_key`.
+pub(crate) fn replaced_binds(edition_id: &str, storage_key: &str) -> [DbValue; 2] {
+    [text(edition_id), text(storage_key)]
+}
+
+/// Clears the state of an acquire that never finished (`queued`,
+/// `downloading` or `error`) from edition `edition_id` once the holding
+/// that wrote it no longer sells the edition; part of the batch that links
+/// a listing away from it, after the listing moved.
+///
+/// The acquire's later writes are refused (it is bound to this edition),
+/// so nothing else would take the state off. An acquired edition keeps its
+/// state: its files are stored.
+#[doc(hidden)]
+pub fn clear_unfinished_state(edition_id: &str, now: &str) -> SqlParts {
+    (
+        format!(
+            "UPDATE edition_acquisitions SET status = 'not_acquired', error_message = NULL, \
+                updated_at = ? \
+             WHERE edition_id = ? AND status IN ('queued', 'downloading', 'error') \
+               AND {WRITER_GONE}"
+        ),
+        vec![text(now), text(edition_id)],
+    )
+}
+
 /// The binds of [`HOLDS`] for holding `holding_id` and edition
 /// `edition_id`.
 pub(crate) fn holds_binds(holding_id: &str, edition_id: &str) -> [DbValue; 2] {
@@ -104,9 +165,9 @@ pub(crate) fn inserted_here_binds(event_id: &str, now: &str) -> [DbValue; 2] {
 }
 
 /// The ` AND …` condition of a release ([`crate::AcquireWriteGuard::ReleaseUnstored`]):
-/// edition `edition_id` is acquired by holding `holding_id`, and no
-/// destination holds a stored copy of it other than the `losing` copy as
-/// it was read.
+/// edition `edition_id` is acquired by holding `holding_id` (or by one that
+/// no longer sells it, [`WRITER_GONE`]), and no destination holds a stored
+/// copy of it other than the `losing` copy as it was read.
 ///
 /// Read by each statement of the release batch after the edition row's
 /// lock, so a copy an acquire stored before the release's batch started is
@@ -132,7 +193,8 @@ pub(crate) fn release_unstored_guard(
     (
         format!(
             " AND EXISTS (SELECT 1 FROM edition_acquisitions \
-               WHERE edition_id = ? AND status = 'acquired' AND holding_id = ?) \
+               WHERE edition_id = ? AND status = 'acquired' \
+                 AND (holding_id = ? OR {WRITER_GONE})) \
               AND NOT EXISTS (SELECT 1 FROM edition_copies \
                WHERE edition_id = ? AND state = 'stored'{losing_sql})"
         ),
@@ -140,13 +202,41 @@ pub(crate) fn release_unstored_guard(
     )
 }
 
+/// The batch that releases acquired edition `edition_id` when no holding
+/// sells it any more to write the release through: the row lock, then the
+/// row turned not acquired under [`release_unstored_guard`]'s condition.
+///
+/// It publishes no event, since no title is left for one to name.
+#[doc(hidden)]
+pub fn release_unheld_statements(
+    edition_id: &str,
+    losing: Option<&crate::LosingCopy>,
+    now: &str,
+) -> Vec<SqlParts> {
+    // No holding has the empty id, so only a writer that is gone matches.
+    let (guard, guard_binds) = release_unstored_guard("", edition_id, losing);
+    let mut binds = vec![text(now), text(edition_id)];
+    binds.extend(guard_binds);
+    vec![
+        lock_edition_row(edition_id),
+        (
+            format!(
+                "UPDATE edition_acquisitions SET status = 'not_acquired', storage_key = NULL, \
+                    error_message = NULL, updated_at = ? WHERE edition_id = ?{guard}"
+            ),
+            binds,
+        ),
+    ]
+}
+
 /// The batch that records holding `holding_id`'s companion PDF state on
 /// edition `edition_id`'s row, stamped `now`: the row lock, the row
 /// (audio not acquired) when the edition has none, then the PDF columns.
 ///
 /// Once the PDF is acquired, only the holding that acquired it changes it
-/// while that holding exists; the audio columns are never touched. Every
-/// statement runs only while the holding still holds the edition.
+/// while that holding still sells the edition; the audio columns are never
+/// touched. Every statement runs only while the holding still holds the
+/// edition.
 #[doc(hidden)]
 pub fn pdf_status_statements(
     edition_id: &str,
@@ -186,8 +276,7 @@ pub fn pdf_status_statements(
                  WHERE edition_id = ? \
                    AND (pdf_status != 'acquired' OR pdf_holding_id IS NULL \
                         OR pdf_holding_id = ? \
-                        OR NOT EXISTS (SELECT 1 FROM holdings \
-                          WHERE id = edition_acquisitions.pdf_holding_id)) \
+                        OR {PDF_WRITER_GONE}) \
                    AND {HOLDS}"
             ),
             gated(vec![

@@ -30,6 +30,32 @@ afterEach(() => {
 });
 
 describe("signOut", () => {
+  it("falls back to the user session's sign-out only when refused", async () => {
+    const order: string[] = [];
+    let refusal: () => Response = () => new Response("", { status: 401 });
+    vi.stubGlobal("fetch", async (url: string) => {
+      order.push(url);
+      return url === "/api/auth/logout" ? refusal() : new Response("{}", { status: 200 });
+    });
+    await signOut();
+    expect(order).toEqual(["/api/auth/logout", "/api/portal/logout"]);
+    order.length = 0;
+    refusal = () => Response.json({ error: "session_check_unavailable" }, { status: 503 });
+    await signOut();
+    expect(order).toEqual(["/api/auth/logout", "/api/portal/logout"]);
+
+    // Neither a proxy's error nor a lost connection says the operator
+    // session is over: the page must not claim a sign-out.
+    order.length = 0;
+    refusal = () => new Response("Bad Gateway", { status: 502 });
+    await expect(signOut()).rejects.toThrow("Bad Gateway");
+    refusal = () => {
+      throw new TypeError("Failed to fetch");
+    };
+    await expect(signOut()).rejects.toThrow("Failed to fetch");
+    expect(order).toEqual(["/api/auth/logout", "/api/auth/logout"]);
+  });
+
   it("finishes registered work before the session is revoked", async () => {
     const order: string[] = [];
     vi.stubGlobal("fetch", async (url: string) => {
@@ -43,15 +69,15 @@ describe("signOut", () => {
     const failing = register(async () => {
       throw new Error("offline");
     });
-    await signOut("member");
+    await signOut();
     // Twice: the second pass ends what started while the first was out.
-    expect(order).toEqual(["closed", "closed", "/api/portal/logout"]);
+    expect(order).toEqual(["closed", "closed", "/api/auth/logout"]);
 
     remove();
     failing();
     order.length = 0;
-    await signOut("member");
-    expect(order).toEqual(["/api/portal/logout"]);
+    await signOut();
+    expect(order).toEqual(["/api/auth/logout"]);
   });
 
   it("signs out past work that throws or never answers", async () => {
@@ -65,12 +91,12 @@ describe("signOut", () => {
       throw new Error("broken before it began");
     });
     register(() => new Promise<void>(() => {}));
-    const done = signOut("member");
+    const done = signOut();
     await vi.advanceTimersByTimeAsync(BEFORE_SIGN_OUT_WAIT_MS - 1);
     expect(order).toEqual([]);
     await vi.advanceTimersByTimeAsync(1);
     await done;
-    expect(order).toEqual(["/api/portal/logout"]);
+    expect(order).toEqual(["/api/auth/logout"]);
   });
 
   it("ends what started during a wait that ran out, before the identity changes", async () => {
@@ -87,10 +113,10 @@ describe("signOut", () => {
       // The first close never answers; the second finds what started since.
       return runs === 1 ? new Promise<void>(() => {}) : Promise.resolve();
     });
-    const done = signOut("member");
+    const done = signOut();
     await vi.advanceTimersByTimeAsync(BEFORE_SIGN_OUT_WAIT_MS);
     await done;
-    expect(order).toEqual(["closing 1", "closing 2", "/api/portal/logout"]);
+    expect(order).toEqual(["closing 1", "closing 2", "/api/auth/logout"]);
   });
 
   it("ends what started during a wait that did not run out, and waits for it", async () => {
@@ -106,8 +132,8 @@ describe("signOut", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
       order.push(`closed ${run}`);
     });
-    await signOut("member");
-    expect(order).toEqual(["closed 1", "closed 2", "/api/portal/logout"]);
+    await signOut();
+    expect(order).toEqual(["closed 1", "closed 2", "/api/auth/logout"]);
   });
 
   it("runs the after callback once the identity request answered or failed", async () => {

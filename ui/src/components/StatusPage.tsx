@@ -7,7 +7,6 @@ import {
   fetchLibraryStatus,
   isApiError,
   signOut,
-  type AuthRole,
   type LibraryStatusResponse,
   type ConfigNodeView,
 } from "@/lib/api";
@@ -93,17 +92,9 @@ function NodeCard({ node }: { node: ConfigNodeView }) {
  * caller may see. An operator sees every node; an Administrator or Owner
  * signed in to the portal sees the nodes they own.
  *
- * @param props - Sign-out callback, navigation, and the session role.
+ * @param props - Sign-out callback and navigation.
  */
-export function StatusPage({
-  onLogout,
-  nav,
-  role,
-}: {
-  onLogout: () => void;
-  nav: AppNavProps;
-  role?: AuthRole;
-}) {
+export function StatusPage({ onLogout, nav }: { onLogout: () => void; nav: AppNavProps }) {
   const [status, setStatus] = useState<LibraryStatusResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const logout = useLatest(onLogout);
@@ -128,7 +119,7 @@ export function StatusPage({
   });
 
   async function onSignOut() {
-    await signOut(role);
+    await signOut();
     onLogout();
   }
 

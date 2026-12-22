@@ -1,0 +1,42 @@
+{
+ "0.9.147": {
+  "x86_64_linux_gnu": {
+   "etag": "0x8DF5A307507D382",
+   "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "x86_64_windows": {
+   "etag": "0x8DF5A307507D382",
+   "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "aarch64_macos": {
+   "etag": "0x8DF5A307507D382",
+   "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+ },
+ "0.9.146": {
+  "x86_64_linux_gnu": {
+   "etag": "0x8DF5A307507D382",
+   "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "x86_64_linux_musl": {
+   "etag": "0x8DF5A307507D382",
+   "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "x86_64_macos": {
+   "etag": "0x8DF5A307507D382",
+   "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "x86_64_windows": {
+   "etag": "0x8DF5A307507D382",
+   "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "aarch64_linux_gnu": {
+   "etag": "0x8DF5A307507D382",
+   "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "aarch64_windows": {
+   "etag": "0x8DF5A307507D382",
+   "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+ }
+}

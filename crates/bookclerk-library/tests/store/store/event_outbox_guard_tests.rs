@@ -148,6 +148,320 @@ async fn a_live_holding_takes_over_only_from_a_holding_that_is_gone() {
     }
 }
 
+/// An acquire that replaced the stored copy moves the edition to its key
+/// though another holding acquired it first (a branch's delivery, then a
+/// forced acquire for an account under a new naming template); one that
+/// replaced nothing, or only some of the copies, leaves it (#1644).
+#[tokio::test]
+async fn an_acquire_that_replaced_the_stored_copy_takes_the_edition_over() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = sqlite::memory(profile).await.into_store();
+        let (edition, a, b) = two_holders(&store).await;
+        for destination in ["local", "s3"] {
+            store
+                .set_copy_stored(&edition, destination, "Old/a.m4b")
+                .await
+                .unwrap();
+        }
+        store
+            .set_holding_acquire_status(&a, AcquireStatus::Acquired, Some("Old/a.m4b"), None)
+            .await
+            .unwrap();
+        let written_by_b = || async {
+            store
+                .set_holding_acquire_status(&b, AcquireStatus::Acquired, Some("New/b.m4b"), None)
+                .await
+                .unwrap();
+            let row = store.edition_acquisition(&edition).await.unwrap().unwrap();
+            (row.holding_id, row.storage_key.unwrap_or_default())
+        };
+        let first = (a.clone(), "Old/a.m4b".to_owned());
+        assert_eq!(written_by_b().await, first, "nothing replaced ({name})");
+        store
+            .set_copy_stored(&edition, "local", "New/b.m4b")
+            .await
+            .unwrap();
+        assert_eq!(written_by_b().await, first, "s3 still has it ({name})");
+        store
+            .set_copy_stored(&edition, "s3", "New/b.m4b")
+            .await
+            .unwrap();
+        // A write that names no stored copy moves nothing either way.
+        store
+            .set_holding_acquire_status(&b, AcquireStatus::Error, None, Some("late"))
+            .await
+            .unwrap();
+        let row = store.edition_acquisition(&edition).await.unwrap().unwrap();
+        assert_eq!(row.status, AcquireStatus::Acquired, "{name}");
+        assert_eq!(
+            written_by_b().await,
+            (b.clone(), "New/b.m4b".to_owned()),
+            "every copy was replaced ({name})"
+        );
+    }
+}
+
+/// Two accounts holding one edition through one listing, and a third
+/// holding another edition: answers the first account's title and the
+/// third's.
+async fn relinkable(store: &LibraryStore) -> (AcquireTitle, AcquireTitle) {
+    let (_, a, _) = two_holders(store).await;
+    store
+        .upsert_account("audible", "c-acct", "us", None, true, "audible")
+        .await
+        .unwrap();
+    let other = store
+        .upsert_book(&NewBook::minimal("B0OTHER", "c-acct", "us", "Other"))
+        .await
+        .unwrap();
+    (title_of(store, &a).await, other)
+}
+
+/// A listing linked to another edition while its title is acquired: the
+/// edition it left loses the unfinished state, and the acquire's late
+/// writes reach neither edition (#1602, #1644).
+#[tokio::test]
+async fn a_relink_ends_the_unfinished_acquire_of_the_edition_left() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = sqlite::memory(profile).await.into_store();
+        let (title, other) = relinkable(&store).await;
+        store
+            .write_title_acquire_status(&title, AcquireStatus::Downloading, None, None)
+            .await
+            .unwrap();
+        store
+            .pin_listing(&title.listing_id, &other.edition_id, None)
+            .await
+            .unwrap();
+        let left = store
+            .edition_acquisition(&title.edition_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(left.status, AcquireStatus::NotAcquired, "{name}");
+
+        let err = store
+            .write_title_acquire_status(&title, AcquireStatus::Acquired, Some("A/a.m4b"), None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LibraryError::NotFound(_)), "{err:?} ({name})");
+        for edition in [&title.edition_id, &other.edition_id] {
+            let status = store
+                .edition_acquisition(edition)
+                .await
+                .unwrap()
+                .map_or(AcquireStatus::NotAcquired, |row| row.status);
+            assert_eq!(status, AcquireStatus::NotAcquired, "{name}");
+        }
+        assert_eq!(
+            acquired_events(&store, &title.holding_id).await,
+            0,
+            "{name}"
+        );
+    }
+}
+
+/// An edition whose acquiring holding sells another edition now is free
+/// for the holdings that still sell it, and no longer reads as acquired by
+/// the one that left (#1602).
+#[tokio::test]
+async fn a_relinked_writer_no_longer_keeps_the_edition_it_left() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = sqlite::memory(profile).await.into_store();
+        let (title, other) = relinkable(&store).await;
+        store
+            .write_title_acquire_status(&title, AcquireStatus::Acquired, Some("A/a.m4b"), None)
+            .await
+            .unwrap();
+        store
+            .set_holding_pdf_status(&title.holding_id, AcquireStatus::Acquired, Some("A/a.pdf"))
+            .await
+            .unwrap();
+        // The two listings swap editions.
+        store
+            .pin_listing(&title.listing_id, &other.edition_id, None)
+            .await
+            .unwrap();
+        store
+            .pin_listing(&other.listing_id, &title.edition_id, None)
+            .await
+            .unwrap();
+        let now = title_of(&store, &other.holding_id).await;
+        assert_eq!(now.edition_id, title.edition_id, "{name}");
+        assert_eq!(now.status, AcquireStatus::Acquired, "still stored ({name})");
+        assert_eq!(now.acquired_by, None, "{name}");
+        assert_eq!(now.pdf_acquired_by, None, "{name}");
+
+        store
+            .write_title_acquire_status(&now, AcquireStatus::Acquired, Some("C/c.m4b"), None)
+            .await
+            .unwrap();
+        store
+            .set_holding_pdf_status(&now.holding_id, AcquireStatus::Acquired, Some("C/c.pdf"))
+            .await
+            .unwrap();
+        let row = store
+            .edition_acquisition(&title.edition_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.holding_id, now.holding_id, "{name}");
+        assert_eq!(row.storage_key.as_deref(), Some("C/c.m4b"), "{name}");
+        assert_eq!(row.pdf_storage_key.as_deref(), Some("C/c.pdf"), "{name}");
+    }
+}
+
+/// An edition that loses its last stored copy turns not acquired even when
+/// the holding that acquired it sells another edition now: through another
+/// title of the edition, or on its own when nothing sells it any more
+/// (#1602).
+#[tokio::test]
+async fn a_loss_releases_an_edition_its_acquiring_holding_left() {
+    for profile in Profile::ALL {
+        for resold in [true, false] {
+            let name = format!("{} (resold: {resold})", profile.name());
+            let store = sqlite::memory(profile).await.into_store();
+            let (title, other) = relinkable(&store).await;
+            store
+                .set_copy_stored(&title.edition_id, "local", "A/a.m4b")
+                .await
+                .unwrap();
+            store
+                .write_title_acquire_status(&title, AcquireStatus::Acquired, Some("A/a.m4b"), None)
+                .await
+                .unwrap();
+            store
+                .pin_listing(&title.listing_id, &other.edition_id, None)
+                .await
+                .unwrap();
+            if resold {
+                store
+                    .pin_listing(&other.listing_id, &title.edition_id, None)
+                    .await
+                    .unwrap();
+            }
+            let lost = store
+                .lose_copies(
+                    "local",
+                    &["A/a.m4b".into()],
+                    bookclerk_config::MissingFileAction::MarkMissing,
+                    chrono::Utc::now(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(lost.not_acquired, 1, "{name}");
+            let row = store
+                .edition_acquisition(&title.edition_id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.status, AcquireStatus::NotAcquired, "{name}");
+            assert_eq!(row.storage_key, None, "{name}");
+            // The edition the acquiring holding sells now is untouched.
+            let elsewhere = store
+                .edition_acquisition(&other.edition_id)
+                .await
+                .unwrap()
+                .map_or(AcquireStatus::NotAcquired, |row| row.status);
+            assert_eq!(elsewhere, AcquireStatus::NotAcquired, "{name}");
+        }
+    }
+}
+
+/// A crash leaves an edition downloading whose listing sells another
+/// edition since: the startup pass fails the edition that was being
+/// acquired, not the one its holding sells now.
+#[tokio::test]
+async fn an_orphaned_acquire_fails_the_edition_it_was_of() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = sqlite::memory(profile).await.into_store();
+        let (title, other) = relinkable(&store).await;
+        store
+            .write_title_acquire_status(&title, AcquireStatus::Downloading, None, None)
+            .await
+            .unwrap();
+        // Moved without the relink's own clean-up, as a row an older build
+        // left would be.
+        crate::entities::store_listings::Entity::update_many()
+            .col_expr(
+                crate::entities::store_listings::Column::EditionId,
+                sea_orm::sea_query::Expr::value(other.edition_id.as_str()),
+            )
+            .filter(crate::entities::store_listings::Column::Id.eq(&title.listing_id))
+            .exec(store.db())
+            .await
+            .unwrap();
+        assert_eq!(
+            store.reconcile_orphaned_acquire_rows().await.unwrap(),
+            1,
+            "{name}"
+        );
+        let row = store
+            .edition_acquisition(&title.edition_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.status, AcquireStatus::Error, "{name}");
+        assert!(
+            store
+                .edition_acquisition(&other.edition_id)
+                .await
+                .unwrap()
+                .is_none_or(|row| row.status == AcquireStatus::NotAcquired),
+            "{name}"
+        );
+    }
+}
+
+/// A delayed `book_acquired` waits: no worker claims its delivery before it
+/// is due, whatever its type (#1603).
+#[tokio::test]
+async fn a_delayed_book_acquired_is_not_claimable_before_it_is_due() {
+    let store = sqlite::memory(Profile::ALL[0]).await.into_store();
+    let created = store
+        .publish_domain_event(crate::models::PublishDomainEventSpec {
+            event_type: "book_acquired".into(),
+            schema_version: 1,
+            source: "audible".into(),
+            dedup_key: "book_acquired:delayed".into(),
+            payload: "{}".into(),
+            delay_seconds: 3_600,
+            ..crate::models::PublishDomainEventSpec::default()
+        })
+        .await
+        .unwrap();
+    let crate::PublishDomainEventOutcome::Created { id } = created else {
+        panic!("a new event");
+    };
+    store
+        .dispatch_event_deliveries(&id, &[crate::EventSubscriber::plugin("echo")], "dispatch")
+        .await
+        .unwrap();
+    let claim = |op: &'static str| {
+        let store = store.clone();
+        async move {
+            store
+                .lease_next_event_delivery("worker", 60, op, &["echo".into()], 1, "")
+                .await
+                .unwrap()
+        }
+    };
+    assert!(claim("early").await.is_none(), "not due yet");
+    crate::entities::event_deliveries::Entity::update_many()
+        .col_expr(
+            crate::entities::event_deliveries::Column::RunAfter,
+            sea_orm::sea_query::Expr::value("2000-01-01T00:00:00+00:00"),
+        )
+        .exec(store.db())
+        .await
+        .unwrap();
+    assert!(claim("due").await.is_some(), "due now");
+}
+
 /// A revoked holding's write to an edition with no row yet creates none,
 /// through the audio and the PDF writer alike: the insert itself reads
 /// whether the holding still holds the edition.

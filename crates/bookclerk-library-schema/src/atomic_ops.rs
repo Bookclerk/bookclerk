@@ -41,13 +41,16 @@ pub mod atomic_status {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum AcquireWriteGuard {
     /// Write under the holding rules alone: the writing holding must still
-    /// hold the edition, and an edition another live holding acquired
-    /// keeps its state.
+    /// hold the edition, and an edition another holding that still sells it
+    /// acquired keeps its state, unless this write is of an acquire that
+    /// replaced the stored copy that state names: the new key is recorded
+    /// as stored and the old one no longer is.
     #[default]
     Plain,
     /// Release an acquired edition whose copies are gone: write (and
     /// publish) only while the edition is acquired by the writing holding
-    /// and no destination other than `losing` holds a stored copy of it.
+    /// (or by one that no longer sells it) and no destination other than
+    /// `losing` holds a stored copy of it.
     ///
     /// A copy an acquire records after this write's read of the copies is
     /// seen by the batch, so the release never leaves a stored copy behind

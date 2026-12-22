@@ -74,13 +74,13 @@ struct FetchStop {
     cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// The guest's scratch directory (its `TMPDIR`).
     dir: PathBuf,
-    /// Most bytes the fetch may add to `dir`, when bounded.
-    max_bytes: Option<u64>,
     /// Whether the guest's other calls run while this fetch does (it is a
     /// storage destination too), so files in `dir` may be theirs. A stopped
     /// fetch then removes nothing; removing the download's files is left to
     /// the guest.
     shared: bool,
+    /// What bounds the bytes the fetch adds to `dir`, when bounded.
+    budget: Option<Arc<dyn bookclerk_source::ScratchBudget>>,
 }
 
 impl FetchStop {
@@ -90,8 +90,8 @@ impl FetchStop {
         Self {
             cancel: opts.cancel.clone(),
             dir,
-            max_bytes: opts.max_cache_bytes,
             shared,
+            budget: opts.budget.clone(),
         }
     }
 
@@ -107,7 +107,7 @@ impl FetchStop {
             } else {
                 dir_paths(&self.dir).await.ok()
             },
-            start: match self.max_bytes {
+            start: match self.budget {
                 Some(_) => dir_bytes(&self.dir).await,
                 None => 0,
             },
@@ -172,7 +172,8 @@ impl FetchStop {
     /// # Returns
     ///
     /// The error the call ends with: [`bookclerk_plugin_sdk::PluginError::cancelled`]
-    /// or, over budget, [`bookclerk_plugin_sdk::PluginError::limit_exceeded`].
+    /// or, over budget, [`bookclerk_plugin_sdk::PluginError::limit_exceeded`]
+    /// (`unavailable` when the budget cannot be checked).
     async fn until_stopped(&self, start: u64) -> bookclerk_plugin_sdk::PluginError {
         loop {
             tokio::time::sleep(FETCH_STOP_POLL).await;
@@ -183,12 +184,10 @@ impl FetchStop {
             {
                 return bookclerk_plugin_sdk::PluginError::cancelled("the acquire was cancelled");
             }
-            if let Some(max) = self.max_bytes {
+            if let Some(budget) = &self.budget {
                 let used = dir_bytes(&self.dir).await.saturating_sub(start);
-                if used > max {
-                    return bookclerk_plugin_sdk::PluginError::limit_exceeded(
-                        bookclerk_plugin_abi::LimitExceeded::new("acquire scratch", max, used),
-                    );
+                if let Err(why) = budget.cover(used).await {
+                    return super::fetch_drain::denied(why);
                 }
             }
         }
@@ -3000,7 +2999,12 @@ async fn drain_reply(
         super::fetch_archive::expand_archives(
             &mut fetch,
             archives,
-            drain.bytes_left(),
+            |bytes| async move {
+                drain
+                    .room_beside(bytes)
+                    .await
+                    .map_err(|err| err.to_string())
+            },
             |input, output_dir, limits| async move {
                 bookclerk_media::extract_archive(&input, &output_dir, limits)
                     .await
@@ -3123,7 +3127,7 @@ mod tests {
             download: bookclerk_source::DownloadOptions::default(),
             cache_dir: cache.path().to_path_buf(),
             files_dir: cache.path().to_path_buf(),
-            max_cache_bytes: None,
+            budget: None,
             cancel: None,
             resume_dir: None,
         });
@@ -3538,11 +3542,14 @@ mod tests {
         std::fs::create_dir(dir.path().join("kept")).unwrap();
         std::fs::write(dir.path().join("kept").join("earlier.bin"), [0u8; 8]).unwrap();
         let cancel = Arc::new(AtomicBool::new(false));
-        let opts = |max| FetchOptions {
+        let opts = |max: Option<u64>| FetchOptions {
             download: bookclerk_source::DownloadOptions::default(),
             cache_dir: PathBuf::from("/unused"),
             files_dir: PathBuf::from("/unused"),
-            max_cache_bytes: max,
+            budget: max.map(|max| {
+                Arc::new(bookclerk_source::FixedScratch(max))
+                    as Arc<dyn bookclerk_source::ScratchBudget>
+            }),
             cancel: Some(Arc::clone(&cancel)),
             resume_dir: None,
         };
@@ -3657,7 +3664,7 @@ mod tests {
             download: bookclerk_source::DownloadOptions::default(),
             cache_dir: PathBuf::from("/unused"),
             files_dir: PathBuf::from("/unused"),
-            max_cache_bytes: None,
+            budget: None,
             cancel: Some(Arc::clone(&cancel)),
             resume_dir: None,
         };
