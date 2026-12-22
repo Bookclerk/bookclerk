@@ -78,6 +78,13 @@ at `Ann Author/Dune_ Messiah.m4b` on a Windows disk.
 The `local` plugin writes to a folder. It may write only to its `root`,
 plus its own `plugin-state/<plugin-key-fs-id>/data` and `tmp` folders.
 
+The `root` itself may be a symlink. Below it, Bookclerk follows none: a
+symlink or a Windows junction inside the folder is left out of listings,
+and reading, writing or deleting a file through one is refused, wherever it
+points. On Linux and macOS, mount a disk inside the folder instead of
+linking to it. Windows treats a disk mounted at a folder as a junction, so
+give that disk a storage destination of its own there.
+
 | Setting | Default | Notes |
 | --- | --- | --- |
 | `root` | `Audiobooks` | A relative path resolves under `BOOKCLERK_FILES_DIR` |

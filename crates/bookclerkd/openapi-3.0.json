@@ -14971,6 +14971,34 @@
               }
             }
           },
+          "409": {
+            "description": "The plugin id is ambiguous (`conflict`), or the bucket mappings form a loop of storage plugins (`bucket_cycle`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "bucket_cycle": {
+                    "summary": "The bucket mappings would make storage plugins wait for each other",
+                    "value": {
+                      "error": "bucket_cycle",
+                      "message": "These bucket mappings form a loop: Archive → Mirror → Archive. Each storage plugin in it would wait for the next one. Choose another destination for one of them.",
+                      "status": 409
+                    }
+                  },
+                  "conflict": {
+                    "summary": "Two installed plugins share the id",
+                    "value": {
+                      "error": "conflict",
+                      "message": "Conflict",
+                      "status": 409
+                    }
+                  }
+                }
+              }
+            }
+          },
           "413": {
             "description": "The body is larger than 2 MB.",
             "content": {
