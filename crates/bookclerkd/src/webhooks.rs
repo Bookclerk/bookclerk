@@ -331,20 +331,20 @@ async fn accept(
     let key = endpoint.key.as_ref().map(|key| key.as_slice());
     let kept = verify_webhook_request(row, key, &pairs, &body, now_ms())?;
     if row.respond {
-        // The sender's clock runs from when it sent the request.
-        let budget = Duration::from_millis(u64::from(row.response_timeout_ms));
+        // The sender's clock runs from when it sent the request, so the
+        // lookups and the upload above come out of the plugin's time.
+        let left = Duration::from_millis(u64::from(row.response_timeout_ms))
+            .saturating_sub(started.elapsed());
         let request = bookclerk_plugin_abi::WebhookRequest {
             name: name.to_string(),
             received_at_unix_ms: u64::try_from(now).unwrap_or(0),
-            deadline_unix_ms: u64::try_from(now)
-                .unwrap_or(0)
-                .saturating_add(u64::from(row.response_timeout_ms)),
+            deadline_unix_ms: deadline_ms(now_ms(), left),
             headers: kept,
             body: body.to_vec(),
         };
         return state
             .deployment_runtime()
-            .respond_webhook(&instance, request, budget.saturating_sub(started.elapsed()))
+            .respond_webhook(&instance, request, left)
             .await
             .map(Accepted::Answered);
     }
@@ -374,6 +374,13 @@ async fn accept(
         }
         WebhookStoreOutcome::Full => Err(WebhookRefusal::Unavailable),
     }
+}
+
+/// Unix milliseconds of the moment `left` from `now`, the deadline a plugin
+/// is told; it matches how long the host really waits.
+fn deadline_ms(now: i64, left: Duration) -> u64 {
+    let left = u64::try_from(left.as_millis()).unwrap_or(u64::MAX);
+    u64::try_from(now).unwrap_or(0).saturating_add(left)
 }
 
 #[cfg(test)]

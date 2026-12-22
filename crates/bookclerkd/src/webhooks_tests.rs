@@ -54,6 +54,17 @@ fn only_public_https_origins_get_webhook_urls() {
     );
 }
 
+#[test]
+fn a_plugin_is_told_the_time_the_host_really_waits() {
+    let left = std::time::Duration::from_millis(1_500);
+    assert_eq!(super::deadline_ms(10_000, left), 11_500);
+    assert_eq!(
+        super::deadline_ms(10_000, std::time::Duration::ZERO),
+        10_000
+    );
+    assert_eq!(super::deadline_ms(-1, left), 1_500);
+}
+
 #[tokio::test]
 async fn a_plugin_answer_keeps_only_its_status_type_and_body() {
     let response = plugin_response(WebhookResponse {
