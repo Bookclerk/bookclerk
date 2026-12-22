@@ -403,8 +403,10 @@ container copies the model into the plugin's data directory when it
 starts (`packaging/demo/bake-seed.sh` and `boot.sh`). Measured at a
 container's limits (a quarter of a CPU, 1 GiB), the plugin's code loads
 the model in about 1.4 s, and embeds a book description in about 0.25 s
-and a search query in about 0.1 s. It took 211 MiB at its peak then; it
-needs about 93 MiB less since the rows stay on disk.
+and a search query in about 0.1 s. It took 211 MiB at its peak then, with
+the rows in memory. The container was not measured again since the rows
+stay on disk; outside one, that
+[saves 93 MiB](#what-reading-rows-from-disk-saves).
 
 A model takes 141 to 217 MB of the plugin's data directory, whose
 budget is 512 MiB by default. While a library changes from one model to
@@ -499,15 +501,26 @@ descriptions were kept out of the counts. For an English-only library:
 | | Whole vocabulary | Every token seen once, one Latin pack | Tokens in 2 or more descriptions | Tokens in 20 or more |
 | --- | --- | --- | --- | --- |
 | bekko-a8m, stored | 140.6 MB | 116.7 MB | 104.3 MB | 83.6 MB |
+| bekko-a8m, stored with Japanese added | 140.6 MB | 131.9 MB | 111.1 MB | 86.0 MB |
+| bekko-a8m, stored for all seven languages | 140.6 MB | 131.9 MB | 117.9 MB | 95.0 MB |
 | bekko-a8m, descriptions with a missing token | 0% | 0.5% | 4.7% | 28.8% |
+| bekko-a8m, lowest similarity to the true vector | 1.00 | 0.54 | 0.32 | 0.61 |
+| bekko-a8m, time for the 200 descriptions | 6.9 s | 6.9 s | 6.6 s | 7.6 s |
 | Harrier, stored | 217.3 MB | 179.3 MB | 170.3 MB | 155.0 MB |
+| Harrier, stored with Japanese added | 217.3 MB | 193.1 MB | 176.4 MB | 157.0 MB |
+| Harrier, stored for all seven languages | 217.3 MB | 193.1 MB | 180.8 MB | 164.2 MB |
 | Harrier, descriptions with a missing token | 0% | 0.5% | 3.9% | 22.4% |
-| Lowest similarity to the true vector, either model | 1.00 | 0.54 | 0.32 | 0.61 |
+| Harrier, lowest similarity to the true vector | 1.00 | 0.70 | 0.64 | 0.61 |
+| Harrier, time for the 200 descriptions | 77 to 82 s | 78 s | 82 s | 80 s |
+
+The lowest similarity is among the descriptions that missed a token; for
+bekko-a8m's last column, among 200 of its 220.
 
 The packs rarely miss a token only when they save little, and a text in a
 language the library did not choose is still weaker: every Japanese
 description missed a token without the Japanese pack. Since the rows stay
-on disk, a pack would save disk space and download only, not memory.
+on disk, a pack would save disk space and download, and about 1 MB of
+memory at most, for the token ids.
 
 ### What reading rows from disk saves
 
