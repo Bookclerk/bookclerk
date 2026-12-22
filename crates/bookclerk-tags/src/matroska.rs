@@ -1162,6 +1162,12 @@ fn collect_atoms(kids: &[(u32, &[u8])], depth: usize, atoms: &mut Vec<Atom>) -> 
         .collect();
     if let [only] = bodies.as_slice() {
         let inner = children(only)?;
+        // A hidden or disabled chapter hides every chapter inside it.
+        if uint_or(&inner, CHAPTER_FLAG_HIDDEN, 0) != 0
+            || uint_or(&inner, CHAPTER_FLAG_ENABLED, 1) == 0
+        {
+            return Ok(());
+        }
         if depth < MAX_CHAPTER_DEPTH && inner.iter().any(|(id, _)| *id == CHAPTER_ATOM) {
             return collect_atoms(&inner, depth + 1, atoms);
         }
@@ -1478,6 +1484,32 @@ mod tests {
         .expect("reads");
         assert_eq!(record.chapters[0].title, "Uno", "the default stream's");
         assert_eq!(record.streams[0].chapters[0].title, "One");
+    }
+
+    #[test]
+    fn a_disabled_wrapping_chapter_hides_the_chapters_inside_it() {
+        let inner = |start_ms: u64| {
+            ebml(
+                CHAPTER_ATOM,
+                &ebml_uint(CHAPTER_TIME_START, start_ms * 1_000_000),
+            )
+        };
+        let wrapper = |enabled: u64| {
+            let body = [
+                ebml_uint(CHAPTER_FLAG_ENABLED, enabled),
+                inner(0),
+                inner(1_000),
+            ]
+            .concat();
+            ebml(CHAPTER_ATOM, &body)
+        };
+        for (enabled, held) in [(1, 2), (0, 0)] {
+            let edition = wrapper(enabled);
+            let kids = children(&edition).expect("parses");
+            let mut atoms = Vec::new();
+            collect_atoms(&kids, 0, &mut atoms).expect("reads");
+            assert_eq!(atoms.len(), held, "enabled {enabled}");
+        }
     }
 
     #[test]
