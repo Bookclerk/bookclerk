@@ -645,10 +645,20 @@ pub(crate) async fn get_edition_playback(
         },
         None => (Vec::new(), None),
     };
-    let progress = library
-        .playback_progress(user_id, &edition.edition_id)
-        .await
-        .map_err(|err| read_failed(ROUTE, &err))?;
+    // Where the listener is in the copy a session here would play.
+    let progress = match &copy {
+        Some((destination, _)) => {
+            library
+                .playback_progress_on(user_id, &edition.edition_id, destination)
+                .await
+        }
+        None => {
+            library
+                .playback_progress(user_id, &edition.edition_id)
+                .await
+        }
+    }
+    .map_err(|err| read_failed(ROUTE, &err))?;
     let bookmarks = library
         .list_bookmarks(user_id, &edition.edition_id)
         .await
@@ -813,7 +823,7 @@ pub(crate) async fn post_session(
         .await
         .map_err(|err| read_failed(ROUTE, &err))?;
     let stored = library
-        .playback_progress(user_id, &edition.edition_id)
+        .playback_progress_on(user_id, &edition.edition_id, &destination.id)
         .await
         .map_err(|err| read_failed(ROUTE, &err))?;
     let language = languages.choose(

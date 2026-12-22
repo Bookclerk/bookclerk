@@ -575,7 +575,7 @@ async fn moved_start(
     };
     let stored = patron
         .library
-        .playback_progress(patron.user_id(), edition_id)
+        .playback_progress_on(patron.user_id(), edition_id, planned.destination())
         .await
         .map_err(failed)?;
     let moved = crate::playback::language_move(

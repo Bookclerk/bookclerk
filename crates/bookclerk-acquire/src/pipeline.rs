@@ -12167,6 +12167,73 @@ mod tests {
         assert!(bookclerk_library::AcquireWriter::is_acquire(&kept.writer));
     }
 
+    /// A file synced from one destination to another is streamed through a
+    /// staging key first, which is no file of the edition: the synced file
+    /// is its primary audio there and keeps the source copy's timeline cut.
+    #[tokio::test]
+    async fn a_synced_copy_is_the_primary_audio_and_keeps_its_cut() {
+        let store = test_store().await;
+        let uuid = edition_book(&store, "B00SYNCCUT", "user-1", "Synced", None).await;
+        let owner = store.file_owner_of_holding(&uuid).await.unwrap().unwrap();
+        let edition = store.edition_of_holding(&uuid).await.unwrap().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut destinations = counting_destinations(&tmp.path().join("local"), Arc::default());
+        let mut second = counting_destinations(&tmp.path().join("second"), Arc::default())
+            .items
+            .remove(0);
+        second.id = DestinationId::new("second").unwrap();
+        destinations.items.push(second);
+        let key = "Synced/Synced.m4b";
+        destinations.items[0]
+            .backend
+            .put(
+                key,
+                bytes::Bytes::from_static(b"audio"),
+                ObjectMeta::default(),
+            )
+            .await
+            .unwrap();
+        let cut = bookclerk_library::CopyTimelineCut {
+            lead_in_ms: 4_025,
+            tail_ms: 5_000,
+        };
+        let stored_from = crate::library_copies::StoredFrom::default();
+        stored_from.set_cut(Some(cut));
+        let recorded = recording_destinations(
+            &store,
+            &destinations,
+            Some(&owner),
+            "audible",
+            &stored_from,
+            &crate::record::AcquireRun::new(),
+        );
+        let synced = sync_missing_destinations(
+            &recorded,
+            &destinations.items[0].id,
+            key,
+            &[(DestinationId::new("second").unwrap(), key.to_string())],
+            &tmp.path().join("journal"),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(synced[0].result, CopyResult::Stored { .. }),
+            "{synced:?}"
+        );
+        assert_eq!(
+            store.audio_keys_of("second", &owner).await.unwrap().len(),
+            1,
+            "the staging key is not recorded"
+        );
+        let file = store.edition_file("second", key).await.unwrap().unwrap();
+        assert_eq!(file.role, bookclerk_library::FileRole::Audio);
+        store
+            .set_copy_stored(&edition, "second", key)
+            .await
+            .unwrap();
+        assert_eq!(store.copy_cut(&edition, "second").await.unwrap(), Some(cut));
+    }
+
     /// A run that writes over a file the edition holds records its
     /// language only once the write lands: a failed write leaves the file
     /// in the language its bytes are in.

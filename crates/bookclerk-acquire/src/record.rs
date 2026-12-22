@@ -772,6 +772,12 @@ impl StorageBackend for RecordingBackend {
         body: Pin<Box<dyn AsyncRead + Send>>,
         meta: ObjectMeta,
     ) -> bookclerk_storage::Result<PutStreamResult> {
+        // A transfer's staged bytes are no file of the edition: recorded,
+        // they would take the primary audio's place, and the final key
+        // would be a part that records no cut.
+        if bookclerk_storage::is_transfer_stage_key(key) {
+            return self.inner.put_stream(key, body, meta).await;
+        }
         let (role, recorded) = self.record(key).await?;
         match self.inner.put_stream(key, body, meta).await {
             Ok(put) => {

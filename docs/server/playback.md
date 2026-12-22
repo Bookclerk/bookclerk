@@ -98,7 +98,7 @@ and plays one language at a time:
   (Audible's brand intro, trimmed on one destination and not on another),
   or an acquire replaces the audio with such a copy, the saved position
   moves by the difference, so it stays at the same place in the
-  recording, and the runtime the player reported for the old audio is
+  recording (or at the new audio's end, when that part was cut), and the runtime the player reported for the old audio is
   forgotten.
 - A position records the language it was measured in (`language` in a
   progress row); one recorded before languages were kept was measured on

@@ -1413,9 +1413,9 @@ library holds as works, expressions and editions:
   destinations](output.md#several-destinations)). A stored copy also
   carries the timeline cut of its audio file (`lead_in_cut_ms`,
   `tail_cut_ms`), so destinations that hold differently trimmed audio each
-  keep their own. Recording a copy whose cut is known moves every
-  listener's position measured on a copy with another cut onto it, in the
-  same batch. Every write of a copy
+  keep their own. Recording a copy whose cut differs from the one it
+  replaces moves every listener's position measured on the replaced audio
+  onto it, in the same batch. Every write of a copy
   sets a fresh `write_id`, so a pass that read a copy changes it only
   while it is still that version, even when two writes fall in the same
   second.

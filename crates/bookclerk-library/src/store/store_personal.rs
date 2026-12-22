@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, Value};
 
+use super::edition_copies::CopyState;
 use super::personal_merge::{
     CopyTimelineCut, LocalPersonal, Observed, PersonalBaseline, PersonalPull, Ratings,
     ReadingDates, Review,
@@ -825,9 +826,9 @@ impl LibraryStore {
             .into_iter()
             .map(|row| (row.edition_id.clone(), row))
             .collect();
-        // The cut of each edition's stored copy, for a patron whose
-        // position does not say which copy it was measured on: the first
-        // destination's, as `progress_statements` picks it.
+        // The cut of each edition's stored copy, for a patron with no
+        // position yet: the first destination's, as `progress_statements`
+        // picks it.
         let mut cuts: HashMap<String, CopyTimelineCut> = HashMap::new();
         for row in super::library_model::find_chunked_paged::<edition_copies::Entity, _>(
             self,
@@ -839,6 +840,7 @@ impl LibraryStore {
             |part| {
                 edition_copies::Entity::find()
                     .filter(edition_copies::Column::EditionId.is_in(part.iter().cloned()))
+                    .filter(edition_copies::Column::State.eq(CopyState::Stored.as_str()))
                     .filter(edition_copies::Column::LeadInCutMs.is_not_null())
             },
         )
@@ -919,9 +921,14 @@ impl LibraryStore {
                 let dates_at = field_at(|s| s.reading_dates_changed_at.as_ref());
                 // The copy's runtime: what a player reported for it, else
                 // the store's runtime less what the copy cut.
+                // A position measured on a copy whose cut is unknown says
+                // nothing of another copy's.
+                let measured = progress.is_some_and(|p| p.position_ms != 0);
                 let cut = progress
                     .and_then(|p| CopyTimelineCut::from_stored(p.lead_in_cut_ms, p.tail_cut_ms))
-                    .or_else(|| cuts.get(&h.edition_id).copied());
+                    .or_else(|| {
+                        cuts.get(&h.edition_id).copied().filter(|_| !measured)
+                    });
                 let runtime_ms = progress
                     .and_then(|p| p.duration_ms)
                     .and_then(|ms| u64::try_from(ms).ok())

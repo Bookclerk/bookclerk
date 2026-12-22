@@ -80,11 +80,10 @@ Constraints:
    (`playback_progress`, `playback_sessions`), and it is that cut the
    merge uses, since two destinations may hold differently trimmed audio;
    a person with no position yet gets the first destination's. When a
-   copy with another cut is recorded or played, the position moves onto
-   its timeline in the same write. The baseline's position moves with it
+   copy with another cut replaces the one it was measured on, or is
+   played, the position moves onto its timeline in the same write. The baseline's position moves with it
    when the next merge reads it, so the shift is no change on either
-   side. A
-   pulled position inside the cut intro is the copy's start, one inside
+   side. A pulled position inside the cut intro is the copy's start, one inside
    the cut outro its end, and the copy's end is sent as the store's end.
    The runtimes compare with both cuts added back. A copy taken from
    another library does not say what it cut: its cut is unknown, and

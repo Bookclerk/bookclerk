@@ -216,6 +216,24 @@ impl CopyTimelineCut {
             .saturating_sub(to.lead_in_ms)
     }
 
+    /// [`Self::rebase`], and never past the other copy's end when the
+    /// runtime of the copy with this cut is known: a position in an outro
+    /// the other copy cuts is that copy's end.
+    ///
+    /// # Arguments
+    ///
+    /// * `position_ms` - The position in the copy with this cut.
+    /// * `runtime_ms` - The runtime of the copy with this cut, when known.
+    /// * `to` - The other copy's cut.
+    #[must_use]
+    pub fn rebase_within(self, position_ms: u64, runtime_ms: Option<u64>, to: Self) -> u64 {
+        let moved = self.rebase(position_ms, to);
+        match runtime_ms {
+            Some(runtime) => moved.min(to.copy_runtime(self.store_runtime(runtime))),
+            None => moved,
+        }
+    }
+
     /// The store's runtime of a copy `copy_runtime_ms` long: the copy plus
     /// both cuts.
     #[must_use]

@@ -25,7 +25,7 @@ use sea_orm::sea_query::OnConflict;
 use sea_orm::{ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter};
 
 use super::personal_merge::CopyTimelineCut;
-use super::playback::{rebase_probe, rebase_progress};
+use super::playback::{rebase_probe, rebase_progress, RebasedPositions};
 use super::LibraryStore;
 use crate::entities::{edition_copies, edition_files};
 use crate::error::{LibraryError, Result};
@@ -171,11 +171,12 @@ impl LibraryStore {
     ///
     /// The copy takes the timeline cut its file was written with
     /// ([`Self::set_written_file_cut`]); a key with no recorded file keeps
-    /// the cut the copy had. When the cut is known, every listener's
-    /// position measured on a copy with another cut moves onto this one's
+    /// the cut the copy had. When the copy here had another known cut, every
+    /// listener's position measured with that cut moves onto the new
     /// timeline in the same batch, and the runtime a player reported for
-    /// the other copy is dropped, so neither can be lost apart from the
-    /// other.
+    /// the replaced copy is dropped, so neither can be lost apart from the
+    /// other. A position measured on another destination's copy with a cut
+    /// of its own stays: it moves when its listener plays this one.
     ///
     /// # Errors
     ///
@@ -200,7 +201,19 @@ impl LibraryStore {
         let (lead_in_cut, tail_cut) = CopyTimelineCut::to_stored(cut);
         let now = stored_time(Utc::now());
         let write_id = new_write_id();
-        let mut statements = vec![
+        let mut statements = Vec::new();
+        if let Some(cut) = cut {
+            // Before the copy's row takes the new cut, which tells the
+            // positions measured on the replaced one; the bump reads them
+            // before they move.
+            let whose = RebasedPositions::MeasuredOn(destination);
+            statements.push(bump_if_any(
+                LiveTopic::Playback,
+                rebase_probe(edition_id, whose, cut),
+            ));
+            statements.push(rebase_progress(edition_id, whose, cut));
+        }
+        statements.extend([
             batch::exec(
                 "INSERT OR IGNORE INTO edition_copies \
                  (edition_id, destination, state, updated_at) VALUES (?, ?, ?, ?)",
@@ -227,15 +240,7 @@ impl LibraryStore {
                     batch::text(destination),
                 ],
             ),
-        ];
-        if let Some(cut) = cut {
-            // The bump reads the positions before they move.
-            statements.push(bump_if_any(
-                LiveTopic::Playback,
-                rebase_probe(edition_id, None, cut),
-            ));
-            statements.push(rebase_progress(edition_id, None, cut));
-        }
+        ]);
         let operation_id = format!("copy-stored-{write_id}");
         self.execute_host_batch(batch::request(&operation_id, statements))
             .await?;
