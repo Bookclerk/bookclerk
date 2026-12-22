@@ -1116,7 +1116,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_stopping_replica_is_asked_until_it_reports_the_stop() {
-        use bookclerk_control_plane::{upsert_observation, DeploymentObservation};
+        use bookclerk_control_plane::{
+            replace_plugin_deployment, upsert_observation, DeploymentObservation, DeploymentReplace,
+        };
 
         let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let (state, library, files) = daemon().await;
@@ -1130,8 +1132,27 @@ mod tests {
         let operator = ConfigActor::Operator {
             id: "operator".into(),
         };
-        let deploy =
-            |desired| ensure_plugin_deployment(&library, &operator, &instance, node, desired);
+        let absent = DesiredState::Absent;
+        let deployment = ensure_plugin_deployment(&library, &operator, &instance, node, absent)
+            .await
+            .expect("absent");
+        // Sets the desired state of the row at `revision`.
+        let deploy = |revision, desired| {
+            let (library, operator) = (&library, &operator);
+            let id = deployment.deployment_id.clone();
+            async move {
+                let operation = uuid::Uuid::new_v4().to_string();
+                let replaced = replace_plugin_deployment(
+                    library, operator, &id, revision, desired, &operation,
+                )
+                .await
+                .expect("replace");
+                match replaced {
+                    DeploymentReplace::Applied(row) => row.revision,
+                    other => panic!("not applied: {other:?}"),
+                }
+            }
+        };
         let replicas = || async {
             let me = "0b6f8e8a-0000-4000-8000-0000000000ff";
             other_replicas(&library, &store.instance, me)
@@ -1140,9 +1161,8 @@ mod tests {
                 .0
         };
         // Never ran there: nothing to ask.
-        let deployment = deploy(DesiredState::Absent).await.expect("absent");
         assert!(replicas().await.is_empty());
-        deploy(DesiredState::Present).await.expect("present");
+        let revision = deploy(deployment.revision, DesiredState::Present).await;
         assert_eq!(replicas().await, [node]);
         let observe = |status| {
             let seen = DeploymentObservation {
@@ -1159,7 +1179,7 @@ mod tests {
         };
         observe(DeploymentStatus::Healthy).await.expect("healthy");
         // Undeployed, but the node has not stopped the store yet.
-        deploy(DesiredState::Absent).await.expect("absent");
+        deploy(revision, absent).await;
         assert_eq!(replicas().await, [node], "its rows are still in memory");
         observe(DeploymentStatus::Retired).await.expect("retired");
         assert!(replicas().await.is_empty(), "stopped, its rows are written");
