@@ -390,11 +390,12 @@ that acquire's write describes nothing; a copy the acquire already wrote
 stays held, whether the offer is aborted afterwards or its commit never
 finishes. The values are the sender's word about its own file. They come
 from a node the library already trusts with the title, and they are only
-used to choose between two copies of the same edition: a file that lists
-its streams is judged by the stream in the first language the receiver
-keeps (`output.languages`), else its default stream, never by its
-average bitrate, which counts every stream. The library sends the same
-summary with the files of a copy it grants a branch.
+used to choose between two copies of the same edition, which are compared
+by the file's average bitrate on both sides, as this install measures its
+own download. The library sends the same summary with the files of a copy
+it grants a branch, and a branch asks for its copy in the languages it
+keeps (`output.languages`), so a copy written once per language comes in
+the one it plays.
 
 ### A file in several languages
 

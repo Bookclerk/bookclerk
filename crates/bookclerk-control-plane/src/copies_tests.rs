@@ -1115,8 +1115,11 @@ async fn a_person_is_planned_an_editions_audio_to_play_under_every_profile() {
 /// A copy written once per language is offered in the language the asker
 /// names, starting at that recording's own file, with each file's
 /// streams; with none named, or none the copy holds, in the language it
-/// plays. A grant of one language's recording keeps opening downloads of
-/// those files. Under every database profile.
+/// plays. Another copy written once per language (in a folder of its
+/// own) never stands in for it, and a language named in another form
+/// (`spa`) asks for the same recording. A grant of one language's
+/// recording keeps opening downloads of those files. Under every
+/// database profile.
 #[tokio::test]
 async fn a_copy_written_per_language_is_offered_in_the_asked_language() {
     const EN: &str = "Ann Author/Title/Title (en).opus";
@@ -1151,6 +1154,33 @@ async fn a_copy_written_per_language_is_offered_in_the_asked_language() {
             let copy = (role != FileRole::Cover).then_some(&opus);
             store
                 .record_run_edition_file("local", key, &owner, role, copy, language, &writer)
+                .await
+                .unwrap();
+        }
+        // An extra copy, also once per language, sorting after the main one.
+        let extra = bookclerk_config::OutputCopy::parse("opus:96k").unwrap();
+        for (key, role, language) in [
+            (
+                "Ann Author/Title/opus 96k/Title (en).opus",
+                FileRole::Audio,
+                "en",
+            ),
+            (
+                "Ann Author/Title/opus 96k/Title (es).opus",
+                FileRole::Part,
+                "es",
+            ),
+        ] {
+            store
+                .record_run_edition_file(
+                    "local",
+                    key,
+                    &owner,
+                    role,
+                    Some(&extra),
+                    Some(language),
+                    &writer,
+                )
                 .await
                 .unwrap();
         }
@@ -1213,6 +1243,8 @@ async fn a_copy_written_per_language_is_offered_in_the_asked_language() {
             std::sync::LazyLock::new(|| vec!["de".into(), "es-MX".into()]);
         static GERMAN: std::sync::LazyLock<Vec<String>> =
             std::sync::LazyLock::new(|| vec!["de".into()]);
+        static SPA: std::sync::LazyLock<Vec<String>> =
+            std::sync::LazyLock::new(|| vec!["spa".into()]);
 
         let plain = ask(&[]).await;
         assert_eq!(plain.language, None, "{name}");
@@ -1250,6 +1282,8 @@ async fn a_copy_written_per_language_is_offered_in_the_asked_language() {
             [(Some("es"), "main", Some("opus"))],
             "{name}"
         );
+
+        assert_eq!(listed(&ask(&SPA).await), listed(&spanish), "{name}");
 
         // The Spanish grant downloads the Spanish files.
         let opened = open_copy(

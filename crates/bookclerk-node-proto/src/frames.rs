@@ -1585,27 +1585,6 @@ impl UploadProbe {
             && self.streams.iter().all(ProbeStream::is_well_formed)
     }
 
-    /// The bitrate to judge the file's audio by, in kilobits per second:
-    /// with streams listed, the stream of the first of `languages` the
-    /// file holds ([`Self::stream_in`]), else its default stream, so a
-    /// file of several streams is never judged by its average, which
-    /// counts all of them; the file's average when it lists none, or the
-    /// chosen stream states no bitrate.
-    ///
-    /// # Arguments
-    ///
-    /// * `languages` - The languages the reader keeps, best first; empty
-    ///   for the default stream.
-    #[must_use]
-    pub fn judged_bitrate_kbps(&self, languages: &[String]) -> Option<u32> {
-        languages
-            .iter()
-            .find_map(|language| self.stream_in(language))
-            .or_else(|| self.streams.iter().find(|stream| stream.default))
-            .and_then(|stream| stream.bitrate_kbps)
-            .or(self.bitrate_kbps)
-    }
-
     /// The stream a reader in `language` hears: the first main stream
     /// whose language has the same primary subtag (case ignored), else
     /// the first stream in it of any role; `None` when no stream is in
@@ -1979,22 +1958,6 @@ mod tests {
         assert_eq!(probe.stream_in("es").map(|s| s.track), Some(3));
         assert_eq!(probe.stream_in("ES-ES").map(|s| s.track), Some(3));
         assert_eq!(probe.stream_in("de"), None);
-        probe.streams[2].bitrate_kbps = Some(48);
-        assert_eq!(
-            probe.judged_bitrate_kbps(&["de".into(), "es".into()]),
-            Some(48)
-        );
-        assert_eq!(
-            probe.judged_bitrate_kbps(&[]),
-            Some(64),
-            "the default stream"
-        );
-        probe.streams[0].bitrate_kbps = None;
-        assert_eq!(
-            probe.judged_bitrate_kbps(&[]),
-            Some(128),
-            "the file's average"
-        );
         let text = serde_json::to_string(&probe).unwrap();
         assert_eq!(serde_json::from_str::<UploadProbe>(&text).unwrap(), probe);
         // A newer sender's role or codec reads as stated.

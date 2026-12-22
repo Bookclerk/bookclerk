@@ -3780,18 +3780,35 @@ struct OfferedCopy {
     same_store: bool,
 }
 
+/// The languages a library-copy listing asks for, from the install's
+/// `output.languages`: each in the form the library records copy
+/// languages in (`spa` and `es-MX` as `es`,
+/// [`bookclerk_resolve::language::normalize_language`], else its primary
+/// subtag in lower case), once each, best first.
+fn listed_languages(languages: &[bookclerk_config::OutputLanguage]) -> Vec<String> {
+    let mut listed: Vec<String> = Vec::new();
+    for language in languages {
+        let tag = language.as_str();
+        let key = bookclerk_resolve::language::normalize_language(tag).unwrap_or_else(|| {
+            tag.split(['-', '_'])
+                .next()
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+        });
+        if !key.is_empty() && !listed.contains(&key) {
+            listed.push(key);
+        }
+    }
+    listed
+}
+
 /// The copy one of the libraries the request asks
 /// ([`AcquireRequest::library_copies`]) offers of its title, when the
 /// library knows which store the copy came from.
 async fn offered_copy(library: &LibraryStore, req: &AcquireRequest) -> Option<OfferedCopy> {
     let copies = req.library_copies.copies()?;
     let title = resolve_title(library, req).await?;
-    let languages: Vec<String> = req
-        .options
-        .languages
-        .iter()
-        .map(|language| language.as_str().to_string())
-        .collect();
+    let languages = listed_languages(&req.options.languages);
     let copy = copies
         .copy_of(LibraryCopyListing {
             store: &title.source,
@@ -6722,6 +6739,15 @@ fn download_http_client() -> reqwest::Client {
 mod tests {
     use super::*;
     use bookclerk_library::{EnqueueJobSpec, EnqueueOutcome, JobKind, JobPayload};
+
+    #[test]
+    fn a_copy_listing_names_languages_as_the_library_records_them() {
+        let languages: Vec<bookclerk_config::OutputLanguage> = ["spa", "es-MX", "pt_br", "EN"]
+            .iter()
+            .map(|tag| bookclerk_config::OutputLanguage::parse(tag).expect("a language"))
+            .collect();
+        assert_eq!(listed_languages(&languages), ["es", "pt", "en"]);
+    }
 
     /// Answers every URL containing `ok` with a fixed JPEG.
     struct FixedCovers;

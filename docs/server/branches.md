@@ -1084,7 +1084,8 @@ branch belongs to.
 1. **Grant.** The branch sends `copy.grant` over the node socket, naming
    the edition by its store listing (`store`, `marketplace`,
    `product_id`) and the languages it keeps (`languages`, its
-   `output.languages`, at most 16; empty for every language). When the
+   `output.languages` as primary language codes, so `spa` and `es-MX`
+   are both `es`, at most 16; empty for every language). When the
    library wrote the copy once per language (an MP3 or Opus copy of a
    book with a stream per language), it lists the recording in the first
    of those languages it holds, starting at that recording's first file;

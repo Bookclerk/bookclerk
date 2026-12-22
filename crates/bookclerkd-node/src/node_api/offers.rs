@@ -425,7 +425,7 @@ impl LibraryCopies for StagedCopies {
             // own store, so it stands for that store's download; where the
             // audio came from stays on its probe.
             store: listing.store.to_string(),
-            probe: primary_probe(&self.files, listing.languages),
+            probe: primary_probe(&self.files),
             listed: self
                 .files
                 .iter()
@@ -436,17 +436,16 @@ impl LibraryCopies for StagedCopies {
 }
 
 /// What the offer says of its primary audio, as the pipeline compares
-/// copies: its bitrate is the stream in the first of `languages` it
-/// holds, else its default stream, where the offer lists streams
-/// ([`bookclerk_node_proto::UploadProbe::judged_bitrate_kbps`]).
-fn primary_probe(files: &[OfferedFile], languages: &[String]) -> FileProbe {
+/// copies: the file's average bitrate, the measure this install's own
+/// probe of a download uses too.
+fn primary_probe(files: &[OfferedFile]) -> FileProbe {
     let primary = files.iter().find(|file| file.role == CopyRole::Audio);
     let probe = primary.and_then(|file| file.probe.as_ref());
     FileProbe {
         content_type: primary
             .and_then(|file| file.content_type.clone())
             .unwrap_or_default(),
-        bitrate_kbps: probe.and_then(|probe| probe.judged_bitrate_kbps(languages)),
+        bitrate_kbps: probe.and_then(|probe| probe.bitrate_kbps),
         lossless: probe.is_some_and(|probe| probe.lossless),
         source_store: probe.and_then(|probe| probe.source_store.clone()),
     }

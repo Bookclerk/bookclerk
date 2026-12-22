@@ -404,7 +404,12 @@ async fn files_of(
         rows,
         streams,
         primaries,
-    } = edition_rows(store, edition_id, language).await?;
+    } = edition_rows(
+        store,
+        edition_id,
+        language.map(|language| (language, primary)),
+    )
+    .await?;
     let mut by_destination: BTreeMap<&str, Vec<&edition_files::Model>> = BTreeMap::new();
     for row in &rows {
         by_destination
@@ -500,13 +505,17 @@ fn recorded_languages(files: &[bookclerk_library::ProbedAudioFile]) -> Vec<Strin
     languages
 }
 
-/// The primary language subtag of `code`, lowercase (`es-MX` -> `es`).
+/// The language of `code` in one form, so codes naming it differently
+/// compare equal (`es-MX`, `spa` and `es` -> `es`): the host's
+/// normalization, else the primary subtag in lower case.
 fn primary_subtag(code: &str) -> String {
-    code.split('-')
-        .next()
-        .unwrap_or(code)
-        .trim()
-        .to_ascii_lowercase()
+    bookclerk_resolve::language::normalize_language(code).unwrap_or_else(|| {
+        code.split(['-', '_'])
+            .next()
+            .unwrap_or(code)
+            .trim()
+            .to_ascii_lowercase()
+    })
 }
 
 /// The first of `wanted` that a recording among `recorded` is in,
@@ -527,9 +536,10 @@ fn chosen_language(wanted: &[String], recorded: &[String]) -> Option<String> {
 /// one language, never as one language after another.
 ///
 /// With no `language`, that is the primary audio's language
-/// ([`bookclerk_library::other_language_files`]). With one, a copy the
-/// library wrote once per language keeps that language's recording
-/// instead, starting at its first file by key, where the copy holds it.
+/// ([`bookclerk_library::other_language_files`]). With one, given with
+/// the primary audio's key, the main copy, where the library wrote it
+/// once per language, keeps that language's recording instead, starting
+/// at its first file by key, where the copy holds it.
 ///
 /// # Errors
 ///
@@ -537,7 +547,7 @@ fn chosen_language(wanted: &[String], recorded: &[String]) -> Option<String> {
 async fn edition_rows(
     store: &LibraryStore,
     edition_id: &str,
-    language: Option<&str>,
+    language: Option<(&str, &str)>,
 ) -> Result<EditionRows> {
     let cap = u64::try_from(MAX_COPY_FILES)
         .unwrap_or(u64::MAX)
@@ -566,7 +576,7 @@ async fn edition_rows(
         })
         .collect();
     let (others, primaries) = match language {
-        Some(language) => language_recording(&files, language),
+        Some((language, primary)) => language_recording(&files, language, primary),
         None => (
             bookclerk_library::other_language_files(&files),
             BTreeMap::new(),
@@ -584,12 +594,15 @@ async fn edition_rows(
 }
 
 /// The files of `files` that are not `language`'s recording, and per
-/// destination the first file of that recording, for the copies written
-/// once per language that hold one in `language`; every other copy is
-/// narrowed as [`bookclerk_library::other_language_files`] narrows it.
+/// destination the first file of that recording of the main copy (the
+/// copy of the file at `primary`, the primary audio's key), where it was
+/// written once per language and holds one in `language`; every other
+/// copy is narrowed as [`bookclerk_library::other_language_files`]
+/// narrows it.
 fn language_recording(
     files: &[bookclerk_library::ProbedAudioFile],
     language: &str,
+    primary: &str,
 ) -> (
     std::collections::HashSet<(String, String)>,
     BTreeMap<String, String>,
@@ -619,9 +632,20 @@ fn language_recording(
             .or_default()
             .push(file);
     }
+    // Only the main copy is offered, so only its recording stands for the
+    // primary audio: another copy's (an Opus copy in a folder, say) never
+    // takes its place.
+    let main_copy = files
+        .iter()
+        .find(|file| file.storage_key == primary)
+        .and_then(|file| file.copy.as_ref())
+        .map(ToString::to_string);
     let mut others = bookclerk_library::other_language_files(files);
     let mut primaries = BTreeMap::new();
-    for ((destination, _), group) in groups {
+    for ((destination, copy), group) in groups {
+        if main_copy.as_ref().is_some_and(|main| *main != copy) {
+            continue;
+        }
         let mut recording: Vec<&bookclerk_library::ProbedAudioFile> = group
             .iter()
             .copied()
@@ -1114,7 +1138,9 @@ pub async fn authorize_copy(
     for language in &asks {
         let asked = language.as_deref().map_or(Asked::Plain, Asked::Recording);
         let Some(plan) = edition_plan(store, row.user_id, &row.edition_id, asked).await? else {
-            return Ok(None);
+            // That way of listing the copy lists nothing now; another may
+            // still be the one granted.
+            continue;
         };
         if plan.digests.get(&row.destination) == Some(&row.files_digest) {
             granted = Some(plan);

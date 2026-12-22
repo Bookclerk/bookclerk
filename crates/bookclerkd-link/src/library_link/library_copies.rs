@@ -90,6 +90,15 @@ impl LibraryCopies for LinkCopies {
         // A copy from another store only replaces the store download when
         // it is the better one, so it is offered only when no library has
         // a copy from the title's own store.
+        // Only the languages a copy.grant can carry: a code the frame
+        // would refuse is left out rather than losing the whole request.
+        let languages: Vec<String> = listing
+            .languages
+            .iter()
+            .filter(|language| bookclerk_node_proto::is_probe_language(language))
+            .take(bookclerk_node_proto::MAX_COPY_LANGUAGES)
+            .cloned()
+            .collect();
         let mut other_store = None;
         for link in links.into_iter().filter(takes_copies) {
             // A library that is not connected now is not waited for: the
@@ -103,7 +112,7 @@ impl LibraryCopies for LinkCopies {
                     listing.store,
                     listing.marketplace,
                     listing.product_id,
-                    listing.languages,
+                    &languages,
                 )
                 .await
             {
@@ -130,7 +139,6 @@ impl LibraryCopies for LinkCopies {
                 account_id: listing.account_id.to_string(),
                 marketplace: listing.marketplace.to_string(),
                 product_id: listing.product_id.to_string(),
-                languages: listing.languages.to_vec(),
             };
             if same_store {
                 return Some(Box::new(copy));
@@ -164,8 +172,6 @@ pub struct LinkCopy {
     marketplace: String,
     /// Product id of the title here.
     product_id: String,
-    /// The languages this install keeps, best first.
-    languages: Vec<String>,
 }
 
 #[async_trait::async_trait]
@@ -176,20 +182,9 @@ impl LibraryCopy for LinkCopy {
 
     fn probe(&self) -> FileProbe {
         let copy = &self.granted.copy;
-        // A primary audio that lists its streams is judged by the stream
-        // in this install's language, not the file's average.
-        let streamed = self
-            .granted
-            .files
-            .iter()
-            .find(|file| file.role == bookclerk_node_proto::CopyRole::Audio)
-            .and_then(|file| file.probe.as_ref())
-            .filter(|probe| !probe.streams.is_empty());
         FileProbe {
             content_type: copy.content_type.clone(),
-            bitrate_kbps: streamed
-                .and_then(|probe| probe.judged_bitrate_kbps(&self.languages))
-                .or(copy.bitrate_kbps),
+            bitrate_kbps: copy.bitrate_kbps,
             lossless: copy.lossless,
             source_store: copy.source_store.clone(),
         }
