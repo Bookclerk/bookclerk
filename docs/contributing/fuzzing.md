@@ -2014,6 +2014,18 @@ for a copy restored from the workflow's cache as for a download.
     non-prerelease release past the cooldown and above the pin. A digest
     is accepted only as `sha256:` and 64 lowercase hex digits, checked
     character by character.
+- **install-action manifest reader** (`parse_install_manifest` in
+  `scripts/tool_versions.py`). For a tool CI installs with
+  `taiki-e/install-action` (cargo-nextest), `tool-versions-bump.yml` reads
+  that action's `manifests/<tool>.json` at the commit the workflows pin, and
+  the pick must be a version the manifest lists for every CI platform.
+  - Test and corpus: `scripts/tests/test_tool_versions.py`,
+    `scripts/tests/tool_versions_corpus/install_manifest/`.
+  - Oracle: an independent reading of the manifest that keeps only exact
+    `X.Y.Z` keys whose entry is an object with, for Linux x86-64, Windows
+    x86-64 and one macOS target, an object whose `hash` is 64 lowercase hex
+    digits, checked character by character; any malformed exact-version or
+    platform entry refuses the whole manifest.
 
 ### Visual baselines (Python)
 
