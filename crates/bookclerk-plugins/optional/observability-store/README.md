@@ -48,7 +48,9 @@ network grant (`[observability] store = true`).
   files last (`pagedOutKeys`) and names the ones past its limits in
   `omittedKeys` rather than refuse the query. A page-out
   that fails, or one that drops rows because memory filled meanwhile,
-  answers `unavailable`, and the asker names the node partial.
+  answers `unavailable`, and the asker names the node partial. The
+  answer is made in a task of its own, so an asker that stops waiting
+  never cuts a page-out short.
 - Maintenance (`src/maintenance.rs`, once an hour, planned sans-IO)
   deletes files past each table's retention, then the oldest hours past
   its size cap, and merges an hour's files per writer: `-c` compacted, or

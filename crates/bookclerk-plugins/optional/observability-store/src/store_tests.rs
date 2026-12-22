@@ -9,9 +9,9 @@ use async_trait::async_trait;
 use bookclerk_plugin_abi::observability::{checked_query_rows, QueryCell};
 use bookclerk_plugin_sdk::{
     ByteRange, CopyResult, Destination, ListOptions, ListPage, ObjectInfo, ObjectMetadata,
-    ObservabilityBatch, ObservabilityEncoding, ObservabilityHotReply, ObservabilityHotRequest,
-    ObservabilityOutcome, ObservabilityQuery, PluginError, PluginErrorCode, PutResult, ReadResult,
-    WriteOptions,
+    ObservabilityBatch, ObservabilityDestination, ObservabilityEncoding, ObservabilityHotReply,
+    ObservabilityHotRequest, ObservabilityOutcome, ObservabilityQuery, PluginError,
+    PluginErrorCode, PutResult, ReadResult, WriteOptions,
 };
 use tokio::io::{AsyncRead, AsyncReadExt};
 
@@ -19,7 +19,7 @@ use crate::decode::tests::{logs_request, metrics_request, spans_request};
 use crate::files::{parse_key, Level, DAY_NS};
 use crate::schema::Table;
 use crate::settings::StoreSettings;
-use crate::store::Store;
+use crate::store::{Store, StoreEntrypoint};
 
 /// 2026-12-09T10:00:00Z in milliseconds.
 const NOW_MS: u64 = 1_796_810_400_000;
@@ -59,16 +59,16 @@ struct Objects {
     /// A key listings leave out until the next put, as a listing paged
     /// through while files land can miss one.
     hidden_until_put: RefCell<Option<String>>,
-    /// Whether every listing fails once a put has landed, as a bucket
-    /// that goes down in the middle of a merge.
-    lists_fail_after_put: Cell<bool>,
+    /// Every listing fails once this many more puts have landed, as a
+    /// bucket that goes down in the middle of a merge; 0 for never.
+    lists_fail_after_puts: Cell<usize>,
     /// The one key whose delete fails, when set.
     keep: RefCell<Option<String>>,
     /// Runs after each put and delete, as another store's work that lands
     /// in between.
     after_change: RefCell<Option<Hook>>,
-    /// Whether a put has landed while `lists_fail_after_put` was set.
-    put_landed: Cell<bool>,
+    /// Whether the last of `lists_fail_after_puts` has landed.
+    lists_fail: Cell<bool>,
 }
 
 impl Objects {
@@ -97,7 +97,7 @@ impl Destination for MemoryBucket {
         if self.0.yield_on_list.get() {
             tokio::task::yield_now().await;
         }
-        if self.0.put_landed.get() {
+        if self.0.lists_fail.get() {
             return Err(PluginError::unavailable("bucket down"));
         }
         let map = self.0.map.borrow();
@@ -164,9 +164,11 @@ impl Destination for MemoryBucket {
         let written = u64::try_from(bytes.len()).expect("size");
         self.0.map.borrow_mut().insert(key.into(), bytes);
         self.0.changed(key, true);
-        if self.0.lists_fail_after_put.get() {
-            self.0.put_landed.set(true);
+        let puts = &self.0.lists_fail_after_puts;
+        if puts.get() == 1 {
+            self.0.lists_fail.set(true);
         }
+        puts.set(puts.get().saturating_sub(1));
         Ok(PutResult {
             key: key.into(),
             bytes_written: written,
@@ -584,15 +586,14 @@ async fn a_merge_that_could_not_be_checked_covers_nothing() {
     let raw = keys(&objects);
     // The bucket goes down once the merge is written under its pending
     // key, so the hour cannot be listed again: the merge stays pending.
-    objects.lists_fail_after_put.set(true);
+    objects.lists_fail_after_puts.set(1);
     assert!(store.maintain(NOW_MS).await.is_err());
     let left = keys(&objects);
     assert_eq!(left.len(), 3, "{left:?}");
     let pending: Vec<&String> = left.iter().filter(|key| !raw.contains(key)).collect();
     let name = parse_key(pending[0]).expect("pending key");
     assert!(name.pending && !name.is_complete(name.bytes), "{name:?}");
-    objects.lists_fail_after_put.set(false);
-    objects.put_landed.set(false);
+    objects.lists_fail.set(false);
     // Every file is still read, and the pending one is not.
     assert_eq!(rows(&store, sql).await, before);
     // A pass after the grace deletes the pending file. Writes fail in both
@@ -1075,6 +1076,45 @@ async fn a_cancelled_page_out_hands_its_rows_back() {
 }
 
 #[tokio::test]
+async fn an_ask_given_up_on_still_finishes_its_page_out() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (store, objects) = store();
+            objects.yield_on_put.set(true);
+            let entry = StoreEntrypoint(Rc::new(store));
+            let now = crate::store::now_ms();
+            entry
+                .0
+                .receive(
+                    Table::Logs,
+                    &batch(logs_request(&[(now * 1_000_000, "x")])),
+                    now,
+                )
+                .await;
+            // Dropped while the put is under way, as the asker's deadline
+            // drops it.
+            let asked = entry.hot_rows(hot(10));
+            tokio::select! {
+                biased;
+                _ = asked => panic!("the put yields first"),
+                () = tokio::task::yield_now() => {}
+            }
+            assert!(keys(&objects).is_empty(), "the write is under way");
+            for _ in 0..5 {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(keys(&objects).len(), 1);
+            let ObservabilityHotReply::Rows(left) =
+                entry.hot_rows(hot(40_960)).await.expect("rows")
+            else {
+                panic!("rows expected");
+            };
+            assert!(left.tables.is_empty(), "no row is both held and written");
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn one_tables_failure_leaves_the_others_maintained() {
     let (store, objects) = store();
     let hour = 3_600_000_000_000;
@@ -1312,6 +1352,19 @@ async fn a_merge_whose_input_was_evicted_is_not_kept() {
             [[QueryCell::Text("b".into())]]
         );
     }
+}
+
+#[tokio::test]
+async fn a_merge_that_cannot_be_checked_is_not_kept() {
+    let (store, objects) = store();
+    write_old_hour(&store, &["a", "b"]).await;
+    let raw = keys(&objects);
+    // The bucket stops listing once the final file is written.
+    objects.lists_fail_after_puts.set(2);
+    assert!(store.maintain(NOW_MS).await.is_err());
+    assert_eq!(keys(&objects), raw);
+    objects.lists_fail.set(false);
+    assert_eq!(rows(&store, "SELECT body FROM logs").await.len(), 2);
 }
 
 #[tokio::test]

@@ -75910,7 +75910,7 @@
                 "items": {
                   "$ref": "#/components/schemas/PartialNode"
                 },
-                "description": "Other nodes whose last minutes (the rows their stores had not yet\nwritten to files) the answer lacks: they did not answer in time,\ncould not, or run another Bookclerk version. Node `*` means the\nother replicas could not be listed, so none was asked. Empty when\nevery eligible node's contribution was available."
+                "description": "Other nodes whose last minutes (the rows their stores had not yet\nwritten to files) the answer lacks: they did not answer in time,\ncould not, run another Bookclerk version, or hold more than one\nquery may read. Node `*` means the\nother replicas could not be listed, so none was asked. Empty when\nevery eligible node's contribution was available."
               }
             }
           }

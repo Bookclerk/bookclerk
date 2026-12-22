@@ -718,10 +718,18 @@ impl Store {
         // An eviction that began before the file above was written may not
         // have seen it ([`Self::evict`] looks again after its deletes, and
         // this after its write, so one of the two always does).
-        if holds_all(&list_files(bucket, folder).await?, &merge.keys) {
+        // A file that could not be checked goes too: its inputs, if they
+        // are still there, answer for it until a later pass merges them.
+        let checked = list_files(bucket, folder).await;
+        if checked
+            .as_ref()
+            .is_ok_and(|listed| holds_all(listed, &merge.keys))
+        {
             return Ok(true);
         }
-        self.delete_file(bucket, &key).await?;
+        let deleted = self.delete_file(bucket, &key).await;
+        checked?;
+        deleted?;
         Ok(false)
     }
 
@@ -1684,6 +1692,13 @@ impl ObservabilityDestination for StoreEntrypoint {
         &self,
         request: ObservabilityHotRequest,
     ) -> Result<ObservabilityHotReply, PluginError> {
-        self.0.hot_rows(&request, now_ms()).await
+        // In a task of its own: the asking node stops waiting after some
+        // seconds, and a page-out dropped there could leave a file whose
+        // rows are still in memory, to be written and counted twice. This
+        // way the write finishes and the next query reads the file.
+        let store = Rc::clone(&self.0);
+        tokio::task::spawn_local(async move { store.hot_rows(&request, now_ms()).await })
+            .await
+            .unwrap_or_else(|err| Err(PluginError::internal(err.to_string())))
     }
 }
