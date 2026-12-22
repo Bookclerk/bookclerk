@@ -719,20 +719,26 @@ def _prune_dir(path: Path, kept: set[str], stats: PruneStats, depth: int) -> Non
             stats.removed_other += 1
 
 
+#: Files that mark a Cargo target directory; one is enough. Cargo writes the
+#: first only when it creates the directory itself, so a job that puts its own
+#: files under ``target/`` before its first build has only the second.
+TARGET_MARKERS = ("CACHEDIR.TAG", ".rustc_info.json")
+
+
 def _refuse(target: Path, workspace: Path) -> None:
     """Refuses a prune of anything but a Cargo target directory.
 
     Raises:
         CacheError: ``target`` resolves to ``/``, the home directory, the
-            workspace root or a path fewer than three levels deep, or has no
-            ``CACHEDIR.TAG`` (which Cargo writes in every target directory).
+            workspace root or a path fewer than three levels deep, or has
+            neither file of ``TARGET_MARKERS``.
     """
     resolved = target.resolve()
     protected = {Path("/").resolve(), Path.home().resolve(), workspace.resolve()}
     if resolved in protected or len(resolved.parts) < 3:
         raise CacheError(f"refusing to prune {resolved}")
-    if not (resolved / "CACHEDIR.TAG").is_file():
-        raise CacheError(f"{resolved} is not a Cargo target directory (no CACHEDIR.TAG)")
+    if not any((resolved / marker).is_file() for marker in TARGET_MARKERS):
+        raise CacheError(f"{resolved} is not a Cargo target directory (no {' or '.join(TARGET_MARKERS)})")
 
 
 def prune_target(target: Path, kept: set[str], workspace: Path = ROOT) -> PruneStats:

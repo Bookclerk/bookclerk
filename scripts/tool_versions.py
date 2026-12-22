@@ -8,9 +8,10 @@ boundary between workflows, images and scripts (see
 script or, in shell, through ``scripts/dev-env/provision.sh``.
 
 The scheduled ``tool-versions-bump.yml`` workflow feeds this script a GitHub
-releases listing (bytes the host did not produce) and a registry digest, so
-both are parsed here, sans-IO, before anything reaches a file or
-``$GITHUB_OUTPUT``.
+releases listing (bytes the host did not produce), a registry digest and, for
+a tool CI installs with ``taiki-e/install-action``, that action's version
+manifest, so all three are parsed here, sans-IO, before anything reaches a
+file or ``$GITHUB_OUTPUT``.
 
 Usage:
 
@@ -28,9 +29,15 @@ Usage:
     Prints, one per line, each directory whose ``package.json`` pins the
     tool's npm packages, or nothing when it has none. The bump workflow
     regenerates those directories' lockfiles after ``apply``.
-``tool_versions.py select <tool> --releases FILE [--cooldown-days N]``
+``tool_versions.py install-manifest <tool>``
+    Prints the API path of the install-action manifest CI installs the tool
+    from, at the action commit the workflows pin, or nothing when CI installs
+    it another way.
+``tool_versions.py select <tool> --releases FILE [--installable FILE] [--cooldown-days N]``
     Prints the newest release older than the cooldown that is newer than the
-    pin (within the pinned major for a tool whose majors move by hand).
+    pin (within the pinned major for a tool whose majors move by hand). For a
+    tool with an install-action manifest, ``--installable`` (that manifest)
+    is required and only versions it lists for every CI platform count.
     Exits 2 when there is none.
 ``tool_versions.py apply <tool> <version> [--digest sha256:<hex>]``
     Writes the new pin; the tool's image reference in every Dockerfile that
@@ -77,6 +84,30 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}", re.ASCII)
 
 #: A release's ``published_at``: RFC 3339 in UTC, as the GitHub API writes it.
 PUBLISHED_AT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", re.ASCII)
+
+#: The action CI installs Rust tools with. It installs only the versions its
+#: own manifest at the pinned commit lists; for any other it falls back to
+#: cargo-binstall, which failed on the Windows runners (#1986). So a tool it
+#: installs is bumped only to a version that manifest lists.
+INSTALL_ACTION = "taiki-e/install-action"
+
+#: ``uses: taiki-e/install-action@<commit>`` in a workflow.
+INSTALL_ACTION_USE = re.compile(r"uses:\s*taiki-e/install-action@([0-9A-Za-z._/-]+)", re.ASCII)
+
+#: A full commit id, as every action pin must be.
+COMMIT_ID = re.compile(r"[0-9a-f]{40}", re.ASCII)
+
+#: Largest install-action manifest read, in bytes (cargo-nextest's is ~100 KiB).
+MAX_MANIFEST_BYTES = 4 * 1024 * 1024
+
+#: The platforms CI installs on, each as the manifest keys that serve it:
+#: Linux and Windows on x86-64, and macOS (Apple silicon runners take the
+#: ``x86_64_macos`` entry when there is no ``aarch64_macos`` one, as
+#: nextest's universal binary).
+INSTALL_PLATFORMS = (("x86_64_linux_gnu",), ("x86_64_windows",), ("aarch64_macos", "x86_64_macos"))
+
+#: A platform entry's ``hash``: the SHA-256 the action checks the download against.
+SHA256_HEX = re.compile(r"[0-9a-f]{64}", re.ASCII)
 
 
 #: Every directory whose ``package.json`` declares ``typescript``: the
@@ -159,6 +190,9 @@ class Tool:
         bump_majors: Whether the bump workflow may take a new major release;
             when ``False`` it stays within the pinned major and majors move
             by hand.
+        install_manifest: The ``INSTALL_ACTION`` manifest (``manifests/<name>.json``)
+            CI installs the tool from, or ``None`` when CI installs it
+            another way.
     """
 
     name: str
@@ -170,6 +204,7 @@ class Tool:
     npm_dirs: tuple[str, ...] = ()
     npm_packages: tuple[str, ...] = ()
     bump_majors: bool = True
+    install_manifest: str | None = None
 
     def image_ref(self, version: str) -> str | None:
         """Names the tool's image at ``version``.
@@ -200,7 +235,7 @@ class Tool:
 TOOLS = (
     Tool("nodejs", MAJOR_VERSION, None, "", None),
     Tool("uv", EXACT_VERSION, "astral-sh/uv", "", "ghcr.io/astral-sh/uv"),
-    Tool("cargo-nextest", EXACT_VERSION, "nextest-rs/nextest", "cargo-nextest-", None),
+    Tool("cargo-nextest", EXACT_VERSION, "nextest-rs/nextest", "cargo-nextest-", None, install_manifest="cargo-nextest"),
     Tool("rust", EXACT_VERSION, "rust-lang/rust", "", None),
     Tool(
         "playwright",
@@ -280,7 +315,14 @@ def _version_key(version: str) -> tuple[int, ...]:
     return tuple(int(part) for part in version.split("."))
 
 
-def select_release(tool: Tool, raw: bytes, current: str, now: datetime, cooldown_days: int) -> str | None:
+def select_release(
+    tool: Tool,
+    raw: bytes,
+    current: str,
+    now: datetime,
+    cooldown_days: int,
+    installable: frozenset[str] | None = None,
+) -> str | None:
     """Picks the version to bump ``tool`` to from a GitHub releases listing.
 
     Only published, non-prerelease releases whose tag is the tool's prefix and
@@ -295,6 +337,8 @@ def select_release(tool: Tool, raw: bytes, current: str, now: datetime, cooldown
         current: The pinned version.
         now: The current time, timezone-aware.
         cooldown_days: Minimum release age in days.
+        installable: When set, only these versions count: the ones CI's
+            installer can install (``parse_install_manifest``).
 
     Returns:
         The newest eligible version above ``current``, or ``None``.
@@ -335,11 +379,91 @@ def select_release(tool: Tool, raw: bytes, current: str, now: datetime, cooldown
             continue
         if not tool.bump_majors and _version_key(version)[0] != _version_key(current)[0]:
             continue
+        if installable is not None and version not in installable:
+            continue
         if best is None or _version_key(version) > _version_key(best):
             best = version
     if best is None or _version_key(best) <= _version_key(current):
         return None
     return best
+
+
+def parse_install_manifest(raw: bytes) -> frozenset[str]:
+    """Reads which versions an ``INSTALL_ACTION`` manifest can install on every CI platform.
+
+    The manifest is a JSON object. Keys that are exact versions map to an
+    object with one entry per platform, each an object whose ``hash`` is the
+    download's SHA-256; other keys (``latest``, ``template``, partial
+    versions such as ``0.9``) are aliases and skipped. A version counts only
+    when every ``INSTALL_PLATFORMS`` group has an entry with a valid hash.
+
+    Args:
+        raw: The manifest bytes (``manifests/<name>.json`` at the pinned
+            commit).
+
+    Returns:
+        The exact versions installable on every CI platform.
+
+    Raises:
+        ToolVersionsError: The manifest is too large, not UTF-8 JSON, not an
+            object, or an exact version's entry or one of its platform
+            entries is not an object.
+    """
+    if len(raw) > MAX_MANIFEST_BYTES:
+        raise ToolVersionsError("install manifest too large")
+    try:
+        manifest = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as err:
+        raise ToolVersionsError("install manifest is not UTF-8 JSON") from err
+    if not isinstance(manifest, dict):
+        raise ToolVersionsError("install manifest is not an object")
+    versions: set[str] = set()
+    for key, entry in manifest.items():
+        if EXACT_VERSION.fullmatch(key) is None:
+            continue
+        if not isinstance(entry, dict):
+            raise ToolVersionsError(f"install manifest entry {key!r} is not an object")
+        # Every CI platform entry is checked, so a malformed one is refused
+        # even when another entry already serves its group.
+        served = []
+        for group in INSTALL_PLATFORMS:
+            ok = False
+            for platform in group:
+                if platform not in entry:
+                    continue
+                download = entry[platform]
+                if not isinstance(download, dict):
+                    raise ToolVersionsError(f"install manifest {key!r} {platform} is not an object")
+                digest = download.get("hash")
+                ok = ok or (isinstance(digest, str) and SHA256_HEX.fullmatch(digest) is not None)
+            served.append(ok)
+        if all(served):
+            versions.add(key)
+    return frozenset(versions)
+
+
+def install_action_commit(workflows: list[str]) -> str:
+    """Finds the one ``INSTALL_ACTION`` commit the workflows pin.
+
+    Args:
+        workflows: The text of each workflow.
+
+    Returns:
+        The 40-hex commit id every ``uses: taiki-e/install-action@`` names.
+
+    Raises:
+        ToolVersionsError: No workflow uses the action, a use is not pinned
+            to a full commit id, or two uses pin different commits.
+    """
+    commits = {match.group(1) for text in workflows for match in INSTALL_ACTION_USE.finditer(text)}
+    if not commits:
+        raise ToolVersionsError(f"no workflow uses {INSTALL_ACTION}")
+    for commit in commits:
+        if COMMIT_ID.fullmatch(commit) is None:
+            raise ToolVersionsError(f"{INSTALL_ACTION}@{commit} is not a full commit id")
+    if len(commits) > 1:
+        raise ToolVersionsError(f"workflows pin {INSTALL_ACTION} at {len(commits)} commits: {', '.join(sorted(commits))}")
+    return commits.pop()
 
 
 #: Largest digest read, in bytes; a sha256 digest is 71.
@@ -520,12 +644,15 @@ def main(argv: list[str]) -> int:
     for name in ("repo", "npm-dirs"):
         command = commands.add_parser(name, help=f"print a tool's {name}")
         command.add_argument("tool", type=_tool)
+    install_manifest = commands.add_parser("install-manifest", help=f"print the tool's {INSTALL_ACTION} manifest path")
+    install_manifest.add_argument("tool", type=_tool)
     image_ref = commands.add_parser("image-ref", help="print <image>:<tag> for a version of a tool's image")
     image_ref.add_argument("tool", type=_tool)
     image_ref.add_argument("version")
     select = commands.add_parser("select", help="pick an eligible release")
     select.add_argument("tool", type=_tool)
     select.add_argument("--releases", type=Path, required=True, help="GitHub releases listing (JSON)")
+    select.add_argument("--installable", type=Path, help=f"the tool's {INSTALL_ACTION} manifest (JSON)")
     select.add_argument("--cooldown-days", type=_cooldown, default=DEFAULT_COOLDOWN_DAYS)
     apply = commands.add_parser("apply", help="write a new pin")
     apply.add_argument("tool", type=_tool)
@@ -559,6 +686,12 @@ def main(argv: list[str]) -> int:
             for directory in tool.npm_dirs:
                 print(directory)
             return 0
+        if args.command == "install-manifest":
+            if tool.install_manifest is not None:
+                texts = [path.read_text(encoding="utf-8") for path in _tracked_workflows()]
+                commit = install_action_commit(texts)
+                print(f"repos/{INSTALL_ACTION}/contents/manifests/{tool.install_manifest}.json?ref={commit}")
+            return 0
         if args.command == "image-ref":
             if tool.version.fullmatch(args.version) is None:
                 raise ToolVersionsError(f"bad {tool.name} version {args.version!r}")
@@ -567,7 +700,17 @@ def main(argv: list[str]) -> int:
         if args.command == "select":
             with args.releases.open("rb") as handle:
                 raw = handle.read(MAX_RELEASES_BYTES + 1)
-            chosen = select_release(tool, raw, pins[tool.name], datetime.now(timezone.utc), args.cooldown_days)
+            installable = None
+            if tool.install_manifest is not None:
+                if args.installable is None:
+                    raise ToolVersionsError(f"{tool.name} needs --installable (its {INSTALL_ACTION} manifest)")
+                with args.installable.open("rb") as handle:
+                    installable = parse_install_manifest(handle.read(MAX_MANIFEST_BYTES + 1))
+            elif args.installable is not None:
+                raise ToolVersionsError(f"{tool.name} is not installed by {INSTALL_ACTION}")
+            chosen = select_release(
+                tool, raw, pins[tool.name], datetime.now(timezone.utc), args.cooldown_days, installable
+            )
             if chosen is None:
                 print(f"{tool.name} {pins[tool.name]} is current (cooldown {args.cooldown_days}d)", file=sys.stderr)
                 return 2

@@ -1586,7 +1586,7 @@ pub async fn record_ingest_acquired(
         ordering_key: holding_id.to_string(),
         ..PublishDomainEventSpec::default()
     })?;
-    use crate::store::acquire_state_sql::{advance_announce_round, lock_edition_row};
+    use crate::store::acquire_state_sql::{advance_announce_round, lock_edition_row, WRITER_GONE};
     // The row lock first, as every writer of an edition's acquire state
     // takes it, so the guarded update below reads the previous writer's
     // commit, including the holding it acquired through (#1305).
@@ -1616,9 +1616,7 @@ pub async fn record_ingest_acquired(
                 "UPDATE edition_acquisitions SET status = 'acquired', storage_key = ?, \
                  error_message = NULL, holding_id = ?, updated_at = ? \
                  WHERE edition_id = ? \
-                 AND (status != 'acquired' OR holding_id = ? \
-                      OR NOT EXISTS (SELECT 1 FROM holdings \
-                                     WHERE id = edition_acquisitions.holding_id)) \
+                 AND (status != 'acquired' OR holding_id = ? OR {WRITER_GONE}) \
                  AND {holds}"
             ),
             vec![
@@ -1631,6 +1629,9 @@ pub async fn record_ingest_acquired(
                 text(edition_id),
             ],
         ),
+        // Published exactly when this batch wrote the row (its own stamp and
+        // holding): a listing linked back to the edition between the two
+        // statements announces nothing the row does not say (#1603).
         batch::exec(
             "INSERT INTO domain_events (\
                 id, event_type, schema_version, occurred_at, account_id, source, \
@@ -1638,9 +1639,8 @@ pub async fn record_ingest_acquired(
                 dispatch_state, created_at, wake_pending, trace_parent\
              ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, 1, ? \
              WHERE EXISTS (SELECT 1 FROM edition_acquisitions \
-                 WHERE edition_id = ? AND holding_id = ? AND status = 'acquired') \
-               AND EXISTS (SELECT 1 FROM holdings WHERE id = ? \
-                 AND listing_id IN (SELECT id FROM store_listings WHERE edition_id = ?))",
+                 WHERE edition_id = ? AND holding_id = ? AND status = 'acquired' \
+                   AND updated_at = ?)",
             vec![
                 text(&event.id),
                 text(&event.event_type),
@@ -1657,8 +1657,7 @@ pub async fn record_ingest_acquired(
                 text(&crate::store::current_trace_parent()),
                 text(edition_id),
                 text(holding_id),
-                text(holding_id),
-                text(edition_id),
+                text(&now),
             ],
         ),
         // The event starts the edition's next announce round.

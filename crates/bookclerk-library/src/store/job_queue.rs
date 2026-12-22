@@ -1644,8 +1644,9 @@ impl LibraryStore {
     /// `error` after a crash.
     ///
     /// The state is written as the holding that queued it, with its event;
-    /// a state whose holding is gone (its account was revoked since) is
-    /// written on its own, with no title for an event to name.
+    /// a state whose holding is gone (its account was revoked since) or
+    /// sells another edition now is written on its own, with no title for
+    /// an event to name.
     ///
     /// # Returns
     ///
@@ -1659,15 +1660,26 @@ impl LibraryStore {
         let orphans = self.orphaned_acquisitions().await?;
         let mut n = 0u32;
         for orphan in orphans {
-            match self
-                .set_holding_acquire_status(
-                    &orphan.holding_id,
-                    AcquireStatus::Error,
-                    orphan.storage_key.as_deref(),
-                    Some(REASON),
-                )
-                .await
-            {
+            let title = self
+                .title_of_holding(&orphan.holding_id)
+                .await?
+                .filter(|title| title.edition_id == orphan.edition_id);
+            let written = match &title {
+                Some(title) => {
+                    self.write_title_acquire_status(
+                        title,
+                        AcquireStatus::Error,
+                        orphan.storage_key.as_deref(),
+                        Some(REASON),
+                    )
+                    .await
+                }
+                None => Err(LibraryError::not_found(
+                    crate::error::EntityKind::Book,
+                    orphan.holding_id.as_str(),
+                )),
+            };
+            match written {
                 Ok(()) => {}
                 Err(LibraryError::NotFound(_)) => {
                     // One statement fenced on the row as it was read: it

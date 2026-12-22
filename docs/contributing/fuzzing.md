@@ -22,7 +22,7 @@ boundary extends it.
 | --- | --- | --- |
 | `sql_parse` | SQL-v1 lexer, packer, grammar and TEXT admission | `bookclerk-plugin-abi-sql` |
 | `sql_lower` | Adapter lowering of canonical SQL | `bookclerk-db-exec` |
-| `mp4_parse` | ISO-BMFF parse, remux and single-stream view of store downloads | `bookclerk-mp4` |
+| `mp4_parse` | ISO-BMFF parse, remux (into a second file and in place) and single-stream view of store downloads | `bookclerk-mp4` |
 | `audible_decrypt` | The Audible plugin's progressive decrypt of a download: each audio track's `tenc`, auxiliary IV tables and sample tables | `bookclerk-plugin-source-audible::decrypt_cenc_native`, `decrypt_adrm_native` |
 | `granted_http` | The granted reverse channel | `bookclerk-workerd::granted_http` |
 | `bridge_error` | The isolate's error body when a fetched file fails to open on the bridge (`GET /fetch/stream`), or the error it recorded for a file that failed after sending bytes (`GET /fetch/stream/failure`), which keeps its code and details on the host | `bookclerk-workerd::bridge_http` |
@@ -198,7 +198,8 @@ The others check:
 - **`mp4_parse`**: an untrimmed remux that succeeds keeps every input
   audio track that has samples, in order, with the same sample sizes and
   payload bytes, and writes each track's samples in one run of `mdat`
-  after the track before it. Payloads are compared one sample at a time,
+  after the track before it. The in-place remux of the same file agrees
+  with it. Payloads are compared one sample at a time,
   so the check's memory follows the largest sample. Each audio track's
   single-stream view (`bookclerk_mp4::stream_view`, found through the
   file's top-level boxes as the host finds them) that builds and lies
@@ -2036,6 +2037,18 @@ for a copy restored from the workflow's cache as for a download.
     non-prerelease release past the cooldown and above the pin. A digest
     is accepted only as `sha256:` and 64 lowercase hex digits, checked
     character by character.
+- **install-action manifest reader** (`parse_install_manifest` in
+  `scripts/tool_versions.py`). For a tool CI installs with
+  `taiki-e/install-action` (cargo-nextest), `tool-versions-bump.yml` reads
+  that action's `manifests/<tool>.json` at the commit the workflows pin, and
+  the pick must be a version the manifest lists for every CI platform.
+  - Test and corpus: `scripts/tests/test_tool_versions.py`,
+    `scripts/tests/tool_versions_corpus/install_manifest/`.
+  - Oracle: an independent reading of the manifest that keeps only exact
+    `X.Y.Z` keys whose entry is an object with, for Linux x86-64, Windows
+    x86-64 and one macOS target, an object whose `hash` is 64 lowercase hex
+    digits, checked character by character; any malformed exact-version or
+    platform entry refuses the whole manifest.
 
 ### Visual baselines (Python)
 

@@ -43,3 +43,20 @@ pub enum AcquireError {
     #[error(transparent)]
     Other(#[from] anyhow::Error),
 }
+
+impl AcquireError {
+    /// Why the acquire got no more scratch room, when that is what ended it.
+    #[must_use]
+    pub fn scratch_denied(&self) -> Option<&bookclerk_source::ScratchDenied> {
+        match self {
+            Self::Other(err) => err.downcast_ref(),
+            Self::Source(_)
+            | Self::Storage(_)
+            | Self::Media(_)
+            | Self::Library(_)
+            | Self::Io(_)
+            | Self::NoDestinationAccepts
+            | Self::NoDestinationReachable { .. } => None,
+        }
+    }
+}

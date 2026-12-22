@@ -2,11 +2,13 @@
 """Tool pin bumps: releases-listing replay, mutation fuzzing and file rewrites.
 
 ``tool-versions-bump.yml`` hands ``scripts/tool_versions.py`` a GitHub releases
-listing and a registry digest, so both are untrusted-input boundaries. Every
-corpus listing and every mutation of one must either be refused with
+listing, a registry digest and install-action's manifest for a tool CI
+installs with it, so all three are untrusted-input boundaries. Every corpus
+listing and every mutation of one must either be refused with
 ``ToolVersionsError`` or select the version an independent oracle picks; the
 oracle reads the JSON by exact types and compares versions digit by digit.
-Corpus files are named ``<tool>__<case>``.
+Corpus files are named ``<tool>__<case>``; digests are under ``digest/`` and
+install manifests under ``install_manifest/``.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from types import ModuleType
 ROOT = Path(__file__).resolve().parents[2]
 CORPUS = Path(__file__).resolve().parent / "tool_versions_corpus"
 DIGEST_CORPUS = CORPUS / "digest"
+MANIFEST_CORPUS = CORPUS / "install_manifest"
 
 
 def _load(name: str, path: Path) -> ModuleType:
@@ -300,6 +303,155 @@ class DigestTests(unittest.TestCase):
             self.assertEqual(got, expected_digest(bytes(raw)), f"iteration {n}: {bytes(raw)!r}")
 
 
+def run_manifest(raw: bytes) -> frozenset[str] | type:
+    """Reads an install manifest, mapping a refusal to the ``ToolVersionsError`` class."""
+    try:
+        return tv.parse_install_manifest(raw)
+    except tv.ToolVersionsError:
+        return tv.ToolVersionsError
+
+
+#: The CI platforms, as the oracle spells them: each needs one of its keys.
+ORACLE_PLATFORMS = [["x86_64_linux_gnu"], ["x86_64_windows"], ["x86_64_macos", "aarch64_macos"]]
+
+
+def expected_manifest(raw: bytes) -> frozenset[str] | type:
+    """Independent oracle for ``parse_install_manifest``, by exact JSON types and hash characters."""
+    if len(raw) > tv.MAX_MANIFEST_BYTES:
+        return tv.ToolVersionsError
+    try:
+        manifest = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return tv.ToolVersionsError
+    if type(manifest) is not dict:
+        return tv.ToolVersionsError
+    found = set()
+    for key, entry in manifest.items():
+        if _exact(key) is None:
+            continue
+        if type(entry) is not dict:
+            return tv.ToolVersionsError
+        ok = True
+        for group in ORACLE_PLATFORMS:
+            served = False
+            for platform in group:
+                if platform not in entry:
+                    continue
+                download = entry[platform]
+                if type(download) is not dict:
+                    return tv.ToolVersionsError
+                digest = download.get("hash")
+                if type(digest) is str and len(digest) == 64 and all(c in HEX for c in digest):
+                    served = True
+            ok = ok and served
+        if ok:
+            found.add(key)
+    return frozenset(found)
+
+
+def manifest_corpus() -> list[tuple[str, bytes]]:
+    """Returns ``(name, bytes)`` for each install manifest corpus file."""
+    return [(p.name, p.read_bytes()) for p in sorted(MANIFEST_CORPUS.iterdir()) if p.is_file()]
+
+
+class InstallManifestTests(unittest.TestCase):
+    """Replays and mutation-fuzzes the install-action manifest reader, and its use in ``select_release``."""
+
+    #: What each seed must read as: the installable versions, or a refusal.
+    OUTCOMES = {
+        "typical": {"0.9.146", "0.9.147"},
+        "missing_windows": {"0.9.146"},
+        "macos_arm_only": {"0.9.146", "0.9.147"},
+        "musl_only_linux": {"0.9.146"},
+        "bad_hash": {"0.9.146"},
+        "hash_not_string": {"0.9.146"},
+        "entry_not_object": tv.ToolVersionsError,
+        "platform_not_object": tv.ToolVersionsError,
+        # Found by the generated manifests: a malformed second macOS entry
+        # was not read once the first served the group.
+        "regression_second_macos_not_object": tv.ToolVersionsError,
+        "odd_keys": {"0.9.146"},
+        "not_an_object": tv.ToolVersionsError,
+        "empty_object": set(),
+        "empty": tv.ToolVersionsError,
+        "invalid_utf8": tv.ToolVersionsError,
+        "truncated": tv.ToolVersionsError,
+    }
+
+    def test_corpus_matches_oracle(self) -> None:
+        seen = set()
+        for name, raw in manifest_corpus():
+            with self.subTest(case=name):
+                got = run_manifest(raw)
+                self.assertEqual(got, expected_manifest(raw))
+                want = self.OUTCOMES[name]
+                self.assertEqual(got, want if want is tv.ToolVersionsError else frozenset(want))
+                seen.add(name)
+        self.assertEqual(seen, set(self.OUTCOMES))
+
+    def test_oversized_manifest_is_refused(self) -> None:
+        self.assertIs(run_manifest(b" " * (tv.MAX_MANIFEST_BYTES + 1)), tv.ToolVersionsError)
+
+    def test_mutations_match_oracle(self) -> None:
+        seeds = [raw.decode("utf-8", "replace") for _, raw in manifest_corpus()]
+        rng = random.Random(20261222)
+        fuzz = MutationFuzzTests()
+        for n in range(MutationFuzzTests.ITERATIONS):
+            raw = fuzz.mutate(rng, rng.choice(seeds))
+            got = run_manifest(raw)
+            self.assertEqual(got, expected_manifest(raw), f"iteration {n}: {raw!r}")
+
+    def test_generated_manifests_match_oracle(self) -> None:
+        rng = random.Random(1222)
+        keys = ["0.9.147", "0.9.146", "0.9", "latest", "01.9.147", "0.9.147 ", "template"]
+        platforms = ["x86_64_linux_gnu", "x86_64_linux_musl", "x86_64_windows", "x86_64_macos", "aarch64_macos", "etag"]
+        hashes = ["a" * 64, "A" * 64, "a" * 63, "g" * 64, "", None, 7]
+        for n in range(MutationFuzzTests.ITERATIONS):
+            manifest: dict[str, object] = {}
+            for _ in range(rng.randint(0, 3)):
+                entry: dict[str, object] = {}
+                for platform in rng.sample(platforms, rng.randint(0, len(platforms))):
+                    entry[platform] = {"hash": rng.choice(hashes)} if rng.random() < 0.95 else "x"
+                manifest[rng.choice(keys)] = entry if rng.random() < 0.95 else []
+            raw = json.dumps(manifest).encode()
+            self.assertEqual(run_manifest(raw), expected_manifest(raw), f"generated {n}: {raw!r}")
+
+    def test_select_takes_only_installable_versions(self) -> None:
+        nextest = tv.TOOLS_BY_NAME["cargo-nextest"]
+        listing = (CORPUS / "cargo-nextest__typical").read_bytes()
+        pick = lambda allowed: tv.select_release(nextest, listing, CURRENT["cargo-nextest"], NOW, COOLDOWN_DAYS, allowed)
+        self.assertEqual(pick(None), "0.9.147")
+        self.assertEqual(pick(frozenset({"0.9.146", "0.9.147"})), "0.9.147")
+        self.assertIsNone(pick(frozenset({"0.9.146"})))
+        self.assertIsNone(pick(frozenset()))
+        installable = tv.parse_install_manifest((MANIFEST_CORPUS / "missing_windows").read_bytes())
+        self.assertIsNone(pick(installable))
+
+
+class InstallActionCommitTests(unittest.TestCase):
+    """Finding the install-action commit the workflows pin."""
+
+    SHA = "796b71f44efba433c90f3fb578eeb2fc2e0c364c"
+
+    def test_one_commit(self) -> None:
+        texts = [f"      - uses: taiki-e/install-action@{self.SHA} # v2.91.2\n", f"uses: taiki-e/install-action@{self.SHA}\n", "x"]
+        self.assertEqual(tv.install_action_commit(texts), self.SHA)
+
+    def test_refusals(self) -> None:
+        for texts in ([], ["uses: actions/checkout@" + self.SHA], ["uses: taiki-e/install-action@v2"],
+                      ["uses: taiki-e/install-action@" + self.SHA.upper()],
+                      ["uses: taiki-e/install-action@" + self.SHA, "uses: taiki-e/install-action@" + "0" * 40]):
+            with self.subTest(texts=texts), self.assertRaises(tv.ToolVersionsError):
+                tv.install_action_commit(texts)
+
+    def test_repository_pins_one_commit(self) -> None:
+        workflows = [p.read_text(encoding="utf-8") for p in sorted((ROOT / ".github" / "workflows").glob("*.yml"))]
+        self.assertRegex(tv.install_action_commit(workflows), r"\A[0-9a-f]{40}\Z")
+
+    def test_only_nextest_has_a_manifest(self) -> None:
+        self.assertEqual({t.name for t in tv.TOOLS if t.install_manifest}, {"cargo-nextest"})
+
+
 class CommandTests(unittest.TestCase):
     """Command-line refusals that need no network."""
 
@@ -310,6 +462,18 @@ class CommandTests(unittest.TestCase):
         for version in ("1.65", "1.65.1-noble", "1.65.1@sha256:x", "../1.65.1"):
             with self.subTest(version=version):
                 self.assertEqual(tv.main(["image-ref", "playwright", version]), 1)
+
+    def test_select_requires_the_install_manifest_exactly_where_ci_uses_one(self) -> None:
+        listing = str(CORPUS / "cargo-nextest__typical")
+        manifest = str(MANIFEST_CORPUS / "typical")
+        self.assertEqual(tv.main(["select", "cargo-nextest", "--releases", listing]), 1)
+        self.assertEqual(tv.main(["select", "uv", "--releases", str(CORPUS / "uv__typical"), "--installable", manifest]), 1)
+        self.assertEqual(tv.main(["select", "cargo-nextest", "--releases", listing, "--installable",
+                                  str(MANIFEST_CORPUS / "not_an_object")]), 1)
+
+    def test_install_manifest_paths(self) -> None:
+        self.assertEqual(tv.main(["install-manifest", "uv"]), 0)
+        self.assertEqual(tv.main(["install-manifest", "cargo-nextest"]), 0)
 
     def test_image_refs(self) -> None:
         self.assertEqual(tv.TOOLS_BY_NAME["playwright"].image_ref("1.66.0"), "mcr.microsoft.com/playwright:v1.66.0-noble")

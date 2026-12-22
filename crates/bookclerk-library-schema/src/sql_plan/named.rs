@@ -2409,7 +2409,8 @@ fn plan_set_acquire_status(
 ) -> AtomicPlan {
     use crate::store::acquire_state_sql::{
         advance_announce_round, announced_key_binds, holds_binds, inserted_here_binds,
-        lock_edition_row, release_unstored_guard, ANNOUNCED_KEY, HOLDS, INSERTED_HERE,
+        lock_edition_row, release_unstored_guard, replaced_binds, ANNOUNCED_KEY, HOLDS,
+        INSERTED_HERE, REPLACED, WRITER_GONE,
     };
     let holds = || holds_binds(holding_id, edition_id);
     let (guard_sql, guard_binds) = match guard {
@@ -2491,14 +2492,22 @@ fn plan_set_acquire_status(
         AcquireWriteGuard::Plain => {
             let mut binds = set_binds;
             binds.push(j_str(holding_id));
+            // An acquire that replaced the copy the row names moves the row
+            // to its own, whichever holding acquired it first.
+            let replaced = match storage_key {
+                Some(key) if status == crate::models::AcquireStatus::Acquired.as_str() => {
+                    binds.extend(replaced_binds(edition_id, key));
+                    format!(" OR {REPLACED}")
+                }
+                _ => String::new(),
+            };
             sql(
                 &format!(
                     "UPDATE edition_acquisitions SET status = ?, storage_key = ?, \
                         error_message = ?, holding_id = ?, updated_at = ? \
                      WHERE edition_id = ? \
                        AND (status != 'acquired' OR holding_id = ? \
-                            OR NOT EXISTS (SELECT 1 FROM holdings \
-                              WHERE id = edition_acquisitions.holding_id)) \
+                            OR {WRITER_GONE}{replaced}) \
                        AND {HOLDS}"
                 ),
                 gated(binds),
@@ -2523,8 +2532,9 @@ fn plan_set_acquire_status(
     let mut statements = vec![
         sql(&lock_sql, lock_binds.clone()),
         // The edition's row: created when missing, then set unless
-        // another holding that still exists acquired it (that holding's
-        // writes alone change an acquired edition).
+        // another holding that still sells it acquired it (that holding's
+        // writes alone change an acquired edition, except that an acquire
+        // which replaced the stored copy names its own).
         sql(
             &format!(
                 "INSERT OR IGNORE INTO edition_acquisitions (\

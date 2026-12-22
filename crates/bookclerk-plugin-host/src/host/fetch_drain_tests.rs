@@ -25,7 +25,10 @@ fn options(
         download: bookclerk_source::DownloadOptions::default(),
         cache_dir: cache.to_path_buf(),
         files_dir: cache.to_path_buf(),
-        max_cache_bytes: max,
+        budget: max.map(|max| {
+            Arc::new(bookclerk_source::FixedScratch(max))
+                as Arc<dyn bookclerk_source::ScratchBudget>
+        }),
         cancel,
         resume_dir: resume.map(std::path::Path::to_path_buf),
     }

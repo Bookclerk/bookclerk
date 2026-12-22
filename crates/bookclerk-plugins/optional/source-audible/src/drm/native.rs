@@ -4,7 +4,7 @@ use std::fs::File;
 use std::path::Path;
 
 use bookclerk_mp4::{
-    parse_mp4, remux_progressive, AudioTrack, RemuxOptions, SampleEntryKind, TrimRange,
+    parse_mp4, remux_progressive_in_place, AudioTrack, RemuxOptions, SampleEntryKind, TrimRange,
 };
 
 use super::crypto::parse_aes128_hex;
@@ -19,7 +19,8 @@ use super::paths::validated_fs_path;
 use super::DecryptOutcome;
 
 /// Decrypt into a DRM-free faststart M4B, trimming the requested window as the
-/// samples stream past.
+/// samples stream past. The input's file becomes the output, so scratch holds
+/// one copy of the title.
 fn decrypt_to_m4b(
     input: &Path,
     output: &Path,
@@ -27,7 +28,7 @@ fn decrypt_to_m4b(
     trim: Option<TrimRange>,
 ) -> Result<()> {
     let mut decryptor = Decryptor::new(cipher);
-    remux_progressive(
+    remux_progressive_in_place(
         input,
         output,
         &RemuxOptions { trim, track: None },
@@ -40,6 +41,11 @@ fn decrypt_to_m4b(
 ///
 /// Every audio track is kept: one with the first track's sample entry is
 /// decrypted under the given key, a clear `mp4a` track beside it is copied.
+///
+/// The download is used up: it is decrypted inside its own file, which then
+/// takes the output's name, so scratch never holds the title twice. An input
+/// refused before its samples move is left as it was; one whose decrypt fails
+/// midway is deleted.
 ///
 /// # Errors
 ///
@@ -115,7 +121,7 @@ pub fn decrypt_adrm_native(
     match per_track {
         Some(ciphers) => {
             let mut decryptor = Decryptor::per_track(ciphers);
-            remux_progressive(
+            remux_progressive_in_place(
                 &input,
                 &output,
                 &RemuxOptions { trim, track: None },
@@ -197,6 +203,8 @@ fn one_description(track: &AudioTrack, position: usize) -> Result<()> {
 /// Progressive `enca` (constant_IV / `saiz`+`saio`) is supported as a general CENC
 /// fallback when the input is not fragmented DASH.
 ///
+/// The download is used up, as by [`decrypt_adrm_native`].
+///
 /// # Errors
 ///
 /// A path that is refused, a key id or key that is not 16 bytes of hex, an
@@ -275,7 +283,7 @@ pub fn decrypt_cenc_native(
     );
 
     let mut decryptor = Decryptor::per_track(ciphers);
-    remux_progressive(
+    remux_progressive_in_place(
         &input,
         &output,
         &RemuxOptions { trim, track: None },
@@ -436,6 +444,7 @@ mod tests {
             decrypt_adrm_native(&input, &output, &secret.key_hex(), &secret.iv_hex(), None)
                 .expect("decrypt");
         assert_eq!(outcome.output, output);
+        assert!(!input.exists(), "scratch holds one copy of the title");
 
         assert_eq!(payloads(&output), plain);
         assert_eq!(

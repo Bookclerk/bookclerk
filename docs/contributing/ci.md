@@ -952,7 +952,11 @@ in that order, one `<tool> <version>` per line, no comments.
 The daily `tool-versions-bump.yml` workflow takes the newest release of uv,
 cargo-nextest, Rust (the `rust-lang/rust` GitHub releases), Playwright and
 TypeScript that is at least 7 days old (the same cooldown as Dependabot and the workerd
-pin). For uv and Playwright it also resolves the image digest and rewrites
+pin). For cargo-nextest, which CI installs with `taiki-e/install-action`, it
+also takes only a release that action's manifest at the pinned commit lists
+for Linux, Windows and macOS: for any other version the action falls back to
+an installer that needs `unzip`, which the Windows runners lack. A newer
+nextest then waits for the install-action bump. For uv and Playwright it also resolves the image digest and rewrites
 every Dockerfile that builds from the image and every workflow job that runs
 in it. For Playwright it also rewrites the two pins in `ui/package.json` and
 regenerates `ui/package-lock.json` (`npm install --package-lock-only
