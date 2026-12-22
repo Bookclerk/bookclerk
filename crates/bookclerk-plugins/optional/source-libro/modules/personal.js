@@ -229,7 +229,8 @@ export function entryFor(productId, meta, lengths, fields) {
         else if (lengths !== undefined) {
             entry.runtimeMs = lengths.reduce((sum, ms) => sum + ms, 0);
             // A position of 0 is what Libro.fm keeps for an unplayed title as well
-            // as a restarted one, so it is no report.
+            // as a restarted one, and its times are the whole row's: a finished
+            // mark moves them too. So a 0 is no report, with a time or without.
             if (position !== undefined && position > 0) {
                 entry.positionMs = position;
                 if (at > 0)
