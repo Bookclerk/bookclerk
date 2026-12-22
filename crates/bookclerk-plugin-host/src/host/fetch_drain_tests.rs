@@ -124,7 +124,9 @@ async fn files_drain_in_order_into_a_fresh_host_folder() {
     );
     assert!(!stale.exists(), "the folder starts empty");
     let mut files = vec![stream("part-0001", 0, b"first"), stream("cover", 0, b"jpg")];
-    drain.drain(&mut files, &[]).await.unwrap();
+    let drained = drain.drain(&mut files, &[]).await.unwrap();
+    assert_eq!(drained.received, 8, "every file's bytes");
+    assert_eq!(drained.format, "unknown", "neither format is known");
 
     assert_eq!(
         drain.path_of("part-0001", None),
@@ -166,7 +168,8 @@ async fn a_resumed_file_continues_where_the_last_attempt_stopped() {
     let mut rest = stream("whole", 6, b"world");
     rest.size = Some(11);
     rest.validator = Some("etag-1".into());
-    drain.drain(&mut [rest], &offered).await.unwrap();
+    let drained = drain.drain(&mut [rest], &offered).await.unwrap();
+    assert_eq!(drained.received, 5, "held bytes are not counted again");
     assert_eq!(
         std::fs::read(drain.path_of("whole", None)).unwrap(),
         b"hello world"
@@ -730,7 +733,9 @@ async fn drained_files_are_named_for_their_format() {
             b"[]",
         ),
     ];
-    let paths = drain.drain(&mut files, &[]).await.unwrap();
+    let drained = drain.drain(&mut files, &[]).await.unwrap();
+    assert_eq!(drained.format, "m4b", "covers and records do not count");
+    let paths = drained.paths;
     assert_eq!(paths["whole"], resume.join("whole.m4b"));
     assert_eq!(paths["cover"], resume.join("cover.jpg"));
     assert_eq!(paths["catalog-record"], resume.join("catalog-record"));
@@ -740,7 +745,9 @@ async fn drained_files_are_named_for_their_format() {
         typed("part-0001", FetchedFileRole::Part, Some("audio/mp4"), b"a"),
         typed("part-0002", FetchedFileRole::Part, None, b"ID3\x04rest"),
     ];
-    let paths = drain.drain(&mut parts, &[]).await.unwrap();
+    let drained = drain.drain(&mut parts, &[]).await.unwrap();
+    assert_eq!(drained.format, "mixed");
+    let paths = drained.paths;
     assert_eq!(paths["part-0001"], resume.join("part-0001.m4a"));
     assert_eq!(paths["part-0002"], resume.join("part-0002.mp3"));
 
@@ -765,7 +772,7 @@ async fn drained_files_are_named_for_their_format() {
             b"\0\0\0\x20ftypM4B ",
         ),
     ];
-    let paths = drain.drain(&mut sniffed, &[]).await.unwrap();
+    let paths = drain.drain(&mut sniffed, &[]).await.unwrap().paths;
     assert_eq!(paths["edition"], resume.join("edition.m4b"));
     assert_eq!(paths["part-0009"], resume.join("part-0009.m4a"));
     assert_eq!(paths["part-0010"], resume.join("part-0010.m4a"));
@@ -794,7 +801,7 @@ async fn drained_files_are_named_for_their_format() {
         b"\xFF\xFB\x90\x00whole file",
     );
     again.size = Some(14);
-    let paths = drain.drain(&mut [again], &[]).await.unwrap();
+    let paths = drain.drain(&mut [again], &[]).await.unwrap().paths;
     assert_eq!(paths["part-0003"], resume.join("part-0003.mp3"));
     let offered = drain.prepare().unwrap();
     assert!(offered

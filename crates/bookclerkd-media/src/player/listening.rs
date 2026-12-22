@@ -51,7 +51,7 @@ use super::{ok, Patron, PlayerError, PlayerResult};
 use crate::api::AppState;
 use crate::node_api::copies::serve_file;
 use crate::node_api::uploads::owner_destinations;
-use crate::playback::{playable_here, track_content_type, STREAM_IDLE_SECS};
+use crate::playback::{playable_here, store_progress, track_content_type, STREAM_IDLE_SECS};
 
 /// What the file download route answers when the Download member control
 /// is off for the patron.
@@ -575,7 +575,7 @@ async fn moved_start(
     };
     let stored = patron
         .library
-        .playback_progress(patron.user_id(), edition_id)
+        .playback_progress_on(patron.user_id(), edition_id, planned.destination())
         .await
         .map_err(failed)?;
     let moved = crate::playback::language_move(
@@ -1151,16 +1151,16 @@ async fn apply_local(
         duration: local.duration_ms.map(timeline).transpose()?,
         finished: None,
     };
-    let change = patron
-        .library
-        .set_playback_progress(
-            patron.user_id(),
-            &item.edition_id,
-            Some(&item.work_id),
-            &edit,
-        )
-        .await
-        .map_err(|err| PlayerError::failed(route, &err))?;
+    let change = store_progress(
+        state,
+        &patron.library,
+        patron.user_id(),
+        &item.edition_id,
+        Some(&item.work_id),
+        &edit,
+    )
+    .await
+    .map_err(|err| PlayerError::failed(route, &err))?;
     patron
         .library
         .publish_playback_event(
@@ -1319,16 +1319,16 @@ async fn apply_patch(
         duration: patch.duration_ms.map(timeline).transpose()?,
         finished: patch.is_finished,
     };
-    let change = patron
-        .library
-        .set_playback_progress(
-            patron.user_id(),
-            &item.edition_id,
-            Some(&item.work_id),
-            &edit,
-        )
-        .await
-        .map_err(|err| PlayerError::failed(route, &err))?;
+    let change = store_progress(
+        state,
+        &patron.library,
+        patron.user_id(),
+        &item.edition_id,
+        Some(&item.work_id),
+        &edit,
+    )
+    .await
+    .map_err(|err| PlayerError::failed(route, &err))?;
     patron
         .library
         .publish_playback_event(

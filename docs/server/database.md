@@ -1399,6 +1399,12 @@ library holds as works, expressions and editions:
   write is replacing. A row still at 0 a day after its key was recorded
   belongs to a write that ended without completing it (the node stopped,
   or that last update failed): the walk probes and completes it too.
+  The primary audio's row also holds how much of the store's timeline
+  the copy leaves out (`lead_in_cut_ms` from the start, `tail_cut_ms`
+  from the end), as the store download that made it reported; both are
+  empty when unknown, as for a copy taken from another library. They are
+  written with the file, so a run that stops before the copy is recorded
+  doesn't lose them.
 - `edition_copies`: each edition's copy on each destination: `stored`
   with the edition's primary audio key there, `pending` with the last
   error and when the next background attempt is due, `failed` after 8
@@ -1407,7 +1413,13 @@ library holds as works, expressions and editions:
   before it marks the title acquired, a branch's offered copy included,
   since the library's own acquire takes it. Acquire runs read it to visit an acquired
   edition a destination still lacks (see [Several
-  destinations](output.md#several-destinations)). Every write of a copy
+  destinations](output.md#several-destinations)). A stored copy also
+  carries the timeline cut of its audio file (`lead_in_cut_ms`,
+  `tail_cut_ms`), so destinations that hold differently trimmed audio each
+  keep their own. Recording a copy whose cut differs from the one it
+  replaces moves every listener's position measured on the replaced audio
+  onto it, in the same batch, unless another destination still holds audio
+  cut the same way. Every write of a copy
   sets a fresh `write_id`, so a pass that read a copy changes it only
   while it is still that version, even when two writes fall in the same
   second.
@@ -1513,11 +1525,6 @@ library holds as works, expressions and editions:
   their store (`post_to_store`). Written with
   `PUT /api/library/works/{id}/state` and by store sync. Removed with its
   user or work.
-- `edition_timeline_cuts`: how much of the store's timeline an
-  edition's stored copy leaves out (`lead_in_ms` from the start,
-  `tail_ms` from the end), as the store download that made it reported;
-  [store sync](stores.md#store-sync) shifts positions by it. Written on
-  every store acquire, removed with its edition.
 - `store_personal_sync`: per store account (`plugin_key`, `account_id`),
   whether [store sync](stores.md#store-sync) is on, the patron it last
   synced for, the store's sync token, when it last pulled and pushed, and
@@ -1569,7 +1576,11 @@ removed with its user (see [Playback reference](playback.md)):
 language it was measured in, reported runtime and finished flag),
 `playback_sessions` (one row per stretch of listening, with the language
 it plays, kept as history after it closes) and `bookmarks` (places a
-user marked). `listening_progress` stays what other servers reported.
+user marked). A position and a session also hold the timeline cut of the
+copy they were measured on (`lead_in_cut_ms`, `tail_cut_ms`), which
+[store sync](stores.md#store-sync) shifts positions by. A new position
+that arrives from a linked library names no cut, so its cut is empty.
+`listening_progress` stays what other servers reported.
 
 Player apps ([Player apps](player-apps.md)) sign in with player cards. A
 card is a `portal_sessions` row of kind `player`, so it is listed and

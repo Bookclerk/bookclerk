@@ -41,6 +41,13 @@ pub struct Model {
     /// so a writer that read the copy can fence its write on the version
     /// it read even when two writes fall in the same second.
     pub write_id: String,
+    /// Milliseconds of the store's timeline the copy leaves out at its start
+    /// (Audible's brand intro when trimming is on); `0` when none was cut,
+    /// `None` when unknown.
+    pub lead_in_cut_ms: Option<i64>,
+    /// Milliseconds it leaves out at its end; `None` exactly when
+    /// [`Self::lead_in_cut_ms`] is.
+    pub tail_cut_ms: Option<i64>,
 }
 
 /// Declared SeaORM relations (none unless FK edges are modeled).

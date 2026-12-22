@@ -612,6 +612,31 @@ async fn listen_to(library: &LibraryStore, user: i64, ms: u64) {
         .unwrap();
 }
 
+/// Records a stored copy of the first title's edition that cut nothing from
+/// the store's timeline, as an acquire does.
+async fn hold_untrimmed_copy(library: &LibraryStore, user: i64) {
+    let title = &library
+        .personal_sync_titles("audible", "riley-acct", user, None)
+        .await
+        .unwrap()[0];
+    let owner = bookclerk_library::FileOwner::Edition(title.edition_id.clone());
+    let writer = bookclerk_library::AcquireWriter::for_run();
+    let role = bookclerk_library::FileRole::Audio;
+    library
+        .record_run_edition_file("local", "A/a.m4b", &owner, role, None, None, &writer)
+        .await
+        .unwrap();
+    let cut = Some(bookclerk_library::CopyTimelineCut::default());
+    assert!(library
+        .set_written_file_cut("local", "A/a.m4b", &owner, &writer, cut)
+        .await
+        .unwrap());
+    library
+        .set_copy_stored(&title.edition_id, "local", "A/a.m4b")
+        .await
+        .unwrap();
+}
+
 /// A title the store answers for without a position gets the patron's, but
 /// one it leaves out does not.
 #[tokio::test]
@@ -619,6 +644,7 @@ async fn a_first_position_goes_out_only_to_a_title_the_store_answered_for() {
     let (library, user, _works) = library(&["B0PS000021"]).await;
     let (source, state) = scripted(full_support());
     let scope = scope(&library, &source);
+    hold_untrimmed_copy(&library, user).await;
     listen_to(&library, user, 900_000).await;
 
     let summary = sync_personal_state(&library, &source, &scope, "riley-acct", None)

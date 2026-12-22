@@ -90,13 +90,25 @@ Constraints:
    A stored copy may leave out part of the store's timeline (Audible's
    brand intro and outro, when trimming is on): the store fetch reports
    what it cut (`PlainFetch.leadInCutMs` and `tailCutMs`), the acquire
-   records it per edition (`edition_timeline_cuts`), and the merge adds
+   records it with the copy it wrote (`edition_files`, then
+   `edition_copies` once the copy is recorded, so a write that fails is
+   made again with it), and the merge adds
    the cut intro to a position it sends and takes it off one it pulls. A
-   pulled position inside the cut intro is the copy's start, one inside
+   position keeps the cut of the copy it was measured on
+   (`playback_progress`, `playback_sessions`), and it is that cut the
+   merge uses, since two destinations may hold differently trimmed audio;
+   a person with no position yet gets the first destination's. When a
+   copy with another cut replaces the one it was measured on, or is
+   played, the position moves onto its timeline in the same write. While another destination
+   still holds audio cut like the replaced copy, the position may be on
+   that one and moves only when it is played elsewhere. The baseline's position, and one the store refused, move with it
+   when the next merge reads them, so the shift is no change on either
+   side. A pulled position inside the cut intro is the copy's start, one inside
    the cut outro its end, and the copy's end is sent as the store's end.
    The runtimes compare with both cuts added back. A copy taken from
-   another library has no cut of its own, so its edition keeps what an
-   earlier store download recorded, or nothing.
+   another library does not say what it cut: its cut is unknown, and
+   positions on it pass through unchanged, though never as the first one
+   sent to a title the store holds none for.
    A pulled value is written only over the row the merge read: when the
    patron changes it while the store is being read, the patron's change
    stays and that field merges again on the next run.

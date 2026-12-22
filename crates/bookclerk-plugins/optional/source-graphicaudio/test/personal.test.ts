@@ -176,6 +176,8 @@ test("the readers take a bookmark in milliseconds and its time in seconds", () =
   assert.equal(runtimeMs(undefined), undefined);
   assert.equal(runtimeMs({ id: "1", runningTime: "0 mins" }), undefined);
   assert.equal(runtimeMs({ id: "1", runningTime: "2 hrs" }), 7_200_000);
+  // Without its seconds, this one would be 2 percent off the recording.
+  assert.equal(runtimeMs({ id: "1", runningTime: "0:45:59" }), 2_759_000);
   assert.deepEqual(entryFor("1", { positionMs: 0, atMs: 0 }, undefined, POSITION), {
     productId: "1",
     finished: "unknown",

@@ -30,7 +30,7 @@ import {
   accessBaseUrl,
   hasDeviceToken,
   readAuth,
-  runningTimeMinutes,
+  runningTimeSeconds,
   type Config,
 } from "./library.ts";
 import { asObject, storeError } from "./util.ts";
@@ -140,16 +140,17 @@ export function bookmarkUnread(value: unknown, bookmark: Bookmark | undefined): 
 
 /**
  * A product's runtime in milliseconds, from the running time the products
- * list shows.
+ * list shows, to the second: the host refuses a position whose runtime is
+ * more than 1% off the copy's, which dropped seconds can be on a short title.
  *
  * @param product - The product.
  * @returns The runtime, or `undefined` when unknown, zero or out of range.
  */
 export function runtimeMs(product: Product | undefined): number | undefined {
   const raw = product?.runningTime;
-  const minutes = raw === undefined ? undefined : runningTimeMinutes(raw);
-  if (minutes === undefined || minutes <= 0) return undefined;
-  const ms = minutes * 60_000;
+  const seconds = raw === undefined ? undefined : runningTimeSeconds(raw);
+  if (seconds === undefined || seconds <= 0) return undefined;
+  const ms = seconds * 1000;
   return ms <= MAX_TIMELINE_MS ? ms : undefined;
 }
 

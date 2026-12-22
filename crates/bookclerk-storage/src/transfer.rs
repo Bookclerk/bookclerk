@@ -227,6 +227,17 @@ async fn transfer_once(
     Ok(TransferOutcome::Streamed(written))
 }
 
+/// The folder a transfer attempt stages under, at the destination's root.
+const STAGE_DIR: &str = ".bookclerk-stage";
+
+/// True for a key a transfer attempt stages under ([`transfer_object`]): it
+/// holds bytes on their way to their final key and is deleted once they are
+/// there, so it is no file of the title.
+#[must_use]
+pub fn is_transfer_stage_key(key: &str) -> bool {
+    key.split_once('/').is_some_and(|(dir, _)| dir == STAGE_DIR)
+}
+
 /// Marks a stage key whose final key was replaced by its SHA-256 digest.
 const STAGE_DIGEST_MARK: &str = "~sha256-";
 
@@ -239,10 +250,10 @@ const STAGE_DIGEST_MARK: &str = "~sha256-";
 /// crash does not recompute it.
 fn transfer_stage_key(attempt: &uuid::Uuid, dest_key: &str) -> String {
     if dest_key.len() <= STAGE_DIGEST_MARK.len() + 64 {
-        return format!(".bookclerk-stage/{attempt}/{dest_key}");
+        return format!("{STAGE_DIR}/{attempt}/{dest_key}");
     }
     let digest = hex::encode(sha2::Sha256::digest(dest_key.as_bytes()));
-    format!(".bookclerk-stage/{attempt}/{STAGE_DIGEST_MARK}{digest}")
+    format!("{STAGE_DIR}/{attempt}/{STAGE_DIGEST_MARK}{digest}")
 }
 
 /// Deletes `stage_key` on drop, including when an attempt timeout or caller
