@@ -11,6 +11,7 @@ import {
   acceptWeights,
   docsTarget,
   DOCS_RAW_BASE,
+  docsSource,
   handle,
   htmlPath,
   markdownPath,
@@ -18,6 +19,9 @@ import {
   PAGE_MARKDOWN,
   pickEncoding,
   prefersMarkdown,
+  render,
+  renderAddress,
+  renderFormat,
   SECURITY_HEADERS,
   sitemapSection,
   sitePageLocation,
@@ -25,7 +29,7 @@ import {
 } from "./worker.ts";
 import { catalogGroups, catalogRecords } from "./catalog.ts";
 import { CACHE_CONTROL, cacheClassOf, shared } from "./cache-control.ts";
-import type { DocsFetch, Env, PageCache } from "./worker.ts";
+import type { CachedPages, DocsFetch, DocsOptions, Env } from "./worker.ts";
 import { docPageTitle, docUrl, TITLE_MAX } from "./render.ts";
 import type { DocsShell, SearchPage } from "./render.ts";
 import { MAX_LAST_UPDATED_BYTES } from "./last-updated.ts";
@@ -134,8 +138,20 @@ function distFile(path: string): Uint8Array<ArrayBuffer> | undefined {
 /** URLs the stand-in docs repository was asked for. */
 const fetched: string[] = [];
 
-/** Refs the stand-in docs repository holds. */
-const REFS = new Set(["main", "v0.1.0", "v0.2.0"]);
+/** Commits of the stand-in docs repository: the release's, main's, and main's after another publish. */
+const COMMITS = {
+  release: "1111111111111111111111111111111111111111",
+  main: "2222222222222222222222222222222222222222",
+  next: "3333333333333333333333333333333333333333",
+} as const;
+
+/** Refs the stand-in docs repository holds: its branch, its tags, and its commits in full and by their first seven digits. */
+const REFS = new Set([
+  "main",
+  "v0.1.0",
+  "v0.2.0",
+  ...Object.values(COMMITS).flatMap((commit) => [commit, commit.slice(0, 7)]),
+]);
 
 /**
  * Fails as the Workers runtime does on fetch options it does not support.
@@ -210,6 +226,39 @@ async function assetsFetch(input: Request | URL | string): Promise<Response> {
 
 /** Bindings for handle(). */
 const env: Env = { ASSETS: { fetch: assetsFetch } };
+
+/**
+ * Stands in for Workers Cache in front of the cached entry point: keeps
+ * render()'s answers by the render request's URL when their `Cache-Control`
+ * gives the shared cache a lifetime, as the platform does.
+ *
+ * @param store - Where answers are kept, by address.
+ * @param fetcher - The docs repository.
+ * @param docsShell - The shell to serve (default: the built one).
+ * @returns Options for handle() whose render requests go through the store.
+ */
+function cachedDeps(
+  store: Map<string, Response>,
+  fetcher: DocsFetch,
+  docsShell: DocsShell = shell,
+): DocsOptions {
+  const deps = { shell: docsShell, fetch: fetcher };
+  const pages: CachedPages = async (request) => {
+    // The cache shares one entry between GET and HEAD, and the gateway
+    // only ever asks with GET and no headers of the reader's.
+    // A redirect is the reader's to follow, not the fetch's.
+    assert.equal(request.method, "GET");
+    assert.equal(request.redirect, "manual");
+    assert.deepEqual([...request.headers.keys()], []);
+    const hit = store.get(request.url);
+    if (hit !== undefined) return hit.clone();
+    const answer = await render(request, env, deps);
+    if (/\bs-maxage=[1-9]/.test(answer.headers.get("Cache-Control") ?? ""))
+      store.set(request.url, answer.clone());
+    return answer;
+  };
+  return { ...deps, pages };
+}
 
 /**
  * Sends one request through the Worker.
@@ -994,23 +1043,12 @@ test("a page shows no date when the dates file leaves it out, is broken or canno
   const failed = new Set([0, 1, 6, 7]);
   for (const [i, answer] of answers.entries()) {
     const store = new Map<string, Response>();
-    const cache: PageCache = {
-      match: async (req) => store.get(req.url)?.clone(),
-      put: async (req, res) => void store.set(req.url, res),
-    };
-    const pending: Promise<unknown>[] = [];
-    const deps = {
-      shell,
-      fetch: broken(answer),
-      cache,
-      waitUntil: (p: Promise<unknown>) => void pending.push(p),
-    };
+    const deps = cachedDeps(store, broken(answer));
     const res = await handle(
       new Request("https://bookclerk.app/docs/plugins", { headers: { Accept: BROWSER } }),
       env,
       deps,
     );
-    await Promise.all(pending);
     assert.equal(res.status, 200);
     assert.doesNotMatch(await res.text(), /Last updated|dateModified/);
     assert.equal(store.size, failed.has(i) ? 0 : 1, `answer ${i}`);
@@ -1194,17 +1232,7 @@ test("the docs-unavailable page keeps the site's look and links to the doc on Gi
 
 test("rendered pages are cached per deploy, version, path and format", async () => {
   const store = new Map<string, Response>();
-  const cache: PageCache = {
-    match: async (req) => store.get(req.url)?.clone(),
-    put: async (req, res) => void store.set(req.url, res),
-  };
-  const pending: Promise<unknown>[] = [];
-  const deps = {
-    shell,
-    fetch: docsFetch,
-    cache,
-    waitUntil: (p: Promise<unknown>) => void pending.push(p),
-  };
+  const deps = cachedDeps(store, docsFetch);
   fetched.length = 0;
   for (let i = 0; i < 2; i += 1) {
     const res = await handle(
@@ -1213,7 +1241,6 @@ test("rendered pages are cached per deploy, version, path and format", async () 
       deps,
     );
     assert.equal(res.status, 200);
-    await Promise.all(pending);
   }
   // The dates file is asked for first, beside the page.
   assert.deepEqual(fetched, [
@@ -1223,7 +1250,7 @@ test("rendered pages are cached per deploy, version, path and format", async () 
   ]);
   assert.deepEqual(
     [...store.keys()],
-    [`https://bookclerk.app/docs/plugins?format=html&ref=v0.2.0&shell=${shell.id}`],
+    [`https://bookclerk.app/docs/plugins?format=html&at=v0.2.0&shell=${shell.id}`],
   );
   assert.match(shell.id, /^[0-9a-f]{16}$/);
   const head = await handle(
@@ -1236,6 +1263,217 @@ test("rendered pages are cached per deploy, version, path and format", async () 
   );
   assert.equal(head.status, 200);
   assert.equal(await head.text(), "");
+});
+
+test("a version with a baked commit is read and cached by that commit, and outlives a docs publish it is not part of", async () => {
+  const store = new Map<string, Response>();
+  const pinned = (main: string): DocsOptions =>
+    cachedDeps(store, docsFetch, { ...shell, commits: { "v0.2.0": COMMITS.release, main } });
+  const ask = (path: string, deps: DocsOptions): Promise<Response> =>
+    handle(
+      new Request(`https://bookclerk.app${path}`, { headers: { Accept: BROWSER } }),
+      env,
+      deps,
+    );
+  fetched.length = 0;
+  const first = pinned(COMMITS.main);
+  const release = await ask("/docs/plugins", first);
+  assert.equal(release.status, 200);
+  // A commit's files never change, so its pages keep for a month.
+  assert.equal(release.headers.get("Cache-Control"), "public, max-age=300, s-maxage=2592000");
+  assert.equal((await ask("/docs/v/main/plugins", first)).status, 200);
+  assert.deepEqual(fetched, [
+    `${DOCS_RAW_BASE}${COMMITS.release}/last-updated.json`,
+    `${DOCS_RAW_BASE}${COMMITS.release}/generated.json`,
+    `${DOCS_RAW_BASE}${COMMITS.release}/plugins/README.md`,
+    `${DOCS_RAW_BASE}${COMMITS.main}/last-updated.json`,
+    `${DOCS_RAW_BASE}${COMMITS.main}/generated.json`,
+    `${DOCS_RAW_BASE}${COMMITS.main}/plugins/README.md`,
+  ]);
+  // The next deploy bakes main's new commit: main's page is rendered again
+  // under a new address, and the release's is still answered from the cache.
+  fetched.length = 0;
+  const second = pinned(COMMITS.next);
+  assert.equal((await ask("/docs/plugins", second)).status, 200);
+  assert.deepEqual(fetched, []);
+  assert.equal((await ask("/docs/v/main/plugins", second)).status, 200);
+  assert.deepEqual(fetched, [
+    `${DOCS_RAW_BASE}${COMMITS.next}/last-updated.json`,
+    `${DOCS_RAW_BASE}${COMMITS.next}/generated.json`,
+    `${DOCS_RAW_BASE}${COMMITS.next}/plugins/README.md`,
+  ]);
+  assert.deepEqual(
+    [...store.keys()],
+    [
+      `https://bookclerk.app/docs/plugins?format=html&at=${COMMITS.release}&shell=${shell.id}`,
+      `https://bookclerk.app/docs/v/main/plugins?format=html&at=${COMMITS.main}&shell=${shell.id}`,
+      `https://bookclerk.app/docs/v/main/plugins?format=html&at=${COMMITS.next}&shell=${shell.id}`,
+    ],
+  );
+  // The sitemaps follow the default version's commit the same way.
+  const sitemap = await ask("/sitemap.xml", second);
+  assert.equal(sitemap.headers.get("Cache-Control"), "public, max-age=300, s-maxage=2592000");
+  assert.ok(store.has(`https://bookclerk.app/sitemap.xml?at=${COMMITS.release}&shell=${shell.id}`));
+});
+
+test("a commit in the shell that is not a commit id is not used", () => {
+  const [version] = shell.versions;
+  assert.ok(version !== undefined);
+  assert.equal(docsSource(shell, version), "v0.2.0");
+  assert.equal(
+    docsSource({ ...shell, commits: { "v0.2.0": COMMITS.release } }, version),
+    COMMITS.release,
+  );
+  assert.equal(docsSource({ ...shell, commits: { "v0.2.0": "../main" } }, version), "v0.2.0");
+});
+
+test("/docs/v/<commit> serves the docs as they stood at any commit", async () => {
+  const short = COMMITS.main.slice(0, 7);
+  for (const commit of [short, COMMITS.main]) {
+    fetched.length = 0;
+    const store = new Map<string, Response>();
+    const deps = cachedDeps(store, docsFetch);
+    const res = await handle(
+      new Request(`https://bookclerk.app/docs/v/${commit}/plugins`, {
+        headers: { Accept: BROWSER },
+      }),
+      env,
+      deps,
+    );
+    assert.equal(res.status, 200, commit);
+    assert.equal(res.headers.get("Cache-Control"), "public, max-age=300, s-maxage=2592000");
+    assert.equal(res.headers.get("X-Robots-Tag"), "noindex", "a snapshot is not indexed");
+    assert.deepEqual(fetched, [
+      `${DOCS_RAW_BASE}${commit}/last-updated.json`,
+      `${DOCS_RAW_BASE}${commit}/generated.json`,
+      `${DOCS_RAW_BASE}${commit}/plugins/README.md`,
+    ]);
+    assert.deepEqual(
+      [...store.keys()],
+      [`https://bookclerk.app/docs/v/${commit}/plugins?format=html&at=${commit}&shell=${shell.id}`],
+    );
+    const html = await res.text();
+    // The picker names the commit and marks no version as current.
+    assert.match(html, new RegExp(`<strong>Commit ${short}</strong>`));
+    assert.doesNotMatch(html, /class="version-picker">.*aria-current="true"/s);
+    assert.match(html, new RegExp(`as they stood at commit ${short}\\. <a href="/docs/plugins">`));
+    // Its own links stay inside the snapshot; its source links go to main.
+    assert.match(html, new RegExp(`href="/docs/v/${commit}/plugins/manifest"`));
+    assert.match(
+      html,
+      /href="https:\/\/github\.com\/bookclerk\/bookclerk\/blob\/main\/docs\/plugins\/README\.md"/i,
+    );
+    assert.match(html, new RegExp(`bookclerk-docs/tree/${commit}"`));
+  }
+  const markdown = await get(`/docs/v/${short}/plugins/index.md`, "*/*");
+  assert.equal(markdown.status, 200);
+  assert.equal(markdown.headers.get("Content-Type"), "text/markdown; charset=utf-8");
+  assert.equal((await get(`/docs/v/${short}/search-index.json`, "*/*")).status, 200);
+  // A commit the docs repository does not have: its pages lead to its home, which is not found.
+  const unknown = await get("/docs/v/abcdef0/plugins", BROWSER);
+  assert.equal(unknown.status, 302);
+  assert.equal(unknown.headers.get("Location"), "https://bookclerk.app/docs/v/abcdef0");
+  assert.equal(unknown.headers.get("Cache-Control"), "no-store");
+  assert.equal((await get("/docs/v/abcdef0", BROWSER)).status, 404);
+  // Not a commit id: too short, too long, upper case, or not hex.
+  for (const ref of ["abcdef", "a".repeat(41), "ABCDEF0", "abcdefg", "v9.9.9"]) {
+    const res = await get(`/docs/v/${ref}/plugins`, BROWSER);
+    assert.equal(res.status, 302, ref);
+    assert.equal(res.headers.get("Location"), "https://bookclerk.app/docs", ref);
+  }
+});
+
+test("a cached redirect is answered with each reader's own query string", async () => {
+  const store = new Map<string, Response>();
+  const deps = cachedDeps(store, docsFetch);
+  for (const query of ["?utm=x", "", "?b=1&c=2"]) {
+    const res = await handle(new Request(`https://bookclerk.app/docs/plugins/${query}`), env, deps);
+    assert.equal(res.status, 301);
+    assert.equal(res.headers.get("Location"), `https://bookclerk.app/docs/plugins${query}`);
+  }
+  assert.equal(store.size, 1);
+  const [kept] = store.values();
+  assert.equal(kept?.headers.get("Location"), "https://bookclerk.app/docs/plugins");
+});
+
+test("wrangler.toml caches the rendering entry point and never the gateway", () => {
+  /**
+   * Reads one table of wrangler.toml.
+   *
+   * @param name - The table's name.
+   * @returns Its `key = value` lines.
+   */
+  const table = (name: string): string[] => {
+    const lines = WRANGLER_TOML.split("\n");
+    const start = lines.indexOf(`[${name}]`);
+    assert.notEqual(start, -1, name);
+    const end = lines.findIndex((line, i) => i > start && line.startsWith("["));
+    return lines
+      .slice(start + 1, end === -1 ? undefined : end)
+      .filter((line) => line !== "" && !line.startsWith("#"));
+  };
+  // Entries are addressed by docs commit and shell id, so they stay valid
+  // across deploys; without this every deploy would start the cache empty.
+  assert.deepEqual(table("cache"), ["enabled = true", "cross_version_cache = true"]);
+  // A cached gateway would answer `/docs/<path>` from before a docs publish.
+  assert.deepEqual(table("exports.default.cache"), ["enabled = false"]);
+  assert.deepEqual(table("exports.CachedPages.cache"), ["enabled = true"]);
+});
+
+test("a render address names the page, its format, the docs commit and the deploy", () => {
+  assert.equal(
+    renderAddress("https://bookclerk.app", "/docs/a/b", "md", COMMITS.main, "0123456789abcdef"),
+    `https://bookclerk.app/docs/a/b?format=md&at=${COMMITS.main}&shell=0123456789abcdef`,
+  );
+  assert.equal(
+    renderAddress("https://bookclerk.app", "/sitemap.xml", null, null, "s"),
+    "https://bookclerk.app/sitemap.xml?shell=s",
+  );
+  const format = (query: string): unknown =>
+    renderFormat(new URL(`https://bookclerk.app/x${query}`));
+  assert.equal(format("?format=html&at=main"), "html");
+  assert.equal(format("?format=md"), "md");
+  assert.equal(format("?at=main&shell=s"), null);
+  for (const query of ["?format=", "?format=pdf", "?format=HTML", "?format=md&format=md"])
+    assert.equal(format(query), undefined, query);
+});
+
+test("the cached entry point answers only the addresses the gateway builds", async () => {
+  const deps = { shell, fetch: docsFetch };
+  const ask = (address: string): Promise<Response> =>
+    render(new Request(`https://bookclerk.app${address}`), env, deps);
+  for (const address of [
+    // A page without a format, and one in a format the site does not render.
+    "/docs/plugins",
+    "/docs/plugins?format=pdf",
+    // What the gateway answers itself: redirects and unknown versions.
+    "/docs/plugins.html?format=html",
+    "/docs/v/v9.9.9/plugins?format=html",
+    // Answers with one form asked for in a format, and the reverse.
+    "/docs/search-index.json?format=html",
+    "/sitemap.xml?format=html",
+    "/sitemap",
+    "/sitemap.md?format=md",
+    // Not something the cached entry point renders at all.
+    "/",
+    "/download?format=html",
+  ]) {
+    fetched.length = 0;
+    const res = await ask(address);
+    assert.equal(res.status, 404, address);
+    assert.equal(res.headers.get("Cache-Control"), "no-store", address);
+    assert.equal(await res.text(), "", address);
+    assert.deepEqual(fetched, [], address);
+  }
+  // The reader's query string never reaches a rendered page or its redirect.
+  const page = await ask("/docs/plugins?format=html&at=x&shell=y");
+  assert.equal(page.status, 200);
+  assert.equal(
+    page.headers.get("Link"),
+    '<https://bookclerk.app/docs/plugins/index.md>; rel="alternate"; type="text/markdown"',
+  );
+  const moved = await ask("/docs/plugins/?format=html&at=x&shell=y");
+  assert.equal(moved.headers.get("Location"), "https://bookclerk.app/docs/plugins");
 });
 
 test("the sitemap is an index of one sitemap per section, listing every dated page of the default docs version", async () => {
@@ -1435,20 +1673,13 @@ test("the sitemap falls back to the built one when the dates file is missing, un
   const missing = 0;
   for (const [i, answer] of answers.entries()) {
     const store = new Map<string, Response>();
-    const cache: PageCache = {
-      match: async (req) => store.get(req.url)?.clone(),
-      put: async (req, res) => void store.set(req.url, res),
-    };
-    const pending: Promise<unknown>[] = [];
     const fetcher: DocsFetch = async (url, init) =>
       url.endsWith("/last-updated.json") ? await answer() : docsFetch(url, init);
-    const res = await handle(new Request("https://bookclerk.app/sitemap.xml"), env, {
-      shell,
-      fetch: fetcher,
-      cache,
-      waitUntil: (p) => void pending.push(p),
-    });
-    await Promise.all(pending);
+    const res = await handle(
+      new Request("https://bookclerk.app/sitemap.xml"),
+      env,
+      cachedDeps(store, fetcher),
+    );
     assert.equal(res.status, 200, `answer ${i}`);
     assert.equal(res.headers.get("Content-Type"), "application/xml; charset=utf-8", `answer ${i}`);
     assert.equal(
@@ -1457,7 +1688,8 @@ test("the sitemap falls back to the built one when the dates file is missing, un
       `answer ${i}`,
     );
     assert.equal(await res.text(), built, `answer ${i}`);
-    assert.equal(store.size, i === missing ? 1 : 0, `answer ${i}`);
+    // The shared cache keeps either for as long as the header says.
+    assert.equal(store.size, 1, `answer ${i}`);
     // The flat fallback names no sections, and a section asked for anyway is not served.
     const section = await handle(new Request("https://bookclerk.app/sitemap-guide.xml"), env, {
       shell,
@@ -1471,17 +1703,7 @@ test("the sitemap falls back to the built one when the dates file is missing, un
 
 test("the sitemap is cached per deploy and docs version", async () => {
   const store = new Map<string, Response>();
-  const cache: PageCache = {
-    match: async (req) => store.get(req.url)?.clone(),
-    put: async (req, res) => void store.set(req.url, res),
-  };
-  const pending: Promise<unknown>[] = [];
-  const deps = {
-    shell,
-    fetch: docsFetch,
-    cache,
-    waitUntil: (p: Promise<unknown>) => void pending.push(p),
-  };
+  const deps = cachedDeps(store, docsFetch);
   fetched.length = 0;
   const bodies: string[] = [];
   for (const path of [
@@ -1493,7 +1715,6 @@ test("the sitemap is cached per deploy and docs version", async () => {
     bodies.push(
       await (await handle(new Request(`https://bookclerk.app${path}`), env, deps)).text(),
     );
-    await Promise.all(pending);
   }
   assert.equal(bodies[0], bodies[1]);
   assert.equal(bodies[2], bodies[3]);
@@ -1501,8 +1722,8 @@ test("the sitemap is cached per deploy and docs version", async () => {
   assert.deepEqual(
     [...store.keys()],
     [
-      `https://bookclerk.app/sitemap.xml?ref=v0.2.0&shell=${shell.id}`,
-      `https://bookclerk.app/sitemap-internals.xml?ref=v0.2.0&shell=${shell.id}`,
+      `https://bookclerk.app/sitemap.xml?at=v0.2.0&shell=${shell.id}`,
+      `https://bookclerk.app/sitemap-internals.xml?at=v0.2.0&shell=${shell.id}`,
     ],
   );
 });

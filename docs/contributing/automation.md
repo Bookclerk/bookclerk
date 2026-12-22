@@ -718,6 +718,27 @@ in step with this one, as Markdown that the website and agents read.
   whose tag names a commit the default branch doesn't contain (see
   [release tags](packaging.md#release-tags)).
 
+### The website follows each publish
+
+The website renders its docs from this repository on request and keeps the
+rendered pages in a cache that is never cleared (see
+[Caching](../../tools/site/README.md#caching) in the site's README).
+
+1. `site-deploy.yml` runs after every successful `docs-publish` run, as
+   well as on its own triggers.
+2. It asks the docs repository which commit `main` and each release tag
+   stand at and bakes those commits into the Worker.
+3. The Worker reads and caches each docs version by its baked commit, so
+   published docs appear when that deploy finishes, about a minute after
+   the publish.
+
+A deploy that starts while a publish is still running bakes the commit
+before it; the deploy that follows the publish corrects that. If
+`site-deploy` fails, the site keeps serving the docs commit of its last
+deploy until one succeeds.
+
+Any docs commit can also be read by its id, at `/docs/v/<commit>/<path>`.
+
 ### The tree
 
 The tree is `docs/` as it is, with the generated references written into
@@ -1258,9 +1279,11 @@ changed, through [IndexNow](https://www.indexnow.org). Bing, Yandex,
 Seznam, Naver and Yep share what it receives, so they need not wait to
 recrawl the site.
 
-It runs after each `site-deploy` and `docs-publish` run, daily, and on
-demand. A run after `docs-publish` first waits ten minutes, until the site's
-edge cache shows the published docs.
+It runs after each `site-deploy` run, daily, and on demand. A docs publish
+needs no run of its own: the site shows published docs only once
+`site-deploy` has run after it (see
+[The website follows each publish](#the-website-follows-each-publish)), and
+that deploy starts this workflow.
 
 1. It reads every URL that the live `/sitemap.xml` index lists, and gives
    each one a fingerprint: its `<lastmod>`, or a SHA-256 of the page as

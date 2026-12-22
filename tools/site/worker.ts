@@ -6,13 +6,28 @@
 // stylesheets, images and the like are served straight from the assets.
 //
 // Docs: `/docs/<path>` is the default docs version (the newest release with
-// published docs, else main) and `/docs/v/<ref>/<path>` any other version the
-// site was built with (main and every published release tag). Each page is read from
-// raw.githubusercontent.com/Bookclerk/bookclerk-docs at that ref and rendered
+// published docs, else main), `/docs/v/<ref>/<path>` any other version the
+// site was built with (main and every published release tag), and
+// `/docs/v/<commit>/<path>` the docs as they stood at any commit of the docs
+// repository, named by 7 to 40 hex digits. Each page is read from
+// raw.githubusercontent.com/Bookclerk/bookclerk-docs and rendered
 // with render.ts into the shell build.ts baked (generated/docs-shell.json).
-// Only refs in the shell's version list and paths made of plain segments are
-// fetched, responses over MAX_DOC_BYTES are refused, and rendered pages are
-// cached at the edge (tags for a day, main for five minutes). When the docs
+// Only refs in the shell's version list, commit ids and paths made of plain
+// segments are fetched, and responses over MAX_DOC_BYTES are refused.
+//
+// Caching: the deploy bakes the docs repository commit of every version into
+// the shell (`commits`), and a version is read at that commit, not at its
+// ref. A rendered page is therefore fixed by the deploy's shell, the commit
+// and the path, and is kept in the shared cache under exactly those for
+// COMMIT_TTL: nothing ever has to be cleared. When the docs change, the
+// next deploy bakes main's new commit, `/docs/<path>` asks for the page under
+// the new commit, and the old entries are simply never asked for again. The
+// cache is Workers Cache, which sits in front of an entry point: entry.ts
+// exports the gateway (this file's handle(), never cached), which works out
+// the version and format of a request and passes a render request (see
+// renderAddress) to the cached entry point (render()). A version whose
+// commit the build could not resolve is read by its ref and kept only
+// briefly (tags for a day, main for five minutes). When the docs
 // repository cannot be read, the reader gets a 503 page in the site's look
 // that links to the same doc on GitHub. Beside each HTML page the Worker
 // reads the version's last-updated.json (parsed by last-updated.ts) for the
@@ -29,7 +44,7 @@
 // folder (/sitemap-guide.xml, /sitemap-plugins.xml). Together they list every
 // page of the default docs version, from that version's last-updated.json
 // (which names each page, the generated API reference included), with each
-// page's date as `<lastmod>`. They are cached at the edge like the version's
+// page's date as `<lastmod>`. They are cached like the version's
 // pages. When the file cannot be read /sitemap.xml is the flat sitemap
 // build.ts wrote (the pages and the sidebar's docs, no dates), for a minute.
 //
@@ -45,7 +60,7 @@
 // and letting the runtime encode the body. Cloudflare's edge compresses only
 // the media types on its default list, which has `text/x-markdown` but not
 // `text/markdown`, so without this the Markdown versions went out
-// uncompressed. Pages are cached at the edge uncompressed and encoded per
+// uncompressed. Pages are cached uncompressed and encoded per
 // request; responses that are already encoded or say `no-transform` are left
 // alone. Files served without the Worker (styles, fonts, llms.txt) are
 // compressed by the edge, whose default list covers their types.
@@ -96,13 +111,11 @@ export interface Assets {
 /** Fetches a docs file from the docs repository: `fetch`, or a stand-in in tests. */
 export type DocsFetch = (url: string, init: RequestInit) => Promise<Response>;
 
-/** The edge cache for rendered docs pages (`caches.default`), or a stand-in in tests. */
-export interface PageCache {
-  /** Looks a page up by its cache key. */
-  match(key: Request): Promise<Response | undefined>;
-  /** Stores a page under its cache key. */
-  put(key: Request, response: Response): Promise<void>;
-}
+/**
+ * Answers a render request (see renderAddress) through the shared cache:
+ * the cached entry point's `fetch`, or a stand-in in tests.
+ */
+export type CachedPages = (request: Request) => Promise<Response>;
 
 /** Worker bindings the site uses. */
 export interface Env {
@@ -116,10 +129,8 @@ export interface DocsOptions {
   shell: DocsShell;
   /** Fetches from the docs repository; default: the global `fetch`. */
   fetch?: DocsFetch;
-  /** The cache for rendered pages; default: none. */
-  cache?: PageCache | null;
-  /** The request context's `waitUntil`; default: does nothing. */
-  waitUntil?: (promise: Promise<unknown>) => void;
+  /** Where render requests go; default: straight to render(), with no cache between. */
+  pages?: CachedPages;
   /** Uniform source in [0, 1) for the homepage catalog sample; default: `Math.random`. */
   random?: () => number;
 }
@@ -222,11 +233,21 @@ export const DOCS_RAW_BASE = "https://raw.githubusercontent.com/Bookclerk/bookcl
 /** Largest docs file the Worker renders, in bytes; the biggest today is under 400 KB. */
 export const MAX_DOC_BYTES = 4 * 1024 * 1024;
 
-/** Edge cache lifetime of a release's docs, in seconds; tags never move. */
+/**
+ * Shared cache lifetime of docs read at a commit, in seconds. A commit's
+ * files never change, so this only bounds how long a page nobody asks for
+ * again is kept.
+ */
+const COMMIT_TTL = 30 * 24 * 60 * 60;
+
+/** Shared cache lifetime of a release's docs read by tag, in seconds; tags never move. */
 const TAG_TTL = 24 * 60 * 60;
 
-/** Edge cache lifetime of main's docs, in seconds. */
+/** Shared cache lifetime of main's docs read by branch, in seconds. */
 const MAIN_TTL = 5 * 60;
+
+/** A commit of the docs repository as a URL or the shell names it: 7 to 40 lowercase hex digits. */
+const COMMIT_RE = /^[0-9a-f]{7,40}$/;
 
 /** Edge cache lifetime of a missing docs file, in seconds, so a new tag shows up soon. */
 const MISSING_TTL = 60;
@@ -239,13 +260,42 @@ const MISSING_TTL = 60;
 const BROWSER_TTL = MAIN_TTL;
 
 /**
- * Edge cache lifetime of a docs version's files and pages.
+ * Shared cache lifetime of a docs version's files and pages.
  *
- * @param ref - The docs version's git ref.
- * @returns Seconds: MAIN_TTL for main, TAG_TTL for a release tag.
+ * @param ref - Where the version is read: a commit, `main` or a release tag.
+ * @returns Seconds: COMMIT_TTL for a commit, MAIN_TTL for main, TAG_TTL for a
+ *   release tag.
  */
 function ttlFor(ref: string): number {
-  return ref === "main" ? MAIN_TTL : TAG_TTL;
+  if (ref === "main") return MAIN_TTL;
+  return COMMIT_RE.test(ref) ? COMMIT_TTL : TAG_TTL;
+}
+
+/**
+ * Tells whether a docs version is a snapshot asked for by commit rather
+ * than one of the versions the site was built with.
+ *
+ * @param shell - The baked page shell.
+ * @param version - The version a request named.
+ * @returns True for a snapshot.
+ */
+function isSnapshot(shell: DocsShell, version: DocsVersion): boolean {
+  return !shell.versions.includes(version);
+}
+
+/**
+ * Names where a docs version's files are read in the docs repository: the
+ * commit the deploy baked for it, the commit itself for a snapshot, and
+ * otherwise its ref.
+ *
+ * @param shell - The baked page shell.
+ * @param version - The docs version.
+ * @returns A commit, `main` or a release tag.
+ */
+export function docsSource(shell: DocsShell, version: DocsVersion): string {
+  if (isSnapshot(shell, version)) return version.ref;
+  const commit = Object.hasOwn(shell.commits, version.ref) ? shell.commits[version.ref] : undefined;
+  return commit !== undefined && COMMIT_RE.test(commit) ? commit : version.ref;
 }
 
 /** A quality value as RFC 9110 writes it: 0 to 1 with at most three decimals. */
@@ -367,6 +417,9 @@ export type DocsTarget =
  *
  * `/docs/v/<ref>` selects a version from `versions`; the default version
  * (the first) is served without the prefix, so its prefixed URLs redirect.
+ * A `<ref>` that is no version but reads as a commit id (COMMIT_RE) selects
+ * a snapshot: a version of its own, not in `versions`, whose ref is the
+ * commit as written and whose pages live under `/docs/v/<commit>/`.
  * A path may name a page or a folder (`plugins` → `plugins` or
  * `plugins/README`); the slash form (`plugins/`) is looked up too, and the
  * caller redirects it to the page's slash-free URL. A page's Markdown copy
@@ -387,7 +440,11 @@ export function docsTarget(pathname: string, versions: readonly DocsVersion[]): 
   let rest = pathname === "/docs" ? "" : pathname.slice("/docs/".length);
   if (rest === "v" || rest.startsWith("v/")) {
     const [, ref = "", ...tail] = rest.split("/");
-    const found = versions.find((v) => v.ref === ref);
+    const found =
+      versions.find((v) => v.ref === ref) ??
+      (COMMIT_RE.test(ref)
+        ? { ref, label: `Commit ${ref.slice(0, 7)}`, base: `/docs/v/${ref}/` }
+        : undefined);
     if (found === undefined) return { kind: "missing" };
     rest = tail.join("/");
     if (!DOC_REST_RE.test(rest)) return { kind: "missing" };
@@ -438,7 +495,7 @@ export function docsTarget(pathname: string, versions: readonly DocsVersion[]): 
 /**
  * Reads one docs file from the docs repository, through the edge cache.
  *
- * @param ref - The docs version's git ref.
+ * @param ref - Where the version is read: a commit, `main` or a release tag.
  * @param key - The doc's key.
  * @param fetcher - `fetch`, or a stand-in in tests.
  * @returns The Markdown, or null when the file does
@@ -461,7 +518,7 @@ export async function fetchDoc(
  * Like the date, the list is a nicety: any failure is logged and the page
  * is shown with a shorter sidebar.
  *
- * @param ref - The docs version's git ref.
+ * @param ref - Where the version is read: a commit, `main` or a release tag.
  * @param index - The index's key, from the version's generated.json.
  * @param fetcher - `fetch`, or a stand-in in tests.
  * @returns The index, or whether it is missing or could not be read.
@@ -493,7 +550,7 @@ type DatesFile =
  * The date is a nicety: any failure is logged and gives no date, so a page
  * never fails because its date could not be read.
  *
- * @param ref - The docs version's git ref.
+ * @param ref - Where the version is read: a commit, `main` or a release tag.
  * @param fetcher - `fetch`, or a stand-in in tests.
  * @returns The file, or whether it is missing or could not be read.
  */
@@ -524,7 +581,7 @@ type GeneratedFile =
  * page is rendered as hand-written, without its source line and its
  * sidebar list.
  *
- * @param ref - The docs version's git ref.
+ * @param ref - Where the version is read: a commit, `main` or a release tag.
  * @param fetcher - `fetch`, or a stand-in in tests.
  * @returns The manifest, or whether the file is missing or could not be read.
  */
@@ -545,7 +602,7 @@ async function fetchGenerated(ref: string, fetcher: DocsFetch): Promise<Generate
  * Reads one file of a docs version from the docs repository, through the
  * edge cache.
  *
- * @param ref - The docs version's git ref.
+ * @param ref - Where the version is read: a commit, `main` or a release tag.
  * @param file - The file's path in the version.
  * @param fetcher - `fetch`, or a stand-in in tests.
  * @param limit - Largest body accepted, in bytes.
@@ -658,7 +715,7 @@ function varyAdd(headers: Headers, name: string): string {
  * @param url - The request URL.
  * @param location - The path to go to.
  * @returns A permanent redirect that keeps the query string, which browsers
- *   and the edge keep for a day.
+ *   and the shared cache keep for a day.
  */
 function redirect(url: URL, location: string): Response {
   return withHeaders(new Response(null, { status: 301 }), {
@@ -721,40 +778,144 @@ async function notFound(
   );
 }
 
+/** The formats a page comes in. */
+export type PageFormat = "html" | "md";
+
+/** Query parameter of a render address that names the page's format. */
+const FORMAT_PARAM = "format";
+
 /**
- * Serves one /docs/ request.
+ * Builds the address of a render request: the URL the gateway asks the
+ * cached entry point for, and so the key the shared cache keeps the answer
+ * under (Workers Cache keys an entry point's answers by path and query).
+ *
+ * The address names everything a rendered page depends on and nothing else:
+ * the page's path, its format, where its version is read (a commit whenever
+ * the deploy knows it) and the deploy's shell id, which changes whenever the
+ * picker, sidebar or page template does. The reader's query string, headers
+ * and method are left out, so every request for one page shares one entry.
+ *
+ * @param origin - The site's origin, which the rendered page's links carry.
+ * @param path - The page's URL path.
+ * @param format - The page's format, or null for an answer that has one
+ *   form (a sitemap, the search index).
+ * @param source - Where the version is read (docsSource), or null when the
+ *   site serves no docs version.
+ * @param shellId - The deploy's shell id.
+ * @returns The address.
+ */
+export function renderAddress(
+  origin: string,
+  path: string,
+  format: PageFormat | null,
+  source: string | null,
+  shellId: string,
+): string {
+  const query = new URLSearchParams();
+  if (format !== null) query.set(FORMAT_PARAM, format);
+  if (source !== null) query.set("at", source);
+  query.set("shell", shellId);
+  return `${origin}${path}?${query.toString()}`;
+}
+
+/**
+ * Reads the format a render address asks for.
+ *
+ * Only the path and the format decide what is rendered: the version is
+ * worked out from the path again, and the address's other parameters only
+ * keep cache entries apart.
+ *
+ * @param url - The render request's URL.
+ * @returns The format, null when the address names none, or undefined when
+ *   it names one the site does not render.
+ */
+export function renderFormat(url: URL): PageFormat | null | undefined {
+  const formats = url.searchParams.getAll(FORMAT_PARAM);
+  const [format] = formats;
+  if (format === undefined) return null;
+  return formats.length === 1 && (format === "html" || format === "md") ? format : undefined;
+}
+
+/**
+ * Answers a read through the shared cache: asks the cached entry point for
+ * the page, then fits its answer to the reader's request.
  *
  * @param request - The incoming GET or HEAD request.
  * @param url - Its URL.
- * @param deps - The shell, assets and fetcher.
- * @returns The page, its Markdown, a redirect or a 404.
+ * @param deps - The shell and the cached entry point.
+ * @param path - The path to render; the request's own, or the page a
+ *   Markdown copy asked for by name belongs to.
+ * @param format - The page's format, or null for an answer that has one form.
+ * @param version - The docs version the answer is built from, or undefined
+ *   when the site serves none.
+ * @returns The answer: without a body for HEAD, and with the reader's query
+ *   string on a permanent redirect, which the cached copy leaves out.
+ */
+async function throughCache(
+  request: Request,
+  url: URL,
+  deps: DocsDeps,
+  path: string,
+  format: PageFormat | null,
+  version: DocsVersion | undefined,
+): Promise<Response> {
+  const source = version === undefined ? null : docsSource(deps.shell, version);
+  const address = renderAddress(url.origin, path, format, source, deps.shell.id);
+  // A fetch that followed the page's own redirect would ask the entry
+  // point for the bare path, which is no render address.
+  let answer = await deps.pages(new Request(address, { redirect: "manual" }));
+  const location = answer.headers.get("Location");
+  if (answer.status === 301 && location !== null && url.search !== "") {
+    answer = new Response(null, answer);
+    answer.headers.set("Location", `${location}${url.search}`);
+  }
+  return request.method === "HEAD" ? new Response(null, answer) : answer;
+}
+
+/**
+ * Serves one /docs/ request: answers what needs no docs file itself and
+ * asks the cached entry point for the rest.
+ *
+ * @param request - The incoming GET or HEAD request.
+ * @param url - Its URL.
+ * @param deps - The shell and the cached entry point.
+ * @returns The page, its Markdown, the search index, a redirect or a 404.
  */
 async function serveDocs(request: Request, url: URL, deps: DocsDeps): Promise<Response> {
   const target = docsTarget(url.pathname, deps.shell.versions);
-  const wantsMarkdown =
-    target.kind === "markdown" || prefersMarkdown(request.headers.get("Accept"));
   if (target.kind === "redirect") return redirect(url, target.location);
   if (target.kind === "missing") return toDocsHome(url, "/docs/", url.pathname.endsWith(".md"));
-  if (target.kind === "search") return serveSearchIndex(request, url, deps, target.version);
+  const format =
+    target.kind === "search"
+      ? null
+      : target.kind === "markdown" || prefersMarkdown(request.headers.get("Accept"))
+        ? "md"
+        : "html";
+  return throughCache(request, url, deps, url.pathname, format, target.version);
+}
 
-  // Rendered pages are cached by deploy, version, path and format: the shell
-  // id changes whenever the picker, sidebar or page template does, and the ref
-  // changes what `/docs/<path>` holds after a release. The query string is
-  // not part of a docs page, so it is left out of the key.
-  const format = wantsMarkdown ? "md" : "html";
-  const cacheKey = new Request(
-    `${url.origin}${url.pathname}?format=${format}&ref=${encodeURIComponent(target.version.ref)}&shell=${encodeURIComponent(deps.shell.id)}`,
-  );
-  if (deps.cache) {
-    const hit = await deps.cache.match(cacheKey);
-    if (hit) return request.method === "HEAD" ? new Response(null, hit) : hit;
-  }
-
+/**
+ * Renders one docs page for the shared cache.
+ *
+ * @param url - The page's URL, without a query string.
+ * @param deps - The shell, assets and fetcher.
+ * @param target - What the path names (docsTarget).
+ * @param wantsMarkdown - Whether to answer with the Markdown copy.
+ * @returns The page, its Markdown, a redirect or a 404.
+ */
+async function renderDocs(
+  url: URL,
+  deps: DocsDeps,
+  target: Extract<DocsTarget, { kind: "page" | "markdown" }>,
+  wantsMarkdown: boolean,
+): Promise<Response> {
   const { version } = target;
+  const at = docsSource(deps.shell, version);
+  const snapshot = isSnapshot(deps.shell, version) ? version.ref : null;
   // Fetched beside the page and only for HTML, which shows the date, the
   // source line and the sidebar lists.
-  const dates = wantsMarkdown ? null : fetchLastUpdated(version.ref, deps.fetch);
-  const generated = wantsMarkdown ? null : fetchGenerated(version.ref, deps.fetch);
+  const dates = wantsMarkdown ? null : fetchLastUpdated(at, deps.fetch);
+  const generated = wantsMarkdown ? null : fetchGenerated(at, deps.fetch);
   // A Web API page's sidebar lists the route groups its index names, so the
   // index is fetched as soon as the manifest places the page under the web
   // API, beside the page itself rather than after it.
@@ -765,7 +926,7 @@ async function serveDocs(request: Request, url: URL, deps: DocsDeps): Promise<Re
           const api = webApiPages(file.kind === "file" ? file.manifest : null);
           const under = (k: string): boolean => k !== api?.index && k.startsWith(`${api?.folder}/`);
           return api !== null && target.keys.some(under)
-            ? fetchApiIndex(version.ref, api.index, deps.fetch)
+            ? fetchApiIndex(at, api.index, deps.fetch)
             : null;
         });
   let key: string | null = null;
@@ -783,7 +944,7 @@ async function serveDocs(request: Request, url: URL, deps: DocsDeps): Promise<Re
   try {
     for (const candidate of keys) {
       attempted = candidate;
-      source = await fetchDoc(version.ref, candidate, deps.fetch);
+      source = await fetchDoc(at, candidate, deps.fetch);
       if (source !== null) {
         key = candidate;
         break;
@@ -794,9 +955,10 @@ async function serveDocs(request: Request, url: URL, deps: DocsDeps): Promise<Re
     const page = renderUnavailablePage(deps.shell, keys[0] ?? target.keys[0], {
       ref: version.ref,
       base: version.base,
+      snapshot,
       githubKey: attempted,
     });
-    const body = request.method === "HEAD" ? null : wantsMarkdown ? page.markdown : page.html;
+    const body = wantsMarkdown ? page.markdown : page.html;
     const type = wantsMarkdown ? MARKDOWN_CONTENT_TYPE : "text/html; charset=utf-8";
     return withHeaders(
       new Response(body),
@@ -816,7 +978,7 @@ async function serveDocs(request: Request, url: URL, deps: DocsDeps): Promise<Re
       target.kind === "markdown"
         ? docMarkdownUrl("README", version.base)
         : docUrl("README", version.base);
-    if (url.pathname === home) return notFound(url, request.method, wantsMarkdown, deps.assets);
+    if (url.pathname === home) return notFound(url, "GET", wantsMarkdown, deps.assets);
     return toDocsHome(url, version.base, target.kind === "markdown");
   }
 
@@ -834,23 +996,24 @@ async function serveDocs(request: Request, url: URL, deps: DocsDeps): Promise<Re
       ? await (apiIndex ?? Promise.resolve(null))
       : null;
   // A page whose date, manifest or index could not be read is shown, but
-  // kept out of the edge cache so they come back once the docs repository
+  // kept out of the shared cache so they come back once the docs repository
   // answers again.
   const cacheable =
     datesFile?.kind !== "failed" && generatedFile?.kind !== "failed" && index?.kind !== "failed";
   const rendered = renderDocPage(deps.shell, source, key, {
-    ref: version.ref,
+    // A docs commit does not say which source commit it was built from, so
+    // a snapshot's source links go to the development branch.
+    ref: snapshot === null ? version.ref : "main",
     base: version.base,
+    snapshot,
     updated,
     generated: manifest,
     apiIndex: index?.kind === "file" ? index.text : null,
   });
-  const cacheControl = cacheable
-    ? shared(BROWSER_TTL, ttlFor(version.ref))
-    : shared(MISSING_TTL, 0);
+  const cacheControl = cacheable ? shared(BROWSER_TTL, ttlFor(at)) : shared(MISSING_TTL, 0);
   const common: Record<string, string> = { "Cache-Control": cacheControl, Vary: "Accept" };
-  // Only the default version is for search engines; older releases and main
-  // (once a release exists) are reachable but not indexed.
+  // Only the default version is for search engines; older releases, main
+  // (once a release exists) and snapshots are reachable but not indexed.
   if (version !== deps.shell.versions[0]) common["X-Robots-Tag"] = "noindex";
   const response = wantsMarkdown
     ? withHeaders(new Response(rendered.markdown), {
@@ -863,8 +1026,7 @@ async function serveDocs(request: Request, url: URL, deps: DocsDeps): Promise<Re
         "Content-Type": "text/html; charset=utf-8",
         Link: `<${url.origin}${docMarkdownUrl(key, version.base)}>; rel="alternate"; type="text/markdown"`,
       });
-  if (deps.cache && cacheable) deps.waitUntil(deps.cache.put(cacheKey, response.clone()));
-  return request.method === "HEAD" ? new Response(null, response) : response;
+  return response;
 }
 
 /** How many docs the search index reads from the docs repository at once. */
@@ -877,33 +1039,20 @@ const SEARCH_FETCHES = 6;
  * sidebar lists beneath its guide, as JSON for the sidebar filter in
  * docs.js.
  *
- * Built from the docs repository at request time, like the pages, and
- * cached at the edge by version and deploy. A doc that cannot be read is
+ * Built from the docs repository when the shared cache has none, like the
+ * pages, and cached by version and deploy. A doc that cannot be read is
  * listed by its title alone, and the index is then cached only briefly.
  *
- * @param request - The request (GET or HEAD).
- * @param url - Its URL.
- * @param deps - The shell, fetcher and cache.
+ * @param deps - The shell and fetcher.
  * @param version - The docs version.
  * @returns The index, `{ "pages": SearchPage[] }`.
  */
-async function serveSearchIndex(
-  request: Request,
-  url: URL,
-  deps: DocsDeps,
-  version: DocsVersion,
-): Promise<Response> {
-  const cacheKey = new Request(
-    `${url.origin}${url.pathname}?ref=${encodeURIComponent(version.ref)}&shell=${encodeURIComponent(deps.shell.id)}`,
-  );
-  if (deps.cache) {
-    const hit = await deps.cache.match(cacheKey);
-    if (hit) return request.method === "HEAD" ? new Response(null, hit) : hit;
-  }
+async function renderSearchIndex(deps: DocsDeps, version: DocsVersion): Promise<Response> {
+  const at = docsSource(deps.shell, version);
   const listed = deps.shell.nav.flatMap((group) =>
     group.pages.map((page) => ({ ...page, section: group.title })),
   );
-  const generated = await fetchGenerated(version.ref, deps.fetch);
+  const generated = await fetchGenerated(at, deps.fetch);
   const manifest = generated.kind === "file" ? generated.manifest : null;
   const api = webApiPages(manifest);
   if (api !== null && listed.some((page) => page.key === api.index))
@@ -931,7 +1080,7 @@ async function serveSearchIndex(
         headings: [],
       };
       try {
-        const source = await fetchDoc(version.ref, page.key, deps.fetch);
+        const source = await fetchDoc(at, page.key, deps.fetch);
         if (source === null) continue;
         const found = searchPage(source, page.key, page.section, page.title, version.base, api);
         pages[i] =
@@ -951,16 +1100,12 @@ async function serveSearchIndex(
   // A partial index is kept only briefly, so the missing headings come back
   // once the docs repository answers again without every request in the
   // meantime repeating the whole fan-out.
-  const cacheControl = failed
-    ? shared(MISSING_TTL, MISSING_TTL)
-    : shared(BROWSER_TTL, ttlFor(version.ref));
-  const response = withHeaders(new Response(JSON.stringify({ pages: pages.flat() })), {
+  const cacheControl = failed ? shared(MISSING_TTL, MISSING_TTL) : shared(BROWSER_TTL, ttlFor(at));
+  return withHeaders(new Response(JSON.stringify({ pages: pages.flat() })), {
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": cacheControl,
     "X-Robots-Tag": "noindex",
   });
-  if (deps.cache) deps.waitUntil(deps.cache.put(cacheKey, response.clone()));
-  return request.method === "HEAD" ? new Response(null, response) : response;
 }
 
 /**
@@ -995,7 +1140,7 @@ export function sitemapSection(key: string): string {
 }
 
 /**
- * Serves /sitemap.xml and its sections.
+ * Renders /sitemap.xml and its sections for the shared cache.
  *
  * `/sitemap.xml` is a sitemap index naming one sitemap per section:
  * `/sitemap-site.xml` for the pages outside /docs/ and the docs home, then one per top docs
@@ -1004,27 +1149,20 @@ export function sitemapSection(key: string): string {
  * version's last-updated.json dates and the docs route serves at its URL,
  * with its date.
  *
- * @param request - The incoming GET or HEAD request.
- * @param url - Its URL: `/sitemap.xml` or `/sitemap-<name>.xml`.
+ * @param url - The sitemap's URL: `/sitemap.xml` or `/sitemap-<name>.xml`.
  * @param deps - The shell, assets and fetcher.
  * @returns The index or section. When the dates file is missing, cannot be
  *   read or lists no page the docs route serves, `/sitemap.xml` is the flat
  *   sitemap build.ts wrote and sections are 503 (a failed read) or 404.
  */
-async function serveSitemap(request: Request, url: URL, deps: DocsDeps): Promise<Response> {
+async function renderSitemap(url: URL, deps: DocsDeps): Promise<Response> {
   const isIndex = url.pathname === SITEMAP_PATH;
   const [version] = deps.shell.versions;
   if (version === undefined)
     return isIndex
-      ? fallbackSitemap(request, url, deps.assets, MISSING_TTL)
-      : notFound(url, request.method, false, deps.assets);
-  const cacheKey = new Request(
-    `${url.origin}${url.pathname}?ref=${encodeURIComponent(version.ref)}&shell=${encodeURIComponent(deps.shell.id)}`,
-  );
-  if (deps.cache) {
-    const hit = await deps.cache.match(cacheKey);
-    if (hit) return request.method === "HEAD" ? new Response(null, hit) : hit;
-  }
+      ? fallbackSitemap(url, deps.assets, MISSING_TTL)
+      : notFound(url, "GET", false, deps.assets);
+  const at = docsSource(deps.shell, version);
   const { file, docs: listed } = await listDocs(version, deps);
   const sections = new Map<string, SitemapEntry[]>([
     [SITE_SECTION, siteSitemapPages(deps.shell).map((path) => ({ path, lastmod: null }))],
@@ -1037,23 +1175,22 @@ async function serveSitemap(request: Request, url: URL, deps: DocsDeps): Promise
     section.push({ path, lastmod: utcDate(date) });
   }
 
-  let response: Response;
-  const cached = shared(BROWSER_TTL, ttlFor(version.ref));
+  const cached = shared(BROWSER_TTL, ttlFor(at));
   if (docs === 0) {
-    // A tag published without the file never gets one, so its fallback
-    // keeps like its pages; a failed or empty read is retried in a minute.
+    // A tag or commit published without the file never gets one, so its
+    // fallback keeps like its pages; a failed or empty read is retried in a
+    // minute.
     if (!isIndex) {
-      if (file.kind === "missing") return notFound(url, request.method, false, deps.assets);
+      if (file.kind === "missing") return notFound(url, "GET", false, deps.assets);
       return withHeaders(
         new Response(null),
         { "Retry-After": "60", "Cache-Control": CACHE_CONTROL.noStore },
         503,
       );
     }
-    const ttl = file.kind === "missing" ? ttlFor(version.ref) : MISSING_TTL;
-    response = await fallbackSitemap(request, url, deps.assets, ttl);
-    if (file.kind !== "missing" || !response.ok) return response;
-  } else if (isIndex) {
+    return fallbackSitemap(url, deps.assets, file.kind === "missing" ? ttlFor(at) : MISSING_TTL);
+  }
+  if (isIndex) {
     const index = [...sections].map(([name, entries]) => ({
       path: `/sitemap-${name}.xml`,
       lastmod: entries.reduce<SitemapEntry["lastmod"]>(
@@ -1062,25 +1199,19 @@ async function serveSitemap(request: Request, url: URL, deps: DocsDeps): Promise
         null,
       ),
     }));
-    response = withHeaders(new Response(sitemapIndexXml(deps.shell.origin, index)), {
-      "Content-Type": XML_CONTENT_TYPE,
-      "Cache-Control": cached,
-    });
-  } else {
-    const entries = sections.get(SECTION_PATH_RE.exec(url.pathname)?.[1] ?? "");
-    if (entries === undefined) return notFound(url, request.method, false, deps.assets);
-    if (entries.length > MAX_SITEMAP_URLS)
-      console.error(
-        `${url.pathname} lists the first ${MAX_SITEMAP_URLS} of ${entries.length} pages`,
-      );
-    response = withHeaders(new Response(sitemapXml(deps.shell.origin, entries)), {
+    return withHeaders(new Response(sitemapIndexXml(deps.shell.origin, index)), {
       "Content-Type": XML_CONTENT_TYPE,
       "Cache-Control": cached,
     });
   }
-  if (deps.cache && request.method === "GET")
-    deps.waitUntil(deps.cache.put(cacheKey, response.clone()));
-  return request.method === "HEAD" ? new Response(null, response) : response;
+  const entries = sections.get(SECTION_PATH_RE.exec(url.pathname)?.[1] ?? "");
+  if (entries === undefined) return notFound(url, "GET", false, deps.assets);
+  if (entries.length > MAX_SITEMAP_URLS)
+    console.error(`${url.pathname} lists the first ${MAX_SITEMAP_URLS} of ${entries.length} pages`);
+  return withHeaders(new Response(sitemapXml(deps.shell.origin, entries)), {
+    "Content-Type": XML_CONTENT_TYPE,
+    "Cache-Control": cached,
+  });
 }
 
 /** A doc of the default version that the sitemaps list. */
@@ -1106,7 +1237,7 @@ async function listDocs(
   version: DocsVersion,
   deps: DocsDeps,
 ): Promise<{ file: DatesFile; docs: ListedDoc[] }> {
-  const file = await fetchLastUpdated(version.ref, deps.fetch);
+  const file = await fetchLastUpdated(docsSource(deps.shell, version), deps.fetch);
   const docs: ListedDoc[] = [];
   for (const { key, date } of file.kind === "file" ? (datedPages(file.text) ?? []) : []) {
     const path = docUrl(key, version.base);
@@ -1129,36 +1260,23 @@ function siteSitemapPages(shell: DocsShell): string[] {
 }
 
 /**
- * Serves /sitemap (and /sitemap.md): every page the site serves, grouped
+ * Renders /sitemap (and /sitemap.md) for the shared cache: every page the site serves, grouped
  * like the docs sidebar, for people. It lists the same docs as the
  * sitemaps with their dates; when the dates file cannot be read it lists the
  * sidebar's docs without dates, for a minute.
  *
- * @param request - The incoming GET or HEAD request.
- * @param url - Its URL.
+ * @param url - The page's URL.
  * @param deps - The shell, assets and fetcher.
  * @param markdown - Whether to answer with the Markdown version.
  * @returns The page.
  */
-async function serveSitemapPage(
-  request: Request,
-  url: URL,
-  deps: DocsDeps,
-  markdown: boolean,
-): Promise<Response> {
+async function renderSitemapDoc(url: URL, deps: DocsDeps, markdown: boolean): Promise<Response> {
   const [version] = deps.shell.versions;
-  if (version === undefined) return notFound(url, request.method, markdown, deps.assets);
-  const format = markdown ? "md" : "html";
-  const cacheKey = new Request(
-    `${url.origin}${SITEMAP_PAGE_PATH}?format=${format}&ref=${encodeURIComponent(version.ref)}&shell=${encodeURIComponent(deps.shell.id)}`,
-  );
-  if (deps.cache) {
-    const hit = await deps.cache.match(cacheKey);
-    if (hit) return request.method === "HEAD" ? new Response(null, hit) : hit;
-  }
+  if (version === undefined) return notFound(url, "GET", markdown, deps.assets);
+  const at = docsSource(deps.shell, version);
   const [{ file, docs }, generated] = await Promise.all([
     listDocs(version, deps),
-    fetchGenerated(version.ref, deps.fetch),
+    fetchGenerated(at, deps.fetch),
   ]);
   const titles = new Map(
     deps.shell.nav.flatMap((g) => g.pages.map((p) => [p.key, p.title] as const)),
@@ -1183,10 +1301,8 @@ async function serveSitemapPage(
     generated.kind === "file" ? generated.manifest : null,
   );
   const cacheable = (docs.length > 0 || file.kind === "missing") && generated.kind !== "failed";
-  const cacheControl = cacheable
-    ? shared(BROWSER_TTL, ttlFor(version.ref))
-    : shared(MISSING_TTL, 0);
-  const response = markdown
+  const cacheControl = cacheable ? shared(BROWSER_TTL, ttlFor(at)) : shared(MISSING_TTL, 0);
+  return markdown
     ? withHeaders(new Response(page.markdown), {
         "Cache-Control": cacheControl,
         Vary: "Accept",
@@ -1199,30 +1315,21 @@ async function serveSitemapPage(
         "Content-Type": "text/html; charset=utf-8",
         Link: `<${url.origin}${SITEMAP_PAGE_PATH}.md>; rel="alternate"; type="text/markdown"`,
       });
-  if (deps.cache && cacheable && request.method === "GET")
-    deps.waitUntil(deps.cache.put(cacheKey, response.clone()));
-  return request.method === "HEAD" ? new Response(null, response) : response;
 }
 
 /**
  * Serves the sitemap build.ts wrote, which lists the pages and the
  * sidebar's docs without dates.
  *
- * @param request - The incoming GET or HEAD request.
- * @param url - Its URL.
+ * @param url - The sitemap's URL.
  * @param assets - The static assets.
- * @param ttl - How long the edge may keep it, in seconds; browsers keep it
- *   no longer than a minute.
+ * @param ttl - How long the shared cache may keep it, in seconds; browsers
+ *   keep it no longer than a minute.
  * @returns The built sitemap, or the assets' answer unchanged when it is
  *   not there.
  */
-async function fallbackSitemap(
-  request: Request,
-  url: URL,
-  assets: Assets,
-  ttl: number,
-): Promise<Response> {
-  const built = await assets.fetch(new URL(SITEMAP_PATH, url), { method: request.method });
+async function fallbackSitemap(url: URL, assets: Assets, ttl: number): Promise<Response> {
+  const built = await assets.fetch(new URL(SITEMAP_PATH, url));
   if (!built.ok) return built;
   return withHeaders(built, {
     "Content-Type": XML_CONTENT_TYPE,
@@ -1238,10 +1345,8 @@ interface DocsDeps {
   assets: Assets;
   /** Fetches from the docs repository. */
   fetch: DocsFetch;
-  /** The edge cache for rendered pages, or null. */
-  cache: PageCache | null;
-  /** Keeps the Worker alive until a cache write finishes. */
-  waitUntil: (promise: Promise<unknown>) => void;
+  /** Answers render requests, through the shared cache where there is one. */
+  pages: CachedPages;
 }
 
 /**
@@ -1398,37 +1503,85 @@ export function withCatalogSample(response: Response, random?: () => number): Re
 }
 
 /**
+ * Gathers what the docs routes need.
+ *
+ * @param env - Bindings: the static assets.
+ * @param docs - As for route().
+ * @returns The shell, assets, fetcher and cached entry point.
+ */
+function docsDeps(env: Env, docs: DocsOptions): DocsDeps {
+  return {
+    shell: docs.shell,
+    assets: env.ASSETS,
+    fetch: docs.fetch ?? fetch,
+    pages: docs.pages ?? ((request) => render(request, env, docs)),
+  };
+}
+
+/**
+ * Answers one render request: the cached entry point's whole job.
+ *
+ * Workers Cache sits in front of this function and keeps its answers by the
+ * request's path and query for as long as their `Cache-Control` says
+ * (`s-maxage`), so it runs once per page, format, docs commit and deploy.
+ * It reads nothing of the request but its URL.
+ *
+ * @param request - A render request, addressed as renderAddress() builds it.
+ * @param env - Bindings: the static assets.
+ * @param docs - The docs shell and the fetcher for the docs repository
+ *   (default: the global `fetch`).
+ * @returns The rendered page, sitemap or search index, or a 404 nothing
+ *   keeps for an address the gateway never builds.
+ */
+export async function render(request: Request, env: Env, docs: DocsOptions): Promise<Response> {
+  const address = new URL(request.url);
+  const format = renderFormat(address);
+  const url = new URL(address.pathname, address.origin);
+  const deps = docsDeps(env, docs);
+  const refused = withHeaders(new Response(null), { "Cache-Control": CACHE_CONTROL.noStore }, 404);
+  if (format === undefined) return refused;
+  if (url.pathname === "/docs" || url.pathname.startsWith("/docs/")) {
+    const target = docsTarget(url.pathname, deps.shell.versions);
+    if (target.kind === "search" && format === null) return renderSearchIndex(deps, target.version);
+    if ((target.kind === "page" || target.kind === "markdown") && format !== null)
+      return renderDocs(url, deps, target, target.kind === "markdown" || format === "md");
+    return refused;
+  }
+  if ((url.pathname === SITEMAP_PATH || SECTION_PATH_RE.test(url.pathname)) && format === null)
+    return renderSitemap(url, deps);
+  if (url.pathname === SITEMAP_PAGE_PATH && format !== null)
+    return renderSitemapDoc(url, deps, format === "md");
+  return refused;
+}
+
+/**
  * Answers one request, before compression.
  *
  * @param request - The incoming request.
  * @param env - Bindings: the static assets.
  * @param docs - The docs shell, the fetcher for the docs repository (default: the global
- *   `fetch`), the cache for rendered pages (default: none) and the request
- *   context's `waitUntil`.
+ *   `fetch`) and the cached entry point render requests go to (default:
+ *   render() itself, uncached).
  * @returns The response.
  */
 async function route(request: Request, env: Env, docs: DocsOptions): Promise<Response> {
   const url = new URL(request.url);
   const isRead = request.method === "GET" || request.method === "HEAD";
-  const deps: DocsDeps = {
-    shell: docs.shell,
-    assets: env.ASSETS,
-    fetch: docs.fetch ?? fetch,
-    cache: docs.cache ?? null,
-    waitUntil: docs.waitUntil ?? (() => {}),
-  };
+  const deps = docsDeps(env, docs);
+  const [version] = deps.shell.versions;
   if (isRead && (url.pathname === "/docs" || url.pathname.startsWith("/docs/")))
     return serveDocs(request, url, deps);
   const canonical = isRead ? sitePageLocation(url.pathname, deps.shell.pages) : null;
   if (canonical !== null) return redirect(url, canonical);
   if (isRead && (url.pathname === SITEMAP_PATH || SECTION_PATH_RE.test(url.pathname)))
-    return serveSitemap(request, url, deps);
+    return throughCache(request, url, deps, url.pathname, null, version);
   if (isRead && (url.pathname === SITEMAP_PAGE_PATH || url.pathname === `${SITEMAP_PAGE_PATH}/`)) {
     if (url.pathname.endsWith("/")) return redirect(url, SITEMAP_PAGE_PATH);
-    return serveSitemapPage(request, url, deps, prefersMarkdown(request.headers.get("Accept")));
+    const format = prefersMarkdown(request.headers.get("Accept")) ? "md" : "html";
+    return throughCache(request, url, deps, SITEMAP_PAGE_PATH, format, version);
   }
   if (isRead && url.pathname === `${SITEMAP_PAGE_PATH}.md`)
-    return serveSitemapPage(request, url, deps, true);
+    return throughCache(request, url, deps, SITEMAP_PAGE_PATH, "md", version);
   const md = isRead ? markdownPath(url.pathname) : null;
 
   if (md !== null && prefersMarkdown(request.headers.get("Accept"))) {

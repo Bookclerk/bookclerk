@@ -29,3 +29,27 @@ binding = "ASSETS"
 html_handling = "drop-trailing-slash"
 not_found_handling = "404-page"
 run_worker_first = ["/", "/index.html", "/index.md", "/download", "/download/", "/download.html", "/download.md", "/privacy", "/privacy/", "/privacy.html", "/privacy.md", "/security", "/security/", "/security.html", "/security.md", "/404.md", "/sitemap", "/sitemap/", "/sitemap.md", "/sitemap.xml", "/sitemap-*", "/docs", "/docs/*"]
+
+# Workers Cache: a shared, tiered cache in front of an entry point, which
+# keeps its answers by path and query for as long as their Cache-Control
+# says. It is on for `CachedPages` (entry.ts), which renders docs pages, the
+# search index and the sitemaps, and off for the default export, the gateway
+# that must see every request to pick the version and format. The gateway
+# addresses each render by docs commit and deploy (worker.ts renderAddress),
+# so entries never need clearing and, with `cross_version_cache`, outlive a
+# deploy that changed neither. See README.md, "Caching".
+[cache]
+enabled = true
+cross_version_cache = true
+
+[exports.default]
+type = "worker"
+
+[exports.default.cache]
+enabled = false
+
+[exports.CachedPages]
+type = "worker"
+
+[exports.CachedPages.cache]
+enabled = true
