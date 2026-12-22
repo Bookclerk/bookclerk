@@ -572,7 +572,9 @@ impl Store {
     /// back. A merge that ends later still finds its inputs gone and takes
     /// its own file back ([`Self::merge`]). Files past retention need no
     /// such look: a merged file of such an hour is past it too, or a query
-    /// leaves its old rows out.
+    /// leaves its old rows out. When such a merged file cannot be deleted,
+    /// the hour stays until the cap is passed again: the next pass counts
+    /// that file, and the oldest hour goes first.
     ///
     /// # Errors
     ///
@@ -703,6 +705,8 @@ impl Store {
             covers(&merged, name) && !merge.keys.contains(other)
         });
         let whole = !missed && holds_all(&listed, &merge.keys);
+        // Wall time, which keeps counting while the machine sleeps.
+        let publishing = std::time::SystemTime::now();
         let written = if whole {
             self.put_file(bucket, &key, bytes).await
         } else {
@@ -726,6 +730,12 @@ impl Store {
             .is_ok_and(|listed| holds_all(listed, &merge.keys))
         {
             return Ok(true);
+        }
+        // Once the grace has passed, another store may have deleted the
+        // inputs because this file covers them, so it may hold the only
+        // copy of their rows and stays.
+        if !inputs_outlive_cover(publishing, std::time::SystemTime::now()) {
+            return checked.map(|_| true);
         }
         let deleted = self.delete_file(bucket, &key).await;
         checked?;
@@ -1229,7 +1239,7 @@ impl Store {
         ))
     }
 
-    /// The mark that names every unmerged file this store wrote from `seq`
+    /// The mark that names every file this store wrote from `seq`
     /// on.
     fn after_mark(&self, seq: u64) -> String {
         format!("{HOT_ROWS_AFTER_PREFIX}{:016x}-{seq}", self.writer)
@@ -1405,7 +1415,7 @@ fn extra_rows(
 }
 
 /// The `after:<writer>-<seq>` marks among a query's skip keys: from which
-/// sequence on each writer's unmerged files hold rows another replica
+/// sequence on each writer's files hold rows another replica
 /// already handed over. Keys that are not marks are ignored here.
 fn after_marks(skip: &BTreeSet<&str>) -> BTreeMap<u64, u64> {
     let mut marks = BTreeMap::new();
@@ -1458,8 +1468,9 @@ impl<'a> Handoff<'a> {
     }
 
     /// Sets the file `key` of `table` aside under the first entry that
-    /// names it: the key itself, or a mark of its writer when it is not
-    /// merged.
+    /// names it: the key itself, a mark of its writer, or either of them
+    /// for a file this merged one covers (a late record's hour may be
+    /// closed already, and so merged before the query lists it).
     ///
     /// # Returns
     ///
@@ -1467,9 +1478,9 @@ impl<'a> Handoff<'a> {
     fn set_aside(&mut self, table: Table, key: &str, size: u64, name: &FileName) -> bool {
         let named = |entry: &str| {
             entry == key
-                || (name.level == Level::Raw
-                    && parse_mark(entry)
-                        .is_some_and(|(writer, from)| name.writer == writer && name.seq >= from))
+                || parse_mark(entry)
+                    .is_some_and(|(writer, from)| name.writer == writer && name.seq >= from)
+                || parse_key(entry).is_some_and(|named| covers(name, &named))
         };
         let Some((_, files)) = self.files.iter_mut().find(|(entry, _)| named(entry)) else {
             return false;
@@ -1481,6 +1492,19 @@ impl<'a> Handoff<'a> {
         });
         true
     }
+}
+
+/// Whether the inputs of a merged file whose write began at `publishing`
+/// cannot have been deleted for being covered by it at `now`: no store does
+/// so sooner than [`maintenance::COVERED_GRACE_NS`] after it first lists
+/// the file. A clock set back answers `false`, which keeps the file.
+pub(crate) fn inputs_outlive_cover(
+    publishing: std::time::SystemTime,
+    now: std::time::SystemTime,
+) -> bool {
+    now.duration_since(publishing).is_ok_and(|elapsed| {
+        i64::try_from(elapsed.as_nanos()).is_ok_and(|ns| ns < maintenance::COVERED_GRACE_NS)
+    })
 }
 
 /// One hour's `batch` with its row range, `None` when it holds no rows.

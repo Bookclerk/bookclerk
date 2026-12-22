@@ -9457,8 +9457,9 @@ class ObservabilityPagedOutFiles(TypedDict):
     Attributes:
         keys: Their keys, at most `maxObservabilityHotSkipKeys`, each 1 to 1,024 visible
             ASCII bytes (no space, quote or backslash), and together at most `maxBytes`.
-            An `observabilityHotRowsAfter` mark names every unmerged file its writer
-            wrote from a sequence number on.
+            An `observabilityHotRowsAfter` mark names every file its writer wrote from a
+            sequence number on. A file merged since is named by what named the files it
+            covers.
     """
 
     keys: list[str]

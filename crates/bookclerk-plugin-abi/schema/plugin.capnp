@@ -206,7 +206,7 @@ const maxDatasetSeries :UInt32 = 1000;
 const observabilityExtraRowsRefused :Text = "extraRows";
 # The `ObservabilityHotRows.skipKeys` prefix that names files a replica
 # writes after it answered: `after:<writer as 16 hex digits>-<sequence>`
-# skips that writer's unmerged files with this sequence or a later one. In
+# skips that writer's files with this sequence or a later one. In
 # `ObservabilityPagedOutFiles.keys` it names the same files as the ones the
 # replica wrote its rows to.
 const observabilityHotRowsAfter :Text = "after:";
@@ -6073,8 +6073,9 @@ struct ObservabilityHotReply {
 struct ObservabilityPagedOutFiles {
   # Their keys, at most `maxObservabilityHotSkipKeys`, each 1 to 1,024
   # visible ASCII bytes (no space, quote or backslash), and together at
-  # most `maxBytes`. An `observabilityHotRowsAfter` mark names every
-  # unmerged file its writer wrote from a sequence number on.
+  # most `maxBytes`. An `observabilityHotRowsAfter` mark names every file
+  # its writer wrote from a sequence number on. A file merged since is
+  # named by what named the files it covers.
   keys @0 :List(Text);
 }
 

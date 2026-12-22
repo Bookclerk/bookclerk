@@ -3056,7 +3056,7 @@ carries them as `bigint` (in a batch's `firstTimeUnixNano` and
   replicas wrote their rows to for this query: read them after
   everything else, and leave out an entry whose files would take the
   query past what it may read rather than refuse the query. A skip key `after:<writer>-<sequence>`
-  (`OBSERVABILITY_HOT_ROWS_AFTER`) skips that writer's unmerged files with
+  (`OBSERVABILITY_HOT_ROWS_AFTER`) skips that writer's files with
   that sequence or a later one. Refuse extra rows you cannot read, or
   that would take the query past what it may hold, with
   `invalid_params` and a message starting `extraRows`
@@ -3099,7 +3099,8 @@ replica of the same store for what it holds in memory, through
   files and the keys together stay within `maxBytes`.
 - When the rows don't fit, write them to your files first and answer
   `pagedOutFiles` with the files' `keys` (within the same limits as
-  `skipKeys`; one `after:` key can name them all). The asking replica
+  `skipKeys`; one `after:` key can name them all, and a file merged since
+  is named by what named the files it covers). The asking replica
   reads them from the shared folder, or leaves them out when they are too
   much for its query. Answer `pagedOut` when you can't name the files:
   the asking replica then reads them like any other file.

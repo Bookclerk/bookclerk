@@ -70,6 +70,12 @@ const TABS: { id: Tab; label: string }[] = [
 /** Most records the Explore list shows. */
 const LIST_ROWS = 200;
 
+/**
+ * Most datasets the picker offers: the most rows any query answers. One past
+ * them is reached with a filter on the dataset's name.
+ */
+const DATASET_ROWS = 10_000;
+
 /** Most rows a chart query may answer (buckets × series). */
 const CHART_ROWS = 10_000;
 
@@ -471,7 +477,7 @@ export function ObservabilityPage({
       try {
         const start = new Date(Date.now() - range.ms).toISOString();
         const answer = await queryObservability(
-          { sql: DATASETS_SQL, start, max_rows: LIST_ROWS },
+          { sql: DATASETS_SQL, start, max_rows: DATASET_ROWS },
           signal,
         );
         if (!signal.aborted) setDatasets(datasetNames(answer));

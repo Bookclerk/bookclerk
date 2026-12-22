@@ -271,7 +271,7 @@ then asks again without them and names those replicas partial.
 OBSERVABILITY_HOT_ROWS_AFTER: str = "after:"
 """The `ObservabilityHotRows.skipKeys` prefix that names files a replica
 writes after it answered: `after:<writer as 16 hex digits>-<sequence>`
-skips that writer's unmerged files with this sequence or a later one. In
+skips that writer's files with this sequence or a later one. In
 `ObservabilityPagedOutFiles.keys` it names the same files as the ones the
 replica wrote its rows to.
 """

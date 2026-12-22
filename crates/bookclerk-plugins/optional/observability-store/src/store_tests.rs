@@ -19,7 +19,7 @@ use crate::decode::tests::{logs_request, metrics_request, spans_request};
 use crate::files::{parse_key, Level, DAY_NS};
 use crate::schema::Table;
 use crate::settings::StoreSettings;
-use crate::store::{Store, StoreEntrypoint};
+use crate::store::{inputs_outlive_cover, Store, StoreEntrypoint};
 
 /// 2026-12-09T10:00:00Z in milliseconds.
 const NOW_MS: u64 = 1_796_810_400_000;
@@ -1519,6 +1519,56 @@ async fn files_a_replica_wrote_for_a_query_are_left_out_when_they_do_not_fit() {
         .await
         .expect_err("past 8 MiB of rows");
     assert!(refused.message.contains("more than 8 MiB"));
+}
+
+#[tokio::test]
+async fn a_replicas_file_merged_since_is_left_out_when_it_does_not_fit() {
+    let objects = Rc::new(Objects::default());
+    let settings = StoreSettings {
+        query_memory_mib: 8,
+        ..StoreSettings::default()
+    };
+    let open = |writer| {
+        let bucket: Box<dyn Destination> = Box::new(MemoryBucket(Rc::clone(&objects)));
+        Store::new(Some(bucket), settings, writer, None)
+    };
+    let (here, late) = (open(1), open(2));
+    // Late records of an hour that has closed, so the files merge at once.
+    let text = "x".repeat(512 * 1024);
+    let bodies = vec![text.as_str(); 24];
+    write_old_hour(&late, &bodies).await;
+    let raw = keys(&objects);
+    late.maintain(NOW_MS).await.expect("maintain");
+    let merged = keys(&objects)
+        .into_iter()
+        .find(|key| is_merged(key, Level::Compacted))
+        .expect("merged");
+    let last = raw.last().expect("a file").clone();
+    for named in ["after:0000000000000002-0".to_string(), last, merged] {
+        let mut request = query("SELECT count(*) FROM logs");
+        request.paged_out_keys = vec![named.clone()];
+        let answer = here.query(&request, NOW_MS).await.expect("query");
+        let checked = checked_query_rows(&answer, 100).expect("checked");
+        assert_eq!(checked.omitted_keys, [named]);
+        assert_eq!(checked.rows, [[QueryCell::Number(0.into())]]);
+    }
+    // A mark from past the merged file does not name it.
+    let mut request = query("SELECT count(*) FROM logs");
+    request.paged_out_keys = vec!["after:0000000000000002-99".into()];
+    let refused = here.query(&request, NOW_MS).await.expect_err("too much");
+    assert!(refused.message.contains("more than 8 MiB"));
+}
+
+#[test]
+fn a_merged_file_may_be_taken_back_only_within_the_grace() {
+    use std::time::Duration;
+    let start = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+    let grace = Duration::from_millis(GRACE_MS);
+    let within = |now| inputs_outlive_cover(start, now);
+    assert!(within(start));
+    assert!(within(start + grace - Duration::from_millis(1)));
+    assert!(!within(start + grace));
+    assert!(!within(start - Duration::from_secs(1)), "a clock set back");
 }
 
 #[tokio::test]

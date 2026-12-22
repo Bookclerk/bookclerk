@@ -300,7 +300,7 @@ pub const EXTRA_ROWS_REFUSED: &str = crate::plugin_capnp::OBSERVABILITY_EXTRA_RO
 
 /// The skip-key prefix that names files a replica writes after it
 /// answered `hotRows`: `after:<writer as 16 hex digits>-<sequence>` asks
-/// the reader to skip that writer's unmerged files with this sequence or
+/// the reader to skip that writer's files with this sequence or
 /// a later one, which hold rows the answer already carries. Among the keys
 /// of a `pagedOutFiles` answer it names those files as the ones the
 /// replica wrote its rows to.

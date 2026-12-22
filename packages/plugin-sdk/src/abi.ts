@@ -297,7 +297,7 @@ export const OBSERVABILITY_EXTRA_ROWS_REFUSED = "extraRows" as const;
 /**
  * The `ObservabilityHotRows.skipKeys` prefix that names files a replica
  * writes after it answered: `after:<writer as 16 hex digits>-<sequence>`
- * skips that writer's unmerged files with this sequence or a later one. In
+ * skips that writer's files with this sequence or a later one. In
  * `ObservabilityPagedOutFiles.keys` it names the same files as the ones the
  * replica wrote its rows to.
  */

@@ -125,8 +125,9 @@ pub(crate) struct FanOut {
 
 impl FanOut {
     /// Puts what the replicas handed over for `tables` into `request`: the
-    /// rows of those tables, and every replica's files to skip and to read
-    /// (a key may name files of any table).
+    /// rows of those tables, the files to skip of the replicas that sent
+    /// any (a replica that sent none for this query has no rows in it that
+    /// its files would repeat), and every replica's files to read.
     ///
     /// # Returns
     ///
@@ -139,11 +140,17 @@ impl FanOut {
             .filter(|rows| tables.contains(&rows.table))
             .cloned()
             .collect();
-        let keys = |of: fn(&Contribution) -> &Vec<String>| -> Vec<String> {
-            self.contributions.iter().flat_map(of).cloned().collect()
-        };
-        request.skip_keys = keys(|from| &from.skip_keys);
-        request.paged_out_keys = keys(|from| &from.paged_out_keys);
+        request.skip_keys = self
+            .contributions
+            .iter()
+            .filter(|from| from.tables.iter().any(|rows| tables.contains(&rows.table)))
+            .flat_map(|from| from.skip_keys.iter().cloned())
+            .collect();
+        request.paged_out_keys = self
+            .contributions
+            .iter()
+            .flat_map(|from| from.paged_out_keys.iter().cloned())
+            .collect();
         !request.extra_rows.is_empty()
     }
 
@@ -805,7 +812,7 @@ mod tests {
         let mut request = ObservabilityQuery::default();
         assert!(out.fill(&mut request, &logs));
         assert_eq!(request.extra_rows.len(), 2, "only the query's table goes");
-        assert_eq!(request.skip_keys.len(), 3);
+        assert_eq!(request.skip_keys, ["after:both-1", "after:logs-only-1"]);
         assert_eq!(request.paged_out_keys, ["after:paged-4"]);
 
         out.drop_rows(&logs, "refused");
@@ -813,9 +820,13 @@ mod tests {
             |out: &FanOut| -> Vec<String> { out.partial.iter().map(|p| p.node.clone()).collect() };
         assert_eq!(named(&out), ["both", "logs-only"]);
         assert!(!out.fill(&mut request, &logs));
-        assert_eq!(request.skip_keys, ["after:spans-only-1", "after:both-1"]);
+        assert!(
+            request.skip_keys.is_empty(),
+            "the files of a replica whose rows were refused are read"
+        );
         assert!(out.fill(&mut request, &["spans".to_string()]));
         assert_eq!(request.extra_rows.len(), 2, "the spans still go");
+        assert_eq!(request.skip_keys, ["after:spans-only-1", "after:both-1"]);
 
         // A node is named once, for the first reason.
         out.drop_rows(&["spans".to_string()], "refused again");

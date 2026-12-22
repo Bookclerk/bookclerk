@@ -130,10 +130,10 @@ pub(crate) struct ObservabilityQueryResponse {
     answer: QueryAnswer,
     /// Other nodes whose last minutes (the rows their stores had not yet
     /// written to files) the answer lacks: they did not answer in time,
-    /// could not, run another Bookclerk version, or hold more than one
-    /// query may read. Node `*` means the
-    /// other replicas could not be listed, so none was asked. Empty when
-    /// every eligible node's contribution was available.
+    /// could not, run another Bookclerk version, or sent rows that did not
+    /// fit what the query could still read after the store's own files and
+    /// the other nodes' rows. Node `*` means the other replicas could not
+    /// be listed, so none was asked. Empty when every eligible node's contribution was available.
     partial: Vec<PartialNode>,
 }
 
@@ -804,7 +804,7 @@ pub(crate) mod tests {
         assert_eq!(asked.len(), 2);
         assert_eq!(asked[0].extra_rows.len(), 1, "only the query's own table");
         assert!(asked[1].extra_rows.is_empty());
-        assert_eq!(asked[1].skip_keys, ["after:node-s-1"]);
+        assert!(asked[1].skip_keys.is_empty(), "no rows of this query came");
         assert_eq!(asked[1].paged_out_keys, ["after:0c-1"]);
         let partial: Vec<&str> = others.partial.iter().map(|p| p.node.as_str()).collect();
         assert_eq!(partial, ["node-b", "node-c"], "node-s sent only spans");

@@ -435,7 +435,9 @@ hour the store tidies the folder:
    node's store deleted it for retention or the size cap, it gives up
    too. Otherwise it writes the file under its final
    name and deletes the pending one, and deletes the final one as well if
-   a last look shows a file it read has gone since. A pending file left by a store that
+   a last look shows a file it read has gone since (unless that look came
+   10 minutes or more after the write began, when the file may have gone
+   because the merged one replaced it). A pending file left by a store that
    failed or stopped in between is deleted like a partial file (below).
    The files a merge replaces stay until a pass at least 10
    minutes after the one whose listing first showed them replaced, so a
@@ -656,8 +658,9 @@ records over the queue the nodes already share:
   query.
 - Each replica's part is what it held when it answered. Records it
   receives after that, even ones timed inside the query's range, are not
-  part of this query (the asking store skips the files they are written
-  to, which repeat the records already sent); the next query sees them.
+  part of this query when it sent any (the asking store skips the files
+  they are written to, which repeat the records already sent); the next
+  query sees them.
 - A replica being stopped is asked until it reports that it has stopped,
   since it still holds records until then.
 - A replica that does not answer within 8 seconds, or fails (a page-out
