@@ -46,7 +46,7 @@ use bookclerk_plugin_abi::{
     MAX_SOCKET_FRAME_BYTES,
 };
 use bookclerk_plugin_manifest::EgressPolicy;
-use futures::{SinkExt as _, StreamExt as _};
+use futures::{FutureExt as _, SinkExt as _, StreamExt as _};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
@@ -87,6 +87,10 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// time the broker did not read the socket, so a heartbeat's answer may be
 /// waiting unread.
 const READING_GAP: Duration = Duration::from_millis(500);
+
+/// Most waiting messages read before a due beat; a server that sends without
+/// pause can't hold the beat back for longer.
+const MAX_READS_BEFORE_BEAT: u32 = 64;
 
 /// Close reason reported when a heartbeat went unanswered.
 const HEARTBEAT_LOST: &str = "heartbeat not acknowledged";
@@ -818,6 +822,9 @@ async fn pump(
 ) {
     // A message waiting for room in the delivery queue.
     let mut held: Option<Delivery> = None;
+    // A message read ahead of a due beat, and how many were for this beat.
+    let mut early = None;
+    let mut reads_before_beat = 0;
     let (code, reason, clean) = loop {
         let due = shared.table.borrow().next_beat(&id);
         let beat_at = shared.started + due.unwrap_or_default();
@@ -844,7 +851,21 @@ async fn pump(
                 (Ok(_), None) => {}
                 (Err(_), _) => break (CLOSE_GOING_AWAY, String::new(), false),
             },
-            () = tokio::time::sleep_until(beat_at), if due.is_some() => {
+            () = tokio::time::sleep_until(beat_at), if due.is_some() && early.is_none() => {
+                // Read what already arrived before judging: it may hold the
+                // last beat's answer.
+                if held.is_none() {
+                    if reads_before_beat < MAX_READS_BEFORE_BEAT {
+                        if let Some(next) = socket.next().now_or_never() {
+                            early = Some(next);
+                            reads_before_beat += 1;
+                            continue;
+                        }
+                    } else {
+                        shared.table.borrow_mut().missed_reading(&id);
+                    }
+                }
+                reads_before_beat = 0;
                 let now = shared.started.elapsed();
                 if due.is_some_and(|due| now.saturating_sub(due) >= READING_GAP) {
                     // The process was paused or starved: an answer may have
@@ -864,7 +885,12 @@ async fn pump(
                     Beat::Lost => break (CLOSE_ABNORMAL, HEARTBEAT_LOST.to_string(), false),
                 }
             }
-            next = socket.next(), if held.is_none() => {
+            next = async {
+                match early.take() {
+                    Some(next) => next,
+                    None => socket.next().await,
+                }
+            }, if held.is_none() => {
                 let frame = match next {
                     Some(Ok(Message::Text(text))) => SocketFrame::Text(text.as_str().to_string()),
                     Some(Ok(Message::Binary(bytes))) => SocketFrame::Binary(bytes.to_vec()),

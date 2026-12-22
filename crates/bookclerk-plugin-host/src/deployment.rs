@@ -2580,3 +2580,116 @@ mode = "deny"
         assert!(err.contains("staged guest is missing"), "{err}");
     }
 }
+
+#[cfg(test)]
+mod webhook_answer_tests {
+    //! The public webhook route's view of a tracked guest.
+
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use bookclerk_plugin_abi::{WebhookRequest, WebhookResponse};
+
+    use super::{ExtensibleConfig, GuestProcess, LiveDeploymentRuntime, TrackedGuest};
+    use crate::webhook_request::WebhookRefusal;
+
+    /// An on-demand guest that echoes a body, fails on `fail` and never
+    /// answers `hang`.
+    struct Echo;
+
+    #[async_trait::async_trait]
+    impl crate::OnDemandStatus for Echo {
+        fn is_retired(&self) -> bool {
+            false
+        }
+
+        async fn retire(&self) {}
+
+        fn is_awake(&self) -> bool {
+            false
+        }
+
+        fn guest_pid(&self) -> Option<u32> {
+            None
+        }
+
+        fn wakes(&self) -> u64 {
+            0
+        }
+
+        fn idle_timeout(&self) -> Duration {
+            Duration::ZERO
+        }
+
+        async fn respond_webhook(&self, request: WebhookRequest) -> crate::Result<WebhookResponse> {
+            match request.body.as_slice() {
+                b"fail" => Err(crate::PluginError::message("the handler's own detail")),
+                b"hang" => std::future::pending().await,
+                _ => Ok(WebhookResponse {
+                    status: 200,
+                    body: request.body,
+                    ..WebhookResponse::default()
+                }),
+            }
+        }
+    }
+
+    /// Asks `runtime`'s instance `echo` to answer `body`.
+    async fn ask(
+        runtime: &LiveDeploymentRuntime,
+        body: &str,
+    ) -> Result<WebhookResponse, WebhookRefusal> {
+        let request = WebhookRequest {
+            name: "commands".into(),
+            body: body.as_bytes().to_vec(),
+            ..WebhookRequest::default()
+        };
+        let wait = Duration::from_millis(200);
+        runtime.respond_webhook("echo", request, wait).await
+    }
+
+    /// `CONFIG` or `SECRETS` holding `json`.
+    fn document(json: &str) -> ExtensibleConfig {
+        ExtensibleConfig {
+            payload: json.as_bytes().to_vec(),
+            ..ExtensibleConfig::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tracked_guest_answers_and_its_failures_are_told_apart() {
+        let files = tempfile::tempdir().expect("tempdir");
+        let runtime = crate::ingress::tests::runtime(&files).await;
+        assert_eq!(ask(&runtime, "hi").await, Err(WebhookRefusal::Unavailable));
+        assert!(runtime.webhook_endpoint("echo", "commands").is_none());
+
+        let rows = serde_json::json!([
+            { "name": "commands", "respond": true, "signature": {
+                "scheme": "ed25519", "header": "x-signature",
+                "public_key_setting": "sender_key" } },
+            { "name": "notes", "signature": {
+                "scheme": "hmac-sha256", "header": "x-signature",
+                "secret_setting": "sender_key" } },
+        ]);
+        let guest = TrackedGuest {
+            process: GuestProcess::OnDemand(Arc::new(Echo)),
+            root: None,
+            config: document(r#"{"sender_key":"public"}"#),
+            secrets: document(r#"{"sender_key":"shared"}"#),
+            webhooks: Arc::new(serde_json::from_value(rows).expect("rows")),
+        };
+        runtime.remember("echo", guest).await;
+
+        // A public key is an ordinary setting and a shared secret a sealed
+        // one; neither is looked up in the other's document.
+        for (name, key) in [("commands", "public"), ("notes", "shared")] {
+            let endpoint = runtime.webhook_endpoint("echo", name).expect("the row");
+            assert_eq!(endpoint.key.expect("key").as_slice(), key.as_bytes());
+        }
+        assert!(runtime.webhook_endpoint("echo", "other").is_none());
+        assert_eq!(ask(&runtime, "hi").await.expect("answer").body, b"hi");
+        let failed = ask(&runtime, "fail").await;
+        assert_eq!(failed, Err(WebhookRefusal::Unavailable));
+        assert_eq!(ask(&runtime, "hang").await, Err(WebhookRefusal::TimedOut));
+    }
+}

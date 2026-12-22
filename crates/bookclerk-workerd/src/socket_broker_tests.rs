@@ -347,6 +347,41 @@ async fn a_heartbeat_the_server_ignores_drops_the_connection_without_a_close_fra
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn an_acknowledgement_waiting_when_the_next_beat_is_due_counts() {
+    const BEATS: usize = 5;
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let (port, server) = serve_once(None, |mut socket| async move {
+                let mut log = ServerLog::default();
+                for _ in 0..BEATS {
+                    assert!(read_one(&mut socket, &mut log).await, "{log:?}");
+                    tokio::time::sleep(Duration::from_millis(700)).await;
+                    let ack = Message::text(r#"{"type":"pong"}"#);
+                    socket.send(ack).await.expect("ack");
+                    // Holds the only thread past the next beat, so the
+                    // broker finds the answer and its timer ready together.
+                    std::thread::sleep(Duration::from_millis(350));
+                }
+                socket.close(None).await.expect("close");
+                while read_one(&mut socket, &mut log).await {}
+                log
+            })
+            .await;
+            let (broker, seen) = new_broker(loopback_policy_on(port));
+            let info = broker.connect(plain_request(port)).await.expect("connect");
+            broker
+                .set_heartbeat(info.socket, timed_heartbeat("seq"))
+                .await
+                .expect("heartbeat");
+            let events = wait_for(&seen, 1).await;
+            assert!(events[0].starts_with("closed 1005"), "{events:?}");
+            assert!(server.await.expect("server").received.len() >= BEATS);
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a_remote_close_reaches_the_host_once_with_the_attachment() {
     let local = tokio::task::LocalSet::new();
     local
