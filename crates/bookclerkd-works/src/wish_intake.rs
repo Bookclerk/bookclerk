@@ -579,6 +579,12 @@ async fn drain_wish(
         }
         repointed
     };
+    if matches!(
+        repointed,
+        bookclerk_library::Repointed::Moved | bookclerk_library::Repointed::Folded(_)
+    ) {
+        queue_moved_wish_sync(state, library, row.identity_id, &placed.work_id).await?;
+    }
     // The editions and prices go to the wish that now stands for the work:
     // this one, or the wisher's earlier wish it folded into, so neither the
     // wishlist nor the queue loses them. They are written after the move,
@@ -602,6 +608,41 @@ async fn drain_wish(
             library.upsert_title_request_sources(id, &sources).await?;
         }
         library.announce_drained_wish(&uuid).await?;
+    }
+    Ok(())
+}
+
+/// Queues a personal-state sync of the work the stores placed a wish on,
+/// since the one [`accept_wish`] queued is for the work the wish named
+/// then. Does nothing for a wish without a patron.
+///
+/// # Arguments
+///
+/// * `state` - The daemon state.
+/// * `library` - The library.
+/// * `identity_id` - The wish's portal identity.
+/// * `work_id` - The work the wish is for now (`works.id`).
+///
+/// # Errors
+///
+/// Returns the database error.
+async fn queue_moved_wish_sync(
+    state: &AppState,
+    library: &LibraryStore,
+    identity_id: Option<i64>,
+    work_id: &str,
+) -> bookclerk_library::Result<()> {
+    let Some(identity_id) = identity_id else {
+        return Ok(());
+    };
+    let identity = library.get_portal_identity_by_id(identity_id).await?;
+    if let Some(user_id) = identity.and_then(|identity| identity.user_id) {
+        crate::personal_sync::queue_personal_sync(
+            state,
+            user_id,
+            work_id,
+            crate::personal_sync::SyncReason::Edit,
+        );
     }
     Ok(())
 }

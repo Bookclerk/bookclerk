@@ -412,7 +412,14 @@ impl LibraryStore {
 
     /// Cancels `user_id`'s wishes for the work of wish `uuid`, after the
     /// title left their want-to-read list. A wish for a work the library
-    /// holds is left as it is.
+    /// holds is left as it is, and so is one made since `seen_at`: the
+    /// patron changed their mind while the store was being read.
+    ///
+    /// # Arguments
+    ///
+    /// * `user_id` - The patron (`users.id`).
+    /// * `uuid` - The wish the title stood for.
+    /// * `seen_at` - When the sync read the wishes it compared.
     ///
     /// # Returns
     ///
@@ -421,7 +428,12 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns the database error.
-    pub async fn unwish_wanted_title(&self, user_id: i64, uuid: &str) -> Result<bool> {
+    pub async fn unwish_wanted_title(
+        &self,
+        user_id: i64,
+        uuid: &str,
+        seen_at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<bool> {
         let Some(wish) = self.get_title_request_by_uuid(uuid).await? else {
             return Ok(false);
         };
@@ -430,8 +442,12 @@ impl LibraryStore {
             return Ok(false);
         }
         let mut cancelled = false;
-        // One wish per recording at most, so this ends.
-        while let Some(open) = self.open_wish_uuid(user_id, &wish.work_id).await? {
+        for (open, created_at) in self.open_wishes(user_id, &wish.work_id).await? {
+            let later = chrono::DateTime::parse_from_rfc3339(&created_at)
+                .is_ok_and(|created_at| created_at > seen_at);
+            if later {
+                continue;
+            }
             self.update_title_request_status(&open, RequestStatus::Cancelled, None)
                 .await?;
             cancelled = true;
@@ -442,19 +458,31 @@ impl LibraryStore {
     /// The uuid of `user_id`'s oldest wish for `work_id` that is not
     /// cancelled, on any of their identities.
     async fn open_wish_uuid(&self, user_id: i64, work_id: &str) -> Result<Option<String>> {
+        let open = self.open_wishes(user_id, work_id).await?;
+        Ok(open.into_iter().next().map(|(uuid, _)| uuid))
+    }
+
+    /// `user_id`'s wishes for `work_id` that are not cancelled, on any of
+    /// their identities, oldest first: each one's uuid and the RFC 3339
+    /// time it was made. There is at most one per identity and recording.
+    async fn open_wishes(&self, user_id: i64, work_id: &str) -> Result<Vec<(String, String)>> {
         let rows = bookclerk_db_exec::query_canonical(
             self.db(),
-            "SELECT r.uuid AS uuid FROM title_requests r \
+            "SELECT r.uuid AS uuid, r.created_at AS created_at FROM title_requests r \
              JOIN portal_identities p ON p.id = r.identity_id \
              WHERE p.user_id = ? AND r.work_id = ? AND r.status <> 'cancelled' \
-             ORDER BY r.id LIMIT 1",
+             ORDER BY r.id",
             [Value::from(user_id), Value::from(work_id)],
         )
         .await
         .map_err(LibraryError::Orm)?;
-        rows.first()
-            .map(|row| row.try_get("", "uuid").map_err(LibraryError::Orm))
-            .transpose()
+        rows.iter()
+            .map(|row| {
+                let uuid = row.try_get("", "uuid").map_err(LibraryError::Orm)?;
+                let created_at = row.try_get("", "created_at").map_err(LibraryError::Orm)?;
+                Ok((uuid, created_at))
+            })
+            .collect()
     }
 
     /// Forgets entries that are off an account's want-to-read list and off

@@ -1573,17 +1573,34 @@ async fn a_wanted_entry_follows_its_wish_under_every_profile() {
             "{name}"
         );
 
+        // Read before the wish was made again, the store's removal is older.
+        let before = chrono::Utc::now() - chrono::Duration::hours(1);
         assert!(
-            store.unwish_wanted_title(user, &again).await.unwrap(),
+            !store
+                .unwish_wanted_title(user, &first, before)
+                .await
+                .unwrap(),
+            "{name}"
+        );
+        assert_eq!(
+            link("1").await.wish,
+            LinkedWish::Open {
+                uuid: again.clone()
+            },
+            "{name}"
+        );
+        let now = chrono::Utc::now();
+        assert!(
+            store.unwish_wanted_title(user, &again, now).await.unwrap(),
             "{name}"
         );
         assert!(
-            !store.unwish_wanted_title(user, &again).await.unwrap(),
+            !store.unwish_wanted_title(user, &again, now).await.unwrap(),
             "{name}"
         );
         assert!(
             !store
-                .unwish_wanted_title(user, "no-such-wish")
+                .unwish_wanted_title(user, "no-such-wish", now)
                 .await
                 .unwrap(),
             "{name}"

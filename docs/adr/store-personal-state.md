@@ -240,9 +240,11 @@ Constraints:
       place is placed by the library's own work identity (the same title
       and authors) exactly as a wish made by hand is. A title that left the
       list has its wish cancelled, unless the library holds the book. That
-      counts only after a whole read of the list, and the store is asked for
-      the title's shelf first, so a list that leaves a title out by mistake
-      cancels nothing.
+      counts only after a whole read of the list. A store that answers
+      *reading status* is asked for the title's shelf first, so a list that
+      leaves a title out by mistake cancels nothing; any other store is
+      taken at its list's word. A wish made while the store was being read
+      is newer than the removal and stays.
     - *To the store.* There is no method of its own: the host reads and
       writes the title's `readingStatus` through `readPersonalState` and
       `writePersonalState`, so only a store matched by identifiers that

@@ -193,7 +193,13 @@ fn wanted_title_kept(title: &WantedTitle) -> bool {
             && url.split_whitespace().count() == 1
             && url.trim() == url
             && url.split_once("//").is_some_and(|(scheme, rest)| {
-                scheme == "https:" && rest.split('/').next().is_some_and(|h| !h.is_empty())
+                let authority: String = rest
+                    .chars()
+                    .take_while(|c| !matches!(c, '/' | '\\' | '?' | '#'))
+                    .collect();
+                scheme == "https:"
+                    && authority.chars().next().is_some_and(|c| c != ':')
+                    && authority.chars().all(|c| c != '@')
             })
     });
     line_kept(&title.store_ref, STORE_REF_BYTES)

@@ -1993,15 +1993,18 @@ Each `WantedTitle` has:
 
 All pages together are the whole list: a title on no page reads as no
 longer wanted. So fail the call when part of the list could not be read,
-rather than leave titles out. The host follows at most 200 pages.
+rather than leave titles out. Only a title your store itself no longer
+describes may be missing: before the host cancels a wish it asks a store
+that answers `readingStatus` which shelf the title is on, and takes any
+other store at its list's word. The host follows at most 200 pages.
 
 The host refuses a whole page that has more than 50 titles or repeats a
 `storeRef`, or has a `storeRef` that is blank, over 256 bytes or holds a
 control character, a `title` that is blank, over 2,048 bytes or holds a
 control character, more than 16 authors or a name that is blank, over 256
 bytes or holds a control character, more than 16 identifiers in either
-list or an invalid one, a `coverUrl` that is not an `https` address within
-2,048 bytes, a `nextCursor` over 512 bytes or equal to the cursor it sent,
+list or an invalid one, a `coverUrl` that is not an `https` address with a
+host and no user name within 2,048 bytes, a `nextCursor` over 512 bytes or equal to the cursor it sent,
 or refreshed credentials over their cap. The time limit and error codes
 are those of [Personal state](#personal-state), and the SDK defaults fail
 with `unsupported`.

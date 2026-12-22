@@ -136,14 +136,17 @@ fn ids_ok(ids: &[Identifier]) -> bool {
     ids.len() <= MAX_PERSONAL_TITLE_IDENTIFIERS && ids.iter().all(identifier_ok)
 }
 
-/// Whether `url` is an `https` URL with a host part, within
+/// Whether `url` is an `https` URL that names a host and no user, within
 /// [`MAX_WANTED_TITLE_BYTES`] and free of spaces and control characters.
 fn cover_ok(url: &str) -> bool {
     url.len() <= MAX_WANTED_TITLE_BYTES
         && !url.chars().any(|c| c.is_control() || c.is_whitespace())
         && url
             .strip_prefix("https://")
-            .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'))
+            .and_then(|rest| rest.split(['/', '\\', '?', '#']).next())
+            .is_some_and(|authority| {
+                !authority.contains('@') && !authority.is_empty() && !authority.starts_with(':')
+            })
 }
 
 /// The first field of `title` that breaks a bound, if any.
@@ -353,11 +356,23 @@ mod tests {
             "https://",
             "https:///c",
             "https://a b",
+            "https://?x",
+            "https://#x",
+            "https://:443/c",
+            "https://user@/c",
+            "https://user@a.example/c",
         ] {
             assert_eq!(
                 fault(&|t| t.cover_url = Some(url.into())),
                 Some(WantedField::CoverUrl)
             );
+        }
+        for url in [
+            "https://a.example",
+            "https://a.example:8443/c?w=2#x@y",
+            "https://[::1]/c",
+        ] {
+            assert_eq!(fault(&|t| t.cover_url = Some(url.into())), None);
         }
         assert_eq!(fault(&|t| t.cover_url = None), None);
     }

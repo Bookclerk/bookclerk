@@ -90,6 +90,7 @@ impl WantedSync<'_> {
     /// before it stays, and nothing counts as removed from a list that was
     /// not read to its end.
     pub(super) async fn whole(&self, summary: &mut PersonalSyncSummary) -> Result<bool> {
+        let seen_at = chrono::Utc::now();
         let mut links = self.links().await?;
         let mut gone: Vec<String> = links
             .iter()
@@ -146,7 +147,7 @@ impl WantedSync<'_> {
             cursor = page.next_cursor;
         }
         if ended {
-            if !self.carry_unlisted(&gone, &links, summary).await? {
+            if !self.carry_unlisted(&gone, &links, seen_at, summary).await? {
                 return Ok(false);
             }
         } else {
@@ -263,7 +264,15 @@ impl WantedSync<'_> {
 
     /// Carries titles that left the store's list: their wishes are
     /// cancelled. A store that answers a title's shelf is asked first, so a
-    /// title its list merely left out keeps its wish.
+    /// title its list merely left out keeps its wish; any other store is
+    /// taken at its list's word, which holds every title or fails.
+    ///
+    /// # Arguments
+    ///
+    /// * `gone` - The references that left the list.
+    /// * `links` - The account's entries.
+    /// * `seen_at` - When `links` was read; a wish made since stays.
+    /// * `summary` - Counts what changed.
     ///
     /// # Returns
     ///
@@ -272,6 +281,7 @@ impl WantedSync<'_> {
         &self,
         gone: &[String],
         links: &BTreeMap<String, WantedLink>,
+        seen_at: chrono::DateTime<chrono::Utc>,
         summary: &mut PersonalSyncSummary,
     ) -> Result<bool> {
         let support = self.source.personal_state_support();
@@ -302,7 +312,7 @@ impl WantedSync<'_> {
                 if let Some(LinkedWish::Open { uuid }) = links.get(store_ref).map(|l| &l.wish) {
                     let cancelled = self
                         .library
-                        .unwish_wanted_title(self.user_id, uuid)
+                        .unwish_wanted_title(self.user_id, uuid, seen_at)
                         .await
                         .map_err(library_error)?;
                     summary.unwished += usize::from(cancelled);

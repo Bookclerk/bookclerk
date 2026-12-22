@@ -7679,15 +7679,6 @@ async fn delete_wishlist(
         .update_title_request_status(&uuid, RequestStatus::Cancelled, None)
         .await
         .map_err(internal_err)?;
-    // A linked account whose want-to-read list has the title takes it off.
-    if let Some(user_id) = portal.and_then(|identity| identity.user_id) {
-        bookclerkd_core::personal_sync::queue_personal_sync(
-            &state,
-            user_id,
-            &row.work_id,
-            bookclerkd_core::personal_sync::SyncReason::Edit,
-        );
-    }
     let mut row = library
         .get_title_request_by_uuid(&uuid)
         .await
@@ -7696,6 +7687,16 @@ async fn delete_wishlist(
             StatusCode::NOT_FOUND,
             format!("wishlist item not found: {uuid}"),
         ))?;
+    // A linked account whose want-to-read list has the title takes it off.
+    // The row is as cancelled: its store lookups may have moved it since.
+    if let Some(user_id) = portal.and_then(|identity| identity.user_id) {
+        bookclerkd_core::personal_sync::queue_personal_sync(
+            &state,
+            user_id,
+            &row.work_id,
+            bookclerkd_core::personal_sync::SyncReason::Edit,
+        );
+    }
     state
         .covers
         .decorate(row.cover_url.as_deref(), &mut row.cover_path);

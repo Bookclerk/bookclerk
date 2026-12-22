@@ -475,15 +475,13 @@ async fn sync_account(
             return Ok(skipped(SWITCHED_OFF));
         }
     }
-    // A run with failed writes has not pushed everything: the account
-    // shows the failure, and its last push time stays where it was.
-    run.pushed = summary.failed == 0;
-    if work_id.is_none() && support.wanted_titles {
-        if !wanted.whole(&mut summary).await? {
-            return Ok(skipped(SWITCHED_OFF));
-        }
-        run.pushed = summary.failed == 0;
+    if work_id.is_none() && support.wanted_titles && !wanted.whole(&mut summary).await? {
+        return Ok(skipped(SWITCHED_OFF));
     }
+    // A run with failed writes, or one that stopped before this, has not
+    // pushed everything: the account shows the failure, and its last push
+    // time stays where it was.
+    run.pushed = summary.failed == 0;
     Ok(summary)
 }
 
