@@ -1650,8 +1650,14 @@ for (const change of ["a sign-out", "an ended elevation"] as const) {
     let signedOut = false;
     for (const tab of [page, other]) {
       await serveSamples(tab, "owner");
+      let dropped = false;
       await tab.route("**/api/auth/me", async (route) => {
         if (!signedOut) return route.fallback();
+        // A connection that drops is asked again, not taken as an answer.
+        if (!dropped) {
+          dropped = true;
+          return route.abort();
+        }
         const me = answer("signed-out", "GET", "/api/auth/me", null);
         await route.fulfill({ status: me?.status ?? 200, json: me?.json });
       });

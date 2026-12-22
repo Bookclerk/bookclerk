@@ -265,9 +265,10 @@ export default function App() {
           setSessionCheck((n) => n + 1);
           return;
         }
-        void authMe()
+        const stale = () => cancelled || asked !== latest;
+        void authMeUntilAnswered(stale)
           .then((me) => {
-            if (cancelled || asked !== latest) return;
+            if (me === null || stale()) return;
             setSession(me.authenticated ? me : null);
             if (me.authenticated) return;
             // Ending an elevation can leave nobody signed in: what this tab
