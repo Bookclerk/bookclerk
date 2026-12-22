@@ -814,3 +814,34 @@ async fn a_desktop_branch_refuses_an_unsafe_listen_address_and_keeps_its_window(
     assert_eq!(health.status(), StatusCode::OK);
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_desktop_branch_whose_port_is_taken_serves_once_it_is_free() {
+    let _dek = bookclerkd_core::test_support::process_dek_lock().await;
+    let files = tempfile::tempdir().unwrap();
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listen = taken.local_addr().unwrap();
+    let config = format!("[daemon]\nlisten = \"{listen}\"\n");
+    let parts = assemble_host(opened(&files, &config).await, HostMode::Embedded)
+        .await
+        .unwrap();
+    let state = parts.state.clone();
+    let host = EmbeddedHost::from_host(parts, None);
+    host.serve_as_branch();
+    let created = host
+        .handle(window_json("POST", "/api/auth/bootstrap", FIRST_OWNER))
+        .await;
+    assert!(created.status().is_success());
+    settle().await;
+    assert!(!serving(&state).await, "another program has the port");
+    let health = host.handle(window_json("GET", "/health", "")).await;
+    assert_eq!(
+        health.status(),
+        StatusCode::OK,
+        "the window works meanwhile"
+    );
+
+    drop(taken);
+    until_serving(&state, true).await;
+    host.shutdown().await;
+}
