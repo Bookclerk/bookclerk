@@ -111,5 +111,5 @@ class Default(BookclerkEntrypoint):
         """
         for msg in batch.messages:
             if msg.type == "book_acquired":
-                print(f"{PLUGIN_ID} saw book_acquired titleId={msg.json().get('titleId', '')}")
+                print(f"{PLUGIN_ID} saw book_acquired editionId={msg.json().get('editionId', '')}")
             msg.ack()
