@@ -56,9 +56,12 @@ jobs:
           node-version-file: .tool-versions
 
       # For each tool the script bumps: read its releases, pick the newest
-      # past the cooldown and, for a tool with an image, resolve the new
-      # tag's digest; then rewrite the pins and, for a tool with npm
-      # packages, regenerate its directories' lockfiles (no install scripts).
+      # past the cooldown (for a tool CI installs with install-action, only
+      # one that action's manifest at the pinned commit lists, or CI would
+      # fall back to an installer the Windows runners can't run) and, for a
+      # tool with an image, resolve the new tag's digest; then rewrite the
+      # pins and, for a tool with npm packages, regenerate its directories'
+      # lockfiles (no install scripts).
       - name: Select and apply eligible releases
         id: bump
         env:
@@ -72,9 +75,16 @@ jobs:
             gh api --paginate "repos/${repo}/releases?per_page=100" \
               --jq '.[] | {tag_name, draft, prerelease, published_at}' \
               | jq -s . > "$RUNNER_TEMP/releases.json"
+            installable=()
+            manifest="$(python3 scripts/tool_versions.py install-manifest "$tool")"
+            if [[ -n "$manifest" ]]; then
+              gh api -H "Accept: application/vnd.github.raw+json" "$manifest" > "$RUNNER_TEMP/installable.json"
+              installable=(--installable "$RUNNER_TEMP/installable.json")
+            fi
             code=0
             version="$(python3 scripts/tool_versions.py select "$tool" \
               --releases "$RUNNER_TEMP/releases.json" \
+              "${installable[@]}" \
               --cooldown-days "$TOOL_VERSIONS_COOLDOWN_DAYS")" || code=$?
             if [[ "$code" -eq 2 ]]; then
               continue
