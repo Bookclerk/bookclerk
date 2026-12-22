@@ -111,6 +111,21 @@ const PAGES: AppPage[] = [
   { name: "status", viewer: "owner", path: "/library-status" },
   { name: "observability", viewer: "owner", path: "/observability" },
   {
+    name: "observability-data-points",
+    viewer: "owner",
+    path: "/observability",
+    prepare: async (page) => {
+      await page.getByLabel("Show", { exact: true }).selectOption({ label: "Custom data points" });
+      await page.getByLabel("Dataset", { exact: true }).selectOption("downloads");
+      await page.getByLabel("Measure", { exact: true }).selectOption("sum");
+      await page.getByLabel("Split by", { exact: true }).selectOption("blob1");
+      await page.getByRole("button", { name: "Run", exact: true }).click();
+      // The empty blob column is left out of the records.
+      await expect(page.getByRole("columnheader", { name: "double1" })).toBeVisible();
+      await expect(page.getByRole("columnheader", { name: "blob2" })).toHaveCount(0);
+    },
+  },
+  {
     name: "observability-dashboards",
     viewer: "owner",
     path: "/observability",

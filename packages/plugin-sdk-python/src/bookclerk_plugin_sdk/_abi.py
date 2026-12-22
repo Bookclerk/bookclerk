@@ -225,6 +225,11 @@ each).
 MAX_OBSERVABILITY_QUERY_SKIP_KEYS: int = 512
 """Most `ObservabilityQuery.skipKeys` (32 stores' `skipKeys`)."""
 
+MAX_OBSERVABILITY_QUERY_PAGED_OUT_KEYS: int = 512
+"""Most `ObservabilityQuery.pagedOutKeys` (32 stores' `pagedOutFiles`), and
+so most `ObservabilityRows.omittedKeys`.
+"""
+
 MAX_DATA_POINT_BLOBS: int = 20
 """Most blobs one `DataPoint` carries (Workers Analytics Engine's limit)."""
 
@@ -266,7 +271,9 @@ then asks again without them and names those replicas partial.
 OBSERVABILITY_HOT_ROWS_AFTER: str = "after:"
 """The `ObservabilityHotRows.skipKeys` prefix that names files a replica
 writes after it answered: `after:<writer as 16 hex digits>-<sequence>`
-skips that writer's unmerged files with this sequence or a later one.
+skips that writer's unmerged files with this sequence or a later one. In
+`ObservabilityPagedOutFiles.keys` it names the same files as the ones the
+replica wrote its rows to.
 """
 
 OBSERVABILITY_DATA_POINT_EVENT: str = "bookclerk.data_point"
@@ -966,6 +973,7 @@ __all__ = [
     "MAX_OBSERVABILITY_HOT_SKIP_KEYS",
     "MAX_OBSERVABILITY_QUERY_EXTRA_TABLES",
     "MAX_OBSERVABILITY_QUERY_SKIP_KEYS",
+    "MAX_OBSERVABILITY_QUERY_PAGED_OUT_KEYS",
     "MAX_DATA_POINT_BLOBS",
     "MAX_DATA_POINT_DOUBLES",
     "MAX_DATA_POINT_INDEXES",

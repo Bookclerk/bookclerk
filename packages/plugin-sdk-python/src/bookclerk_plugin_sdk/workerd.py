@@ -4292,7 +4292,8 @@ class ObservabilityDestinationEntrypoint(NamedEntrypoint):
 
         Only a store (``[observability] store = true``) overrides this; the
         default answers ``unsupported``. ``rows`` is one UTF-8 JSON array of
-        arrays, one scalar per column.
+        arrays, one scalar per column; ``omittedKeys`` names the entries of
+        ``pagedOutKeys`` whose files were not read.
         """
         raise _unsupported("query")
 
@@ -4302,8 +4303,9 @@ class ObservabilityDestinationEntrypoint(NamedEntrypoint):
         Only a store overrides this: it answers ``{"kind": "rows", "value":
         {"tables": [...], "skipKeys": [...]}}`` with one Parquet file per
         table, or writes the rows to its files and answers ``{"kind":
-        "pagedOut"}`` when they do not fit ``maxBytes``. The default answers
-        ``unsupported``.
+        "pagedOutFiles", "value": {"keys": [...]}}`` (or ``{"kind":
+        "pagedOut"}``, which names no file) when they do not fit
+        ``maxBytes``. The default answers ``unsupported``.
         """
         raise _unsupported("hotRows")
 

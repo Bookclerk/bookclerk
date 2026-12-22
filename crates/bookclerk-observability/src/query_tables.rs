@@ -109,6 +109,7 @@ mod tests {
         );
         // A name only mentioned, not read, asks for nothing.
         assert!(store_tables_read("SELECT logs FROM (SELECT 1 AS logs) x").is_empty());
+        assert!(store_tables_read("SELECT 'logs', 'FROM spans'").is_empty());
         // Any other bare name read is a dataset of `data_points`.
         assert_eq!(store_tables_read("SELECT 1 FROM logsx"), ["data_points"]);
         assert_eq!(

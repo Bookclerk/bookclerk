@@ -14,8 +14,8 @@ use crate::generated::{
 use crate::limits::{
     MAX_OBSERVABILITY_HOT_ROWS_BYTES, MAX_OBSERVABILITY_HOT_SKIP_KEYS,
     MAX_OBSERVABILITY_MESSAGE_BYTES, MAX_OBSERVABILITY_QUERY_COLUMNS,
-    MAX_OBSERVABILITY_QUERY_REPLY_BYTES, MAX_OBSERVABILITY_QUERY_ROWS,
-    MAX_OBSERVABILITY_RETRY_AFTER_MS,
+    MAX_OBSERVABILITY_QUERY_PAGED_OUT_KEYS, MAX_OBSERVABILITY_QUERY_REPLY_BYTES,
+    MAX_OBSERVABILITY_QUERY_ROWS, MAX_OBSERVABILITY_RETRY_AFTER_MS,
 };
 use crate::{PluginError, PluginErrorCode};
 
@@ -182,6 +182,10 @@ pub struct CheckedQueryRows {
     /// Whether the store left rows out, or the host cut the answer to
     /// `max_rows`.
     pub truncated: bool,
+    /// The entries of the query's `pagedOutKeys` whose files the store left
+    /// out, spelled like a skip key. The plugin says so: an entry the
+    /// query did not send means nothing.
+    pub omitted_keys: Vec<String>,
 }
 
 /// Why a store's query answer was refused.
@@ -202,6 +206,9 @@ pub enum QueryReplyError {
     /// A row has a different number of cells than there are columns.
     #[error("row {0} does not have one cell per column")]
     Width(usize),
+    /// More omitted keys than a query may carry, or one no query carries.
+    #[error("the answer's omitted keys are unusable")]
+    OmittedKeys,
 }
 
 /// Checks what a store answered to a query before the host shows it.
@@ -243,6 +250,11 @@ pub fn checked_query_rows(
     }
     let parsed: Vec<Vec<serde_json::Value>> =
         serde_json::from_slice(&rows.rows).map_err(|_| QueryReplyError::Shape)?;
+    let omitted_cap = usize::try_from(MAX_OBSERVABILITY_QUERY_PAGED_OUT_KEYS).unwrap_or(0);
+    if rows.omitted_keys.len() > omitted_cap || !rows.omitted_keys.iter().all(|k| key_is_usable(k))
+    {
+        return Err(QueryReplyError::OmittedKeys);
+    }
     let row_cap = usize::try_from(max_rows.min(MAX_OBSERVABILITY_QUERY_ROWS)).unwrap_or(0);
     let truncated = rows.truncated || parsed.len() > row_cap;
     let mut out = Vec::with_capacity(parsed.len().min(row_cap));
@@ -268,6 +280,7 @@ pub fn checked_query_rows(
         columns: rows.columns.clone(),
         rows: out,
         truncated,
+        omitted_keys: rows.omitted_keys.clone(),
     })
 }
 
@@ -288,10 +301,12 @@ pub const EXTRA_ROWS_REFUSED: &str = crate::plugin_capnp::OBSERVABILITY_EXTRA_RO
 /// The skip-key prefix that names files a replica writes after it
 /// answered `hotRows`: `after:<writer as 16 hex digits>-<sequence>` asks
 /// the reader to skip that writer's unmerged files with this sequence or
-/// a later one, which hold rows the answer already carries.
+/// a later one, which hold rows the answer already carries. Among the keys
+/// of a `pagedOutFiles` answer it names those files as the ones the
+/// replica wrote its rows to.
 pub const HOT_ROWS_AFTER_PREFIX: &str = crate::plugin_capnp::OBSERVABILITY_HOT_ROWS_AFTER;
 
-/// Longest key one `hotRows` answer may ask a query to skip, in bytes.
+/// Longest key one `hotRows` answer may name, in bytes.
 pub const MAX_OBSERVABILITY_HOT_SKIP_KEY_BYTES: usize = 1024;
 
 /// A `hotRows` answer after the host's checks.
@@ -308,7 +323,11 @@ pub enum CheckedHotRows {
         skip_keys: Vec<String>,
     },
     /// The store wrote its rows to its files instead.
-    PagedOut,
+    PagedOut {
+        /// The files it wrote them to, spelled like `skip_keys`; empty when
+        /// the store did not name them.
+        keys: Vec<String>,
+    },
 }
 
 /// Why a `hotRows` answer was refused.
@@ -323,17 +342,15 @@ pub enum HotRowsError {
     /// A table's bytes are not a Parquet file.
     #[error("the rows of `{0}` are not a Parquet file")]
     NotParquet(String),
-    /// More Parquet and skip-key bytes than were asked for.
+    /// More bytes, Parquet and keys together, than were asked for.
     #[error("the answer holds {0} bytes, more than were asked for")]
     TooLarge(usize),
-    /// Too many keys to skip.
-    #[error(
-        "the answer names {0} keys to skip; at most {MAX_OBSERVABILITY_HOT_SKIP_KEYS} are allowed"
-    )]
+    /// Too many keys, to skip or of files written.
+    #[error("the answer names {0} keys; at most {MAX_OBSERVABILITY_HOT_SKIP_KEYS} are allowed")]
     SkipKeys(usize),
-    /// A key to skip that is empty, too long, not visible ASCII (a space
+    /// A key, to skip or of a file written, that is empty, too long, not visible ASCII (a space
     /// counts as not), or holds a quote or backslash.
-    #[error("key {0} to skip is unusable")]
+    #[error("key {0} is unusable")]
     SkipKey(usize),
 }
 
@@ -354,14 +371,25 @@ pub fn checked_hot_rows(
     reply: ObservabilityHotReply,
     max_bytes: u32,
 ) -> Result<CheckedHotRows, HotRowsError> {
+    let cap = usize::try_from(max_bytes.min(MAX_OBSERVABILITY_HOT_ROWS_BYTES)).unwrap_or(0);
     let rows = match reply {
-        ObservabilityHotReply::PagedOut => return Ok(CheckedHotRows::PagedOut),
+        ObservabilityHotReply::PagedOut => {
+            return Ok(CheckedHotRows::PagedOut { keys: Vec::new() });
+        }
+        ObservabilityHotReply::PagedOutFiles(files) => {
+            // The query that names them carries them for every replica, so
+            // they fit the share each was given.
+            let total = checked_keys(&files.keys)?;
+            if total > cap {
+                return Err(HotRowsError::TooLarge(total));
+            }
+            return Ok(CheckedHotRows::PagedOut { keys: files.keys });
+        }
         ObservabilityHotReply::Err(err) => {
             return Err(HotRowsError::Store(cut_message(&err.message)));
         }
         ObservabilityHotReply::Rows(rows) => rows,
     };
-    let cap = usize::try_from(max_bytes.min(MAX_OBSERVABILITY_HOT_ROWS_BYTES)).unwrap_or(0);
     let mut seen: Vec<&str> = Vec::new();
     let mut total = 0usize;
     for table in &rows.tables {
@@ -380,23 +408,7 @@ pub fn checked_hot_rows(
         }
         total = total.saturating_add(table.parquet.len());
     }
-    let key_cap = usize::try_from(MAX_OBSERVABILITY_HOT_SKIP_KEYS).unwrap_or(0);
-    if rows.skip_keys.len() > key_cap {
-        return Err(HotRowsError::SkipKeys(rows.skip_keys.len()));
-    }
-    for (i, key) in rows.skip_keys.iter().enumerate() {
-        // No quote or backslash, so a key takes its own length in the JSON
-        // message that carries it between nodes.
-        if key.is_empty()
-            || key.len() > MAX_OBSERVABILITY_HOT_SKIP_KEY_BYTES
-            || !key
-                .bytes()
-                .all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\')
-        {
-            return Err(HotRowsError::SkipKey(i));
-        }
-        total = total.saturating_add(key.len());
-    }
+    total = total.saturating_add(checked_keys(&rows.skip_keys)?);
     // The keys travel with the rows, so they count against the same cap.
     if total > cap {
         return Err(HotRowsError::TooLarge(total));
@@ -405,6 +417,37 @@ pub fn checked_hot_rows(
         tables: rows.tables,
         skip_keys: rows.skip_keys,
     })
+}
+
+/// Checks the keys one `hotRows` answer names.
+///
+/// # Returns
+///
+/// Their bytes together.
+///
+/// # Errors
+///
+/// [`HotRowsError::SkipKeys`] for more than [`MAX_OBSERVABILITY_HOT_SKIP_KEYS`],
+/// [`HotRowsError::SkipKey`] for an unusable one.
+fn checked_keys(keys: &[String]) -> Result<usize, HotRowsError> {
+    let key_cap = usize::try_from(MAX_OBSERVABILITY_HOT_SKIP_KEYS).unwrap_or(0);
+    if keys.len() > key_cap {
+        return Err(HotRowsError::SkipKeys(keys.len()));
+    }
+    if let Some(bad) = keys.iter().position(|key| !key_is_usable(key)) {
+        return Err(HotRowsError::SkipKey(bad));
+    }
+    Ok(keys.iter().map(String::len).fold(0, usize::saturating_add))
+}
+
+/// Whether `key` is 1 to [`MAX_OBSERVABILITY_HOT_SKIP_KEY_BYTES`] visible
+/// ASCII bytes with no quote or backslash, so it takes its own length in
+/// the JSON message that carries it between nodes.
+fn key_is_usable(key: &str) -> bool {
+    (1..=MAX_OBSERVABILITY_HOT_SKIP_KEY_BYTES).contains(&key.len())
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\')
 }
 
 /// Reads a `hotRows` answer as one node sends it to another (its JSON
@@ -627,6 +670,7 @@ mod tests {
             columns: columns.iter().map(|c| (*c).to_string()).collect(),
             rows: body.as_bytes().to_vec(),
             truncated: false,
+            omitted_keys: Vec::new(),
         }
     }
 
@@ -685,8 +729,27 @@ mod tests {
     }
 
     #[test]
+    fn omitted_keys_are_bounded_and_kept() {
+        let with = |keys: Vec<String>| ObservabilityRows {
+            omitted_keys: keys,
+            ..rows(&["n"], "[[1]]")
+        };
+        let checked = checked_query_rows(&with(vec!["after:0a-1".into()]), 1).expect("valid");
+        assert_eq!(checked.omitted_keys, ["after:0a-1"]);
+        for keys in [vec!["k".to_string(); 513], vec!["a b".to_string()]] {
+            assert_eq!(
+                checked_query_rows(&with(keys), 1),
+                Err(QueryReplyError::OmittedKeys)
+            );
+        }
+    }
+
+    #[test]
     fn query_replies_round_trip_through_bytes() {
-        let ok: Result<ObservabilityRows, PluginError> = Ok(rows(&["a"], "[[1]]"));
+        let ok: Result<ObservabilityRows, PluginError> = Ok(ObservabilityRows {
+            omitted_keys: vec!["k".into()],
+            ..rows(&["a"], "[[1]]")
+        });
         let bytes = encode_observability_query_reply_bytes(&ok).expect("encode");
         assert_eq!(
             decode_observability_query_reply_bytes(&bytes).expect("decode"),
@@ -703,7 +766,7 @@ mod tests {
 
     #[test]
     fn hot_rows_answers_are_checked() {
-        use crate::generated::ObservabilityHotRows;
+        use crate::generated::{ObservabilityHotRows, ObservabilityPagedOutFiles};
         let parquet = b"PAR1....PAR1".to_vec();
         let table = |name: &str| ObservabilityHotTable {
             table: name.into(),
@@ -720,7 +783,28 @@ mod tests {
         assert!(matches!(ok, CheckedHotRows::Rows { ref tables, .. } if tables.len() == 2));
         assert_eq!(
             checked_hot_rows(ObservabilityHotReply::PagedOut, 0),
-            Ok(CheckedHotRows::PagedOut)
+            Ok(CheckedHotRows::PagedOut { keys: vec![] })
+        );
+        let paged = |keys: Vec<String>| {
+            ObservabilityHotReply::PagedOutFiles(ObservabilityPagedOutFiles { keys })
+        };
+        assert_eq!(
+            checked_hot_rows(paged(vec!["after:0a-1".into()]), 10),
+            Ok(CheckedHotRows::PagedOut {
+                keys: vec!["after:0a-1".into()]
+            })
+        );
+        assert_eq!(
+            checked_hot_rows(paged(vec!["after:0a-1".into()]), 9),
+            Err(HotRowsError::TooLarge(10))
+        );
+        assert_eq!(
+            checked_hot_rows(paged(vec!["k".into(); 17]), 100),
+            Err(HotRowsError::SkipKeys(17))
+        );
+        assert_eq!(
+            checked_hot_rows(paged(vec!["k".into(), "a b".into()]), 100),
+            Err(HotRowsError::SkipKey(1))
         );
         let cases = [
             (rows(vec![table("users")], vec![]), "users"),

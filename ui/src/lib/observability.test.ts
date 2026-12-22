@@ -4,6 +4,7 @@ import {
   axisFraction,
   axisGrid,
   chartSql,
+  datasetNames,
   DASHBOARD_PANELS,
   filterSql,
   formatMs,
@@ -21,6 +22,7 @@ import {
   timeRange,
   toChart,
   valueAxis,
+  withoutEmptyColumns,
 } from "./observability";
 
 describe("Query Builder SQL", () => {
@@ -84,6 +86,67 @@ describe("Query Builder SQL", () => {
     expect(listSql(newBuilder("logs"))).toBe(
       "SELECT time, level, body, service, plugin, trace_id FROM logs ORDER BY time DESC",
     );
+  });
+
+  it("weighs custom data points by the points each stands for", () => {
+    const points = { ...newBuilder("data_points"), dataset: "down'loads" };
+    const range = timeRange("1h");
+    expect(chartSql(points, range)).toBe(
+      "SELECT date_bin(INTERVAL '1 minute', time) AS bucket, " +
+        "coalesce(CAST(dataset AS VARCHAR), '(none)') AS series, " +
+        "sum(_sample_interval) AS value FROM data_points WHERE dataset = 'down''loads' " +
+        "GROUP BY bucket, series ORDER BY bucket, series",
+    );
+    const measured = (measure: "avg" | "max" | "sum") =>
+      chartSql({ ...points, measure, measureField: "double2" }, range);
+    expect(measured("sum")).toContain(" sum(double2 * _sample_interval) AS value ");
+    expect(measured("max")).toContain(" max(double2) AS value ");
+    expect(measured("avg")).toContain(
+      " sum(double2 * _sample_interval) / " +
+        "sum(CASE WHEN double2 IS NOT NULL THEN _sample_interval END) AS value ",
+    );
+    expect(chartSql({ ...points, measure: "sum", measureField: "blob1" }, range)).toContain(
+      " sum(_sample_interval) AS value ",
+    );
+  });
+
+  it("reads every dataset until one is picked, with filters beside it", () => {
+    const every = newBuilder("data_points");
+    expect(listSql(every)).toMatch(
+      /^SELECT time, dataset, index1, blob1, .*FROM data_points ORDER/,
+    );
+    const filters = [
+      { field: "blob1", op: "is" as const, value: "libro" },
+      { field: "double20", op: "at least" as const, value: "5" },
+    ];
+    expect(listSql({ ...every, dataset: "downloads", filters })).toContain(
+      " WHERE dataset = 'downloads' AND blob1 = 'libro' AND double20 >= 5 ORDER BY time DESC",
+    );
+    // A dataset left over never filters another table.
+    expect(listSql({ ...newBuilder("logs"), dataset: "downloads" })).not.toContain("dataset");
+  });
+
+  it("names the datasets and lists only the columns they fill", () => {
+    expect(datasetNames({ rows: [["downloads"], [null], ["plays"]] })).toEqual([
+      "downloads",
+      "plays",
+    ]);
+    const answer = {
+      columns: ["time", "blob1", "blob2", "double1"],
+      rows: [
+        ["t1", null, null, 0],
+        ["t2", "", null, null],
+      ],
+    };
+    expect(withoutEmptyColumns(answer)).toEqual({
+      columns: ["time", "blob1", "double1"],
+      rows: [
+        ["t1", null, 0],
+        ["t2", "", null],
+      ],
+    });
+    const none = { columns: ["time"], rows: [] };
+    expect(withoutEmptyColumns(none)).toBe(none);
   });
 
   it("fills in the built-in dashboard queries", () => {

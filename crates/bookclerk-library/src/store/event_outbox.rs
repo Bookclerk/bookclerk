@@ -39,7 +39,9 @@ use crate::store_support::{bump_if_stamped, bump_on, exec_bumped_via, sea_probe,
 
 /// Whether `event` is a node message whose records were cleared (handled,
 /// or an observability ask or answer past its ten minutes). Reconciliation
-/// gives it no late first delivery: a handler would only read `{}`.
+/// gives it no late first delivery: a handler would only read `{}`. One
+/// that reconciliation read just before it was cleared still gets one,
+/// which the consumer expires ([`LibraryStore::expire_event_delivery`]).
 #[doc(hidden)]
 pub fn cleared_node_message(event: &DomainEventRecord) -> bool {
     event.queue_name.starts_with("node.") && event.payload == "{}"
@@ -1168,6 +1170,20 @@ impl LibraryStore {
         reason: &str,
     ) -> Result<bool> {
         finalize_delivery(self, fence, STATE_REJECTED, Some("reject"), Some(reason)).await
+    }
+
+    /// Mark a fenced delivery `expired`: what it was to carry is no longer
+    /// kept, so there is nothing to handle, retry or look into.
+    ///
+    /// # Returns
+    ///
+    /// Whether the fence still held the delivery.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when the update fails.
+    pub async fn expire_event_delivery(&self, fence: &EventDeliveryFence) -> Result<bool> {
+        finalize_delivery(self, fence, STATE_EXPIRED, None, None).await
     }
 
     /// Mark a fenced delivery `dead_letter`.

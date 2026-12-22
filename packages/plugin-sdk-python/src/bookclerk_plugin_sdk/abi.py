@@ -9318,6 +9318,12 @@ class ObservabilityQuery(TypedDict):
         skipKeys: Files the store skips because `extraRows` already holds their rows
             (other stores' page-outs in flight); at most
             `maxObservabilityQuerySkipKeys`.
+        pagedOutKeys: Files other nodes' stores wrote for this query instead of handing
+            their rows over (`ObservabilityHotReply.pagedOutFiles`), spelled as there;
+            at most `maxObservabilityQueryPagedOutKeys`. The store reads them after
+            everything else and leaves out those that pass what one query may read,
+            naming them in `ObservabilityRows.omittedKeys`, rather than refuse the query
+            as it does for any other file.
     """
 
     sql: str
@@ -9326,6 +9332,7 @@ class ObservabilityQuery(TypedDict):
     maxRows: int
     extraRows: list[ObservabilityHotTable]
     skipKeys: list[str]
+    pagedOutKeys: list[str]
 
 
 class ObservabilityHotRequest(TypedDict):
@@ -9393,7 +9400,8 @@ class ObservabilityHotReplyPagedOut(TypedDict):
     """``ObservabilityHotReply`` member ``pagedOut``.
 
     The rows did not fit `maxBytes`, so the store wrote them to its
-    files, where the asking store reads them.
+    files, where the asking store reads them like any other file. A store
+    that can name those files answers `pagedOutFiles` instead.
 
     Attributes:
         kind: Always ``"pagedOut"``.
@@ -9418,12 +9426,42 @@ class ObservabilityHotReplyErr(TypedDict):
     value: PluginError
 
 
+class ObservabilityHotReplyPagedOutFiles(TypedDict):
+    """``ObservabilityHotReply`` member ``pagedOutFiles``.
+
+    As `pagedOut`, with the files named, so the asking store can leave
+    them out when they pass what its query may read.
+
+    Attributes:
+        kind: Always ``"pagedOutFiles"``.
+        value: As `pagedOut`, with the files named, so the asking store can leave them
+            out when they pass what its query may read.
+    """
+
+    kind: Literal["pagedOutFiles"]
+    value: ObservabilityPagedOutFiles
+
+
 ObservabilityHotReply = Union[
     ObservabilityHotReplyRows,
     ObservabilityHotReplyPagedOut,
     ObservabilityHotReplyErr,
+    ObservabilityHotReplyPagedOutFiles,
 ]
 """What `ObservabilityDestination.hotRows` answered."""
+
+
+class ObservabilityPagedOutFiles(TypedDict):
+    """The files a store wrote its rows to for one query.
+
+    Attributes:
+        keys: Their keys, at most `maxObservabilityHotSkipKeys`, each 1 to 1,024 visible
+            ASCII bytes (no space, quote or backslash), and together at most `maxBytes`.
+            An `observabilityHotRowsAfter` mark names every unmerged file its writer
+            wrote from a sequence number on.
+    """
+
+    keys: list[str]
 
 
 class ObservabilityRows(TypedDict):
@@ -9435,11 +9473,15 @@ class ObservabilityRows(TypedDict):
             string, number, boolean or null), at most `maxObservabilityQueryReplyBytes`.
         truncated: Whether rows were left out (more matched than `maxRows`, or the rows
             did not fit `maxObservabilityQueryReplyBytes`).
+        omittedKeys: The entries of `ObservabilityQuery.pagedOutKeys` whose files the
+            store left out, wholly or in part, because the query would have read too
+            much; the host names the nodes that wrote them partial.
     """
 
     columns: list[str]
     rows: bytes
     truncated: bool
+    omittedKeys: list[str]
 
 
 class ObservabilityQueryReplyOk(TypedDict):
@@ -12316,7 +12358,9 @@ __all__ = [
     "ObservabilityHotReplyRows",
     "ObservabilityHotReplyPagedOut",
     "ObservabilityHotReplyErr",
+    "ObservabilityHotReplyPagedOutFiles",
     "ObservabilityHotReply",
+    "ObservabilityPagedOutFiles",
     "ObservabilityRows",
     "ObservabilityQueryReplyOk",
     "ObservabilityQueryReplyErr",

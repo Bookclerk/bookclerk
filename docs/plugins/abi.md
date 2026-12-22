@@ -3036,7 +3036,9 @@ OTLP `ExportLogsServiceRequest` with one log record per point:
 - Blobs and the index are redacted like any other record; `reports`
   redaction reads each blob under the name its `blobs` entry declares.
 
-Then the queries:
+Then the queries. Times in nanoseconds pass 2^53, so the TypeScript SDK
+carries them as `bigint` (in a batch's `firstTimeUnixNano` and
+`lastTimeUnixNano` too):
 
 - An `ObservabilityQuery` carries `sql` (one `SELECT` over the `logs`,
   `spans`, `metrics` and `data_points` tables, at most
@@ -3049,7 +3051,11 @@ Then the queries:
   `MAX_OBSERVABILITY_QUERY_EXTRA_TABLES`, 96) and `skipKeys` (file keys
   those rows already cover, at most `MAX_OBSERVABILITY_QUERY_SKIP_KEYS`,
   512): read the extra rows as if they were files in range, and skip
-  those files. A skip key `after:<writer>-<sequence>`
+  those files. `pagedOutKeys` (at most
+  `MAX_OBSERVABILITY_QUERY_PAGED_OUT_KEYS`, 512) names files other
+  replicas wrote their rows to for this query: read them after
+  everything else, and leave out an entry whose files would take the
+  query past what it may read rather than refuse the query. A skip key `after:<writer>-<sequence>`
   (`OBSERVABILITY_HOT_ROWS_AFTER`) skips that writer's unmerged files with
   that sequence or a later one. Refuse extra rows you cannot read, or
   that would take the query past what it may hold, with
@@ -3061,8 +3067,10 @@ Then the queries:
   `MAX_OBSERVABILITY_QUERY_COLUMNS`, 256, names of 1 to 256 bytes with no
   control character), `rows` (one UTF-8 JSON array of arrays, one string,
   number, boolean or null per column, at most
-  `MAX_OBSERVABILITY_QUERY_REPLY_BYTES`, 480 KiB) and `truncated` (rows
-  were left out).
+  `MAX_OBSERVABILITY_QUERY_REPLY_BYTES`, 480 KiB), `truncated` (rows
+  were left out) and `omittedKeys` (the `pagedOutKeys` entries you left
+  out, spelled as asked; the host names the replicas that sent them
+  partial).
 - Refuse a query that does not parse, writes, or names an unknown table
   or column with `invalid_params`, and one your storage can't serve now
   with `unavailable`. The web API answers them as 400 and 503.
@@ -3090,7 +3098,11 @@ replica of the same store for what it holds in memory, through
   1,024 visible ASCII bytes, with no space, quote or backslash). The Parquet
   files and the keys together stay within `maxBytes`.
 - When the rows don't fit, write them to your files first and answer
-  `pagedOut`; the asking replica then reads them from the shared folder.
+  `pagedOutFiles` with the files' `keys` (within the same limits as
+  `skipKeys`; one `after:` key can name them all). The asking replica
+  reads them from the shared folder, or leaves them out when they are too
+  much for its query. Answer `pagedOut` when you can't name the files:
+  the asking replica then reads them like any other file.
   Answer `err` when neither works.
 
 The asking node checks the answer before its store reads it, with a fuzz

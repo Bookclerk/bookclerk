@@ -176,6 +176,9 @@ const maxObservabilityHotSkipKeys :UInt32 = 16;
 const maxObservabilityQueryExtraTables :UInt32 = 96;
 # Most `ObservabilityQuery.skipKeys` (32 stores' `skipKeys`).
 const maxObservabilityQuerySkipKeys :UInt32 = 512;
+# Most `ObservabilityQuery.pagedOutKeys` (32 stores' `pagedOutFiles`), and
+# so most `ObservabilityRows.omittedKeys`.
+const maxObservabilityQueryPagedOutKeys :UInt32 = 512;
 # Most blobs one `DataPoint` carries (Workers Analytics Engine's limit).
 const maxDataPointBlobs :UInt32 = 20;
 # Most doubles one `DataPoint` carries (Workers Analytics Engine's limit).
@@ -203,7 +206,9 @@ const maxDatasetSeries :UInt32 = 1000;
 const observabilityExtraRowsRefused :Text = "extraRows";
 # The `ObservabilityHotRows.skipKeys` prefix that names files a replica
 # writes after it answered: `after:<writer as 16 hex digits>-<sequence>`
-# skips that writer's unmerged files with this sequence or a later one.
+# skips that writer's unmerged files with this sequence or a later one. In
+# `ObservabilityPagedOutFiles.keys` it names the same files as the ones the
+# replica wrote its rows to.
 const observabilityHotRowsAfter :Text = "after:";
 # The event name of every log record in a `dataPoints` batch: one record
 # is one custom data point, its time the point's, its attributes
@@ -777,6 +782,11 @@ struct PluginDescribe {
 # means "absent". SDK projections surface it as optional (`?` / `NotRequired`
 # / `Option`) and codecs map the zero value both ways.
 annotation optional @0xc4d1e2f3a5b60718 (field) :Void;
+
+# Marks a `UInt64` field whose values pass 2^53, the largest whole number a
+# JavaScript `number` holds exactly. The TypeScript SDK surfaces it as
+# `bigint`; the Rust and Python integers are exact already.
+annotation exact @0xd8a3f0b6c2917e45 (field) :Void;
 
 # Bookclerk-as-IdP relying-party template. Plugins declare callback path and
 # client id; the host materializes `oidc_clients` rows and remains the AS.
@@ -5927,9 +5937,9 @@ struct ObservabilityBatch {
   temporality @6 :MetricsTemporality;
   # Time of the batch's oldest record (a log's time, a span's start, a
   # data point's time), in nanoseconds since the Unix epoch.
-  firstTimeUnixNano @7 :UInt64;
+  firstTimeUnixNano @7 :UInt64 $exact;
   # Time of the batch's newest record, in nanoseconds since the Unix epoch.
-  lastTimeUnixNano @8 :UInt64;
+  lastTimeUnixNano @8 :UInt64 $exact;
 }
 
 # Some records of a batch were refused for good (OTLP partial success).
@@ -5985,10 +5995,10 @@ struct ObservabilityQuery {
   sql @0 :Text;
   # Oldest record time the query reads, in nanoseconds since the Unix
   # epoch; the store skips files wholly older.
-  startTimeUnixNano @1 :UInt64;
+  startTimeUnixNano @1 :UInt64 $exact;
   # Record time the query reads up to (exclusive), in nanoseconds since the
   # Unix epoch; the store skips files wholly newer.
-  endTimeUnixNano @2 :UInt64;
+  endTimeUnixNano @2 :UInt64 $exact;
   # Most rows to answer, 1 to `maxObservabilityQueryRows`.
   maxRows @3 :UInt32;
   # Rows other nodes' stores hold in memory (`hotRows` answers), read as
@@ -5998,6 +6008,13 @@ struct ObservabilityQuery {
   # (other stores' page-outs in flight); at most
   # `maxObservabilityQuerySkipKeys`.
   skipKeys @5 :List(Text);
+  # Files other nodes' stores wrote for this query instead of handing their
+  # rows over (`ObservabilityHotReply.pagedOutFiles`), spelled as there; at
+  # most `maxObservabilityQueryPagedOutKeys`. The store reads them after
+  # everything else and leaves out those that pass what one query may read,
+  # naming them in `ObservabilityRows.omittedKeys`, rather than refuse the
+  # query as it does for any other file.
+  pagedOutKeys @6 :List(Text);
 }
 
 # What `ObservabilityDestination.hotRows` asks a local store for.
@@ -6005,10 +6022,10 @@ struct ObservabilityHotRequest {
   # Table names (`logs`, `spans`, `metrics`) whose rows to hand over.
   tables @0 :List(Text);
   # Oldest record time wanted, in nanoseconds since the Unix epoch.
-  startTimeUnixNano @1 :UInt64;
+  startTimeUnixNano @1 :UInt64 $exact;
   # Record time wanted up to (exclusive), in nanoseconds since the Unix
   # epoch; 0 for no end.
-  endTimeUnixNano @2 :UInt64;
+  endTimeUnixNano @2 :UInt64 $exact;
   # Most bytes the answer may carry, Parquet and `skipKeys` together, at
   # most `maxObservabilityHotRowsBytes`.
   maxBytes @3 :UInt32;
@@ -6040,12 +6057,25 @@ struct ObservabilityHotReply {
     # The rows in memory.
     rows @0 :ObservabilityHotRows;
     # The rows did not fit `maxBytes`, so the store wrote them to its
-    # files, where the asking store reads them.
+    # files, where the asking store reads them like any other file. A store
+    # that can name those files answers `pagedOutFiles` instead.
     pagedOut @1 :Void;
     # Why the store could not answer (`unsupported` for a destination that
     # is not a store).
     err @2 :PluginError;
+    # As `pagedOut`, with the files named, so the asking store can leave
+    # them out when they pass what its query may read.
+    pagedOutFiles @3 :ObservabilityPagedOutFiles;
   }
+}
+
+# The files a store wrote its rows to for one query.
+struct ObservabilityPagedOutFiles {
+  # Their keys, at most `maxObservabilityHotSkipKeys`, each 1 to 1,024
+  # visible ASCII bytes (no space, quote or backslash), and together at
+  # most `maxBytes`. An `observabilityHotRowsAfter` mark names every
+  # unmerged file its writer wrote from a sequence number on.
+  keys @0 :List(Text);
 }
 
 # The rows a query answered.
@@ -6059,6 +6089,10 @@ struct ObservabilityRows {
   # Whether rows were left out (more matched than `maxRows`, or the rows
   # did not fit `maxObservabilityQueryReplyBytes`).
   truncated @2 :Bool;
+  # The entries of `ObservabilityQuery.pagedOutKeys` whose files the store
+  # left out, wholly or in part, because the query would have read too
+  # much; the host names the nodes that wrote them partial.
+  omittedKeys @3 :List(Text);
 }
 
 # What a query answered.

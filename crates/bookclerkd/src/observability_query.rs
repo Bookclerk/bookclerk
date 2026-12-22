@@ -7,6 +7,7 @@
 //! paths.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -22,7 +23,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::AppState;
 use crate::http_error::ErrorMessage;
-use crate::observability_fanout::{tables_named, FanOut, PartialNode, FAN_OUT_DEADLINE};
+use crate::observability_fanout::{tables_named, FanOut, PartialNode};
+use bookclerkd_core::route_budgets::{QUERY_HANDLER_DEADLINE, STORE_CALL, TRACE_HANDLER_DEADLINE};
+use tokio::time::Instant;
 
 /// Rows a query answers when the request names no `max_rows`.
 const DEFAULT_MAX_ROWS: u32 = 1_000;
@@ -127,7 +130,8 @@ pub(crate) struct ObservabilityQueryResponse {
     answer: QueryAnswer,
     /// Other nodes whose last minutes (the rows their stores had not yet
     /// written to files) the answer lacks: they did not answer in time,
-    /// could not, or run another Bookclerk version. Node `*` means the
+    /// could not, run another Bookclerk version, or hold more than one
+    /// query may read. Node `*` means the
     /// other replicas could not be listed, so none was asked. Empty when
     /// every eligible node's contribution was available.
     partial: Vec<PartialNode>,
@@ -216,12 +220,44 @@ fn range(
     Ok((start, end))
 }
 
-/// The store to ask (the one named, or the first by name): its name, its
-/// plugin instance id and the integration that runs it here.
+/// The answer when the store, or the look for it, outlasted the request's
+/// deadline.
+fn too_slow() -> Response {
+    error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "the observability store did not answer in time; try again or narrow the query",
+    )
+}
+
+/// The instant `after` from now: a request's deadline.
+fn deadline(after: Duration) -> Instant {
+    let now = Instant::now();
+    now.checked_add(after).unwrap_or(now)
+}
+
+/// `until`, less `reserved` for what comes after.
+fn before(until: Instant, reserved: Duration) -> Instant {
+    until.checked_sub(reserved).unwrap_or(until)
+}
+
+/// A store found for a request: its name, its plugin instance id and the
+/// integration that runs it here.
+type FoundStore = (String, String, Arc<dyn bookclerk_integrations::Integration>);
+
+/// The store to ask (the one named, or the first by name), looked up by
+/// `until`.
 async fn find_store(
     state: &AppState,
     name: Option<&str>,
-) -> Result<(String, String, Arc<dyn bookclerk_integrations::Integration>), Response> {
+    until: Instant,
+) -> Result<FoundStore, Response> {
+    tokio::time::timeout_at(until, look_up_store(state, name))
+        .await
+        .unwrap_or_else(|_| Err(too_slow()))
+}
+
+/// [`find_store`], without a deadline.
+async fn look_up_store(state: &AppState, name: Option<&str>) -> Result<FoundStore, Response> {
     let library = state.library_snapshot().await;
     let running = crate::observability::running_destinations(state, &library)
         .await
@@ -261,13 +297,13 @@ async fn find_store(
 }
 
 /// Asks the store's other replicas for their rows in memory of `tables`
-/// in `[start, end)`.
+/// in `[start, end)`, for a request that must be done by `until`.
 async fn fan_out(
     state: &AppState,
     instance: &str,
     tables: Vec<String>,
-    start: u64,
-    end: u64,
+    (start, end): (u64, u64),
+    until: Instant,
 ) -> FanOut {
     if tables.is_empty() {
         return FanOut::default();
@@ -281,52 +317,74 @@ async fn fan_out(
             end_time_unix_nano: end,
             max_bytes: 0,
         },
-        FAN_OUT_DEADLINE,
+        until,
     )
     .await
 }
 
-/// Sends one query to `integration` and checks its answer.
+/// Sends one query to `integration` and waits for its answer until
+/// `until`, the wait for its session included.
+///
+/// # Returns
+///
+/// The rows, or the store's own refusal.
+///
+/// # Errors
+///
+/// The response when the store could not be asked or did not answer.
 async fn ask(
     integration: &Arc<dyn bookclerk_integrations::Integration>,
     request: ObservabilityQuery,
-) -> Result<QueryAnswer, Response> {
-    match integration.observability_query(request).await {
-        Ok(Ok(rows)) => Ok(rows.into()),
-        Ok(Err(err)) => Err(error(plugin_status(&err), err.message)),
-        Err(err) => Err(error(StatusCode::BAD_GATEWAY, err.to_string())),
-    }
+    until: Instant,
+) -> Result<Result<CheckedQueryRows, PluginError>, Response> {
+    tokio::time::timeout_at(until, integration.observability_query(request, until))
+        .await
+        .map_err(|_| too_slow())?
+        .map_err(|err| error(StatusCode::BAD_GATEWAY, err.to_string()))
 }
 
-/// Sends one query to `integration` with the other replicas' rows in
-/// `others`. When the store cannot read those rows (a replica on another
-/// store version, say), asks once more without them and names the nodes
-/// that sent them partial, so one replica cannot fail every query.
+/// Sends one query to `integration` with what the other replicas handed
+/// over in `others`. When the store cannot read their rows (a replica on
+/// another store version, say), asks once more without them and names the
+/// nodes that sent them partial, so one replica cannot fail every query.
+/// Nodes whose files the store left out are named too.
+///
+/// # Arguments
+///
+/// * `integration` - The store.
+/// * `request` - The query; what the replicas handed over is filled in.
+/// * `tables` - The tables it reads, whose rows it is sent.
+/// * `others` - What the replicas handed over.
+/// * `until` - When both tries must be done. The first leaves time for the
+///   second.
 async fn ask_with_others(
     integration: &Arc<dyn bookclerk_integrations::Integration>,
     mut request: ObservabilityQuery,
+    tables: &[String],
     others: &mut FanOut,
+    until: Instant,
 ) -> Result<QueryAnswer, Response> {
-    if request.extra_rows.is_empty() {
-        return ask(integration, request).await;
-    }
-    let refused = match integration.observability_query(request.clone()).await {
-        Ok(Err(err)) if err.message.starts_with(EXTRA_ROWS_REFUSED) => err.message,
-        Ok(Ok(rows)) => return Ok(rows.into()),
-        Ok(Err(err)) => return Err(error(plugin_status(&err), err.message)),
-        Err(err) => return Err(error(StatusCode::BAD_GATEWAY, err.to_string())),
+    let carries_rows = others.fill(&mut request, tables);
+    let first = if carries_rows {
+        match ask(integration, request.clone(), before(until, STORE_CALL)).await? {
+            Err(err) if err.message.starts_with(EXTRA_ROWS_REFUSED) => {
+                let reason = format!("the store could not read its rows: {}", err.message);
+                others.drop_rows(tables, &reason);
+                others.fill(&mut request, tables);
+                None
+            }
+            answer => Some(answer),
+        }
+    } else {
+        None
     };
-    for node in others.rows_from.drain(..) {
-        others.partial.push(PartialNode {
-            node,
-            reason: format!("the store could not read its rows: {refused}"),
-        });
-    }
-    others.extra_rows.clear();
-    others.skip_keys.clear();
-    request.extra_rows.clear();
-    request.skip_keys.clear();
-    ask(integration, request).await
+    let answer = match first {
+        Some(answer) => answer,
+        None => ask(integration, request, until).await?,
+    };
+    let rows = answer.map_err(|err| error(plugin_status(&err), err.message))?;
+    others.name_omitted(&rows.omitted_keys);
+    Ok(rows.into())
 }
 
 /// `POST /api/observability/query`.
@@ -346,6 +404,9 @@ pub(crate) async fn post_observability_query(
     State(state): State<Arc<AppState>>,
     Json(body): Json<ObservabilityQueryRequest>,
 ) -> Result<Json<ObservabilityQueryResponse>, Response> {
+    // One deadline from here on, inside the route's own, so what is slow
+    // takes time from what comes after rather than from the answer.
+    let until = deadline(QUERY_HANDLER_DEADLINE);
     let max_rows = body.max_rows.unwrap_or(DEFAULT_MAX_ROWS);
     if max_rows == 0 || max_rows > MAX_OBSERVABILITY_QUERY_ROWS {
         return Err(error(
@@ -358,8 +419,9 @@ pub(crate) async fn post_observability_query(
         body.end.as_deref(),
         DEFAULT_QUERY_HOURS,
     )?;
-    let (store, instance, integration) = find_store(&state, body.store.as_deref()).await?;
-    let mut others = fan_out(&state, &instance, tables_named(&body.sql), start, end).await;
+    let (store, instance, integration) = find_store(&state, body.store.as_deref(), until).await?;
+    let tables = tables_named(&body.sql);
+    let mut others = fan_out(&state, &instance, tables.clone(), (start, end), until).await;
     let answer = ask_with_others(
         &integration,
         ObservabilityQuery {
@@ -367,10 +429,11 @@ pub(crate) async fn post_observability_query(
             start_time_unix_nano: start,
             end_time_unix_nano: end,
             max_rows,
-            extra_rows: others.extra_rows.clone(),
-            skip_keys: others.skip_keys.clone(),
+            ..ObservabilityQuery::default()
         },
+        &tables,
         &mut others,
+        until,
     )
     .await?;
     Ok(Json(ObservabilityQueryResponse {
@@ -407,6 +470,7 @@ pub(crate) async fn get_observability_trace(
     Path(raw): Path<String>,
     Query(query): Query<TraceQuery>,
 ) -> Result<Json<TraceResponse>, Response> {
+    let until = deadline(TRACE_HANDLER_DEADLINE);
     let id = trace_id(&raw)
         .ok_or_else(|| error(StatusCode::BAD_REQUEST, "a trace id is 32 hex digits"))?;
     let (start, end) = range(
@@ -414,28 +478,43 @@ pub(crate) async fn get_observability_trace(
         query.end.as_deref(),
         DEFAULT_TRACE_HOURS,
     )?;
-    let (store, instance, integration) = find_store(&state, query.store.as_deref()).await?;
+    let (store, instance, integration) = find_store(&state, query.store.as_deref(), until).await?;
     let mut others = fan_out(
         &state,
         &instance,
         vec!["spans".into(), "logs".into()],
-        start,
-        end,
+        (start, end),
+        until,
     )
     .await;
-    let request = |sql: String, others: &FanOut| ObservabilityQuery {
+    let request = |sql: String| ObservabilityQuery {
         sql,
         start_time_unix_nano: start,
         end_time_unix_nano: end,
         max_rows: TRACE_ROWS,
-        extra_rows: others.extra_rows.clone(),
-        skip_keys: others.skip_keys.clone(),
+        ..ObservabilityQuery::default()
     };
     // `id` is hex digits only, so it is safe inside the literal.
     let spans_sql = format!("SELECT * FROM spans WHERE trace_id = '{id}' ORDER BY start_time");
-    let spans = ask_with_others(&integration, request(spans_sql, &others), &mut others).await?;
+    // The logs still need up to two calls after the spans.
+    let spans_until = before(until, STORE_CALL.saturating_mul(2));
+    let spans = ask_with_others(
+        &integration,
+        request(spans_sql),
+        &["spans".into()],
+        &mut others,
+        spans_until,
+    )
+    .await?;
     let logs_sql = format!("SELECT * FROM logs WHERE trace_id = '{id}' ORDER BY time");
-    let logs = ask_with_others(&integration, request(logs_sql, &others), &mut others).await?;
+    let logs = ask_with_others(
+        &integration,
+        request(logs_sql),
+        &["logs".into()],
+        &mut others,
+        until,
+    )
+    .await?;
     Ok(Json(TraceResponse {
         store,
         spans,
@@ -447,6 +526,7 @@ pub(crate) async fn get_observability_trace(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::observability_fanout::Contribution;
     use http_body_util::BodyExt;
     use serde_json::json;
 
@@ -518,6 +598,7 @@ pub(crate) mod tests {
                 QueryCell::Text("x".into()),
             ]],
             truncated: true,
+            omitted_keys: vec![],
         });
         assert_eq!(
             serde_json::to_value(&answer).unwrap(),
@@ -534,6 +615,8 @@ pub(crate) mod tests {
         reply: Result<CheckedQueryRows, PluginError>,
         /// The SQL of every query.
         pub(crate) asked: std::sync::Mutex<Vec<ObservabilityQuery>>,
+        /// How long it takes to answer a query.
+        takes: Duration,
         /// The answer to every `hotRows` ask.
         pub(crate) hot: std::sync::Mutex<
             Option<Result<bookclerk_plugin_abi::observability::CheckedHotRows, PluginError>>,
@@ -564,14 +647,14 @@ pub(crate) mod tests {
         async fn observability_query(
             &self,
             request: ObservabilityQuery,
+            until: Instant,
         ) -> bookclerk_integrations::Result<Result<CheckedQueryRows, PluginError>> {
-            // Rows named `unreadable` stand for another replica's rows this
+            // Rows with no bytes stand for another replica's rows this
             // store cannot decode.
-            let unreadable = request
-                .extra_rows
-                .iter()
-                .any(|table| table.table == "unreadable");
+            let unreadable = request.extra_rows.iter().any(|t| t.parquet.is_empty());
             self.asked.lock().unwrap().push(request);
+            assert!(until > Instant::now(), "asked past the deadline");
+            tokio::time::sleep(self.takes).await;
             if unreadable {
                 return Ok(Err(PluginError::invalid_params(format!(
                     "{EXTRA_ROWS_REFUSED}: not this store's columns"
@@ -583,6 +666,7 @@ pub(crate) mod tests {
         async fn observability_hot_rows(
             &self,
             _request: ObservabilityHotRequest,
+            _until: Instant,
         ) -> bookclerk_integrations::Result<
             Result<bookclerk_plugin_abi::observability::CheckedHotRows, PluginError>,
         > {
@@ -654,52 +738,137 @@ pub(crate) mod tests {
             instance: instance.id.as_str().to_string(),
             reply,
             asked: std::sync::Mutex::new(Vec::new()),
+            takes: Duration::ZERO,
             hot: std::sync::Mutex::new(None),
         });
         state.integrations.write().await.register(fake.clone());
         fake
     }
 
-    #[tokio::test]
-    async fn unreadable_rows_from_a_replica_name_it_partial() {
-        let rows = CheckedQueryRows {
-            columns: vec!["n".into()],
-            rows: vec![vec![QueryCell::Number(1.into())]],
-            truncated: false,
-        };
-        let fake = Arc::new(FakeStore {
+    /// A store that answers one row and takes `takes` for each query.
+    fn slow_store(takes: Duration, omitted_keys: Vec<String>) -> Arc<FakeStore> {
+        Arc::new(FakeStore {
             instance: "i".into(),
-            reply: Ok(rows),
+            reply: Ok(CheckedQueryRows {
+                columns: vec!["n".into()],
+                rows: vec![vec![QueryCell::Number(1.into())]],
+                truncated: false,
+                omitted_keys,
+            }),
             asked: std::sync::Mutex::new(Vec::new()),
+            takes,
             hot: std::sync::Mutex::new(None),
-        });
-        let integration: Arc<dyn bookclerk_integrations::Integration> = fake.clone();
-        let mut others = FanOut {
-            extra_rows: vec![bookclerk_plugin_abi::ObservabilityHotTable {
-                table: "unreadable".into(),
+        })
+    }
+
+    /// What `node` handed over: rows of `table` the fake store refuses.
+    fn unreadable(node: &str, table: &str) -> Contribution {
+        Contribution {
+            node: node.into(),
+            tables: vec![bookclerk_plugin_abi::ObservabilityHotTable {
+                table: table.into(),
                 parquet: Vec::new(),
             }],
-            skip_keys: vec!["after:0000000000000002-1".into()],
+            skip_keys: vec![format!("after:{node}-1")],
+            paged_out_keys: vec![],
+        }
+    }
+
+    #[tokio::test]
+    async fn unreadable_rows_from_a_replica_name_it_partial() {
+        let fake = slow_store(Duration::ZERO, vec!["after:0c-1".into()]);
+        let integration: Arc<dyn bookclerk_integrations::Integration> = fake.clone();
+        let mut others = FanOut {
+            contributions: vec![
+                unreadable("node-b", "logs"),
+                unreadable("node-s", "spans"),
+                Contribution {
+                    node: "node-c".into(),
+                    paged_out_keys: vec!["after:0c-1".into()],
+                    ..Contribution::default()
+                },
+            ],
             partial: Vec::new(),
-            rows_from: vec!["node-b".into()],
         };
         let request = ObservabilityQuery {
             sql: "SELECT 1".into(),
             max_rows: 1,
-            extra_rows: others.extra_rows.clone(),
-            skip_keys: others.skip_keys.clone(),
             ..ObservabilityQuery::default()
         };
-        let answer = ask_with_others(&integration, request, &mut others)
+        let until = deadline(QUERY_HANDLER_DEADLINE);
+        let answer = ask_with_others(&integration, request, &["logs".into()], &mut others, until)
             .await
             .expect("answered without the rows");
         assert_eq!(answer.rows.len(), 1);
         let asked = fake.asked.lock().unwrap();
         assert_eq!(asked.len(), 2);
-        assert!(asked[1].extra_rows.is_empty() && asked[1].skip_keys.is_empty());
-        assert_eq!(others.partial.len(), 1);
-        assert_eq!(others.partial[0].node, "node-b");
-        assert!(others.extra_rows.is_empty() && others.rows_from.is_empty());
+        assert_eq!(asked[0].extra_rows.len(), 1, "only the query's own table");
+        assert!(asked[1].extra_rows.is_empty());
+        assert_eq!(asked[1].skip_keys, ["after:node-s-1"]);
+        assert_eq!(asked[1].paged_out_keys, ["after:0c-1"]);
+        let partial: Vec<&str> = others.partial.iter().map(|p| p.node.as_str()).collect();
+        assert_eq!(partial, ["node-b", "node-c"], "node-s sent only spans");
+    }
+
+    /// Serves the query route the way the daemon does, over `store`: its
+    /// API deadline outside, and inside a handler that has already spent
+    /// `spent` on finding the store and asking the other nodes.
+    async fn through_the_middleware(store: Arc<FakeStore>, spent: Duration) -> Response {
+        use tower::ServiceExt as _;
+        let handler = move || {
+            let store: Arc<dyn bookclerk_integrations::Integration> = store.clone();
+            async move {
+                let until = deadline(QUERY_HANDLER_DEADLINE);
+                tokio::time::sleep(spent).await;
+                let mut others = FanOut {
+                    contributions: vec![unreadable("node-b", "logs")],
+                    partial: Vec::new(),
+                };
+                let request = ObservabilityQuery::default();
+                ask_with_others(&store, request, &["logs".into()], &mut others, until)
+                    .await
+                    .map(|answer| Json((answer, others.partial)))
+            }
+        };
+        axum::Router::new()
+            .route("/api/observability/query", axum::routing::post(handler))
+            .layer(axum::middleware::from_fn(
+                bookclerkd_core::api::api_timeout_middleware,
+            ))
+            .oneshot(
+                axum::http::Request::post("/api/observability/query")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_late_refusal_still_leaves_time_for_the_answer_without_it() {
+        // Finding the store and the fan-out took nearly all they may, and
+        // the store takes nearly a whole call to refuse the rows and as
+        // long again to answer without them.
+        let store = slow_store(Duration::from_millis(29_500), vec![]);
+        let spent = Duration::from_millis(12_900);
+        let started = Instant::now();
+        let (status, body) = body_of(through_the_middleware(store.clone(), spent).await).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(started.elapsed() > Duration::from_secs(70));
+        assert_eq!(store.asked.lock().unwrap().len(), 2);
+        assert_eq!(body[1][0]["node"], "node-b");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_store_that_never_answers_is_an_error_not_a_timeout() {
+        let store = slow_store(Duration::from_secs(3_600), vec![]);
+        let response = through_the_middleware(store, Duration::ZERO).await;
+        let (status, body) = body_of(response).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(
+            body["error"].as_str().unwrap().contains("in time"),
+            "{body}"
+        );
     }
 
     #[tokio::test]
@@ -710,6 +879,7 @@ pub(crate) mod tests {
             columns: vec!["n".into()],
             rows: vec![vec![QueryCell::Number(1.into())]],
             truncated: false,
+            omitted_keys: vec![],
         };
         let second = run_store(&state, &library, "zz", Ok(rows.clone())).await;
         let first = run_store(&state, &library, "aa", Ok(rows)).await;
