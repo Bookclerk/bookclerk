@@ -55,7 +55,7 @@ export interface Product {
   episode?: string;
   /** The genre line (`Fantasy, Science Fiction`). */
   genre?: string;
-  /** The running time as the app shows it (`10 hrs 30 mins`). */
+  /** The running time in hours, minutes and seconds (`4:29:11`). */
   runningTime?: string;
   /** When the account bought it (unix seconds or a date). */
   purchasedDate?: string;
