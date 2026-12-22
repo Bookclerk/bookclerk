@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
-use bookclerk_archive::{ExtractReport, Limits, RefusalReason};
+use bookclerk_archive::{ExtractReport, Limits, RefusalReason, StopReason};
 use bookclerk_plugin_abi::{FetchedFileRole, PlainFetch as WireFetch};
 use bookclerk_source::{PlainAudioPart, SourceFetch};
 
@@ -19,6 +19,10 @@ use bookclerk_source::{PlainAudioPart, SourceFetch};
 const AUDIO_EXTENSIONS: &[&str] = &[
     "mp3", "m4a", "m4b", "aac", "flac", "ogg", "opus", "wav", "wma", "mka", "mkv", "webm",
 ];
+
+/// Room beside an archive's own size its expansion is first given, in
+/// bytes: audio hardly compresses, so most archives need no more.
+const EXPANSION_SLACK_BYTES: u64 = 16 * 1024 * 1024;
 
 /// One `archive` file of a reply, waiting to be expanded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,38 +89,65 @@ pub(crate) struct ArchiveJob {
 ///
 /// * `fetch` - The host fetch mapped from the reply (archives left out).
 /// * `jobs` - The reply's archives, in list order.
-/// * `budget` - Most bytes all the expansions may write together, when the
-///   fetch is bounded.
+/// * `room` - Reserves room for this many bytes of all the expansions
+///   together, or as much as there is, and answers the bytes they may write
+///   (`None` when the fetch is not bounded). It is asked for about an
+///   archive's own size, and for twice as much each time a walk runs out,
+///   so an expansion does not hold room other acquires could use.
 /// * `extract` - Runs one walk and returns its checked report: the confined
 ///   worker in production.
 ///
 /// # Errors
 ///
-/// Returns a message when a folder cannot be emptied, the walk fails or
+/// Returns a message when the room cannot be reserved, a folder cannot be
+/// emptied, the walk fails or
 /// stops early, an audio entry was refused (so the book would miss a part),
 /// or an archive holds no audio entry.
-pub(crate) async fn expand_archives<F, Fut>(
+pub(crate) async fn expand_archives<R, RoomFut, F, Fut>(
     fetch: &mut SourceFetch,
     jobs: Vec<ArchiveJob>,
-    budget: Option<u64>,
+    mut room: R,
     mut extract: F,
 ) -> Result<(), String>
 where
+    R: FnMut(u64) -> RoomFut,
+    RoomFut: std::future::Future<Output = Result<Option<u64>, String>>,
     F: FnMut(PathBuf, PathBuf, Limits) -> Fut,
     Fut: std::future::Future<Output = Result<ExtractReport, String>>,
 {
-    let mut left = budget;
+    // Bytes the archives before this one were expanded to.
+    let mut used = 0u64;
     let only_archives = fetch.parts.is_empty() && fetch.m4b_path.is_none();
     let mut expanded = Vec::with_capacity(jobs.len());
     for job in jobs {
-        empty_dir(&job.output_dir).map_err(|err| format!("archive `{}`: {err}", job.key))?;
-        let limits = match left {
-            Some(bytes) => Limits::UPLOAD_DEFAULTS.with_total_at_most(bytes),
-            None => Limits::UPLOAD_DEFAULTS,
+        let failed = |err: &dyn std::fmt::Display| format!("archive `{}`: {err}", job.key);
+        let size = std::fs::metadata(&job.input)
+            .map_err(|err| failed(&err))?
+            .len();
+        let mut wanted = size.saturating_add(EXPANSION_SLACK_BYTES);
+        let mut had = None;
+        let report = loop {
+            empty_dir(&job.output_dir).map_err(|err| failed(&err))?;
+            let left = room(used.saturating_add(wanted))
+                .await
+                .map_err(|err| failed(&err))?
+                .map(|total| total.saturating_sub(used));
+            let limits = match left {
+                Some(bytes) => Limits::UPLOAD_DEFAULTS.with_total_at_most(bytes),
+                None => Limits::UPLOAD_DEFAULTS,
+            };
+            let report = extract(job.input.clone(), job.output_dir.clone(), limits)
+                .await
+                .map_err(|err| failed(&err))?;
+            // Walked again only while more room was given than last time.
+            let grew = limits.max_total_bytes < Limits::UPLOAD_DEFAULTS.max_total_bytes
+                && had.is_none_or(|had| limits.max_total_bytes > had);
+            if report.stopped != Some(StopReason::TotalExceeded) || !grew {
+                break report;
+            }
+            had = Some(limits.max_total_bytes);
+            wanted = wanted.max(limits.max_total_bytes).saturating_mul(2);
         };
-        let report = extract(job.input.clone(), job.output_dir.clone(), limits)
-            .await
-            .map_err(|err| format!("archive `{}`: {err}", job.key))?;
         if let Some(reason) = report.stopped {
             return Err(format!(
                 "archive `{}` could not be expanded: {reason:?}",
@@ -137,7 +168,7 @@ where
             .written
             .iter()
             .fold(0u64, |total, entry| total.saturating_add(entry.bytes));
-        left = left.map(|bytes| bytes.saturating_sub(written));
+        used = used.saturating_add(written);
         let parts = audio_parts(&report, &job.output_dir);
         if parts.is_empty() {
             return Err(format!("archive `{}` holds no audio", job.key));
@@ -244,6 +275,62 @@ mod tests {
         Ok(report)
     }
 
+    /// No bound.
+    async fn unbounded(_bytes: u64) -> Result<Option<u64>, String> {
+        Ok(None)
+    }
+
+    /// At most `most` bytes, whatever is asked for.
+    fn room_of(most: u64) -> impl FnMut(u64) -> std::future::Ready<Result<Option<u64>, String>> {
+        move |bytes| std::future::ready(Ok(Some(bytes.min(most))))
+    }
+
+    /// An archive that expands past its own size is walked again with
+    /// twice the room, never asking for more than that.
+    #[tokio::test]
+    async fn a_well_compressed_archive_asks_for_more_room() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip = dir.path().join("zip");
+        std::fs::write(&zip, b"0123456789").unwrap();
+        let start = 10 + EXPANSION_SLACK_BYTES;
+        let asked = std::cell::RefCell::new(Vec::new());
+        let expand = |most: u64| {
+            let (asked, zip, out) = (&asked, zip.clone(), dir.path().join("zip.unpacked"));
+            async move {
+                let job = ArchiveJob {
+                    key: "zip".into(),
+                    parts_before: 0,
+                    input: zip,
+                    output_dir: out,
+                };
+                expand_archives(
+                    &mut fetch_with(&[]),
+                    vec![job],
+                    |bytes| {
+                        asked.borrow_mut().push(bytes);
+                        std::future::ready(Ok(Some(bytes.min(most))))
+                    },
+                    // Needs three times the first room.
+                    |_, _, limits: Limits| async move {
+                        let mut report = ExtractReport::new(bookclerk_archive::ArchiveFormat::Zip);
+                        if limits.max_total_bytes < 3 * start {
+                            report.stopped = Some(StopReason::TotalExceeded);
+                        }
+                        Ok(report)
+                    },
+                )
+                .await
+                .unwrap_err()
+            }
+        };
+        // The walk that fits ends the loop (this report lists no audio).
+        assert!(expand(u64::MAX).await.contains("holds no audio"));
+        assert_eq!(asked.take(), [start, 2 * start, 4 * start]);
+        // With no more room given it is not walked for ever.
+        assert!(expand(2 * start).await.contains("could not be expanded"));
+        assert_eq!(asked.take(), [start, 2 * start, 4 * start]);
+    }
+
     fn fetch_with(parts: &[&str]) -> SourceFetch {
         SourceFetch {
             parts: parts
@@ -344,7 +431,7 @@ mod tests {
                 output_dir: dir.path().join("zip-2.unpacked"),
             },
         ];
-        expand_archives(&mut fetch, jobs, None, in_process)
+        expand_archives(&mut fetch, jobs, unbounded, in_process)
             .await
             .unwrap();
         let names: Vec<_> = fetch
@@ -372,15 +459,20 @@ mod tests {
             input,
             output_dir: dir.path().join("zip.unpacked"),
         };
-        let err = expand_archives(&mut fetch_with(&[]), vec![job(text)], None, in_process)
+        let err = expand_archives(&mut fetch_with(&[]), vec![job(text)], unbounded, in_process)
             .await
             .unwrap_err();
         assert!(err.contains("holds no audio"), "{err}");
 
         let big = write_zip(dir.path(), "big", &[("01.mp3", &[7u8; 4096])]);
-        let err = expand_archives(&mut fetch_with(&[]), vec![job(big)], Some(100), in_process)
-            .await
-            .unwrap_err();
+        let err = expand_archives(
+            &mut fetch_with(&[]),
+            vec![job(big)],
+            room_of(100),
+            in_process,
+        )
+        .await
+        .unwrap_err();
         assert!(err.contains("could not be expanded"), "{err}");
     }
 
@@ -408,7 +500,7 @@ mod tests {
         let err = expand_archives(
             &mut fetch_with(&[]),
             vec![job()],
-            None,
+            unbounded,
             refusing(&[("02.MP3", RefusalReason::Corrupt)]),
         )
         .await
@@ -422,7 +514,7 @@ mod tests {
         expand_archives(
             &mut fetch,
             vec![job()],
-            None,
+            unbounded,
             refusing(&[
                 ("__MACOSX/._02.mp3", RefusalReason::SystemFile),
                 ("notes.txt", RefusalReason::Corrupt),
@@ -448,7 +540,7 @@ mod tests {
             output_dir: dir.path().join(format!("{key}.unpacked")),
         };
         let mut fetch = fetch_with(&[]);
-        expand_archives(&mut fetch, vec![job("zip")], None, in_process)
+        expand_archives(&mut fetch, vec![job("zip")], unbounded, in_process)
             .await
             .unwrap();
         assert!(fetch.parts.is_empty());
@@ -457,7 +549,7 @@ mod tests {
 
         // Beside other parts it stays a part.
         let mut fetch = fetch_with(&["a.mp3"]);
-        expand_archives(&mut fetch, vec![job("zip-2")], None, in_process)
+        expand_archives(&mut fetch, vec![job("zip-2")], unbounded, in_process)
             .await
             .unwrap();
         assert_eq!(fetch.parts.len(), 2);
@@ -478,7 +570,7 @@ mod tests {
             input: zip,
             output_dir: out.clone(),
         };
-        expand_archives(&mut fetch, vec![job], None, in_process)
+        expand_archives(&mut fetch, vec![job], unbounded, in_process)
             .await
             .unwrap();
         assert_eq!(fetch.parts.len(), 1);

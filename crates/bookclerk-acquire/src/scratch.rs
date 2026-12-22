@@ -142,6 +142,45 @@ pub async fn reserve_scratch(
     Err(unknown(err))
 }
 
+/// Reserves `bytes` for the folder `path` where the files of a branch's
+/// offer `owner` wait for their take, leaving the work under way room to
+/// finish.
+///
+/// An acquire holds more than its download while it packages, and waiting
+/// files can hold their room for as long as a slow branch uploads. So an
+/// offer is granted only while everything together stays within half the
+/// quota, or when nothing else reserves any of it: one copy larger than that
+/// half can still be taken by itself.
+///
+/// # Arguments
+///
+/// As [`reserve_scratch`].
+///
+/// # Errors
+///
+/// As [`reserve_scratch`]; [`ScratchDenied::Full`] also when the offer would
+/// leave the work under way too little.
+pub async fn reserve_offer_scratch(
+    library: &LibraryStore,
+    cache_dir: &Path,
+    owner: &str,
+    path: &Path,
+    bytes: u64,
+    quota: u64,
+) -> Result<(), ScratchDenied> {
+    let used = used_beside(library, cache_dir, owner, path)
+        .await
+        .map_err(|err| ScratchDenied::Unknown(err.to_string()))?;
+    let limit = (quota / 2).saturating_sub(used.others());
+    if used.reserved > 0 && bytes > limit {
+        return Err(ScratchDenied::Full {
+            limit,
+            needed: bytes,
+        });
+    }
+    reserve_scratch(library, cache_dir, owner, path, bytes, quota).await
+}
+
 /// Moves the reservation of files that are about to be moved from folder
 /// `from` into folder `to`.
 ///
@@ -382,7 +421,7 @@ impl ScratchBudget for ScratchLease {
         Ok(())
     }
 
-    async fn cover_rest(&self) -> Result<u64, ScratchDenied> {
+    async fn cover_up_to(&self, bytes: u64) -> Result<u64, ScratchDenied> {
         let mut granted = self.granted.lock().await;
         let have = match *granted {
             Granted::Open(have) => have,
@@ -390,7 +429,10 @@ impl ScratchBudget for ScratchLease {
                 return Err(ScratchDenied::Unknown("the acquire ended".into()));
             }
         };
-        let limit = self.limit().await?.max(have);
+        if bytes <= have {
+            return Ok(have);
+        }
+        let limit = self.limit().await?.min(bytes).max(have);
         match self.reserve(limit).await {
             Ok(()) => {
                 *granted = Granted::Open(limit);
@@ -455,17 +497,24 @@ mod tests {
                 needed: left + 1
             })
         );
-        assert_eq!(b.cover_rest().await, Ok(left));
+        assert_eq!(b.cover_up_to(u64::MAX).await, Ok(left));
 
         // What one gives back, the other can take.
         a.settle().await;
-        assert_eq!(b.cover_rest().await, Ok(quota));
+        assert_eq!(b.cover_up_to(left + 1).await, Ok(left + 1));
+        assert_eq!(b.cover_up_to(1).await, Ok(left + 1), "never given back");
+        assert_eq!(
+            reserved(&library).await,
+            left + 1,
+            "nothing past what was asked for"
+        );
+        assert_eq!(b.cover_up_to(u64::MAX).await, Ok(quota));
         a.cover(1).await.unwrap_err();
         b.close().await;
         assert_eq!(reserved(&library).await, 0);
         assert!(matches!(b.cover(1).await, Err(ScratchDenied::Unknown(_))));
         assert!(matches!(
-            b.cover_rest().await,
+            b.cover_up_to(1).await,
             Err(ScratchDenied::Unknown(_))
         ));
         b.settle().await;
@@ -498,6 +547,36 @@ mod tests {
         release_scratch(&library, &id, &kept).await;
         reserve(71).await.unwrap_err();
         assert_eq!(reserved(&library).await, 70, "a refusal changes nothing");
+    }
+
+    #[tokio::test]
+    async fn an_offer_leaves_room_for_the_work_under_way() {
+        let library = test_store().await;
+        let id = job_id(&library).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let (one, two) = (tmp.path().join("offers/1"), tmp.path().join("offers/2"));
+        let offer = |owner: &'static str, path: PathBuf, bytes| {
+            let (library, cache_dir) = (library.clone(), tmp.path().to_path_buf());
+            async move { reserve_offer_scratch(&library, &cache_dir, owner, &path, bytes, 100).await }
+        };
+        // By itself a copy may be as large as the quota.
+        offer("one", one.clone(), 100).await.unwrap();
+        release_scratch(&library, "one", &one).await;
+
+        // Beside other work, all of it stays within half.
+        offer("one", one.clone(), 30).await.unwrap();
+        assert_eq!(
+            offer("two", two.clone(), 21).await,
+            Err(ScratchDenied::Full {
+                limit: 20,
+                needed: 21
+            })
+        );
+        offer("two", two.clone(), 20).await.unwrap();
+        // An acquire still gets the other half.
+        reserve_scratch(&library, tmp.path(), &id, Path::new("/work"), 50, 100)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -540,11 +619,11 @@ mod tests {
                 needed: 81
             })
         );
-        assert_eq!(lease.cover_rest().await, Ok(80));
+        assert_eq!(lease.cover_up_to(u64::MAX).await, Ok(80));
         assert!(format!("{lease:?}").contains("quota: 100"));
         lease.close().await;
         assert_eq!(reserved(&library).await, 0);
         let outside = ScratchLease::new(&library, tmp.path(), None, tmp.path(), 100);
-        assert_eq!(outside.cover_rest().await, Ok(70));
+        assert_eq!(outside.cover_up_to(u64::MAX).await, Ok(70));
     }
 }

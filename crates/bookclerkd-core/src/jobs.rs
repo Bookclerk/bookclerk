@@ -697,6 +697,9 @@ pub enum TakeRefused {
     /// it reached a destination: the title fails on the branch, to be
     /// retried by a later job.
     NotTaken,
+    /// Other work holds the scratch room the acquire needed: nothing was
+    /// written, and the copy can be taken once that work is done.
+    NoRoom,
     /// The acquire failed after it wrote the copy and marked the title
     /// acquired: the branch must not upload it, and its next attempt finds
     /// the edition acquired.
@@ -722,6 +725,7 @@ impl TakeRefused {
             Self::UnknownTitle => "unknown_title",
             Self::NoDestination => "no_destination",
             Self::NotTaken => "copy_not_taken",
+            Self::NoRoom => "staging_full",
             Self::Failed => "take_failed",
             Self::EditionAcquired => "edition_acquired",
             Self::FenceLost => "fence_lost",

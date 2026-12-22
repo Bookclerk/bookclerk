@@ -971,8 +971,10 @@ destination as it was delivered.
    `jobs.temp_quota_bytes` is answered `copy_too_large` before anything is
    kept aside, since its acquire could never hold it, and the title fails
    on the host. A granted copy reserves its size in that quota, which it
-   shares with every acquire running there. When the other work leaves too
-   little room, the offer is answered `staging_full`: the host offers the
+   shares with every acquire running there. An acquire needs more than its
+   download while it packages, so an offer is granted only while everything
+   together stays within half the quota, or when nothing else holds any of
+   it. Otherwise the offer is answered `staging_full`: the host offers the
    title again every 15 seconds for up to 10 minutes, and then the title
    fails, to be retried by a later job.
 2. **Send.** The host sends each file to the
@@ -986,7 +988,8 @@ destination as it was delivered.
    2 seconds until the answer is `200 committed` (the title is acquired)
    or `422 refused` with `copy_not_taken`. That refusal means the
    library's acquire could not take the copy, and the title fails on the
-   host, to be retried by a later job. An output that splits by chapter
+   host, to be retried by a later job. When only scratch room was short,
+   the refusal is `staging_full` instead. An output that splits by chapter
    takes one MP3, Opus or FLAC file too: the acquire packages it into an
    M4B before it cuts it, as it does a store's file. If an earlier take of the
    same title (a superseded offer's) acquired it first, the commit is
@@ -995,7 +998,9 @@ destination as it was delivered.
    are deleted either way.
 
    The take moves the staged files into its acquire, with their reserved
-   room, so the copy is on the library's disk once. If the shared node
+   room, so the copy is on the library's disk once, also when the download
+   cache is on another filesystem. Offered files the acquire doesn't keep
+   are deleted then. If the shared node
    restarts after that, the commit is refused `files_missing` and a later
    job sends the title again. An acquire of an offered copy that isn't done
    after 6 hours is ended: it is answered `copy_not_taken`, and the title

@@ -106,6 +106,19 @@ pub trait LibraryCopy: Send + Sync {
     /// Returns an error when the library refuses or the transfer fails.
     async fn fetch_file(&self, index: usize, dest: &Path) -> Result<(), LibraryCopyError>;
 
+    /// Told which files (by index) the acquire is about to download, before
+    /// the first: it asks for no other. A copy whose files wait in this
+    /// install's scratch deletes the rest here, so they hold no room
+    /// nothing accounts for. Does nothing unless an implementation says so.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the rest cannot be let go; the acquire then
+    /// does not use the copy.
+    async fn only_wanted(&self, _indexes: &[usize]) -> Result<(), LibraryCopyError> {
+        Ok(())
+    }
+
     /// Called once the acquire holds the copy's files and before it stores
     /// any of them, so the implementation can record where the book comes
     /// from (a branch never shares a book back to the library it took it
@@ -536,6 +549,8 @@ pub(crate) async fn fetch_library_copy(
     if let Some(room) = room {
         room.cover_more(total).await?;
     }
+    let wanted: Vec<usize> = taken.iter().map(|file| file.index).collect();
+    copy.only_wanted(&wanted).await?;
     tokio::fs::create_dir_all(dir).await?;
 
     let mut fetch = PlainFetch {

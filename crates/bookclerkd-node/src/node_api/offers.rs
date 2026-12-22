@@ -71,7 +71,9 @@ pub fn staged_file(files_dir: &Path, upload_id: &str, index: usize) -> PathBuf {
 }
 
 /// Reserves the room of a granted offer's files in the scratch quota that
-/// acquires share (`jobs.temp_quota_bytes`), before any of them arrives.
+/// acquires share (`jobs.temp_quota_bytes`), before any of them arrives,
+/// leaving the work under way room to finish
+/// ([`bookclerk_acquire::reserve_offer_scratch`]).
 ///
 /// The reservation belongs to the upload and lasts until its files are
 /// deleted ([`discard_staged`]) or its take moves them into the acquire's
@@ -99,7 +101,7 @@ pub(super) async fn reserve_staging(
             cfg.jobs.temp_quota_bytes,
         )
     };
-    match bookclerk_acquire::reserve_scratch(
+    match bookclerk_acquire::reserve_offer_scratch(
         library, &cache_dir, upload_id, &staging, offered, quota,
     )
     .await
@@ -231,10 +233,40 @@ pub fn take_running(upload_id: &str) -> bool {
     matches!(takes().get(upload_id), Some((Take::Running, _)))
 }
 
-/// True when this process has started a take of offer `upload_id`, running
-/// or ended.
-fn take_known(upload_id: &str) -> bool {
-    takes().contains_key(upload_id)
+/// How the commit of an offer whose take this process knows is answered
+/// without starting one; `None` when no take of `upload_id` was started.
+///
+/// A take that was refused reads as `taking`: the next commit answers how
+/// it ended.
+fn known_take(upload_id: &str) -> Option<Response> {
+    takes().get(upload_id).map(|(take, _)| match take {
+        Take::Committed => answer(StatusCode::OK, "committed", None),
+        Take::Running | Take::Refused(_) | Take::Lost => taking(),
+    })
+}
+
+/// Aborts offer `session` when its staged files are gone and no take of
+/// this process has them; answers the commit then, or `None` when its take
+/// may start.
+///
+/// Another commit of the offer may start its take while the files are
+/// looked at, and the take moves them. So the takes are read again before
+/// missing files are believed.
+async fn refuse_without_files(
+    state: &AppState,
+    library: &LibraryStore,
+    files_dir: &Path,
+    session: &UploadSession,
+) -> Option<Response> {
+    if all_staged(files_dir, session).await {
+        return None;
+    }
+    if let Some(answer) = known_take(&session.upload_id) {
+        return Some(answer);
+    }
+    tracing::warn!(upload_id = %session.upload_id, "the staged files of an offer are gone (a restart ended its take); refusing it so the branch offers the title again");
+    abort_and_discard(state, library, &session.upload_id).await;
+    Some(refused("files_missing"))
 }
 
 /// Whether every file of `session` is still in its staging folder whole.
@@ -313,10 +345,8 @@ pub(super) async fn commit(
     // A take moves the staged files into its acquire, so one cut short by a
     // restart leaves an offer whose files are gone: the branch offers the
     // title again.
-    if !take_known(&session.upload_id) && !all_staged(&files_dir, session).await {
-        tracing::warn!(upload_id = %session.upload_id, "the staged files of an offer are gone (a restart ended its take); refusing it so the branch offers the title again");
-        abort_and_discard(state, library, &session.upload_id).await;
-        return refused("files_missing");
+    if let Some(answer) = refuse_without_files(state, library, &files_dir, session).await {
+        return answer;
     }
     {
         let mut takes = takes();
@@ -453,6 +483,8 @@ async fn take(
             | crate::jobs::TakeRefused::UnknownTitle
             | crate::jobs::TakeRefused::NoDestination
             | crate::jobs::TakeRefused::NotTaken
+            // Not the copy's fault: a later pass offers it again.
+            | crate::jobs::TakeRefused::NoRoom
             | crate::jobs::TakeRefused::EditionAcquired
             | crate::jobs::TakeRefused::EditionChanged => {}
         }
@@ -579,16 +611,29 @@ impl LibraryCopy for StagedCopy {
             return Err("no such offered file".into());
         }
         let from = self.dir.join(index.to_string());
-        // Moved: the copy is on disk once. A staging folder on another
-        // filesystem than the scratch cache is copied from, a file at a time.
+        // Moved: the copy is on disk once, also when the staging folder is
+        // on another filesystem than the scratch cache.
         match tokio::fs::rename(&from, dest).await {
             Err(err) if err.kind() == std::io::ErrorKind::CrossesDevices => {
-                tokio::fs::copy(&from, dest).await?;
-                tokio::fs::remove_file(&from).await?;
+                let dest = dest.to_path_buf();
+                bookclerk_config::task::spawn_blocking(move || move_by_pieces(&from, &dest))
+                    .await??;
                 Ok(())
             }
             moved => Ok(moved?),
         }
+    }
+
+    async fn only_wanted(&self, indexes: &[usize]) -> Result<(), LibraryCopyError> {
+        // The files' room moved to the acquire's work directory with them,
+        // so one that stays behind (a PDF nobody keeps) goes now.
+        for index in (0..self.listed.len()).filter(|index| !indexes.contains(index)) {
+            match tokio::fs::remove_file(self.dir.join(index.to_string())).await {
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     async fn taken(&self) -> Result<(), LibraryCopyError> {
@@ -596,6 +641,44 @@ impl LibraryCopy for StagedCopy {
         // from beyond the acquire's own records.
         Ok(())
     }
+}
+
+/// Bytes [`move_by_pieces`] holds twice at most.
+const MOVE_PIECE_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Moves the file `from` to `to` on another filesystem without holding it
+/// twice: its last piece is copied and cut off, then the one before it, and
+/// so on. The scratch quota counts the file once, so a whole second copy
+/// would pass it.
+///
+/// A move cut short leaves neither file whole, as a restart does after a
+/// rename: the branch offers the title again.
+///
+/// # Errors
+///
+/// Returns the I/O error that ended the move.
+fn move_by_pieces(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::io::{copy, Read, Seek, SeekFrom};
+    let mut source = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(from)?;
+    let mut target = std::fs::File::create(to)?;
+    let mut left = source.metadata()?.len();
+    target.set_len(left)?;
+    while left > 0 {
+        let piece = left.min(MOVE_PIECE_BYTES);
+        let start = left - piece;
+        source.seek(SeekFrom::Start(start))?;
+        target.seek(SeekFrom::Start(start))?;
+        if copy(&mut (&mut source).take(piece), &mut target)? != piece {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        source.set_len(start)?;
+        left = start;
+    }
+    drop(source);
+    std::fs::remove_file(from)
 }
 
 /// A granted file as the acquire pipeline lists it.
@@ -648,6 +731,64 @@ mod tests {
                 track: None,
             },
         ]
+    }
+
+    /// A commit that finds the files gone answers for the take that moved
+    /// them, whether it still runs or has ended.
+    #[test]
+    fn a_known_take_answers_for_its_missing_files() {
+        let status = |take: Take| {
+            let id = format!("known-{take:?}");
+            takes().insert(id.clone(), (take, Instant::now()));
+            let status = known_take(&id).map(|answer| answer.status());
+            takes().remove(&id);
+            status
+        };
+        assert_eq!(status(Take::Running), Some(StatusCode::ACCEPTED));
+        assert_eq!(status(Take::Refused("x")), Some(StatusCode::ACCEPTED));
+        assert_eq!(status(Take::Lost), Some(StatusCode::ACCEPTED));
+        assert_eq!(status(Take::Committed), Some(StatusCode::OK));
+        assert!(known_take("never-started").is_none());
+    }
+
+    /// A file moved between filesystems arrives whole, whatever its size
+    /// is against the piece it is moved in.
+    #[test]
+    fn a_file_moved_by_pieces_arrives_whole() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (from, to) = (dir.path().join("from"), dir.path().join("to"));
+        for size in [0, 5, MOVE_PIECE_BYTES, 2 * MOVE_PIECE_BYTES + 3] {
+            let bytes: Vec<u8> = (0..size).map(|at| (at % 251) as u8).collect();
+            std::fs::write(&from, &bytes).expect("write");
+            move_by_pieces(&from, &to).expect("move");
+            assert!(std::fs::read(&to).expect("read") == bytes, "{size} bytes");
+            assert!(!from.exists());
+        }
+    }
+
+    /// Files the acquire does not ask for leave the staging folder, since
+    /// their room went with the others.
+    #[tokio::test]
+    async fn files_nobody_wants_are_deleted() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for index in ["0", "1"] {
+            std::fs::write(dir.path().join(index), b"x").expect("write");
+        }
+        let copy = StagedCopy {
+            dir: dir.path().to_path_buf(),
+            store: "audible".into(),
+            probe: primary_probe(&offer()),
+            listed: offer()
+                .iter()
+                .map(|file| listed(&file.as_copy_file()))
+                .collect(),
+        };
+        copy.only_wanted(&[0]).await.expect("deleted");
+        assert!(dir.path().join("0").exists());
+        assert!(!dir.path().join("1").exists());
+        copy.only_wanted(&[0])
+            .await
+            .expect("nothing left to delete");
     }
 
     /// The staged copy lists the offer's files and serves each from its

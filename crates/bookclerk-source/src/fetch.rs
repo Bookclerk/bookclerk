@@ -50,17 +50,20 @@ pub trait ScratchBudget: Send + Sync + std::fmt::Debug {
     /// the quota cannot be checked; what was reserved before stays.
     async fn cover(&self, bytes: u64) -> std::result::Result<(), ScratchDenied>;
 
-    /// Reserves everything that is left, for a step whose output size is not
-    /// known before it runs (an archive expansion).
+    /// Reserves `bytes` in total, or as much of them as fits, for a step
+    /// whose output size is only guessed before it runs (an archive
+    /// expansion). Unlike [`Self::cover`] it never reserves ahead, so what
+    /// is not asked for stays free for others.
     ///
     /// # Returns
     ///
-    /// Bytes the fetch may now hold in total.
+    /// Bytes the fetch may now hold in total: less than `bytes` when no
+    /// more fits, and more when it had more already.
     ///
     /// # Errors
     ///
     /// [`ScratchDenied`] when the quota cannot be checked.
-    async fn cover_rest(&self) -> std::result::Result<u64, ScratchDenied>;
+    async fn cover_up_to(&self, bytes: u64) -> std::result::Result<u64, ScratchDenied>;
 }
 
 /// A budget of a fixed number of bytes that nothing else shares.
@@ -79,7 +82,7 @@ impl ScratchBudget for FixedScratch {
         Ok(())
     }
 
-    async fn cover_rest(&self) -> std::result::Result<u64, ScratchDenied> {
+    async fn cover_up_to(&self, _bytes: u64) -> std::result::Result<u64, ScratchDenied> {
         Ok(self.0)
     }
 }
@@ -124,6 +127,6 @@ mod tests {
                 needed: 17
             })
         );
-        assert_eq!(budget.cover_rest().await, Ok(16));
+        assert_eq!(budget.cover_up_to(1).await, Ok(16));
     }
 }

@@ -765,7 +765,11 @@ minute. Writes that compare and swap still read the stored row.
 - Every stage asks that ledger as it grows. A fetch reserves room ahead of
   the bytes it writes (`FetchOptions::budget`, a `ScratchBudget`; up to
   64 MiB ahead while there is room) and stops with the quota's error when
-  there is none. While a remux or transcode runs, a watchdog covers what
+  there is none. An archive is expanded in room for about its own size, and
+  walked again with twice as much when it runs out, so an expansion never
+  holds the whole quota. An offer is granted only while everything together
+  stays within half the quota, or when nothing else reserves any, so
+  waiting files leave running acquires room to package. While a remux or transcode runs, a watchdog covers what
   its folder gained and cancels a stage the ledger refuses. A library's
   copy reserves the sizes it lists before it is downloaded, and PDF bodies
   are streamed with an explicit remaining-byte cap. A title is packaged

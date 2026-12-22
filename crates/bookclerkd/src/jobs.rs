@@ -804,11 +804,25 @@ pub async fn take_offered_copy_within(
             if written {
                 warn!(holding_id, error = %err, "the acquire failed after it took the offered copy");
                 Err(TakeRefused::Failed)
+            } else if no_room_now(&err, cfg.jobs.temp_quota_bytes) {
+                warn!(holding_id, error = %err, "other work holds the scratch room an offered copy needs; it can be taken later");
+                Err(TakeRefused::NoRoom)
             } else {
                 Err(fail("the acquire failed", &err))
             }
         }
     }
+}
+
+/// True when `err` ended an acquire for scratch room that other work holds
+/// now, of a `quota` that would hold what it asked for by itself.
+fn no_room_now(err: &anyhow::Error, quota: u64) -> bool {
+    err.downcast_ref::<bookclerk_acquire::AcquireError>()
+        .and_then(bookclerk_acquire::AcquireError::scratch_denied)
+        .is_some_and(|denied| match denied {
+            bookclerk_source::ScratchDenied::Full { needed, .. } => *needed <= quota,
+            bookclerk_source::ScratchDenied::Unknown(_) => false,
+        })
 }
 
 /// Records `title` (as the take read it) as failed with `message` after its
@@ -2192,6 +2206,7 @@ mod tests {
             TakeRefused::UnknownTitle,
             TakeRefused::NoDestination,
             TakeRefused::NotTaken,
+            TakeRefused::NoRoom,
             TakeRefused::Failed,
             TakeRefused::EditionAcquired,
             TakeRefused::FenceLost,
@@ -2204,12 +2219,38 @@ mod tests {
                 "unknown_title",
                 "no_destination",
                 "copy_not_taken",
+                "staging_full",
                 "take_failed",
                 "edition_acquired",
                 "fence_lost",
                 "edition_changed",
             ]
         );
+    }
+
+    /// Only room that other work holds is worth waiting for: a copy that
+    /// needs more than the whole quota never fits.
+    #[test]
+    fn a_take_waits_only_for_room_others_hold() {
+        use bookclerk_acquire::AcquireError;
+        use bookclerk_source::ScratchDenied;
+        let ended = |denied: ScratchDenied| {
+            anyhow::Error::from(AcquireError::Other(
+                anyhow::Error::new(denied).context("packaging"),
+            ))
+        };
+        let full = |needed| ScratchDenied::Full { limit: 10, needed };
+        assert!(no_room_now(&ended(full(100)), 100));
+        assert!(!no_room_now(&ended(full(101)), 100));
+        assert!(!no_room_now(
+            &ended(ScratchDenied::Unknown("offline".into())),
+            100
+        ));
+        assert!(!no_room_now(&anyhow::anyhow!("failed"), 100));
+        assert!(!no_room_now(
+            &AcquireError::NoDestinationAccepts.into(),
+            100
+        ));
     }
 
     /// A paced run sorts pending audio first, missing PDFs of acquired

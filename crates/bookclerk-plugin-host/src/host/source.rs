@@ -2908,13 +2908,15 @@ async fn drain_reply(
     if !archives.is_empty() {
         // Archives are expanded only by the confined media worker; with no
         // worker, the fetch fails rather than parse the store's bytes here.
-        let left = drain.bytes_left().await.map_err(|err| {
-            DrainError::Source(bookclerk_source::SourceError::api(err.to_string()))
-        })?;
         super::fetch_archive::expand_archives(
             &mut fetch,
             archives,
-            left,
+            |bytes| async move {
+                drain
+                    .room_beside(bytes)
+                    .await
+                    .map_err(|err| err.to_string())
+            },
             |input, output_dir, limits| async move {
                 bookclerk_media::extract_archive(&input, &output_dir, limits)
                     .await

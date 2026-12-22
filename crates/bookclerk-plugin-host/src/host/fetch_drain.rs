@@ -218,20 +218,34 @@ impl FetchDrain {
         self.dir.join(format!("{key}.unpacked"))
     }
 
-    /// Reserves the rest of the budget for the folder.
+    /// Reserves room for `bytes` beside the drained files, or as much of it
+    /// as the budget has left.
+    ///
+    /// # Arguments
+    ///
+    /// * `bytes` - Most bytes everything expanded from archives may take
+    ///   together.
     ///
     /// # Returns
     ///
-    /// Bytes the folder may still take, or `None` when it is not bounded.
+    /// Bytes the expansions may take together, or `None` when the folder is
+    /// not bounded.
     ///
     /// # Errors
     ///
     /// Returns `unavailable` when the budget cannot be checked.
-    pub(crate) async fn bytes_left(&self) -> std::result::Result<Option<u64>, PluginError> {
+    pub(crate) async fn room_beside(
+        &self,
+        bytes: u64,
+    ) -> std::result::Result<Option<u64>, PluginError> {
         match &self.budget {
             Some(budget) => {
-                let total = budget.cover_rest().await.map_err(denied)?;
-                Ok(Some(total.saturating_sub(self.held_bytes())))
+                let held = self.held_bytes();
+                let total = budget
+                    .cover_up_to(held.saturating_add(bytes))
+                    .await
+                    .map_err(denied)?;
+                Ok(Some(total.saturating_sub(held)))
             }
             None => Ok(None),
         }

@@ -61,5 +61,5 @@ pub use reconcile::{
     extract_asins_from_key, find_existing_for_request, find_existing_for_title, reconcile_library,
     ReconcileOptions, ReconcileSummary, StorageIndex,
 };
-pub use scratch::{move_scratch, release_scratch, reserve_scratch};
+pub use scratch::{move_scratch, release_scratch, reserve_offer_scratch, reserve_scratch};
 pub use storage_scan::{scan_storage, ScanCheckpoint};

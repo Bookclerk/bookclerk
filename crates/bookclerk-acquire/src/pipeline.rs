@@ -1527,9 +1527,10 @@ fn scratch_lease(library: &LibraryStore, req: &AcquireRequest, dir: &Path) -> Op
         .map(|quota| ScratchLease::new(library, &req.cache_dir, req.job_id.as_deref(), dir, quota))
 }
 
-/// The error of an acquire that found no scratch room for `what`.
+/// The error of an acquire that found no scratch room for `what`; it keeps
+/// `denied`, for a caller that asks why ([`AcquireError::scratch_denied`]).
 fn scratch_error(what: &str, denied: &ScratchDenied) -> AcquireError {
-    AcquireError::Other(anyhow::anyhow!("{what}: {denied}"))
+    AcquireError::Other(anyhow::Error::new(denied.clone()).context(format!("{what}: {denied}")))
 }
 
 /// Sets the work directory's reservation to its size on disk, or fails when
