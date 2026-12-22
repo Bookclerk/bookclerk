@@ -1,5 +1,6 @@
 //! The Tauri window and the `bookclerk` custom scheme that feeds it.
 
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use bookclerkd::embedded::{
@@ -8,7 +9,7 @@ use bookclerkd::embedded::{
 use tauri::ipc::Channel;
 use tauri::{Manager as _, RunEvent, State, Url, Webview, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_dialog::{DialogExt as _, FilePath};
-use tokio::runtime::Handle;
+use tokio::runtime::{Handle, Runtime};
 use tokio::task::AbortHandle;
 
 use crate::alert::Alert;
@@ -254,10 +255,10 @@ pub fn run() -> anyhow::Result<()> {
         .thread_name("bookclerk-host")
         .thread_stack_size(bookclerkd::DAEMON_STACK_BYTES)
         .build()?;
-    let host = Arc::new(runtime.block_on(EmbeddedHost::start(
-        EmbeddedOptions::default(),
-        LOG_IDENTIFIER,
-    ))?);
+    let host = Arc::new(on_worker(
+        &runtime,
+        EmbeddedHost::start(EmbeddedOptions::default(), LOG_IDENTIFIER),
+    )?);
     let start = Url::parse(&format!("{APP_ORIGIN}/"))?;
 
     let scheme_host = host.clone();
@@ -315,10 +316,42 @@ pub fn run() -> anyhow::Result<()> {
 
     app.run(move |_app, event| {
         if let RunEvent::Exit = event {
-            runtime.block_on(host.shutdown());
+            let host = Arc::clone(&host);
+            on_worker(&runtime, async move { host.shutdown().await });
         }
     });
     Ok(())
+}
+
+/// Runs `work` on one of `runtime`'s worker threads and waits for it.
+///
+/// The window owns the process main thread, which has 1 MiB of stack on
+/// Windows. An unoptimized build's host start-up needs about 900 KiB of
+/// poll frames ([`bookclerkd::DAEMON_STACK_BYTES`]), so the host's own work
+/// is polled on the workers, never by `block_on` on this thread.
+///
+/// # Arguments
+///
+/// * `runtime` - The host's runtime, built with the daemon's stack size.
+/// * `work` - The work to run.
+///
+/// # Returns
+///
+/// What `work` returned.
+///
+/// # Panics
+///
+/// Resumes a panic raised by `work`.
+fn on_worker<T: Send + 'static>(
+    runtime: &Runtime,
+    work: impl Future<Output = T> + Send + 'static,
+) -> T {
+    let task = runtime.spawn(work);
+    match runtime.block_on(task) {
+        Ok(value) => value,
+        // Nothing aborts the task, so the only error is its panic.
+        Err(err) => std::panic::resume_unwind(err.into_panic()),
+    }
 }
 
 /// Opens `path_and_query` on the app scheme: where the library's return
@@ -348,5 +381,45 @@ fn return_to_app(handle: &tauri::AppHandle, path_and_query: &str) {
     });
     if let Err(err) = queued {
         tracing::warn!(error = %err, "could not queue the window's return to the app");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::on_worker;
+
+    /// Recurses `depth` times with a 64 KiB frame each.
+    #[inline(never)]
+    fn burn(depth: usize) -> usize {
+        let frame = std::hint::black_box([1u8; 64 * 1024]);
+        if depth == 0 {
+            return usize::from(frame[0]);
+        }
+        burn(depth - 1) + usize::from(std::hint::black_box(&frame)[depth])
+    }
+
+    #[test]
+    fn host_work_gets_the_daemon_stack_whatever_thread_waits() {
+        let depth = 48; // 3 MiB: three times a Windows main thread.
+        let burned = std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(move || {
+                let runtime = tokio::runtime::Builder::new_multi_thread()
+                    .thread_stack_size(bookclerkd::DAEMON_STACK_BYTES)
+                    .build()
+                    .unwrap();
+                on_worker(&runtime, async move { burn(depth) })
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(burned, depth + 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "start failed")]
+    fn a_panic_on_the_worker_reaches_the_caller() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        on_worker(&runtime, async { panic!("start failed") });
     }
 }

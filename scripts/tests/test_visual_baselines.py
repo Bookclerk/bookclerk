@@ -9,7 +9,8 @@ and the collaborator role GitHub reports for whoever ticked it. Each corpus
 file is named ``<kind>__<case>`` (``lock``, ``png``, ``approval``,
 ``command``, ``membership``, ``role``, ``changes`` for a proposed set's
 commit message, ``report`` for a comparison run's Playwright report, or
-``targets`` for a visual recheck run's ``recheck-targets`` document);
+``targets`` for a visual recheck run's ``recheck-targets`` document, or
+``pins`` for the ``.tool-versions`` of a pull request it may recheck);
 every corpus input and every mutation of one must get the same verdict from
 the module and from the independent oracle below, which reads bytes one by
 one instead of with ``re`` and ``struct``.
@@ -153,6 +154,29 @@ def oracle_targets(raw: bytes) -> tuple[str, list[tuple[int, str, str]]] | Excep
             return ValueError()
         out.append((number, entry["head"], entry["merge"]))
     return doc["base"], out
+
+
+def oracle_pins(raw: bytes) -> str | Exception:
+    """Independent reading of the Playwright pin, or a refusal."""
+    if len(raw) > 65536:
+        return ValueError()
+    lines, line = [], bytearray()
+    for byte in raw + b"\n":
+        if byte == 10:
+            lines.append(bytes(line))
+            line = bytearray()
+        else:
+            line.append(byte)
+    found = [one[11:] for one in lines if one[:11] == b"playwright "]
+    if len(found) != 1:
+        return ValueError()
+    parts = found[0].split(b".")
+    if len(parts) != 3:
+        return ValueError()
+    for part in parts:
+        if not 1 <= len(part) <= 6 or any(not 48 <= byte <= 57 for byte in part):
+            return ValueError()
+    return "".join(chr(byte) for byte in found[0])
 
 
 def module_targets(raw: bytes) -> tuple[str, list[tuple[int, str, str]]]:
@@ -365,6 +389,8 @@ def assert_matches(test: unittest.TestCase, kind: str, raw: bytes, msg: str) -> 
         got, want = vb.compare_finished(raw), oracle_report(raw)
     elif kind == "targets":
         got, want = verdict(module_targets, raw), oracle_targets(raw)
+    elif kind == "pins":
+        got, want = verdict(vb.playwright_pin, raw), oracle_pins(raw)
     elif kind == "approval":
         got, want = verdict(module_approval, raw), oracle_approval(raw)
     elif kind == "command":
@@ -457,6 +483,20 @@ class CorpusTests(unittest.TestCase):
             with self.subTest(report=name):
                 self.assertEqual(vb.compare_finished(load(name)), failed)
         a, b, c = "a" * 40, "b" * 40, "c" * 40
+        self.assertEqual(vb.playwright_pin(load("pins__typical")), "1.65.2")
+        self.assertEqual(vb.playwright_pin(load("pins__new_tool")), "1.66.0")
+        for bad in (
+            "pins__missing",
+            "pins__twice",
+            "pins__crlf",
+            "pins__short",
+            "pins__suffix",
+            "pins__not_ascii_digits",
+        ):
+            with self.subTest(bad=bad), self.assertRaises(vb.VisualBaselinesError):
+                vb.playwright_pin(load(bad))
+        with self.assertRaises(vb.VisualBaselinesError):
+            vb.playwright_pin(load("pins__typical") + b"\n" * vb.MAX_PINS_BYTES)
         self.assertEqual(module_targets(load("targets__none")), (a, []))
         self.assertEqual(
             module_targets(load("targets__two")), (a, [(7, b, c), (1290, c, b)])
@@ -2164,8 +2204,42 @@ class RecheckTests(unittest.TestCase):
                 200,
                 [{"filename": "crates/x.rs"}] * 100,
             )
-        targets, _ = self.pick(FakeGitHub(answers))
-        self.assertEqual(len(targets), 1)
+        # Whether it moves the pins is unknown, so they are read.
+        answers.update(self.pins((self.bot.ROOT / ".tool-versions").read_bytes()))
+        targets, notes = self.pick(FakeGitHub(answers))
+        self.assertEqual((len(targets), notes), (1, []))
+
+    def pins(self, raw: bytes) -> dict:
+        """GitHub's answer for the merge commit's ``.tool-versions``."""
+        path = f"{self.REPO}/contents/.tool-versions?ref={self.MERGE}"
+        return {("GET", path): (200, {"content": base64.b64encode(raw).decode()})}
+
+    def pick_with_pins(self, raw: bytes | None) -> tuple[list, list]:
+        """Picks from one pull request that changes the pins to ``raw``."""
+        files = {
+            12: [{"filename": "ui/package.json"}, {"filename": ".tool-versions"}]
+        }
+        answers = self.answers([self.pull(12)], files=files)
+        if raw is not None:
+            answers.update(self.pins(raw))
+        return self.pick(FakeGitHub(answers))
+
+    def test_another_playwright_release_is_left_out(self) -> None:
+        targets, notes = self.pick_with_pins(b"nodejs 26\nplaywright 999.0.1\n")
+        self.assertEqual(targets, [])
+        self.assertIn("#12: pins Playwright 999.0.1, not this image's ", notes[0])
+
+    def test_another_tools_bump_is_still_rechecked(self) -> None:
+        ours = vb.playwright_pin((self.bot.ROOT / ".tool-versions").read_bytes())
+        targets, notes = self.pick_with_pins(f"uv 9.9.9\nplaywright {ours}\n".encode())
+        self.assertEqual((len(targets), notes), (1, []))
+
+    def test_an_unreadable_pin_is_left_out(self) -> None:
+        for raw in (b"playwright latest\n", None):
+            with self.subTest(raw=raw):
+                targets, notes = self.pick_with_pins(raw)
+                self.assertEqual(targets, [])
+                self.assertIn("#12: no readable Playwright pin", notes[0])
 
     def test_the_planner_decides_what_the_checks_see(self) -> None:
         self.assertTrue(self.bot.planner_selects_visual(["ui/src/main.tsx"]))

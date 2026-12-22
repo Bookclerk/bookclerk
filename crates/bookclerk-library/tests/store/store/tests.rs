@@ -4035,9 +4035,17 @@ async fn integration_scan_force_does_not_coalesce_with_normal() {
 
 #[tokio::test]
 async fn cancel_versus_claim_always_cancels_or_flags_running() {
-    for _ in 0..40 {
-        let store = std::sync::Arc::new(kit_store().await);
-        let created = store.enqueue_job(scan_spec(None, 8)).await.unwrap();
+    // One store for every round: opening a store takes over a second on a
+    // busy macOS runner, which once stretched 40 of them past a minute
+    // (#1665). Each round leaves its job cancelled or running, so the next
+    // round's claim finds only its own.
+    let store = std::sync::Arc::new(kit_store().await);
+    for round in 0..40 {
+        let account = format!("race-{round}");
+        let created = store
+            .enqueue_job(scan_spec(Some(&account), 64))
+            .await
+            .unwrap();
         let EnqueueOutcome::Created { id } = created else {
             panic!("expected created: {created:?}");
         };
@@ -4056,7 +4064,9 @@ async fn cancel_versus_claim_always_cancels_or_flags_running() {
         };
         let (cancel, claim) = tokio::join!(cancel, claim);
         let cancelled = cancel.unwrap().unwrap();
-        let _claimed = claim.unwrap().unwrap();
+        if let Some(claimed) = claim.unwrap().unwrap() {
+            assert_eq!(claimed.id, id, "the claim took another round's job");
+        }
         let row = store.get_job(&id).await.unwrap().unwrap();
         let cancel_ok = cancelled.as_ref().is_some_and(|job| {
             job.state == JobState::Cancelled

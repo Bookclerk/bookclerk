@@ -2001,14 +2001,15 @@ for a copy restored from the workflow's cache as for a download.
 ### Visual baselines (Python)
 
 - **Lock, screenshot set, comparison report, change list, recheck
-  targets, approval and role readers** (`parse_lock`, `png_size`,
+  targets, Playwright pin, approval and role readers** (`parse_lock`, `png_size`,
   `validate_set`, `compare_finished`, `parse_changes`, `parse_targets`,
-  `parse_approval`, `parse_command`, `parse_membership` and `parse_role` in
+  `playwright_pin`, `parse_approval`, `parse_command`, `parse_membership` and `parse_role` in
   `scripts/visual_baselines.py`).
   The `ui-visual` CI job fetches the commits a pull request's
   `ui/visual/baselines.lock` names, and the `Visual baselines` workflow
   commits the screenshots a pull request's run recorded, reads that run's
   comparison report, reads the pull requests a visual recheck run lists,
+  reads the `.tool-versions` of a pull request the recheck may pick,
   and acts on edits of its review comment.
   - Test and corpus: `scripts/tests/test_visual_baselines.py`,
     `scripts/tests/visual_baselines_corpus/` (named `<kind>__<case>`).
@@ -2016,7 +2017,8 @@ for a copy restored from the workflow's cache as for a download.
     `<path> <40 lowercase hex digits>` lines after optional comments), of
     each `Change:` line, of the report's `errors` and counts by exact JSON
     types, of the recheck targets by exact keys and JSON types with
-    commit ids checked character by character, of the PNG signature and `IHDR` header with
+    commit ids checked character by character, of the one `playwright`
+    line's three dotted numbers byte by byte, of the PNG signature and `IHDR` header with
     hand-decoded big-endian sizes, of each path piece by piece, and of
     each event by exact JSON types, accepting an edit only when ticking the
     one checkbox turns the old body into the new one (CRLF line endings

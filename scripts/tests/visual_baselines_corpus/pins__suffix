@@ -1,0 +1,6 @@
+nodejs 26
+uv 0.13.6
+cargo-nextest 0.9.146
+rust 1.100.0
+playwright 1.66.0-beta.1
+typescript 7.0.2

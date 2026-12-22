@@ -391,8 +391,11 @@ of the combination. The `Visual recheck` workflow
 2. It picks the open pull requests into main that are ready, have
    auto-merge on and change something the visual checks see. It waits for
    GitHub to rebuild each one's merge commit on the new main commit, and
-   leaves out pull requests that conflict with it. At most 20 are picked,
-   lowest numbers first.
+   leaves out pull requests that conflict with it. It also leaves out one
+   that pins another Playwright release than main: the recheck runs in
+   main's image, which lacks that release's browsers, while the pull
+   request's own CI and the merge queue use the image it pins. At most 20
+   are picked, lowest numbers first.
 3. For each one, it runs the same steps as CI's `ui-visual` job on that
    merge commit, four at a time.
 4. The `Visual baselines` workflow then proposes what differs on each pull
