@@ -38,6 +38,17 @@ impl FakeWatcher {
     }
 }
 
+/// A stand-in for the bus itself.
+struct FakeBus;
+
+#[zbus::interface(name = "org.freedesktop.DBus")]
+impl FakeBus {
+    /// The bus is the only owner anyone asks for, and it owns its own name.
+    fn get_name_owner(&self, name: &str) -> String {
+        name.to_string()
+    }
+}
+
 /// The tray and the panel, connected.
 struct Pair {
     /// The tray's end.
@@ -50,29 +61,44 @@ struct Pair {
     registered: Arc<Mutex<Vec<String>>>,
 }
 
-/// Serves the tray at one end of a socket pair and a panel at the other.
-async fn connect(has_host: bool) -> Pair {
-    let (ours, theirs) = UnixStream::pair().unwrap();
-    let (actions, clicks) = mpsc::channel();
+/// Serves a panel at one end of a socket pair.
+///
+/// # Returns
+///
+/// The panel's connection and the names registered with it.
+pub(crate) async fn panel(
+    stream: UnixStream,
+    has_host: bool,
+) -> (zbus::Connection, Arc<Mutex<Vec<String>>>) {
     let registered = Arc::new(Mutex::new(Vec::new()));
     let watcher = FakeWatcher {
         registered: Arc::clone(&registered),
         has_host,
     };
-    let panel = Builder::unix_stream(theirs)
+    let panel = Builder::unix_stream(stream)
         .server(zbus::Guid::generate())
         .p2p()
         .serve_at("/StatusNotifierWatcher", watcher)
-        .build();
+        .serve_at("/org/freedesktop/DBus", FakeBus)
+        .build()
+        .await
+        .unwrap();
+    (panel, registered)
+}
+
+/// Serves the tray at one end of a socket pair and a panel at the other.
+async fn connect(has_host: bool) -> Pair {
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let (actions, clicks) = mpsc::channel();
     let tray = serve(
         Builder::unix_stream(ours).p2p(),
         crate::icon::tray_icon(),
         actions,
     );
-    let (tray, panel) = tokio::join!(tray, panel);
+    let (tray, (panel, registered)) = tokio::join!(tray, panel(theirs, has_host));
     Pair {
         tray: tray.unwrap(),
-        panel: panel.unwrap(),
+        panel,
         clicks,
         registered,
     }
@@ -90,13 +116,18 @@ impl Pair {
     }
 }
 
+/// The bus name this process's tray takes.
+pub(crate) fn item_name() -> String {
+    format!("org.kde.StatusNotifierItem-{}-1", std::process::id())
+}
+
 /// A proxy for the tray's object at `path`.
-async fn proxy(
+pub(crate) async fn proxy(
     conn: &zbus::Connection,
     path: &'static str,
     interface: &'static str,
 ) -> zbus::Proxy<'static> {
-    zbus::Proxy::new(conn, "app.bookclerk.Tray", path, interface)
+    zbus::Proxy::new(conn, item_name(), path, interface)
         .await
         .unwrap()
 }
@@ -349,4 +380,37 @@ async fn the_item_registers_with_a_panel_that_shows_it() {
         .await
         .unwrap_err();
     assert!(err.to_string().contains("nothing on this desktop"));
+}
+
+#[tokio::test]
+async fn a_new_panel_gets_the_item_again() {
+    let pair = connect(true).await;
+    let tray = pair.tray.clone();
+    let follow =
+        tokio::spawn(async move { follow_watcher(&tray, "org.kde.StatusNotifierItem-1-1").await });
+    // What the bus says when the panel's name goes away and comes back. The
+    // tray may not listen yet, so it is said until the tray registers.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    while pair.registered.lock().unwrap().is_empty() {
+        assert!(tokio::time::Instant::now() < deadline, "never registered");
+        for (old, new) in [(":1.1", ""), ("", ":1.2")] {
+            let change = zbus::Message::signal(
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "NameOwnerChanged",
+            )
+            .sender("org.freedesktop.DBus")
+            .build(&(WATCHER, old, new))
+            .unwrap();
+            pair.panel.send(&change).await.unwrap();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        pair.registered.lock().unwrap()[0],
+        "org.kde.StatusNotifierItem-1-1"
+    );
+    // The connection's end ends the watch.
+    pair.panel.close().await.unwrap();
+    follow.await.unwrap().unwrap();
 }

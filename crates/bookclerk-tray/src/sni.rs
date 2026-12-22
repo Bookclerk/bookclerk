@@ -580,4 +580,4 @@ pub async fn follow_watcher(conn: &zbus::Connection, name: &str) -> zbus::Result
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
