@@ -204,8 +204,8 @@ Constraints:
     moves the shelf and dates it by the store's change time, unless that
     store keeps shelves or days itself. The first sync of an account puts
     nothing on *reading* and dates nothing, since it brings in every place
-    the patron ever stopped at; a title's first place after that counts when
-    it is at most 30 days old, and listening older than a shelf the patron
+    the patron ever stopped at; a title's first place or finished mark after
+    that counts when it is at most 30 days old, and listening older than a shelf the patron
     picked here does not undo it.
 11. **Stores matched by identifiers.** A reading tracker such as
     Hardcover keeps a patron's shelves without selling them, so its

@@ -1186,9 +1186,10 @@ fn merge_work_pulls(titles: &[TitleSides<'_>], plans: &mut [TitlePlan], now_ms: 
     }
 }
 
-/// How recent a store's first place in a title synced before must be to say
-/// the patron is reading it now: thirty days, in milliseconds. An older one
-/// was held back until now, such as by a copy whose length did not match.
+/// How recent a store's first place, or first finished mark, in a title
+/// synced before must be to count as listening since the last sync: thirty
+/// days, in milliseconds. An older one was held back until now, such as by a
+/// copy whose length did not match.
 const FIRST_PLACE_RECENT_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
 /// Moves the work through the patron's shelves for listening done in the
@@ -1198,8 +1199,9 @@ const FIRST_PLACE_RECENT_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 ///
 /// Only a change since the last sync counts. The first sync of an account
 /// brings in every place the patron ever stopped at, and those say nothing
-/// about what they are reading now; a title's first place after that counts
-/// when it is recent ([`FIRST_PLACE_RECENT_MS`]). Listening older than the
+/// about what they are reading now; a title's first place or finished mark
+/// after that counts when it is recent ([`FIRST_PLACE_RECENT_MS`]): a store
+/// may say nothing of a title until it is finished. Listening older than the
 /// patron's own last change of the shelf, or of the days, does not undo it.
 /// A store that keeps shelves or days of its own has said so itself. As with
 /// listening here, a finished work or one on *read* stays there, and a day
@@ -1216,23 +1218,27 @@ fn shelve_store_listening(titles: &[TitleSides<'_>], plans: &mut [TitlePlan], no
             .and_then(chrono::DateTime::from_timestamp_millis)
             .map(local_day)
     };
+    let recent = |at: u64| at > 0 && now_ms.saturating_sub(at) <= FIRST_PLACE_RECENT_MS;
     // The newest place that moved on, among the work's products.
     let moved = titles
         .iter()
         .zip(plans.iter())
         .filter(|(title, plan)| {
             let at = plan.pull.changed_at.position;
-            let recent = at > 0 && now_ms.saturating_sub(at) <= FIRST_PLACE_RECENT_MS;
             title
                 .baseline
-                .is_some_and(|base| base.position.is_some() || recent)
+                .is_some_and(|base| base.position.is_some() || recent(at))
                 && plan.pull.position.is_some_and(|ms| ms >= READING_AFTER_MS)
         })
         .map(|(_, plan)| plan.pull.changed_at.position)
         .max();
-    let finished_since = titles
-        .iter()
-        .any(|t| t.baseline.is_some_and(|base| base.finished.is_some()));
+    let finished_at = plans
+        .first()
+        .map_or(0, |plan| plan.pull.changed_at.finished);
+    let finished_since = titles.iter().any(|t| {
+        t.baseline
+            .is_some_and(|base| base.finished.is_some() || recent(finished_at))
+    });
     let sends_shelf = plans.iter().any(|plan| {
         plan.push
             .as_ref()
@@ -2917,6 +2923,16 @@ mod tests {
         let first = pull(&mine, &done, None, &terms);
         assert_eq!(first.status, Some(Some(ReadingShelf::Read)));
         assert_eq!(first.dates, None);
+        // A store that says nothing of a title until it is finished: a
+        // recent mark is dated, an old one held back until now is not.
+        let silent = PersonalBaseline::default();
+        let marked = pull(&mine, &done, Some(&silent), &terms);
+        assert_eq!(
+            marked.dates.expect("dated").expect("a day").finished_on,
+            day(NOW - DAY)
+        );
+        done.finished_changed_at_unix_ms = Some(NOW - 60 * DAY);
+        assert_eq!(pull(&mine, &done, Some(&silent), &terms).dates, None);
 
         // A store that keeps shelves says so itself.
         terms.reads.reading_status = true;
