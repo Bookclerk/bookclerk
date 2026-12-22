@@ -693,7 +693,7 @@ The others check:
   file with is exactly what an independent table gives the content type's
   essence (the text before any `;`, trimmed, compared ignoring ASCII case),
   or, for an unknown type, what an independent list of magic numbers gives
-  the first 40 bytes (an EBML header is WebM when those bytes spell
+  the first 64 bytes (an EBML header is WebM when those bytes spell
   `webm`, else Matroska); bytes past them never change it. MP4 audio is `m4b`
   exactly for the whole edition, and every answer is one of the host's
   fixed extensions, so acquire never reads a guest-chosen one. The shared

@@ -19,8 +19,10 @@ pub const FETCHED_EXTENSIONS: &[&str] = &[
 ];
 
 /// How many of a file's first bytes [`sniff_extension`] looks at; bytes past
-/// it never change the answer.
-pub const SNIFF_HEAD_BYTES: usize = 40;
+/// it never change the answer. Room for a whole EBML header, whose
+/// `DocType` follows at most a few small elements in any muxer's output
+/// (WebM's is about 31 bytes).
+pub const SNIFF_HEAD_BYTES: usize = 64;
 
 /// The extension MP4 audio gets in a file of `role`: an `.m4b` as the whole
 /// edition and an `.m4a` in any other role.
@@ -130,7 +132,8 @@ pub fn sniff_extension(head: &[u8], role: FetchedFileRole) -> Option<&'static st
     if at(0, &[0x1A, 0x45, 0xDF, 0xA3]) {
         // The EBML header's `DocType` says WebM or Matroska; a header
         // whose `DocType` lies past the sniffed bytes reads as Matroska,
-        // the family's general name.
+        // the family's general name, which a WebM file (a Matroska
+        // subset) still is.
         return Some(if ebml_doc_type(head) == Some(&b"webm"[..]) {
             "webm"
         } else {
@@ -280,6 +283,14 @@ mod tests {
         ] {
             assert_eq!(sniff_extension(head, part), ext, "{head:?}");
         }
+        // A WebM `DocType` behind a void element that fills the window.
+        let late = [
+            &b"\x1aE\xdf\xa3\xc9\xec\xc0"[..],
+            &[0; 64],
+            b"B\x82\x84webm",
+        ]
+        .concat();
+        assert_eq!(sniff_extension(&late, part), Some("mka"));
         assert_eq!(
             sniff_extension(b"\0\0\0\x20ftypM4A ", FetchedFileRole::Whole),
             Some("m4b")

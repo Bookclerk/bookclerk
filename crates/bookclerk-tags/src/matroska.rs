@@ -403,24 +403,29 @@ fn language_of(kids: &[(u32, &[u8])], legacy: u32, bcp47: u32) -> Option<String>
 }
 
 /// Every language an element's children name, to match a track against a
-/// chapter title: each usable BCP 47 tag and each ISO 639-2 code it
-/// states, as its primary language in one form ([`language_key`]), so a
-/// track and a title naming the language in different forms still match.
+/// chapter title: each usable BCP 47 tag it states, or, when it states
+/// none, each ISO 639-2 code (the specification has BCP 47 elements
+/// replace the legacy ones), as its primary language in one form
+/// ([`language_key`]), so a track and a title naming the language in
+/// different forms still match.
 /// The specification's `eng` default applies only to an element that
 /// names its language in neither form, so a title stated only in BCP 47
 /// as Spanish never also reads as English. At most
 /// [`MAX_LANGUAGES_NAMED`] distinct languages are kept, so matching stays
 /// bounded however many an element repeats.
 fn languages_named(kids: &[(u32, &[u8])], legacy: u32, bcp47: u32) -> Vec<String> {
+    // BCP 47 elements, when present, replace the legacy ones.
+    let modern = kids.iter().any(|(id, _)| *id == bcp47);
     let stated = kids
         .iter()
-        .filter(|(id, _)| *id == bcp47)
-        .map(|(_, body)| text(body))
-        .chain(
-            kids.iter()
-                .filter(|(id, _)| *id == legacy)
-                .map(|(_, body)| terminology_code(&text(body))),
-        )
+        .filter(|(id, _)| *id == if modern { bcp47 } else { legacy })
+        .map(|(_, body)| {
+            if modern {
+                text(body)
+            } else {
+                terminology_code(&text(body))
+            }
+        })
         .filter(|tag| usable_language(tag));
     let mut named: Vec<String> = Vec::new();
     for key in stated.map(|tag| language_key(&tag)) {
@@ -815,6 +820,12 @@ fn audio_tracks(body: &[u8], duration: Option<Duration>) -> Step<(Vec<Track>, bo
         let number = uint_or(&kids, TRACK_NUMBER, 0);
         if number == 0 || u32::try_from(number).is_err() {
             // Not a track any block can name.
+            continue;
+        }
+        if tracks.iter().any(|track: &Track| track.number == number) {
+            // A second entry claiming a number: blocks name the first,
+            // which the record keeps, so this one's flags and chapters
+            // never stand in for it.
             continue;
         }
         let flag = |id: u32| child(&kids, id).and_then(uint).map(|value| value != 0);
@@ -1570,6 +1581,53 @@ mod tests {
         .expect("reads");
         assert_eq!(record.chapters[0].title, "Uno", "the default stream's");
         assert_eq!(record.streams[0].chapters[0].title, "One");
+
+        // A BCP 47 `es` replaces a conflicting legacy `eng`, so the stream
+        // hears the Spanish title, not the English one listed first.
+        let mut both = MkaTrack::opus(1, "eng");
+        both.bcp47 = Some("es");
+        let record = read_all(&matroska_audio(&MkaFile {
+            chapters: vec![MkaChapter {
+                start_ms: 0,
+                tracks: Vec::new(),
+                titles: vec![("One", "eng"), ("Uno", "es")],
+            }],
+            tracks: vec![both],
+            ..plain("matroska", false)
+        }))
+        .expect("reads");
+        assert_eq!(record.chapters[0].title, "Uno");
+
+        // The same holds for a chapter display stating both.
+        let display = [
+            (CHAP_LANGUAGE, &b"eng"[..]),
+            (CHAP_LANGUAGE_BCP47, &b"es-MX"[..]),
+        ];
+        assert_eq!(
+            languages_named(&display, CHAP_LANGUAGE, CHAP_LANGUAGE_BCP47),
+            vec![language_key("es")]
+        );
+    }
+
+    #[test]
+    fn a_second_track_claiming_a_number_never_picks_the_chapters() {
+        let mut kept = MkaTrack::opus(1, "eng");
+        kept.default = Some(false);
+        let mut repeat = MkaTrack::opus(1, "spa");
+        repeat.default = Some(true);
+        let record = read_all(&matroska_audio(&MkaFile {
+            chapters: vec![MkaChapter {
+                start_ms: 0,
+                tracks: Vec::new(),
+                titles: vec![("Uno", "spa"), ("One", "eng")],
+            }],
+            tracks: vec![kept, repeat],
+            ..plain("matroska", false)
+        }))
+        .expect("reads");
+        assert_eq!(record.streams.len(), 1);
+        assert_eq!(record.streams[0].language.as_deref(), Some("eng"));
+        assert_eq!(record.chapters[0].title, "One", "the kept track's");
     }
 
     #[test]
