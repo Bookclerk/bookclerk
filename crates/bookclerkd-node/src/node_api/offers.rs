@@ -23,7 +23,7 @@
 //! `committed` (the title is acquired here) or `refused` (with why).
 //!
 //! The files' room is reserved in the scratch quota that acquires share
-//! (`jobs.temp_quota_bytes`) when the offer is granted ([`reserve_staging`]),
+//! (`jobs.temp_quota_bytes`) when the offer is granted,
 //! and their take moves them into its acquire with that reservation, so an
 //! offered copy is on disk once and counted once.
 //!
