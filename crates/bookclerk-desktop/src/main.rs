@@ -22,6 +22,8 @@
 #[cfg(feature = "window")]
 mod alert;
 #[cfg(feature = "window")]
+mod controls;
+#[cfg(feature = "window")]
 mod player;
 #[cfg(feature = "window")]
 mod window;

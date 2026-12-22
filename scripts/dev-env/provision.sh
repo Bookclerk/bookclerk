@@ -47,7 +47,7 @@ APT_PACKAGES=(
   openssh-client # SSH commit signing through the forwarded agent
   pkg-config
   libssl-dev     # openssl-sys
-  libdbus-1-dev  # Linux tray (ksni / zbus)
+  libdbus-1-dev  # unused: D-Bus goes through zbus; drop with the next revision
   xdg-utils      # tray "Open Bookclerk" uses xdg-open
   python3
   python3-venv   # virtualenv for scripts/tests (BOOKCLERK_DEV_VENV)
