@@ -912,6 +912,10 @@ banner at the top names them (`Impersonating Alex as Owner`), with
 - The Settings tabs follow the impersonated role: User Management for
   Owners and Administrators, Sign-in for Owners.
 - **Server** and **Plugins** stay operator-only until impersonation ends.
+- Starting ends the session you were signed in with in that browser, so it
+  leaves your list of sessions and no copy of its cookie works. Your other
+  devices stay signed in. The desktop app keeps its own session until you
+  sign out.
 - **Stop** signs an elevated Owner back in as themselves, so ending
   elevation afterwards leaves them signed in rather than signed out.
 

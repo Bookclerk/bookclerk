@@ -192,7 +192,8 @@ patron, never the operator by default:
 - **Elevation and impersonation** work as on the web: an Owner elevates
   with their password, and impersonates from the elevated session. Neither
   changes the kept session.
-- **Signing out** deletes the kept session.
+- **Signing out** ends the kept session and deletes it, also while
+  impersonating.
 
 Each person on a shared computer uses their own OS account. To share one
 library between them, one account's install is the branch and the others

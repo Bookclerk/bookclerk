@@ -15420,7 +15420,7 @@
         },
         "responses": {
           "200": {
-            "description": "The session now acts as the user.",
+            "description": "The session now acts as the user. The portal session cookie is set to one of theirs, and the portal session the request carried has ended.",
             "content": {
               "application/json": {
                 "schema": {

@@ -10,6 +10,7 @@ import {
   enableStorefronts,
   OPTIONAL_PLUGINS,
   STOREFRONTS,
+  followPortalSession,
   signInVisitor,
   VISITOR_PASSWORD,
   signOutStores,
@@ -38,24 +39,39 @@ function scripted(routes: Record<string, (init: RequestInit) => Response>) {
 }
 
 describe("signInVisitor", () => {
-  const redeemed = () => {
-    const h = new Headers();
-    h.append(
-      "Set-Cookie",
-      `bookclerk_portal_session=${"a".repeat(64)}; Path=/; HttpOnly; SameSite=Lax`,
-    );
-    return new Response('{"ok":true}', { headers: h });
+  /** Answers each redeemed ticket with a session of its own: a…, then b…. */
+  const redeemer = () => {
+    let n = 0;
+    return () => {
+      const h = new Headers();
+      h.append(
+        "Set-Cookie",
+        `bookclerk_portal_session=${"ab"[n++]!.repeat(64)}; Path=/; HttpOnly; SameSite=Lax`,
+      );
+      return new Response('{"ok":true}', { headers: h });
+    };
   };
+  const sessions = { portalSession: "a".repeat(64), storeSession: "b".repeat(64) };
+  const users = () =>
+    Response.json({
+      users: [
+        { id: 1, role: "member", login_name: "sam" },
+        { id: 2, role: "owner", login_name: "demo" },
+      ],
+    });
 
   it("makes the visitor the Owner and redeems its ticket", async () => {
     const ticket = "0b6e2d1c-3c54-4f0e-9c1e-1b0e7b8a9d10";
+    const second = "2d8a4f3e-5e76-4b2a-9e3a-3d2a9d0c1f32";
     const { call, seen } = scripted({
       "POST /api/auth/bootstrap": () =>
-        Response.json({ ok: true, user_id: 1, claim_ticket: ticket }),
-      "POST /api/portal/redeem": redeemed,
+        Response.json({ ok: true, user_id: 2, claim_ticket: ticket }),
+      "GET /api/users": users,
+      "POST /api/users/2/claim-ticket": () => Response.json({ ok: true, claim_ticket: second }),
+      "POST /api/portal/redeem": redeemer(),
     });
-    assert.equal(await signInVisitor(call, "op-token"), "a".repeat(64));
-    assert.equal(seen.length, 2);
+    assert.deepEqual(await signInVisitor(call, "op-token"), sessions);
+    assert.equal(seen.length, 5);
     assert.equal(seen[0]!.init.headers.Authorization, "Bearer op-token");
     const boot = JSON.parse(seen[0]!.init.body);
     assert.equal(boot.login_name, "demo");
@@ -65,27 +81,25 @@ describe("signInVisitor", () => {
     assert.equal(redeem.ticket, ticket);
     assert.match(redeem.nonce, /^[0-9a-f]{64}$/);
     assert.equal(seen[1]!.init.headers.Authorization, undefined);
+    assert.equal(JSON.parse(seen[4]!.init.body).ticket, second);
   });
 
   it("signs in to the Owner a baked image ships", async () => {
     const ticket = "1c7f3e2d-4d65-4a1f-8d2f-2c1f8c9b0e21";
     const { call, seen } = scripted({
       "POST /api/auth/bootstrap": () => new Response("", { status: 409 }),
-      "GET /api/users": () =>
-        Response.json({
-          users: [
-            { id: 1, role: "member", login_name: "sam" },
-            { id: 2, role: "owner", login_name: "demo" },
-          ],
-        }),
+      "GET /api/users": users,
       "POST /api/users/2/claim-ticket": () => Response.json({ ok: true, claim_ticket: ticket }),
-      "POST /api/portal/redeem": redeemed,
+      "POST /api/portal/redeem": redeemer(),
     });
-    assert.equal(await signInVisitor(call, "op-token"), "a".repeat(64));
+    assert.deepEqual(await signInVisitor(call, "op-token"), sessions);
     assert.deepEqual(
       seen.map((s) => s.key),
       [
         "POST /api/auth/bootstrap",
+        "GET /api/users",
+        "POST /api/users/2/claim-ticket",
+        "POST /api/portal/redeem",
         "GET /api/users",
         "POST /api/users/2/claim-ticket",
         "POST /api/portal/redeem",
@@ -147,6 +161,25 @@ describe("signInVisitor", () => {
       ),
       /redeem answered 200/,
     );
+  });
+});
+
+describe("followPortalSession", () => {
+  const kept = { portalSession: "a".repeat(64), storeSession: "b".repeat(64) };
+  const set = (value: string) => [`bookclerk_portal_session=${value}; Path=/; HttpOnly`];
+
+  it("takes the session an answer sets and keeps the Worker's own", () => {
+    assert.deepEqual(followPortalSession(kept, set("c".repeat(64))), {
+      portalSession: "c".repeat(64),
+      storeSession: "b".repeat(64),
+    });
+  });
+
+  it("changes nothing for other cookies, a cleared one or the same one", () => {
+    assert.equal(followPortalSession(kept, []), null);
+    assert.equal(followPortalSession(kept, ["bookclerk_operator_session=x; Path=/"]), null);
+    assert.equal(followPortalSession(kept, set("")), null);
+    assert.equal(followPortalSession(kept, set(kept.portalSession)), null);
   });
 });
 

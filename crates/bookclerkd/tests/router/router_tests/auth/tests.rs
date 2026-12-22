@@ -1767,6 +1767,18 @@ async fn ending_impersonation_gives_an_elevated_owner_their_session_back() {
         .unwrap();
     assert_eq!(started.status(), StatusCode::OK);
     let member_portal = set_cookie(&started);
+    // The cookie it replaced no longer signs anyone in.
+    let replaced = app
+        .clone()
+        .oneshot(send(
+            "GET",
+            "/api/auth/me",
+            owner_cookie.clone(),
+            String::new(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(replaced.status(), StatusCode::UNAUTHORIZED);
 
     let ended = app
         .clone()

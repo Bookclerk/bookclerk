@@ -83,6 +83,10 @@ pub struct WindowJar {
     /// When the operator cookie's `Max-Age` runs out; `None` for a cookie
     /// with no `Max-Age`, which lasts until the window closes.
     pub operator_until: Option<Instant>,
+    /// The patron's own portal session token while the window impersonates
+    /// a user and [`Self::portal`] holds one of that user's. Never sent;
+    /// put back when impersonation stops, and ended on sign-out.
+    pub set_aside: Option<String>,
 }
 
 impl std::fmt::Debug for WindowJar {
@@ -90,6 +94,7 @@ impl std::fmt::Debug for WindowJar {
         f.debug_struct("WindowJar")
             .field("portal", &self.portal.is_some())
             .field("operator", &self.operator.is_some())
+            .field("set_aside", &self.set_aside.is_some())
             .finish()
     }
 }
@@ -252,16 +257,20 @@ pub async fn patron(
     Ok((!matches!(user.status, UserStatus::Disabled)).then_some(user.id))
 }
 
-/// Ends a session the window no longer uses (best effort).
+/// Ends a session the window no longer uses. Best effort: a failure is
+/// logged, and the session then lasts until it expires.
 ///
 /// # Arguments
 ///
 /// * `library` - The library on this computer.
 /// * `session` - The session to end.
 pub async fn end(library: &LibraryStore, session: &WindowSession) {
-    let _ = library
+    if let Err(err) = library
         .delete_portal_session(&hash_token(session.expose()))
-        .await;
+        .await
+    {
+        tracing::warn!(error = %err, "a window session was not ended");
+    }
 }
 
 /// The patron session this branch's window last signed in with.
@@ -391,6 +400,7 @@ mod tests {
                 portal: Some("secret".into()),
                 operator: None,
                 operator_until: None,
+                set_aside: Some("secret".into()),
             }
         );
         assert!(!shown.contains("secret"), "{shown}");
