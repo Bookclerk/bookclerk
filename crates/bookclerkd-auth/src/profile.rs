@@ -307,7 +307,7 @@ pub(crate) async fn require_self_user_id(
     headers: &HeaderMap,
 ) -> Result<i64, auth::CallerRefusal> {
     let auth = state.auth_snapshot().await;
-    if let Some(op) = auth::resolve_operator_session(state, &auth, headers).await {
+    if let Some(op) = auth::resolve_operator_session(state, &auth, headers).await? {
         if op.impersonating_user_id.is_some() {
             return Err(StatusCode::FORBIDDEN.into());
         }

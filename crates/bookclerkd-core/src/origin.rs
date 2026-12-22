@@ -151,10 +151,11 @@ fn host_header_if_bound_loopback(headers: &HeaderMap, listen: &ListenAddrs) -> O
     bound_loopback_http_origin(raw, listen)
 }
 
-/// Loopback issuer when nothing is configured or detected.
+/// Loopback issuer when nothing is configured or detected, on the port of the
+/// loopback bind ([`ListenAddrs::localhost_origin`]).
 #[must_use]
 pub fn loopback_fallback(listen: &ListenAddrs) -> String {
-    format!("http://localhost:{}", listen.ui_port())
+    listen.localhost_origin()
 }
 
 /// Origin detected from this request, rewritten to `localhost` on loopback IPs.
@@ -204,6 +205,15 @@ mod tests {
 
     fn listen_8787() -> ListenAddrs {
         ListenAddrs::parse_list("127.0.0.1:8787").unwrap()
+    }
+
+    #[test]
+    fn the_fallback_names_the_loopback_binds_port() {
+        let listen = ListenAddrs::parse_list("192.168.1.5:9000,127.0.0.1:8787").unwrap();
+        assert_eq!(
+            effective_public_origin(None, None, &listen),
+            "http://localhost:8787"
+        );
     }
 
     #[test]

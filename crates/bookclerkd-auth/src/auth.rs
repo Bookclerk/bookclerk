@@ -1110,7 +1110,7 @@ async fn sees_prices(state: &AppState, headers: &HeaderMap) -> bool {
     responses(
         (status = 200, description = "Who the caller is (operator, portal user, or impersonation).", body = AuthMeResponse),
         (status = 401, description = "Nobody is signed in: the same body with `authenticated` false, so the app can show the sign-in screen.", body = AuthMeResponse, example = json!({"authenticated": false, "default_view": "discover", "can_acquire": false, "elevated": false, "administers_nodes": false, "see_prices": false})),
-        (status = 503, description = "The portal session could not be checked because the library did not answer in time. The response carries `Retry-After`; ask again rather than showing the sign-in screen.", body = crate::http_error::ErrorJson, headers(("Retry-After" = u64, description = "Seconds to wait before asking again.")), example = json!({"error": "session_check_unavailable", "message": "Your sign-in could not be checked yet. Try again in a moment.", "status": 503})),
+        (status = 503, description = "The session, or the user it belongs to, could not be checked because the library did not answer in time. The response carries `Retry-After`; ask again rather than showing the sign-in screen.", body = crate::http_error::ErrorJson, headers(("Retry-After" = u64, description = "Seconds to wait before asking again.")), example = json!({"error": "session_check_unavailable", "message": "Your sign-in could not be checked yet. Try again in a moment.", "status": 503})),
     ),
 )]
 pub async fn me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
@@ -1140,7 +1140,11 @@ pub async fn me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
 
     let files_dir = crate::profile::files_dir(&state).await;
 
-    if let Some(op) = resolve_operator_session(&state, &auth, &headers).await {
+    let operator = match resolve_operator_session(&state, &auth, &headers).await {
+        Ok(operator) => operator,
+        Err(refusal) => return refusal.into_response(),
+    };
+    if let Some(op) = operator {
         let library = state.library_snapshot().await;
         // Impersonation: expose the target user's role/permissions/views so the
         // SPA matches a normal user session (stop banner uses `impersonating`).
@@ -1149,7 +1153,10 @@ pub async fn me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
                 impersonation_me_fields(&library, Some(target_id)).await;
             let default_view = default_view_for_subject(&library, &prefs_key, identity_id).await;
             let (role, can_acquire, user, portal) =
-                impersonation_caller_identity(&library, target_id).await;
+                match impersonation_caller_identity(&library, target_id).await {
+                    Ok(caller) => caller,
+                    Err(refusal) => return refusal.into_response(),
+                };
             // A missing or disabled target administers nothing.
             let administers_nodes =
                 user.is_some() && user_administers_nodes(&library, &role, target_id).await;
@@ -1245,7 +1252,12 @@ pub async fn me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
     };
     if let Some(identity) = identity {
         let (role, can_acquire, user, prefs_key) =
-            resolve_portal_caller_identity(&library, &identity).await;
+            match resolve_portal_caller_identity(&library, &identity).await {
+                Ok(caller) => caller,
+                // Not a Member's answer: the app would hide what the
+                // person may do until it asks again.
+                Err(refusal) => return refusal.into_response(),
+            };
         let administers_nodes = match identity.user_id {
             Some(user_id) => user_administers_nodes(&library, &role, user_id).await,
             None => false,
@@ -1460,7 +1472,7 @@ pub async fn elevate(
     if !auth.enabled {
         return Err(StatusCode::BAD_REQUEST.into());
     }
-    if authorize_operator(&state, &auth, &headers).await {
+    if authorize_operator(&state, &auth, &headers).await? {
         return Err(StatusCode::CONFLICT.into());
     }
     // Locked-out clients are refused before the session or password is checked.
@@ -1469,7 +1481,7 @@ pub async fn elevate(
     }
     let library = state.library_snapshot().await;
     let identity = require_portal_identity(&library, &headers).await?;
-    let (role, _, user, _) = resolve_portal_caller_identity(&library, &identity).await;
+    let (role, _, user, _) = resolve_portal_caller_identity(&library, &identity).await?;
     if role != "owner" {
         return Err(StatusCode::FORBIDDEN.into());
     }
@@ -1734,13 +1746,13 @@ pub async fn issue_portal_session(
 pub async fn elevate_end(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-) -> Result<Response, StatusCode> {
+) -> Result<Response, CallerRefusal> {
     let auth = state.auth_snapshot().await;
-    let Some(op) = resolve_operator_session(&state, &auth, &headers).await else {
-        return Err(StatusCode::UNAUTHORIZED);
+    let Some(op) = resolve_operator_session(&state, &auth, &headers).await? else {
+        return Err(StatusCode::UNAUTHORIZED.into());
     };
     if op.elevated_from_user_id.is_none() {
-        return Err(StatusCode::BAD_REQUEST);
+        return Err(StatusCode::BAD_REQUEST.into());
     }
     let library = state.library_snapshot().await;
     let _ = library.delete_operator_session(&op.token_hash).await;
@@ -1785,14 +1797,14 @@ pub async fn impersonate(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(body): Json<ImpersonateRequest>,
-) -> Result<Response, StatusCode> {
+) -> Result<Response, CallerRefusal> {
     let auth = state.auth_snapshot().await;
     if !auth.enabled {
-        return Err(StatusCode::BAD_REQUEST);
+        return Err(StatusCode::BAD_REQUEST.into());
     }
     let library = state.library_snapshot().await;
     let (token_hash, set_cookie) =
-        if let Some(op) = resolve_operator_session(&state, &auth, &headers).await {
+        if let Some(op) = resolve_operator_session(&state, &auth, &headers).await? {
             (op.token_hash, None)
         } else if authorize_operator_bearer_only(&auth, &headers) {
             // Mint a durable session so impersonation state can be stored.
@@ -1814,7 +1826,7 @@ pub async fn impersonate(
             let cookie = format!("{SESSION_COOKIE}={session_id}; {flags}; Max-Age={max_age}");
             (token_hash, Some(cookie))
         } else {
-            return Err(StatusCode::UNAUTHORIZED);
+            return Err(StatusCode::UNAUTHORIZED.into());
         };
     let target = library
         .get_user(body.user_id)
@@ -1822,8 +1834,14 @@ pub async fn impersonate(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::NOT_FOUND)?;
     if matches!(target.status, UserStatus::Disabled) {
-        return Err(StatusCode::FORBIDDEN);
+        return Err(StatusCode::FORBIDDEN.into());
     }
+    // Before the session impersonates, so an impersonated user always has an
+    // identity to act with.
+    let identity = library
+        .ensure_local_portal_identity(target.id, target.display_name.as_deref())
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     library
         .set_operator_session_impersonating(&token_hash, Some(target.id))
         .await
@@ -1836,10 +1854,6 @@ pub async fn impersonate(
             set_cookies.push(v);
         }
     }
-    let identity = library
-        .ensure_local_portal_identity(target.id, target.display_name.as_deref())
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     {
         let cfg = state.config.read().await;
         let session_raw = session_for_identity(&library, &cfg.integrations, &identity)
@@ -1889,10 +1903,10 @@ pub async fn impersonate(
 pub async fn impersonate_end(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-) -> Result<Response, StatusCode> {
+) -> Result<Response, CallerRefusal> {
     let auth = state.auth_snapshot().await;
-    let Some(op) = resolve_operator_session(&state, &auth, &headers).await else {
-        return Err(StatusCode::UNAUTHORIZED);
+    let Some(op) = resolve_operator_session(&state, &auth, &headers).await? else {
+        return Err(StatusCode::UNAUTHORIZED.into());
     };
     if op.impersonating_user_id.is_none() {
         return Ok(Json(OkResponse::OK).into_response());
@@ -2561,6 +2575,7 @@ pub struct BootstrapRequest {
         (status = 409, description = "An Owner or Administrator already exists."),
         (status = 400, description = "The email is invalid."),
         (status = 500, description = "The library could not be read or written."),
+        (status = 503, description = "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds."),
     ),
 )]
 #[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
@@ -2568,10 +2583,10 @@ pub async fn bootstrap(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(body): Json<BootstrapRequest>,
-) -> Result<Json<OwnerBootstrapped>, StatusCode> {
+) -> Result<Json<OwnerBootstrapped>, CallerRefusal> {
     let auth = state.auth_snapshot().await;
-    if auth.enabled && !authorize_operator(&state, &auth, &headers).await {
-        return Err(StatusCode::UNAUTHORIZED);
+    if auth.enabled && !authorize_operator(&state, &auth, &headers).await? {
+        return Err(StatusCode::UNAUTHORIZED.into());
     }
     let library = state.library_snapshot().await;
     let owners = library
@@ -2584,7 +2599,7 @@ pub async fn bootstrap(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     // First bootstrap when no owners (and no legacy administrators) exist.
     if owners > 0 || admins > 0 {
-        return Err(StatusCode::CONFLICT);
+        return Err(StatusCode::CONFLICT.into());
     }
     let password_hash = match body
         .password
@@ -2623,8 +2638,8 @@ pub async fn bootstrap(
         .await
     {
         Ok(user) => user,
-        Err(LibraryError::InvalidEmail) => return Err(StatusCode::BAD_REQUEST),
-        Err(_) => return Err(StatusCode::INTERNAL_SERVER_ERROR),
+        Err(LibraryError::InvalidEmail) => return Err(StatusCode::BAD_REQUEST.into()),
+        Err(_) => return Err(StatusCode::INTERNAL_SERVER_ERROR.into()),
     };
     let identity = library
         .ensure_local_portal_identity(user.id, display)
@@ -3307,7 +3322,7 @@ pub async fn list_sessions(
 ) -> Result<Json<SessionsResponse>, CallerRefusal> {
     let auth = state.auth_snapshot().await;
     let library = state.library_snapshot().await;
-    if let Some(op) = resolve_operator_session(&state, &auth, &headers).await {
+    if let Some(op) = resolve_operator_session(&state, &auth, &headers).await? {
         // Impersonating → show the target user's portal sessions.
         if let Some(target_id) = op.impersonating_user_id {
             let identity = library
@@ -3416,7 +3431,7 @@ pub async fn revoke_session(
 ) -> Result<Json<OkResponse>, CallerRefusal> {
     let auth = state.auth_snapshot().await;
     let library = state.library_snapshot().await;
-    if !auth.enabled || authorize_operator(&state, &auth, &headers).await {
+    if !auth.enabled || authorize_operator(&state, &auth, &headers).await? {
         let ok = library
             .delete_operator_session_by_id(id)
             .await

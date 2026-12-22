@@ -654,6 +654,309 @@ async fn caller_portal_identity_refuses_an_unknown_caller() {
     assert_eq!(text.status(), StatusCode::BAD_REQUEST);
 }
 
+/// Sends one request to the app and reads the whole answer.
+async fn answer(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    headers: &[(header::HeaderName, &str)],
+    body: impl Into<axum::body::Body>,
+) -> (StatusCode, HeaderMap, String) {
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+    let mut request = axum::http::Request::builder().method(method).uri(uri);
+    for (name, value) in headers {
+        request = request.header(name, *value);
+    }
+    let response = app
+        .clone()
+        .oneshot(request.body(body.into()).unwrap())
+        .await
+        .unwrap();
+    let (parts, body) = response.into_parts();
+    let bytes = body.collect().await.unwrap().to_bytes();
+    (
+        parts.status,
+        parts.headers,
+        String::from_utf8_lossy(&bytes).into_owned(),
+    )
+}
+
+/// An operator impersonating a user who has no portal identity acts as that
+/// user: wishes are the user's, and the operator's stay out of reach.
+#[tokio::test]
+async fn impersonating_a_user_without_an_identity_is_not_the_operator() {
+    let token = "op-token-impersonate-bare";
+    let (state, app, library) = phase2_harness(token).await;
+    let user = library
+        .create_user(UserRole::Member, Some("Alex"), None)
+        .await
+        .unwrap();
+    assert!(library
+        .first_portal_identity_for_user(user.id)
+        .await
+        .unwrap()
+        .is_none());
+    let bearer = format!("Bearer {token}");
+    let json = (header::CONTENT_TYPE, "application/json");
+    let (status, _, body) = answer(
+        &app,
+        "POST",
+        "/api/wishlist",
+        &[(header::AUTHORIZATION, &bearer), json.clone()],
+        r#"{"title":"The Operator's Wish"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let operators: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let operators = operators["uuid"].as_str().unwrap().to_string();
+
+    // Straight in the store: the route would create the identity itself.
+    let cookie = super::operator_session_cookie(&state).await;
+    let raw = cookie.split_once('=').unwrap().1;
+    library
+        .set_operator_session_impersonating(&bookclerk_library::hash_token(raw), Some(user.id))
+        .await
+        .unwrap();
+    let as_user = (header::COOKIE, cookie.as_str());
+
+    let (status, _, body) = answer(
+        &app,
+        "DELETE",
+        &format!("/api/wishlist/{operators}"),
+        std::slice::from_ref(&as_user),
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (status, _, body) = answer(
+        &app,
+        "POST",
+        "/api/wishlist",
+        &[as_user.clone(), json],
+        r#"{"title":"The Patron's Wish"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let identity = library
+        .first_portal_identity_for_user(user.id)
+        .await
+        .unwrap()
+        .expect("the user's local identity");
+    let wishes = library.list_wishlist(Some(identity.id)).await.unwrap();
+    assert_eq!(wishes.len(), 1);
+    assert_eq!(wishes[0].title, "The Patron's Wish");
+    let wishes = library.list_wishlist(None).await.unwrap();
+    assert_eq!(wishes.len(), 1);
+    assert_eq!(wishes[0].uuid, operators);
+}
+
+/// An impersonated user who was disabled meanwhile, and never had an
+/// identity, is refused rather than given one.
+#[tokio::test]
+async fn impersonating_a_disabled_user_without_an_identity_is_refused() {
+    let (state, _app, library) = phase2_harness("op-token-impersonate-disabled").await;
+    let user = library
+        .create_user(UserRole::Member, Some("Alex"), None)
+        .await
+        .unwrap();
+    let cookie = super::operator_session_cookie(&state).await;
+    let raw = cookie.split_once('=').unwrap().1;
+    library
+        .set_operator_session_impersonating(&bookclerk_library::hash_token(raw), Some(user.id))
+        .await
+        .unwrap();
+    library
+        .set_user_status(user.id, UserStatus::Disabled)
+        .await
+        .unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert(header::COOKIE, HeaderValue::from_str(&cookie).unwrap());
+    assert_eq!(
+        caller_portal_identity(&state, &headers).await.map(|_| ()),
+        Err(CallerRefusal::Status(StatusCode::FORBIDDEN))
+    );
+    assert!(library
+        .first_portal_identity_for_user(user.id)
+        .await
+        .unwrap()
+        .is_none());
+}
+
+/// A session's user that cannot be read is a retry-later; a user who is
+/// gone is a member with no user.
+#[tokio::test]
+async fn an_unreadable_session_user_is_retry_later_not_a_member() {
+    use sea_orm::ConnectionTrait;
+    let (_state, _app, library) = phase2_harness("op-token-user-read").await;
+    let mut identity = library
+        .get_portal_identity("test", "member-ext")
+        .await
+        .unwrap()
+        .unwrap();
+    let user_id = identity.user_id.expect("bridged");
+    assert!(resolve_portal_caller_identity(&library, &identity)
+        .await
+        .expect("read")
+        .2
+        .is_some());
+    identity.user_id = Some(i64::MAX);
+    assert!(resolve_portal_caller_identity(&library, &identity)
+        .await
+        .expect("read")
+        .2
+        .is_none());
+    identity.user_id = Some(user_id);
+    library
+        .db()
+        .execute_unprepared("ALTER TABLE users RENAME TO users_gone")
+        .await
+        .unwrap();
+    assert_eq!(
+        resolve_portal_caller_identity(&library, &identity)
+            .await
+            .map(|_| ()),
+        Err(CallerRefusal::SessionCheckUnavailable)
+    );
+    assert_eq!(
+        impersonation_caller_identity(&library, user_id)
+            .await
+            .map(|_| ()),
+        Err(CallerRefusal::SessionCheckUnavailable)
+    );
+}
+
+/// An operator session the library cannot check is refused with
+/// `Retry-After` behind every access layer, not with a 401; the operator
+/// token beside it is still admitted.
+#[tokio::test]
+async fn an_unreadable_operator_session_is_retry_later_not_signed_out() {
+    use sea_orm::ConnectionTrait;
+    let token = "op-token-operator-503";
+    let (state, app, library) = phase2_harness(token).await;
+    let cookie = super::operator_session_cookie(&state).await;
+    library
+        .db()
+        .execute_unprepared("DROP TABLE operator_sessions")
+        .await
+        .unwrap();
+    let bearer = format!("Bearer {token}");
+    for uri in [
+        "/api/settings",
+        "/api/status",
+        "/api/auth/mfa-policy",
+        "/api/config/nodes",
+        "/api/notifications/channels",
+        "/api/wishlist",
+        "/api/auth/me",
+        "/api/users",
+    ] {
+        let (status, headers, body) =
+            answer(&app, "GET", uri, &[(header::COOKIE, &cookie)], "").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{uri}: {body}");
+        assert!(headers.contains_key(header::RETRY_AFTER), "{uri}");
+        assert!(body.contains("session_check_unavailable"), "{uri}: {body}");
+    }
+    // The token beside the cookie is the operator on its own.
+    for uri in [
+        "/api/auth/mfa-policy",
+        "/api/wishlist",
+        "/api/auth/me",
+        "/api/users",
+    ] {
+        let (status, _, body) = answer(
+            &app,
+            "GET",
+            uri,
+            &[(header::COOKIE, &cookie), (header::AUTHORIZATION, &bearer)],
+            "",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+    }
+}
+
+/// Only the operator-only layer asks for the operator token, and a cookie
+/// write refused for its origin is JSON even to a browser.
+#[tokio::test]
+async fn refusals_name_a_sign_in_the_route_accepts() {
+    let (_state, app, library) = phase2_harness("op-token-refusal-words").await;
+    for (uri, message) in [
+        ("/api/settings", crate::http_error::OPERATOR_SIGN_IN_MESSAGE),
+        (
+            "/api/wishlist",
+            "Sign in to use this, or check the credentials you sent.",
+        ),
+    ] {
+        let (status, _, body) = answer(&app, "GET", uri, &[], "").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["error"], "unauthorized", "{uri}");
+        assert_eq!(body["message"], message, "{uri}");
+    }
+    let cookie = portal_cookie_for(&library, "test", "member-ext").await;
+    let (status, headers, body) = answer(
+        &app,
+        "PATCH",
+        "/api/preferences",
+        &[
+            (header::COOKIE, &cookie),
+            (header::ORIGIN, "https://evil.example"),
+            (header::HOST, "127.0.0.1:8787"),
+            (header::ACCEPT, "text/html"),
+        ],
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["error"], "forbidden");
+}
+
+/// The JSON extractor's 413 and 415 are what the API document states: the
+/// 415 also on a route whose body is optional, but not without a
+/// `Content-Type`.
+#[tokio::test]
+async fn json_bodies_are_refused_as_documented() {
+    let token = "op-token-json-refusals";
+    let (_state, app, _library) = phase2_harness(token).await;
+    let bearer = format!("Bearer {token}");
+    let auth = (header::AUTHORIZATION, bearer.as_str());
+    let scan = "/api/library/scan";
+    let (status, _, body) = answer(
+        &app,
+        "POST",
+        scan,
+        &[auth.clone(), (header::CONTENT_TYPE, "text/plain")],
+        "{}",
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_eq!(
+        body,
+        "Expected request with `Content-Type: application/json`"
+    );
+    let (status, _, _) = answer(&app, "POST", scan, std::slice::from_ref(&auth), "").await;
+    assert_ne!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    let large = format!(r#"{{"title":"{}"}}"#, "a".repeat(2 * 1024 * 1024));
+    for uri in [scan, "/api/wishlist"] {
+        let (status, _, body) = answer(
+            &app,
+            "POST",
+            uri,
+            &[auth.clone(), (header::CONTENT_TYPE, "application/json")],
+            large.clone(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{uri}");
+        assert_eq!(
+            body, "Failed to buffer the request body: length limit exceeded",
+            "{uri}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn member_cannot_elevate() {
     use axum::body::Body;

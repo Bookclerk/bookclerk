@@ -681,8 +681,8 @@ A branch in Settings → Library has **Use a library card instead**. See
 - Portal users also get
   `second_factor: { required, totp, passkey_count, enrolled }`.
 
-When the library does not answer in time to check a portal session (a
-busy or still-starting server), `/api/auth/me` and the signed-in API routes
+When the library does not answer in time to check a session or read the
+user it names (a busy or still-starting server), `/api/auth/me` and the signed-in API routes
 answer `503` with `Retry-After` and the slug `session_check_unavailable`,
 not `401`. The request is still refused, but the web app waits and asks
 again instead of showing the sign-in screen. The routes that check the
@@ -692,8 +692,11 @@ identities) answer the same way.
 
 > [!NOTE]
 > A request that carries the operator token still goes ahead when it also
-> carries a portal cookie that cannot be checked: deleting a user and
-> setting a user's password do not wait on the portal session.
+> carries a cookie that cannot be checked: the token alone is enough, so
+> the request does not wait on the session.
+
+A `401` says which sign-in the route accepts: operator-only routes ask for
+the operator token, the others ask you to sign in.
 
 ## Client routes
 
@@ -888,11 +891,24 @@ The operator or an elevated Owner can act as another user. A brick
 banner at the top names them (`Impersonating Alex as Owner`), with
 **Stop**.
 
+- Everything done meanwhile is done as that user: a wish or a request
+  belongs to them, not to the operator. A user who has never signed in
+  through an integration gets a local sign-in identity when impersonation
+  starts, so this holds for them too.
+- A disabled user can't be impersonated.
 - The Settings tabs follow the impersonated role: User Management for
   Owners and Administrators, Sign-in for Owners.
 - **Server** and **Plugins** stay operator-only until impersonation ends.
 - **Stop** signs an elevated Owner back in as themselves, so ending
   elevation afterwards leaves them signed in rather than signed out.
+
+### Several tabs
+
+The tabs of one browser share a session. Signing in or out, impersonating
+and stopping, and starting or ending elevation in one tab take effect right
+away in the others that show a signed-in user: they drop what they were
+showing for the previous user and ask the server who is signed in now. A
+tab on the sign-in screen stays there until it is reloaded.
 
 ### Settings → Server and Plugins
 

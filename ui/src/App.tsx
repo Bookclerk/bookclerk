@@ -10,6 +10,7 @@ import {
   authMeUntilAnswered,
   endElevate,
   fetchPreferences,
+  leaveIdentity,
   logout,
   stopImpersonate,
   type AppView,
@@ -44,6 +45,7 @@ import {
 import { EntityNavContext } from "@/lib/entityNav";
 import { canListenAs } from "@/lib/desktop";
 import { showObservabilityNav, showStatusNav } from "@/lib/nav";
+import { announceSessionChange, onSessionChange } from "@/lib/sessionSync";
 import { setPricesVisible } from "@/lib/pricesVisible";
 import { warmPageImages } from "@/lib/pageImageWarm";
 import type { SettingsTab } from "@/components/SettingsPage";
@@ -190,6 +192,8 @@ export default function App() {
       ? entityHomeView()
       : (viewFromPath(window.location.pathname) ?? "discover"),
   );
+  // Counts the session checks asked for after the first, on page load.
+  const [sessionCheck, setSessionCheck] = useState(0);
   const knownPath = isAppPath(window.location.pathname);
   // A mailed verification or password-reset link owns its page whether or
   // not anyone is signed in; it leaves through a full load of the app.
@@ -238,7 +242,39 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [knownPath, verifyEmailPage, resetPasswordPage, cancelRecoveryPage]);
+  }, [knownPath, verifyEmailPage, resetPasswordPage, cancelRecoveryPage, sessionCheck]);
+
+  // Another tab signed out, signed in or switched who it acts as: this
+  // tab's pages belong to someone who is no longer signed in, so they are
+  // taken down at once (with whatever they still had in flight) and the
+  // library is asked again who this is. An elevation keeps the person, so
+  // the pages stay and only the session is read again.
+  // A check still running is asked again too: it may have read the session
+  // from before the change.
+  useEffect(() => {
+    if (auth === "anon") return;
+    let cancelled = false;
+    const stop = onSessionChange((change) => {
+      if (change === "elevation") {
+        void authMe()
+          .then((me) => {
+            if (!cancelled && me.authenticated) setSession(me);
+          })
+          .catch(() => {
+            /* the next request notices */
+          });
+        return;
+      }
+      setSession(null);
+      setWelcome(null);
+      setAuth("loading");
+      void leaveIdentity().then(() => setSessionCheck((n) => n + 1));
+    });
+    return () => {
+      cancelled = true;
+      stop();
+    };
+  }, [auth]);
 
   useEffect(() => {
     if (auth !== "authed") return;
@@ -348,6 +384,8 @@ export default function App() {
   }
 
   function onLoginSuccess(next: AuthSession) {
+    // A tab still showing someone else now has this session's cookie.
+    announceSessionChange("identity");
     if (joinPage() != null) {
       if (keepsAddressAcrossSignIn(joinPage())) takeApproveReturn();
       setSession(next);

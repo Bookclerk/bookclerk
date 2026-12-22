@@ -187,7 +187,8 @@ pub async fn listener(state: &AppState, headers: &HeaderMap) -> Result<i64, Play
         // impersonating: the listening state belongs to the person at
         // this computer, who started the elevation.
         let auth = state.auth_snapshot().await;
-        if let Some(op) = crate::auth::resolve_operator_session(state, &auth, headers).await {
+        // A session that could not be checked is refused by the lookup below.
+        if let Ok(Some(op)) = crate::auth::resolve_operator_session(state, &auth, headers).await {
             return op.elevated_from_user_id.ok_or_else(no_user);
         }
     }
