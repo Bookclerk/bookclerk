@@ -41,9 +41,11 @@ use bookclerk_source::{
     SourcePurchaseHint,
 };
 use serde_json::Value;
+use tracing::Instrument;
 
 use super::fetch_drain::FetchDrain;
 use super::scan_pass::{run_pass, PassIo};
+use super::store_download::StoreDownload;
 use crate::discover::DiscoveredPlugin;
 use crate::jail::plugin_data_dir;
 use crate::protocol::{
@@ -1916,6 +1918,7 @@ impl ContentSource for ExternalSource {
         let session = Arc::clone(&self.session);
         let target = self.refresh_target(Some(scope));
         let plugin = self.id().to_string();
+        let store = self.plugin_key().to_string();
         let keep_account = account_id.to_string();
         let beside_queue = self.serves_storage;
         let fetching = Arc::clone(&self.fetching);
@@ -1933,12 +1936,15 @@ impl ContentSource for ExternalSource {
                 // separately, after the refreshed credentials are out of the
                 // reply, so a cancel during the drain cannot lose a token
                 // the store rotated during the fetch.
-                let mut plain = stop.clone().race(src.fetch_title(params)).await?;
+                // The download is timed from here, once the call is this
+                // fetch's to make, to the last file's last byte.
+                let asked = stop.clone().race(src.fetch_title(params));
+                let (mut plain, download) = StoreDownload::begin(&store).ask(asked).await?;
                 let refreshed = plain.refreshed_credentials.take();
                 let outcome = match stop
                     .race_cancel(async {
                         Ok::<_, bookclerk_plugin_sdk::PluginError>(
-                            drain_reply(&drain, plain, &resume, &media).await,
+                            drain_reply(&drain, plain, &resume, &media, download).await,
                         )
                     })
                     .await
@@ -2946,6 +2952,8 @@ enum DrainError {
 /// * `plain` - The guest's reply (untrusted).
 /// * `resume` - The resume entries the guest was sent.
 /// * `media` - The plugin's media declaration.
+/// * `download` - The download's timer; it ends with the last file, before
+///   an archive is expanded.
 ///
 /// # Returns
 ///
@@ -2956,13 +2964,35 @@ async fn drain_reply(
     mut plain: bookclerk_plugin_abi::PlainFetch,
     resume: &[bookclerk_plugin_abi::FetchResume],
     media: &bookclerk_plugin_abi::MediaSupport,
+    download: StoreDownload,
 ) -> std::result::Result<SourceFetch, DrainError> {
-    bookclerk_plugin_abi::validate_plain_fetch(&plain, media)
-        .map_err(|err| DrainError::Source(bookclerk_source::SourceError::api(err.to_string())))?;
+    if let Err(err) = bookclerk_plugin_abi::validate_plain_fetch(&plain, media) {
+        let reason = err.to_string();
+        download.fail(&bookclerk_plugin_abi::PluginError::invalid_params(
+            reason.clone(),
+        ));
+        return Err(DrainError::Source(bookclerk_source::SourceError::api(
+            reason,
+        )));
+    }
     // A body that failed with the store's "slow down" reaches the acquire
     // as `RateLimited`, and one whose refresh another node keeps asks that
     // keeper, as when `fetchTitle` itself answers so.
-    let paths = drain.drain(&mut plain.files, resume).await.map_err(|err| {
+    let drained = drain
+        .drain(&mut plain.files, resume)
+        .instrument(download.span())
+        .await;
+    let paths = match drained {
+        Ok(drained) => {
+            download.finish(drained.received, drained.format);
+            Ok(drained.paths)
+        }
+        Err(err) => {
+            download.fail(&err);
+            Err(err)
+        }
+    }
+    .map_err(|err| {
         if err.code == bookclerk_plugin_abi::PluginErrorCode::RateLimited {
             DrainError::Source(bookclerk_source::SourceError::RateLimited(
                 err.retry_after(),
@@ -3122,6 +3152,19 @@ mod tests {
     /// What `drain_reply` makes of a one-part reply whose body fails with
     /// `err`.
     async fn drained_failure(err: bookclerk_plugin_abi::PluginError) -> DrainError {
+        let body = bookclerk_plugin_abi::FetchBody::reader(Box::pin(GuestFailure(Some(err))));
+        match drained_part("part-0001", body).await {
+            Ok(_) => panic!("the failing body fails the fetch"),
+            Err(err) => err,
+        }
+    }
+
+    /// What `drain_reply` makes of a reply with one audio part named `key`
+    /// whose bytes are `body`.
+    async fn drained_part(
+        key: &str,
+        body: bookclerk_plugin_abi::FetchBody,
+    ) -> std::result::Result<SourceFetch, DrainError> {
         let cache = tempfile::tempdir().unwrap();
         let drain = FetchDrain::new(&bookclerk_source::FetchOptions {
             download: bookclerk_source::DownloadOptions::default(),
@@ -3135,9 +3178,9 @@ mod tests {
         let plain = bookclerk_plugin_abi::PlainFetch {
             media_kind: bookclerk_plugin_abi::MediaKind::Audio,
             files: vec![bookclerk_plugin_abi::FetchedStream {
-                key: "part-0001".into(),
+                key: key.into(),
                 role: bookclerk_plugin_abi::FetchedFileRole::Part,
-                body: bookclerk_plugin_abi::FetchBody::reader(Box::pin(GuestFailure(Some(err)))),
+                body,
                 ..Default::default()
             }],
             ..Default::default()
@@ -3147,10 +3190,19 @@ mod tests {
             lists: vec![bookclerk_plugin_abi::MediaKind::Audio],
             fetches: vec![bookclerk_plugin_abi::MediaKind::Audio],
         };
-        match drain_reply(&drain, plain, &[], &media).await {
-            Ok(_) => panic!("the failing body fails the fetch"),
-            Err(err) => err,
-        }
+        drain_reply(&drain, plain, &[], &media, StoreDownload::begin("libro")).await
+    }
+
+    /// A whole reply becomes a fetch, and one that breaks the reply's rules
+    /// (a key that is a path) is refused before any file is drained.
+    #[tokio::test]
+    async fn a_reply_is_checked_then_drained() {
+        let body = || bookclerk_plugin_abi::FetchBody::bytes(b"ID3 audio".to_vec());
+        assert!(drained_part("part-0001", body()).await.is_ok());
+        assert!(matches!(
+            drained_part("../part", body()).await,
+            Err(DrainError::Source(_))
+        ));
     }
 
     /// A body that fails with the store's throttle or with a refresh kept

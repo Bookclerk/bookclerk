@@ -102,8 +102,9 @@ In place:
   stay in the process's `plugin.output` trace and name the candidates.
   Plugins need no SDK or ABI change for this.
 - Inside a unit of work, each database batch runs in a `db.batch` span,
-  each named library operation in a `db.operation` span, and each media
-  job in a `media.job` span. They carry counts and fixed names only,
+  each named library operation in a `db.operation` span, each media job
+  in a `media.job` span and each store download in a `store.download`
+  span. They carry counts and fixed names only,
   never SQL, values, operation ids or paths.
 - The daemon always logs the database statement trace (`sql_trace`, one
   DEBUG event per database request with statement shapes, counts and a

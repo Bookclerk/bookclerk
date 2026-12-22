@@ -279,12 +279,15 @@ export async function login(config: Config, params: LoginParams): Promise<LoginR
 }
 
 /**
- * Minutes of an Access App running time (`10 hrs 30 mins`, `10:30`, `630`).
+ * Seconds of an Access App running time. The live API sends hours, minutes
+ * and seconds (`4:29:11`); `10 hrs 30 mins`, `10:30` (hours and minutes)
+ * and `630` (minutes) are read too.
  *
  * @param raw - The running time.
- * @returns The minutes, or `undefined` when unreadable or out of range.
+ * @returns The seconds, or `undefined` when unreadable or out of range. A
+ *   seconds part that is not 0 to 59 counts as 0.
  */
-export function runningTimeMinutes(raw: string): number | undefined {
+export function runningTimeSeconds(raw: string): number | undefined {
   const lower = asciiLower(raw);
   const int = (s: string | undefined): number | undefined =>
     s !== undefined && /^[+-]?[0-9]{1,9}$/.test(s) ? Number(s) : undefined;
@@ -293,6 +296,7 @@ export function runningTimeMinutes(raw: string): number | undefined {
     return parts[parts.length - 1];
   };
   let minutes: number | undefined;
+  let seconds = 0;
   const hrs = lower.indexOf("hr");
   if (hrs >= 0) {
     const hours = int(lastWord(lower.slice(0, hrs)));
@@ -303,14 +307,30 @@ export function runningTimeMinutes(raw: string): number | undefined {
       if (m !== undefined) minutes += m;
     }
   } else if (lower.includes(":")) {
-    const [h, m] = lower.split(":");
+    const [h, m, s] = lower.split(":");
     const hh = int(trim(h ?? ""));
     const mm = int(trim(m ?? ""));
     if (hh !== undefined && mm !== undefined) minutes = hh * 60 + mm;
+    const ss = trim(s ?? "");
+    if (/^[0-5]?[0-9]$/.test(ss)) seconds = Number(ss);
   } else {
     minutes = int(trim(raw));
   }
-  return minutes !== undefined && minutes >= 0 && minutes <= 0xffff_ffff ? minutes : undefined;
+  return minutes !== undefined && minutes >= 0 && minutes <= 0xffff_ffff
+    ? minutes * 60 + seconds
+    : undefined;
+}
+
+/**
+ * Whole minutes of an Access App running time, as a scan row lists it.
+ *
+ * @param raw - The running time, in a form {@link runningTimeSeconds} reads.
+ * @returns The minutes with the seconds dropped, or `undefined` when
+ *   unreadable or out of range.
+ */
+export function runningTimeMinutes(raw: string): number | undefined {
+  const seconds = runningTimeSeconds(raw);
+  return seconds === undefined ? undefined : Math.floor(seconds / 60);
 }
 
 /**

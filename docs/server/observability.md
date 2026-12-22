@@ -47,10 +47,35 @@ anywhere until you turn observability on and name a destination.
 | `bookclerk.invocation.duration` | Histogram, seconds | Same as `bookclerk.invocations` |
 | `http.server.request.duration` | Histogram, seconds | `http.request.method`, `http.route`, `http.response.status_code` |
 | `bookclerk.job.duration` | Histogram, seconds | `kind` (the job kind), `outcome` |
+| `bookclerk.download.duration` | Histogram, seconds | `bookclerk.plugin` (the store's plugin), `format` |
+| `bookclerk.download.size` | Histogram, bytes | `bookclerk.plugin` (the store's plugin), `format` |
 | `bookclerk.observability.dropped` | Counter | `destination`, `signal` |
 
 Built-in metric dimensions never carry personal data: no titles, paths,
 user ids or account ids.
+
+### Store downloads
+
+The two download metrics get one value for every finished store download,
+whichever plugin the store comes from. Downloads that fail or are
+cancelled are not counted.
+
+- **Duration** runs from asking the store's plugin for the book to the
+  last byte of its last file. Waiting for the plugin to be free,
+  unpacking an archive and packaging the book are not included.
+- **Size** is what arrived: the audio plus any cover and store records.
+  When a download resumes after an interruption, both metrics cover the
+  attempt that finished, not the bytes and time of earlier ones.
+- **Format** is the audio's file type as the plugin delivered it, such as
+  `mp3` or `m4b`. It is `archive` for an archive, `mixed` when a book's
+  files differ and `unknown` when Bookclerk doesn't recognise the type.
+
+> [!NOTE]
+> Audible's plugin downloads and decrypts a book itself, then hands the
+> finished file to Bookclerk. Its duration therefore includes decrypting,
+> and its size and format are those of the decrypted file. Libro.fm, Chirp
+> and GraphicAudio files arrive as the store sends them, so compare their
+> speeds with Audible's with care.
 
 ### Custom metrics
 
