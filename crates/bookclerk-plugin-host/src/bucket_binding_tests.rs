@@ -492,6 +492,7 @@ fn instances(rows: &[(&str, &str)]) -> Vec<BucketInstance> {
         .map(|(id, plugin_key)| BucketInstance {
             id: (*id).to_string(),
             plugin_key: (*plugin_key).to_string(),
+            declared: None,
         })
         .collect()
 }
@@ -551,6 +552,13 @@ fn a_bucket_cycle_counts_only_approved_bindings_and_the_new_grant() {
         mapped_grant("b", &[("FILES", "a1")]),
     ];
     assert_eq!(bucket_cycle(&grants, &mapped_grant("a", &[]), &rows), None);
+    // Nor does a binding the installed version of a plugin on the way no
+    // longer declares, though its stored grant still maps it.
+    let mut upgraded = rows.clone();
+    upgraded[1].declared = Some(["OTHER".to_string()].into());
+    assert_eq!(bucket_cycle(&grants, &approved, &upgraded), None);
+    upgraded[1].declared = Some(["FILES".to_string()].into());
+    assert!(bucket_cycle(&grants, &approved, &upgraded).is_some());
     // A loop between other plugins does not block this one, even when its
     // bucket leads into that loop.
     assert_eq!(

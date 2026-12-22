@@ -4442,6 +4442,8 @@ impl IntoResponse for ConsentRefusal {
 /// * `state` - The daemon; its library holds the plugin instances.
 /// * `store` - The stored grants, `approved` not yet among them.
 /// * `approved` - The grant about to be saved.
+/// * `discovered` - The plugins installed on this node, for the buckets each
+///   declares now.
 ///
 /// # Errors
 ///
@@ -4452,6 +4454,7 @@ async fn refuse_bucket_cycle(
     state: &AppState,
     store: &PluginGrantStore,
     approved: &PluginGrant,
+    discovered: &[bookclerk_plugin_host::DiscoveredPlugin],
 ) -> Result<(), ConsentRefusal> {
     if approved.bucket_targets.is_empty() {
         return Ok(());
@@ -4468,6 +4471,13 @@ async fn refuse_bucket_cycle(
         .map(|instance| bookclerk_plugin_host::BucketInstance {
             id: instance.id.as_str().to_string(),
             plugin_key: instance.plugin_key.clone(),
+            declared: discovered
+                .iter()
+                .find(|plugin| plugin.plugin_key().canonical() == instance.plugin_key)
+                .map(|plugin| {
+                    let buckets = plugin.manifest.buckets.iter();
+                    buckets.map(|bucket| bucket.binding.clone()).collect()
+                }),
         })
         .collect();
     let Some(cycle) = bookclerk_plugin_host::bucket_cycle(store, approved, &nodes) else {
@@ -4565,7 +4575,7 @@ pub async fn post_plugin_consent(
             .unwrap_or_default();
     }
     refuse_protected_targets(&approved, cfg.paths())?;
-    refuse_bucket_cycle(&state, &store, &approved).await?;
+    refuse_bucket_cycle(&state, &store, &approved, &discovered).await?;
     let (_, in_use) = plugin_setting_destinations(&state, plugin, existing).await?;
     let mut approve = bookclerk_plugin_host::SettingDestinationMap::new();
     for item in &body.setting_destinations {

@@ -1307,6 +1307,19 @@ mode = "deny"
     let _ = map("second", "third")
         .await
         .expect("an independent destination is fine");
+
+    // Once the first plugin no longer declares the bucket, its stored
+    // mapping leads nowhere.
+    let manifest = files.path().join("plugins/first/plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        text.replace("[[buckets]]\nbinding = \"FILES\"\n", ""),
+    )
+    .unwrap();
+    let _ = map("second", "first")
+        .await
+        .expect("no loop through a bucket that is gone");
 }
 
 /// Stages a native plugin whose `server_url` setting names a fetch

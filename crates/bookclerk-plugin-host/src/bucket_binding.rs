@@ -17,7 +17,7 @@
 //! destinations whose buckets lead back to each other would wait for one
 //! another; [`bucket_cycle`] finds such a loop before a grant is saved.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -341,13 +341,18 @@ pub struct BucketInstance {
     pub id: String,
     /// Canonical plugin key; the grant stored under it applies to the instance.
     pub plugin_key: String,
+    /// Bucket bindings the plugin's installed manifest declares; the grant's
+    /// others are left from an earlier version and are never handed out.
+    /// `None` when this node has no manifest for it: every binding of the
+    /// grant then counts.
+    pub declared: Option<BTreeSet<String>>,
 }
 
 /// Finds a loop of bucket mappings that saving `approved` would complete.
 ///
 /// Every instance of a plugin holds the buckets of that plugin's one grant,
-/// so each approved and mapped binding leads from each of its instances to
-/// the binding's destination. An instance mapped to itself is not a loop:
+/// so each declared, approved and mapped binding leads from each of its
+/// instances to the binding's destination. An instance mapped to itself is not a loop:
 /// [`HostBuckets::granted`] leaves that binding out.
 ///
 /// # Arguments
@@ -368,25 +373,29 @@ pub fn bucket_cycle(
     approved: &PluginGrant,
     instances: &[BucketInstance],
 ) -> Option<Vec<String>> {
-    let plugin_of: BTreeMap<&str, &str> = instances
+    let by_id: BTreeMap<&str, &BucketInstance> = instances
         .iter()
-        .map(|instance| (instance.id.as_str(), instance.plugin_key.as_str()))
+        .map(|instance| (instance.id.as_str(), instance))
         .collect();
     let targets = |id: &str| -> Vec<&str> {
-        let grant = plugin_of.get(id).and_then(|key| {
-            if *key == approved.plugin_key {
-                Some(approved)
-            } else {
-                grants.get_by_plugin_key(key)
-            }
-        });
+        let Some(instance) = by_id.get(id) else {
+            return Vec::new();
+        };
+        let grant = if instance.plugin_key == approved.plugin_key {
+            Some(approved)
+        } else {
+            grants.get_by_plugin_key(&instance.plugin_key)
+        };
         grant
             .into_iter()
             .flat_map(|grant| {
-                grant
-                    .bucket_targets
-                    .iter()
-                    .filter(|(binding, _)| grant.bindings.contains(&bucket_grant(binding)))
+                grant.bucket_targets.iter().filter(|(binding, _)| {
+                    grant.bindings.contains(&bucket_grant(binding))
+                        && instance
+                            .declared
+                            .as_ref()
+                            .is_none_or(|declared| declared.contains(*binding))
+                })
             })
             .map(|(_, target)| target.destination.as_str())
             .filter(|destination| *destination != id)
