@@ -47,10 +47,11 @@ function unfinished(feed: DiscoverFeed): boolean {
  *
  * Shelves on screen never change under the viewer: a live update or poll
  * replaces them only while there are none yet, after the viewer pressed
- * Refresh and the ranking it started is still landing, or when the daemon
- * withholds the feed (`preparing` with no shelves, after the viewer's
- * visibility changed), so shelves they may no longer see go and the page
- * polls for the new ones. Otherwise the read only records that a newer
+ * Refresh and the ranking it started is still landing, or when what the
+ * viewer may see changed, so shelves they may no longer see go: the daemon
+ * withholds the feed (`preparing` with no shelves) until it is ranked
+ * again, or, when that ranking landed before this read, names another
+ * `visibility` than the shelves on screen were read under. Otherwise the read only records that a newer
  * ranking is stored (even an empty one), and moves the shown feed to
  * `ready` once the daemon finished, so the page stops polling.
  *
@@ -67,7 +68,11 @@ export function applyFeedRead(shown: ShownFeed, next: DiscoverFeed, read: FeedRe
       return { feed: next, awaitingRefresh: unfinished(next), newerReady: false };
     case "live": {
       const withheld = next.state === "preparing" && next.shelves.length === 0;
-      if (shown.feed.shelves.length === 0 || shown.awaitingRefresh || withheld) {
+      const reseen =
+        shown.feed.visibility !== undefined &&
+        next.visibility !== undefined &&
+        next.visibility !== shown.feed.visibility;
+      if (shown.feed.shelves.length === 0 || shown.awaitingRefresh || withheld || reseen) {
         return {
           feed: next,
           awaitingRefresh: shown.awaitingRefresh && unfinished(next),

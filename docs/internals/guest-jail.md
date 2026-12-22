@@ -187,6 +187,19 @@ libraries, the CA bundle — including `/var/lib/ca-certificates` on
 openSUSE/SLE where `/etc/ssl` only symlinks there — resolver config) and a
 writable `/dev/null`.
 
+On Linux, a jail that runs `workerd` (the gateway, or an isolate's front door)
+may also read `/sys/devices/system/node/node<N>/cpulist`, one file per NUMA
+node. Workerd's allocator opens them at start-up and aborts when the jail
+refuses. The rest of that directory stays closed, and a native guest's jail
+gets none of it.
+
+A jailed process may signal the processes of its own jail and no other
+(Landlock's signal scope on Linux from ABI 6, `target same-sandbox` on
+macOS). That is how a front door ends its `workerd` when the host dies without
+cleaning up: the inherited link closes, the launcher kills its child and exits,
+and a native guest exits on its own closed link. On Windows the session's
+kill-on-close Job does it.
+
 That leaves out `master.key`, `library.db`, `config.toml`, the operator token,
 the finished library, the download cache root, and every *other* plugin's data
 directory. None of it is a loss: credentials arrive as RPC parameters and scan

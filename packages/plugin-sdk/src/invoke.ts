@@ -633,6 +633,7 @@ function observabilitySpec<P extends { batch: unknown }>(
 /**
  * Normalizes a store's `hotRows` answer: `{ kind: "rows", value }` with its
  * tables' names and Parquet bytes and the skip keys as strings,
+ * `{ kind: "pagedOutFiles", value }` with its keys as strings,
  * `{ kind: "pagedOut" }`, or the author's own `{ kind: "err", value }` with
  * its code and message kept. The host checks the sizes and keys.
  *
@@ -654,6 +655,18 @@ const okObservabilityHotReply = (value: unknown): ObservabilityHotReply => {
         details: typeof e.details === "string" ? e.details : wireDetails(e),
       },
     } as ObservabilityHotReply;
+  }
+  if (v.kind === "pagedOutFiles") {
+    // Refused rather than read as "no files named", so a store learns that
+    // its files may refuse a query they could have been left out of.
+    const keys = (v.value as { keys?: unknown } | null | undefined)?.keys;
+    if (!Array.isArray(keys) || !keys.every((k): k is string => typeof k === "string")) {
+      throw new PluginError(
+        "internal",
+        "hotRows answered pagedOutFiles with a value that is not { keys: string[] }",
+      );
+    }
+    return { kind: "pagedOutFiles", value: { keys } };
   }
   if (v.kind === "rows") {
     // A malformed answer is refused rather than read as "no rows", which
@@ -689,20 +702,26 @@ const okObservabilityHotReply = (value: unknown): ObservabilityHotReply => {
   }
   throw new PluginError(
     "internal",
-    'hotRows must answer { kind: "rows" }, { kind: "pagedOut" } or { kind: "err" }',
+    'hotRows must answer { kind: "rows" }, { kind: "pagedOutFiles" }, { kind: "pagedOut" } or { kind: "err" }',
   );
 };
 
 /**
  * Normalizes a store's `query` answer: column names as strings, the rows
- * body as bytes (a string is UTF-8 encoded, any other value JSON encoded)
- * and the truncated flag as a boolean. The host checks the shape and size.
+ * body as bytes (a string is UTF-8 encoded, any other value JSON encoded),
+ * the truncated flag as a boolean and the omitted keys as strings (none
+ * when the store named none). The host checks the shape and size.
  *
  * @param value - What the author's `query` resolved to.
  * @returns The `ok` arm of the query reply.
  */
 const okObservabilityRows = (value: unknown) => {
-  const v = (value ?? {}) as { columns?: unknown; rows?: unknown; truncated?: unknown };
+  const v = (value ?? {}) as {
+    columns?: unknown;
+    rows?: unknown;
+    truncated?: unknown;
+    omittedKeys?: unknown;
+  };
   const rows =
     v.rows instanceof Uint8Array
       ? v.rows
@@ -713,6 +732,7 @@ const okObservabilityRows = (value: unknown) => {
     columns: asList<unknown>(v.columns).map((c) => String(c)),
     rows,
     truncated: Boolean(v.truncated),
+    omittedKeys: asList<unknown>(v.omittedKeys).map((k) => String(k)),
   });
 };
 

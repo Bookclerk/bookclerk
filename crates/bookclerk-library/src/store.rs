@@ -1907,6 +1907,9 @@ impl LibraryStore {
         // the earlier role and reads as stale from here on.
         self.bump_taste_inputs(taste_inputs::TasteInputKey::Scope)
             .await?;
+        // The user's open Discover page reloads under the new role.
+        self.bump_live_topic(crate::store_support::LiveTopic::Discover)
+            .await?;
         Ok(user)
     }
 
@@ -8055,8 +8058,8 @@ pub use destination_objects::{
 };
 pub use discover::{
     CandidateRef, CandidateStore, DiscoverSubject, FeedGuard, SeedScope, StoreCallHit,
-    StoredCandidate, StoredDiscoverTaste, StoredFeed, TasteBase, TasteGeneration, TasteInputDigest,
-    TasteInputFence, TastePublication, TastePublished, TasteRevision,
+    StoreCallKind, StoredCandidate, StoredDiscoverTaste, StoredFeed, TasteBase, TasteGeneration,
+    TasteInputDigest, TasteInputFence, TastePublication, TastePublished, TasteRevision,
 };
 pub use edition_copies::{
     copy_retry_delay, CopyState, EditionCopy, COPY_RETRY_BASE_DELAY, COPY_RETRY_MAX_DELAY,

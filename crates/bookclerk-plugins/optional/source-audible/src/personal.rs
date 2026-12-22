@@ -12,6 +12,7 @@
 //! metadata gives the title.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -23,7 +24,7 @@ use bookclerk_audible_catalog::personal::{
 };
 use bookclerk_audible_catalog::{parse_catalog_products, CatalogList};
 use bookclerk_plugin_abi::MAX_PERSONAL_TIMELINE_MS;
-use bookclerk_plugin_sdk::http::{Method, StatusCode};
+use bookclerk_plugin_sdk::http::{HeaderMap, Method, StatusCode};
 use bookclerk_plugin_sdk::{
     FinishedState, PersonalFields, PersonalStateChange, PersonalStateEntry, PersonalWriteOutcome,
     PersonalWriteStatus, PluginError, PluginErrorCode, RatingScale, RatingScaleKind,
@@ -31,6 +32,7 @@ use bookclerk_plugin_sdk::{
     WritePersonalStateResult,
 };
 use bookclerk_storefront::abi::credentials_from_bytes;
+use bookclerk_storefront::SourceError;
 use futures::{stream, StreamExt as _};
 use serde_json::Value;
 
@@ -140,13 +142,18 @@ fn credential_for(
         .map_err(|e| PluginError::new(PluginErrorCode::Unauthorized, e.to_string()))
 }
 
-/// A whole-call error for a failed Audible answer: `rate_limited` for 429,
-/// `unauthorized` for 401, `unavailable` for a server error, `internal`
-/// otherwise.
-fn status_error(what: &str, status: StatusCode) -> PluginError {
+/// A whole-call error for a failed Audible answer: `rate_limited` for 429
+/// with the wait Audible asked for, `unauthorized` for 401, `unavailable`
+/// for a server error, `internal` otherwise.
+fn status_error(what: &str, status: StatusCode, headers: &HeaderMap) -> PluginError {
     let message = format!("Audible answered {status} to {what}");
+    let retry_after = headers.get("retry-after").and_then(|v| v.to_str().ok());
+    if let Some(SourceError::RateLimited(wait)) =
+        SourceError::from_rate_limit(status.as_u16(), retry_after)
+    {
+        return PluginError::rate_limited(message, wait);
+    }
     match status.as_u16() {
-        429 => PluginError::rate_limited(message, None),
         401 => PluginError::new(PluginErrorCode::Unauthorized, message),
         500..=599 => PluginError::new(PluginErrorCode::Unavailable, message),
         _ => PluginError::internal(message),
@@ -173,7 +180,7 @@ async fn send_for_body(
         return Ok(None);
     }
     if !status.is_success() {
-        return Err(status_error(what, status));
+        return Err(status_error(what, status, response.headers()));
     }
     let body = response
         .bytes()
@@ -182,7 +189,8 @@ async fn send_for_body(
     Ok(Some(body.to_vec()))
 }
 
-/// The positions Audible holds for `asins`.
+/// The positions Audible holds for `asins`, each with its change time; no
+/// position for one that does not read.
 ///
 /// # Errors
 ///
@@ -191,7 +199,7 @@ async fn read_positions(
     client: &Client,
     marketplace: &str,
     asins: &[String],
-) -> Result<HashMap<String, (u64, u64)>, PluginError> {
+) -> Result<HashMap<String, (Option<u64>, u64)>, PluginError> {
     let mut out = HashMap::new();
     for chunk in asins.chunks(MAX_POSITION_ASINS) {
         let request = client
@@ -387,7 +395,9 @@ pub async fn guest_read_personal_state(
 }
 
 /// The entries for `asins` (valid, upper-cased, each once), read with
-/// `client`: one entry per title Audible holds any asked-for state for.
+/// `client`: one entry per title Audible holds any asked-for state for, and
+/// for every title when the position is asked, since an entry without one is
+/// what lets the host send Bookclerk's.
 ///
 /// # Errors
 ///
@@ -408,7 +418,7 @@ async fn read_entries(
     // A position is of no use to the host without the recording's runtime.
     let placed: Vec<String> = asins
         .iter()
-        .filter(|a| positions.contains_key(*a))
+        .filter(|a| positions.get(*a).is_some_and(|(ms, _)| ms.is_some()))
         .cloned()
         .collect();
     let runtimes = read_runtimes(client, marketplace, &placed).await?;
@@ -438,12 +448,17 @@ async fn read_entries(
             product_id: asin.clone(),
             ..PersonalStateEntry::default()
         };
-        let mut any = false;
-        if let Some((position_ms, at)) = positions.get(asin) {
-            entry.position_ms = Some(*position_ms);
-            entry.runtime_ms = runtimes.get(asin).copied();
-            entry.position_changed_at_unix_ms = Some(*at).filter(|at| *at > 0);
-            any = true;
+        let mut any = fields.position;
+        match positions.get(asin) {
+            Some((Some(position_ms), at)) => {
+                entry.position_ms = Some(*position_ms);
+                entry.runtime_ms = runtimes.get(asin).copied();
+                entry.position_changed_at_unix_ms = Some(*at).filter(|at| *at > 0);
+            }
+            // A time without a runtime: there is a position, but not one
+            // the host can use.
+            Some((None, at)) => entry.position_changed_at_unix_ms = Some((*at).max(1)),
+            None => {}
         }
         if let Some(mark) = finished.get(asin) {
             entry.finished = if mark.finished {
@@ -496,37 +511,39 @@ fn outcome(
     }
 }
 
-/// The outcome of a change Audible answered `status` to: 429, 401 and
-/// server errors fail (the host keeps the change and retries), any other
-/// refusal is refused.
-fn refusal(product_id: &str, what: &str, status: StatusCode) -> PersonalWriteOutcome {
-    let message = Some(format!("Audible answered {status} to {what}"));
-    match status.as_u16() {
-        429 => outcome(
-            product_id,
-            PersonalWriteStatus::Failed,
-            Some(PluginErrorCode::RateLimited),
-            message,
-        ),
-        401 => outcome(
-            product_id,
-            PersonalWriteStatus::Failed,
-            Some(PluginErrorCode::Unauthorized),
-            message,
-        ),
-        500..=599 => outcome(
-            product_id,
-            PersonalWriteStatus::Failed,
-            Some(PluginErrorCode::Unavailable),
-            message,
-        ),
-        _ => outcome(
-            product_id,
-            PersonalWriteStatus::Refused,
-            Some(PluginErrorCode::InvalidParams),
-            message,
-        ),
+/// The outcome of a change Audible answered with a failed status: a server
+/// error fails (the host keeps the change and retries), any other refusal
+/// is refused.
+///
+/// # Errors
+///
+/// [`Halted`] for 429 and 401, which every later request would get too.
+fn refusal(
+    product_id: &str,
+    what: &str,
+    status: StatusCode,
+    headers: &HeaderMap,
+) -> Result<PersonalWriteOutcome, Halted> {
+    let err = status_error(what, status, headers);
+    if stops_batch(&err) {
+        return Err(Halted(err));
     }
+    let (status, code) = if status.is_server_error() {
+        (PersonalWriteStatus::Failed, PluginErrorCode::Unavailable)
+    } else {
+        (PersonalWriteStatus::Refused, PluginErrorCode::InvalidParams)
+    };
+    Ok(outcome(product_id, status, Some(code), Some(err.message)))
+}
+
+/// Whether `err` would meet every later request of the batch too: Audible
+/// asked to slow down, or the sign-in is refused (or has expired and
+/// another install keeps it).
+fn stops_batch(err: &PluginError) -> bool {
+    matches!(
+        err.code,
+        PluginErrorCode::RateLimited | PluginErrorCode::Unauthorized
+    )
 }
 
 /// What one change's ratings and review ask of Audible.
@@ -614,21 +631,22 @@ fn review_write(asin: &str, change: &PersonalStateChange) -> ReviewPlan {
 /// deadline for the call, so every title's outcome reaches the host.
 const WRITE_BUDGET: Duration = Duration::from_secs(45);
 
-/// A send stopped because the access token expired and another install
-/// keeps the sign-in: the whole call fails so the host asks that keeper.
+/// Why Audible takes nothing more in this call ([`stops_batch`]): the whole
+/// call fails with it, or its reply says so once a change was answered.
 #[derive(Debug)]
-struct KeptElsewhere(PluginError);
+struct Halted(PluginError);
 
 /// The outcome of a send that failed before Audible answered, or the
-/// [`KeptElsewhere`] stop.
+/// [`Halted`] stop when the access token expired and another install keeps
+/// the sign-in.
 fn send_failure(
     asin: &str,
     what: &str,
     err: audible_rs::api::client::ApiError,
-) -> Result<PersonalWriteOutcome, KeptElsewhere> {
+) -> Result<PersonalWriteOutcome, Halted> {
     let err = AudibleError::from(err);
     if err.is_refresh_kept_elsewhere() {
-        return Err(KeptElsewhere(internal(err)));
+        return Err(Halted(internal(err)));
     }
     Ok(outcome(
         asin,
@@ -642,12 +660,12 @@ fn send_failure(
 ///
 /// # Errors
 ///
-/// [`KeptElsewhere`] when the token expired and this call may not renew it.
+/// [`Halted`] when Audible asks to slow down or refuses the sign-in.
 async fn put_review(
     client: &Client,
     marketplace: &str,
     write: &ReviewWrite,
-) -> Result<PersonalWriteOutcome, KeptElsewhere> {
+) -> Result<PersonalWriteOutcome, Halted> {
     let asin = write.asin.as_str();
     let request = client
         .request(Method::PUT, "/1.0/catalog/review")
@@ -659,7 +677,7 @@ async fn put_review(
     };
     let status = response.status();
     if !status.is_success() {
-        return Ok(refusal(asin, "the review", status));
+        return refusal(asin, "the review", response.status(), response.headers());
     }
     Ok(match response.bytes().await {
         Ok(body) if review_saved(&body) => outcome(asin, PersonalWriteStatus::Applied, None, None),
@@ -682,12 +700,12 @@ async fn put_review(
 ///
 /// # Errors
 ///
-/// [`KeptElsewhere`] when the token expired and this call may not renew it.
+/// [`Halted`] when Audible asks to slow down or refuses the sign-in.
 async fn put_finished(
     client: &Client,
     marketplace: &str,
     marks: &[FinishedWrite],
-) -> Result<Vec<PersonalWriteOutcome>, KeptElsewhere> {
+) -> Result<Vec<PersonalWriteOutcome>, Halted> {
     let request = client
         .request(Method::PUT, "/1.0/stats/events")
         .country_code(marketplace)
@@ -700,8 +718,16 @@ async fn put_finished(
             outcome(asin, PersonalWriteStatus::Applied, None, None)
         })),
         Ok(response) => {
-            let status = response.status();
-            Ok(each(&|asin| refusal(asin, "the finished mark", status)))
+            let answer = refusal(
+                "",
+                "the finished mark",
+                response.status(),
+                response.headers(),
+            )?;
+            Ok(each(&|asin| PersonalWriteOutcome {
+                product_id: asin.to_owned(),
+                ..answer.clone()
+            }))
         }
         Err(err) => {
             // One send failed for all; its outcome is copied to each mark.
@@ -728,14 +754,15 @@ fn timed_out(product_id: &str) -> PersonalWriteOutcome {
     )
 }
 
-/// The outcome of a change not sent because the call's budget ran out.
+/// The outcome of a change not sent because Audible stopped the batch or the
+/// call's budget ran out.
 fn not_sent(product_id: &str) -> PersonalWriteOutcome {
     outcome(
         product_id,
         PersonalWriteStatus::Failed,
         Some(PluginErrorCode::Unavailable),
         Some(format!(
-            "not sent within the call's {} s",
+            "not sent: Audible stopped the call, or it ran past its {} s",
             WRITE_BUDGET.as_secs()
         )),
     )
@@ -764,9 +791,9 @@ fn merge_outcome(held: &mut PersonalWriteOutcome, later: PersonalWriteOutcome) {
 ///
 /// # Errors
 ///
-/// `unauthorized` for a missing or foreign credential, when the sign-in
-/// cannot be used, or when the token expired and another install keeps it
-/// (before any change was saved).
+/// `unauthorized` for a missing or foreign credential, or when the sign-in
+/// cannot be used; `rate_limited` or `unauthorized` when Audible asked to
+/// slow down or refused the sign-in before any change was answered.
 pub async fn guest_write_personal_state(
     params: &WritePersonalStateParams,
 ) -> Result<WritePersonalStateResult, PluginError> {
@@ -779,11 +806,26 @@ pub async fn guest_write_personal_state(
         // goes first so a call cut short cannot keep it.
         forget_finished(&params.account_id);
     }
-    let outcomes = write_changes(&client, &marketplace, &params.changes).await?;
+    let written = write_changes(&client, &marketplace, &params.changes).await?;
+    let stop = written.stop.as_ref();
     Ok(WritePersonalStateResult {
-        outcomes,
+        outcomes: written.outcomes,
         refreshed_credentials: refreshed.hand_back(&creds),
+        stop_code: stop.map(|err| err.code.as_str().to_owned()),
+        stop_message: stop.map(|err| err.message.clone()),
+        stop_retry_after_ms: stop
+            .and_then(PluginError::retry_after)
+            .and_then(|wait| u64::try_from(wait.as_millis()).ok()),
     })
+}
+
+/// What [`write_changes`] did.
+#[derive(Debug, Default)]
+struct Written {
+    /// One outcome per product id.
+    outcomes: Vec<PersonalWriteOutcome>,
+    /// Why Audible took no more changes part-way, when it did.
+    stop: Option<PluginError>,
 }
 
 /// One save waiting to go out for a title, with the change's product id.
@@ -867,13 +909,13 @@ fn keep_acr(marketplace: &str, asin: &str, acr: Option<&str>) {
 /// # Errors
 ///
 /// The outcome for change `id` when Audible fails or names no ACR, or the
-/// [`KeptElsewhere`] stop.
+/// [`Halted`] stop.
 async fn read_acr(
     client: &Client,
     marketplace: &str,
     id: &str,
     asin: &str,
-) -> Result<Result<String, PersonalWriteOutcome>, KeptElsewhere> {
+) -> Result<Result<String, PersonalWriteOutcome>, Halted> {
     let request = client
         .request(Method::GET, format!("/1.0/content/{asin}/metadata"))
         .country_code(marketplace)
@@ -884,7 +926,13 @@ async fn read_acr(
     };
     let status = response.status();
     if !status.is_success() {
-        return Ok(Err(refusal(id, "the content lookup", status)));
+        return refusal(
+            id,
+            "the content lookup",
+            response.status(),
+            response.headers(),
+        )
+        .map(Err);
     }
     let failed = |message: String| {
         outcome(
@@ -920,14 +968,14 @@ async fn read_acr(
 ///
 /// # Errors
 ///
-/// [`KeptElsewhere`] when the token expired and this call may not renew it.
+/// [`Halted`] when Audible asks to slow down or refuses the sign-in.
 async fn put_position(
     client: &Client,
     marketplace: &str,
     id: &str,
     asin: &str,
     position_ms: u64,
-) -> Result<PersonalWriteOutcome, KeptElsewhere> {
+) -> Result<PersonalWriteOutcome, Halted> {
     let mut cached = cached_acr(marketplace, asin);
     loop {
         let from_cache = cached.is_some();
@@ -957,7 +1005,7 @@ async fn put_position(
                 continue;
             }
         }
-        return Ok(refusal(id, "the position", status));
+        return refusal(id, "the position", response.status(), response.headers());
     }
 }
 
@@ -969,15 +1017,14 @@ async fn put_position(
 ///
 /// # Errors
 ///
-/// `unauthorized` (refresh kept elsewhere) when the token expired and this
-/// call may not renew it, if nothing was saved yet; once something was,
-/// the stopped changes fail one by one instead so the saved ones are
-/// reported.
+/// Why Audible stopped the batch ([`stops_batch`]) when no change was saved
+/// or refused yet; after that the reply says so ([`Written::stop`]) and the
+/// changes left fail, so the answered ones are still reported.
 async fn write_changes(
     client: &Client,
     marketplace: &str,
     changes: &[PersonalStateChange],
-) -> Result<Vec<PersonalWriteOutcome>, PluginError> {
+) -> Result<Written, PluginError> {
     let deadline = tokio::time::Instant::now() + WRITE_BUDGET;
     let mut outcomes: Vec<PersonalWriteOutcome> = Vec::new();
     let mut record = |later: PersonalWriteOutcome| match outcomes
@@ -1080,6 +1127,8 @@ async fn write_changes(
     }
 
     let mut saved_any = false;
+    let mut stopped: Option<Halted> = None;
+    let mut left_ids: Vec<String> = Vec::new();
     if !marks.is_empty() {
         let writes: Vec<FinishedWrite> = marks.iter().map(|(_, w)| w.clone()).collect();
         match tokio::time::timeout_at(deadline, put_finished(client, marketplace, &writes)).await {
@@ -1092,7 +1141,10 @@ async fn write_changes(
                     });
                 }
             }
-            Ok(Err(kept)) => return Err(kept.0),
+            Ok(Err(halt)) => {
+                stopped = Some(halt);
+                left_ids.extend(marks.iter().map(|(id, _)| id.clone()));
+            }
             Err(_) => {
                 for (id, _) in &marks {
                     record(timed_out(id));
@@ -1101,15 +1153,17 @@ async fn write_changes(
         }
     }
 
-    let title_results: Vec<Vec<(String, Result<PersonalWriteOutcome, KeptElsewhere>)>> =
+    // Set once Audible stopped the batch: titles not started yet send
+    // nothing.
+    let halted = &AtomicBool::new(stopped.is_some());
+    let title_results: Vec<Vec<(String, Result<PersonalWriteOutcome, Halted>)>> =
         stream::iter(titles.iter())
             .map(|(_, writes)| async move {
                 let mut results = Vec::new();
-                let mut halted = false;
                 for title_write in writes {
                     let id = title_write.id().to_owned();
                     let id = &id;
-                    if halted || tokio::time::Instant::now() >= deadline {
+                    if halted.load(Ordering::Relaxed) || tokio::time::Instant::now() >= deadline {
                         results.push((id.clone(), Ok(not_sent(id))));
                         continue;
                     }
@@ -1124,9 +1178,9 @@ async fn write_changes(
                             .await
                             {
                                 Ok(Ok(result)) => results.push((id.clone(), Ok(result))),
-                                Ok(Err(kept)) => {
-                                    results.push((id.clone(), Err(kept)));
-                                    halted = true;
+                                Ok(Err(halt)) => {
+                                    results.push((id.clone(), Err(halt)));
+                                    halted.store(true, Ordering::Relaxed);
                                 }
                                 Err(_) => results.push((id.clone(), Ok(timed_out(id)))),
                             }
@@ -1151,9 +1205,9 @@ async fn write_changes(
                                 )),
                             )),
                             Ok(Ok(_)) => {}
-                            Ok(Err(err)) if err.is_refresh_kept_elsewhere() => {
-                                results.push((id.clone(), Err(KeptElsewhere(err))));
-                                halted = true;
+                            Ok(Err(err)) if stops_batch(&err) => {
+                                results.push((id.clone(), Err(Halted(err))));
+                                halted.store(true, Ordering::Relaxed);
                                 continue;
                             }
                             Ok(Err(err)) => {
@@ -1180,9 +1234,9 @@ async fn write_changes(
                         .await
                     {
                         Ok(Ok(result)) => results.push((id.clone(), Ok(result))),
-                        Ok(Err(kept)) => {
-                            results.push((id.clone(), Err(kept)));
-                            halted = true;
+                        Ok(Err(halt)) => {
+                            results.push((id.clone(), Err(halt)));
+                            halted.store(true, Ordering::Relaxed);
                         }
                         Err(_) => results.push((id.clone(), Ok(timed_out(id)))),
                     }
@@ -1192,8 +1246,6 @@ async fn write_changes(
             .buffer_unordered(REVIEW_LOOKUPS_IN_FLIGHT)
             .collect()
             .await;
-    let mut kept_ids = Vec::new();
-    let mut stopped: Option<KeptElsewhere> = None;
     for (id, result) in title_results.into_iter().flatten() {
         match result {
             Ok(result) => {
@@ -1203,17 +1255,15 @@ async fn write_changes(
                     ..result
                 });
             }
-            Err(kept) => {
-                stopped.get_or_insert(kept);
-                kept_ids.push(id);
+            Err(halt) => {
+                stopped.get_or_insert(halt);
+                left_ids.push(id);
             }
         }
     }
-    if let Some(KeptElsewhere(err)) = stopped {
-        if !saved_any {
-            return Err(err);
-        }
-        for id in kept_ids {
+    let stop = stopped.map(|Halted(err)| err);
+    if let Some(err) = stop.as_ref() {
+        for id in left_ids {
             record(outcome(
                 &id,
                 PersonalWriteStatus::Failed,
@@ -1222,7 +1272,14 @@ async fn write_changes(
             ));
         }
     }
-    Ok(outcomes)
+    let answered = saved_any
+        || outcomes
+            .iter()
+            .any(|o| o.status == PersonalWriteStatus::Refused);
+    match stop {
+        Some(err) if !answered => Err(err),
+        stop => Ok(Written { outcomes, stop }),
+    }
 }
 
 /// Wiremock tests of the reads and writes against a stand-in Audible.

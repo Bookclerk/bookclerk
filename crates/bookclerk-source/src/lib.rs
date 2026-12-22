@@ -86,6 +86,17 @@ pub struct PersonalStateQuery {
     pub titles: Vec<bookclerk_plugin_abi::PersonalTitleRef>,
 }
 
+/// What a store did with one batch of personal-state changes.
+#[derive(Debug, Default)]
+pub struct PersonalWriteReply {
+    /// What happened to each change; a change left out was not answered.
+    pub outcomes: Vec<bookclerk_plugin_abi::PersonalWriteOutcome>,
+    /// Why the store took no more changes part-way, such as
+    /// [`SourceError::RateLimited`] with its wait or a refused sign-in;
+    /// `None` when it tried every change. The outcomes still count.
+    pub stop: Option<SourceError>,
+}
+
 pub use options::DownloadOptions;
 pub use personal_sync::{
     sync_personal_state, sync_personal_state_before_play, PersonalSyncSummary,

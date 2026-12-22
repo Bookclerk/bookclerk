@@ -10,20 +10,37 @@ use std::time::Duration;
 pub const FAN_OUT_DEADLINE: Duration = Duration::from_secs(8);
 /// Longest one call to the store may take (the host's own deadline on an
 /// observability call).
-const STORE_CALL: Duration = Duration::from_secs(30);
-/// The API deadline of `POST /api/observability/query`: the fan-out, two
-/// store calls (the first may refuse the other replicas' rows, and
-/// the daemon's observability query then asks once more without them) and a margin, so
-/// a silent replica leaves a partial answer rather than a timeout.
 #[doc(hidden)]
-pub const QUERY_ROUTE_BUDGET: Duration = FAN_OUT_DEADLINE
-    .saturating_add(STORE_CALL.saturating_mul(2))
-    .saturating_add(Duration::from_secs(2));
-/// The API deadline of `GET /api/observability/traces/{trace_id}`: one
-/// store call more, since it queries spans and then logs (only one of
-/// them can be asked twice: a refusal drops the rows for the other).
+pub const STORE_CALL: Duration = Duration::from_secs(30);
+/// What an observability handler keeps for finding the store before the
+/// fan-out and for its calls' wait to be admitted to the store's session.
+const HANDLER_OVERHEAD: Duration = Duration::from_secs(5);
+/// How much sooner an observability handler ends than its route's API
+/// deadline, so its own answer or error goes out rather than a timeout.
+const ROUTE_MARGIN: Duration = Duration::from_secs(2);
+/// The deadline the handler of `POST /api/observability/query` works to,
+/// from its start to its last store call: finding the store, the fan-out,
+/// and two store calls (the first may refuse the other replicas' rows, and
+/// the handler then asks once more without them).
 #[doc(hidden)]
-pub const TRACE_ROUTE_BUDGET: Duration = QUERY_ROUTE_BUDGET.saturating_add(STORE_CALL);
+pub const QUERY_HANDLER_DEADLINE: Duration = HANDLER_OVERHEAD
+    .saturating_add(FAN_OUT_DEADLINE)
+    .saturating_add(STORE_CALL.saturating_mul(2));
+/// The deadline the handler of `GET /api/observability/traces/{trace_id}`
+/// works to: two store calls more, since it queries spans and then logs,
+/// and either may be asked twice.
+#[doc(hidden)]
+pub const TRACE_HANDLER_DEADLINE: Duration =
+    QUERY_HANDLER_DEADLINE.saturating_add(STORE_CALL.saturating_mul(2));
+/// The API deadline of `POST /api/observability/query`: its handler's and a
+/// margin, so a silent replica leaves a partial answer rather than a
+/// timeout.
+#[doc(hidden)]
+pub const QUERY_ROUTE_BUDGET: Duration = QUERY_HANDLER_DEADLINE.saturating_add(ROUTE_MARGIN);
+/// The API deadline of `GET /api/observability/traces/{trace_id}`: its
+/// handler's and a margin.
+#[doc(hidden)]
+pub const TRACE_ROUTE_BUDGET: Duration = TRACE_HANDLER_DEADLINE.saturating_add(ROUTE_MARGIN);
 
 /// Whether `path` is a trace lookup.
 #[doc(hidden)]

@@ -9,9 +9,9 @@ use async_trait::async_trait;
 use bookclerk_plugin_abi::observability::{checked_query_rows, QueryCell};
 use bookclerk_plugin_sdk::{
     ByteRange, CopyResult, Destination, ListOptions, ListPage, ObjectInfo, ObjectMetadata,
-    ObservabilityBatch, ObservabilityEncoding, ObservabilityHotReply, ObservabilityHotRequest,
-    ObservabilityOutcome, ObservabilityQuery, PluginError, PluginErrorCode, PutResult, ReadResult,
-    WriteOptions,
+    ObservabilityBatch, ObservabilityDestination, ObservabilityEncoding, ObservabilityHotReply,
+    ObservabilityHotRequest, ObservabilityOutcome, ObservabilityQuery, PluginError,
+    PluginErrorCode, PutResult, ReadResult, WriteOptions,
 };
 use tokio::io::{AsyncRead, AsyncReadExt};
 
@@ -19,7 +19,7 @@ use crate::decode::tests::{logs_request, metrics_request, spans_request};
 use crate::files::{parse_key, Level, DAY_NS};
 use crate::schema::Table;
 use crate::settings::StoreSettings;
-use crate::store::Store;
+use crate::store::{inputs_outlive_cover, Store, StoreEntrypoint};
 
 /// 2026-12-09T10:00:00Z in milliseconds.
 const NOW_MS: u64 = 1_796_810_400_000;
@@ -31,6 +31,10 @@ const GRACE_MS: u64 = 600_000;
 /// elapsed time to the clock it is given, so a pass exactly `GRACE_MS`
 /// after another may still fall short of the grace.
 const PAST_GRACE_MS: u64 = GRACE_MS + 60_000;
+
+/// What [`Objects::after_change`] runs: it is handed the objects, the key
+/// that changed, and whether it was put rather than deleted.
+type Hook = Box<dyn FnMut(&mut BTreeMap<String, Vec<u8>>, &str, bool)>;
 
 /// Objects shared between a test and the bucket it hands the store.
 #[derive(Default)]
@@ -55,11 +59,25 @@ struct Objects {
     /// A key listings leave out until the next put, as a listing paged
     /// through while files land can miss one.
     hidden_until_put: RefCell<Option<String>>,
-    /// Whether every listing fails once a put has landed, as a bucket
-    /// that goes down in the middle of a merge.
-    lists_fail_after_put: Cell<bool>,
-    /// Whether a put has landed while `lists_fail_after_put` was set.
-    put_landed: Cell<bool>,
+    /// Every listing fails once this many more puts have landed, as a
+    /// bucket that goes down in the middle of a merge; 0 for never.
+    lists_fail_after_puts: Cell<usize>,
+    /// The one key whose delete fails, when set.
+    keep: RefCell<Option<String>>,
+    /// Runs after each put and delete, as another store's work that lands
+    /// in between.
+    after_change: RefCell<Option<Hook>>,
+    /// Whether the last of `lists_fail_after_puts` has landed.
+    lists_fail: Cell<bool>,
+}
+
+impl Objects {
+    /// Runs the hook after `key` was put or deleted.
+    fn changed(&self, key: &str, put: bool) {
+        if let Some(hook) = self.after_change.borrow_mut().as_mut() {
+            hook(&mut self.map.borrow_mut(), key, put);
+        }
+    }
 }
 
 /// An in-memory bucket that lists two keys a page.
@@ -79,7 +97,7 @@ impl Destination for MemoryBucket {
         if self.0.yield_on_list.get() {
             tokio::task::yield_now().await;
         }
-        if self.0.put_landed.get() {
+        if self.0.lists_fail.get() {
             return Err(PluginError::unavailable("bucket down"));
         }
         let map = self.0.map.borrow();
@@ -145,9 +163,12 @@ impl Destination for MemoryBucket {
         }
         let written = u64::try_from(bytes.len()).expect("size");
         self.0.map.borrow_mut().insert(key.into(), bytes);
-        if self.0.lists_fail_after_put.get() {
-            self.0.put_landed.set(true);
+        self.0.changed(key, true);
+        let puts = &self.0.lists_fail_after_puts;
+        if puts.get() == 1 {
+            self.0.lists_fail.set(true);
         }
+        puts.set(puts.get().saturating_sub(1));
         Ok(PutResult {
             key: key.into(),
             bytes_written: written,
@@ -160,10 +181,11 @@ impl Destination for MemoryBucket {
     }
 
     async fn delete(&self, key: &str) -> Result<(), PluginError> {
-        if self.0.fail_deletes.get() {
+        if self.0.fail_deletes.get() || self.0.keep.borrow().as_deref() == Some(key) {
             return Err(PluginError::unavailable("delete refused"));
         }
         self.0.map.borrow_mut().remove(key);
+        self.0.changed(key, false);
         Ok(())
     }
 }
@@ -215,6 +237,11 @@ fn query(sql: &str) -> ObservabilityQuery {
 async fn rows(store: &Store, sql: &str) -> Vec<Vec<QueryCell>> {
     let answer = store.query(&query(sql), NOW_MS).await.expect("query");
     checked_query_rows(&answer, 100).expect("accepted").rows
+}
+
+/// Whether `key` is a published merged file of `level`.
+fn is_merged(key: &str, level: Level) -> bool {
+    parse_key(key).is_some_and(|name| name.level == level && !name.pending)
 }
 
 /// Keys in the bucket.
@@ -457,7 +484,7 @@ async fn retention_deletes_files_past_their_days() {
     let left = keys(&objects);
     // The stray key, the metrics file and its hourly rollup.
     assert_eq!(left.len(), 3, "{left:?}");
-    assert!(left.iter().any(|k| k.ends_with("-h.parquet")));
+    assert!(left.iter().any(|k| is_merged(k, Level::Hourly)));
     assert_eq!(rows(&store, "SELECT name FROM metrics").await.len(), 4);
     // The next pass notes the file the rollup covers, and one past the
     // grace deletes it.
@@ -508,7 +535,7 @@ async fn merged_files_answer_the_same_rows_and_replace_theirs_a_pass_later() {
     assert_eq!((report.deleted, report.merged), (2, 0));
     let left = keys(&objects);
     assert_eq!(left.len(), 1);
-    assert!(left[0].ends_with("-c.parquet"), "{left:?}");
+    assert!(is_merged(&left[0], Level::Compacted), "{left:?}");
     assert_eq!(rows(&store, sql).await, before);
 }
 
@@ -559,24 +586,30 @@ async fn a_merge_that_could_not_be_checked_covers_nothing() {
     let raw = keys(&objects);
     // The bucket goes down once the merge is written under its pending
     // key, so the hour cannot be listed again: the merge stays pending.
-    objects.lists_fail_after_put.set(true);
+    objects.lists_fail_after_puts.set(1);
     assert!(store.maintain(NOW_MS).await.is_err());
     let left = keys(&objects);
     assert_eq!(left.len(), 3, "{left:?}");
     let pending: Vec<&String> = left.iter().filter(|key| !raw.contains(key)).collect();
     let name = parse_key(pending[0]).expect("pending key");
     assert!(name.pending && !name.is_complete(name.bytes), "{name:?}");
-    objects.lists_fail_after_put.set(false);
-    objects.put_landed.set(false);
+    objects.lists_fail.set(false);
     // Every file is still read, and the pending one is not.
     assert_eq!(rows(&store, sql).await, before);
-    // A pass after the grace deletes the pending file and merges the hour.
-    store.maintain(NOW_MS + 1).await.expect("maintain");
+    // A pass after the grace deletes the pending file. Writes fail in both
+    // passes, so no merge they try can stand in for the grace.
+    objects.fail_puts.set(true);
+    let _ = store.maintain(NOW_MS + 1).await;
+    assert!(keys(&objects).contains(pending[0]), "the grace has to pass");
+    let _ = store.maintain(NOW_MS + PAST_GRACE_MS + 2).await;
+    assert_eq!(keys(&objects), raw);
+    assert_eq!(rows(&store, sql).await, before);
+    // With writes back, the hour merges.
+    objects.fail_puts.set(false);
     store
-        .maintain(NOW_MS + PAST_GRACE_MS + 2)
+        .maintain(NOW_MS + PAST_GRACE_MS + 3)
         .await
         .expect("maintain");
-    assert!(!keys(&objects).contains(pending[0]));
     assert!(keys(&objects)
         .iter()
         .any(|key| parse_key(key)
@@ -808,6 +841,13 @@ async fn another_stores_memory_joins_a_query_or_pages_out() {
             NOW_MS,
         )
         .await;
+    let ObservabilityHotReply::PagedOutFiles(files) =
+        there.hot_rows(&hot(60), NOW_MS).await.expect("paged")
+    else {
+        panic!("named files expected");
+    };
+    assert_eq!(files.keys, ["after:0000000000000002-1"]);
+    // No room even to name them.
     assert_eq!(
         there.hot_rows(&hot(10), NOW_MS).await.expect("paged"),
         ObservabilityHotReply::PagedOut
@@ -844,6 +884,9 @@ async fn another_stores_memory_joins_a_query_or_pages_out() {
     let mut many = query(sql);
     many.skip_keys = vec!["k".into(); 513];
     assert!(here.query(&many, NOW_MS).await.is_err());
+    let mut named = query(sql);
+    named.paged_out_keys = vec!["k".into(); 513];
+    assert!(here.query(&named, NOW_MS).await.is_err());
 
     // A store without a bucket cannot page out.
     let lost = Store::new(None, StoreSettings::default(), 3, None);
@@ -954,7 +997,7 @@ async fn a_short_merge_that_cannot_be_deleted_is_never_read() {
     assert!(store.maintain(NOW_MS).await.is_err());
     let short = keys(&objects)
         .into_iter()
-        .find(|k| k.ends_with("-cp.parquet"))
+        .find(|k| parse_key(k).is_some_and(|name| name.pending))
         .expect("the short merge stays");
     assert_eq!(
         rows(&store, sql).await,
@@ -971,34 +1014,37 @@ async fn a_short_merge_that_cannot_be_deleted_is_never_read() {
     );
     assert_eq!(rows(&other, sql).await, before, "another store");
     let _ = other.maintain(NOW_MS + 1).await;
-    assert_eq!(keys(&objects).len(), 3);
+    // Its own attempt at the merge comes back short too, at another key.
+    assert_eq!(keys(&objects).len(), 4);
     // Its inputs are not taken as covered, so nothing is deleted. Writes
-    // still come back short, so no pass can replace the short file with a
-    // whole one at the same key: it can only go by being deleted.
+    // fail in this pass, or it would leave another short file: every
+    // attempt at a merge writes a key of its own.
+    objects.fail_puts.set(true);
     let _ = store.maintain(NOW_MS + 1).await;
-    assert_eq!(keys(&objects).len(), 3);
+    assert_eq!(keys(&objects).len(), 4);
     assert_eq!(rows(&store, sql).await, before);
     // Once deletes work again, a pass past the grace deletes it. Writes
-    // fail in that pass, so the merge it tries again cannot write (and
-    // then delete) the same key: the grace alone removes the file.
+    // still fail, so nothing but the grace removes the file.
     objects.fail_deletes.set(false);
-    objects.fail_puts.set(true);
     let _ = store.maintain(NOW_MS + 1 + PAST_GRACE_MS).await;
     objects.fail_puts.set(false);
     let left = keys(&objects);
     assert!(!left.contains(&short), "{left:?}");
     assert_eq!(left.len(), 2, "the raw files stay: {left:?}");
     assert_eq!(rows(&store, sql).await, before);
-    // With whole writes, the merge lands at the final key of that pending
-    // one, and the pending file is gone.
+    // With whole writes, the merge lands under a key of its own.
     objects.short_puts.set(false);
     store
         .maintain(NOW_MS + 2 + PAST_GRACE_MS)
         .await
         .expect("maintain");
     let left = keys(&objects);
-    let merged = short.replace("-cp.parquet", "-c.parquet");
-    assert!(left.contains(&merged) && !left.contains(&short), "{left:?}");
+    let unchecked = short.replace("p.parquet", ".parquet");
+    assert!(!left.contains(&unchecked), "{left:?}");
+    assert!(
+        left.iter().any(|k| is_merged(k, Level::Compacted)),
+        "{left:?}"
+    );
     assert!(
         left.iter()
             .all(|k| parse_key(k).expect("key").is_complete(size_of(&objects, k))),
@@ -1030,6 +1076,45 @@ async fn a_cancelled_page_out_hands_its_rows_back() {
 }
 
 #[tokio::test]
+async fn an_ask_given_up_on_still_finishes_its_page_out() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (store, objects) = store();
+            objects.yield_on_put.set(true);
+            let entry = StoreEntrypoint(Rc::new(store));
+            let now = crate::store::now_ms();
+            entry
+                .0
+                .receive(
+                    Table::Logs,
+                    &batch(logs_request(&[(now * 1_000_000, "x")])),
+                    now,
+                )
+                .await;
+            // Dropped while the put is under way, as the asker's deadline
+            // drops it.
+            let asked = entry.hot_rows(hot(10));
+            tokio::select! {
+                biased;
+                _ = asked => panic!("the put yields first"),
+                () = tokio::task::yield_now() => {}
+            }
+            assert!(keys(&objects).is_empty(), "the write is under way");
+            for _ in 0..5 {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(keys(&objects).len(), 1);
+            let ObservabilityHotReply::Rows(left) =
+                entry.hot_rows(hot(40_960)).await.expect("rows")
+            else {
+                panic!("rows expected");
+            };
+            assert!(left.tables.is_empty(), "no row is both held and written");
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn one_tables_failure_leaves_the_others_maintained() {
     let (store, objects) = store();
     let hour = 3_600_000_000_000;
@@ -1053,12 +1138,12 @@ async fn one_tables_failure_leaves_the_others_maintained() {
     let left = keys(&objects);
     assert!(
         left.iter()
-            .any(|k| k.starts_with("spans/") && k.ends_with("-c.parquet")),
+            .any(|k| k.starts_with("spans/") && is_merged(k, Level::Compacted)),
         "{left:?}"
     );
     assert!(!left
         .iter()
-        .any(|k| k.starts_with("logs/") && k.ends_with("-c.parquet")));
+        .any(|k| k.starts_with("logs/") && is_merged(k, Level::Compacted)));
     // The failure clears once the next pass succeeds.
     let logs: Vec<String> = left
         .into_iter()
@@ -1206,4 +1291,328 @@ async fn a_memory_only_store_refuses_to_page_out_rows_that_do_not_fit() {
     assert!(keys(&objects).is_empty(), "memory only writes nothing");
     let held = rows(&store, "SELECT count(*) FROM logs").await;
     assert_eq!(held[0][0], QueryCell::Number(1.into()));
+}
+
+/// `kib` KiB of text that barely compresses, different for each `seed`.
+fn noise(seed: u64, kib: usize) -> String {
+    let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    (0..kib * 1024)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            char::from(b'!' + u8::try_from(state % 90).expect("printable"))
+        })
+        .collect()
+}
+
+/// A store that keeps at most 1 MiB of logs, over `objects`.
+fn capped(objects: &Rc<Objects>, writer: u64) -> Store {
+    let settings = StoreSettings {
+        logs_max_mib: 1,
+        ..StoreSettings::default()
+    };
+    let bucket: Box<dyn Destination> = Box::new(MemoryBucket(Rc::clone(objects)));
+    Store::new(Some(bucket), settings, writer, None)
+}
+
+/// Writes one file of `store` per entry of `bodies`, two hours ago.
+async fn write_old_hour(store: &Store, bodies: &[&str]) {
+    for (at, body) in (NOW_NS - 2 * 3_600_000_000_000..).zip(bodies) {
+        store
+            .receive(Table::Logs, &batch(logs_request(&[(at, body)])), NOW_MS)
+            .await;
+        store.flush(NOW_MS).await;
+    }
+}
+
+#[tokio::test]
+async fn a_merge_whose_input_was_evicted_is_not_kept() {
+    // The input goes once the pending file is written, then once the final
+    // one is, as another store's size cap deletes it.
+    for puts in [1, 2] {
+        let (store, objects) = store();
+        write_old_hour(&store, &["a", "b"]).await;
+        let raw = keys(&objects);
+        let gone = raw[0].clone();
+        let mut left = puts;
+        *objects.after_change.borrow_mut() = Some(Box::new(move |map, _, put| {
+            if put {
+                left -= 1;
+                if left == 0 {
+                    map.remove(&gone);
+                }
+            }
+        }));
+        let report = store.maintain(NOW_MS).await.expect("maintain");
+        assert_eq!((report.merged, report.skipped), (0, 1), "after {puts}");
+        assert_eq!(keys(&objects), raw[1..], "after {puts}");
+        assert_eq!(
+            rows(&store, "SELECT body FROM logs").await,
+            [[QueryCell::Text("b".into())]]
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_merge_that_cannot_be_checked_is_not_kept() {
+    let (store, objects) = store();
+    write_old_hour(&store, &["a", "b"]).await;
+    let raw = keys(&objects);
+    // The bucket stops listing once the final file is written.
+    objects.lists_fail_after_puts.set(2);
+    assert!(store.maintain(NOW_MS).await.is_err());
+    assert_eq!(keys(&objects), raw);
+    objects.lists_fail.set(false);
+    assert_eq!(rows(&store, "SELECT body FROM logs").await.len(), 2);
+}
+
+#[tokio::test]
+async fn the_size_cap_keeps_a_merged_file_while_an_input_stays() {
+    let objects = Rc::new(Objects::default());
+    let store = capped(&objects, 1);
+    write_old_hour(&store, &[&noise(1, 500), &noise(2, 500)]).await;
+    let raw = keys(&objects);
+    let report = store.maintain(NOW_MS).await.expect("maintain");
+    assert_eq!((report.merged, report.deleted), (1, 0), "{report:?}");
+    let merged = keys(&objects)
+        .into_iter()
+        .find(|key| is_merged(key, Level::Compacted))
+        .expect("merged");
+    // A newer file takes the table past its cap, so the old hour goes, but
+    // one of the files the merge covers cannot be deleted.
+    store
+        .receive(
+            Table::Logs,
+            &batch(logs_request(&[(NOW_NS, &noise(3, 600))])),
+            NOW_MS,
+        )
+        .await;
+    store.flush(NOW_MS).await;
+    *objects.keep.borrow_mut() = Some(raw[0].clone());
+    assert!(store.maintain(NOW_MS + 1).await.is_err());
+    let left = keys(&objects);
+    assert!(left.contains(&raw[0]) && left.contains(&merged), "{left:?}");
+    assert!(!left.contains(&raw[1]), "{left:?}");
+    let count = "SELECT count(*) FROM logs";
+    assert_eq!(
+        rows(&store, count).await,
+        [[QueryCell::Number(3.into())]],
+        "the merged file still answers for both"
+    );
+    *objects.keep.borrow_mut() = None;
+    store.maintain(NOW_MS + 2).await.expect("maintain");
+    assert_eq!(keys(&objects).len(), 1, "{:?}", keys(&objects));
+    assert_eq!(rows(&store, count).await, [[QueryCell::Number(1.into())]]);
+}
+
+#[tokio::test]
+async fn the_size_cap_deletes_a_merge_published_while_it_ran() {
+    let objects = Rc::new(Objects::default());
+    let writer = capped(&objects, 1);
+    write_old_hour(&writer, &[&noise(1, 500), &noise(2, 500)]).await;
+    writer.maintain(NOW_MS).await.expect("maintain");
+    let merged = keys(&objects)
+        .into_iter()
+        .find(|key| is_merged(key, Level::Compacted))
+        .expect("merged");
+    let bytes = objects.map.borrow_mut().remove(&merged).expect("bytes");
+    // The merged file lands again as the other store's first delete does.
+    let store = capped(&objects, 2);
+    store
+        .receive(
+            Table::Logs,
+            &batch(logs_request(&[(NOW_NS, &noise(3, 600))])),
+            NOW_MS,
+        )
+        .await;
+    store.flush(NOW_MS).await;
+    let mut late = Some((merged, bytes));
+    *objects.after_change.borrow_mut() = Some(Box::new(move |map, _, put| {
+        if !put {
+            map.extend(late.take());
+        }
+    }));
+    store.maintain(NOW_MS).await.expect("maintain");
+    let left = keys(&objects);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(parse_key(&left[0]).expect("key").writer, 2);
+}
+
+#[tokio::test]
+async fn rows_a_replica_would_leave_out_by_its_own_clock_are_handed_over() {
+    let (there, _) = store();
+    let day = u64::try_from(DAY_NS).expect("day");
+    there
+        .receive(
+            Table::Logs,
+            &batch(logs_request(&[(NOW_NS - 6 * day, "edge")])),
+            NOW_MS,
+        )
+        .await;
+    // Its clock runs three days ahead, so the row is past its retention;
+    // the asker's clock decides.
+    let ObservabilityHotReply::Rows(handed) = there
+        .hot_rows(&hot(40_960), NOW_MS + 3 * 86_400_000)
+        .await
+        .expect("rows")
+    else {
+        panic!("rows expected");
+    };
+    assert_eq!(handed.tables.len(), 1);
+    // A range that leaves the row out hands over nothing.
+    let mut narrow = hot(40_960);
+    narrow.start_time_unix_nano = NOW_NS;
+    let ObservabilityHotReply::Rows(none) = there.hot_rows(&narrow, NOW_MS).await.expect("rows")
+    else {
+        panic!("rows expected");
+    };
+    assert!(none.tables.is_empty());
+}
+
+#[tokio::test]
+async fn files_a_replica_wrote_for_a_query_are_left_out_when_they_do_not_fit() {
+    let objects = Rc::new(Objects::default());
+    let settings = StoreSettings {
+        query_memory_mib: 8,
+        ..StoreSettings::default()
+    };
+    let open = |writer| {
+        let bucket: Box<dyn Destination> = Box::new(MemoryBucket(Rc::clone(&objects)));
+        Store::new(Some(bucket), settings, writer, None)
+    };
+    let (here, big, small) = (open(1), open(2), open(3));
+    let text = "x".repeat(512 * 1024);
+    for i in 0..24 {
+        big.receive(
+            Table::Logs,
+            &batch(logs_request(&[(NOW_NS + i, &text)])),
+            NOW_MS,
+        )
+        .await;
+    }
+    for store in [&here, &small] {
+        store
+            .receive(Table::Logs, &batch(logs_request(&[(NOW_NS, "x")])), NOW_MS)
+            .await;
+    }
+    let mut request = query("SELECT count(*) FROM logs");
+    for store in [&big, &small] {
+        let ObservabilityHotReply::PagedOutFiles(files) =
+            store.hot_rows(&hot(30), NOW_MS).await.expect("paged")
+        else {
+            panic!("named files expected");
+        };
+        request.paged_out_keys.extend(files.keys);
+    }
+    let answer = here.query(&request, NOW_MS).await.expect("query");
+    let checked = checked_query_rows(&answer, 100).expect("checked");
+    assert_eq!(checked.omitted_keys, request.paged_out_keys[..1]);
+    assert_eq!(
+        checked.rows,
+        [[QueryCell::Number(2.into())]],
+        "the small replica's file still counts"
+    );
+    // The same files, not named, refuse the query.
+    let refused = here
+        .query(&query("SELECT count(*) FROM logs"), NOW_MS)
+        .await
+        .expect_err("past 8 MiB of rows");
+    assert!(refused.message.contains("more than 8 MiB"));
+}
+
+#[tokio::test]
+async fn a_replicas_file_merged_since_is_left_out_when_it_does_not_fit() {
+    let objects = Rc::new(Objects::default());
+    let settings = StoreSettings {
+        query_memory_mib: 8,
+        ..StoreSettings::default()
+    };
+    let open = |writer| {
+        let bucket: Box<dyn Destination> = Box::new(MemoryBucket(Rc::clone(&objects)));
+        Store::new(Some(bucket), settings, writer, None)
+    };
+    let (here, late) = (open(1), open(2));
+    // Late records of an hour that has closed, so the files merge at once.
+    let text = "x".repeat(512 * 1024);
+    let bodies = vec![text.as_str(); 24];
+    write_old_hour(&late, &bodies).await;
+    let raw = keys(&objects);
+    late.maintain(NOW_MS).await.expect("maintain");
+    let merged = keys(&objects)
+        .into_iter()
+        .find(|key| is_merged(key, Level::Compacted))
+        .expect("merged");
+    let last = raw.last().expect("a file").clone();
+    for named in ["after:0000000000000002-0".to_string(), last, merged] {
+        let mut request = query("SELECT count(*) FROM logs");
+        request.paged_out_keys = vec![named.clone()];
+        let answer = here.query(&request, NOW_MS).await.expect("query");
+        let checked = checked_query_rows(&answer, 100).expect("checked");
+        assert_eq!(checked.omitted_keys, [named]);
+        assert_eq!(checked.rows, [[QueryCell::Number(0.into())]]);
+    }
+    // A mark from past the merged file does not name it.
+    let mut request = query("SELECT count(*) FROM logs");
+    request.paged_out_keys = vec!["after:0000000000000002-99".into()];
+    let refused = here.query(&request, NOW_MS).await.expect_err("too much");
+    assert!(refused.message.contains("more than 8 MiB"));
+}
+
+#[test]
+fn a_merged_file_may_be_taken_back_only_within_the_grace() {
+    use std::time::Duration;
+    let start = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+    let grace = Duration::from_millis(GRACE_MS);
+    let within = |now| inputs_outlive_cover(start, now);
+    assert!(within(start));
+    assert!(within(start + grace - Duration::from_millis(1)));
+    assert!(!within(start + grace));
+    assert!(!within(start - Duration::from_secs(1)), "a clock set back");
+}
+
+#[tokio::test]
+async fn a_page_out_in_flight_is_named_from_its_first_file() {
+    let (store, objects) = store();
+    store
+        .receive(Table::Logs, &batch(logs_request(&[(NOW_NS, "a")])), NOW_MS)
+        .await;
+    objects.yield_on_put.set(true);
+    let (paged, reply) = tokio::join!(store.page_out(Table::Logs, NOW_MS), async {
+        store
+            .receive(Table::Logs, &batch(logs_request(&[(NOW_NS, "b")])), NOW_MS)
+            .await;
+        store.hot_rows(&hot(30), NOW_MS).await
+    });
+    paged.expect("page out");
+    let ObservabilityHotReply::PagedOutFiles(files) = reply.expect("paged") else {
+        panic!("named files expected");
+    };
+    assert_eq!(files.keys, ["after:00000000000000ab-0"]);
+    assert_eq!(keys(&objects).len(), 2);
+}
+
+#[tokio::test]
+async fn only_the_rows_in_range_of_an_answer_count_against_the_query() {
+    let settings = StoreSettings {
+        query_memory_mib: 8,
+        ..StoreSettings::default()
+    };
+    let here = Store::new(None, settings, 1, None);
+    let text = "x".repeat(512 * 1024);
+    let records: Vec<(u64, &str)> = (0..24).map(|i| (NOW_NS + i, text.as_str())).collect();
+    let rows = crate::decode::decode(Table::Logs, &logs_request(&records)).expect("decode");
+    let mut request = query("SELECT count(*) FROM logs");
+    request.extra_rows = vec![bookclerk_plugin_sdk::ObservabilityHotTable {
+        table: "logs".into(),
+        parquet: crate::files::write_parquet(&rows).expect("parquet"),
+    }];
+    let refused = here.query(&request, NOW_MS).await.expect_err("all of it");
+    assert!(refused
+        .message
+        .starts_with(bookclerk_plugin_sdk::EXTRA_ROWS_REFUSED));
+    request.start_time_unix_nano = NOW_NS + 20;
+    let answer = here.query(&request, NOW_MS).await.expect("query");
+    let checked = checked_query_rows(&answer, 100).expect("checked");
+    assert_eq!(checked.rows, [[QueryCell::Number(4.into())]]);
 }

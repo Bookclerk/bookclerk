@@ -3878,9 +3878,24 @@ fn observability_query_reply_seeds_are_current() {
             columns: columns.iter().map(|c| (*c).to_string()).collect(),
             rows: body.as_bytes().to_vec(),
             truncated,
+            omitted_keys: Vec::new(),
+        })
+    };
+    let omitting = |keys: &[&str]| {
+        Ok(ObservabilityRows {
+            columns: vec!["n".into()],
+            rows: b"[[1]]".to_vec(),
+            truncated: false,
+            omitted_keys: keys.iter().map(|k| (*k).to_string()).collect(),
         })
     };
     let replies: Vec<(&str, u32, Result<ObservabilityRows, PluginError>)> = vec![
+        (
+            "omitted_keys.bin",
+            10,
+            omitting(&["after:00000000000000aa-7", "v1/logs/a.parquet"]),
+        ),
+        ("omitted_key_unusable.bin", 10, omitting(&["a \"b"])),
         (
             "rows.bin",
             100,
@@ -4810,15 +4825,37 @@ fn personal_state_reply_seeds_are_current() {
                     outcome("p2", PersonalWriteStatus::Failed, Some("throttled")),
                 ],
                 refreshed_credentials: Some(b"{\"access_token\":\"new\"}".to_vec()),
+                ..WritePersonalStateResult::default()
             },
             true,
+        ),
+        (
+            "write_stopped.bin",
+            3,
+            WritePersonalStateResult {
+                outcomes: vec![outcome("p0", PersonalWriteStatus::Applied, None)],
+                stop_code: Some("rate_limited".into()),
+                stop_message: Some("the store asked to slow down".into()),
+                stop_retry_after_ms: Some(30_000),
+                ..WritePersonalStateResult::default()
+            },
+            true,
+        ),
+        (
+            "write_stop_without_code.bin",
+            1,
+            WritePersonalStateResult {
+                stop_retry_after_ms: Some(30_000),
+                ..WritePersonalStateResult::default()
+            },
+            false,
         ),
         (
             "write_unsent.bin",
             1,
             WritePersonalStateResult {
                 outcomes: vec![outcome("p9", PersonalWriteStatus::Applied, None)],
-                refreshed_credentials: None,
+                ..WritePersonalStateResult::default()
             },
             false,
         ),
@@ -4827,7 +4864,7 @@ fn personal_state_reply_seeds_are_current() {
             0,
             WritePersonalStateResult {
                 outcomes: vec![outcome("p0", PersonalWriteStatus::Applied, None)],
-                refreshed_credentials: None,
+                ..WritePersonalStateResult::default()
             },
             false,
         ),

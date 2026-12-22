@@ -35,7 +35,8 @@ pub enum LiveTopic {
     /// Users (`users`).
     Users,
     /// Stored Discover shelves (`discover_feeds`): a ranking job wrote or
-    /// dropped someone's shelves.
+    /// dropped someone's shelves, or a role, a scope or a patron control
+    /// changed what someone may see on them.
     Discover,
     /// Listening progress and bookmarks (`playback_progress`, `bookmarks`):
     /// someone started, stopped or finished an edition, or changed a

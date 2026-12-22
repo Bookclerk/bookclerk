@@ -13,9 +13,9 @@
 //!   in `.parquet`, and its file name is five `-`-separated fields (two
 //!   decimal times with the first not after the second, a hexadecimal
 //!   writer, a decimal sequence and a decimal length, each read back to
-//!   the same values), then optionally a sixth, the level: `c` (compacted)
-//!   or `h` (hourly), followed by `p` for a merge not yet checked. No sixth
-//!   field reads as a raw file.
+//!   the same values), then optionally a sixth: the level, `c` (compacted)
+//!   or `h` (hourly), the merge's id as exactly 16 hexadecimal digits, and
+//!   `p` for a merge not yet checked. No sixth field reads as a raw file.
 //! - Only an object of exactly the named length counts as whole, so a
 //!   short write is read by nothing; a pending merge is never whole, and
 //!   covers nothing.
@@ -35,11 +35,31 @@ use datafusion::arrow::record_batch::RecordBatch;
 /// Longest key worth reading; buckets cap keys at 1 KiB.
 pub const MAX_KEY_BYTES: usize = 1024;
 
+/// Reads the sixth field: the level, the merge's id and whether the merge
+/// is pending; `None` when it is not one the grammar admits.
+fn merged(field: &str) -> Option<(Level, u64, bool)> {
+    let level = match field.as_bytes().first()? {
+        b'c' => Level::Compacted,
+        b'h' => Level::Hourly,
+        _ => return None,
+    };
+    let id = field.get(1..17)?;
+    if !id.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let pending = match &field[17..] {
+        "" => false,
+        "p" => true,
+        _ => return None,
+    };
+    Some((level, u64::from_str_radix(id, 16).ok()?, pending))
+}
+
 /// Whether the key grammar admits `key`, read without [`parse_key`]: a
 /// kept table's folder, then a last segment ending in `.parquet` whose
 /// name is two decimal times (the first not after the second), a
 /// hexadecimal writer, a decimal sequence and a decimal length, then
-/// optionally one of the level suffixes.
+/// optionally the field of a merged file.
 fn admitted(key: &str) -> bool {
     let Some((folder, rest)) = key.split_once('/') else {
         return false;
@@ -69,7 +89,7 @@ fn admitted(key: &str) -> bool {
     numbers
         && match fields.len() {
             5 => true,
-            6 => matches!(fields[5], "c" | "h" | "cp" | "hp"),
+            6 => merged(fields[5]).is_some(),
             _ => false,
         }
 }
@@ -102,14 +122,11 @@ pub fn check(data: &[u8]) {
         .expect("an accepted key ends in .parquet");
     let fields: Vec<&str> = file.split('-').collect();
     assert!(matches!(fields.len(), 5 | 6), "{key:?} fields");
-    let (level, pending) = match fields.get(5) {
-        None => (Level::Raw, false),
-        Some(&"c") => (Level::Compacted, false),
-        Some(&"h") => (Level::Hourly, false),
-        Some(&"cp") => (Level::Compacted, true),
-        Some(&"hp") => (Level::Hourly, true),
-        Some(other) => panic!("{key:?} accepted level {other:?}"),
+    let (level, merge, pending) = match fields.get(5) {
+        None => (Level::Raw, 0, false),
+        Some(field) => merged(field).expect("an accepted sixth field reads"),
     };
+    assert_eq!(name.merge, merge, "{key:?} merge");
     assert_eq!(name.level, level, "{key:?} level");
     assert_eq!(name.pending, pending, "{key:?} pending");
     assert_eq!(
@@ -127,6 +144,7 @@ pub fn check(data: &[u8]) {
         let mut raw = name.clone();
         raw.pending = false;
         raw.level = Level::Raw;
+        raw.merge = 0;
         assert_eq!(
             live_files(&[name.clone(), raw]).covered,
             Vec::<usize>::new()
@@ -162,6 +180,7 @@ pub fn check(data: &[u8]) {
             name.writer,
             name.seq,
             name.level,
+            name.merge,
             name.bytes,
         );
         assert_eq!(
@@ -195,6 +214,7 @@ fn check_coverage(name: &bookclerk_plugin_observability_store::files::FileName) 
     );
     let mut lower = name.clone();
     lower.level = Level::Raw;
+    lower.merge = 0;
     let mut higher = lower.clone();
     let Some(next) = name.seq.checked_add(1) else {
         return;

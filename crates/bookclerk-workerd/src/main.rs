@@ -6,8 +6,8 @@
 //! warns and loads at the pin. `[[kv_namespaces]]` and `[queues]` are served
 //! through the granted channel (`/kv/*`, `/queues/send`).
 //!
-//! Under Linux Landlock `OutboundListen`, only `bind(port=0)` is allowed — the
-//! launcher binds the bridge RPC socket itself and passes it to workerd via
+//! The jail gives workerd no IP socket (`NetPolicy::LocalIpc`), so on Unix the
+//! launcher binds the bridge RPC Unix socket itself and passes it to workerd via
 //! `--socket-fd`. Windows has no `--socket-fd`, so there workerd binds
 //! `127.0.0.1:0` and reports the port on `--control-fd`
 //! (`bookclerk_workerd::control`). The adapter-private `GRANTED` capability channel uses a Linux

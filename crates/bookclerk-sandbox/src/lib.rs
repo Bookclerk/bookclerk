@@ -149,20 +149,6 @@ pub enum NetPolicy {
     /// Outbound connections allowed, inbound listeners refused. Enough for a
     /// storefront plugin that only fetches over HTTPS.
     Outbound,
-    /// Outbound connections plus a listener on a kernel-assigned port.
-    ///
-    /// It was made for an OAuth login that sends the authorization code back
-    /// to a short-lived local callback server. Browser sign-in is now served
-    /// by the host and no plugin guest is spawned with it. The grant is narrower
-    /// than [`Full`](Self::Full) in that no fixed port can be claimed, so a
-    /// confined process cannot stand up a service on a port anything else would
-    /// know to connect to.
-    ///
-    /// What "kernel-assigned" buys differs by backend: Landlock rules are
-    /// per-port, so Linux allows binds within `ip_local_port_range` and refuses
-    /// every fixed port, while Seatbelt filters by address and restricts the
-    /// listener to loopback. Neither confines it to both at once.
-    OutboundListen,
     /// Unrestricted. The daemon binds its own control-plane listener.
     Full,
     /// No IP reach beyond the process's own local IPC: a workerd jail.

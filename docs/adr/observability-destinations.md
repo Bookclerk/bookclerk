@@ -135,7 +135,8 @@ The plan lands in six pull requests:
    nodes' hot windows (their rows over the node links when they fit
    the asker's share for each replica, 256 KiB split between them with
    the keys they list counted in, else they page out and the asker reads
-   the files; a failed page-out answers `unavailable` and the node is
+   the files, or names the node partial when they are too much for the
+   query; a failed page-out answers `unavailable` and the node is
    named partial),
    metric rollups, merged files, size caps and a local file cache are
    **done**: a merged or rolled-up file names its level in its key and

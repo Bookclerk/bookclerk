@@ -75,8 +75,8 @@ function batch(signal: ObservabilityBatch["signal"], body = "payload"): Observab
     body: new TextEncoder().encode(body),
     recordCount: 1,
     attempt: 1,
-    firstTimeUnixNano: 1,
-    lastTimeUnixNano: 2,
+    firstTimeUnixNano: 1n,
+    lastTimeUnixNano: 2n,
     temporality: "cumulative",
   };
 }

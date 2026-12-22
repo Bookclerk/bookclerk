@@ -56,9 +56,10 @@ other way round.
   people in the library share is left as it is, because the store can't
   say whose place it holds.
 - Your place, finished marks and ratings go both ways. When both sides
-  changed, the newer change wins. Your place is shared only for a book the
-  store already has a place for, in the same recording: until you start
-  it in the store's app, Bookclerk keeps its place to itself.
+  changed, the newer change wins. Your place is shared only between
+  copies of the same recording.
+- When a store won't take a change, such as clearing a rating on Audible,
+  Bookclerk keeps yours.
 - A review stays in Bookclerk unless you tick **Also post on** the store
   when you save it, because reviews on a store are public. If your account
   is linked to another library, your review and that tick go there too, and
@@ -107,8 +108,9 @@ Libro.fm keeps your place and finished marks in step with Bookclerk (see
 [Keep your place in step with the store](#keep-your-place-in-step-with-the-store)).
 It has no star ratings or reviews of its own, so those stay in Bookclerk.
 A book you have not started on Libro.fm, or one you went back to the
-start of, has no place there to share. Libro.fm can't take a finished
-mark or place for a book whose ISBN ends in X.
+start of, looks the same there, so Bookclerk sends it your place when you
+have one. Libro.fm can't take a finished mark or place for a book whose
+ISBN ends in X.
 
 ### Chirp
 
@@ -141,9 +143,7 @@ instead.
 GraphicAudio keeps only your place, and only for an account connected with
 the app's streams, since that sign-in is what GraphicAudio keeps it for.
 Its app works out finished books on your phone, and it has no ratings or
-reviews, so those stay in Bookclerk. GraphicAudio shows a book you never
-started the same way as one you went back to the start of, so when you
-restart a book in GraphicAudio's app, Bookclerk keeps your earlier place.
+reviews, so those stay in Bookclerk.
 
 ## More stores
 

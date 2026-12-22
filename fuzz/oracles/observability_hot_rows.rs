@@ -10,9 +10,11 @@
 //! invariants, against an independent reading of the decoded reply:
 //!
 //! - Bytes that are not a reply are refused.
-//! - A `pagedOut` reply is accepted as paged out; an `err` reply is
-//!   refused with the store's message, cut to 1,024 bytes with no control
-//!   character.
+//! - A `pagedOut` reply is accepted as paged out, naming no file; a
+//!   `pagedOutFiles` reply exactly when its keys are as many and as spelled
+//!   as keys to skip may be and hold at most `maxBytes`, and then with them
+//!   unchanged; an `err` reply is refused with the store's message, cut to
+//!   1,024 bytes with no control character.
 //! - A `rows` reply is accepted exactly when it names each of `logs`,
 //!   `spans` and `metrics` at most once and nothing else, every file is at
 //!   least eight bytes that begin and end with `PAR1`, all files together
@@ -29,6 +31,16 @@ use bookclerk_plugin_abi::observability::{
 use bookclerk_plugin_abi::{
     ObservabilityHotReply, MAX_OBSERVABILITY_HOT_ROWS_BYTES, MAX_OBSERVABILITY_MESSAGE_BYTES,
 };
+
+/// Whether the oracle's own reading accepts `keys`, their bytes aside.
+fn keys_ok(keys: &[String]) -> bool {
+    keys.len() <= 16
+        && keys.iter().all(|k| {
+            (1..=1024).contains(&k.len())
+                && k.bytes()
+                    .all(|b| (0x21..=0x7e).contains(&b) && b != b'"' && b != b'\\')
+        })
+}
 
 /// Whether the oracle's own reading accepts the rows of `reply`.
 fn accepts(reply: &bookclerk_plugin_abi::ObservabilityHotRows, max_bytes: u32) -> bool {
@@ -50,13 +62,7 @@ fn accepts(reply: &bookclerk_plugin_abi::ObservabilityHotRows, max_bytes: u32) -
         .map(|n| u64::try_from(n).unwrap_or(u64::MAX))
         .fold(0, u64::saturating_add);
     let cap = u64::from(max_bytes.min(MAX_OBSERVABILITY_HOT_ROWS_BYTES));
-    let keys = reply.skip_keys.len() <= 16
-        && reply.skip_keys.iter().all(|k| {
-            (1..=1024).contains(&k.len())
-                && k.bytes()
-                    .all(|b| (0x21..=0x7e).contains(&b) && b != b'"' && b != b'\\')
-        });
-    all_known && distinct && parquet && total <= cap && keys
+    all_known && distinct && parquet && total <= cap && keys_ok(&reply.skip_keys)
 }
 
 /// Most bytes an accepted answer may take as JSON: a 64 KiB node queue
@@ -79,7 +85,19 @@ pub fn check(data: &[u8]) {
         return;
     };
     match reply {
-        ObservabilityHotReply::PagedOut => assert_eq!(checked, Ok(CheckedHotRows::PagedOut)),
+        ObservabilityHotReply::PagedOut => {
+            assert_eq!(checked, Ok(CheckedHotRows::PagedOut { keys: Vec::new() }));
+        }
+        ObservabilityHotReply::PagedOutFiles(files) => {
+            let total: usize = files.keys.iter().map(String::len).sum();
+            let cap = max_bytes.min(MAX_OBSERVABILITY_HOT_ROWS_BYTES);
+            let fits = u32::try_from(total).is_ok_and(|total| total <= cap);
+            if keys_ok(&files.keys) && fits {
+                assert_eq!(checked, Ok(CheckedHotRows::PagedOut { keys: files.keys }));
+            } else {
+                assert!(checked.is_err(), "accepted files the oracle refuses");
+            }
+        }
         ObservabilityHotReply::Err(err) => {
             let Err(HotRowsError::Store(message)) = checked else {
                 panic!("an error reply was not refused as one: {checked:?}");

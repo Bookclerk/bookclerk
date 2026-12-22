@@ -178,6 +178,10 @@ pub enum PersonalStateReplyError {
         /// Position of the outcome in the reply.
         index: usize,
     },
+    /// `stopCode` or `stopMessage` was over
+    /// [`MAX_PERSONAL_OUTCOME_TEXT_BYTES`], or a `stopMessage` or
+    /// `stopRetryAfterMs` came without a `stopCode`.
+    Stop,
     /// `nextCursor` or `syncToken` was over [`MAX_SCAN_CURSOR_BYTES`].
     CursorTooLong,
     /// `nextCursor` named the page the host just asked for, so following it
@@ -208,6 +212,9 @@ impl std::fmt::Display for PersonalStateReplyError {
             Self::OutcomeText { index } => {
                 write!(f, "personal-state outcome {index} has an over-long code or message")
             }
+            Self::Stop => f.write_str(
+                "personal-state stop has an over-long code or message, or no code",
+            ),
             Self::CursorTooLong => write!(
                 f,
                 "personal-state cursor or sync token is over {MAX_SCAN_CURSOR_BYTES} bytes"
@@ -417,6 +424,16 @@ pub fn validate_write_personal_state(
         {
             return Err(PersonalStateReplyError::OutcomeText { index });
         }
+    }
+    let code = result.stop_code.as_deref().unwrap_or_default();
+    let reason = result.stop_message.as_deref().unwrap_or_default();
+    let uncoded = code.is_empty()
+        && (!reason.is_empty() || result.stop_retry_after_ms.is_some_and(|ms| ms > 0));
+    if uncoded
+        || code.len() > MAX_PERSONAL_OUTCOME_TEXT_BYTES
+        || reason.len() > MAX_PERSONAL_OUTCOME_TEXT_BYTES
+    {
+        return Err(PersonalStateReplyError::Stop);
     }
     check_credentials(result.refreshed_credentials.as_deref())
 }
@@ -729,7 +746,7 @@ mod tests {
                 outcome("B0A", PersonalWriteStatus::Applied),
                 outcome("B0B", PersonalWriteStatus::Refused),
             ],
-            refreshed_credentials: None,
+            ..WritePersonalStateResult::default()
         };
         assert_eq!(validate_write_personal_state(&ok, &sent), Ok(()));
         let bytes = encode_write_personal_state_bytes(&ok).expect("encode");
@@ -739,7 +756,7 @@ mod tests {
         );
         let stray = WritePersonalStateResult {
             outcomes: vec![outcome("B0Z", PersonalWriteStatus::Applied)],
-            refreshed_credentials: None,
+            ..WritePersonalStateResult::default()
         };
         assert_eq!(
             validate_write_personal_state(&stray, &sent),
@@ -751,17 +768,40 @@ mod tests {
                 outcome("B0A", PersonalWriteStatus::Applied),
                 outcome("B0A", PersonalWriteStatus::Failed),
             ],
-            refreshed_credentials: None,
+            ..WritePersonalStateResult::default()
         };
         assert_eq!(
             validate_write_personal_state(&twice, &sent),
             Err(PersonalStateReplyError::Duplicate { index: 1 })
         );
+        let stopped = |code: Option<&str>, message: Option<&str>, wait: Option<u64>| {
+            let reply = WritePersonalStateResult {
+                stop_code: code.map(str::to_owned),
+                stop_message: message.map(str::to_owned),
+                stop_retry_after_ms: wait,
+                ..WritePersonalStateResult::default()
+            };
+            validate_write_personal_state(&reply, &sent)
+        };
+        let wordiest = "x".repeat(MAX_PERSONAL_OUTCOME_TEXT_BYTES);
+        let stop = Err(PersonalStateReplyError::Stop);
+        assert_eq!(
+            stopped(Some("rate_limited"), Some(&wordiest), Some(1)),
+            Ok(())
+        );
+        assert_eq!(stopped(None, None, Some(0)), Ok(()), "no wait is no stop");
+        assert_eq!(stopped(None, None, Some(1)), stop, "a wait without a code");
+        assert_eq!(stopped(None, Some("why"), None), stop);
+        assert_eq!(stopped(Some(&format!("{wordiest}x")), None, None), stop);
+        assert_eq!(
+            stopped(Some("rate_limited"), Some(&format!("{wordiest}x")), None),
+            stop
+        );
         let mut wordy = outcome("B0A", PersonalWriteStatus::Refused);
         wordy.message = Some("m".repeat(MAX_PERSONAL_OUTCOME_TEXT_BYTES + 1));
         let wordy = WritePersonalStateResult {
             outcomes: vec![wordy],
-            refreshed_credentials: None,
+            ..WritePersonalStateResult::default()
         };
         assert_eq!(
             validate_write_personal_state(&wordy, &sent),
@@ -770,7 +810,7 @@ mod tests {
         let long = "B".repeat(MAX_PERSONAL_PRODUCT_ID_BYTES + 1);
         let echoed = WritePersonalStateResult {
             outcomes: vec![outcome(&long, PersonalWriteStatus::Applied)],
-            refreshed_credentials: None,
+            ..WritePersonalStateResult::default()
         };
         assert_eq!(
             validate_write_personal_state(&echoed, std::slice::from_ref(&long)),

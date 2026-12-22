@@ -227,7 +227,9 @@ pub use sql_plan::{
     validate_streamed_execute_reply, wake_page_for_max_binds, AtomicSession, CompiledAtomic,
     GuestReadRelay, RelayedFrame, RECEIPT_PRUNE_BATCH, RECEIPT_REPLAY_HOURS,
 };
-pub use store::event_outbox::{EVENT_STREAM_SCAN_FACTOR, EVENT_STREAM_SETTLE_SECS};
+pub use store::event_outbox::{
+    cleared_node_message, EVENT_STREAM_SCAN_FACTOR, EVENT_STREAM_SETTLE_SECS,
+};
 pub use store::library_index::{
     facet_filter_keys, facet_key, genre_facet_values, genre_label_keys, genre_labels,
     reconcile_browse_revision, sort_title, BrowseOwnerAccounts, BrowseRevisionDecision, FacetValue,
@@ -287,9 +289,9 @@ pub use store::{
     overrides::{ConflictCursor, PinOutcome, ResolutionConflict, MAX_CONFLICT_PAGE},
     pacing::{AccountPaceState, DownloadId, DownloadStarter},
     personal_merge::{
-        plan_title, plan_title_on, Agreed, CopyTimelineCut, LocalPersonal, Observed,
-        PersonalBaseline, PersonalPull, PulledTimes, Ratings, ReadingDates, Review, Scale,
-        StoreTerms, TitlePlan,
+        plan_title, plan_title_on, plan_work_titles, Agreed, CopyTimelineCut, LocalPersonal,
+        Observed, PersonalBaseline, PersonalPull, PulledTimes, Ratings, ReadingDates,
+        RefusedValues, Review, Scale, StoreTerms, TitlePlan, TitleSides,
     },
     personal_request::{
         parse_personal_sync_request, parse_review_request, parse_work_state_ratings,
@@ -352,7 +354,7 @@ pub use store::{
     LostCopies, NewBook, NewListeningProgress, NewTitleRequest, NewTitleRequestSource,
     NodeHoldingSelection, PersonLink, PersonOutboxPage, PersonReceipt, PlacedFeedWork,
     ProbedAudioFile, QueueRank, RecordedFile, RecordingKind, RecordingTrack, SavedFilterRecord,
-    ScannedTitle, SeedScope, SeenObject, StoreCallHit, StoreFeed, StoredCandidate,
+    ScannedTitle, SeedScope, SeenObject, StoreCallHit, StoreCallKind, StoreFeed, StoredCandidate,
     StoredDiscoverTaste, StoredFeed, StoredQueueRank, StreamCursor, TasteBase, TasteGeneration,
     TasteInputDigest, TasteInputFence, TastePublication, TastePublished, TasteRevision,
     TitleHolding, TrackGroup, TrackWork, UnlabelledAudio, UnprobedFile, UserBookFields, WishWork,

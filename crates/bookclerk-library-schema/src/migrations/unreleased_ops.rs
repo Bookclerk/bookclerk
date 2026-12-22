@@ -966,13 +966,19 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_discover_candidates_listing ON discover_candidates(listing_id)",
     ),
+    // Cached storefront answers. `writer` names the answer readers see: its
+    // hits are the `discover_store_call_hits` rows carrying that token.
+    // `staged` is the token of a replacement still being written, whose
+    // hits no reader sees until one statement makes it the `writer`.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS discover_store_calls (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         call_key TEXT NOT NULL UNIQUE,
         source TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'daily',
         fetched_at TEXT NOT NULL,
-        writer TEXT NOT NULL DEFAULT ''
+        writer TEXT NOT NULL DEFAULT '',
+        staged TEXT NOT NULL DEFAULT ''
     )",
     ),
     MigrationOp::Schema(
@@ -982,11 +988,12 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS discover_store_call_hits (
         call_key TEXT NOT NULL REFERENCES discover_store_calls(call_key) ON DELETE CASCADE,
+        writer TEXT NOT NULL,
         position INTEGER NOT NULL,
         listing_id TEXT NOT NULL REFERENCES store_listings(id) ON DELETE CASCADE,
         origin TEXT NOT NULL DEFAULT '',
         rank_hint INTEGER,
-        PRIMARY KEY (call_key, position)
+        PRIMARY KEY (call_key, writer, position)
     )",
     ),
     MigrationOp::Schema(

@@ -846,6 +846,11 @@ pub async fn set_default_patron_scope(
                 store
                     .bump_taste_inputs(crate::store::taste_inputs::TasteInputKey::Scope)
                     .await?;
+                // Their open Discover pages reload once the scope counter
+                // they compare has moved.
+                store
+                    .bump_live_topic(crate::store_support::LiveTopic::Discover)
+                    .await?;
                 return parse_default(stored);
             }
             ReplaceOutcome::Conflict { .. } | ReplaceOutcome::Replayed { .. } => {}
@@ -1030,10 +1035,14 @@ pub async fn set_patron_scope(
             vec![int(user_id)],
         )],
     };
-    // The patron's open Library pages reload to show the new scope.
+    // The patron's open Library and Discover pages reload to show the new
+    // scope.
     let mut statements = statements;
     statements.push(crate::store_support::bump(
         crate::store_support::LiveTopic::Library,
+    ));
+    statements.push(crate::store_support::bump(
+        crate::store_support::LiveTopic::Discover,
     ));
     // A taste being built under the earlier scope is not published, and
     // one already stored reads as stale.
@@ -1117,6 +1126,9 @@ pub async fn replace_default_patron_scope(
                 store
                     .bump_taste_inputs(crate::store::taste_inputs::TasteInputKey::Scope)
                     .await?;
+                store
+                    .bump_live_topic(crate::store_support::LiveTopic::Discover)
+                    .await?;
                 return parse_default(stored);
             }
             ReplaceOutcome::Conflict { .. } | ReplaceOutcome::Replayed { .. } => {}
@@ -1199,11 +1211,13 @@ pub async fn replace_patron_scope(
     };
     if let Some(statement) = statement {
         let operation_id = format!("patron-scope-{user_id}-{}", uuid::Uuid::new_v4().simple());
-        // The patron's open Library pages reload to show the new scope (a
-        // refused write only makes them reload to the same one).
+        // The patron's open Library and Discover pages reload to show the
+        // new scope (a refused write only makes them reload to the same
+        // one).
         let mut statements = vec![
             statement,
             crate::store_support::bump(crate::store_support::LiveTopic::Library),
+            crate::store_support::bump(crate::store_support::LiveTopic::Discover),
         ];
         statements.extend(crate::store::taste_inputs::taste_input_bump(
             crate::store::taste_inputs::TasteInputKey::Scope,

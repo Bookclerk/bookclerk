@@ -62,7 +62,6 @@ pub struct AppContainerLaunch {
 /// | --- | --- |
 /// | [`Deny`](NetPolicy::Deny) | _(none)_ |
 /// | [`Outbound`](NetPolicy::Outbound) | `internetClient` |
-/// | [`OutboundListen`](NetPolicy::OutboundListen) | `internetClient`, `privateNetworkClientServer` |
 /// | [`LocalIpc`](NetPolicy::LocalIpc) | `privateNetworkClientServer` (in-container loopback bridge) |
 /// | [`Full`](NetPolicy::Full) | `internetClient`, `internetClientServer`, `privateNetworkClientServer` |
 #[must_use]
@@ -138,7 +137,6 @@ fn capability_names_for(net: NetPolicy) -> Vec<&'static str> {
     match net {
         NetPolicy::Deny => Vec::new(),
         NetPolicy::Outbound => vec!["internetClient"],
-        NetPolicy::OutboundListen => vec!["internetClient", "privateNetworkClientServer"],
         NetPolicy::LocalIpc => vec!["privateNetworkClientServer"],
         NetPolicy::Full => vec![
             "internetClient",
@@ -2628,12 +2626,9 @@ mod tests {
     }
 
     #[test]
-    fn outbound_listen_adds_private_network() {
-        let plan = plan_appcontainer(&Policy::new("t").net(NetPolicy::OutboundListen));
-        assert_eq!(
-            plan.capability_names,
-            ["internetClient", "privateNetworkClientServer"]
-        );
+    fn local_ipc_maps_to_private_network_without_internet() {
+        let plan = plan_appcontainer(&Policy::new("t").net(NetPolicy::LocalIpc));
+        assert_eq!(plan.capability_names, ["privateNetworkClientServer"]);
     }
 
     #[test]

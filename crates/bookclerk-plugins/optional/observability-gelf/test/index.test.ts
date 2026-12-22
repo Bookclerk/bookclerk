@@ -109,8 +109,8 @@ function batch(
     body: new TextEncoder().encode(JSON.stringify(doc)),
     recordCount: 2,
     attempt: 1,
-    firstTimeUnixNano: 1,
-    lastTimeUnixNano: 2,
+    firstTimeUnixNano: 1n,
+    lastTimeUnixNano: 2n,
     temporality: "cumulative",
   };
 }

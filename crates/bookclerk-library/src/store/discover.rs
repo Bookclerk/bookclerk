@@ -106,17 +106,43 @@ fn candidate_upsert(
     ]
 }
 
+/// How long a cached storefront answer is kept
+/// ([`LibraryStore::prune_discover_store_calls`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoreCallKind {
+    /// Titles near a seed, a genre's popular titles, deals or a store
+    /// feed: asked again daily, or when the feed says.
+    Daily,
+    /// What a store sells under one ISBN, which changes rarely: kept as
+    /// long as the longest-lived feed answer, so successive fetches can
+    /// each ask about other ISBNs.
+    EditionLookup,
+}
+
+impl StoreCallKind {
+    /// The stored spelling (`discover_store_calls.kind`).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Daily => "daily",
+            Self::EditionLookup => "edition_lookup",
+        }
+    }
+}
+
 /// The statements that replace one cached storefront answer, in the order
-/// they must run.
+/// they must run. Readers see the earlier answer until the last one.
 pub struct StoreCallStatements {
-    /// Claims the call row for this write (its token, an expired fetch
-    /// time) and deletes the previous answer's hits; one atomic group.
+    /// Claims the call row for this write (its `staged` token) and deletes
+    /// hits that are not the cached answer's: those of an earlier answer,
+    /// or of a write that never finished; one atomic group.
     pub head: Vec<TypedDbStatement>,
     /// One insert per hit, each applied only while the row carries this
-    /// write's token.
+    /// write's staged token.
     pub hits: Vec<TypedDbStatement>,
-    /// Writes the fetch time, only while the row carries this write's token.
-    pub stamp: TypedDbStatement,
+    /// Makes this write's hits the cached answer, with its source and
+    /// fetch time, only while the row carries its staged token.
+    pub activate: TypedDbStatement,
 }
 
 /// Builds the statements that replace the answer cached under `call_key`.
@@ -125,40 +151,39 @@ pub struct StoreCallStatements {
 ///
 /// * `call_key` - The call's key.
 /// * `source` - Storefront plugin id that answered.
-/// * `writer` - This write's random token, which fences its hits and stamp
-///   against a later write of the same call.
+/// * `kind` - How long the answer is kept.
+/// * `writer` - This write's random token, which marks its hits and fences
+///   them against a later write of the same call.
 /// * `hits` - The listings, in the store's order.
 pub fn store_call_statements(
     call_key: &str,
     source: &str,
+    kind: StoreCallKind,
     writer: &str,
     hits: &[StoreCallHit],
 ) -> StoreCallStatements {
     let expired = DateTime::<Utc>::UNIX_EPOCH.to_rfc3339();
     let head = vec![
         batch::exec(
-            "UPDATE discover_store_calls SET source = ?, fetched_at = ?, writer = ? \
-             WHERE call_key = ?",
-            vec![
-                batch::text(source),
-                batch::text(&expired),
-                batch::text(writer),
-                batch::text(call_key),
-            ],
+            "UPDATE discover_store_calls SET staged = ? WHERE call_key = ?",
+            vec![batch::text(writer), batch::text(call_key)],
         ),
         batch::exec(
-            "INSERT OR IGNORE INTO discover_store_calls (call_key, source, fetched_at, writer) \
-             VALUES (?, ?, ?, ?)",
+            "INSERT OR IGNORE INTO discover_store_calls \
+             (call_key, source, kind, fetched_at, writer, staged) \
+             VALUES (?, ?, ?, ?, '', ?)",
             vec![
                 batch::text(call_key),
                 batch::text(source),
+                batch::text(kind.as_str()),
                 batch::text(&expired),
                 batch::text(writer),
             ],
         ),
         batch::exec(
-            "DELETE FROM discover_store_call_hits WHERE call_key = ?",
-            vec![batch::text(call_key)],
+            "DELETE FROM discover_store_call_hits WHERE call_key = ? AND writer NOT IN \
+             (SELECT writer FROM discover_store_calls WHERE call_key = ?)",
+            vec![batch::text(call_key), batch::text(call_key)],
         ),
     ];
     let hits = (0_i64..)
@@ -166,11 +191,12 @@ pub fn store_call_statements(
         .map(|(position, hit)| {
             batch::exec(
                 "INSERT OR IGNORE INTO discover_store_call_hits \
-                 (call_key, position, listing_id, origin, rank_hint) \
-                 SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM discover_store_calls \
-                 WHERE call_key = ? AND writer = ?)",
+                 (call_key, writer, position, listing_id, origin, rank_hint) \
+                 SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM discover_store_calls \
+                 WHERE call_key = ? AND staged = ?)",
                 vec![
                     batch::text(call_key),
+                    batch::text(writer),
                     batch::int(position),
                     batch::text(&hit.listing_id),
                     batch::text(&hit.origin),
@@ -181,15 +207,23 @@ pub fn store_call_statements(
             )
         })
         .collect();
-    let stamp = batch::exec(
-        "UPDATE discover_store_calls SET fetched_at = ? WHERE call_key = ? AND writer = ?",
+    let activate = batch::exec(
+        "UPDATE discover_store_calls SET source = ?, kind = ?, fetched_at = ?, writer = ?, \
+         staged = '' WHERE call_key = ? AND staged = ?",
         vec![
+            batch::text(source),
+            batch::text(kind.as_str()),
             batch::text(&now_str()),
+            batch::text(writer),
             batch::text(call_key),
             batch::text(writer),
         ],
     );
-    StoreCallStatements { head, hits, stamp }
+    StoreCallStatements {
+        head,
+        hits,
+        activate,
+    }
 }
 
 /// One title a store returned for a subject, as written: the shared
@@ -1762,13 +1796,14 @@ impl LibraryStore {
             .one(&self.db)
             .await
             .map_err(LibraryError::Orm)?;
-        if !row.is_some_and(|m| parse_dt(&m.fetched_at) + max_age > Utc::now()) {
+        let Some(call) = row.filter(|m| parse_dt(&m.fetched_at) + max_age > Utc::now()) else {
             return Ok(None);
-        }
+        };
         let hits = crate::store::keyset::read_keyset_limit(
             self,
             discover_store_call_hits::Entity::find()
-                .filter(discover_store_call_hits::Column::CallKey.eq(call_key)),
+                .filter(discover_store_call_hits::Column::CallKey.eq(call_key))
+                .filter(discover_store_call_hits::Column::Writer.eq(call.writer)),
             &[discover_store_call_hits::Column::Position],
             crate::store::keyset::KeyOrder::Ascending,
             STORE_CALL_MAX_HITS,
@@ -1791,8 +1826,8 @@ impl LibraryStore {
     /// A discover fetch asks one store dozens of calls (deals, each seed,
     /// each starter genre); reading their cached answers up front saves two
     /// database round trips per call. Like the single read, a call row is
-    /// read first and its hits after, so an answer being rewritten reads as
-    /// expired, never as part of its hits.
+    /// read first and then the hits of the write it names, so an answer
+    /// being replaced reads as the earlier one, never as a mix of both.
     ///
     /// # Arguments
     ///
@@ -1823,7 +1858,7 @@ impl LibraryStore {
             return Ok(HashMap::new());
         }
         let now = Utc::now();
-        let fresh: Vec<String> = super::library_model::find_chunked::<
+        let fresh: HashMap<String, String> = super::library_model::find_chunked::<
             discover_store_calls::Entity,
             _,
         >(self, &keys, |part| {
@@ -1833,13 +1868,16 @@ impl LibraryStore {
         .await?
         .into_iter()
         .filter(|m| parse_dt(&m.fetched_at) + max_age > now)
-        .map(|m| m.call_key)
+        .map(|m| (m.call_key, m.writer))
         .collect();
+        let mut fresh_keys: Vec<String> = fresh.keys().cloned().collect();
+        fresh_keys.sort();
         let rows = super::library_model::find_chunked_paged::<discover_store_call_hits::Entity, _>(
             self,
-            &fresh,
+            &fresh_keys,
             &[
                 discover_store_call_hits::Column::CallKey,
+                discover_store_call_hits::Column::Writer,
                 discover_store_call_hits::Column::Position,
             ],
             |part| {
@@ -1849,9 +1887,14 @@ impl LibraryStore {
         )
         .await?;
         let mut out: HashMap<String, Vec<StoreCallHit>> =
-            fresh.into_iter().map(|key| (key, Vec::new())).collect();
+            fresh_keys.into_iter().map(|key| (key, Vec::new())).collect();
         let cap = usize::try_from(STORE_CALL_MAX_HITS).unwrap_or(usize::MAX);
         for m in rows {
+            // Hits of a replacement still being written, or of the answer
+            // before this one.
+            if fresh.get(&m.call_key) != Some(&m.writer) {
+                continue;
+            }
             let Some(hits) = out.get_mut(&m.call_key) else {
                 continue;
             };
@@ -1867,36 +1910,42 @@ impl LibraryStore {
     }
 
     /// Stores (or refreshes) one cached storefront answer: the call row and
-    /// the listings it answered, replacing the previous answer's hits.
+    /// the listings it answered, replacing the previous answer.
     ///
     /// The writes go as atomic host batches sized from the database
-    /// plugin's limits. The first batch marks the call as fetched long ago
-    /// and deletes the old hits; the new fetch time is written last, in the
-    /// final batch. A reader between batches, or after a batch fails, sees
-    /// an expired answer and asks the store again, never a fresh answer
-    /// with only part of its hits. Each write claims the call row with its
-    /// own random token, and its hits and fetch time apply only while the
-    /// row still carries that token, so two concurrent answers to one call
-    /// are never mixed: the later claim wins, and the earlier write adds
-    /// nothing after it.
+    /// plugin's limits. The new hits are staged beside the cached answer
+    /// under this write's random token, and one statement at the end
+    /// switches the call row to them, with their fetch time. A reader
+    /// between batches, or after a batch fails, still sees the earlier
+    /// answer whole (or none, for a first answer), and a failed write leaves it
+    /// as it was. Hits and the switch apply only while the call row
+    /// carries this write's token as the one staged, so two concurrent
+    /// answers to one call are never mixed: the later claim wins, and the
+    /// earlier write adds nothing after it.
+    ///
+    /// The replaced answer's hits stay until the call's next write or the
+    /// next [`Self::prune_discover_store_calls`], so a reader that has just
+    /// read the call row still finds the hits it named.
     ///
     /// # Arguments
     ///
     /// * `call_key` - The call's key.
     /// * `source` - Storefront plugin id that answered.
+    /// * `kind` - How long the answer is kept.
     /// * `hits` - The listings, in the store's order.
     ///
     /// # Errors
     ///
-    /// Returns the database error.
+    /// Returns the database error; the earlier answer then stands.
     pub async fn put_discover_store_call(
         &self,
         call_key: &str,
         source: &str,
+        kind: StoreCallKind,
         hits: &[StoreCallHit],
     ) -> Result<()> {
         let writer = uuid::Uuid::new_v4().simple().to_string();
-        let parts = store_call_statements(call_key, source, &writer, hits);
+        let parts = store_call_statements(call_key, source, kind, &writer, hits);
         let mut batches = WriteBatches::new(self.db_capabilities(), "discover store call");
         if let Some(full) = batches.push_group(parts.head)? {
             self.run_candidate_batch(full).await?;
@@ -1906,7 +1955,7 @@ impl LibraryStore {
                 self.run_candidate_batch(full).await?;
             }
         }
-        if let Some(full) = batches.push(parts.stamp)? {
+        if let Some(full) = batches.push(parts.activate)? {
             self.run_candidate_batch(full).await?;
         }
         if let Some(last) = batches.finish() {
@@ -1936,7 +1985,8 @@ impl LibraryStore {
     }
 
     /// Deletes cached storefront answers fetched before `cutoff`, except a
-    /// store feed's answer, kept until `feed_cutoff`.
+    /// store feed's answer and an ISBN lookup's
+    /// ([`StoreCallKind::EditionLookup`]), kept until `feed_cutoff`.
     ///
     /// A feed may declare a refresh interval longer than the daily
     /// `cutoff` (up to a month), and Discover reuses its answer for that
@@ -1948,7 +1998,8 @@ impl LibraryStore {
     /// # Arguments
     ///
     /// * `cutoff` - Answers fetched before this go.
-    /// * `feed_cutoff` - A store feed's answers fetched before this go.
+    /// * `feed_cutoff` - A store feed's or ISBN lookup's answers fetched
+    ///   before this go.
     ///
     /// # Returns
     ///
@@ -1963,13 +2014,14 @@ impl LibraryStore {
         feed_cutoff: DateTime<Utc>,
     ) -> Result<u64> {
         // The call rows first, by one reading of `store_feeds`; then every
-        // hit whose call row is gone, so a backend that does not enforce
-        // the cascade keeps no orphans either. The second statement reads
+        // hit whose write no call row names as its answer or as staged: an
+        // answer since replaced, a write another took over, or an orphan
+        // on a backend that does not enforce the cascade. The second statement reads
         // only the call rows, never `store_feeds` again, so a feed listing
         // that changes between the two statements cannot take the hits of
         // a call row the first kept. A store answer's hits are written only
-        // while its call row stands, so a hit with no call row is always an
-        // orphan.
+        // while its call row stages them, so a hit its call row does not
+        // name is never one still being written.
         let cutoff_text = cutoff.to_rfc3339();
         let feed_cutoff_text = feed_cutoff.to_rfc3339();
         let operation_id = format!("discover-store-call-prune-{}", uuid::Uuid::new_v4());
@@ -1979,13 +2031,21 @@ impl LibraryStore {
                 vec![
                     batch::exec(
                         "DELETE FROM discover_store_calls WHERE \
-                         (fetched_at < ? AND call_key NOT IN (SELECT call_key FROM store_feeds)) \
+                         (fetched_at < ? AND kind <> ? \
+                         AND call_key NOT IN (SELECT call_key FROM store_feeds)) \
                          OR fetched_at < ?",
-                        vec![batch::text(&cutoff_text), batch::text(&feed_cutoff_text)],
+                        vec![
+                            batch::text(&cutoff_text),
+                            batch::text(StoreCallKind::EditionLookup.as_str()),
+                            batch::text(&feed_cutoff_text),
+                        ],
                     ),
                     batch::exec(
-                        "DELETE FROM discover_store_call_hits WHERE call_key NOT IN \
-                         (SELECT call_key FROM discover_store_calls)",
+                        "DELETE FROM discover_store_call_hits WHERE NOT EXISTS \
+                         (SELECT 1 FROM discover_store_calls c \
+                         WHERE c.call_key = discover_store_call_hits.call_key \
+                         AND (c.writer = discover_store_call_hits.writer \
+                         OR c.staged = discover_store_call_hits.writer))",
                         vec![],
                     ),
                 ],

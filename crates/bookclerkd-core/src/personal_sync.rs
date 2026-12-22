@@ -14,6 +14,10 @@
 //! (its merge still sees it as changed since the baseline). Pending syncs
 //! live in memory and are lost on restart, which the next scan also
 //! covers.
+//!
+//! An account whose sign-in a branch keeps cannot be refreshed here: a
+//! sync that finds it expired has that branch asked for a new one, and
+//! runs again after each of `KEEPER_RETRIES` until it arrived.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,6 +35,16 @@ pub const EDIT_DELAY: Duration = Duration::from_secs(60);
 /// How long a pause or the end of a listening session waits before it
 /// syncs.
 pub const CLOSE_DELAY: Duration = Duration::from_secs(5);
+
+/// How long a sync waits before it runs again after a branch was asked to
+/// refresh the account's sign-in, one wait per try. The branch looks for
+/// such requests every minute while it is connected; one that stays away
+/// longer than all of these leaves the change to the next scan.
+const KEEPER_RETRIES: [Duration; 3] = [
+    Duration::from_secs(2 * 60),
+    Duration::from_secs(5 * 60),
+    Duration::from_secs(20 * 60),
+];
 
 /// Most syncs waiting at once; past it a change waits for the next scan.
 const MAX_WAITING: usize = 1024;
@@ -91,10 +105,54 @@ pub fn queue_personal_sync(state: &AppState, user_id: i64, work_id: &str, reason
         if !wait_until_due(&key, &moved).await {
             return;
         }
-        let library = library.read().await.clone();
-        let registry = sources.read().await.clone();
-        run_work_sync(&library, &registry, key.0, &key.1, None).await;
+        if run_queued(&library, &sources, &key).await {
+            retry_until_refreshed(&key, || run_queued(&library, &sources, &key)).await;
+        }
     });
+}
+
+/// Runs a queued sync with the library and storefronts as they are now, so
+/// a reload since it was queued is honored.
+///
+/// # Returns
+///
+/// As [`run_work_sync`].
+async fn run_queued(
+    library: &tokio::sync::RwLock<bookclerk_library::LibraryStore>,
+    sources: &tokio::sync::RwLock<bookclerk_source::SourceRegistry>,
+    key: &(i64, String),
+) -> bool {
+    let library = library.read().await.clone();
+    let registry = sources.read().await.clone();
+    run_work_sync(&library, &registry, key.0, &key.1, None).await
+}
+
+/// Runs a sync of `key` again after each of `KEEPER_RETRIES`, while it
+/// still waits for a branch to refresh the account's sign-in.
+///
+/// Each wait is on the waiting list, so the patron's next change joins it,
+/// and one that already waits there takes over the retry.
+///
+/// # Arguments
+///
+/// * `key` - The patron and the work.
+/// * `run` - Runs the sync; true while it still waits for the branch.
+async fn retry_until_refreshed<F, Fut>(key: &(i64, String), mut run: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    for wait in KEEPER_RETRIES {
+        let Some(moved) = reserve(key, Instant::now() + wait) else {
+            return;
+        };
+        if !wait_until_due(key, &moved).await || !run().await {
+            return;
+        }
+    }
+    debug!(
+        "the branch that keeps the sign-in has not refreshed it; the next scan syncs the change"
+    );
 }
 
 /// Longest a play request waits for the store's side before it opens the
@@ -119,11 +177,19 @@ pub const OPEN_SYNC_BUDGET: Duration = Duration::from_secs(3);
 pub async fn sync_before_play(state: &AppState, user_id: i64, work_id: &str) {
     let library = state.library.read().await.clone();
     let registry = state.sources.read().await.clone();
+    let later = (Arc::clone(&state.library), Arc::clone(&state.sources));
     let work = work_id.to_owned();
     let opened = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&opened);
     let task = bookclerk_config::task::spawn(async move {
-        run_work_sync(&library, &registry, user_id, &work, Some(&flag)).await;
+        if run_work_sync(&library, &registry, user_id, &work, Some(&flag)).await {
+            // The session does not wait for the branch; the sync does.
+            bookclerk_config::task::spawn(async move {
+                let (library, sources) = later;
+                let key = (user_id, work);
+                retry_until_refreshed(&key, || run_queued(&library, &sources, &key)).await;
+            });
+        }
     });
     if tokio::time::timeout(OPEN_SYNC_BUDGET, task).await.is_err() {
         // Set before the session opens: a run that reads Bookclerk's side
@@ -203,23 +269,26 @@ async fn wait_until_due(key: &(i64, String), moved: &tokio::sync::Notify) -> boo
 ///
 /// `opened`, for a sync before play, is set once the session opened
 /// without it: from then on the store's position is not pulled.
+///
+/// # Returns
+///
+/// True when an account's sign-in has expired and the branch that keeps it
+/// was asked to refresh it, so the sync is worth running again soon.
 async fn run_work_sync(
     library: &bookclerk_library::LibraryStore,
     registry: &bookclerk_source::SourceRegistry,
     user_id: i64,
     work_id: &str,
     opened: Option<&AtomicBool>,
-) {
+) -> bool {
     let accounts = match library.personal_sync_accounts_for(user_id, work_id).await {
         Ok(accounts) => accounts,
         Err(err) => {
             warn!(error = %err, "personal-state sync could not read the patron's accounts");
-            return;
+            return false;
         }
     };
-    if accounts.is_empty() {
-        return;
-    }
+    let mut awaits_branch = false;
     for (plugin_key, account_id) in accounts {
         let Some(source) = registry.get(&plugin_key) else {
             debug!(
@@ -265,9 +334,17 @@ async fn run_work_sync(
                 skipped = summary.skipped.unwrap_or(""),
                 "personal-state sync of one work finished"
             ),
+            Err(bookclerk_source::SourceError::SignInKeptElsewhere(reason)) => {
+                debug!(
+                    plugin_key,
+                    reason, "personal-state sync waits for a sign-in"
+                );
+                awaits_branch = true;
+            }
             Err(err) => warn!(plugin_key, error = %err, "personal-state sync of one work failed"),
         }
     }
+    awaits_branch
 }
 
 /// The wait list's timing, on Tokio's paused clock.
@@ -295,6 +372,40 @@ mod tests {
             Instant::now() - moved_at <= CLOSE_DELAY,
             "the sync ran at the close delay, not the edit delay"
         );
+    }
+
+    /// A sync that waits for a branch runs again after each wait until the
+    /// sign-in arrived, and gives up after the last one.
+    #[tokio::test(start_paused = true)]
+    async fn a_sync_waits_for_the_branch_that_keeps_the_sign_in() {
+        let started = Instant::now();
+        let runs = std::cell::Cell::new(0);
+        let key = (-9, "work-kept".to_owned());
+        retry_until_refreshed(&key, || {
+            runs.set(runs.get() + 1);
+            std::future::ready(runs.get() < 2)
+        })
+        .await;
+        assert_eq!(runs.get(), 2, "the second try found the new sign-in");
+        assert!(Instant::now() - started >= KEEPER_RETRIES[0] + KEEPER_RETRIES[1]);
+
+        runs.set(0);
+        retry_until_refreshed(&key, || {
+            runs.set(runs.get() + 1);
+            std::future::ready(true)
+        })
+        .await;
+        assert_eq!(runs.get(), KEEPER_RETRIES.len(), "a branch that stays away");
+
+        // A change that already waits runs the sync itself.
+        runs.set(0);
+        let _waiting = reserve(&key, Instant::now() + EDIT_DELAY).expect("a new wait");
+        retry_until_refreshed(&key, || {
+            runs.set(runs.get() + 1);
+            std::future::ready(true)
+        })
+        .await;
+        assert_eq!(runs.get(), 0);
     }
 
     /// A change due later joins the waiting sync without delaying it.

@@ -4524,13 +4524,13 @@ class LoginParams(TypedDict):
         callbackPublicBase: Unused: hosts leave it empty since browser sign-in moved to
             `signIn`, and guests ignore it. Kept so the ordinals stay append-only.
             Omitted when absent (wire zero value).
-        external: When true, use external / paste-redirect OAuth instead of a local
-            callback server.
+        external: When true, the operator pastes the store's redirect URL back instead
+            of the host serving the sign-in.
         responseUrl: Pre-supplied OAuth redirect URL (paste flow). Omitted when absent
             (wire zero value).
         showQr: Prefer QR output when the guest supports it.
-        timeoutSecs: Seconds to wait for OAuth callback capture; guest default when 0.
-            Omitted when absent (wire zero value).
+        timeoutSecs: Seconds a browser sign-in may take to complete; guest default when
+            0. Omitted when absent (wire zero value).
         extra: Store-specific knobs as `application/json`; guests may ignore unknowns.
         signIn: Where the host serves this browser sign-in, on `loginStart` only. Its
             `path` is empty on `login`, and on a `loginStart` from a host that cannot
@@ -9318,6 +9318,12 @@ class ObservabilityQuery(TypedDict):
         skipKeys: Files the store skips because `extraRows` already holds their rows
             (other stores' page-outs in flight); at most
             `maxObservabilityQuerySkipKeys`.
+        pagedOutKeys: Files other nodes' stores wrote for this query instead of handing
+            their rows over (`ObservabilityHotReply.pagedOutFiles`), spelled as there;
+            at most `maxObservabilityQueryPagedOutKeys`. The store reads them after
+            everything else and leaves out those that pass what one query may read,
+            naming them in `ObservabilityRows.omittedKeys`, rather than refuse the query
+            as it does for any other file.
     """
 
     sql: str
@@ -9326,6 +9332,7 @@ class ObservabilityQuery(TypedDict):
     maxRows: int
     extraRows: list[ObservabilityHotTable]
     skipKeys: list[str]
+    pagedOutKeys: list[str]
 
 
 class ObservabilityHotRequest(TypedDict):
@@ -9393,7 +9400,8 @@ class ObservabilityHotReplyPagedOut(TypedDict):
     """``ObservabilityHotReply`` member ``pagedOut``.
 
     The rows did not fit `maxBytes`, so the store wrote them to its
-    files, where the asking store reads them.
+    files, where the asking store reads them like any other file. A store
+    that can name those files answers `pagedOutFiles` instead.
 
     Attributes:
         kind: Always ``"pagedOut"``.
@@ -9418,12 +9426,43 @@ class ObservabilityHotReplyErr(TypedDict):
     value: PluginError
 
 
+class ObservabilityHotReplyPagedOutFiles(TypedDict):
+    """``ObservabilityHotReply`` member ``pagedOutFiles``.
+
+    As `pagedOut`, with the files named, so the asking store can leave
+    them out when they pass what its query may read.
+
+    Attributes:
+        kind: Always ``"pagedOutFiles"``.
+        value: As `pagedOut`, with the files named, so the asking store can leave them
+            out when they pass what its query may read.
+    """
+
+    kind: Literal["pagedOutFiles"]
+    value: ObservabilityPagedOutFiles
+
+
 ObservabilityHotReply = Union[
     ObservabilityHotReplyRows,
     ObservabilityHotReplyPagedOut,
     ObservabilityHotReplyErr,
+    ObservabilityHotReplyPagedOutFiles,
 ]
 """What `ObservabilityDestination.hotRows` answered."""
+
+
+class ObservabilityPagedOutFiles(TypedDict):
+    """The files a store wrote its rows to for one query.
+
+    Attributes:
+        keys: Their keys, at most `maxObservabilityHotSkipKeys`, each 1 to 1,024 visible
+            ASCII bytes (no space, quote or backslash), and together at most `maxBytes`.
+            An `observabilityHotRowsAfter` mark names every file its writer wrote from a
+            sequence number on. A file merged since is named by what named the files it
+            covers.
+    """
+
+    keys: list[str]
 
 
 class ObservabilityRows(TypedDict):
@@ -9435,11 +9474,15 @@ class ObservabilityRows(TypedDict):
             string, number, boolean or null), at most `maxObservabilityQueryReplyBytes`.
         truncated: Whether rows were left out (more matched than `maxRows`, or the rows
             did not fit `maxObservabilityQueryReplyBytes`).
+        omittedKeys: The entries of `ObservabilityQuery.pagedOutKeys` whose files the
+            store left out, wholly or in part, because the query would have read too
+            much; the host names the nodes that wrote them partial.
     """
 
     columns: list[str]
     rows: bytes
     truncated: bool
+    omittedKeys: list[str]
 
 
 class ObservabilityQueryReplyOk(TypedDict):
@@ -9719,10 +9762,25 @@ class WritePersonalStateResult(TypedDict):
         refreshedCredentials: New credentials when the guest refreshed the sign-in
             during the call; empty otherwise. At most `maxRefreshedCredentialBytes`.
             Omitted when absent (wire zero value).
+        stopCode: Why the store took no more changes part-way through the batch, as a
+            `PluginErrorCode` wire string: `rate_limited` when it asked to slow down,
+            `unauthorized` when it refused the sign-in. Empty when every change was
+            tried. The outcomes still count; the host sends the changes that are neither
+            applied nor refused again, after `stopRetryAfterMs` for `rate_limited`, and
+            ends the sync for any other code. When nothing was saved, fail the call with
+            the error instead. Omitted when absent (wire zero value).
+        stopMessage: Human-readable reason for `stopCode`; never a credential. Omitted
+            when absent (wire zero value).
+        stopRetryAfterMs: How long the store asked to be left alone, in milliseconds,
+            with a `stopCode` of `rate_limited`; 0 when it did not say. Omitted when
+            absent (wire zero value).
     """
 
     outcomes: list[PersonalWriteOutcome]
     refreshedCredentials: NotRequired[bytes]
+    stopCode: NotRequired[str]
+    stopMessage: NotRequired[str]
+    stopRetryAfterMs: NotRequired[int]
 
 
 class WritePersonalStateReplyOk(TypedDict):
@@ -12316,7 +12374,9 @@ __all__ = [
     "ObservabilityHotReplyRows",
     "ObservabilityHotReplyPagedOut",
     "ObservabilityHotReplyErr",
+    "ObservabilityHotReplyPagedOutFiles",
     "ObservabilityHotReply",
+    "ObservabilityPagedOutFiles",
     "ObservabilityRows",
     "ObservabilityQueryReplyOk",
     "ObservabilityQueryReplyErr",

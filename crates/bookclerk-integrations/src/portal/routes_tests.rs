@@ -432,6 +432,54 @@ async fn revoke_keeps_the_link_when_the_credential_delete_fails() {
     assert_eq!(account.connection_status, "revoked");
 }
 
+/// The list Accounts reads leaves out a storefront with nothing to connect;
+/// the list Discover reads names it.
+#[tokio::test]
+async fn catalog_only_storefronts_are_listed_only_when_asked_for() {
+    let mut sources = stores();
+    sources.push(Arc::new(StubSource {
+        id: "lists",
+        key: "test:source-lists",
+        mode: PortalAuthMode::None,
+        refusal: None,
+        stops_member: None,
+    }));
+    let (app, _library, cookie) = harness(sources).await;
+    let list = |uri: &'static str| {
+        let (app, cookie) = (app.clone(), cookie.clone());
+        async move {
+            let (status, _, body) = call(&app, "GET", uri, Some(&cookie), None).await;
+            assert_eq!(status, StatusCode::OK);
+            let mut listed: Vec<(String, String)> = body["sources"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| {
+                    let text = |field: &str| s[field].as_str().unwrap().to_string();
+                    (text("id"), text("auth"))
+                })
+                .collect();
+            listed.sort();
+            listed
+        }
+    };
+    let pair = |id: &str, auth: &str| (id.to_string(), auth.to_string());
+    let connectable = vec![pair("audible", "oauth"), pair("libro", "password")];
+    assert_eq!(list("/sources").await, connectable);
+    assert_eq!(
+        list("/sources?include_catalog_only=false").await,
+        connectable
+    );
+    assert_eq!(
+        list("/sources?include_catalog_only=true").await,
+        [
+            pair("audible", "oauth"),
+            pair("libro", "password"),
+            pair("lists", "none")
+        ]
+    );
+}
+
 /// Each refusal a password login documents carries its exact message.
 #[tokio::test]
 async fn password_login_refusals_name_their_cause() {

@@ -151,6 +151,8 @@ struct Reading {
     interval: u64,
     /// `metrics.built_in`.
     built_in: bool,
+    /// `metrics.datasets`.
+    datasets: bool,
     /// `metrics.persist`.
     metrics_persist: bool,
     /// `metrics.destinations`: name and temporality, when given.
@@ -273,7 +275,14 @@ fn read(data: &[u8]) -> Option<Reading> {
     )?;
     let metrics = table(
         top.get("metrics").unwrap_or(&empty),
-        &["enabled", "interval", "built_in", "persist", "destinations"],
+        &[
+            "enabled",
+            "interval",
+            "built_in",
+            "datasets",
+            "persist",
+            "destinations",
+        ],
     )?;
     let level = match logs.get("level") {
         None => "info".to_string(),
@@ -418,6 +427,7 @@ fn read(data: &[u8]) -> Option<Reading> {
         metrics_enabled: flag(metrics, "enabled", true)?,
         interval,
         built_in: flag(metrics, "built_in", true)?,
+        datasets: flag(metrics, "datasets", true)?,
         metrics_persist: flag(metrics, "persist", true)?,
         metrics: metric_routes,
         tail,
@@ -455,6 +465,7 @@ fn reading_of(settings: &ObservabilitySettingsV1) -> Reading {
         metrics_enabled: settings.metrics.enabled,
         interval: u64::from(settings.metrics.interval),
         built_in: settings.metrics.built_in,
+        datasets: settings.metrics.datasets,
         metrics_persist: settings.metrics.persist,
         metrics: settings
             .metrics

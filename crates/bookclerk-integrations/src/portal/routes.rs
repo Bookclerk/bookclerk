@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
@@ -415,22 +415,41 @@ struct MeResponse {
     label: Option<String>,
 }
 
+/// Query of `GET /sources`.
+#[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+struct SourcesQuery {
+    /// Also list catalog-only storefronts (`auth` is `none`): they publish
+    /// lists and prices but have no account to connect.
+    #[serde(default)]
+    #[param(example = true)]
+    include_catalog_only: bool,
+}
+
 /// Lists the deployed content sources (one per plugin, through its default
 /// instance) with portal auth mode, config options, and brand colors.
+///
+/// Only storefronts an account can be connected to, unless
+/// `include_catalog_only` is set.
 #[utoipa::path(
     operation_id = "portal_sources",
     get,
     path = "/sources",
+    params(SourcesQuery),
     responses(
         (status = 200, description = "Deployed content sources.", body = SourcesResponse),
     ),
 )]
-async fn sources(State(state): State<PortalState>) -> Json<SourcesResponse> {
+async fn sources(
+    State(state): State<PortalState>,
+    Query(query): Query<SourcesQuery>,
+) -> Json<SourcesResponse> {
     let sources = state.sources.read().await;
     let mut list = Vec::new();
     for s in sources.routed() {
-        // A catalog-only storefront (feeds, no sign-in) has nothing to connect.
-        if !s.portal_auth_mode().connects_accounts() {
+        // A catalog-only storefront (feeds, no sign-in) has nothing to
+        // connect, so only a caller that lists stores asks for it.
+        if !query.include_catalog_only && !s.portal_auth_mode().connects_accounts() {
             continue;
         }
         let brand = Brand::from(s.portal_brand());
@@ -469,8 +488,8 @@ async fn sources(State(state): State<PortalState>) -> Json<SourcesResponse> {
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 /// JSON body for `GET /sources`.
 struct SourcesResponse {
-    /// Enabled storefronts the SPA may offer for connect / login; a
-    /// catalog-only storefront (no sign-in) is left out.
+    /// Enabled storefronts the SPA may offer for connect / login. A
+    /// catalog-only storefront (no sign-in) is listed only when asked for.
     sources: Vec<SourceInfo>,
 }
 

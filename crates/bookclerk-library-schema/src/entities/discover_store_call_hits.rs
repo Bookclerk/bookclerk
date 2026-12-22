@@ -9,6 +9,10 @@ pub struct Model {
     /// The cached call (`discover_store_calls.call_key`).
     #[sea_orm(primary_key, auto_increment = false)]
     pub call_key: String,
+    /// Token of the write that stored the hit. Readers see it while the
+    /// call row names that token as its `writer`.
+    #[sea_orm(primary_key, auto_increment = false)]
+    pub writer: String,
     /// 0-based position in the store's answer.
     #[sea_orm(primary_key, auto_increment = false)]
     pub position: i64,

@@ -79,8 +79,8 @@ function batch(
     body: new Uint8Array([10, 0]),
     recordCount: 1,
     attempt: 1,
-    firstTimeUnixNano: 1,
-    lastTimeUnixNano: 2,
+    firstTimeUnixNano: 1n,
+    lastTimeUnixNano: 2n,
     temporality: "delta",
   };
 }

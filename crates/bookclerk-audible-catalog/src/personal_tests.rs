@@ -26,7 +26,7 @@ fn audible_times_read_in_every_shape_it_writes() {
 }
 
 #[test]
-fn positions_keep_only_existing_bounded_entries() {
+fn positions_keep_existing_entries_and_only_bounded_values() {
     let body = br#"{"asin_last_position_heard_annots":[
         {"asin":"b0book0001","last_position_heard":{"position_ms":61000,"status":"Exists","last_updated":"2025-12-16T10:09:58Z"}},
         {"asin":"B0BOOK0002","last_position_heard":{"status":"DoesNotExist"}},
@@ -41,12 +41,22 @@ fn positions_keep_only_existing_bounded_entries() {
         vec![
             PositionRead {
                 asin: "B0BOOK0001".into(),
-                position_ms: 61_000,
+                position_ms: Some(61_000),
                 changed_at_ms: 1_765_879_798_000,
             },
             PositionRead {
+                asin: "B0BOOK0003".into(),
+                position_ms: None,
+                changed_at_ms: 0,
+            },
+            PositionRead {
+                asin: "B0BOOK0004".into(),
+                position_ms: None,
+                changed_at_ms: 0,
+            },
+            PositionRead {
                 asin: "B0BOOK0005".into(),
-                position_ms: 0,
+                position_ms: Some(0),
                 changed_at_ms: 0,
             },
         ]
@@ -273,6 +283,6 @@ fn a_live_last_position_keeps_its_change_time() {
     let body = br#"{"asin_last_position_heard_annots":[{"asin":"1549142194","last_position_heard":{"last_updated":"2022-07-27 21:30:22.71","position_ms":0,"status":"Exists"}}],"response_groups":["always-returned"]}"#;
     let read = parse_last_positions(body).expect("the reply reads");
     assert_eq!(read.len(), 1);
-    assert_eq!(read[0].position_ms, 0);
+    assert_eq!(read[0].position_ms, Some(0));
     assert_eq!(read[0].changed_at_ms, 1_658_957_422_710);
 }

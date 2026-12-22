@@ -632,3 +632,49 @@ fn patch_bodies_read_only_their_documented_shape() {
     let json = serde_json::to_vec(&PatchUserControls { changes }).unwrap();
     assert_eq!(parse_user_controls_patch(&json).unwrap(), changes);
 }
+
+/// The controls decide whether a Discover page carries prices, so each
+/// write of them makes the open pages read their shelves again.
+#[tokio::test]
+async fn control_writes_reload_open_discover_pages() {
+    use crate::{changed_topics, live_revisions, LiveTopic};
+    let kit = sqlite::memory(Profile::ALL[0]).await;
+    let store = kit.store();
+    let sam = store
+        .create_user(UserRole::Member, Some("Sam"), None)
+        .await
+        .unwrap();
+    let operator = ConfigActor::Operator {
+        id: "operator".into(),
+    };
+    let mut last = live_revisions(store).await.unwrap();
+    for write in ["the default", "all overrides", "one override"] {
+        match write {
+            "the default" => {
+                let hidden = ControlOverrides::default().with(MemberControl::SeePrices, false);
+                change_default_member_controls(store, &operator, &hidden)
+                    .await
+                    .unwrap();
+            }
+            "all overrides" => {
+                let shown = ControlOverrides::default().with(MemberControl::SeePrices, true);
+                set_member_control_overrides(store, sam.id, shown)
+                    .await
+                    .unwrap();
+            }
+            _ => {
+                let changes =
+                    ControlChanges::default().with(MemberControl::SeePrices, ControlChoice::Off);
+                change_member_control_overrides(store, sam.id, &changes)
+                    .await
+                    .unwrap();
+            }
+        }
+        let now = live_revisions(store).await.unwrap();
+        assert!(
+            changed_topics(&last, &now).contains(&LiveTopic::Discover),
+            "{write}"
+        );
+        last = now;
+    }
+}

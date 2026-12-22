@@ -40,6 +40,11 @@ const TITLES_PAGE: u32 = 200;
 /// Longest error text kept on a sync row.
 const MAX_SYNC_ERROR_BYTES: usize = 1024;
 
+/// How close a played duration may be to the listed runtime before it is
+/// taken for that runtime handed back: a session with no measured track
+/// lengths spreads the listed minutes over its tracks.
+const ECHOED_RUNTIME_MS: u64 = 100;
+
 /// Longest review headline kept.
 pub const MAX_USER_REVIEW_TITLE_BYTES: usize = 256;
 
@@ -290,7 +295,7 @@ impl LibraryStore {
     }
 
     /// The reviews of `work_ids` that `user_id` lets the store sync post,
-    /// as each one's `updated_at`: a sync sends a review only while it is
+    /// by work, as they are now: a sync sends a review only while it is
     /// still here, unchanged since the sync read it.
     ///
     /// # Errors
@@ -300,7 +305,7 @@ impl LibraryStore {
         &self,
         user_id: i64,
         work_ids: &[String],
-    ) -> Result<HashMap<String, String>> {
+    ) -> Result<HashMap<String, Review>> {
         Ok(
             super::library_model::find_chunked_by::<_, user_reviews::Entity, _>(
                 self,
@@ -315,7 +320,13 @@ impl LibraryStore {
             )
             .await?
             .into_iter()
-            .map(|row| (row.work_id, row.updated_at))
+            .map(|row| {
+                let review = Review {
+                    title: row.title,
+                    text: row.body,
+                };
+                (row.work_id, review)
+            })
             .collect(),
         )
     }
@@ -926,15 +937,16 @@ impl LibraryStore {
                 let measured = progress.is_some_and(|p| p.position_ms != 0);
                 let cut = progress
                     .and_then(|p| CopyTimelineCut::from_stored(p.lead_in_cut_ms, p.tail_cut_ms))
-                    .or_else(|| {
-                        cuts.get(&h.edition_id).copied().filter(|_| !measured)
-                    });
-                let runtime_ms = progress
+                    .or_else(|| cuts.get(&h.edition_id).copied().filter(|_| !measured));
+                let played_ms = progress
                     .and_then(|p| p.duration_ms)
                     .and_then(|ms| u64::try_from(ms).ok())
-                    .filter(|ms| *ms > 0)
-                    .or_else(|| h.runtime_ms
-                            .map(|ms| cut.unwrap_or_default().copy_runtime(ms)))
+                    .filter(|ms| *ms > 0);
+                let runtime_ms = played_ms
+                    .or_else(|| {
+                        h.runtime_ms
+                            .map(|ms| cut.unwrap_or_default().copy_runtime(ms))
+                    })
                     .filter(|ms| *ms > 0);
                 let local = LocalPersonal {
                     position: Observed {
@@ -991,6 +1003,9 @@ impl LibraryStore {
                     },
                     post_review: review.is_some_and(|r| r.post_to_store != 0),
                     runtime_ms,
+                    store_runtime_ms: h.runtime_ms.filter(|listed| {
+                        played_ms.is_some_and(|ms| ms.abs_diff(*listed) > ECHOED_RUNTIME_MS)
+                    }),
                     cut,
                 };
                 let stamps = LocalStamps {

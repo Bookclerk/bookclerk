@@ -1825,7 +1825,9 @@ with `unsupported`.
 A storefront can publish feeds and nothing else: a **catalog-only**
 storefront. It answers `portalAuthMode = none` in `describe()`, so the
 Accounts page does not offer it and the sign-in routes refuse it (it never
-holds an account to scan or fetch from), and it implements `health`,
+holds an account to scan or fetch from). Discover still names it among its
+stores, with its brand, and a patron can hide it in Preferences
+(`GET /api/portal/sources?include_catalog_only=true`). It implements `health`,
 `listFeeds` and `readFeed`;
 the SDK defaults answer `unsupported` for the rest. `listDeals` is
 superseded by a `deals` feed.
@@ -1885,8 +1887,7 @@ Two more catalog fields shape the exchange:
    `maxPersonalStateBatch` (50) product ids as the account's scan listed
    them; an empty list asks for every title whose state changed since
    `syncToken` (a delta read). Return `{ entries, nextCursor, syncToken }`:
-   one `PersonalStateEntry` per title with state, leaving out titles with
-   none. Each entry carries `positionMs` and `runtimeMs`, `finished`
+   one `PersonalStateEntry` per title with state. Each entry carries `positionMs` and `runtimeMs`, `finished`
    (`unknown`, `unfinished` or `finished`), `ratingOverall`,
    `ratingPerformance` and `ratingStory` (1 to 5, 0 unrated) or
    `ratingSteps`, `reviewTitle` and `reviewText` (plain text),
@@ -1898,7 +1899,14 @@ Two more catalog fields shape the exchange:
    it belongs to: the host ignores a position without one, and one whose
    runtime differs from the library's by more than 1%. A `positionMs` of
    0 with a change time says the patron restarted the book; without a
-   change time the host reads it as no position. In the same way, three
+   change time the host reads it as no position, and may then send
+   Bookclerk's when the runtime your scan listed matches the library's.
+   So return an entry, even an otherwise empty one, for each title you
+   were asked about that the store has no position for, and leave out a
+   title you could not look up: the host sends no first position to a
+   title without an entry. When the store has a position you can't place,
+   send its change time (1 when unknown) and no `runtimeMs`, and the host
+   leaves the position alone. In the same way, three
    ratings of 0 with no `ratingsChangedAtUnixMs` read as not reported, so
    the host keeps its own: send the change time when the store says the
    patron cleared a rating. The host follows at most 20 pages of one read
@@ -1910,11 +1918,22 @@ Two more catalog fields shape the exchange:
    rating and an empty review clears the review. A `positionMs` of 0 with
    a change time is a restart: the patron chose to start the book over. Answer one
    `PersonalWriteOutcome` per change: `applied`, `refused` (the store
-   will not take it; the host stops resending until the value changes
-   again) or `failed` (it may pass, such as throttling; the host retries
-   later), with a `code` and a short `message` that never repeats the
-   review text or a credential. A change you leave out counts as
-   `unknown` and is retried.
+   will not take it; the patron keeps the value in Bookclerk and the host
+   does not resend it until it changes) or `failed` (it may pass, such as
+   a server error; the host retries later), with a `code` and a short
+   `message` that never repeats the review text or a credential. A change
+   you leave out counts as `unknown` and is retried. When you refuse a
+   change of several fields, the host sends them again one at a time to
+   learn which one it was, so saving a field twice must be harmless.
+
+   When the store throttles or refuses the sign-in after it answered some
+   changes, stop there and return their outcomes with `stopCode` (the
+   error code a failed call would carry, usually
+   `rate_limited` or `unauthorized`), `stopMessage` and, for
+   `rate_limited`, `stopRetryAfterMs`. The host keeps the outcomes, waits
+   and sends the other changes again after `rate_limited`, and ends the
+   run on any other code. When nothing was answered yet, fail the call
+   instead.
 
 The host refuses the whole reply when it has more than 50 entries or
 outcomes, names a product id it did not ask for (any id is allowed on a
@@ -1925,7 +1944,8 @@ that is not a real `YYYY-MM-DD` date, a `storeRef` over 256 bytes or
 holding a control character, a review title over 256 bytes or holding a
 control character, a review text over 8 KiB or holding a control
 character other than a line break or tab, an outcome code or message
-over 1,024 bytes, a `nextCursor` or `syncToken` over 512 bytes, a
+over 1,024 bytes, a `stopMessage` or `stopRetryAfterMs` without a
+`stopCode`, a `nextCursor` or `syncToken` over 512 bytes, a
 `nextCursor` equal to the cursor it sent, or refreshed credentials over
 their cap. Both methods may return `refreshedCredentials` like `scan`
 (see [Refreshed credentials](#refreshed-credentials)). Fail with
@@ -3036,7 +3056,9 @@ OTLP `ExportLogsServiceRequest` with one log record per point:
 - Blobs and the index are redacted like any other record; `reports`
   redaction reads each blob under the name its `blobs` entry declares.
 
-Then the queries:
+Then the queries. Times in nanoseconds pass 2^53, so the TypeScript SDK
+carries them as `bigint` (in a batch's `firstTimeUnixNano` and
+`lastTimeUnixNano` too):
 
 - An `ObservabilityQuery` carries `sql` (one `SELECT` over the `logs`,
   `spans`, `metrics` and `data_points` tables, at most
@@ -3049,8 +3071,12 @@ Then the queries:
   `MAX_OBSERVABILITY_QUERY_EXTRA_TABLES`, 96) and `skipKeys` (file keys
   those rows already cover, at most `MAX_OBSERVABILITY_QUERY_SKIP_KEYS`,
   512): read the extra rows as if they were files in range, and skip
-  those files. A skip key `after:<writer>-<sequence>`
-  (`OBSERVABILITY_HOT_ROWS_AFTER`) skips that writer's unmerged files with
+  those files. `pagedOutKeys` (at most
+  `MAX_OBSERVABILITY_QUERY_PAGED_OUT_KEYS`, 512) names files other
+  replicas wrote their rows to for this query: read them after
+  everything else, and leave out an entry whose files would take the
+  query past what it may read rather than refuse the query. A skip key `after:<writer>-<sequence>`
+  (`OBSERVABILITY_HOT_ROWS_AFTER`) skips that writer's files with
   that sequence or a later one. Refuse extra rows you cannot read, or
   that would take the query past what it may hold, with
   `invalid_params` and a message starting `extraRows`
@@ -3061,8 +3087,10 @@ Then the queries:
   `MAX_OBSERVABILITY_QUERY_COLUMNS`, 256, names of 1 to 256 bytes with no
   control character), `rows` (one UTF-8 JSON array of arrays, one string,
   number, boolean or null per column, at most
-  `MAX_OBSERVABILITY_QUERY_REPLY_BYTES`, 480 KiB) and `truncated` (rows
-  were left out).
+  `MAX_OBSERVABILITY_QUERY_REPLY_BYTES`, 480 KiB), `truncated` (rows
+  were left out) and `omittedKeys` (the `pagedOutKeys` entries you left
+  out, spelled as asked; the host names the replicas that sent them
+  partial).
 - Refuse a query that does not parse, writes, or names an unknown table
   or column with `invalid_params`, and one your storage can't serve now
   with `unavailable`. The web API answers them as 400 and 503.
@@ -3090,7 +3118,12 @@ replica of the same store for what it holds in memory, through
   1,024 visible ASCII bytes, with no space, quote or backslash). The Parquet
   files and the keys together stay within `maxBytes`.
 - When the rows don't fit, write them to your files first and answer
-  `pagedOut`; the asking replica then reads them from the shared folder.
+  `pagedOutFiles` with the files' `keys` (within the same limits as
+  `skipKeys`; one `after:` key can name them all, and a file merged since
+  is named by what named the files it covers). The asking replica
+  reads them from the shared folder, or leaves them out when they are too
+  much for its query. Answer `pagedOut` when you can't name the files:
+  the asking replica then reads them like any other file.
   Answer `err` when neither works.
 
 The asking node checks the answer before its store reads it, with a fuzz

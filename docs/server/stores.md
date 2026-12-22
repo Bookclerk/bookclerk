@@ -116,11 +116,13 @@ reading dates in step with their store account. The design is in the
 - It runs on a server where the store's plugin is deployed. Elsewhere the
   next scan carries the change.
 - Each field merges against the value both sides last agreed on: a side
-  that changed wins, and when both changed the newer change wins. A
-  position syncs, either way, only when the store reports a position for
-  the book together with the recording's runtime, and that runtime matches
-  the library's within 1%; a book the store has no position for never
-  gets Bookclerk's. A store that reports no position or review never
+  that changed wins, and when both changed the newer change wins. Two
+  editions of one book on the account settle on the newest value either
+  holds. A position syncs, either way, only when the store's runtime of
+  the recording matches the library's within 1%. A book the store answers
+  for without a position gets Bookclerk's, once a player has reported the
+  copy's runtime and it matches the one the store's catalog lists (within
+  1%, or a minute), unless what that copy trimmed is unknown (see below). A store that reports no position or review never
   clears one kept in Bookclerk. A position of zero with a change time is
   a restart: from the store it moves the patron to the start, and a
   patron's **Start over** here is sent to the store the same way. A
@@ -140,9 +142,12 @@ reading dates in step with their store account. The design is in the
   again, and so does a copy taken from another library.
 - A store read that has not ended after 20 pages fails the run rather
   than merge part of the store's state, and keeps the old sync token so
-  the next run reads the same changes again. A change the store did not save
-  is sent again on the next run, and **Accounts** shows it as the last
-  error until a run saves everything.
+  the next run reads the same changes again. A change the store failed to
+  save is sent again on the next run, and **Accounts** shows it as the
+  last error until a run saves everything. A change the store refuses
+  stays in Bookclerk and is not sent again until the patron changes it.
+  When the store asks to slow down part-way, the run waits as asked and
+  sends only what was not saved yet.
 - A review goes to the store only when the patron ticks **Also post on**
   for it. Its text may hold line breaks and tabs but no other control
   character, and its headline none, so a store can hand it back as
@@ -161,8 +166,10 @@ reading dates in step with their store account. The design is in the
   [Hardcover](integrations.md#hardcover-shelves), syncs the patron's own
   books in the library, found on the store by their identifiers.
 - **Accounts** shows when the account last pulled and pushed, and the last
-  error. An account whose sign-in another server keeps records an error
-  instead of syncing.
+  error. When another server keeps the account's sign-in and it has
+  expired, that server is asked to refresh it: the account shows an error,
+  and a book's sync is tried again after 2, 5 and 20 minutes. A sync of
+  the whole account waits for the next scan.
 
 ### Matching to Audible's catalog
 

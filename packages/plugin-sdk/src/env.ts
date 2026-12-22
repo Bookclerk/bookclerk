@@ -721,7 +721,7 @@ export interface BookclerkEnv {
   ORIGIN?: OriginBinding;
   /** `[ai].calls` model runner. */
   AI?: AiBinding;
-  /** `[oauth]` loopback helper; surface reserved. */
+  /** `[oauth]` browser sign-in: the host serves it, so the surface is reserved. */
   OAUTH?: unknown;
   /**
    * Named `[[databases]]` bindings, `[[queues.producers]]` bindings, and any

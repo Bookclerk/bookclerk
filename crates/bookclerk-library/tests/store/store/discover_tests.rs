@@ -560,14 +560,16 @@ async fn concurrent_answers_to_one_call_are_never_mixed() {
         let store = &store;
         async move { store.run_candidate_batch(statements).await.unwrap() }
     };
-    let first = super::store_call_statements("k1", "libro", "w1", &hits(&pool[..2]));
-    let second = super::store_call_statements("k1", "libro", "w2", &hits(&pool[2..]));
+    let first =
+        super::store_call_statements("k1", "libro", StoreCallKind::Daily, "w1", &hits(&pool[..2]));
+    let second =
+        super::store_call_statements("k1", "libro", StoreCallKind::Daily, "w2", &hits(&pool[2..]));
     // The second write claims the call while the first is between
-    // batches: the first write's hits and stamp no longer apply.
+    // batches: the first write's hits and its switch no longer apply.
     run(first.head).await;
     run(second.head).await;
     run(first.hits).await;
-    run(vec![first.stamp]).await;
+    run(vec![first.activate]).await;
     assert!(
         store
             .get_discover_store_call("k1", day)
@@ -577,30 +579,148 @@ async fn concurrent_answers_to_one_call_are_never_mixed() {
         "a taken-over write never marks the answer fresh"
     );
     run(second.hits).await;
-    run(vec![second.stamp]).await;
+    run(vec![second.activate]).await;
     assert_eq!(
         store.get_discover_store_call("k1", day).await.unwrap(),
         Some(hits(&pool[2..]))
     );
     // A write taken over after its hits landed loses them to the new
-    // claim, and its late stamp changes nothing.
-    let third = super::store_call_statements("k1", "libro", "w3", &hits(&pool[..1]));
-    let fourth = super::store_call_statements("k1", "libro", "w4", &hits(&pool[1..2]));
+    // claim, and its late switch changes nothing: the answer cached before
+    // both still stands.
+    let third =
+        super::store_call_statements("k1", "libro", StoreCallKind::Daily, "w3", &hits(&pool[..1]));
+    let fourth = super::store_call_statements(
+        "k1",
+        "libro",
+        StoreCallKind::Daily,
+        "w4",
+        &hits(&pool[1..2]),
+    );
     run(third.head).await;
     run(third.hits).await;
     run(fourth.head).await;
-    run(vec![third.stamp]).await;
-    assert!(store
-        .get_discover_store_call("k1", day)
-        .await
-        .unwrap()
-        .is_none());
+    run(vec![third.activate]).await;
+    assert_eq!(
+        store.get_discover_store_call("k1", day).await.unwrap(),
+        Some(hits(&pool[2..]))
+    );
     run(fourth.hits).await;
-    run(vec![fourth.stamp]).await;
+    run(vec![fourth.activate]).await;
     assert_eq!(
         store.get_discover_store_call("k1", day).await.unwrap(),
         Some(hits(&pool[1..2]))
     );
+}
+
+#[tokio::test]
+async fn a_replacement_that_fails_part_way_keeps_the_earlier_answer() {
+    for profile in crate::test_support::Profile::ALL {
+        let kit = crate::test_support::sqlite::memory(profile).await;
+        failed_replacement_under(kit.store()).await;
+    }
+}
+
+/// [`a_replacement_that_fails_part_way_keeps_the_earlier_answer`] on one
+/// database profile.
+async fn failed_replacement_under(store: &LibraryStore) {
+    use sea_orm::PaginatorTrait as _;
+    let day = chrono::Duration::hours(24);
+    let long_ago = Utc::now() - day;
+    let pool = refs(store, &["a", "b", "c", "d"]).await;
+    let keys = vec![String::from("k1")];
+    store
+        .put_discover_store_call("k1", "libro", StoreCallKind::Daily, &hits(&pool[..2]))
+        .await
+        .unwrap();
+    // The replacement stops before its last batch, as after a database
+    // error: both reads still give the earlier answer, whole and fresh.
+    let failed = super::store_call_statements(
+        "k1",
+        "libro",
+        StoreCallKind::Daily,
+        "w-failed",
+        &hits(&pool[1..]),
+    );
+    for part in [failed.head, failed.hits] {
+        for statement in part {
+            store.run_candidate_batch(vec![statement]).await.unwrap();
+            assert_eq!(
+                store.get_discover_store_call("k1", day).await.unwrap(),
+                Some(hits(&pool[..2]))
+            );
+        }
+    }
+    let together = store.get_discover_store_calls(&keys, day).await.unwrap();
+    assert_eq!(together.get("k1"), Some(&hits(&pool[..2])));
+    // The prune leaves a write in progress its hits: it can still finish.
+    let count = || async {
+        discover_store_call_hits::Entity::find()
+            .count(store.db())
+            .await
+            .unwrap()
+    };
+    store
+        .prune_discover_store_calls(long_ago, long_ago)
+        .await
+        .unwrap();
+    assert_eq!(count().await, 5);
+    // The next write clears what the failed one left, and its answer, here
+    // an empty one, takes over.
+    store
+        .put_discover_store_call("k1", "libro", StoreCallKind::Daily, &[])
+        .await
+        .unwrap();
+    assert_eq!(
+        store.get_discover_store_call("k1", day).await.unwrap(),
+        Some(Vec::new())
+    );
+    let together = store.get_discover_store_calls(&keys, day).await.unwrap();
+    assert_eq!(together.get("k1"), Some(&Vec::new()));
+    // The replaced answer's hits go with the next prune.
+    store
+        .prune_discover_store_calls(long_ago, long_ago)
+        .await
+        .unwrap();
+    assert_eq!(count().await, 0);
+}
+
+#[tokio::test]
+async fn an_isbn_answer_outlives_the_daily_prune() {
+    let store = store().await;
+    let month = chrono::Duration::days(30);
+    let pool = refs(&store, &["a"]).await;
+    for (key, kind) in [
+        ("daily", StoreCallKind::Daily),
+        ("isbn", StoreCallKind::EditionLookup),
+    ] {
+        store
+            .put_discover_store_call(key, "libro", kind, &hits(&pool))
+            .await
+            .unwrap();
+        store
+            .backdate_discover_store_call_for_test(key, Utc::now() - chrono::Duration::days(3))
+            .await;
+    }
+    let day_ago = Utc::now() - chrono::Duration::days(1);
+    let removed = store
+        .prune_discover_store_calls(day_ago, Utc::now() - month)
+        .await
+        .unwrap();
+    assert_eq!(removed, 1);
+    assert!(store
+        .get_discover_store_call("daily", month)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        store.get_discover_store_call("isbn", month).await.unwrap(),
+        Some(hits(&pool))
+    );
+    let removed = store
+        .prune_discover_store_calls(day_ago, day_ago)
+        .await
+        .unwrap();
+    assert_eq!(removed, 1);
 }
 
 #[tokio::test]
@@ -617,16 +737,17 @@ async fn store_calls_read_together_under(store: &LibraryStore) {
     let day = chrono::Duration::hours(24);
     let pool = refs(store, &["a", "b", "c", "d"]).await;
     store
-        .put_discover_store_call("k1", "libro", &hits(&pool[..2]))
+        .put_discover_store_call("k1", "libro", StoreCallKind::Daily, &hits(&pool[..2]))
         .await
         .unwrap();
     let reversed: Vec<_> = pool.iter().rev().cloned().collect();
     store
-        .put_discover_store_call("k2", "chirp", &hits(&reversed))
+        .put_discover_store_call("k2", "chirp", StoreCallKind::Daily, &hits(&reversed))
         .await
         .unwrap();
     // A write still in progress reads as expired.
-    let partial = super::store_call_statements("k3", "libro", "w1", &hits(&pool[..1]));
+    let partial =
+        super::store_call_statements("k3", "libro", StoreCallKind::Daily, "w1", &hits(&pool[..1]));
     store.run_candidate_batch(partial.head).await.unwrap();
     store.run_candidate_batch(partial.hits).await.unwrap();
     let keys: Vec<String> = ["k1", "k2", "k3", "absent", "k1"]
@@ -665,7 +786,7 @@ async fn store_calls_are_cached_refreshed_and_pruned() {
         .unwrap()
         .is_none());
     store
-        .put_discover_store_call("k1", "libro", &hits(&pool[..2]))
+        .put_discover_store_call("k1", "libro", StoreCallKind::Daily, &hits(&pool[..2]))
         .await
         .unwrap();
     assert_eq!(
@@ -675,7 +796,7 @@ async fn store_calls_are_cached_refreshed_and_pruned() {
     // A newer answer for the same call replaces the old one, in its order.
     let newer = vec![pool[2].clone(), pool[0].clone()];
     store
-        .put_discover_store_call("k1", "libro", &hits(&newer))
+        .put_discover_store_call("k1", "libro", StoreCallKind::Daily, &hits(&newer))
         .await
         .unwrap();
     assert_eq!(
