@@ -99,7 +99,7 @@ key = "cache_mib"
 label = "Local file cache (MiB)"
 type = "integer"
 default = 256
-description = "Local disk kept for copies of recent files, so most queries do not wait on the bucket (0 to 3072). It counts toward the plugin's disk grant (512 MiB unless you approved more), so keep it well below that. 0 turns the cache off."
+description = "Local disk kept for copies of recent files, so most queries do not wait on the bucket (0 to 3072). It counts toward the plugin's disk grant (512 MiB unless you approved more), so keep it well below that: past the grant, the cache is emptied at the next start. 0 turns the cache off."
 
 [[settings]]
 key = "query_memory_mib"

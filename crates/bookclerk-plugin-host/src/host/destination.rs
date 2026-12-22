@@ -39,6 +39,26 @@ pub(crate) struct OnDemandParts {
 }
 
 impl SpawnedDestination {
+    /// The storage side of a guest another registry entrypoint spawned (a
+    /// storefront), on that guest's opened session.
+    ///
+    /// Such a guest is never the platform's own filesystem output, which
+    /// has a spawn path of its own, so it gets a generic storage backend.
+    ///
+    /// # Arguments
+    ///
+    /// * `session` - The opened guest session.
+    /// * `settings` - Key layout the guest was opened with, from
+    ///   [`DestinationSettings::of_prepared`].
+    #[must_use]
+    pub(crate) fn on_session(session: Arc<PluginSession>, settings: DestinationSettings) -> Self {
+        Self {
+            backend: Arc::new(PluginStorage::new(Arc::clone(&session))),
+            session,
+            settings,
+        }
+    }
+
     /// Splits a storage guest into the parts an on-demand proxy wraps.
     #[must_use]
     pub(crate) fn on_demand_parts(self) -> OnDemandParts {
@@ -176,6 +196,16 @@ pub struct DestinationSettings {
 }
 
 impl DestinationSettings {
+    /// The layout settings and document revision `prepared` opens a guest
+    /// with.
+    #[must_use]
+    pub(crate) fn of_prepared(prepared: &crate::instance_bindings::PreparedOpen) -> Self {
+        Self {
+            config_revision: prepared.config_revision,
+            ..Self::from_granted_config(&prepared.granted_config)
+        }
+    }
+
     /// Reads the layout settings from a resolved `CONFIG` object.
     #[must_use]
     pub fn from_granted_config(granted: &serde_json::Value) -> Self {
@@ -659,9 +689,8 @@ pub(crate) async fn spawn_deployed_storage_with(
     services: crate::SessionServices,
 ) -> PluginResult<SpawnedDestination> {
     let settings = DestinationSettings {
-        config_revision: prepared.config_revision,
         platform_filesystem: crate::is_first_party_local_output(plugin),
-        ..DestinationSettings::from_granted_config(&prepared.granted_config)
+        ..DestinationSettings::of_prepared(&prepared)
     };
     // First-party identity is the PluginKey plus verified provenance, never
     // the manifest alias: a `local` alias twin spawns as a generic storage
@@ -701,11 +730,7 @@ pub(crate) async fn spawn_deployed_storage_with(
         .await?,
     );
     session.open(prepared.bindings).await?;
-    Ok(SpawnedDestination {
-        backend: Arc::new(PluginStorage::new(Arc::clone(&session))),
-        session,
-        settings,
-    })
+    Ok(SpawnedDestination::on_session(session, settings))
 }
 
 /// True when `plugin` is also in the integration family.

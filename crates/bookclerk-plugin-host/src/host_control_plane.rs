@@ -60,17 +60,21 @@ pub struct HostControlPlane {
     /// Default instance id per plugin key, for routing a bare key.
     pub default_instances: HashMap<String, String>,
     /// Guests of plugins in several families, by plugin instance id: each is
-    /// spawned once and shared by every registry this process loads, so the
-    /// integration side runs on the registry entrypoint's session.
+    /// spawned once and shared by every registry this process loads, so its
+    /// other sides run on the registry entrypoint's session.
     pub(crate) shared: tokio::sync::Mutex<HashMap<String, SharedGuest>>,
 }
 
-/// A guest whose session serves a registry entrypoint and the integration
-/// family together.
+/// A guest whose session serves more than one registry.
 #[derive(Clone)]
 pub(crate) enum SharedGuest {
-    /// A storefront that also belongs to the integration family.
-    Source(Arc<ExternalSource>, OpenedWith),
+    /// A storefront that also belongs to the integration family, exports
+    /// `storage`, or both; the second field is its storage side.
+    Source(
+        Arc<ExternalSource>,
+        Option<crate::host::SpawnedDestination>,
+        OpenedWith,
+    ),
     /// A storage plugin that also belongs to the integration family.
     Storage(crate::host::SpawnedDestination, OpenedWith),
 }
@@ -79,7 +83,7 @@ impl SharedGuest {
     /// The session both registries call.
     fn session(&self) -> &Arc<crate::rpc_session::PluginSession> {
         match self {
-            Self::Source(source, _) => source.session(),
+            Self::Source(source, ..) => source.session(),
             Self::Storage(spawned, _) => &spawned.session,
         }
     }
@@ -87,7 +91,7 @@ impl SharedGuest {
     /// What the session's `open` received.
     fn opened(&self) -> &OpenedWith {
         match self {
-            Self::Source(_, opened) | Self::Storage(_, opened) => opened,
+            Self::Source(_, _, opened) | Self::Storage(_, opened) => opened,
         }
     }
 }
@@ -104,24 +108,18 @@ pub(crate) struct OpenedWith {
     allow_credential_login: bool,
 }
 
-/// True when a plugin with `manifest` exports a registry entrypoint this
-/// process loads (`storefront` or `storage`) and also belongs to the
-/// integration family, so one guest serves both registries.
+/// True when a plugin with `manifest` belongs in more than one registry this
+/// process loads: at least two of `storefront`, `storage` and the
+/// integration family, so one guest serves them all.
 fn shares_session(manifest: &crate::PluginManifest) -> bool {
-    (manifest.has_entrypoint(crate::Entrypoint::Storefront)
-        || manifest.has_entrypoint(crate::Entrypoint::Storage))
-        && manifest
+    let sides = [
+        manifest.has_entrypoint(crate::Entrypoint::Storefront),
+        manifest.has_entrypoint(crate::Entrypoint::Storage),
+        manifest
             .families()
-            .contains(&crate::PluginFamily::Integration)
-}
-
-/// True when the storage side of a plugin with `manifest` runs on its
-/// [`shares_session`] guest. A plugin that is also a storefront shares its
-/// guest with the source registry, which has no storage side, so its
-/// storage runs in a guest of its own, as before guests were shared, rather
-/// than going missing.
-fn storage_shares_guest(manifest: &crate::PluginManifest) -> bool {
-    shares_session(manifest) && !manifest.has_entrypoint(crate::Entrypoint::Storefront)
+            .contains(&crate::PluginFamily::Integration),
+    ];
+    sides.into_iter().filter(|side| *side).count() > 1
 }
 
 /// Opens the library database and the control plane for `config`.
@@ -299,8 +297,9 @@ impl HostControlPlane {
     /// first call through its registry entrypoint and the same guest on
     /// every later one, whichever registry asks.
     ///
-    /// A storefront spawns as [`ExternalSource`] with `services`; a storage
-    /// plugin spawns as a destination, which builds its own services.
+    /// A storefront spawns as [`ExternalSource`], any other plugin as a
+    /// destination. Both get the command's `services` with the library's
+    /// outbox and the instance's webhooks, as the daemon gives them.
     ///
     /// # Errors
     ///
@@ -321,26 +320,30 @@ impl HostControlPlane {
             secrets: prepared.bindings.secrets.clone(),
             allow_credential_login: allow_credential_login(&prepared.granted_config),
         };
+        let services = SessionServices {
+            event_outbox: services
+                .event_outbox
+                .clone()
+                .or_else(|| Some(self.store.clone())),
+            webhooks: Some(row.instance.id.clone()),
+            ..services.clone()
+        };
         let guest = if plugin
             .manifest
             .has_entrypoint(crate::Entrypoint::Storefront)
         {
+            let storage = plugin
+                .manifest
+                .has_entrypoint(crate::Entrypoint::Storage)
+                .then(|| crate::host::DestinationSettings::of_prepared(&prepared));
             let mut source =
-                ExternalSource::spawn_prepared(plugin, &self.config, services.clone(), prepared)
-                    .await?;
+                ExternalSource::spawn_prepared(plugin, &self.config, services, prepared).await?;
             source.bind_plugin_instance(row.instance.id.as_str());
-            SharedGuest::Source(Arc::new(source), opened)
+            let storage = storage.map(|settings| {
+                crate::host::SpawnedDestination::on_session(Arc::clone(source.session()), settings)
+            });
+            SharedGuest::Source(Arc::new(source), storage, opened)
         } else {
-            // The integration side runs on this session, so it gets the
-            // command's services, as an integration spawn would.
-            let services = SessionServices {
-                event_outbox: services
-                    .event_outbox
-                    .clone()
-                    .or_else(|| Some(self.store.clone())),
-                webhooks: Some(row.instance.id.clone()),
-                ..services.clone()
-            };
             let spawned =
                 crate::host::spawn_deployed_storage_with(plugin, &self.config, prepared, services)
                     .await?;
@@ -380,7 +383,7 @@ impl HostControlPlane {
                 };
             if shares_session(&plugin.manifest) {
                 match self.shared_guest(row, plugin, services, prepared).await {
-                    Ok(SharedGuest::Source(source, _)) => registry.register(source),
+                    Ok(SharedGuest::Source(source, ..)) => registry.register(source),
                     Ok(SharedGuest::Storage(..)) => {}
                     Err(err) => tracing::warn!(
                         id = %plugin.manifest.id,
@@ -502,13 +505,15 @@ impl HostControlPlane {
                 prepare_open_for_instance(&self.store, &files_dir, plugin, &row.instance.id)
                     .await?;
             let role = crate::host::storage_role(&self.store, row.instance.id.as_str()).await?;
-            let spawned = if storage_shares_guest(&plugin.manifest) {
+            let spawned = if shares_session(&plugin.manifest) {
                 let services = SessionServices::from_outbox(Some(&self.store));
                 match self.shared_guest(row, plugin, &services, prepared).await? {
-                    SharedGuest::Storage(spawned, _) => spawned,
-                    SharedGuest::Source(..) => {
+                    SharedGuest::Storage(spawned, _) | SharedGuest::Source(_, Some(spawned), _) => {
+                        spawned
+                    }
+                    SharedGuest::Source(_, None, _) => {
                         return Err(crate::PluginError::message(format!(
-                            "plugin `{}` shares a storefront guest but declares no storefront",
+                            "plugin `{}` runs in a storefront guest without a storage side",
                             plugin.manifest.id
                         )));
                     }
@@ -566,7 +571,7 @@ fn library_err(err: bookclerk_library::LibraryError) -> crate::PluginError {
 mod tests {
     //! Which plugins share one guest between registries.
 
-    use super::{shares_session, storage_shares_guest};
+    use super::shares_session;
 
     /// Parses a minimal manifest with `entrypoints` and `extra` tables.
     fn manifest(entrypoints: &str, extra: &str) -> crate::PluginManifest {
@@ -587,7 +592,7 @@ mod tests {
     }
 
     #[test]
-    fn a_storefront_keeps_its_storage_in_a_guest_of_its_own() {
+    fn a_storefront_shares_its_guest_with_its_storage() {
         let consumer = "\n[[events.consumers]]\ntype = \"book_acquired\"\nschema_versions = [1]\n";
         let storage = |extra: &str| {
             crate::PluginManifest::parse(&format!(
@@ -597,11 +602,13 @@ mod tests {
             ))
             .expect("storage manifest parses")
         };
-        assert!(storage_shares_guest(&storage(consumer)));
-        assert!(!storage_shares_guest(&storage("")));
-        assert!(!storage_shares_guest(&manifest(
-            "\"storefront\", \"storage\"",
-            consumer
-        )));
+        assert!(shares_session(&storage(consumer)));
+        assert!(!shares_session(&storage("")));
+        for extra in ["", consumer] {
+            assert!(shares_session(&manifest(
+                "\"storefront\", \"storage\"",
+                extra
+            )));
+        }
     }
 }

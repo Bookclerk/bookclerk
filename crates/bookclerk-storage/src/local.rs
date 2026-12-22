@@ -277,7 +277,24 @@ impl LocalFsBackend {
         }
     }
 
-    /// Maps a key to an absolute path, rejecting `..` and escapes above `root`.
+    /// Whether the path of `key` goes through a link inside the root, which
+    /// listings and batch probes report as a missing object.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError::InvalidKey`] for a malformed key, and the I/O
+    /// error when a component of the path can't be inspected.
+    fn goes_through_link(&self, key: &str) -> Result<bool> {
+        validate_key(key)?;
+        match refuse_links(&self.root, &self.full_key(key), key) {
+            Ok(()) => Ok(false),
+            Err(StorageError::InvalidKey(_)) => Ok(true),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Maps a key to an absolute path, rejecting `..`, escapes above `root`
+    /// and paths through a symbolic link (see [`refuse_links`]).
     fn resolve(&self, key: &str) -> Result<PathBuf> {
         validate_key(key)?;
         let full = self.full_key(key);
@@ -288,6 +305,7 @@ impl LocalFsBackend {
             return Err(StorageError::InvalidKey(key.into()));
         }
         let path = self.root.join(&full);
+        refuse_links(&self.root, &full, key)?;
         let canonical_root = self
             .root
             .canonicalize()
@@ -534,6 +552,44 @@ async fn metadata_if_present(path: &Path) -> Result<Option<std::fs::Metadata>> {
     }
 }
 
+/// Refuses a key whose path below `root` passes through or ends at a symbolic
+/// link (or a Windows junction), wherever the link points.
+///
+/// A key names the file at its own path. Following a link would let a key
+/// under one folder read, replace or delete a file in another, which a caller
+/// confined to a folder (a plugin's bucket, a destination prefix) must never
+/// reach, and listings leave links out anyway. `root` itself may be reached
+/// through links; it is resolved when the backend is built.
+///
+/// # Arguments
+///
+/// * `root` - The canonical storage root.
+/// * `full` - The key with the storage prefix, already free of `..`.
+/// * `key` - The caller's key, for the error.
+///
+/// # Errors
+///
+/// Returns [`StorageError::InvalidKey`] when a component is a link, and
+/// the I/O error when one can't be inspected.
+fn refuse_links(root: &Path, full: &str, key: &str) -> Result<()> {
+    let mut path = root.to_path_buf();
+    for part in Path::new(full).components() {
+        path.push(part);
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(StorageError::InvalidKey(format!(
+                    "refusing symlink in key path: {key}"
+                )));
+            }
+            Ok(_) => {}
+            // Nothing below a missing component exists either.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(StorageError::Io(err)),
+        }
+    }
+    Ok(())
+}
+
 /// Rejects empty keys, absolute keys, and any `ParentDir` segment.
 fn validate_key(key: &str) -> Result<()> {
     if key.is_empty() || key.starts_with('/') {
@@ -561,6 +617,22 @@ fn validate_key(key: &str) -> Result<()> {
 
 #[async_trait]
 impl StorageBackend for LocalFsBackend {
+    /// Probes many keys. A key that goes through a symbolic link reads as
+    /// missing, as it does in a listing, rather than failing the batch: the
+    /// change feed and stored copies can name a file that has since become a
+    /// link.
+    async fn head_many(&self, keys: &[String]) -> Result<Vec<Option<ObjectProbe>>> {
+        let mut probes = Vec::with_capacity(keys.len());
+        for key in keys {
+            probes.push(if self.goes_through_link(key)? {
+                None
+            } else {
+                self.head(key).await?
+            });
+        }
+        Ok(probes)
+    }
+
     fn name(&self) -> &'static str {
         "local"
     }
@@ -784,13 +856,18 @@ impl StorageBackend for LocalFsBackend {
         if wants_stat {
             let mut kept = Vec::with_capacity(page.objects.len());
             for mut object in page.objects {
-                let Some(meta) = metadata_if_present(&self.resolve(&object.key)?).await? else {
-                    // Removed since the listing; the next listing drops it.
+                // Replaced by a link or removed since the index was built;
+                // the next listing drops it.
+                if self.goes_through_link(&object.key)? {
+                    continue;
+                }
+                let path = self.resolve(&object.key)?;
+                let Some(meta) = metadata_if_present(&path).await? else {
                     continue;
                 };
                 object.size = meta.len();
                 object.modified_at_ms = modified_ms(&meta);
-                object.signature = self.signature_at(&self.resolve(&object.key)?, &meta).await;
+                object.signature = self.signature_at(&path, &meta).await;
                 object.etag.clone_from(&object.signature);
                 let older = matches!(
                     (request.modified_since_ms, object.modified_at_ms),
@@ -1499,6 +1576,114 @@ mod tests {
         assert!(
             !target.exists(),
             "dangling symlink must not create the outside target"
+        );
+    }
+
+    /// An index built before a file became a link still names it; a later
+    /// page leaves that key out and keeps the rest.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_hinted_listing_skips_a_file_that_became_a_link() {
+        let dir = tempdir().unwrap();
+        let backend = LocalFsBackend::new(dir.path().to_path_buf()).unwrap();
+        for key in ["a.txt", "b.txt", "c.txt"] {
+            backend
+                .put(key, Bytes::from_static(b"kept"), ObjectMeta::default())
+                .await
+                .unwrap();
+        }
+        let mut request = ListRequest {
+            limit: 1,
+            with_signatures: true,
+            ..ListRequest::default()
+        };
+        let first = backend.list_hinted(&request).await.unwrap();
+        assert_eq!(first.page.objects[0].key, "a.txt");
+        std::fs::remove_file(dir.path().join("b.txt")).unwrap();
+        std::os::unix::fs::symlink("a.txt", dir.path().join("b.txt")).unwrap();
+        request.cursor = first.page.next_cursor;
+        request.limit = 10;
+        let rest = backend.list_hinted(&request).await.unwrap();
+        let keys: Vec<_> = rest.page.objects.iter().map(|o| o.key.as_str()).collect();
+        assert_eq!(keys, ["c.txt"]);
+    }
+
+    /// A link inside the root must not let a key in one folder reach a file
+    /// in another, whichever operation asks.
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn keys_through_a_link_inside_the_root_are_refused() {
+        let dir = tempdir().unwrap();
+        let backend = LocalFsBackend::new(dir.path().to_path_buf()).unwrap();
+        for key in ["books/a.m4b", "bucket/own.txt"] {
+            backend
+                .put(key, Bytes::from_static(b"kept"), ObjectMeta::default())
+                .await
+                .unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink("../books", dir.path().join("bucket/dir")).unwrap();
+            symlink("../books/a.m4b", dir.path().join("bucket/file")).unwrap();
+            // A link that stays inside its folder is refused too.
+            symlink("own.txt", dir.path().join("bucket/self")).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::{symlink_dir, symlink_file};
+            symlink_dir(dir.path().join("books"), dir.path().join("bucket/dir")).unwrap();
+            symlink_file(
+                dir.path().join("books/a.m4b"),
+                dir.path().join("bucket/file"),
+            )
+            .unwrap();
+            symlink_file(
+                dir.path().join("bucket/own.txt"),
+                dir.path().join("bucket/self"),
+            )
+            .unwrap();
+        }
+        for key in [
+            "bucket/dir/a.m4b",
+            "bucket/dir/new.m4b",
+            "bucket/file",
+            "bucket/self",
+        ] {
+            let refused = |err: StorageError| {
+                assert!(matches!(err, StorageError::InvalidKey(_)), "{key}: {err}");
+            };
+            refused(backend.head(key).await.unwrap_err());
+            refused(backend.get_stream(key, None).await.map(drop).unwrap_err());
+            refused(
+                backend
+                    .put(key, Bytes::from_static(b"new"), ObjectMeta::default())
+                    .await
+                    .unwrap_err(),
+            );
+            refused(backend.delete(key).await.unwrap_err());
+            // A batch probe reads it as missing and still answers the rest.
+            let probes = backend
+                .head_many(&[key.to_string(), "bucket/own.txt".to_string()])
+                .await
+                .unwrap();
+            assert!(probes[0].is_none() && probes[1].is_some(), "{key}");
+            refused(backend.copy(key, "bucket/copy").await.unwrap_err());
+            refused(
+                backend
+                    .move_object("bucket/own.txt", key, &MoveOptions::default())
+                    .await
+                    .unwrap_err(),
+            );
+        }
+        assert_eq!(
+            std::fs::read(dir.path().join("books/a.m4b")).unwrap(),
+            b"kept"
+        );
+        assert!(!dir.path().join("books/new.m4b").exists());
+        assert_eq!(
+            std::fs::read(dir.path().join("bucket/own.txt")).unwrap(),
+            b"kept"
         );
     }
 
