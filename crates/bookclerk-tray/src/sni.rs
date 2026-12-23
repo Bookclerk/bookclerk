@@ -2,17 +2,17 @@
 //!
 //! Desktops show a tray icon through three interfaces:
 //!
-//! - `org.kde.StatusNotifierItem` ([`Item`]) is the icon, its tooltip and
+//! - `org.kde.StatusNotifierItem` (`Item`) is the icon, its tooltip and
 //!   what a left click does.
-//! - `com.canonical.dbusmenu` ([`Menu`]) is the menu, which the panel draws
+//! - `com.canonical.dbusmenu` (`Menu`) is the menu, which the panel draws
 //!   itself from the layout served here. [`crate::menu`] works out the
 //!   answers.
 //! - `org.kde.StatusNotifierWatcher` belongs to the panel. The tray
-//!   registers with it ([`register`]), and again whenever a new panel takes
-//!   the name ([`follow_watcher`]).
+//!   registers with it (`register`), and again whenever a new panel takes
+//!   the name (`follow_watcher`).
 //!
 //! `bookclerkd`'s tray and the desktop app's are both served from here; a
-//! [`Look`] and a [`Menu`](menu::Menu) say how they differ. While a tray runs
+//! [`Look`] and a `Menu`(menu::Menu) say how they differ. While a tray runs
 //! only its check marks change ([`PanelItem::set_checked`]). A click only
 //! hands over what it asks for ([`OnClick`]): the panel gets its reply at
 //! once, and the app does the work elsewhere.

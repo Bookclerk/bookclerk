@@ -65,8 +65,8 @@ impl Instance {
 
 /// What this start is.
 pub enum Start {
-    /// The only one: go on. It holds nothing when there is no session bus
-    /// to tell a later start.
+    /// The only one: go on. It holds nothing when there is no session bus,
+    /// or none that gives out the name, to tell a later start.
     First(Option<Instance>),
     /// Another one runs already, and has been told: end.
     Again,
@@ -122,7 +122,10 @@ async fn claim_on(
             Ok(_) => return Ok(Start::First(Some(Instance { conn }))),
             Err(zbus::Error::NameTaken) if in_background => return Ok(Start::Again),
             Err(zbus::Error::NameTaken) => {}
-            Err(err) => return Err(err).context("ask whether Bookclerk is already running"),
+            Err(err) => {
+                tracing::warn!(error = %err, "the session bus gave no name; opening the app again starts another");
+                return Ok(Start::First(None));
+            }
         }
         match WindowProxy::new(&conn).await?.show().await {
             Ok(()) => return Ok(Start::Again),
