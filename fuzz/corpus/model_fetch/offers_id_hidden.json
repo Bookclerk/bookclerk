@@ -10,7 +10,7 @@
         "sha256": "f826a998307bf33fb41522eb8623e116e1a71c5e8384c68c07785cede5cef2eb"
       },
       "download_bytes": 140609206,
-      "memory_bytes": 230686720
+      "memory_bytes": 136314880
     },
     ".incoming-bekko-a8m": {
       "label": "Harrier (most accurate)",
@@ -20,7 +20,7 @@
         "sha256": "3b3435089f0cd8f430a29f5074fe5330763feaccf3f17bcab9ca5643a6753f99"
       },
       "download_bytes": 217276472,
-      "memory_bytes": 398458880
+      "memory_bytes": 314572800
     }
   }
 }

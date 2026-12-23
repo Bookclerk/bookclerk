@@ -7,7 +7,7 @@
 // Test code: a failed assertion or a bad fixture is the test failing.
 #![allow(clippy::missing_panics_doc, clippy::expect_used, clippy::unwrap_used)]
 
-use bookclerk_model_pack::{Element, PackManifest, Pooling, Rows};
+use bookclerk_model_pack::{Element, PackManifest, Pooling, RowIndex};
 
 /// The model description the builder wrote.
 const MODEL_JSON: &[u8] = include_bytes!("fixtures/builder-model.json");
@@ -43,10 +43,18 @@ fn the_builders_row_pack_holds_the_rows_the_description_lists() {
         .base_rows
         .verify(BASE_ROWS)
         .expect("the description lists this file");
-    let rows = Rows::parse(BASE_ROWS.to_vec(), manifest.row_bytes()).expect("the row pack parses");
+    let row_bytes = manifest.row_bytes();
+    let head = RowIndex::head_bytes(BASE_ROWS, row_bytes).expect("the header reads");
+    let file_bytes = u64::try_from(BASE_ROWS.len()).expect("length");
+    let rows =
+        RowIndex::parse(&BASE_ROWS[..head], file_bytes, row_bytes).expect("the row pack parses");
+    let row = |id| {
+        let start = usize::try_from(rows.offset(id)?).expect("offset");
+        BASE_ROWS.get(start..start + row_bytes)
+    };
     assert_eq!(rows.len(), 6);
-    assert_eq!(rows.ids().collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);
-    assert_eq!(rows.row(0), Some(&[0u8, 1, 2, 3, 4, 5][..]));
-    assert_eq!(rows.row(5), Some(&[30u8, 31, 32, 33, 34, 35][..]));
-    assert_eq!(rows.row(6), None);
+    assert_eq!(rows.ids(), [0, 1, 2, 3, 4, 5]);
+    assert_eq!(row(0), Some(&[0u8, 1, 2, 3, 4, 5][..]));
+    assert_eq!(row(5), Some(&[30u8, 31, 32, 33, 34, 35][..]));
+    assert_eq!(row(6), None);
 }

@@ -262,7 +262,7 @@ async fn changed_files_are_refused_and_broken_directories_are_not_listed() {
     };
     let models = tempfile::tempdir().unwrap();
     let dir = write_model(models.path(), "tiny", Pooling::Mean, "");
-    let ai = entrypoint(models.path(), Some(library)).await;
+    let ai = entrypoint(models.path(), Some(library.clone())).await;
     let model = only_model(ai.as_ref()).await;
     let params = || AiRunParams {
         model: "tiny".into(),
@@ -301,6 +301,19 @@ async fn changed_files_are_refused_and_broken_directories_are_not_listed() {
         .await
         .unwrap_err();
     assert_eq!(err.code, PluginErrorCode::InvalidParams);
+
+    // The loaded model keeps its row packs open. Windows does not move a
+    // directory with an open file, so a new version waits until the plugin
+    // sleeps; a plugin that starts again has no model loaded.
+    #[cfg(windows)]
+    assert_eq!(
+        std::fs::rename(models.path().join("tiny"), models.path().join("moved"))
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    drop(ai);
+    let ai = entrypoint(models.path(), Some(library)).await;
 
     // A directory named differently from its model, one without a
     // description and one missing a file are skipped and explained.

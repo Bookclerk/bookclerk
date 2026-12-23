@@ -4257,7 +4257,7 @@ var SeriesEntryCodec = {
 };
 var ScanBookCodec = {
   dataWords: 3,
-  pointerCount: 15,
+  pointerCount: 16,
   write(s, v, caps) {
     s.setText(0, v.accountId ?? "");
     s.setText(1, v.productId ?? "");
@@ -4324,6 +4324,9 @@ var ScanBookCodec = {
     }
     s.setUint16(9, ord(SCAN_ENTITLEMENTS, v.entitlement ?? SCAN_ENTITLEMENTS[0], "ScanEntitlement"));
     s.setUint16(10, ord(HOLDING_ACCESSS, v.access ?? HOLDING_ACCESSS[0], "HoldingAccess"));
+    if (v.coverUrl !== void 0) {
+      s.setText(15, v.coverUrl ?? "");
+    }
   },
   read(s, caps) {
     const out = {
@@ -4378,6 +4381,10 @@ var ScanBookCodec = {
     if (!(descriptionValue === "")) {
       out.description = descriptionValue;
     }
+    const coverUrlValue = s.getText(15);
+    if (!(coverUrlValue === "")) {
+      out.coverUrl = coverUrlValue;
+    }
     return out;
   }
 };
@@ -4387,7 +4394,7 @@ var ScanPageCodec = {
   write(s, v, caps) {
     {
       const list = v.books ?? [];
-      const items = s.initStructList(0, list.length, 3, 15);
+      const items = s.initStructList(0, list.length, 3, 16);
       for (let i = 0; i < items.length; i++) {
         ScanBookCodec.write(items[i], list[i], caps);
       }
@@ -4403,7 +4410,7 @@ var ScanPageCodec = {
   },
   read(s, caps) {
     const out = {
-      books: s.getStructList(0, 3, 15).map((item) => ScanBookCodec.read(item, caps)),
+      books: s.getStructList(0, 3, 16).map((item) => ScanBookCodec.read(item, caps)),
       removed: s.getTextList(1),
       nextCursor: s.getText(2),
       syncToken: s.getText(3),

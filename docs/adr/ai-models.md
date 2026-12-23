@@ -96,7 +96,8 @@ Bookclerk ships one model plugin for text embeddings:
   compiled from pinned sources in the repository. The jail is what makes
   that acceptable: the libraries never enter the host.
 - It sleeps when idle, like every plugin, so its memory is held only
-  while it works.
+  while it works. The token rows, most of a model, stay on disk and are
+  read as texts need them.
 - It serves the models found in its data directory. Which model a
   library uses is the plugin's `model` setting, and the host delivers
   the files: each node downloads the chosen model in the background the
