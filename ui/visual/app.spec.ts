@@ -1225,34 +1225,45 @@ test("Library covers load within a screen of the viewport and drop ones scrolled
   await page.goto(APP_ORIGIN + "/library");
   const first = page.getByText("volume-000", { exact: true });
   await expect(first).toBeVisible();
-  // Which rows are within `screens` of the list's visible part now.
-  const within = (screens: number) =>
-    page.evaluate((reach) => {
+  // Which rows want their cover, and which are within 0.9 and 1.1 screens of
+  // the list's visible part, read at one moment. Chromium sends at most six
+  // requests at once to one HTTP/1.1 origin, so what the page wants is read
+  // from its images, not from the requests.
+  const covers = () =>
+    page.evaluate(() => {
       const area = document.querySelector("[data-page-scroll]")!.getBoundingClientRect();
-      const margin = area.height * reach;
-      return [...document.querySelectorAll("[data-work-id]")].flatMap((row, i) => {
-        const box = row.getBoundingClientRect();
-        return box.bottom > area.top - margin && box.top < area.bottom + margin ? [i] : [];
-      });
-    }, screens);
-  // Chromium sends at most six requests at once to one HTTP/1.1 origin, so
-  // what the page wants is read from its images, not from the requests.
-  const wanted = () =>
-    page.evaluate(() =>
-      [...document.querySelectorAll("[data-work-id]")].flatMap((row, i) =>
-        row.querySelector('img[src*="/api/covers/"]') ? [i] : [],
-      ),
-    );
-  await expect.poll(async () => (await wanted()).length).toBeGreaterThan(0);
-  const opening = await wanted();
-  expect(opening).toEqual(expect.arrayContaining(await within(0.9)));
-  expect(Math.max(...opening)).toBeLessThanOrEqual(Math.max(...(await within(1.1))));
+      const rows = [...document.querySelectorAll("[data-work-id]")];
+      const within = (screens: number) =>
+        rows.flatMap((row, i) => {
+          const box = row.getBoundingClientRect();
+          const margin = area.height * screens;
+          return box.bottom > area.top - margin && box.top < area.bottom + margin ? [i] : [];
+        });
+      return {
+        wanted: rows.flatMap((row, i) =>
+          row.querySelector('img[src*="/api/covers/"]') ? [i] : [],
+        ),
+        near: within(0.9),
+        reach: within(1.1),
+      };
+    });
+  // Rows move while the rest of the page fills in, and the page hears of it a
+  // frame later, so this waits until every near row wants its cover and no
+  // row out of reach does.
+  const coversSettle = () =>
+    expect(async () => {
+      const { wanted, near, reach } = await covers();
+      expect(near.length).toBeGreaterThan(0);
+      expect(wanted).toEqual(expect.arrayContaining(near));
+      expect(reach).toEqual(expect.arrayContaining(wanted));
+    }).toPass({ timeout: 5_000 });
+  await coversSettle();
   await expect.poll(() => asked.size).toBeGreaterThan(0);
   const started = [...asked];
 
   await page.getByText("volume-299", { exact: true }).scrollIntoViewIfNeeded();
-  await expect.poll(async () => (await wanted()).includes(299)).toBe(true);
-  expect(Math.min(...(await wanted()))).toBeGreaterThanOrEqual(Math.min(...(await within(1.1))));
+  await expect.poll(async () => (await covers()).wanted.includes(299)).toBe(true);
+  await coversSettle();
   await expect.poll(() => started.every((index) => dropped.has(index))).toBe(true);
   await expect.poll(() => [...asked].some((index) => index > 250)).toBe(true);
   // Nothing in between was asked for on the way.

@@ -169,10 +169,10 @@ they leave out (#1228, #1229). The `test-os` job runs the whole
   in `scripts/ci_plan/execute.py`): three parts on `windows-latest`, split
   with `--partition` as the Linux [test parts](#test-runner-and-retries)
   are. Windows takes about twice Linux's time, so each part takes about
-  30 minutes. A Linux-only pull request run has no legs (a dependency bump's run has
-  them all); a build-only
-  `main` push has one, which only compiles and saves the job's own cache
-  (see [Caches](#caches)).
+  30 minutes. A Linux-only pull request run has no legs (a dependency
+  bump's run has them all). A selective run takes as many parts as on
+  Linux, up to these three. A build-only `main` push has one, which only
+  compiles and saves the job's own cache (see [Caches](#caches)).
 - **macOS compiles the suite once and shares it.** The standard
   `macos-latest` runner is a 3-core Apple M1 virtual machine with 7 GB of
   memory. Compiling every test binary fills its memory and swaps, and the
@@ -192,9 +192,9 @@ they leave out (#1228, #1229). The `test-os` job runs the whole
   `OS_ARCHIVE_PARTS`: two parts) download the archive and run their share
   of the tests from it (`CI_TEST_ARCHIVE=run`), with no cache and no
   compile. They run whenever the archive was uploaded, even if the extras
-  failed, so one run still reports every macOS failure. A run that tests
-  only some packages has one part, and one with no package to archive has
-  none (`test-os-build` then runs everything itself). They extract it
+  failed, so one run still reports every macOS failure. A selective run
+  splits as on Linux, up to these two parts, and one with no package to
+  archive has none (`test-os-build` then runs everything itself). They extract it
   into the checkout, so every path compiled into a test binary
   (`CARGO_BIN_EXE_*`, the helpers beside it) is where the build left it.
   A build-only `main` push runs `test-os-build` the usual way, compiling
@@ -857,8 +857,8 @@ test step excludes it (`--exclude bookclerk-plugin-e2e` on the full suite).
   every workerd-runtime guest. Shared host runtime changes add the
   `runtime_smoke` guests (native Rust, workerd TS, workerd Python).
 - **Combination.** Full wins over subsets, subsets are unioned, and
-  prerequisites add nothing. Platform guests (`sqlite`, `local`, `embedder`) are always
-  installed and checked.
+  prerequisites add nothing. Platform guests (`sqlite`, `local`,
+  `embedder`, `media_download`, `metadata_files`) are always installed and checked.
 
 An embedded SDK change marks `bookclerk-workerd` affected *through the
 embed*, so it selects the workerd-runtime subset, not the full
@@ -1535,8 +1535,9 @@ The Docker image job builds `packaging/docker/Dockerfile` and runs
 `packaging/docker/smoke.sh`, which boots the image twice on one fresh
 `/config` volume:
 
-1. The first boot must install the bundled `sqlite`, `local` and `embedder` plugins
-   and load the database guest under the default isolation.
+1. The first boot must install the bundled `sqlite`, `local`, `embedder`,
+   `media_download` and `metadata_files` plugins and load the database guest
+   under the default isolation.
 2. The second must reinstall nothing.
 3. The image must not override `BOOKCLERK_PLUGIN_ISOLATION` or
    `BOOKCLERK_MEDIA_ISOLATION`.

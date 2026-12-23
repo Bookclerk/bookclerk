@@ -5,7 +5,7 @@
 # network access, with BOOKCLERK_FILES_DIR pointing at an empty template dir.
 #
 #   1. bookclerk-demo-seed adds Sam, his books, wishlist and offline branch,
-#      and approves and deploys the storefronts and media_download. It also
+#      and approves and deploys the storefronts. It also
 #      adds the visitor's Owner account (public password, no ticket or
 #      session).
 #   2. bookclerkd runs until it has replayed the seed's events, downloaded

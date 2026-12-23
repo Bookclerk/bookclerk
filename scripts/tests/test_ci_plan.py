@@ -1224,8 +1224,8 @@ class CoverageCommandTests(unittest.TestCase):
         self.assertIn("crates/bookclerk-plugins/optional/metadata-audnexus", dirs)
         self.assertIn("crates/bookclerk-plugins/optional/integration-audiobookshelf", dirs)
         self.assertTrue(execute._declares_database(REPO / "crates/bookclerk-plugins/optional/integration-audiobookshelf"))
-        self.assertFalse(execute._declares_database(REPO / "crates/bookclerk-plugins/optional/media-download"))
-        self.assertIn("crates/bookclerk-plugins/optional/metadata-files", dirs)
+        self.assertFalse(execute._declares_database(REPO / "crates/bookclerk-plugins/platform/media-download"))
+        self.assertIn("crates/bookclerk-plugins/platform/metadata-files", dirs)
         self.assertIn("crates/bookclerk-plugins/optional/source-libro", dirs)
         self.assertTrue(execute._declares_database(REPO / "crates/bookclerk-plugins/optional/source-libro"))
         self.assertNotIn("crates/bookclerk-plugins/optional/source-audible", dirs)
@@ -2422,9 +2422,43 @@ class RunnerLayoutTests(unittest.TestCase):
                 self.assertEqual(main[main.index("--partition") + 1], f"count:{k}/{TEST_PARTS}")
                 self.assertEqual([a for a in main if a not in ("--partition", f"count:{k}/{TEST_PARTS}")], whole[0])
                 self.assertEqual(argv[1:], whole[1:] if k == 1 else [])
-        # The OS suite keeps one leg per OS for a selective run.
-        legs = json.loads(job_outputs(dict(artifact(wide), linux_only=False))["os_test_matrix"])
-        self.assertTrue(all(leg["parts"] == 1 for leg in legs), legs)
+
+    def test_large_selective_tests_split_on_every_os(self) -> None:
+        """The Windows and macOS legs split a large selective run too, up to each runner's own parts."""
+        art = artifact(plan("crates/bookclerk-library/src/lib.rs", index=SOURCE_INDEX))
+        outputs = (("os_test_matrix", execute.OS_TEST_PARTS), ("os_archive_matrix", execute.OS_ARCHIVE_PARTS))
+        for estimated in range(1, TEST_PARTS + 1):
+            art["execution"]["checks"]["rust_test"]["params"]["parts"] = estimated
+            out = job_outputs(dict(art, linux_only=False))
+            for key, runners in outputs:
+                with self.subTest(output=key, estimated=estimated):
+                    want = [
+                        {"os": runner, "part": n, "parts": min(most, estimated)}
+                        for runner, most in runners
+                        for n in range(1, min(most, estimated) + 1)
+                    ]
+                    self.assertEqual(json.loads(out[key]), want)
+                    # Every planned leg's job accepts its part and runs that share.
+                    for leg in want:
+                        split = f"{leg['part']}/{leg['parts']}"
+                        env = {execute.OS_SUITE_ENV: "1", "CI_TEST_PART": split}
+                        if key == "os_archive_matrix":
+                            env[execute.TEST_ARCHIVE_ENV] = "run"
+                        with mock.patch.dict(os.environ, env):
+                            main = next(c.argv for k, c in planned_commands(art, "rust_test", CTX) if "nextest" in c.argv)
+                        self.assertEqual(f"count:{split}" in main, leg["parts"] > 1)
+        # A split no leg plans is refused: it would leave tests nobody runs.
+        for env in (
+            {execute.OS_SUITE_ENV: "1", "CI_TEST_PART": "1/2"},
+            {execute.OS_SUITE_ENV: "1", "CI_TEST_PART": "1/3", execute.TEST_ARCHIVE_ENV: "run"},
+            {"CI_TEST_PART": "1/2"},
+        ):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env), self.assertRaisesRegex(ExecError, "part"):
+                planned_commands(art, "rust_test", CTX)
+        # A build-only main push only compiles, so it keeps one Windows leg.
+        out = job_outputs(dict(art, linux_only=False, build_only=True))
+        self.assertEqual([leg["parts"] for leg in json.loads(out["os_test_matrix"])], [1])
+        self.assertEqual(json.loads(out["os_archive_matrix"]), [])
 
     def test_selective_parts_follow_the_estimate(self) -> None:
         self.assertEqual(selective_test_parts(0), 1)
@@ -2886,8 +2920,8 @@ class RunnerLayoutTests(unittest.TestCase):
                 self.assertEqual(expected_jobs(art)["test-os-shared"], not build_only)
         self.assertEqual(job_outputs(self.ready_artifact("Cargo.lock", linux_only=False))["job_windows_cluster"], "true")
 
-    def test_a_selective_shared_test_build_runs_one_part(self) -> None:
-        """A run testing only some packages archives them and runs them in one part, as `test-os` does."""
+    def test_a_small_selective_shared_test_build_runs_one_part(self) -> None:
+        """A run testing few packages archives them and runs them in one part, as `test-os` does."""
         art = self.ready_artifact("crates/bookclerk-cli/src/main.rs", linux_only=False)
         self.assertFalse(execute.plan_from_dict(art["execution"]).params("rust_test").get("workspace"))
         out = job_outputs(art)
