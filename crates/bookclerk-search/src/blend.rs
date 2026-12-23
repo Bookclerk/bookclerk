@@ -68,11 +68,11 @@ pub struct WordRanking {
 ///
 /// A work both sides found gets both scores. One that only the words found
 /// is kept when it holds every word, or enough of them
-/// ([`WORDS_FLOOR`]). When no work holds every word, a work's word score
+/// (`WORDS_FLOOR`). When no work holds every word, a work's word score
 /// counts for the share of the query it holds: a stray word a description
 /// has in common with a title says little. One that only the meaning found is kept when it passes
 /// the query's conditions and, beside works that hold every word, stands out
-/// clearly ([`MEANING_FLOOR_BESIDE_WORDS`]). Ties are in work id order, so
+/// clearly (`MEANING_FLOOR_BESIDE_WORDS`). Ties are in work id order, so
 /// two pages of one search agree.
 ///
 /// # Arguments

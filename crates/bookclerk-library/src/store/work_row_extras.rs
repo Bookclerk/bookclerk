@@ -200,14 +200,14 @@ impl LibraryStore {
                 .is_some_and(|marked| marked.map_or(undated, |marked| marked >= heard_at));
             marked || reported_finish.get(work_id).is_some_and(|at| *at >= heard_at)
         };
-        // Oldest first, so the newest of a work's rows settles its place.
+        // Oldest first, so the newest of a work's rows settles its place. A
+        // report without a time counts from when it arrived, as above.
         let mut reported = reported;
-        reported.sort_by(|a, b| {
-            (&a.last_listened_at, &a.updated_at, a.id).cmp(&(
-                &b.last_listened_at,
-                &b.updated_at,
-                b.id,
-            ))
+        reported.sort_by_cached_key(|row| {
+            (
+                parse_dt(row.last_listened_at.as_ref().unwrap_or(&row.updated_at)),
+                row.id,
+            )
         });
         for row in reported {
             let heard = row.is_finished != 0

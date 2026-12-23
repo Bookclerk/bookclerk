@@ -2596,6 +2596,33 @@ async fn listening_filters_and_places_follow_every_player_under(profile: Profile
     assert!(!places.contains_key(piranesi), "{profile:?}");
     assert!(store.work_listening(ben, &ids).await.unwrap().is_empty());
 
+    // A report without a time counts from when it arrived, so an older one
+    // from another account does not take its place.
+    let identity = store
+        .ensure_local_portal_identity(ben, Some("Ben"))
+        .await
+        .unwrap();
+    for (account, seconds, last_listened_at) in [
+        ("ben", 300.0, None),
+        (
+            "ben-old",
+            60.0,
+            Some(chrono::Utc::now() - chrono::Duration::days(1)),
+        ),
+    ] {
+        store
+            .upsert_listening_progress(&NewListeningProgress {
+                identity_id: Some(identity.id),
+                external_user_id: account.into(),
+                last_listened_at,
+                ..heard(piranesi, seconds)
+            })
+            .await
+            .unwrap();
+    }
+    let places = store.work_listening(ben, &ids).await.unwrap();
+    assert_eq!(places[piranesi].position, Some(ms(300_000)), "{profile:?}");
+
     // Marking a title finished by hand ends it wherever it was played, and
     // its older position no longer shows.
     for work in [children, messiah] {
