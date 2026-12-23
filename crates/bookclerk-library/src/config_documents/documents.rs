@@ -225,6 +225,7 @@ impl ConfigActor {
                     && (key.namespace == super::PATRON_SCOPE_NAMESPACE
                         || key.namespace == super::MEMBER_CONTROLS_NAMESPACE
                         || key.namespace == LISTENING_GOAL_NAMESPACE
+                        || key.namespace == super::PATRON_SHARING_NAMESPACE
                         || key.namespace == super::COLLECTIONS_NAMESPACE)
             }
             Self::Administrator { .. } | Self::Member { .. } | Self::Scheduler => false,
@@ -1398,6 +1399,10 @@ pub const MEMBER_CONTROLS_NAMESPACE: &str = "core.member_controls";
 /// Namespace of the library document that holds what the patrons aim to
 /// listen to together in a year.
 pub const LISTENING_GOAL_NAMESPACE: &str = "core.listening_goal";
+
+/// Namespace of the library document that says what patrons may see of each
+/// other.
+pub const PATRON_SHARING_NAMESPACE: &str = "core.patron_sharing";
 
 /// Namespace for node-scoped runtime settings.
 pub const NODE_RUNTIME_NAMESPACE: &str = "node.runtime";

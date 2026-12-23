@@ -84,6 +84,7 @@ mod node_status;
 mod output;
 mod ownership;
 mod patron_links;
+mod patron_sharing;
 use bookclerk_library::config_documents::patron_scope;
 mod pending_joins;
 mod placement;
@@ -356,6 +357,10 @@ pub use patron_scope::{
     AssignedScope, ExplicitContent, PatronScope, PutDefaultScope, PutUserScope, RuleEffect,
     ScopeField, ScopeRule, ScopeVersion, EXPLICIT_FACET_KEY, MAX_SCOPE_JSON_BYTES, MAX_SCOPE_RULES,
     MAX_SCOPE_VALUE_BYTES, PATRON_SCOPE_NAMESPACE,
+};
+pub use patron_sharing::{
+    change_patron_sharing, parse_patron_sharing_patch, patron_sharing, PatchPatronSharing,
+    PatronSharing,
 };
 pub use pending_joins::{
     create_pending_join, finish_pending_join, open_pending_join, purge_expired_pending_joins,

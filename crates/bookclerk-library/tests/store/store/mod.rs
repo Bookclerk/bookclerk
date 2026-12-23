@@ -40,6 +40,8 @@ pub mod follows;
 pub mod library_index;
 /// The library's `listening_stats` module, re-exported with its tests beside it.
 pub mod listening_stats;
+/// The tests of the library's `patron_places` module.
+pub mod patron_places;
 /// The library's `person_records` module, re-exported with its tests beside it.
 pub mod person_records;
 /// The library's `playback` module, re-exported with its tests beside it.

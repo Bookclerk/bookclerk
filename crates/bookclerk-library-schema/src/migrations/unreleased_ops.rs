@@ -198,6 +198,18 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
     )",
     ),
+    // What one patron shows the other patrons of themselves
+    // (`store::patron_places`): `places` is their place in a book both
+    // play. No row means they show it. Hiding is mutual: a patron who hides
+    // sees nobody else's either.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS patron_sharing (
+        user_id INTEGER PRIMARY KEY,
+        places INTEGER NOT NULL DEFAULT 1 CHECK (places IN (0, 1)),
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+    )",
+    ),
     // One Administrator's overrides of the library's default Administrator
     // switches (`control_plane::admin_controls`), set by an Owner or the
     // operator: JSON with only the switches that differ from the default.
@@ -2887,6 +2899,9 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // measured on (normalized, `en`), `''` when the files have one stream
     // or none was chosen: a file with a stream per language has a
     // timeline per language.
+    // `furthest_ms` is the furthest place the person has heard in the
+    // edition, which going back or starting over never lowers, measured in
+    // `furthest_language` on a copy cut like the position's.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS playback_progress (
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -2901,6 +2916,8 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         language TEXT NOT NULL DEFAULT '',
         lead_in_cut_ms INTEGER,
         tail_cut_ms INTEGER,
+        furthest_ms INTEGER NOT NULL DEFAULT 0,
+        furthest_language TEXT NOT NULL DEFAULT '',
         PRIMARY KEY (user_id, edition_id)
     )",
     ),
@@ -2914,7 +2931,9 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // and that the files are still the ones `files_digest` was made from.
     // Closed sessions stay as listening history. `language` is the
     // language the session plays (normalized, `en`) when its files hold a
-    // stream per language, else `''`.
+    // stream per language, else `''`. `run_from_ms` is where the part
+    // being heard without a jump began: the furthest place heard moves only
+    // past a place the person listened up to, not one they skipped to.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS playback_sessions (
         id TEXT PRIMARY KEY NOT NULL,
@@ -2933,7 +2952,8 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         closed_at TEXT,
         language TEXT NOT NULL DEFAULT '',
         lead_in_cut_ms INTEGER,
-        tail_cut_ms INTEGER
+        tail_cut_ms INTEGER,
+        run_from_ms INTEGER NOT NULL DEFAULT 0
     )",
     ),
     MigrationOp::Schema(

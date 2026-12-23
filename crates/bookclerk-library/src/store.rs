@@ -8040,6 +8040,7 @@ test_visible_mod! {
     mod notifications;
     mod overrides;
     mod pacing;
+    mod patron_places;
     mod person_records;
     mod personal_merge;
     mod personal_request;

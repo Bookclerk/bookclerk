@@ -721,6 +721,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "patron_sharing_request"
+path = "fuzz_targets/patron_sharing_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "member_controls_request"
 path = "fuzz_targets/member_controls_request.rs"
 test = false

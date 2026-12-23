@@ -1878,6 +1878,12 @@ impl LibraryStore {
                         target,
                         progress.language.as_deref(),
                     ));
+                    // They listened up to it at the other library.
+                    if let Some(position) = edit.position {
+                        statements.push(super::playback::heard_statement(
+                            user_id, target, position,
+                        ));
+                    }
                     ImportedWrite {
                         statements,
                         landed: ("1 = 1".to_string(), Vec::new()),

@@ -1227,7 +1227,7 @@ Base statements use `CREATE TABLE/INDEX IF NOT EXISTS`. The tables are
 `discover_store_call_hits`, `discover_feeds`, `discover_feed_parts`, `discover_tastes`, `discover_taste_generations`, `discover_taste_parts`, `discover_input_revisions`,
 `discover_taste_axis_choices`, `discover_taste_exclusions`, `discover_taste_settings`, `discover_fetches`,
 `discover_request_queue`, `patron_follows`,
-`playback_progress`, `playback_sessions`, `bookmarks`,
+`playback_progress`, `playback_sessions`, `bookmarks`, `patron_sharing`,
 `player_passwords`, `player_cards`, `player_card_tokens`,
 `user_preferences`, `encrypted_secrets`, `jobs`,
 `job_temp_paths`, `domain_events`, `event_deliveries`,
@@ -1580,10 +1580,15 @@ edition with no listing or holding.
 The built-in player keeps its own rows, each pointing at an edition and
 removed with its user (see [Playback reference](playback.md)):
 `playback_progress` (one row per user and edition: position, the
-language it was measured in, reported runtime and finished flag),
+language it was measured in, the furthest place heard with its own
+language, reported runtime and finished flag),
 `playback_sessions` (one row per stretch of listening, with the language
-it plays, kept as history after it closes) and `bookmarks` (places a
-user marked). A position and a session also hold the timeline cut of the
+it plays and where its unbroken listening began, kept as history after
+it closes), `bookmarks` (places a user marked) and `patron_sharing`
+(whether a user shows the others their place in a book; a user with no row
+does). The library-wide switch for that is the `core.patron_sharing`
+configuration document (see
+[Other patrons' places](playback.md#other-patrons-places)). A position and a session also hold the timeline cut of the
 copy they were measured on (`lead_in_cut_ms`, `tail_cut_ms`), which
 [store sync](stores.md#store-sync) shifts positions by. A new position
 that arrives from a linked library names no cut, so its cut is empty.
