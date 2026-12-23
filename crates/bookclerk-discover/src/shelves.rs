@@ -594,7 +594,7 @@ pub fn build_discover_feed(
 /// stores they have an account with, list price elsewhere, its own store
 /// when no price is known), but for one [`Recommendation::off_taste`],
 /// which only a feed shelf shows, or [`Recommendation::passed_over`],
-/// which the genre shelves leave out too.
+/// which the genre shelves and the similar titles leave out too.
 ///
 /// Headings hold still: the authors, narrator, genres and wishes the last
 /// feed showed (`previous`, its shelf ids) keep their shelves while they
@@ -901,7 +901,7 @@ fn push_similar(builder: &mut FeedBuilder<'_>, disabled_shelves: &[String]) {
         return;
     }
     let items = builder.take_by(
-        |r| has_category(r, "similar_taste"),
+        |r| !r.passed_over && has_category(r, "similar_taste"),
         SeriesRule::CapAuthors,
         |r| r.taste_points,
         Ties::Kept,
@@ -2332,7 +2332,11 @@ mod tests {
             passed_over,
             starter_genre: Some("Fantasy".into()),
             seed_categories: Some("Fantasy".into()),
-            ..rec(title, 2.0, &["finish_series", "genre", "from_store"])
+            ..rec(
+                title,
+                2.0,
+                &["finish_series", "similar_taste", "genre", "from_store"],
+            )
         };
         let recs = vec![found("Drama", true), found("Narration", false)];
         let taste = ShelfTaste {
@@ -2346,7 +2350,12 @@ mod tests {
         };
         let feed = build_discover_feed_with(&recs, &taste, page, &[], &[], &[]);
         assert_eq!(titles(&feed, "finish_series").len(), 2);
-        for id in ["genre:fantasy", "starter_genre:fantasy", "from_audible"] {
+        for id in [
+            "similar_taste",
+            "genre:fantasy",
+            "starter_genre:fantasy",
+            "from_audible",
+        ] {
             assert_eq!(titles(&feed, id), ["Narration"], "{id}");
         }
     }

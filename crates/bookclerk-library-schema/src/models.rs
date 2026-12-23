@@ -636,6 +636,12 @@ pub struct TasteHolder {
     /// rather than another patron's.
     #[serde(default)]
     pub purchased_at: Option<DateTime<Utc>>,
+    /// How this account came by a dramatisation of the work; `None` when
+    /// it holds none ([`TasteTitle::dramatised`] speaks for the library).
+    pub dramatised: Option<HeldAs>,
+    /// How this account came by a recording of the work that is no
+    /// dramatisation; `None` when it holds none.
+    pub narrated: Option<HeldAs>,
 }
 
 /// How the library came by a recording, as evidence of what its people

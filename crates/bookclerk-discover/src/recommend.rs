@@ -128,10 +128,17 @@ pub struct Recommendation {
     pub off_taste: bool,
     /// Whether the card is a dramatisation and the subject passes those
     /// over. It then stays off every shelf an [`Self::off_taste`] card
-    /// stays off, and off the "Because you like" genre shelves.
+    /// stays off, and off the "Because you like" genre shelves and
+    /// "Similar to your books and wishes".
     /// Kept only while a feed is built, not stored or served.
     #[serde(skip)]
     pub passed_over: bool,
+    /// Whether the card is a dramatisation that gives the work's card to a
+    /// narration whatever their scores: the subject passes dramatisations
+    /// over, or holds the card's series as narrated.
+    /// Kept only while a feed is built, not stored or served.
+    #[serde(skip)]
+    pub yields: bool,
     /// How close the card is by meaning to each of the subject's wished
     /// works the ranking was given: `(work id, cosine)`, in the order of
     /// those wishes, for the wishes whose work and the card's text both
@@ -864,12 +871,14 @@ pub(crate) async fn rank_candidates(
     for (c, text) in candidates.into_iter().zip(&candidate_texts) {
         let similar = similarity.boost_of(text, c.work_id.as_deref());
         let share = similarity.person_share_of(text, c.work_id.as_deref());
+        let continues = c
+            .series
+            .as_deref()
+            .is_none_or(|series| !c.is_dramatised || profile.goes_on_dramatised(series));
         let (mut score, mut reasons, mut categories) = score_work_against_taste(
             c.authors.as_deref(),
             c.narrators.as_deref(),
-            c.series
-                .as_deref()
-                .filter(|series| !c.is_dramatised || profile.goes_on_dramatised(series)),
+            c.series.as_deref().filter(|_| continues),
             c.series_index.as_deref(),
             &profile,
             similar,
@@ -924,9 +933,11 @@ pub(crate) async fn rank_candidates(
         rec.taste_axis = similar.and_then(|similar| similar.axis);
         rec.off_taste = off_taste;
         rec.passed_over = passed_over;
+        rec.yields = passed_over || !continues;
         rec.wish_fits = similarity.wish_fits_of(text);
+        // A fit below zero is no liking to scale down: scaled, it would rise.
         for (_, fit) in &mut rec.wish_fits {
-            *fit *= liking;
+            *fit = fit.min(*fit * liking);
         }
         rec.score = score * f64::from(liking);
         rec.reasons = reasons;
@@ -2080,11 +2091,13 @@ fn card_relation(a: &Recommendation, b: &Recommendation) -> CardRelation {
 
 /// Whether `challenger` should own a card instead of `holder`: a wish
 /// always owns its work's card (it names the edition someone asked for);
-/// between two store cards, the higher score does.
+/// between two store cards, one that does not yield does
+/// ([`Recommendation::yields`]), then the higher score.
 fn takes_card_from(challenger: &Recommendation, holder: &Recommendation) -> bool {
     match (challenger.from_request, holder.from_request) {
         (true, false) => true,
         (false, true) => false,
+        _ if challenger.yields != holder.yields => holder.yields,
         _ => challenger.score > holder.score,
     }
 }
@@ -2185,6 +2198,7 @@ fn fold_other_recording(owner: &mut Recommendation, other: Recommendation) {
     // One recording that belongs on the shelves is enough for the work.
     owner.off_taste &= other.off_taste;
     owner.passed_over &= other.passed_over;
+    owner.yields &= other.yields;
     absorb_signals(
         owner,
         other.score,
@@ -3094,6 +3108,37 @@ mod tests {
         }
     }
 
+    /// A dramatisation of a series held as narrated never takes the card
+    /// from the narration of the same book, however it scores: folding the
+    /// two would put it on the narration's series shelf.
+    #[test]
+    fn a_yielding_dramatisation_leaves_the_card_to_the_narration() {
+        let narration = || Recommendation {
+            categories: vec!["finish_series".into()],
+            ..sunlit_listing("audible", "narrated", "x-narrated", 1.0)
+        };
+        let drama = |yields: bool| Recommendation {
+            yields,
+            ..sunlit_listing("graphicaudio", "drama", "x-drama", 9.0)
+        };
+        let card = |cards: [Recommendation; 2]| {
+            let mut map = HashMap::new();
+            for card in cards {
+                upsert_recommendation(&mut map, card);
+            }
+            only_card(map)
+        };
+        for cards in [[narration(), drama(true)], [drama(true), narration()]] {
+            let card = card(cards);
+            assert_eq!(card.candidate_product_id.as_deref(), Some("narrated"));
+            assert!(card.categories.iter().any(|c| c == "finish_series"));
+            assert!(!card.yields);
+        }
+        // One that yields to nothing wins by its score, as any recording.
+        let card = card([narration(), drama(false)]);
+        assert_eq!(card.candidate_product_id.as_deref(), Some("drama"));
+    }
+
     /// A store card for one listing of *The Sunlit Man*, in work
     /// `w-sunlit`, recording `expression`.
     fn sunlit_listing(
@@ -3579,6 +3624,7 @@ mod tests {
         let recs = rank(library).await;
         assert!(finishes(&recs["narrated"]));
         assert!(!finishes(&recs["drama"]), "{:?}", recs["drama"]);
+        assert!(recs["drama"].yields && !recs["narrated"].yields);
         assert!(finishes(&recs["drama-series"]));
         assert!(recs["plain-drama"].score < recs["plain"].score);
         for id in ["plain-drama", "drama", "drama-series"] {
@@ -3601,10 +3647,27 @@ mod tests {
         assert!(!finishes(&rank(both(40)).await["drama-series"]));
         assert!(finishes(&rank(both(1)).await["drama-series"]));
 
+        // An included title says little until someone rates any part of
+        // it; a podcast says nothing.
+        let weight = |edit: &dyn Fn(&mut TasteTitle)| {
+            let mut drama = held(41, "Impact", true);
+            edit(&mut drama);
+            let mut library: Vec<TasteTitle> = (0..40).map(|at| held(at, "Other", false)).collect();
+            library.push(drama);
+            build_taste_scores(&library, &TasteWeights::new(), &[])
+                .dramatisations
+                .weight()
+        };
+        let unplayed = weight(&|_| {});
+        assert!(weight(&|drama| drama.rating_story = Some(4.0)) > unplayed);
+        assert!(weight(&|drama| drama.rating_performance = Some(4.0)) > unplayed);
+        assert!(weight(&|drama| drama.is_podcast = true) < unplayed);
+
         // Too few books to tell: the series rule alone holds.
         let recs = rank(vec![held(1, "Murderbot", false)]).await;
         assert!(!finishes(&recs["drama"]));
         assert!(!recs["plain-drama"].passed_over);
+        assert!(recs["drama"].yields && !recs["plain-drama"].yields);
         assert!((recs["plain-drama"].score - recs["plain"].score).abs() < 1e-9);
     }
 

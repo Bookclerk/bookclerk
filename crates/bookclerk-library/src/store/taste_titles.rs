@@ -216,6 +216,17 @@ impl HoldingRow {
     }
 }
 
+/// What one account holds of a work, over all its listings of it.
+#[derive(Default)]
+struct AccountHolds {
+    /// Its newest purchase of the work, RFC 3339, when known.
+    purchased_at: Option<String>,
+    /// How it came by a dramatisation of the work.
+    dramatised: Option<HeldAs>,
+    /// How it came by another recording of the work.
+    narrated: Option<HeldAs>,
+}
+
 /// One edition's place in the model, read once per edition.
 #[derive(Debug, Clone)]
 struct EditionPlace {
@@ -520,8 +531,8 @@ impl LibraryStore {
 
         // Group held listings by work.
         let mut by_work: BTreeMap<String, Vec<HeldListing>> = BTreeMap::new();
-        // Each work's holders, with each holder's newest purchase of it.
-        let mut holders_of: BTreeMap<String, BTreeMap<(String, String), Option<String>>> =
+        // Each work's holders, with what each holds of it.
+        let mut holders_of: BTreeMap<String, BTreeMap<(String, String), AccountHolds>> =
             BTreeMap::new();
         // How each work's dramatisations, and its other recordings, are held.
         let mut dramatised: BTreeMap<String, HeldAs> = BTreeMap::new();
@@ -531,19 +542,19 @@ impl LibraryStore {
                 continue;
             };
             let rows = held.get(&listing.id).map(Vec::as_slice).unwrap_or_default();
+            // Some stores type a dramatisation as a narration and say what
+            // it is only in its text.
+            let drama = place.dramatised
+                || resolve::labels::names_dramatisation(&listing.title)
+                || listing
+                    .subtitle
+                    .as_deref()
+                    .is_some_and(resolve::labels::names_dramatisation)
+                || listing
+                    .narrators
+                    .as_deref()
+                    .is_some_and(resolve::labels::credits_full_cast);
             if let Some(held_as) = rows.iter().map(HoldingRow::held_as).max() {
-                // Some stores type a dramatisation as a narration and say
-                // what it is only in its text.
-                let drama = place.dramatised
-                    || resolve::labels::names_dramatisation(&listing.title)
-                    || listing
-                        .subtitle
-                        .as_deref()
-                        .is_some_and(resolve::labels::names_dramatisation)
-                    || listing
-                        .narrators
-                        .as_deref()
-                        .is_some_and(resolve::labels::credits_full_cast);
                 let recordings = if drama {
                     &mut dramatised
                 } else {
@@ -556,10 +567,16 @@ impl LibraryStore {
             let holders = holders_of.entry(place.work_id.clone()).or_default();
             for row in rows {
                 if let (Some(plugin_key), Some(account_id)) = (&row.plugin_key, &row.account_id) {
-                    let bought = holders
+                    let holds = holders
                         .entry((plugin_key.clone(), account_id.clone()))
                         .or_default();
-                    *bought = (*bought).clone().max(row.purchased_at.clone());
+                    holds.purchased_at = holds.purchased_at.take().max(row.purchased_at.clone());
+                    let recording = if drama {
+                        &mut holds.dramatised
+                    } else {
+                        &mut holds.narrated
+                    };
+                    *recording = (*recording).max(Some(row.held_as()));
                 }
             }
             by_work
@@ -617,14 +634,16 @@ impl LibraryStore {
                 .remove(&work_id)
                 .unwrap_or_default()
                 .into_iter()
-                .map(|((plugin_key, account_id), bought)| TasteHolder {
+                .map(|((plugin_key, account_id), holds)| TasteHolder {
                     source: sources
                         .get(&(plugin_key.clone(), account_id.clone()))
                         .cloned()
                         .unwrap_or_else(|| plugin_key.clone()),
                     plugin_key,
                     account_id,
-                    purchased_at: bought.as_deref().map(parse_dt),
+                    purchased_at: holds.purchased_at.as_deref().map(parse_dt),
+                    dramatised: holds.dramatised,
+                    narrated: holds.narrated,
                 })
                 .collect();
             let source = holders

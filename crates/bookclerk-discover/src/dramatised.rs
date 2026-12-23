@@ -53,7 +53,11 @@ impl HeldDramatisations {
         if book.is_podcast {
             return;
         }
-        let engaged = listened || book.is_finished || book.rating_overall.is_some();
+        let engaged = listened
+            || book.is_finished
+            || book.rating_overall.is_some()
+            || book.rating_story.is_some()
+            || book.rating_performance.is_some();
         // Which of two held recordings someone played is not known, so
         // playing the book speaks for the narration.
         let worth = |held: Option<HeldAs>, played: bool| match held {

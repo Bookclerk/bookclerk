@@ -1154,6 +1154,12 @@ async fn a_row_says_which_recordings_are_held_and_how_under_every_profile() {
         let of = |titles: &[crate::models::TasteTitle], wanted: &str| {
             let title = titles.iter().find(|title| title.title == wanted);
             let title = title.unwrap_or_else(|| panic!("{name}: no {wanted}"));
+            // The one account holds what the library holds.
+            assert_eq!(
+                (title.holders[0].dramatised, title.holders[0].narrated),
+                (title.dramatised, title.narrated),
+                "{name}: {wanted}"
+            );
             (title.dramatised, title.narrated)
         };
         for (listing, _, dramatised, narrated) in &expected {

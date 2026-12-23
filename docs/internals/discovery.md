@@ -2115,7 +2115,8 @@ its title or subtitle says so ("Dramatized Adaptation", "Audio Drama",
 Held books and candidates are told apart by the same rules.
 
 **What the taste says.** `HeldDramatisations` in `bookclerk-discover`
-counts the taste's books and how many are dramatisations. A book someone
+counts the taste's books and how many are dramatisations. A person's taste
+counts the recordings on their own store accounts, not another patron's. A book someone
 bought, played, finished or rated counts 1. One that only came with a
 membership counts 0.1, since adding it is a click. The share is taken
 with one dramatisation added, so a small library hardly moves it.
@@ -2124,11 +2125,16 @@ with one dramatisation added, so a small library hardly moves it.
 | --- | --- |
 | 10% or more | None: it ranks like any other edition. |
 | Under 10% | Its score, and its points on the similar and wish shelves, are multiplied by a weight that falls evenly from 1 to 0.25 at none. |
-| 5% or less | The taste passes dramatisations over: it is also on no "Because you like", "Popular in" or store shelf, nor among the Top picks (`passed_over` in `recommend.rs`). |
+| 5% or less | The taste passes dramatisations over: it is also on no "Similar to your books and wishes", "Because you like", "Popular in" or store shelf, nor among the Top picks (`passed_over` in `recommend.rs`). |
 
 A dramatisation that goes on with a series held dramatised keeps its full
 score, so **Finish these series** still shows it. One from a series or
 person the subject follows keeps its score and its place on every shelf.
+
+A work has one card. When both its narration and its dramatisation are
+candidates and the taste passes dramatisations over, or its series is held
+as narrated, the narration owns the card whatever the two score
+(`Recommendation::yields`).
 
 ### Languages, ownership and shelves
 
