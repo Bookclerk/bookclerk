@@ -121,7 +121,7 @@ pub struct Recommendation {
     /// Whether only a genre the stores were browsed by brought the card
     /// here, and the subject's taste, measured by meaning, holds nothing
     /// like it; or it is for children, the taste holds next to no
-    /// children's books, and no liked author, series or follow names it. Such a card stays off the "Popular in" and
+    /// children's books, and nobody follows its series or author. Such a card stays off the "Popular in" and
     /// "Picked for you on" shelves; a store's own list still shows it.
     /// Kept only while a feed is built, not stored or served.
     #[serde(skip)]
@@ -899,8 +899,7 @@ pub(crate) async fn rank_candidates(
             push_shelf_category(&mut categories, "follows");
         }
         let off_taste = settled
-            && (off_taste(&c, &categories, share)
-                || (childrens && nothing_personal(&c.origin, &categories)));
+            && (off_taste(&c, &categories, share) || (childrens && !from_a_follow(&c.origin)));
         if c.starter_genre.is_some() {
             push_shelf_category(&mut categories, "starter_genre");
         }
@@ -2803,22 +2802,6 @@ fn off_taste(
         && share.map_or_else(|| only_pool_listed(&c.origin), |share| share <= 0.0)
 }
 
-/// Whether neither a liked author or series nor a follow speaks for a
-/// children's candidate: at most its genres, its narrator and what it is
-/// related to do. Narrators record books for every age, so a liked one says
-/// nothing about it.
-///
-/// # Arguments
-///
-/// * `origin` - How the candidate was found.
-/// * `categories` - The shelf kinds its score has earned so far.
-fn nothing_personal(origin: &str, categories: &[String]) -> bool {
-    !from_a_follow(origin)
-        && categories
-            .iter()
-            .all(|kind| matches!(kind.as_str(), "genre" | "because" | "narrator"))
-}
-
 /// Least share of a taste's books, by weight, that are for children for the
 /// taste to be suggested more of them.
 const CHILDRENS_MIN_SHARE: f64 = 0.1;
@@ -3071,19 +3054,6 @@ mod tests {
         assert!((share(&|_| true).unwrap() - 0.2).abs() < 1e-9);
         assert_eq!(share(&|b| b.categories.as_deref() == Some(both)), Some(0.0));
         assert_eq!(share(&|b| b.categories.is_none()), None, "none known");
-    }
-
-    #[test]
-    fn a_liked_author_or_a_follow_speaks_for_a_childrens_book() {
-        let kinds = |kinds: &[&str]| -> Vec<String> {
-            kinds.iter().map(|kind| (*kind).to_string()).collect()
-        };
-        assert!(nothing_personal(
-            "related to X",
-            &kinds(&["genre", "because", "narrator"])
-        ));
-        assert!(!nothing_personal("related to X", &kinds(&["author"])));
-        assert!(!nothing_personal("you follow Magic Tree House", &[]));
     }
 
     #[test]
@@ -4156,6 +4126,7 @@ mod tests {
         // Close to the taste, and related to a book of it, but for children.
         let mut childrens = browsed("Tree House", "Children's Audiobooks");
         childrens.starter_genre = None;
+        childrens.authors = Some("Liked Author".into());
         childrens.seed_title = Some("Ring of Fire I".into());
         childrens.origin = "audible related to “Ring of Fire I”".into();
         let rows: Vec<(String, Vec<u8>)> = [
@@ -4211,6 +4182,8 @@ mod tests {
                     scores: TasteScores {
                         liked_categories: liked.map(|genre| (genre.to_string(), 500.0)).into(),
                         childrens_share: Some(0.02),
+                        // Not enough to put a children's book on these rows.
+                        liked_authors: HashMap::from([("liked author".to_string(), 9.0)]),
                         ..TasteScores::default()
                     },
                     semantic: Some(semantic),

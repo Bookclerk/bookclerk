@@ -27,7 +27,8 @@ Discover shows rows of suggestions, each with its reason, for example:
   store where it costs you least. When no store has a price for a book
   yet, it sits under the store Discover found it at. Children's books stay
   off this row and **Popular in** unless they are a real part of your library
-  or you like the author or series.
+  or you follow the series or author. A children's series you started still
+  shows on **Finish these series**.
 - **Store lists**: a list a store publishes, such as Chirp's deals, in the
   store's own order (number 1 first) rather than ordered for you.
 

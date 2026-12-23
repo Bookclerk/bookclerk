@@ -2164,9 +2164,11 @@ or store shelf nor among the Top picks, and only a store feed that lists it show
 whose fit is not known yet is off taste only when the
 [pool](#edges-from-the-pool) alone brought it for the genre. A **children's
 title** is off taste, with no fit at all, when children's books are less
-than a tenth of the taste's books by weight (`CHILDRENS_MIN_SHARE`) and no
-liked author, series or follow brings it: one or two children's books in a
-large library form a small interest that every children's book is close to.
+than a tenth of the taste's books by weight (`CHILDRENS_MIN_SHARE`) and the
+person does not follow its series or author: one or two children's books in
+a large library form a small interest that every children's book is close
+to. The rows about a series or an author the person has still show it, so a
+children's series they started stays on **Finish these series**.
 A title is for children when its store files it under the `children`
 audience of the genre vocabulary and under no adult department as well, so
 *The Fellowship of the Ring* is not (`is_for_children`).
