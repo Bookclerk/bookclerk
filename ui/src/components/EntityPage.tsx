@@ -35,7 +35,7 @@ import { useLiveRefresh } from "@/lib/live";
 import { recordingLabel } from "@/lib/recording";
 import { pathForEntity, type EntityRoute } from "@/lib/routes";
 import type { TitleDetail } from "@/lib/titleDetail";
-import { cn, pageWidthClass } from "@/lib/utils";
+import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
 import { useLoad } from "@/lib/hooks";
 
 /** A page as read, by kind. */
@@ -717,7 +717,7 @@ export function EntityPage({
 
   return (
     <div className="flex h-full flex-col">
-      <header className="sticky top-0 z-10 border-b border-ink/10 bg-paper/85 px-3 py-3 backdrop-blur-md sm:px-5">
+      <header className={pageHeaderClass}>
         <div className={cn("flex flex-col gap-3", pageWidthClass)}>
           <AppTopBar nav={nav} onSignOut={onSignOut} />
           <div>

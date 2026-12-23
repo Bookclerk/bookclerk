@@ -83,9 +83,9 @@ export function TraceWaterfall({
                     style={{ paddingLeft: `${Math.min(span.depth, 12) * 0.75}rem` }}
                   >
                     {expanded ? (
-                      <ChevronDown aria-hidden="true" className="h-3 w-3 shrink-0 text-ink/60" />
+                      <ChevronDown aria-hidden="true" className="h-3 w-3 shrink-0 text-ink/70" />
                     ) : (
-                      <ChevronRight aria-hidden="true" className="h-3 w-3 shrink-0 text-ink/60" />
+                      <ChevronRight aria-hidden="true" className="h-3 w-3 shrink-0 text-ink/70" />
                     )}
                     {failed ? (
                       <AlertTriangle

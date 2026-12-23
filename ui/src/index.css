@@ -116,7 +116,7 @@
   --color-ink: #0b3553;
   --color-teal: #3d7f7a;
   /* Teal for text and small labels: AA (4.5:1) on paper and on teal tints. */
-  --color-teal-text: #2f6b66;
+  --color-teal-text: #2a635e;
   --color-brick: #c84a34;
   /* Brick for text and small labels: AA (4.5:1) on paper and on brick tints. */
   --color-brick-text: #a33b28;
@@ -127,9 +127,12 @@
   --color-fold: #e7d3ac;
   --color-paper: #fbf7ee;
   --color-ink-soft: #1a4a6b;
-  --color-card: color-mix(in srgb, white 35%, transparent);
-  --color-card-mid: color-mix(in srgb, white 50%, transparent);
-  --color-card-strong: color-mix(in srgb, white 80%, transparent);
+  /* Flat surfaces on the paper: the bars, a card, a tinted panel inside a
+     card (or a hovered row), and a control. */
+  --color-bar: #fffefa;
+  --color-card: #fffefa;
+  --color-card-mid: #f6f1e4;
+  --color-card-strong: #fffefa;
   /* Modal/drawer overlay — always darkens; not inverted ink. */
   --color-scrim: color-mix(in srgb, #0b3553 40%, transparent);
   --font-display:
@@ -141,29 +144,26 @@
 
 html {
   color-scheme: light;
-  /* Under the body's gradient, and wherever a page runs past the body's
-     100% height (the gradient covers only the first screen): the color
-     the gradient ends on, so a long page has no seam where it stops. */
-  background-color: #f0e6d4;
+  background-color: var(--color-paper);
 }
 
 html.dark {
   color-scheme: dark;
-  background-color: #0d1620;
   --color-ink: #f3e5c6;
   --color-ink-soft: #d4c4a0;
   --color-paper: #121c26;
   --color-parchment: #1a2834;
   --color-fold: #243240;
   --color-teal: #5aa8a2;
-  --color-teal-text: #5aa8a2;
+  --color-teal-text: #7cc4be;
   --color-brick: #e06a52;
-  --color-brick-text: #e06a52;
+  --color-brick-text: #ec8a75;
   /* Ink is cream here, so the deep brick contrasts with it. */
   --color-brick-on-ink: #a33b28;
-  --color-card: color-mix(in srgb, var(--color-ink) 8%, transparent);
-  --color-card-mid: color-mix(in srgb, var(--color-ink) 12%, transparent);
-  --color-card-strong: color-mix(in srgb, var(--color-ink) 18%, var(--color-paper));
+  --color-bar: #182430;
+  --color-card: #1f2d3a;
+  --color-card-mid: #283746;
+  --color-card-strong: #2b3a49;
   --color-scrim: color-mix(in srgb, #000000 72%, transparent);
   --shadow-xl: 0 25px 50px -12px rgb(0 0 0 / 0.82), 0 12px 24px -8px rgb(0 0 0 / 0.7);
 }
@@ -237,18 +237,7 @@ body {
   margin: 0;
   font-family: var(--font-sans);
   color: var(--color-ink);
-  background:
-    radial-gradient(1200px 600px at 10% -10%, #fff9ee 0%, transparent 55%),
-    radial-gradient(900px 500px at 100% 0%, #e8f0ef 0%, transparent 50%),
-    linear-gradient(180deg, var(--color-paper) 0%, #f0e6d4 100%);
-  background-attachment: fixed;
-}
-
-html.dark body {
-  background:
-    radial-gradient(1200px 600px at 10% -10%, #1a2834 0%, transparent 55%),
-    radial-gradient(900px 500px at 100% 0%, #1a3a38 0%, transparent 50%),
-    linear-gradient(180deg, var(--color-paper) 0%, #0d1620 100%);
+  background-color: var(--color-paper);
 }
 
 ::selection {

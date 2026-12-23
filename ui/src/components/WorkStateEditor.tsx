@@ -326,7 +326,7 @@ export function WorkStateEditor({ workId, state, onSaved, postStore }: WorkState
           maxLength={MAX_REVIEW_TEXT_BYTES}
           rows={3}
           disabled={busy}
-          className="w-full rounded-md border border-ink/20 bg-card px-3 py-2 text-sm text-ink placeholder:text-ink/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal/40 disabled:opacity-50"
+          className="w-full rounded-md border border-ink/20 bg-card px-3 py-2 text-sm text-ink placeholder:text-ink/70 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal/40 disabled:opacity-50"
         />
         <div className="flex flex-wrap items-center justify-between gap-2">
           <label className="flex items-center gap-2 text-sm text-ink/70">

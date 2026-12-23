@@ -2,6 +2,7 @@ import { useRef, useState, type FormEvent } from "react";
 import { Link2, RefreshCw, Share2, Unlink } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
+import { PageHeading } from "@/components/PageHeading";
 import { ConnectionPace } from "@/components/ConnectionPace";
 import { ConnectionPersonalSync } from "@/components/ConnectionPersonalSync";
 import { Button } from "@/components/ui/button";
@@ -33,7 +34,7 @@ import {
 } from "@/lib/join";
 import { useLiveRefresh } from "@/lib/live";
 import { activeConnections, connectedLine, signInEnded, type StoreSignIn } from "@/lib/storeSignIn";
-import { cn, pageWidthClass } from "@/lib/utils";
+import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
 import { useKeyChanged, useLoadOn } from "@/lib/hooks";
 
 /**
@@ -334,11 +335,16 @@ export function AccountsPage({
 
   return (
     <div className="flex h-full flex-col">
-      <header className="sticky top-0 z-10 border-b border-ink/10 bg-paper/85 px-3 py-3 backdrop-blur-md sm:px-5">
+      <header className={pageHeaderClass}>
         <div className={pageWidthClass}>
-          <AppTopBar
-            nav={nav}
-            onSignOut={onSignOut}
+          <AppTopBar nav={nav} onSignOut={onSignOut} />
+        </div>
+      </header>
+
+      <div className="min-h-0 flex-1 overflow-auto">
+        <main className={cn("flex w-full flex-col gap-8 px-4 py-6 sm:px-5", pageWidthClass)}>
+          <PageHeading
+            title="Accounts"
             actions={
               <Button
                 variant="secondary"
@@ -349,20 +355,11 @@ export function AccountsPage({
                 Refresh
               </Button>
             }
-          />
-        </div>
-      </header>
-
-      <div className="min-h-0 flex-1 overflow-auto">
-        <main className={cn("flex w-full flex-col gap-8 px-4 py-6 sm:px-5", pageWidthClass)}>
-          <div className="space-y-1">
-            <h1 className="font-display text-2xl font-semibold tracking-tight text-ink">
-              Accounts
-            </h1>
+          >
             <p className="text-sm text-ink/70">
               Link bookstore accounts. Acquired books stay when you revoke.
             </p>
-          </div>
+          </PageHeading>
 
           {error ? (
             <p className="text-sm font-medium text-brick-text" role="alert">

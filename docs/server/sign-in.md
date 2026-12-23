@@ -753,7 +753,7 @@ On `/`, the web app opens the user's **`default_view`**: `discover` (the
 default), `wishlist`, `library` or `accounts`. A deep link such as
 `/library` wins over it, and the header logo goes to the start page.
 
-Change it with **Preferences** in the header, or:
+Change it with **Preferences** in the account menu, or:
 
 ```http
 PATCH /api/preferences
