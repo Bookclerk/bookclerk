@@ -119,7 +119,12 @@ const SOLD: [Sold; 7] = [
 /// Lists every book of [`SOLD`] at the store, and puts those of `held` in
 /// the library, with a shelf of cookery books.
 async fn stock(library: &LibraryStore, held: &[&str]) {
-    for book in &SOLD {
+    stock_of(library, &SOLD, held).await;
+}
+
+/// The same for the books of `listed` alone.
+async fn stock_of(library: &LibraryStore, listed: &[Sold], held: &[&str]) {
+    for book in listed {
         let id = |kind, name: &str| resolve::DraftStoreId {
             kind: Some(kind),
             name: name.into(),
@@ -365,4 +370,69 @@ fn a_long_list_is_sampled_with_the_librarys_own_first() {
         few,
         "a short list keeps its order"
     );
+}
+
+/// Asks for what is like the series `name` until nothing is pending.
+///
+/// # Returns
+///
+/// The first answer and the last.
+async fn asked_until_settled(
+    state: &Arc<AppState>,
+    library: &LibraryStore,
+    name: &str,
+) -> (Value, Value) {
+    let first = series_like(state, library, name).await;
+    let mut last = first.clone();
+    for _ in 0..40 {
+        if last["pending"] == false {
+            return (first, last);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        last = series_like(state, library, name).await;
+    }
+    panic!("still pending: {last}");
+}
+
+/// A series nobody holds a book of has no vector at first: the answer says
+/// more is coming, and a later one lists it.
+#[tokio::test]
+async fn store_books_never_read_are_read_in_the_background() {
+    let files = tempfile::tempdir().unwrap();
+    let model = FakeModel::new();
+    let (state, library) = library(&files, Some(&model)).await;
+    stock_of(&library, &SOLD[..2], &["W1", "W2"]).await;
+    stock_of(&library, &SOLD[4..], &[]).await;
+    embed(&state, &library).await;
+    // Listed since the library was last read.
+    stock_of(&library, &SOLD[2..4], &[]).await;
+    let before = model.texts_embedded();
+
+    let (first, last) = asked_until_settled(&state, &library, "Wings").await;
+    assert_eq!(first["pending"], true, "{first}");
+    assert!(!names(&first).contains(&"Embers"), "{first}");
+    assert!(names(&last).contains(&"Embers"), "{last}");
+    assert!(!names(&last).contains(&"Hulls"), "starships: {last}");
+    let embedded = model.texts_embedded();
+    assert!(embedded > before);
+
+    // What was read is kept: the model is not asked again.
+    let again = series_like(&state, &library, "Wings").await;
+    assert_eq!(names(&again), names(&last));
+    assert_eq!(model.texts_embedded(), embedded);
+}
+
+/// The page itself may be of a series nobody holds a book of.
+#[tokio::test]
+async fn a_page_of_store_books_alone_is_measured_once_they_are_read() {
+    let files = tempfile::tempdir().unwrap();
+    let model = FakeModel::new();
+    let (state, library) = library(&files, Some(&model)).await;
+    stock_of(&library, &SOLD[2..], &["F1", "F2"]).await;
+    embed(&state, &library).await;
+    stock_of(&library, &SOLD[..2], &[]).await;
+    let (first, last) = asked_until_settled(&state, &library, "Wings").await;
+    assert_eq!(first["pending"], true, "{first}");
+    assert!(names(&first).is_empty(), "{first}");
+    assert!(names(&last).contains(&"Embers"), "{last}");
 }

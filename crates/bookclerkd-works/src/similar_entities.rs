@@ -648,13 +648,22 @@ async fn similar(
     Ok((similar, pending))
 }
 
-/// Has the model embed `texts` without waiting for it.
+/// Has the model embed `texts`, which the answer being made does without.
 ///
 /// # Returns
 ///
-/// Whether more may be known shortly.
+/// Whether asking again may list more: the model is still at work, or was
+/// done so soon that this answer missed what it made. `false` when it
+/// made nothing, so a model that fails is not asked for without end.
 async fn in_background(asked: &Asked<'_>, measure: &Measure, texts: Vec<String>) -> bool {
-    embed_texts(asked.state, measure.space.clone(), texts, LEAST_BUDGET).await
+    if texts.is_empty() {
+        return false;
+    }
+    let space = &measure.space;
+    embed_texts(asked.state, space.clone(), texts.clone(), LEAST_BUDGET).await
+        || !text_vectors(asked.state, asked.library, space, texts)
+            .await
+            .is_empty()
 }
 
 /// `measured` as the page lists them, in their order.
