@@ -8072,6 +8072,8 @@ pub mod catalog_listings;
 #[doc(hidden)]
 pub mod event_outbox;
 #[doc(hidden)]
+pub mod genre_listings;
+#[doc(hidden)]
 pub mod holdings;
 #[doc(hidden)]
 pub mod keyset;
