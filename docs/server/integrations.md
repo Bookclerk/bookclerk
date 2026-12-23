@@ -108,7 +108,8 @@ as the sign-in issuer and in shareable invite links:
 - Reports health through `integrations status` and `integrations test`.
 - On `book_acquired`, asks Audiobookshelf to scan the library
   `library_id` names, when `notify_scan_on_acquire` is on. A scan request
-  that fails is retried.
+  that fails is retried. It asks again on `book_acquire_reset`, so a book
+  whose files are gone leaves Audiobookshelf too.
 - Can watch Audiobookshelf users with `pollEvents`, so the host can mint
   claim tickets. See [Watching users](#watching-users).
 - Lets people sign back in with Audiobookshelf credentials

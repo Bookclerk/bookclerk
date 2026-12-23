@@ -93,6 +93,8 @@ and SHA-256 for each platform in
   `target/onnxruntime-<version>/` and checks the digest. Staging,
   `cargo install-platform` and `cargo package-platform` do the same and
   copy it into the plugin's folder, so platform packages carry it.
+  Several commands or tests may download it at once: a copy another one
+  finished is accepted when its digest matches.
 - Upstream publishes no build for Intel macOS. There the plugin is still
   packaged, reports itself unhealthy and serves no model.
 - The library and the plugin need the C++ runtime (`libstdc++` on Linux),

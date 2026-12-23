@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bookclerk_control_plane::{load_library_link_keys, set_library_link_person, LibraryLink};
-use bookclerk_library::{LibraryStore, NewBook, PlaybackMs, PlaybackProgressEdit, UserRole};
+use bookclerk_library::{EditionProgressEdit, LibraryStore, NewBook, PlaybackMs, UserRole};
 use bookclerk_node_client::{HostClient, HostClientConfig, HostClientHandle};
 use tokio::sync::watch;
 
@@ -85,11 +85,11 @@ async fn hold(store: &LibraryStore, account_id: &str) -> String {
 /// Sets `user`'s position in `edition` to `position_ms`.
 async fn listen(store: &LibraryStore, user: i64, edition: &str, position_ms: u64) {
     store
-        .set_playback_progress(
+        .set_edition_progress(
             user,
             edition,
             None,
-            &PlaybackProgressEdit {
+            &EditionProgressEdit {
                 position: Some(PlaybackMs::new(position_ms).unwrap()),
                 duration: None,
                 finished: Some(false),
@@ -102,7 +102,7 @@ async fn listen(store: &LibraryStore, user: i64, edition: &str, position_ms: u64
 /// `user`'s position in `edition`, in milliseconds.
 async fn position(store: &LibraryStore, user: i64, edition: &str) -> Option<u64> {
     store
-        .playback_progress(user, edition)
+        .edition_progress(user, edition)
         .await
         .unwrap()
         .map(|progress| progress.position.get())
