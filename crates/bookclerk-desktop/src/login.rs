@@ -131,15 +131,14 @@ impl LoginStart {
     /// Returns an error when the choice or the system's list cannot be read
     /// or written.
     pub fn apply(&self, entry: &impl StartupEntry, branch: bool) -> anyhow::Result<bool> {
-        let chosen = self.read()?;
         if !branch {
-            if chosen.is_some() {
-                entry.remove()?;
-                self.forget()?;
-            }
+            // Whether or not a choice is kept: files wiped by hand take the
+            // choice with them and leave the entry behind.
+            entry.remove()?;
+            self.forget()?;
             return Ok(false);
         }
-        let on = match chosen {
+        let on = match self.read()? {
             None => true,
             Some(Choice {
                 start_at_sign_in: true,
@@ -192,9 +191,14 @@ impl LoginStart {
             .with_context(|| format!("write {}", self.file.display()))
     }
 
-    /// Forgets the choice.
+    /// Forgets the choice, if there is one.
     fn forget(&self) -> anyhow::Result<()> {
-        std::fs::remove_file(&self.file).with_context(|| format!("remove {}", self.file.display()))
+        match std::fs::remove_file(&self.file) {
+            Err(err) if err.kind() != ErrorKind::NotFound => {
+                Err(err).with_context(|| format!("remove {}", self.file.display()))
+            }
+            Ok(()) | Err(_) => Ok(()),
+        }
     }
 }
 
@@ -261,6 +265,16 @@ mod tests {
         assert!(login.apply(&entry, true).unwrap());
         login.set(&entry, false).unwrap();
         assert!(!login.apply(&entry, true).unwrap());
+        assert!(!entry.on.get());
+    }
+
+    #[test]
+    fn an_entry_left_by_wiped_files_is_removed() {
+        let files = tempfile::tempdir().unwrap();
+        let (login, entry) = (LoginStart::new(files.path()), FakeEntry::default());
+        login.apply(&entry, true).unwrap();
+        std::fs::remove_file(files.path().join(super::CHOICE_FILE)).unwrap();
+        assert!(!login.apply(&entry, false).unwrap());
         assert!(!entry.on.get());
     }
 
