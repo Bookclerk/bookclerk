@@ -955,8 +955,8 @@ async fn a_member_keeps_progress_and_bookmarks_of_their_own() {
         }
     };
     let (progress_before, finished_before) = (
-        events("playback_progress").await,
-        events("playback_finished").await,
+        events("progress_updated").await,
+        events("progress_finished").await,
     );
     let answer = put(
         format!("/api/playback/progress/{first}"),
@@ -965,8 +965,8 @@ async fn a_member_keeps_progress_and_bookmarks_of_their_own() {
     )
     .await;
     assert_eq!(answer.json()["finished_now"], true);
-    assert_eq!(events("playback_progress").await, progress_before + 1);
-    assert_eq!(events("playback_finished").await, finished_before + 1);
+    assert_eq!(events("progress_updated").await, progress_before + 1);
+    assert_eq!(events("progress_finished").await, finished_before + 1);
     let answer = send(
         &world,
         Method::DELETE,
@@ -1187,6 +1187,7 @@ async fn each_language_of_a_file_plays_on_its_own() {
         AudioStream, ChapterClaimWrite, ChapterLanguage, ChapterSource, FileProbe,
     };
     use bookclerk_tags::StreamRole;
+    use sea_orm::ConnectionTrait as _;
     let _dek = crate::auth::tests::process_dek_lock().await;
     bookclerk_media::replace_pool(bookclerk_media::MediaPool::new(
         bookclerk_media::MediaPoolConfig {
@@ -1454,7 +1455,7 @@ async fn each_language_of_a_file_plays_on_its_own() {
     // stream's (English); the Spanish session went unheard, so it stays.
     let stored = world
         .store
-        .playback_progress(world.riley_id, &id)
+        .edition_progress(world.riley_id, &id)
         .await
         .unwrap()
         .unwrap();
@@ -1508,10 +1509,46 @@ async fn each_language_of_a_file_plays_on_its_own() {
         spanish["moved_from"],
         json!({"language": null, "position_ms": 75_000, "mapped": false})
     );
+
+    // Nor is another patron's unlabelled place compared, in any language,
+    // even when the catalog says which one the edition is in.
+    world
+        .store
+        .db()
+        .execute_unprepared("UPDATE expressions SET language = 'en'")
+        .await
+        .unwrap();
+    let sam_id = world
+        .store
+        .get_portal_identity("test", "sam-ext")
+        .await
+        .unwrap()
+        .unwrap()
+        .user_id
+        .unwrap();
+    listened(&world, sam_id, &id, 70_000).await;
+    for language in ["en", "es"] {
+        let uri = format!("/api/library/editions/{id}/patrons?language={language}");
+        let body = get(&world, &uri, Some(riley)).await.json();
+        let place = &body["patrons"][0]["place"];
+        assert_eq!(place["comparable"], false, "{language} {body}");
+        assert_eq!(body["safe_chapters"], Value::Null, "{language}");
+    }
 }
 
 /// Listens as `user` to `edition` up to `position` in one go.
 async fn listened(world: &World, user: i64, edition: &str, position: u64) {
+    listened_in(world, user, edition, position, None).await;
+}
+
+/// [`listened`] to the reading in `language`.
+async fn listened_in(
+    world: &World,
+    user: i64,
+    edition: &str,
+    position: u64,
+    language: Option<&str>,
+) {
     let ms = |ms| bookclerk_library::PlaybackMs::new(ms).unwrap();
     let mut session = world
         .store
@@ -1526,7 +1563,7 @@ async fn listened(world: &World, user: i64, edition: &str, position: u64) {
             files_digest: "digest",
             client_kind: bookclerk_library::PlayerKind::App,
             client_name: "App",
-            language: None,
+            language,
             default_language: None,
             start: Some(ms(0)),
         })
@@ -1559,6 +1596,17 @@ async fn listened(world: &World, user: i64, edition: &str, position: u64) {
 
 /// Gives `edition` chapters starting at `starts`, over ten hours.
 async fn cut(world: &World, edition: &str, starts: &[u64]) {
+    let own = bookclerk_library::ChapterLanguage::Edition;
+    cut_in(world, edition, starts, own).await;
+}
+
+/// [`cut`] for the reading in `language`.
+async fn cut_in(
+    world: &World,
+    edition: &str,
+    starts: &[u64],
+    language: bookclerk_library::ChapterLanguage,
+) {
     let list: Vec<(&str, u64)> = starts.iter().map(|start| ("A spoiler", *start)).collect();
     world
         .store
@@ -1568,12 +1616,76 @@ async fn cut(world: &World, edition: &str, starts: &[u64]) {
                 source: bookclerk_library::ChapterSource::Processed { input: None },
                 list: chapters(&list),
                 runtime_ms: Some(36_000_000),
-                language: bookclerk_library::ChapterLanguage::Edition,
+                language,
             },
         )
         .await
         .unwrap();
     world.store.resolve_edition_chapters(edition).await.unwrap();
+}
+
+/// Where nothing plays here, a place heard in another language is matched
+/// by its chapters, and one whose language cannot be told apart from the
+/// edition's own, or that has no chapters, is not compared.
+#[tokio::test]
+async fn a_place_in_another_language_is_matched_by_chapter_without_a_copy() {
+    use sea_orm::ConnectionTrait as _;
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let world = world().await;
+    let riley = world.riley.as_str();
+    let sam_id = world
+        .store
+        .get_portal_identity("test", "sam-ext")
+        .await
+        .unwrap()
+        .unwrap()
+        .user_id
+        .unwrap();
+    for (asin, language, heard_in, expected) in [
+        // The second Spanish chapter, though the third by English times.
+        ("B0PATRLN01", Some("en"), "es", Some((2, 1_044_444))),
+        // The edition's own language, named by a player elsewhere.
+        ("B0PATRLN02", Some("en"), "en", Some((3, 1_300_000))),
+        // No French chapters.
+        ("B0PATRLN03", Some("en"), "fr", None),
+        // An edition of unknown language.
+        ("B0PATRLN04", None, "es", None),
+    ] {
+        let mut book = NewBook::minimal(asin, "acct", "us", asin);
+        book.length_minutes = Some(600);
+        let saved = world.store.upsert_book(&book).await.unwrap();
+        let id = world
+            .store
+            .edition_of_holding(&saved.holding_id)
+            .await
+            .unwrap()
+            .unwrap();
+        if let Some(language) = language {
+            let sql = format!("UPDATE expressions SET language = '{language}'");
+            world.store.db().execute_unprepared(&sql).await.unwrap();
+        }
+        cut(&world, &id, &[0, 600_000, 1_200_000]).await;
+        cut_in(
+            &world,
+            &id,
+            &[0, 900_000, 1_440_000],
+            bookclerk_library::ChapterLanguage::Other("es".into()),
+        )
+        .await;
+        listened_in(&world, sam_id, &id, 1_300_000, Some(heard_in)).await;
+        let uri = format!("/api/library/editions/{id}/patrons");
+        let body = get(&world, &uri, Some(riley)).await.json();
+        let place = &body["patrons"][0]["place"];
+        let seen = place["comparable"]
+            .as_bool()
+            .unwrap()
+            .then(|| (place["chapter"].clone(), place["position_ms"].clone()));
+        assert_eq!(
+            seen,
+            expected.map(|(chapter, at): (u64, u64)| (json!(chapter), json!(at))),
+            "{asin} {body}"
+        );
+    }
 }
 
 /// Patrons see how far the others are, by chapter across editions, until

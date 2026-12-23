@@ -542,6 +542,41 @@ pub async fn deployed_on_trusted_node(store: &LibraryStore, instance: &str) -> R
     Ok(false)
 }
 
+/// True when `node_id` holds the library database: a shared branch
+/// ([`super::NodeKind::Shared`]), or a node with no `nodes` row, which is a
+/// worker in this process.
+async fn holds_database(store: &LibraryStore, node_id: &str) -> Result<bool> {
+    Ok(
+        crate::entities::nodes::Entity::find_by_id(node_id.to_owned())
+            .one(store.db())
+            .await
+            .map_err(LibraryError::Orm)?
+            .is_none_or(|node| super::NodeKind::parse(&node.kind) == super::NodeKind::Shared),
+    )
+}
+
+/// True when `instance` has a deployment that should run on a node that
+/// holds the library database, whether or not it is up right now.
+///
+/// A job that requires `instance` and runs only where the database is (a
+/// store sync) can be claimed sooner or later only then: a branch with its
+/// own database never claims it. An unparsable id is deployed nowhere.
+///
+/// # Errors
+///
+/// Returns an error when a read fails.
+pub async fn deployed_on_database_node(store: &LibraryStore, instance: &str) -> Result<bool> {
+    let Ok(instance) = PluginInstanceId::parse(instance) else {
+        return Ok(false);
+    };
+    for deployment in list_deployments_for_instance(store, &instance).await? {
+        if deployment.desired.runs() && holds_database(store, &deployment.node_id).await? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// True when `node_id` can run a job that requires `requires`.
 ///
 /// Each instance needs a deployment on the node that should run and an
@@ -631,12 +666,7 @@ pub async fn instance_running_on_database_node(
         if !up {
             continue;
         }
-        let holds_database = crate::entities::nodes::Entity::find_by_id(deployment.node_id.clone())
-            .one(store.db())
-            .await
-            .map_err(LibraryError::Orm)?
-            .is_none_or(|node| super::NodeKind::parse(&node.kind) == super::NodeKind::Shared);
-        if !holds_database {
+        if !holds_database(store, &deployment.node_id).await? {
             continue;
         }
         if super::node_status::load_node_status(store, &deployment.node_id)

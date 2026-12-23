@@ -15,10 +15,10 @@ use super::personal_merge::{
     CopyTimelineCut, LocalPersonal, Observed, PersonalBaseline, PersonalPull, PulledTimes, Ratings,
     Review,
 };
-use super::playback::{reaches_end, PlaybackMs, PlaybackProgressEdit};
+use super::playback::{reaches_end, EditionProgressEdit, PlaybackMs};
 use super::user_title_state::{FieldEdit, UserStateEdit};
 use super::{now_str, parse_dt, LibraryStore};
 use crate::entities::{
-    playback_progress, store_personal_baseline, store_personal_sync, user_reviews, user_title_state,
+    edition_progress, store_personal_baseline, store_personal_sync, user_reviews, user_title_state,
 };
 use crate::error::{LibraryError, Result};

@@ -578,7 +578,7 @@ async fn a_wish_is_for_its_pooled_listing_and_keeps_it() {
             cover_url: None,
         };
         let row = store
-            .create_title_request_for(&wish, Some(&work))
+            .create_title_request_for(&wish, Some(&work), bookclerk_library::ChangeOrigin::Patron)
             .await
             .unwrap();
         let stored = crate::entities::title_requests::Entity::find_by_id(row.id)

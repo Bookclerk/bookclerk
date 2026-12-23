@@ -90,6 +90,18 @@ fn clerk_routes(state: &Arc<AppState>, caller: UserCaller) -> axum::Router {
             post(super::requests::post_clerk_request),
         )
         .route(
+            "/api/config/clerk/stores",
+            get(super::stores::get_clerk_stores),
+        )
+        .route(
+            "/api/config/clerk/stores/sign-in",
+            post(super::stores::post_clerk_store_sign_in),
+        )
+        .route(
+            "/api/config/clerk/stores/password",
+            post(super::stores::post_clerk_store_password),
+        )
+        .route(
             "/api/config/join/window",
             get(crate::library_link::join::get_join_window),
         )
@@ -2175,11 +2187,11 @@ async fn edition_of(store: &LibraryStore, asin: &str) -> String {
 /// Saves `user`'s position in `edition` on `store`.
 async fn listen(store: &LibraryStore, user: i64, edition: &str, position_ms: u64) {
     store
-        .set_playback_progress(
+        .set_edition_progress(
             user,
             edition,
             None,
-            &bookclerk_library::PlaybackProgressEdit {
+            &bookclerk_library::EditionProgressEdit {
                 position: Some(bookclerk_library::PlaybackMs::new(position_ms).unwrap()),
                 duration: None,
                 finished: Some(false),
@@ -2192,7 +2204,7 @@ async fn listen(store: &LibraryStore, user: i64, edition: &str, position_ms: u64
 /// `user`'s position in `edition` on `store`, if any.
 async fn position(store: &LibraryStore, user: i64, edition: &str) -> Option<u64> {
     store
-        .playback_progress(user, edition)
+        .edition_progress(user, edition)
         .await
         .unwrap()
         .map(|progress| progress.position.get())
@@ -2627,4 +2639,254 @@ async fn a_held_step_outlives_an_aborted_reader() {
         done.load(Ordering::SeqCst),
         "the hold ended before the step"
     );
+}
+
+/// A store whose sign-in happens in the browser: it names its provider's
+/// page and waits there until the test ends.
+struct BrowserStore;
+
+#[async_trait::async_trait]
+impl bookclerk_source::ContentSource for BrowserStore {
+    fn id(&self) -> &str {
+        "webstore"
+    }
+
+    fn plugin_key(&self) -> &str {
+        "test:webstore"
+    }
+
+    fn portal_auth_mode(&self) -> bookclerk_source::PortalAuthMode {
+        bookclerk_source::PortalAuthMode::Oauth
+    }
+
+    fn portal_brand(&self) -> bookclerk_source::SourceBrand {
+        bookclerk_source::SourceBrand {
+            id: "webstore",
+            name: "Web store",
+            bg: "#000000",
+            fg: "#ffffff",
+            accent: "#111111",
+            icon_url: "https://example.invalid/icon",
+        }
+    }
+
+    async fn login(
+        &self,
+        _scope: &bookclerk_library::SourceScope,
+        _opts: bookclerk_source::LoginOptions,
+    ) -> bookclerk_source::Result<bookclerk_source::SourceAccount> {
+        Err(bookclerk_source::SourceError::auth("browser sign-in only"))
+    }
+
+    async fn login_with_oauth_progress(
+        &self,
+        _scope: &bookclerk_library::SourceScope,
+        _opts: bookclerk_source::LoginOptions,
+        on_progress: &(dyn Fn(bookclerk_source::OAuthProgress) + Send + Sync),
+    ) -> bookclerk_source::Result<bookclerk_source::SourceAccount> {
+        on_progress(bookclerk_source::OAuthProgress::LoginUrl {
+            url: "https://login.example/start".into(),
+            qr: None,
+            session_id: Some("s".into()),
+        });
+        std::future::pending().await
+    }
+
+    async fn list_accounts(
+        &self,
+        _scope: &bookclerk_library::SourceScope,
+    ) -> bookclerk_source::Result<Vec<bookclerk_source::SourceAccount>> {
+        Ok(Vec::new())
+    }
+
+    async fn scan(
+        &self,
+        _scope: &bookclerk_library::SourceScope,
+        _opts: bookclerk_source::ScanOptions,
+    ) -> bookclerk_source::Result<bookclerk_source::ScanSummary> {
+        Err(bookclerk_source::SourceError::api("not in this test"))
+    }
+
+    async fn fetch_title(
+        &self,
+        _scope: &bookclerk_library::SourceScope,
+        _account_id: &str,
+        _title_id: &str,
+        _opts: &bookclerk_source::FetchOptions,
+    ) -> bookclerk_source::Result<bookclerk_source::SourceFetch> {
+        Err(bookclerk_source::SourceError::api("not in this test"))
+    }
+}
+
+/// A clerk connects its person's store accounts on the library with its
+/// card: a browser sign-in opens on the library's own address, once, and a
+/// password one is sent through; the clerk then lists the account the
+/// library linked to the person.
+#[tokio::test]
+async fn a_card_connects_store_accounts_on_its_library() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let library_files = tempfile::tempdir().unwrap();
+    let (library_state, library_store, origin, member) = library(&library_files).await;
+    {
+        let mut sources = library_state.sources.write().await;
+        sources.register(Arc::new(super::super::store_connect::tests::PasswordStore));
+        sources.register(Arc::new(BrowserStore));
+    }
+    let clerk_files = tempfile::tempdir().unwrap();
+    let (clerk_state, _) = crate::node_api::tests::test_state(&clerk_files).await;
+    let clerk = clerk_routes(&clerk_state, UserCaller::Operator);
+    let sign_in_path = "/api/config/clerk/stores/sign-in";
+    let password_path = "/api/config/clerk/stores/password";
+
+    // No card yet, and a caller who may not use this install's card.
+    let none = Some(json!({ "library_id": "lib-unknown", "store": "webstore", "app": true }));
+    let (status, _, refused) = call(&clerk, "POST", sign_in_path, none.clone()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{refused}");
+    // A password is scrubbed from the clerk's logs before it goes anywhere.
+    let typed = ["attic", "window", "quilt"].join("-");
+    let nowhere =
+        json!({ "library_id": "lib-unknown", "store": "pwstore", "email": "r", "password": typed });
+    let (status, _, _) = call(&clerk, "POST", password_path, Some(nowhere)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(bookclerk_config::contains_registered_secret(&typed));
+    let stranger = clerk_routes(&clerk_state, UserCaller::User { user_id: 9999 });
+    let (status, _, _) = call(&stranger, "POST", sign_in_path, none).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let library_id = sign_in(&clerk, &library_state, &origin, member).await;
+    let list = format!("/api/config/clerk/stores?library_id={library_id}");
+    let (status, _, stores) = call(&clerk, "GET", &list, None).await;
+    assert_eq!(status, StatusCode::OK, "{stores}");
+    assert_eq!(stores["may_connect"], true);
+    assert_eq!(stores["accounts"], json!([]));
+
+    // The browser sign-in: one use, then the store's own page.
+    let start = |store: &str| json!({ "library_id": library_id, "store": store, "app": true });
+    let (status, headers, page) = call(&clerk, "POST", sign_in_path, Some(start("webstore"))).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(headers[axum::http::header::CACHE_CONTROL], "no-store");
+    let path = page["url"]
+        .as_str()
+        .unwrap()
+        .strip_prefix(&origin)
+        .unwrap()
+        .to_owned();
+    assert!(bookclerk_node_proto::is_sign_in_page_path(&path), "{path}");
+    let (_, _, stores) = call(&clerk, "GET", &list, None).await;
+    let open: Vec<&str> = stores["stores"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|store| store["signing_in"] == true)
+        .filter_map(|store| store["id"].as_str())
+        .collect();
+    assert_eq!(open, ["webstore"]);
+
+    // A password store connects through the library.
+    let word = ["pass", "word"].concat();
+    let account = |store: &str, email: &str| json!({ "library_id": library_id, "store": store, "email": email, "password": word });
+    let body = Some(account("pwstore", "riley@example.com"));
+    let (status, _, answer) = call(&clerk, "POST", password_path, body).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+    let (_, _, stores) = call(&clerk, "GET", &list, None).await;
+    assert_eq!(
+        stores["accounts"],
+        json!([{ "store": "pwstore", "account_id": "riley@example.com", "label": null, "active": true }])
+    );
+    let identity = library_store
+        .first_portal_identity_for_user(member)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        library_store
+            .list_account_links(identity.id)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // What this install refuses itself, and what the library refuses.
+    for (path, body, error) in [
+        (sign_in_path, start("not a store"), "invalid_request"),
+        (sign_in_path, start("pwstore"), "store_refused"),
+        (password_path, account("pwstore", " "), "invalid_request"),
+        (password_path, account("webstore", "a"), "store_refused"),
+    ] {
+        let (status, _, answer) = call(&clerk, "POST", path, Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {answer}");
+        assert_eq!(answer["error"], error, "{path}");
+    }
+}
+
+/// The library's clerk store routes take a library card and nothing else:
+/// no credential, a browser session's cookie, an unknown card and a patron
+/// link are all signed out there.
+#[tokio::test]
+async fn the_clerk_store_routes_take_only_a_card() {
+    use axum::http::{header, Request};
+    use tower::ServiceExt;
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let files = tempfile::tempdir().unwrap();
+    let (state, store, _, member) = library(&files).await;
+    let identity = store
+        .ensure_local_portal_identity(member, None)
+        .await
+        .unwrap();
+    let cookie = crate::auth::tests::portal_cookie_for(
+        &store,
+        &identity.provider,
+        &identity.external_user_id,
+    )
+    .await;
+    let peer: SocketAddr = LOOPBACK.0.parse().unwrap();
+    let local: SocketAddr = LOOPBACK.1.parse().unwrap();
+    let app = crate::api::router(Arc::clone(&state), None)
+        .layer(axum::Extension(axum::extract::ConnectInfo(peer)))
+        .layer(axum::Extension(crate::node_api::transport::LocalAddr(
+            local,
+        )));
+    let config = state.config.read().await;
+    let origin = config.integrations.public_origin.clone().unwrap();
+    drop(config);
+    let card = |byte: &str| format!("Bookclerk-Clerk {}", byte.repeat(43));
+    store
+        .insert_clerk_session(
+            &bookclerk_library::hash_token(&"p".repeat(43)),
+            identity.id,
+            chrono::Utc::now() + chrono::Duration::days(1),
+            "branch.example",
+            bookclerk_node_proto::ClerkScope::PersonSync,
+        )
+        .await
+        .unwrap();
+    for (name, value) in [
+        (header::ACCEPT, "application/json".to_owned()),
+        (header::COOKIE, cookie),
+        (header::AUTHORIZATION, card("A")),
+        (header::AUTHORIZATION, card("p")),
+    ] {
+        for (method, path) in [
+            ("GET", bookclerk_node_proto::CLERK_STORES_PATH),
+            ("POST", bookclerk_node_proto::CLERK_STORE_SIGN_IN_PATH),
+            ("POST", bookclerk_node_proto::CLERK_STORE_PASSWORD_PATH),
+        ] {
+            let request = Request::builder()
+                .method(method)
+                .uri(path)
+                .header(header::HOST, "127.0.0.1:8787")
+                .header(header::ORIGIN, &origin)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(name.clone(), value.clone())
+                .body(axum::body::Body::from("{}"))
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::UNAUTHORIZED,
+                "{method} {path} {name}"
+            );
+        }
+    }
 }

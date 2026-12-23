@@ -34,18 +34,22 @@
 //! - **Sign-in time.** A start answer opens the sign-in exactly when it
 //!   is a JSON object with a string `authorize_url` and an unsigned
 //!   `expires_in_secs`, for that many seconds up to an hour.
+//! - **System browser.** An address is handed to the browser exactly when
+//!   it is at most 2048 bytes of visible ASCII with no backslash and parses
+//!   as an `https` URL, or a loopback `http` one, with no user name or
+//!   password; and it is handed over in the parser's normal form.
 //!
 //! Input layout: the first byte holds flags (bit 0: a sign-in is open, bit 1:
 //! a credential is given, bit 2: the `live` caller is labelled `main`,
 //! otherwise its label is the method's text, bit 3: that credential is the
 //! window's cookies rather than an operator token); the rest splits on
 //! `0x00` into the method, the path, the navigation URL (also the `live`
-//! caller's page), the start route's answer body, the credential text, and
+//! caller's page and the address for the system browser), the start route's answer body, the credential text, and
 //! then header lines `name: value`.
 
 use bookclerk_window_policy::{
-    classify_navigation, live_refusal, refusal, rewrite_request_headers, sign_in_ttl, Credential,
-    LiveRefusal, Navigation, Refusal,
+    browser_url, classify_navigation, live_refusal, refusal, rewrite_request_headers, sign_in_ttl,
+    Credential, LiveRefusal, Navigation, Refusal,
 };
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 
@@ -353,6 +357,23 @@ pub fn check(data: &[u8]) -> bool {
         "live for {label:?} on {:?}",
         case.navigation
     );
+
+    // System browser.
+    let raw = case.navigation;
+    let plain = raw.len() <= 2048 && raw.chars().all(|c| ('!'..='~').contains(&c) && c != '\\');
+    let want = parsed
+        .as_ref()
+        .filter(|url| plain && (url.scheme() == "https" || loopback_http(url)))
+        .filter(|url| url.username().is_empty() && url.password().is_none());
+    let opened = browser_url(raw);
+    assert_eq!(
+        opened.as_deref(),
+        want.map(url::Url::as_str),
+        "browser for {raw:?}"
+    );
+    if let Some(opened) = opened {
+        assert!(opened.starts_with("https://") || opened.starts_with("http://"));
+    }
 
     // Sign-in time.
     let ttl = sign_in_ttl(case.start_body);

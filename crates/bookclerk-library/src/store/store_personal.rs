@@ -19,8 +19,9 @@ use crate::models::ReadingShelf;
 use bookclerk_node_proto::PersonKind;
 
 use super::person_records::person_change;
+use super::personal_events::ChangeOrigin;
 use super::playback::{FinishedBy, ProgressWrite, PositionCut, 
-    progress_statements, reaches_end, PlaybackMs, PlaybackProgressEdit, ProgressStatements,
+    progress_statements, reaches_end, PlaybackMs, EditionProgressEdit, ProgressStatements, ProgressEvent,
 };
 use super::user_title_state::{
     title_state_edit_statements_at, FieldEdit, FieldTimes, UserStateEdit,
@@ -28,7 +29,7 @@ use super::user_title_state::{
 use super::write_batches::WriteBatches;
 use super::{now_str, parse_dt, LibraryStore};
 use crate::entities::{
-    edition_copies, edition_identifiers, editions, expressions, playback_progress,
+    edition_copies, edition_identifiers, edition_progress, editions, expressions,
     store_personal_baseline, store_personal_sync, user_reviews, user_title_state, work_identifiers,
 };
 use crate::error::{LibraryError, Result};
@@ -111,7 +112,7 @@ pub struct PersonalTitle {
 /// came from; `None` where the patron had no row.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LocalStamps {
-    /// The patron's `playback_progress` row for the edition.
+    /// The patron's `edition_progress` row for the edition.
     pub progress: Option<String>,
     /// The patron's `user_title_state` row for the work.
     pub state: Option<String>,
@@ -534,7 +535,7 @@ impl LibraryStore {
                     "WITH w AS (\
                      SELECT work_id FROM user_title_state WHERE user_id = ? \
                      UNION SELECT work_id FROM user_reviews WHERE user_id = ? \
-                     UNION SELECT x.work_id AS work_id FROM playback_progress g \
+                     UNION SELECT x.work_id AS work_id FROM edition_progress g \
                      JOIN editions e ON e.id = g.edition_id \
                      JOIN expressions x ON x.id = e.expression_id WHERE g.user_id = ? \
                      UNION SELECT x.work_id AS work_id FROM holdings h \
@@ -673,14 +674,14 @@ impl LibraryStore {
         .await?;
         let edition_ids: Vec<String> = editions.iter().map(|e| e.id.clone()).collect();
         let played: HashMap<String, String> =
-            super::library_model::find_chunked_by::<_, playback_progress::Entity, _>(
+            super::library_model::find_chunked_by::<_, edition_progress::Entity, _>(
                 self,
                 &edition_ids,
                 1,
                 |part| {
-                    playback_progress::Entity::find()
-                        .filter(playback_progress::Column::UserId.eq(user_id))
-                        .filter(playback_progress::Column::EditionId.is_in(part.iter().cloned()))
+                    edition_progress::Entity::find()
+                        .filter(edition_progress::Column::UserId.eq(user_id))
+                        .filter(edition_progress::Column::EditionId.is_in(part.iter().cloned()))
                 },
             )
             .await?
@@ -827,15 +828,15 @@ impl LibraryStore {
             works.dedup();
             works
         };
-        let progress: HashMap<String, playback_progress::Model> =
-            super::library_model::find_chunked_by::<_, playback_progress::Entity, _>(
+        let progress: HashMap<String, edition_progress::Model> =
+            super::library_model::find_chunked_by::<_, edition_progress::Entity, _>(
                 self,
                 &editions,
                 1,
                 |part| {
-                    playback_progress::Entity::find()
-                        .filter(playback_progress::Column::UserId.eq(user_id))
-                        .filter(playback_progress::Column::EditionId.is_in(part.iter().cloned()))
+                    edition_progress::Entity::find()
+                        .filter(edition_progress::Column::UserId.eq(user_id))
+                        .filter(edition_progress::Column::EditionId.is_in(part.iter().cloned()))
                 },
             )
             .await?
@@ -1098,6 +1099,13 @@ impl LibraryStore {
     /// row `title` was read from: a patron's change that landed while the
     /// store was being read wins, and that field merges again next run.
     ///
+    /// # Arguments
+    ///
+    /// * `user_id` - The patron.
+    /// * `plugin_key` - The store's plugin, the origin of the events.
+    /// * `title` - The title as it was read before the sync.
+    /// * `pull` - The values the store holds.
+    ///
     /// # Returns
     ///
     /// The fields that were written.
@@ -1108,10 +1116,13 @@ impl LibraryStore {
     pub async fn apply_personal_pull(
         &self,
         user_id: i64,
+        plugin_key: &str,
         title: &PersonalTitle,
         pull: &PersonalPull,
     ) -> Result<PulledFields> {
         let mut written = PulledFields::default();
+        let before = self.personal_state(user_id, &title.work_id).await?;
+        let origin = ChangeOrigin::Store(plugin_key);
         if let Some(position) = pull.position.and_then(PlaybackMs::new) {
             let now = now_str();
             // Position only: no work is passed, so a pull to the end of the
@@ -1130,7 +1141,7 @@ impl LibraryStore {
                 user_id,
                 &title.edition_id,
                 None,
-                &PlaybackProgressEdit {
+                &EditionProgressEdit {
                     position: Some(position),
                     duration: None,
                     finished: (!at_end).then_some(false),
@@ -1146,7 +1157,7 @@ impl LibraryStore {
             // The store names it the last place heard, and does not say how
             // the patron got there, so it counts as heard.
             let stored = self
-                .playback_progress(user_id, &title.edition_id)
+                .edition_progress(user_id, &title.edition_id)
                 .await?;
             let place = super::playback::HeardPlace {
                 user_id,
@@ -1163,7 +1174,7 @@ impl LibraryStore {
                 &now,
             ));
             let key = RowKey {
-                table: "playback_progress",
+                table: "edition_progress",
                 column: "edition_id",
                 user_id,
                 id: &title.edition_id,
@@ -1172,6 +1183,18 @@ impl LibraryStore {
                 .run_unchanged(&key, title.stamps.progress.as_deref(), &now, statements)
                 .await?
                 .is_some();
+            if written.position {
+                if let Some(progress) = self.edition_progress(user_id, &title.edition_id).await? {
+                    self.publish_progress_event(
+                        ProgressEvent::Updated,
+                        &progress,
+                        Some(&title.work_id),
+                        None,
+                        origin,
+                    )
+                    .await;
+                }
+            }
         }
         if pull.finished.is_some()
             || pull.ratings.is_some()
@@ -1276,6 +1299,8 @@ impl LibraryStore {
                 .await?
                 .is_some();
         }
+        self.publish_personal_changes(user_id, &title.work_id, &before, origin)
+            .await;
         Ok(written)
     }
 
@@ -1509,6 +1534,7 @@ impl LibraryStore {
         edit: &UserStateEdit,
         review: Option<(Option<&Review>, Option<bool>)>,
     ) -> Result<Option<crate::models::UserTitleState>> {
+        let before = self.personal_state(user_id, work_id).await?;
         let now = now_str();
         let (mut statements, bump) =
             title_state_edit_statements_at(user_id, work_id, edit, &now, None);
@@ -1541,6 +1567,8 @@ impl LibraryStore {
         if let Some(bump) = bump {
             self.record_browse_change(&reply, bump, work_id);
         }
+        self.publish_personal_changes(user_id, work_id, &before, ChangeOrigin::Patron)
+            .await;
         self.user_title_state(user_id, work_id).await
     }
 
@@ -1569,6 +1597,7 @@ impl LibraryStore {
         review: Option<&Review>,
         post_to_store: Option<bool>,
     ) -> Result<()> {
+        let before = self.personal_state(user_id, work_id).await?;
         let now = now_str();
         let mut statements =
             review_statements(user_id, work_id, review, post_to_store, &now, &now);
@@ -1576,6 +1605,8 @@ impl LibraryStore {
         let operation_id = format!("user-review-{}", uuid::Uuid::new_v4());
         self.execute_host_batch(batch::request(&operation_id, statements))
             .await?;
+        self.publish_personal_changes(user_id, work_id, &before, ChangeOrigin::Patron)
+            .await;
         Ok(())
     }
 }

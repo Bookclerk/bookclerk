@@ -324,9 +324,12 @@ export async function authenticateUser(ctx, username, password) {
         external.accessToken = user.accessToken;
     return external;
 }
+/** The events that change which files the server's library folder holds. */
+const RESCAN_EVENTS = new Set(["book_acquired", "book_acquire_reset"]);
 /**
- * Handles one delivered event: after `book_acquired`, asks the server to
- * rescan the configured library.
+ * Handles one delivered event: asks the server to rescan the configured
+ * library when a book's files arrived (`book_acquired`) or went away
+ * (`book_acquire_reset`).
  *
  * Other event types, a turned-off `notify_scan_on_acquire` and an unset
  * `library_id` acknowledge the event without a request.
@@ -337,7 +340,7 @@ export async function authenticateUser(ctx, username, password) {
  *   misconfigured or the scan request failed.
  */
 export async function onEvent(ctx, eventType) {
-    if (eventType !== "book_acquired" || !ctx.settings.notifyScanOnAcquire)
+    if (!RESCAN_EVENTS.has(eventType) || !ctx.settings.notifyScanOnAcquire)
         return { kind: "ack" };
     if (ctx.settings.libraryId === null) {
         console.warn("Audiobookshelf scan skipped: the `library_id` setting is unset");

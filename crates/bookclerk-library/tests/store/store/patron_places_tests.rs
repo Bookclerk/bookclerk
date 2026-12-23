@@ -6,9 +6,9 @@ use crate::store::LibraryStore;
 use crate::store_support::{changed_topics, live_revisions, LiveTopic};
 use crate::test_support::{sqlite::memory, Profile};
 use crate::{
-    CopyTimelineCut, FurthestHeard, NewBook, NewPlaybackSession, OfflineListening, PatronShare,
-    PlaybackMs, PlaybackProgressEdit, PlaybackSession, PlaybackSync, PlayedCopy, PlayerKind,
-    PositionCopy, Telling, UserBookFields,
+    CopyTimelineCut, EditionProgressEdit, FurthestHeard, NewBook, NewPlaybackSession,
+    OfflineListening, PatronShare, PlaybackMs, PlaybackSession, PlaybackSync, PlayedCopy,
+    PlayerKind, PositionCopy, Telling, UserBookFields,
 };
 
 /// `ms` milliseconds on a timeline.
@@ -155,7 +155,7 @@ async fn the_furthest_place_rises_with_listening_and_never_falls_under_every_pro
             "{name}"
         );
         let stored = store
-            .playback_progress(user, &edition)
+            .edition_progress(user, &edition)
             .await
             .unwrap()
             .unwrap();
@@ -166,10 +166,7 @@ async fn the_furthest_place_rises_with_listening_and_never_falls_under_every_pro
             "{name}"
         );
         // Forgetting the place forgets how far they were.
-        store
-            .delete_playback_progress(user, &edition)
-            .await
-            .unwrap();
+        store.delete_edition_progress(user, &edition).await.unwrap();
         assert_eq!(furthest(&store, user, &edition, None).await, 0, "{name}");
     }
 }
@@ -214,11 +211,11 @@ async fn only_listening_that_could_lead_there_moves_the_furthest_place_under_eve
             (100_000, Some(60_000), 500_000),
         ] {
             store
-                .store_playback_progress(
+                .store_edition_progress(
                     user,
                     &edition,
                     Some(&work),
-                    &PlaybackProgressEdit {
+                    &EditionProgressEdit {
                         position: Some(ms(position)),
                         duration: Some(ms(36_000_000)),
                         finished: None,
@@ -237,6 +234,98 @@ async fn only_listening_that_could_lead_there_moves_the_furthest_place_under_eve
                 "{name} {position} {listened:?}"
             );
         }
+    }
+}
+
+/// A place heard without a connection is on the copy the position before it
+/// was measured on, or on the stored copy when there was none, so it is the
+/// same place on a copy trimmed differently.
+#[tokio::test]
+async fn a_place_heard_offline_keeps_its_copys_cut_under_every_profile() {
+    let trimmed = CopyTimelineCut {
+        lead_in_ms: 10_000,
+        tail_ms: 5_000,
+    };
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let kit = memory(profile).await;
+        let store = kit.store();
+        let (edition, work) = title(store, "B0FURTHER5").await;
+        super::super::store_personal::tests::store_copy(
+            store,
+            &edition,
+            "d",
+            "A/a.m4b",
+            Some(trimmed),
+        )
+        .await;
+        let on = PlayedCopy {
+            destination: "d",
+            key: None,
+        };
+        let edit = |position| EditionProgressEdit {
+            position: Some(ms(position)),
+            duration: None,
+            finished: None,
+        };
+        // With no position yet, with one on the trimmed copy, with one on a
+        // copy nobody can name, and heard on a copy nobody can name.
+        for (before, copy, expected) in [
+            (None, PositionCopy::AsStored, Some(trimmed)),
+            (
+                Some(PositionCopy::On(on)),
+                PositionCopy::AsStored,
+                Some(trimmed),
+            ),
+            (Some(PositionCopy::Unknown), PositionCopy::AsStored, None),
+            (Some(PositionCopy::On(on)), PositionCopy::Unknown, None),
+        ] {
+            let user = member(store, "Riley").await;
+            if let Some(before) = before {
+                store
+                    .store_edition_progress(user, &edition, None, &edit(90_000), before, None)
+                    .await
+                    .unwrap();
+            }
+            let heard = OfflineListening {
+                at: chrono::Utc::now(),
+                listened: ms(200_000),
+            };
+            store
+                .store_edition_progress(
+                    user,
+                    &edition,
+                    Some(&work),
+                    &edit(200_000),
+                    copy,
+                    Some(heard),
+                )
+                .await
+                .unwrap();
+            let places = store.furthest_heard(user, &edition).await.unwrap();
+            assert_eq!(places.len(), 1, "{name}");
+            assert_eq!(places[0].cut, expected, "{name} {before:?} {copy:?}");
+            let whole = places[0].on_copy(Some(CopyTimelineCut::default()));
+            let lead_in = expected.map_or(0, |cut| cut.lead_in_ms);
+            assert_eq!(whole, ms(200_000 + lead_in), "{name} {before:?}");
+        }
+        // The row's own position given again keeps the row's cut.
+        let user = member(store, "Quinn").await;
+        let heard = OfflineListening {
+            at: chrono::Utc::now(),
+            listened: ms(200_000),
+        };
+        for (copy, heard) in [
+            (PositionCopy::On(on), None),
+            (PositionCopy::Unknown, Some(heard)),
+        ] {
+            store
+                .store_edition_progress(user, &edition, None, &edit(200_000), copy, heard)
+                .await
+                .unwrap();
+        }
+        let places = store.furthest_heard(user, &edition).await.unwrap();
+        assert_eq!(places[0].cut, Some(trimmed), "{name}");
     }
 }
 

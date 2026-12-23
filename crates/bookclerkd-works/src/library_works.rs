@@ -1886,14 +1886,6 @@ pub(crate) async fn put_work_state(
             Json(ErrorMessage::new("the state could not be written")),
         )
     })?;
-    // A store account linked to the caller hears of the change once the
-    // edits settle (`docs/adr/store-personal-state.md`).
-    crate::personal_sync::queue_personal_sync(
-        &state,
-        user_id,
-        &id,
-        crate::personal_sync::SyncReason::Edit,
-    );
     let json = state_json(Some(stored), stored_review).ok_or_else(|| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,

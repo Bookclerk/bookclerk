@@ -206,7 +206,7 @@ pub(crate) async fn user_wire(
 ) -> PlayerResult<User> {
     const ROUTE: &str = "player user";
     let (progress, _) = library
-        .list_playback_progress(user.id, true, None, MAX_USER_PROGRESS)
+        .list_edition_progress(user.id, true, None, MAX_USER_PROGRESS)
         .await
         .map_err(|err| PlayerError::failed(ROUTE, &err))?;
     let bookmarks = library

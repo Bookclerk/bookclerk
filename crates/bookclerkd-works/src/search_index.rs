@@ -585,7 +585,7 @@ mod tests {
             "an acquire changes nothing the index holds"
         );
         assert!(parse_change(&event("edition_linked", "{}")).is_err());
-        assert!(parse_change(&event("wishlist_changed", "{}")).is_err());
+        assert!(parse_change(&event("wishlist_added", "{}")).is_err());
     }
 
     #[test]

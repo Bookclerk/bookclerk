@@ -9361,6 +9361,7 @@ mod tests {
                     value: format!("{}/next", params.target),
                 }],
                 body: [params.method.as_bytes(), b" ", params.body.as_slice()].concat(),
+                finished: params.method == "POST",
             })
         }
     }
@@ -9392,6 +9393,7 @@ mod tests {
                 assert_eq!(answer.status, 302);
                 assert_eq!(answer.headers[0].value, "/sign-in/abc/ap/next");
                 assert_eq!(answer.body, b"POST email=a");
+                assert!(answer.finished, "the sign-in is over");
 
                 let err = client
                     .login_request(SignInRequest {

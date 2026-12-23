@@ -18,7 +18,7 @@ use super::playback::PlaybackMs;
 use super::LibraryStore;
 use crate::entities::{
     editions, expressions, library_work_facets, library_work_rows, playback_furthest,
-    playback_progress,
+    edition_progress,
     playback_sessions, series, series_entries, user_title_state,
 };
 use crate::error::{LibraryError, Result};
@@ -444,7 +444,7 @@ impl LibraryStore {
         since: DateTime<Utc>,
     ) -> Result<Vec<FurthestPlace>> {
         use playback_furthest::Column as F;
-        use playback_progress::Column as P;
+        use edition_progress::Column as P;
         let mut furthest: BTreeMap<(i64, String), playback_furthest::Model> = BTreeMap::new();
         for part in users.chunks(in_chunk(self, 8)) {
             let rows = read_paged(
@@ -467,9 +467,9 @@ impl LibraryStore {
         }
         let editions: BTreeSet<&String> = furthest.keys().map(|(_, edition)| edition).collect();
         let editions: Vec<String> = editions.into_iter().cloned().collect();
-        let progress: BTreeMap<(i64, String), playback_progress::Model> =
+        let progress: BTreeMap<(i64, String), edition_progress::Model> =
             find_chunked_paged(self, &editions, &[P::EditionId, P::UserId], |chunk| {
-                playback_progress::Entity::find()
+                edition_progress::Entity::find()
                     .filter(P::EditionId.is_in(chunk.iter().cloned()))
             })
             .await?

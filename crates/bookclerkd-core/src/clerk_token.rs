@@ -15,8 +15,10 @@
 //!    puts the header back, so the group's auth layer and its handlers
 //!    resolve the session through [`clerk_token_from_headers`].
 //!
-//! Every other route sees a request with no credential and refuses it as
-//! signed out.
+//! Routes that take nothing but a card read the held token themselves: the
+//! clerk socket, the sign-out, and the store sign-in routes behind
+//! [`admit_store_card`]. Every other route sees a request with no
+//! credential and refuses it as signed out.
 
 use std::sync::Arc;
 
@@ -136,6 +138,81 @@ pub async fn admit_clerk_token(
         Err(_) => tracing::warn!("a held library card could not be put back"),
     }
     next.run(Request::from_parts(parts, body)).await
+}
+
+/// Admits a library card, and nothing else, in front of the routes a clerk
+/// starts its person's store sign-ins with
+/// ([`bookclerk_integrations::clerk_store_routes`]): after the node API
+/// transport policy, the held card is resolved as the clerk socket does
+/// ([`crate::auth::resolve_card`]) and the person it is for travels on as a
+/// [`bookclerk_integrations::CardIdentity`]. Cookies and other credentials
+/// are dropped, and a patron link is not a card here.
+///
+/// # Arguments
+///
+/// * `state` - Shared daemon state.
+/// * `req` - The request, routed to one of those routes.
+/// * `next` - The handler.
+///
+/// # Returns
+///
+/// The handler's response, the transport refusal (404
+/// `node_api_unmounted`, 403 `transport_insecure`), 401 `unauthorized`
+/// without a live card, 403 `mfa_enrollment_required`, or 503
+/// `session_check_unavailable`.
+#[doc(hidden)]
+pub async fn admit_store_card(
+    State(state): State<Arc<AppState>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    use crate::auth::{portal_lookup_from_headers, CardLookup, PortalLookup};
+    use axum::response::IntoResponse;
+    let unauthorized = || {
+        let body = axum::Json(crate::http_error::ErrorMessage::new("unauthorized"));
+        (axum::http::StatusCode::UNAUTHORIZED, body).into_response()
+    };
+    let (mut parts, body) = req.into_parts();
+    if let Err(refused) = crate::node_api::check_transport(&state, &mut parts, "clerk_stores").await
+    {
+        return refused;
+    }
+    let Some(held) = parts.extensions.get::<HeldClerkToken>().cloned() else {
+        return unauthorized();
+    };
+    let path = parts.uri.path().to_owned();
+    let library = state.library_snapshot().await;
+    match crate::auth::resolve_card_in(&state, &library, held.token(), &path).await {
+        CardLookup::Person(_, bookclerk_node_proto::ClerkScope::Member) => {}
+        CardLookup::Person(_, bookclerk_node_proto::ClerkScope::PersonSync)
+        | CardLookup::SignedOut => return unauthorized(),
+        CardLookup::Unavailable => return crate::auth::session_check_unavailable(),
+        CardLookup::Refused(denied) => return denied,
+    }
+    // The card's own identity, so the accounts are the ones the browser
+    // session that approved the card sees on the library.
+    let Ok(mut value) = HeaderValue::from_str(&format!("{CLERK_AUTH_SCHEME} {}", held.token()))
+    else {
+        return unauthorized();
+    };
+    value.set_sensitive(true);
+    let mut card = HeaderMap::new();
+    card.insert(header::AUTHORIZATION, value);
+    let identity = match portal_lookup_from_headers(&library, &card).await {
+        PortalLookup::SignedIn(identity) => identity,
+        PortalLookup::SignedOut => return unauthorized(),
+        PortalLookup::Unavailable => return crate::auth::session_check_unavailable(),
+    };
+    parts.headers.remove(header::COOKIE);
+    parts.headers.remove(header::AUTHORIZATION);
+    parts
+        .extensions
+        .insert(bookclerk_integrations::CardIdentity(identity.id));
+    let mut response = next.run(Request::from_parts(parts, body)).await;
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 /// The refusal of a library card that failed the transport policy, in the
