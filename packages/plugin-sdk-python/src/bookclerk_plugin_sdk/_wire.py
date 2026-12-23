@@ -3152,6 +3152,8 @@ def _write_scan_book(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
         s.set_text(14, v["description"])
     s.set_u16(9, _ord(A.SCAN_ENTITLEMENTS, v["entitlement"], "ScanEntitlement"))
     s.set_u16(10, _ord(A.HOLDING_ACCESSS, v["access"], "HoldingAccess"))
+    if v.get("coverUrl") is not None:
+        s.set_text(15, v["coverUrl"])
 
 
 def _read_scan_book(s: _StructReader, caps: _CapTable) -> Any:
@@ -3198,15 +3200,18 @@ def _read_scan_book(s: _StructReader, caps: _CapTable) -> Any:
     description = s.get_text(14)
     if not (description == ""):
         out["description"] = description
+    cover_url = s.get_text(15)
+    if not (cover_url == ""):
+        out["coverUrl"] = cover_url
     return out
 
 
-_scan_book_codec = _Codec(3, 15, _write_scan_book, _read_scan_book)
-"""Wire codec for ``ScanBook`` (3 data words, 15 pointers)."""
+_scan_book_codec = _Codec(3, 16, _write_scan_book, _read_scan_book)
+"""Wire codec for ``ScanBook`` (3 data words, 16 pointers)."""
 
 
 def _write_scan_page(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
-    items = s.init_struct_list(0, len(v["books"]), 3, 15)
+    items = s.init_struct_list(0, len(v["books"]), 3, 16)
     for item, elem in zip(items, v["books"], strict=True):
         _scan_book_codec.write(item, elem, caps)
     s.set_text_list(1, v["removed"])
@@ -3220,7 +3225,7 @@ def _write_scan_page(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
 
 def _read_scan_page(s: _StructReader, caps: _CapTable) -> Any:
     out: dict[str, Any] = {
-        "books": [_scan_book_codec.read(item, caps) for item in s.get_struct_list(0, 3, 15)],
+        "books": [_scan_book_codec.read(item, caps) for item in s.get_struct_list(0, 3, 16)],
         "removed": s.get_text_list(1),
         "nextCursor": s.get_text(2),
         "syncToken": s.get_text(3),

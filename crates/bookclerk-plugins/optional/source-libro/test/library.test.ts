@@ -260,6 +260,7 @@ test("a library page becomes scan rows, hidden titles left out", async () => {
   assert.equal(row.seriesEntries[0]?.position, "1");
   assert.equal(row.publisher, "Indie Press");
   assert.equal(row.subtitle, "A Tale");
+  assert.equal(row.coverUrl, "https://cdn.example/cover.jpg");
   // Flat genres as one-piece labels, blanks dropped.
   assert.deepEqual(row.genres, [{ path: [{ name: "Fiction" }] }]);
   assert.deepEqual(

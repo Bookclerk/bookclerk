@@ -10,8 +10,8 @@
 //!
 //! 1. [`text`] turns a text into the model's token ids with the whole
 //!    vocabulary (`bookclerk-sentencepiece`).
-//! 2. [`model`] looks each token's table rows up in the row packs on disk
-//!    (`bookclerk-model-pack`) and spells a token whose row is missing with
+//! 2. [`model`] reads each token's table rows from the row packs on disk
+//!    ([`rows`], `bookclerk-model-pack`) and spells a token whose row is missing with
 //!    smaller pieces.
 //! 3. [`engine`] runs the cut ONNX graph on those rows with the pinned ONNX
 //!    Runtime shared library that sits beside the plugin's executable.
@@ -22,6 +22,7 @@
 pub mod engine;
 pub mod model;
 pub mod plugin;
+pub mod rows;
 pub mod text;
 
 /// Plugin id advertised in `describe()`; models are named `@embedder/<model id>`.
