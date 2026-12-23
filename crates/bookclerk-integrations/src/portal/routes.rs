@@ -1,5 +1,7 @@
 //! Axum routes for portal claim / account linking (`/api/portal`).
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -61,7 +63,28 @@ pub struct PortalState {
     /// Runs when a store sign-in ends, connected or not; the daemon tells
     /// the open pages and scans a connected account.
     pub on_sign_in_end: SignInEndHook,
+    /// Says where the request being answered can have a sign-in opened.
+    pub sign_in_browser: SignInBrowserHook,
 }
+
+/// Where the person who starts a sign-in has a browser that can open it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignInBrowser {
+    /// The request came from a browser already on the library's address.
+    Here,
+    /// The request came from the desktop app's window, which shows no
+    /// store's page: the system browser opens it on this origin, such as
+    /// `http://localhost:8787`.
+    System(String),
+    /// The request came from the desktop app's window, and the app serves
+    /// no address on this computer for a browser to open.
+    Unreachable,
+}
+
+/// See [`PortalState::sign_in_browser`]. It runs inside the request it
+/// answers for.
+pub type SignInBrowserHook =
+    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = SignInBrowser> + Send>> + Send + Sync>;
 
 /// See [`PortalState::image_src`].
 pub type ImageSrc = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
@@ -741,7 +764,8 @@ async fn sign_in_with_password(
 /// Starts interactive OAuth for an OAuth storefront and returns the browser login URL.
 ///
 /// Once the person finishes in the browser, the account is linked to them
-/// and a scan of it is queued.
+/// and a scan of it is queued. The desktop app's window gets an address on
+/// this computer to open in the system browser.
 #[utoipa::path(
     operation_id = "portal_source_oauth_start",
     post,
@@ -763,6 +787,7 @@ async fn sign_in_with_password(
             ("not_signed_in" = (summary = "No portal session cookie.", value = json!({"error": "not signed in"}))),
             ("session_expired" = (summary = "The cookie names a session that is gone.", value = json!({"error": "session expired"}))),
         )),
+        (status = 503, description = "The desktop app's window asked, and the app serves no address on this computer for the browser to open.", body = PortalErrorBody, example = json!({"error": "your browser can't open the sign-in yet, because this app isn't reachable at localhost; another program may be using its address. Try again in a moment"})),
     ),
 )]
 async fn source_oauth_start(
@@ -771,9 +796,26 @@ async fn source_oauth_start(
     Path(id): Path<String>,
 ) -> Result<Json<OAuthStartUrl>, PortalError> {
     let identity = require_identity(&state, &headers).await?;
-    let url = start_browser_sign_in(&state, identity.id, &id, StartedFrom::Browser).await?;
+    let url = match (state.sign_in_browser)().await {
+        SignInBrowser::Here => {
+            start_browser_sign_in(&state, identity.id, &id, StartedFrom::Browser, None).await?
+        }
+        SignInBrowser::System(origin) => {
+            let url =
+                start_browser_sign_in(&state, identity.id, &id, StartedFrom::App, Some(&origin))
+                    .await?;
+            // A one-use path, as for a clerk: the address is about to stand
+            // on the browser's command line.
+            format!("{origin}{}", state.sign_ins.hand_off(url))
+        }
+        SignInBrowser::Unreachable => return Err(PortalError::unavailable(NO_LOCAL_ADDRESS)),
+    };
     Ok(Json(OAuthStartUrl { url }))
 }
+
+/// What the desktop app says when no browser could open its sign-in page.
+const NO_LOCAL_ADDRESS: &str = "your browser can't open the sign-in yet, because this app \
+     isn't reachable at localhost; another program may be using its address. Try again in a moment";
 
 /// Starts a browser sign-in to a storefront for `identity_id`.
 ///
@@ -783,6 +825,8 @@ async fn source_oauth_start(
 /// * `identity_id` - The portal identity that gets the account.
 /// * `id` - The storefront's plugin id or alias.
 /// * `from` - Where the person started it.
+/// * `local_origin` - The origin the browser opens it on when the library
+///   has no public one, if known.
 ///
 /// # Returns
 ///
@@ -799,6 +843,7 @@ pub(super) async fn start_browser_sign_in(
     identity_id: i64,
     id: &str,
     from: StartedFrom,
+    local_origin: Option<&str>,
 ) -> Result<String, PortalError> {
     require_may_connect(state, identity_id).await?;
     let source = find_source(state, id)
@@ -816,7 +861,7 @@ pub(super) async fn start_browser_sign_in(
             return Err(PortalError::bad("this source has no sign-in"));
         }
     }
-    start_source_oauth_session(state, source, identity_id, from).await
+    start_source_oauth_session(state, source, identity_id, from, local_origin).await
 }
 
 /// Legacy `POST /libro/login` alias that forwards to the Libro password-login handler.
@@ -868,6 +913,7 @@ async fn libro_login_legacy(
             ("not_signed_in" = (summary = "No portal session cookie.", value = json!({"error": "not signed in"}))),
             ("session_expired" = (summary = "The cookie names a session that is gone.", value = json!({"error": "session expired"}))),
         )),
+        (status = 503, description = "The desktop app's window asked, and the app serves no address on this computer for the browser to open.", body = PortalErrorBody, example = json!({"error": "your browser can't open the sign-in yet, because this app isn't reachable at localhost; another program may be using its address. Try again in a moment"})),
     ),
 )]
 #[deprecated(note = "legacy alias; call the `/sources/{id}/...` route instead")]
@@ -892,6 +938,7 @@ async fn start_source_oauth_session(
     source: Arc<dyn ContentSource>,
     identity_id: i64,
     from: StartedFrom,
+    local_origin: Option<&str>,
 ) -> Result<String, PortalError> {
     use bookclerk_source::{LoginOptions, OAuthProgress};
     use tokio::sync::mpsc;
@@ -903,6 +950,7 @@ async fn start_source_oauth_session(
         .await
         .integrations
         .effective_public_origin()
+        .or(local_origin)
         .map(|origin| origin.trim_end_matches('/').to_string());
     let (token, route) = state.sign_ins.open(
         Arc::clone(&source),
@@ -2009,7 +2057,9 @@ pub struct SourceConnected {
 /// JSON body of an OAuth start: the browser login URL to open.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct OAuthStartUrl {
-    /// The store's login page, bound to this sign-in.
+    /// The store's login page, bound to this sign-in. Started from the
+    /// desktop app's window, it is an address on this computer for the
+    /// system browser that works once, within two minutes.
     #[schema(
         example = "https://www.amazon.com/ap/signin?openid.ns=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0&…"
     )]

@@ -22,6 +22,7 @@ use super::{
     portal_spa_router, ConnectedAccount, PortalState, MAX_PACE_BODY_BYTES, SESSION_COOKIE,
 };
 use crate::portal::sign_in::StartedFrom;
+use crate::portal::SignInBrowser;
 use crate::registry::IntegrationRegistry;
 use crate::tickets::session_for_identity;
 
@@ -244,6 +245,7 @@ async fn harness_state(
             let ends = Arc::clone(&ends);
             Arc::new(move |end| ends.lock().unwrap().push(end))
         },
+        sign_in_browser: Arc::new(|| Box::pin(async { SignInBrowser::Here })),
     };
     (state, library, format!("{SESSION_COOKIE}={session}"), ends)
 }
@@ -1329,6 +1331,48 @@ async fn browser_sign_in_pages_are_served_by_token() {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     panic!("the sign-in path still answers after the sign-in ended");
+}
+
+/// A sign-in the desktop app's window starts opens in the system browser: the
+/// answer is a one-use address on the app's localhost origin that leads on to
+/// the sign-in, whose last page has the way back to the app. While the app
+/// serves no such address, nothing is started.
+#[tokio::test]
+async fn the_desktop_window_s_sign_in_opens_on_its_localhost_address() {
+    let stub: Arc<dyn ContentSource> = Arc::new(SignInStub {
+        finish: Arc::new(tokio::sync::Notify::new()),
+        seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+    });
+    let (mut state, _library, cookie, _) = harness_state(vec![stub]).await;
+    let start = "/sources/audible/oauth/start";
+
+    state.sign_in_browser = Arc::new(|| Box::pin(async { SignInBrowser::Unreachable }));
+    let app = portal_spa_router(state.clone());
+    let (status, _, body) = call(&app, "POST", start, Some(&cookie), None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    let (_, _, body) = call(&app, "GET", "/connections", Some(&cookie), None).await;
+    assert_eq!(body["signing_in"], json!([]));
+
+    state.sign_in_browser =
+        Arc::new(|| Box::pin(async { SignInBrowser::System("http://localhost:8787".into()) }));
+    let app = portal_spa_router(state);
+    let (status, _, body) = call(&app, "POST", start, Some(&cookie), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let opened = body["url"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("http://localhost:8787")
+        .expect("the app's own address")
+        .to_string();
+    let (status, headers, _) = sign_in_page(&app, "GET", &opened, None).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let page = headers[header::LOCATION].to_str().unwrap().to_string();
+    assert_ne!(page, opened);
+    let (status, _, _) = sign_in_page(&app, "GET", &opened, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "the address works once");
+    let (status, _, body) = sign_in_page(&app, "GET", &format!("{page}/done"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("href=\"bookclerk://open\""), "{body}");
 }
 
 /// A second try at a store replaces the first in the list of open sign-ins,

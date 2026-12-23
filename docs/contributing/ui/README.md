@@ -87,7 +87,10 @@ web app in a Tauri window. The window itself never uses a port.
 - A request on the port is an ordinary browser's: it gets none of the
   window's credentials below. Code that treats the window differently asks
   `bookclerkd_core::embedded::in_window()`, which is true only inside a
-  request the window made.
+  request the window made. A store sign-in is one: started in the window, it
+  answers a one-use address on the port for the system browser
+  ([ADR](../../adr/store-sign-in-from-apps.md)), or `503` while the port
+  isn't served on localhost.
 - When no address is free, that is logged and they are tried again. An address beyond this
   computer with operator auth off is refused. The window works either way.
 

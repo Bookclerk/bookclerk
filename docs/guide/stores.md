@@ -23,11 +23,12 @@ Each person connects their own store accounts, on the **Accounts** page.
    done. Bookclerk then reads the list of books you own there, and they
    show up in the library shortly after.
 
+In the desktop app, the Audible sign-in opens in your browser. When it is
+done, choose **Back to Bookclerk** to return to the app.
+
 If this computer is a clerk (it signed in to a library with a library
 card), **Accounts** shows **Stores on** *library* instead. **Connect** works
-the same way there: the library keeps the account and gets your books. For
-Audible, the sign-in opens in your browser. When it is done, choose **Back
-to Bookclerk** to return to the app.
+the same way there: the library keeps the account and gets your books.
 
 If a store is missing from Accounts, the operator has not turned it on yet.
 See [Turn on your stores](getting-started.md#4-turn-on-your-stores).

@@ -168,7 +168,7 @@ async fn clerk_store_sign_in(
     } else {
         StartedFrom::Browser
     };
-    let url = start_browser_sign_in(&state, identity_id, &body.store, from).await?;
+    let url = start_browser_sign_in(&state, identity_id, &body.store, from, None).await?;
     Ok(Json(ClerkSignInPage {
         path: state.sign_ins.hand_off(url),
     }))

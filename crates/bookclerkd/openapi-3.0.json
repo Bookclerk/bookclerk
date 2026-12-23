@@ -65734,7 +65734,7 @@
           "Accounts"
         ],
         "summary": "Starts interactive OAuth for an OAuth storefront and returns the browser login URL.",
-        "description": "Once the person finishes in the browser, the account is linked to them\nand a scan of it is queued.",
+        "description": "Once the person finishes in the browser, the account is linked to them\nand a scan of it is queued. The desktop app's window gets an address on\nthis computer to open in the system browser.",
         "operationId": "portal_source_oauth_start",
         "parameters": [
           {
@@ -65839,6 +65839,19 @@
                 },
                 "example": {
                   "error": "this library's administrator hasn't allowed you to connect store accounts here"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The desktop app's window asked, and the app serves no address on this computer for the browser to open.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "your browser can't open the sign-in yet, because this app isn't reachable at localhost; another program may be using its address. Try again in a moment"
                 }
               }
             }
@@ -66105,6 +66118,19 @@
                 },
                 "example": {
                   "error": "this library's administrator hasn't allowed you to connect store accounts here"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The desktop app's window asked, and the app serves no address on this computer for the browser to open.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "your browser can't open the sign-in yet, because this app isn't reachable at localhost; another program may be using its address. Try again in a moment"
                 }
               }
             }
@@ -80754,7 +80780,7 @@
         "properties": {
           "url": {
             "type": "string",
-            "description": "The store's login page, bound to this sign-in.",
+            "description": "The store's login page, bound to this sign-in. Started from the\ndesktop app's window, it is an address on this computer for the\nsystem browser that works once, within two minutes.",
             "example": "https://www.amazon.com/ap/signin?openid.ns=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0&…"
           }
         }

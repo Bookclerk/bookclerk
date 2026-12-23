@@ -52,11 +52,12 @@ We considered three ways for an app to sign in to a store:
    (ordinal 3) marks the answer that ends the browser's part. The library
    then shows its own last page instead of the plugin's, because only the
    library knows where the person came from.
-
-A desktop app with a library of its own (a branch, for instance) will use
-the same sign-in on its own localhost address and come back the same way.
-That needs the app to run its server, so it follows in a later change; until
-then such an app connects stores only from a browser on another install.
+6. **A desktop app that is a branch uses its own localhost address.** It
+   [runs its server](install-setup.md), so its window opens the sign-in at
+   `http://localhost:<port>`, on a path that works once as in point 3, and
+   comes back as in point 4. While the app serves no localhost address
+   (another program holds the port, or `daemon.listen` leaves localhost
+   out), the window says so and starts nothing.
 
 ## Consequences
 

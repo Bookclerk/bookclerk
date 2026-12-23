@@ -33,7 +33,9 @@ import {
   fetchBranchSharing,
   type BranchLinkView,
 } from "@/lib/join";
+import { isDesktopWindow } from "@/lib/desktop";
 import { useLiveRefresh } from "@/lib/live";
+import { openInBrowser } from "@/lib/openInBrowser";
 import { activeConnections, connectedLine, signInEnded, type StoreSignIn } from "@/lib/storeSignIn";
 import { cn, pageWidthClass } from "@/lib/utils";
 import { useKeyChanged, useLoadOn } from "@/lib/hooks";
@@ -54,8 +56,11 @@ function libraryName(link: BranchLinkView): string {
 
 /** A sign-in this page opened in another tab. */
 interface PageSignIn extends StoreSignIn {
-  /** The store's sign-in page, for the link beside it. */
-  url: string;
+  /**
+   * The store's sign-in page, for the link beside it, or `null` in the
+   * desktop window, whose page works once and opened in the system browser.
+   */
+  url: string | null;
 }
 
 /**
@@ -269,13 +274,14 @@ export function AccountsPage({
       setSignIn({
         sourceId: source.id,
         name: source.name,
-        url: res.url,
+        url: isDesktopWindow() ? null : res.url,
         before: activeConnections(list.connections, source.id),
         startedAt: reads.current.started,
       });
       setOpenSource(null);
-      window.open(res.url, "_blank", "noopener");
+      await openInBrowser(res.url);
     } catch (err) {
+      setSignIn(null);
       setError(err instanceof Error ? err.message : "OAuth start failed");
     } finally {
       setBusy(false);
@@ -488,16 +494,22 @@ export function AccountsPage({
                         ) : null}
                         {signIn?.sourceId === s.id ? (
                           <p className="mt-2 text-sm text-ink/70" role="status">
-                            Finish signing in in the new tab and this page updates by itself, or{" "}
-                            <a
-                              href={signIn.url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="text-teal-text underline"
-                            >
-                              open {s.name} login
-                            </a>
-                            .
+                            {signIn.url === null ? (
+                              "Finish signing in in your browser and this page updates by itself."
+                            ) : (
+                              <>
+                                Finish signing in in the new tab and this page updates by itself, or{" "}
+                                <a
+                                  href={signIn.url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="text-teal-text underline"
+                                >
+                                  open {s.name} login
+                                </a>
+                                .
+                              </>
+                            )}
                           </p>
                         ) : null}
                       </li>

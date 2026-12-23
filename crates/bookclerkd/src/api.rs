@@ -18,7 +18,7 @@ use bookclerk_config::trace_context::TraceParent;
 use bookclerk_config::{Config, ListenAddrs};
 use bookclerk_control_plane::{AdminControl, ScanRequester};
 use bookclerk_integrations::{
-    clerk_store_routes, portal_spa_routes, PortalState, CLERK_STORES_MOUNT,
+    clerk_store_routes, portal_spa_routes, PortalState, SignInBrowser, CLERK_STORES_MOUNT,
 };
 use bookclerk_library::{
     hash_token, ClaimTicketRecord, JobRecord, JobTrigger, LibraryError, LibraryStore, QueueWisher,
@@ -1718,6 +1718,21 @@ fn on_store_sign_in_end(
     });
 }
 
+/// Where the request being answered can have a store sign-in opened: its
+/// own browser, or for the desktop window the system browser on the address
+/// this app serves on localhost, while it serves one.
+async fn sign_in_browser(state: &AppState) -> SignInBrowser {
+    if !bookclerkd_core::embedded::in_window() {
+        return SignInBrowser::Here;
+    }
+    match state.last_bound_listen.read().await.as_ref() {
+        Some(listen) if listen.loopback_addr().is_some() => {
+            SignInBrowser::System(listen.localhost_origin())
+        }
+        _ => SignInBrowser::Unreachable,
+    }
+}
+
 /// Build the HTTP router (API + optional static UI + SPA portal APIs).
 pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
     // A state a test built without the daemon gets the daemon's hooks here.
@@ -1735,6 +1750,13 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
         on_sign_in_end: {
             let state = Arc::clone(&state);
             Arc::new(move |connected| on_store_sign_in_end(&state, connected))
+        },
+        sign_in_browser: {
+            let state = Arc::clone(&state);
+            Arc::new(move || {
+                let state = Arc::clone(&state);
+                Box::pin(async move { sign_in_browser(&state).await })
+            })
         },
     };
 
