@@ -33,6 +33,7 @@ mod linked;
 mod listening;
 mod metadata_enrich;
 mod passages;
+mod people;
 mod pool;
 mod precompute;
 mod purchase;
@@ -95,6 +96,7 @@ pub use metadata_enrich::{
     METADATA_ENRICH_SOURCE_PREFIX,
 };
 pub use passages::{look_up_due_passages, passage_languages, PassageBatch, PASSAGE_BATCH_WORKS};
+pub use people::{look_up_due_people, PersonBatch, PERSON_BATCH};
 pub use precompute::{
     drop_hidden_seed_shelves, feed_standing, fetch_allocated_subject_candidates,
     fetch_subject_candidates, household_blend_weight, load_subject_taste, rank_subject_feed,

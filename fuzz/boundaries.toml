@@ -869,6 +869,13 @@ input_from = "Administrator, Owner or operator"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.biography_request]
+crate = "bookclerk-library"
+boundary = "The library's own biography of an author or narrator, from PUT /api/contributors/{id}/biography"
+input_from = "Administrator, Owner or operator"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.collections_request]
 crate = "bookclerk-library"
 boundary = "An Administrator's collections for the library, from PUT /api/library/collections and the stored core.collections document"

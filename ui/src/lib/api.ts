@@ -7130,6 +7130,42 @@ export interface Collaborator extends EntityLink {
   works: number;
 }
 
+/** Where a biography or picture came from, for its credit line. */
+export interface PersonCredit {
+  /** Plugin key of the store or metadata provider that gave it. */
+  provider: string;
+  /** Who publishes it, such as `Wikipedia`; absent for a store's own. */
+  name?: string;
+  /** The page it is from; absent for a patron who may not see store links. */
+  url?: string;
+  /** The person to credit for it, such as a photographer. */
+  credit?: string;
+  /** The licence it may be used under, such as `CC-BY-SA-4.0`. */
+  licence?: string;
+}
+
+/** Who an author or narrator is, each part from the first source that has one. */
+export interface PersonAbout {
+  /** The biography; absent when no source has one. */
+  biography?: {
+    /** Plain text; a blank line separates paragraphs. */
+    text: string;
+    /** Where it came from; absent for one this library wrote. */
+    source?: PersonCredit;
+  };
+  /** The picture; absent when no source has one. */
+  picture?: {
+    /** Same-origin path of the picture; see {@link coverSrc}. */
+    image_path: string;
+    /** Where it came from. */
+    source: PersonCredit;
+  };
+  /** True while a lookup queued for this page runs: read it again when jobs change. */
+  filling: boolean;
+  /** True when the caller may write this library's own biography. */
+  editable: boolean;
+}
+
 /** `GET /api/contributors/{id}`. */
 export interface PersonPage {
   /** The person's id (the one it merged into, for a retired id). */
@@ -7140,6 +7176,8 @@ export interface PersonPage {
   role: "author" | "narrator";
   /** What a store says about them. */
   store: EntityStoreText;
+  /** Their biography and picture, with where each came from. */
+  about: PersonAbout;
   /** Their books the library holds, by title. */
   held: WorkSummary[];
   /** The series of their books, by name. */
@@ -7190,6 +7228,8 @@ export interface EntityTile extends EntityLink {
   works: number;
   /** Same-origin path of one of those works' covers. */
   cover_path?: string;
+  /** Same-origin path of the person's picture; absent for a series. */
+  picture_path?: string;
 }
 
 /** One page of a Library browse list. */
@@ -7241,6 +7281,39 @@ export async function fetchPersonPage(
     credentials: "include",
   });
   return parseJson(res);
+}
+
+/**
+ * Writes this library's own biography of an author or narrator, which their
+ * page shows before any other source's.
+ *
+ * @param id - The person's id.
+ * @param text - The biography, as plain text.
+ * @returns Resolves when it is saved.
+ */
+export async function saveBiography(id: string, text: string): Promise<void> {
+  const res = await fetch(`/api/contributors/${encodeURIComponent(id)}/biography`, {
+    method: "PUT",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text }),
+  });
+  if (!res.ok) await parseJson(res);
+}
+
+/**
+ * Removes this library's own biography of an author or narrator, so their
+ * page shows what the stores and metadata sources say again.
+ *
+ * @param id - The person's id.
+ * @returns Resolves when it is gone.
+ */
+export async function removeBiography(id: string): Promise<void> {
+  const res = await fetch(`/api/contributors/${encodeURIComponent(id)}/biography`, {
+    method: "DELETE",
+    credentials: "include",
+  });
+  if (!res.ok) await parseJson(res);
 }
 
 /**

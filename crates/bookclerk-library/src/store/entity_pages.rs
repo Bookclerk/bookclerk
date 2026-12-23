@@ -90,6 +90,11 @@ pub struct EntityStoreText {
     /// description, else the first found at all; `None` when no store id
     /// was listed yet or none was found.
     pub profile: Option<StoreEntityProfile>,
+    /// The store id `profile` was listed under; `None` without one.
+    pub profile_key: Option<StoreEntityKey>,
+    /// The first listed image, by store id, with the id it was listed
+    /// under. It may be another store's than `profile`.
+    pub image: Option<(StoreEntityKey, String)>,
     /// When the oldest of the ids was last listed; `None` when one never
     /// was (or there are no ids).
     pub oldest_fill: Option<DateTime<Utc>>,
@@ -468,7 +473,7 @@ impl LibraryStore {
     }
 
     /// The works of credit targets at each level.
-    async fn works_of_targets(
+    pub(super) async fn works_of_targets(
         &self,
         works: &[String],
         expression_ids: &[String],
@@ -492,6 +497,8 @@ impl LibraryStore {
     /// The stored store text of `keys`.
     async fn entity_store_text(&self, keys: Vec<StoreEntityKey>) -> Result<EntityStoreText> {
         let mut profile: Option<StoreEntityProfile> = None;
+        let mut profile_key: Option<StoreEntityKey> = None;
+        let mut image: Option<(StoreEntityKey, String)> = None;
         let mut oldest: Option<Option<DateTime<Utc>>> = None;
         let mut keys = keys;
         keys.sort();
@@ -526,17 +533,23 @@ impl LibraryStore {
                 page_url: row.page_url,
                 book_count: row.book_count.and_then(|n| u32::try_from(n).ok()),
             };
+            if image.is_none() {
+                image = listed.image_url.clone().map(|url| (key.clone(), url));
+            }
             let better = match &profile {
                 None => true,
                 Some(current) => current.description.is_none() && listed.description.is_some(),
             };
             if better {
                 profile = Some(listed);
+                profile_key = Some(key.clone());
             }
         }
         Ok(EntityStoreText {
             keys,
             profile,
+            profile_key,
+            image,
             oldest_fill: oldest.flatten(),
         })
     }
@@ -1198,7 +1211,7 @@ fn credited_on_held(scope: Option<&WorkScope>) -> Condition {
 
 /// The people credited in `role` on the held works inside `scope`, as a
 /// subquery.
-fn people_of_held(role: PersonRole, scope: Option<&WorkScope>) -> SelectStatement {
+pub(super) fn people_of_held(role: PersonRole, scope: Option<&WorkScope>) -> SelectStatement {
     Query::select()
         .column(credits::Column::ContributorId)
         .from(credits::Entity)

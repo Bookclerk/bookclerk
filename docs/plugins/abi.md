@@ -2265,6 +2265,7 @@ The typed methods on `MetadataProvider` and `MetadataEntrypoint` are:
 | `chapters` | `{ identifiers, marketplace? }` → `MetadataChapters`: `found`, chapters in pre-order with `startMs`, `lengthMs?` and `depth` (0 for top level), `brandIntroMs?`, `brandOutroMs?`, `runtimeMs?`, and `accurate` when the offsets are exact |
 | `editions` | `{ identifiers, mediaKinds }` → `MetadataEditions`: for each identifier you place, one group `{ identifier, workIdentifiers, editions, otherIdentifiers }`, naming the work its edition belongs to (an Open Library work id), the work's other editions of the asked media kinds (empty asks for any) and the identifiers of its other editions. Leave out identifiers you do not know |
 | `passages` | `{ identifiers, languages }` → `MetadataPassages`: free-licensed text about the one work the identifiers name, such as its plot summary, best first. Each passage is `{ kind, language, text, sourceUrl, revision, licence, title }`. Answer `[]` when you know no passage |
+| `person` | `{ name, roles, ids, workIdentifiers, languages }` → `MetadataPerson`: `{ biographies, pictures }` of one author or narrator, best first. Answer two empty lists when you don't know the person |
 
 A `MetadataRecord` carries the same [book record](#book-records) fields as
 a `CatalogHit` (kinds, identifiers, credits, series, language,
@@ -2313,6 +2314,36 @@ The host's `passage_lookup` job calls it for each work and keeps the
 passage it embeds with its title, address, revision and licence (see
 [Plot summaries](../internals/discovery.md#plot-summaries)). As with
 `editions`, there is no manifest flag: `unsupported` is no answer.
+
+`person` answers a biography and a picture the host shows on the
+person's page with their credit. `name` is how the library writes the
+name, and `roles` says whether they are credited as `author`, `narrator`
+or both. `ids` holds up to `MAX_PERSON_IDS` (16) ids of theirs, each
+`{ source, value, marketplace? }`, where `source` is the plugin key of
+the store that gave it (`audible`) or a catalog (`openlibrary`).
+`workIdentifiers` names up to `MAX_PERSON_WORK_IDS` (32) of their books,
+and `languages` works as for `passages`. Find the person by an id or
+through a book. A name alone is not enough: when two people could be
+meant, answer nobody. The host refuses a reply with more than
+`MAX_PERSON_ENTRIES` (8) biographies or pictures, or an entry that breaks
+a rule:
+
+- a biography is `{ language, text, sourceName, sourceUrl?, revision?,
+  licence? }`: plain text of at most `MAX_BIOGRAPHY_BYTES` (32 KiB) in a
+  language that was asked, with the same language, control character and
+  licence rules as a passage;
+- a picture is `{ imageUrl, sourceName, sourceUrl?, credit?, licence? }`:
+  an `https://` address the host downloads through the media downloader.
+  `credit` names who made it, and `licence` is a short name such as
+  `CC BY 2.0`, not an SPDX identifier;
+- `sourceName` and a picture's `licence` are at most
+  `MAX_PERSON_LABEL_BYTES` (128), other fields at most
+  `MAX_PERSON_FIELD_BYTES` (2,048), none with control characters.
+
+Fill in every credit the source's licence asks to be shown. The host's
+`person_lookup` job calls the method (see
+[Biographies and pictures](../internals/discovery.md#biographies-and-pictures)),
+and `unsupported` is no answer.
 
 A provider that serves only some methods leaves the others to the base
 class, which answers typed `unsupported`. Declare the catalog hosts you
@@ -2375,7 +2406,7 @@ lookups as one account it links itself:
    `editions`. It is an `AccountCredential` (`accountId`, `credentials`,
    `refreshKeptElsewhere`), the same the host sends on `scan`. With no
    account picked, `accountId` is empty and `credentials` has no bytes:
-   fail with `unauthorized`. `passages` carries no credential.
+   fail with `unauthorized`. `passages` and `person` carry no credential.
 
 The host keeps the lookup account signed in, so a provider never renews
 it on a metadata call. `refreshKeptElsewhere` is always true on these

@@ -62,7 +62,7 @@ pub enum AdminControl {
     /// run a listening sync. Off, the Administrator still watches jobs and
     /// queues.
     RunJobs,
-    /// Pin listings, split works and resolve conflicts.
+    /// Pin listings, split works, resolve conflicts and write biographies.
     FixCatalog,
     /// Mint enrollment links for their own new nodes. Nodes they already
     /// own keep running.

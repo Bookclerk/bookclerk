@@ -277,6 +277,29 @@ fn fuzz_corpus_work_tags_request_replays() {
     assert!(refused > 0, "every work_tags_request seed was accepted");
 }
 
+/// The `biography_request` oracle, shared with the fuzz target: a biography
+/// body is accepted exactly when it has the documented shape and its text
+/// is 1 to 32,768 bytes of plain text.
+#[path = "../../../fuzz/oracles/biography_request.rs"]
+mod biography_request_oracle;
+
+#[test]
+// A missing or unreadable seed is the test failing.
+#[allow(clippy::expect_used)]
+fn fuzz_corpus_biography_request_replays() {
+    let (mut accepted, mut refused) = (0, 0);
+    for path in corpus_files("biography_request") {
+        if biography_request_oracle::check(&std::fs::read(&path).expect("read")) {
+            accepted += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    // The seeds reach both sides.
+    assert!(accepted > 0, "no biography_request seed was accepted");
+    assert!(refused > 0, "every biography_request seed was accepted");
+}
+
 /// The `follow_request` oracle, shared with the fuzz target: a follow or
 /// series wish body is accepted exactly when it has the documented shape
 /// and track rule, and an id exactly when it has the documented

@@ -2161,6 +2161,31 @@ function entityAnswer(pathname: string, role: string | null): Answer | undefined
         name,
         role: narrator ? "narrator" : "author",
         store: { filling: false },
+        about: narrator
+          ? { filling: false, editable: true }
+          : {
+              biography: {
+                text: `${name} wrote for magazines before the first of the novels found its readers, and kept both going for the rest of a long career.\n\nThe books have been read aloud since the earliest days of recording, by dozens of narrators in many languages.`,
+                source: {
+                  provider: "wikipedia",
+                  name: "Wikipedia",
+                  url: "https://en.wikipedia.example/wiki/Sample",
+                  licence: "CC-BY-SA-4.0",
+                },
+              },
+              picture: {
+                image_path: `/api/covers/${held[0]?.edition ?? "sign"}`,
+                source: {
+                  provider: "wikipedia",
+                  name: "Wikimedia Commons",
+                  url: "https://commons.wikimedia.example/wiki/File:Sample.jpg",
+                  credit: "A. Photographer",
+                  licence: "Public domain",
+                },
+              },
+              filling: false,
+              editable: true,
+            },
         held: held.map((b) => ({ ...workSummary(b), cover_path: `/api/covers/${b.edition}` })),
         series: seriesNames.map((n) => ({
           id: entityId("ser", n),

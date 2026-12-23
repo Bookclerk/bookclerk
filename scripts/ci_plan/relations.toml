@@ -304,6 +304,8 @@ paths = [
     "fuzz/oracles/chapter_request.rs",
     "fuzz/corpus/work_tags_request/**",
     "fuzz/oracles/work_tags_request.rs",
+    "fuzz/corpus/biography_request/**",
+    "fuzz/oracles/biography_request.rs",
     "fuzz/corpus/collections_request/**",
     "fuzz/oracles/collections_request.rs",
     "fuzz/corpus/follow_request/**",

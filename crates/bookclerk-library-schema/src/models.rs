@@ -1695,6 +1695,11 @@ pub enum JobKind {
     /// node serves, so only the node named by [`JobPayload::node_id`]
     /// claims it.
     PassageLookup,
+    /// Read the biographies and pictures of authors and narrators from the
+    /// metadata providers' `MetadataProvider.person` (`person_lookup`), a
+    /// batch at a time, the people whose page is open first. One job
+    /// serves the library.
+    PersonLookup,
     /// Terminal placeholder after an unreadable persisted command is rejected.
     Invalid,
 }
@@ -1702,7 +1707,7 @@ pub enum JobKind {
 impl JobKind {
     /// Every kind, in declaration order; the SQL plans derive their kind
     /// lists from it so a new kind cannot be left unclaimable.
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::Scan,
         Self::Acquire,
         Self::ListenSync,
@@ -1726,6 +1731,7 @@ impl JobKind {
         Self::FileProbe,
         Self::EditionLookup,
         Self::PassageLookup,
+        Self::PersonLookup,
         Self::Invalid,
     ];
 
@@ -1756,6 +1762,7 @@ impl JobKind {
             Self::FileProbe => "file_probe",
             Self::EditionLookup => "edition_lookup",
             Self::PassageLookup => "passage_lookup",
+            Self::PersonLookup => "person_lookup",
             Self::Invalid => "invalid",
         }
     }
@@ -1787,6 +1794,7 @@ impl JobKind {
             "file_probe" => Some(Self::FileProbe),
             "edition_lookup" => Some(Self::EditionLookup),
             "passage_lookup" => Some(Self::PassageLookup),
+            "person_lookup" => Some(Self::PersonLookup),
             "invalid" => Some(Self::Invalid),
             _ => None,
         }
@@ -1912,6 +1920,9 @@ impl JobKind {
             // One waiting lookup for the library: ISBNs queued while one
             // waits are read by it.
             Self::EditionLookup => "edition_lookup".into(),
+            // One waiting lookup for the library: people whose page opens
+            // while one waits are read by it.
+            Self::PersonLookup => "person_lookup".into(),
             // One queued or running lookup per node: works that come due
             // while one waits are read by it.
             Self::PassageLookup => format!(

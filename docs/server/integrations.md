@@ -220,7 +220,7 @@ API coverage notes:
 
 Three optional **metadata providers** ship as plugins: `openlibrary`
 (book records from [Open Library](https://openlibrary.org)), `audnexus`
-(audiobook records and chapter layouts from [Audnexus](https://audnex.us))
+(audiobook records, chapter layouts and author biographies from [Audnexus](https://audnex.us))
 and `hardcover` (book, ebook and audiobook records from
 [Hardcover](https://hardcover.app)). They describe what those catalogs say
 about a book; they never change your library on their own.
@@ -228,7 +228,7 @@ about a book; they never change your library on their own.
 | Plugin | Answers | Reaches |
 | --- | --- | --- |
 | `openlibrary` | Lookups by Open Library edition id, work id or ISBN; searches by title and author | `openlibrary.org` |
-| `audnexus` | Lookups and chapter layouts by ASIN | `api.audnex.us` |
+| `audnexus` | Lookups and chapter layouts by ASIN; authors' biographies and pictures by Audible author id | `api.audnex.us` |
 | `hardcover` | Lookups by ISBN or ASIN; searches by title and author; a book's other editions | `api.hardcover.app`, `link.bookclerk.app` |
 
 Bookclerk asks every deployed metadata provider, in turn, when it:
@@ -240,7 +240,9 @@ Bookclerk asks every deployed metadata provider, in turn, when it:
 - overlays an Audible chapter layout, cover and tags onto plain audio
   during acquire;
 - fills gaps (subjects, description, cover, language) on owned books with
-  `bookclerk discover enrich-metadata`, or during `discover recommend`.
+  `bookclerk discover enrich-metadata`, or during `discover recommend`;
+- reads the biographies and pictures on author and narrator pages
+  (`audnexus` and [`wikipedia`](#wikipedia)).
 
 With no provider deployed, ASIN matching, the acquire overlay and gap
 filling find nothing and leave your library as it is; Bookclerk has no
@@ -356,9 +358,14 @@ asks a sync to slow down, Bookclerk waits as long as it asks (at most two
 minutes at a time, a few times over) and carries on, so a large library
 syncs at Hardcover's pace rather than failing part way.
 
-## Wikipedia plot summaries
+## Wikipedia
 
-The optional `wikipedia` metadata provider gives Discover each book's
+The optional `wikipedia` metadata provider reads plot summaries for
+Discover, and biographies and pictures of authors and narrators.
+
+### Plot summaries
+
+Discover gets each book's
 plot summary, from the plot section of its Wikipedia article. A store's
 blurb sells a book; a summary says what happens in it, so books whose
 blurbs read alike are told apart. It finds the article through
@@ -373,9 +380,27 @@ and licence, which must be shown wherever the summary is. Summaries are read onl
 embedding model, and asked again every 30 days. Wikipedia text is
 licensed [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 
+### Biographies and pictures
+
+An author's or narrator's page shows the introduction of their Wikipedia
+article and their picture from
+[Wikimedia Commons](https://commons.wikimedia.org), when no store has
+one. The plugin finds the person through Wikidata: by an id a store or
+catalog gave them, or through one of their books. It finds a narrator by
+name only when Wikidata knows one narrator or actor of that name, and
+shows nothing when it cannot tell people apart. The page names the
+source, the licence and, for a picture, who made it. People are asked
+about again every 30 days; the plugin sends Wikimedia their names and a
+few of their books' identifiers, and nothing about your patrons.
+
+### Turning it on
+
 | Plugin | Answers | Reaches |
 | --- | --- | --- |
-| `wikipedia` | Plot summaries by ISBN or Open Library id | `www.wikidata.org`, `query.wikidata.org`, `*.wikipedia.org` |
+| `wikipedia` | Plot summaries by ISBN or Open Library id; biographies and pictures of authors and narrators | `www.wikidata.org`, `query.wikidata.org`, `*.wikipedia.org`, `commons.wikimedia.org` |
+
+Pictures come from `upload.wikimedia.org` through the
+[`media_download` plugin](#cover-images-and-samples), like every cover.
 
 The plugin makes one request at a time, half a second apart, and waits
 when Wikimedia asks it to slow down. Wikimedia asks API users to name

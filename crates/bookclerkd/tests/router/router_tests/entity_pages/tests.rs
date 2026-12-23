@@ -361,3 +361,159 @@ async fn a_series_page_splits_its_recordings_into_tracks() {
     assert_eq!(status, StatusCode::OK, "{page}");
     assert_eq!(page["track"], "narration:full:en");
 }
+
+/// Sends `method uri` with `body` as the caller `auth` names (a header and
+/// its value), and answers the status and the error message, if any.
+async fn send(
+    app: &axum::Router,
+    auth: (header::HeaderName, &str),
+    method: &str,
+    uri: &str,
+    body: &str,
+) -> (StatusCode, String) {
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    let response = app
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(auth.0, auth.1)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(axum::body::Body::from(body.to_string()))
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    let status = response.status();
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+    (
+        status,
+        json["error"].as_str().unwrap_or_default().to_string(),
+    )
+}
+
+#[tokio::test]
+async fn a_person_page_credits_its_biography_and_an_administrator_may_write_one() {
+    use bookclerk_library::PersonProfile;
+    use bookclerk_plugin_abi::{PersonBiography, PersonPicture};
+
+    let (_state, app, library) = crate::auth::tests::phase2_harness("op-token-pages").await;
+    library
+        .upsert_account("audible", "acct", "us", None, true, "audible")
+        .await
+        .expect("account");
+    let work = scan(&library, "B001", "Dune", "Frank Herbert", None).await;
+    library.refresh_library_works(&[work]).await.expect("index");
+    let now = chrono::Utc::now();
+    for person in library.people_due_for_lookup(now, 10).await.expect("due") {
+        library
+            .record_person_lookup(
+                &person,
+                &[PersonProfile {
+                    provider: "wikipedia".into(),
+                    biography: Some(PersonBiography {
+                        language: "en".into(),
+                        text: "From Wikipedia.".into(),
+                        source_name: "Wikipedia".into(),
+                        source_url: Some("https://en.wikipedia.org/w/index.php?oldid=1".into()),
+                        revision: Some("1".into()),
+                        licence: Some("CC-BY-SA-4.0".into()),
+                    }),
+                    picture: Some(PersonPicture {
+                        image_url: "https://upload.wikimedia.org/a.jpg".into(),
+                        source_name: "Wikimedia Commons".into(),
+                        source_url: None,
+                        credit: Some("A. Photographer".into()),
+                        licence: Some("CC BY-SA 4.0".into()),
+                    }),
+                }],
+                false,
+                now,
+            )
+            .await
+            .expect("record");
+    }
+
+    // The list shows the picture, and a series has none.
+    let (_, list) = get_json(&app, None, "/api/library/narrators").await;
+    let tile = &list["items"][0];
+    assert_eq!(tile["name"], "Scott Brick");
+    assert!(
+        tile["picture_path"]
+            .as_str()
+            .is_some_and(|p| p.starts_with("/api/covers/")),
+        "{tile}"
+    );
+    let id = tile["id"].as_str().expect("id");
+    let page_uri = format!("/api/contributors/{id}?role=narrator");
+    let (_, page) = get_json(&app, None, &page_uri).await;
+    let about = &page["about"];
+    assert_eq!(about["biography"]["text"], "From Wikipedia.");
+    assert_eq!(
+        about["biography"]["source"],
+        serde_json::json!({
+            "provider": "wikipedia",
+            "name": "Wikipedia",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "licence": "CC-BY-SA-4.0"
+        })
+    );
+    assert_eq!(about["picture"]["source"]["credit"], "A. Photographer");
+    assert_eq!(about["filling"], false);
+    assert_eq!(about["editable"], true);
+
+    // A Member reads it and may not write one; an Administrator may.
+    let member = crate::auth::tests::portal_cookie_for(&library, "test", "member-ext").await;
+    let admin = crate::auth::tests::portal_cookie_for(&library, "test", "administrator-ext").await;
+    let (_, page) = get_json(&app, Some(&member), &page_uri).await;
+    assert_eq!(page["about"]["editable"], false);
+    let uri = format!("/api/contributors/{id}/biography");
+    let written = r#"{"text":" Written here.\r\n\r\nTwice. "}"#;
+    let (status, error) = send(&app, (header::COOKIE, &member), "PUT", &uri, written).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{error}");
+    let (status, error) = send(
+        &app,
+        (header::COOKIE, &admin),
+        "PUT",
+        &uri,
+        r#"{"text":"  "}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error, "a biography needs some text");
+    let (status, _) = send(
+        &app,
+        (header::COOKIE, &admin),
+        "PUT",
+        "/api/contributors/nope/biography",
+        written,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, error) = send(&app, (header::COOKIE, &admin), "PUT", &uri, written).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{error}");
+    let (_, page) = get_json(&app, Some(&member), &page_uri).await;
+    assert_eq!(
+        page["about"]["biography"],
+        serde_json::json!({"text": "Written here.\n\nTwice."}),
+        "the library's own comes first and carries no source"
+    );
+    // The picture still comes from its source.
+    assert_eq!(page["about"]["picture"]["source"]["provider"], "wikipedia");
+
+    let (status, _) = send(&app, (header::COOKIE, &member), "DELETE", &uri, "").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = send(&app, (header::COOKIE, &admin), "DELETE", &uri, "").await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, page) = get_json(&app, Some(&member), &page_uri).await;
+    assert_eq!(page["about"]["biography"]["text"], "From Wikipedia.");
+}

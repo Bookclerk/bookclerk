@@ -763,6 +763,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "biography_request"
+path = "fuzz_targets/biography_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "player_socket"
 path = "fuzz_targets/player_socket.rs"
 test = false

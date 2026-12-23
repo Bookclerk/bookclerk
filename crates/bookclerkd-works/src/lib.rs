@@ -36,6 +36,7 @@ pub mod library_overrides;
 pub mod library_works;
 pub mod my_taste;
 pub mod passage_lookup;
+pub mod person_lookup;
 pub mod routes;
 pub mod search_index;
 pub mod search_rerank;
