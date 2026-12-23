@@ -1871,7 +1871,8 @@ so it can differ between books of one genre. A genre the book has is not
 drawn as a spoke of its own where an interest drawn is named after it or
 after a rung above it in the store's ladder ("Family Life" beside a
 drawn "Children's Audiobooks"), or where a genre spoke already drawn sits
-under the same rung: similar spokes are drawn once. The web app
+under the same rung or has the same name ("Dramatizations" under Fantasy
+and under Science Fiction): similar spokes are drawn once. The web app
 draws three or more axes as a radar and one or two as a row each, and
 marks a spoke shown because the book is near it and a spoke that is a
 genre of the book. It opens on the tile of the interest the book fits

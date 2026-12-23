@@ -1569,7 +1569,13 @@ fn spokes(
         let sibling = genre_shelves
             .iter()
             .any(|shelf| shelf.is_some() && *shelf == rung.above.last());
-        if stood_for || named || sibling {
+        // Nor one of the same name under another shelf ("Dramatizations"
+        // under Fantasy and under Science Fiction): the radar would show
+        // two spokes it cannot tell apart.
+        let same_name = genre_axes
+            .iter()
+            .any(|drawn| drawn.name.eq_ignore_ascii_case(&rung.label));
+        if stood_for || named || sibling || same_name {
             continue;
         }
         let mut weight = 0.0_f64;
@@ -2685,6 +2691,22 @@ pub(crate) mod tests {
             "{:?}",
             axes.iter().map(|axis| &axis.id).collect::<Vec<_>>()
         );
+
+        // Two genres of one name under different shelves are one spoke.
+        let twins = SpokeGenres {
+            book: bookclerk_discover::narrowest_genres(
+                "Science Fiction & Fantasy > Fantasy > Dramatizations; \
+                 Science Fiction & Fantasy > Science Fiction > Dramatizations",
+            ),
+            works: &works,
+            own: None,
+        };
+        let axes = spokes(&profile, placed_all(), &twins, &[]);
+        let drawn = axes
+            .iter()
+            .filter(|axis| axis.picked == RadarPick::Genre)
+            .count();
+        assert_eq!(drawn, 1);
 
         // An interest named after one work the caller did not finish or
         // rate is no spoke; the next heaviest takes its place.
