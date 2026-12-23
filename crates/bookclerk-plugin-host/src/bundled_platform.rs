@@ -9,6 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
+use bookclerk_config::Config;
 use bookclerk_plugin_catalog::{
     bundled_plugins_dir_beside, sync_bundled_platform, BundledSync, BundledSyncAction,
 };
@@ -20,10 +21,10 @@ use bookclerk_plugin_catalog::{
 /// files directory waits for it instead of discovering plugins mid-install.
 static ATTEMPTED: tokio::sync::Mutex<Vec<PathBuf>> = tokio::sync::Mutex::const_new(Vec::new());
 
-/// Installs bundled platform plugins from beside the running executable into `files_dir`.
+/// Installs bundled platform plugins from beside the running executable into the files directory.
 ///
 /// A no-op when no `plugins/` directory sits beside the executable (development
-/// builds) or this process already tried `files_dir`. The hashing and copying
+/// builds) or this process already tried that files directory. The hashing and copying
 /// run on the blocking pool. Failures are logged and do not stop startup:
 /// discovery then reports the missing or untrusted plugin the same way it
 /// would without a bundle.
@@ -34,8 +35,11 @@ static ATTEMPTED: tokio::sync::Mutex<Vec<PathBuf>> = tokio::sync::Mutex::const_n
 ///
 /// # Arguments
 ///
-/// * `files_dir` - Host `$BOOKCLERK_FILES_DIR` that owns `plugins/` and the install ledger.
-pub async fn install_bundled_platform_plugins(files_dir: &Path) {
+/// * `config` - Host configuration: its files directory owns `plugins/` and
+///   the install ledger, and its plugin search folders are checked for plugins
+///   that already use a bundled plugin's name.
+pub async fn install_bundled_platform_plugins(config: &Config) {
+    let files_dir = &config.paths().files_dir;
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
@@ -48,9 +52,10 @@ pub async fn install_bundled_platform_plugins(files_dir: &Path) {
     }
     attempted.push(files_dir.to_path_buf());
     let files = files_dir.to_path_buf();
+    let search_dirs = crate::plugin_search_dirs(config);
     let worker_bundle = bundle.clone();
     let result = bookclerk_config::task::spawn_blocking(move || {
-        sync_bundled_platform(&worker_bundle, &files)
+        sync_bundled_platform(&worker_bundle, &files, &search_dirs)
     })
     .await;
     match result {

@@ -2013,11 +2013,16 @@ pub fn network_compatible(existing: &str, requested: &str) -> bool {
 /// True when an existing grant stays within the manifest request surface.
 ///
 /// Used for **platform auto-grants** (installer envelope). Operator approvals
-/// are not limited to this subset — see [`validate_approved_grant`].
+/// are not limited to this subset — see [`validate_approved_grant`]. A domain
+/// is inside the surface when a requested pattern covers it, so an operator
+/// may narrow `*` to named hosts, or when the operator added it.
 #[must_use]
 pub fn grant_within_ceiling(existing: &PluginGrant, requested: &PluginGrant) -> bool {
     network_compatible(&existing.network_mode, &requested.network_mode)
-        && existing.domains.is_subset(&requested.domains)
+        && existing.domains.iter().all(|domain| {
+            domain_approved(&requested.domains, domain)
+                || existing.operator_added_domains.contains(domain)
+        })
         && existing.bindings.is_subset(&requested.bindings)
         && existing
             .compatibility_flags
@@ -5267,6 +5272,28 @@ mode = "deny"
         store.save(dir.path()).unwrap();
         let grant = spawn_grant(dir.path(), &plugin).unwrap();
         assert!(grant.effective_domains().is_empty(), "{grant:?}");
+    }
+
+    #[test]
+    fn media_download_narrowed_to_named_hosts_stays_narrowed() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin = stamped_media_download(dir.path(), |toml| toml);
+        let shipped = spawn_grant(dir.path(), &plugin).unwrap();
+        let mut answer = shipped.clone();
+        answer.domains = ["covers.example.com".to_string()].into();
+        let approved = validate_approved_grant(&answer, &shipped)
+            .expect("the consent form accepts a narrower grant");
+        let mut store = PluginGrantStore::load(dir.path()).unwrap();
+        store.upsert(approved);
+        store.save(dir.path()).unwrap();
+
+        for _ in 0..2 {
+            let grant = spawn_grant(dir.path(), &plugin).unwrap();
+            assert_eq!(
+                grant.effective_domains(),
+                ["covers.example.com".to_string()].into()
+            );
+        }
     }
 
     #[test]

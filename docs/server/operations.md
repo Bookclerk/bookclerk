@@ -723,8 +723,9 @@ holds a trusted, byte-identical copy, and records each install in
 - Upgrading (or rolling back) the image brings the plugins to the build
   that image shipped with.
 - A folder of the same name (`sqlite`, `local`, `embedder`,
-  `media_download`, `metadata_files`) owned by another install is left alone, with a
-  warning.
+  `media_download`, `metadata_files`) owned by another install, in
+  `/config/plugins` or in a `BOOKCLERK_PLUGIN_DIRS` folder, is left alone,
+  with a warning.
 
 The same applies to an unpacked platform archive run from its own folder.
 

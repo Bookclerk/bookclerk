@@ -145,13 +145,21 @@ plugin is a database adapter.
 
 ### Staged packages
 
-Platform guests (`local`, `sqlite`, `embedder`, `media_download`, `metadata_files`) ship
-with the node, and `cargo stage-plugins` stages development trees under `plugins/<fs-id>`.
+Platform guests (`local`, `sqlite`, `embedder`, `media_download`,
+`metadata_files`) ship with the node, and `cargo stage-plugins` stages
+development trees under `plugins/<fs-id>`.
 `embedder` ships without its model: each node downloads the chosen one
 on first start (see [Model downloads](configuration.md#model-downloads)).
 Those are staged on one machine, not installed into the library. Their
 provenance is `platform_bundled`, `verified_staged` or
 `local_development`, while an installed version is `installed`.
+
+> [!NOTE]
+> `media_download` and `metadata_files` were optional plugins once. If you
+> installed one with `bookclerk plugins install`, uninstall that copy by the
+> plugin key `bookclerk plugins versions` shows (`bookclerk plugins uninstall
+> <key>`): the shipped plugin replaces it, and until then the name stands
+> for two plugins and commands ask for a key.
 
 ### Install API
 
