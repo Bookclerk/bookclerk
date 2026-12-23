@@ -15,7 +15,9 @@ import {
   metaSearchQuery,
   readFacetValues,
   toggleFilter,
+  filtersFit,
   withFilter,
+  withoutPersonal,
   readWorks,
   keepUnchanged,
   patchWorks,
@@ -355,13 +357,22 @@ describe("filters", () => {
       author: Array.from({ length: MAX_WORKS_FILTER_VALUES }, (_, i) => `Author ${i}`),
     };
     expect(toggleFilter(full, "genre", "fantasy")).toBe(full);
-    expect(filterCount(toggleFilter(full, "author", "Author 0"))).toBe(MAX_WORKS_FILTER_VALUES - 1);
+    const less = toggleFilter(full, "author", "Author 0");
+    expect(filterCount(less)).toBe(MAX_WORKS_FILTER_VALUES - 1);
+    // A genre counts once for each label it lists, as the server counts it.
+    expect(toggleFilter(less, "genre", "Fantasy, Horror")).toBe(less);
+    expect(filtersFit(toggleFilter(less, "genre", "Fantasy"))).toBe(true);
+    expect(filtersFit({ ...less, genre: ["Fantasy > Epic"] })).toBe(false);
   });
 
   it("knows which filters are the person's own", () => {
     expect(isPersonalFilter({ genre: ["fantasy"], status: ["acquired"] })).toBe(false);
     expect(isPersonalFilter({ tag: ["reread"] })).toBe(true);
     expect(isPersonalFilter({ progress: ["listening"] })).toBe(true);
+    const shared = { genre: ["fantasy"], tag: ["reread"], progress: ["finished"] };
+    expect(withoutPersonal(shared)).toEqual({ genre: ["fantasy"] });
+    const plain = { genre: ["fantasy"] };
+    expect(withoutPersonal(plain)).toBe(plain);
   });
 });
 

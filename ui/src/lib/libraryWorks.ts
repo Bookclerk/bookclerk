@@ -389,6 +389,29 @@ export function filterCount(filters: WorksFilters): number {
 }
 
 /**
+ * How much of a page's limit one value takes: a genre counts once for each
+ * label it lists, by the separators store labels are split at.
+ *
+ * @param facet - The value's facet.
+ * @param value - The value.
+ * @returns How many values the server counts it as.
+ */
+export function filterCost(facet: WorkFacet, value: string): number {
+  return facet === "genre" ? value.split(/[,;|>]/).length : 1;
+}
+
+/**
+ * Whether the server takes the filters on one page.
+ *
+ * @param filters - The filters.
+ * @returns False when they name more values than a page can take.
+ */
+export function filtersFit(filters: WorksFilters): boolean {
+  const more = (filters.genre ?? []).reduce((sum, v) => sum + filterCost("genre", v) - 1, 0);
+  return filterCount(filters) + more <= MAX_WORKS_FILTER_VALUES;
+}
+
+/**
  * The filters with one value turned on or off.
  *
  * @param filters - The filters in force.
@@ -400,12 +423,12 @@ export function filterCount(filters: WorksFilters): number {
 export function toggleFilter(filters: WorksFilters, facet: WorkFacet, value: string): WorksFilters {
   const current = filters[facet] ?? [];
   const on = current.includes(value);
-  if (!on && filterCount(filters) >= MAX_WORKS_FILTER_VALUES) return filters;
-  return withFilter(
+  const next = withFilter(
     filters,
     facet,
     on ? current.filter((other) => other !== value) : [...current, value],
   );
+  return on || filtersFit(next) ? next : filters;
 }
 
 /**
@@ -434,4 +457,16 @@ export function withFilter(
  */
 export function isPersonalFilter(filters: WorksFilters): boolean {
   return Boolean(filters.tag?.length || filters.progress?.length);
+}
+
+/**
+ * The filters without those that read the person's own tags or progress.
+ *
+ * @param filters - The filters.
+ * @returns The rest, or `filters` itself when there are none to take off.
+ */
+export function withoutPersonal(filters: WorksFilters): WorksFilters {
+  return isPersonalFilter(filters)
+    ? withFilter(withFilter(filters, "tag", []), "progress", [])
+    : filters;
 }

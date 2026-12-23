@@ -3047,19 +3047,9 @@ fn finished_works_subquery(user_id: i64) -> sea_orm::sea_query::SelectStatement 
 fn reported_finished_works_subquery(user_id: i64) -> sea_orm::sea_query::SelectStatement {
     use listening_progress::Column as L;
     use sea_orm::sea_query::ExprTrait as _;
-    use user_title_state::Column as S;
     let reported = |column: L| Expr::col((listening_progress::Entity, column));
-    let state = |column: S| Expr::col((user_title_state::Entity, column));
     let heard_at = Func::coalesce([reported(L::LastListenedAt), reported(L::UpdatedAt)]);
-    // Stored times are RFC 3339 in UTC, whose text order is their order.
-    let unmarked = Query::select()
-        .expr(Expr::val(1_i64))
-        .from(user_title_state::Entity)
-        .and_where(state(S::UserId).eq(Expr::val(user_id)))
-        .and_where(state(S::WorkId).equals((listening_progress::Entity, L::WorkId)))
-        .and_where(state(S::IsFinished).eq(Expr::val(0_i64)))
-        .and_where(state(S::FinishedChangedAt).gte(heard_at))
-        .to_owned();
+    let unmarked = unmarked_since(user_id, reported(L::WorkId), heard_at.into());
     Query::select()
         .expr(reported(L::WorkId))
         .from(listening_progress::Entity)
@@ -3073,14 +3063,44 @@ fn reported_finished_works_subquery(user_id: i64) -> sea_orm::sea_query::SelectS
                 .eq(Expr::val(user_id)),
         )
         .and_where(reported(L::IsFinished).ne(Expr::val(0_i64)))
-        .and_where(Expr::exists(unmarked).not())
+        .and_where(unmarked.not())
         .to_owned()
 }
 
-/// True while a user finished the top-level work of the row of `works` at
-/// or after `heard_at`, the time of their unfinished position in it: that
-/// position is from before they finished. [`LibraryStore::work_listening`]
-/// decides a row's position the same way.
+/// True while a user marked a work unfinished here at or after `heard_at`,
+/// when a listening sync reported it finished: the mark is their last word.
+///
+/// # Arguments
+///
+/// * `user_id` - The listener (`users.id`).
+/// * `work` - The reported work's id.
+/// * `heard_at` - When the report is from, as stored.
+fn unmarked_since(
+    user_id: i64,
+    work: sea_orm::sea_query::Expr,
+    heard_at: sea_orm::sea_query::SimpleExpr,
+) -> sea_orm::sea_query::SimpleExpr {
+    use sea_orm::sea_query::ExprTrait as _;
+    use user_title_state::Column as S;
+    let state = |column: S| Expr::col((user_title_state::Entity, column));
+    // Stored times are RFC 3339 in UTC, whose text order is their order.
+    Expr::exists(
+        Query::select()
+            .expr(Expr::val(1_i64))
+            .from(user_title_state::Entity)
+            .and_where(state(S::UserId).eq(Expr::val(user_id)))
+            .and_where(state(S::WorkId).eq(work))
+            .and_where(state(S::IsFinished).eq(Expr::val(0_i64)))
+            .and_where(state(S::FinishedChangedAt).gte(heard_at))
+            .to_owned(),
+    )
+}
+
+/// True while a user finished the work of the row of `works` at or after
+/// `heard_at`, the time of their unfinished position in it: that position
+/// is from before they finished. Marking the top-level work here counts, and
+/// so does a listening sync's report of the work itself.
+/// [`LibraryStore::work_listening`] decides a row's position the same way.
 ///
 /// # Arguments
 ///
@@ -3096,11 +3116,11 @@ fn finished_since(
     use user_title_state::Column as S;
     let state = |column: S| Expr::col((user_title_state::Entity, column));
     // Stored times are RFC 3339 in UTC, whose text order is their order.
-    let mut since = Condition::any().add(state(S::FinishedChangedAt).gte(heard_at));
+    let mut since = Condition::any().add(state(S::FinishedChangedAt).gte(heard_at.clone()));
     if undated {
         since = since.add(state(S::FinishedChangedAt).is_null());
     }
-    Expr::exists(
+    let marked = Expr::exists(
         Query::select()
             .expr(Expr::val(1_i64))
             .from(user_title_state::Entity)
@@ -3108,6 +3128,51 @@ fn finished_since(
             .and_where(state(S::IsFinished).ne(Expr::val(0_i64)))
             .and_where(state(S::WorkId).eq(Expr::cust(TOP_LEVEL_WORK)))
             .cond_where(since)
+            .to_owned(),
+    );
+    marked.or(reported_finish_since(user_id, heard_at))
+}
+
+/// True while a listening sync reported the work of the row of `works`
+/// finished at or after `heard_at`, through any of a user's portal
+/// identities, and they did not mark it unfinished since.
+///
+/// # Arguments
+///
+/// * `user_id` - The listener (`users.id`).
+/// * `heard_at` - When their unfinished position is from, as stored.
+fn reported_finish_since(
+    user_id: i64,
+    heard_at: sea_orm::sea_query::SimpleExpr,
+) -> sea_orm::sea_query::SimpleExpr {
+    use listening_progress::Column as L;
+    use sea_orm::sea_query::{Alias, ExprTrait as _};
+    // Named apart from the tables of the query around, which can be reading
+    // another report.
+    let finish = Alias::new("finish");
+    let finisher = Alias::new("finisher");
+    let reported = |column: L| Expr::col((finish.clone(), column));
+    let finished_at = Func::coalesce([reported(L::LastListenedAt), reported(L::UpdatedAt)]);
+    let unmarked = unmarked_since(user_id, reported(L::WorkId), finished_at.clone().into());
+    Expr::exists(
+        Query::select()
+            .expr(Expr::val(1_i64))
+            .from_as(listening_progress::Entity, finish.clone())
+            .join_as(
+                sea_orm::JoinType::InnerJoin,
+                portal_identities::Entity,
+                finisher.clone(),
+                Expr::col((finisher.clone(), portal_identities::Column::Id))
+                    .equals((finish.clone(), L::IdentityId)),
+            )
+            .and_where(
+                Expr::col((finisher.clone(), portal_identities::Column::UserId))
+                    .eq(Expr::val(user_id)),
+            )
+            .and_where(reported(L::WorkId).equals((works::Entity, works::Column::Id)))
+            .and_where(reported(L::IsFinished).ne(Expr::val(0_i64)))
+            .and_where(Expr::expr(finished_at).gte(heard_at))
+            .and_where(unmarked.not())
             .to_owned(),
     )
 }
@@ -3120,7 +3185,10 @@ fn finished_since(
 /// * `user_id` - The listener (`users.id`).
 /// * `unfinished` - Count only editions they have not reached the end of,
 ///   played since they last finished the work.
-fn played_works_subquery(user_id: i64, unfinished: bool) -> sea_orm::sea_query::SelectStatement {
+pub(super) fn played_works_subquery(
+    user_id: i64,
+    unfinished: bool,
+) -> sea_orm::sea_query::SelectStatement {
     use sea_orm::sea_query::ExprTrait as _;
     let mut select = Query::select();
     select
@@ -3174,7 +3242,10 @@ fn played_works_subquery(user_id: i64, unfinished: bool) -> sea_orm::sea_query::
 /// * `unfinished` - Count only works they are part way through there, since
 ///   they last finished them if they did; else finished ones count too. An
 ///   item only opened (no position) never does.
-fn reported_works_subquery(user_id: i64, unfinished: bool) -> sea_orm::sea_query::SelectStatement {
+pub(super) fn reported_works_subquery(
+    user_id: i64,
+    unfinished: bool,
+) -> sea_orm::sea_query::SelectStatement {
     use listening_progress::Column as L;
     use sea_orm::sea_query::ExprTrait as _;
     let reported = |column: L| Expr::col((listening_progress::Entity, column));

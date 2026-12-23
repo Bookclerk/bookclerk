@@ -233,6 +233,8 @@ export type LibraryToolbarProps = {
   stage: ListeningStage | null | undefined;
   /** Picks one; absent for a viewer without progress. */
   onStage?: (next: ListeningStage | null) => void;
+  /** Whether one more filter value fits, so a stage can be picked. */
+  stageFits: boolean;
   /** How many books there are, in words. */
   count: ReactNode;
   /** The covers' width and what changes it; null without a cover grid. */
@@ -259,6 +261,7 @@ export function LibraryToolbar({
   searching,
   stage,
   onStage,
+  stageFits,
   count,
   coverWidth,
 }: LibraryToolbarProps) {
@@ -355,9 +358,10 @@ export function LibraryToolbar({
                 key={label}
                 type="button"
                 aria-pressed={stage === value}
+                disabled={value !== null && !stageFits}
                 onClick={() => onStage(value)}
                 className={cn(
-                  "shrink-0 rounded-full border px-3 py-1.5 text-sm font-semibold transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-teal",
+                  "shrink-0 rounded-full border px-3 py-1.5 text-sm font-semibold transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-teal disabled:opacity-50",
                   stage === value
                     ? "border-ink bg-ink text-paper"
                     : "border-ink/20 text-ink hover:bg-ink/5",

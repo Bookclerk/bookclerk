@@ -2618,6 +2618,52 @@ async fn listening_filters_and_places_follow_every_player_under(profile: Profile
     let places = store.work_listening(ana, &ids).await.unwrap();
     assert!(!places[piranesi].is_finished, "{profile:?}");
     assert!(places[piranesi].is_started, "{profile:?}");
+
+    // Reaching the end in the other app also ends an older place here and
+    // one another of its accounts reported, until the title plays again.
+    store
+        .upsert_listening_progress(&NewListeningProgress {
+            external_user_id: "ana-old".into(),
+            last_listened_at: Some(chrono::Utc::now() - chrono::Duration::days(1)),
+            ..heard(messiah, 30.0)
+        })
+        .await
+        .unwrap();
+    store
+        .upsert_listening_progress(&NewListeningProgress {
+            is_finished: true,
+            ..heard(messiah, 600.0)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        at(ListeningStage::Listening, Some(ana)).await,
+        ["Children of Dune"],
+        "{profile:?}"
+    );
+    let places = store.work_listening(ana, &ids).await.unwrap();
+    assert_eq!(places[messiah].position, None, "{profile:?}");
+    assert!(places[messiah].is_finished, "{profile:?}");
+    store
+        .set_playback_progress(
+            ana,
+            &edition_of(messiah).await,
+            Some(messiah),
+            &PlaybackProgressEdit {
+                position: Some(ms(90_000)),
+                duration: None,
+                finished: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        at(ListeningStage::Listening, Some(ana)).await,
+        ["Children of Dune", "Dune Messiah"],
+        "{profile:?}"
+    );
+    let places = store.work_listening(ana, &ids).await.unwrap();
+    assert_eq!(places[messiah].position, Some(ms(90_000)), "{profile:?}");
 }
 
 /// [`filtered`] over a filter the future owns.

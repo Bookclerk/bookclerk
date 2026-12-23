@@ -48,7 +48,7 @@ describe("the Library's address", () => {
     const long = "x".repeat(257);
     expect(
       readLibraryAddress(
-        `?status=lost&status=queued&progress=soon&author=&author=%20A&author=${long}` +
+        `?status=lost&status=queued&progress=soon&author=&author=%20A&author=%C2%85&author=${long}` +
           "&genre=horror&genre=horror&browse=genres&sort=toString&place=moon&by=smell&show=some",
       ),
     ).toEqual({ ...USUAL, filters: { status: ["queued"], genre: ["horror"] } });
@@ -63,5 +63,20 @@ describe("the Library's address", () => {
     expect(filters.status).toEqual(["queued"]);
     expect(filters.author).toHaveLength(MAX_WORKS_FILTER_VALUES - 1);
     expect(filters.publisher).toBeUndefined();
+  });
+
+  it("counts every label a genre lists, as the server does", () => {
+    const params = new URLSearchParams();
+    for (let i = 0; i < MAX_WORKS_FILTER_VALUES - 1; i++) params.append("author", `Author ${i}`);
+    params.append("genre", "Fantasy,Horror");
+    const { filters } = readLibraryAddress(`?${params}`);
+    expect(filters.genre).toEqual(["Fantasy,Horror"]);
+    expect(filters.author).toHaveLength(MAX_WORKS_FILTER_VALUES - 2);
+  });
+
+  it("keeps the search mode while nothing is typed", () => {
+    const state = { ...USUAL, searchMode: "meaning" as const };
+    expect(writeLibraryAddress("", state)).toBe("?by=meaning");
+    expect(readLibraryAddress("?by=meaning")).toEqual(state);
   });
 });

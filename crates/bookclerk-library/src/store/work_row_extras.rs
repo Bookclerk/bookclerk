@@ -8,15 +8,15 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 use sea_orm::sea_query::{Expr, ExprTrait as _, Query};
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter};
 
-use super::library_index::WorkFacet;
+use super::library_index::{played_works_subquery, reported_works_subquery, WorkFacet};
 use super::library_model::{find_chunked, find_chunked_paged};
 use super::playback::PlaybackMs;
 use super::{parse_dt, parse_dt_opt, LibraryStore};
 use crate::entities::{
     editions, expressions, library_work_facets, listening_progress, playback_progress,
-    portal_identities, user_title_state,
+    portal_identities, user_title_state, works,
 };
 use crate::error::Result;
 
@@ -108,7 +108,8 @@ impl LibraryStore {
     /// reported. A position from before they marked the work finished no
     /// longer counts, so a work finished by hand has none until it is
     /// played again. A podcast's episodes are works of their own, so a show
-    /// has a finished flag but no position.
+    /// is started once any of them is, but takes no position and no
+    /// finished flag from them.
     ///
     /// # Arguments
     ///
@@ -128,7 +129,7 @@ impl LibraryStore {
         user_id: i64,
         work_ids: &[String],
     ) -> Result<HashMap<String, WorkListening>> {
-        let (marks, played, reported) = tokio::try_join!(
+        let (marks, played, reported, started) = tokio::try_join!(
             find_chunked::<user_title_state::Entity, _>(self, work_ids, |part| {
                 user_title_state::Entity::find()
                     .filter(user_title_state::Column::UserId.eq(user_id))
@@ -150,8 +151,21 @@ impl LibraryStore {
                         .filter(listening_progress::Column::WorkId.is_in(part.iter().cloned()))
                 },
             ),
+            // The page index's rule for a started work, which counts an
+            // episode for its show.
+            find_chunked::<works::Entity, _>(self, work_ids, |part| {
+                let heard = Condition::any()
+                    .add(works::Column::Id.in_subquery(played_works_subquery(user_id, false)))
+                    .add(works::Column::Id.in_subquery(reported_works_subquery(user_id, false)));
+                works::Entity::find()
+                    .filter(works::Column::Id.is_in(part.iter().cloned()))
+                    .filter(heard)
+            }),
         )?;
         let mut state: HashMap<String, WorkListening> = HashMap::new();
+        for work in started {
+            state.entry(work.id).or_default().is_started = true;
+        }
         let mut finished_at: HashMap<String, Option<DateTime<Utc>>> = HashMap::new();
         let mut unmarked_at: HashMap<String, DateTime<Utc>> = HashMap::new();
         for row in marks {
@@ -163,13 +177,28 @@ impl LibraryStore {
                 unmarked_at.insert(row.work_id, at);
             }
         }
+        // When a player last reported each work finished, unless the
+        // listener marked it unfinished since. The page index's
+        // `reported_finished_works_subquery` is the same rule.
+        let mut reported_finish: HashMap<String, DateTime<Utc>> = HashMap::new();
+        for row in reported.iter().filter(|row| row.is_finished != 0) {
+            let at = parse_dt(row.last_listened_at.as_ref().unwrap_or(&row.updated_at));
+            if unmarked_at.get(&row.work_id).is_some_and(|unmarked| *unmarked >= at) {
+                continue;
+            }
+            state.entry(row.work_id.clone()).or_default().is_finished = true;
+            let latest = reported_finish.entry(row.work_id.clone()).or_insert(at);
+            *latest = std::cmp::max(at, *latest);
+        }
         // Whether an unfinished position from `heard_at` is from before the
         // work was finished; `undated` is the answer for a finish with no
         // stored time. The page index's `finished_since` is the same rule.
         let finished_since = |work_id: &str, heard_at: &str, undated: bool| {
-            finished_at.get(work_id).is_some_and(|finished| {
-                finished.map_or(undated, |finished| finished >= parse_dt(heard_at))
-            })
+            let heard_at = parse_dt(heard_at);
+            let marked = finished_at
+                .get(work_id)
+                .is_some_and(|marked| marked.map_or(undated, |marked| marked >= heard_at));
+            marked || reported_finish.get(work_id).is_some_and(|at| *at >= heard_at)
         };
         // Oldest first, so the newest of a work's rows settles its place.
         let mut reported = reported;
@@ -189,15 +218,7 @@ impl LibraryStore {
             }
             let heard_at = row.last_listened_at.as_ref().unwrap_or(&row.updated_at);
             let ended = row.is_finished == 0 && finished_since(&row.work_id, heard_at, true);
-            // The page index's `reported_finished_works_subquery` is the same
-            // rule.
-            let finished = row.is_finished != 0
-                && unmarked_at
-                    .get(&row.work_id)
-                    .is_none_or(|unmarked| *unmarked < parse_dt(heard_at));
             let entry = state.entry(row.work_id).or_default();
-            entry.is_started = true;
-            entry.is_finished |= finished;
             if ended {
                 continue;
             }
@@ -208,7 +229,6 @@ impl LibraryStore {
             let heard_at = row.position_changed_at.as_ref().unwrap_or(&row.updated_at);
             let ended = row.is_finished == 0 && finished_since(&work_id, heard_at, false);
             let entry = state.entry(work_id).or_default();
-            entry.is_started = true;
             if ended {
                 continue;
             }

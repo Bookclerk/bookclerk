@@ -61,7 +61,9 @@ import {
   readWorks,
   keepUnchanged,
   patchWorks,
+  filtersFit,
   withFilter,
+  withoutPersonal,
 } from "@/lib/libraryWorks";
 import {
   canChangeBranchSharing,
@@ -161,7 +163,15 @@ export function LibraryPage({
   const [searchMode, setSearchMode] = useState<WorkSearchMode>(opened.searchMode);
   const [meaning, setMeaning] = useState<MeaningStatus | null>(null);
   const byMeaning = searchMode === "meaning" && meaning?.search === "ready";
-  const [filters, setFilters] = useState<WorksFilters>(opened.filters);
+  // The operator is no library user, so it has nothing to play as. In the
+  // desktop window a patron who elevated keeps listening as themselves.
+  const canListen = canListenAs(role, elevated);
+  const [picked, setFilters] = useState<WorksFilters>(opened.filters);
+  // A shared address can name tags or progress that the viewer has none of.
+  const filters = useMemo(
+    () => (canListen ? picked : withoutPersonal(picked)),
+    [canListen, picked],
+  );
   const [filtersOpen, setFiltersOpen] = useState(false);
   const wide = useMedia("(min-width: 64rem)");
   const { layout, choose: chooseLayout, saveFailed: layoutUnsaved } = useLibraryLayoutState();
@@ -747,10 +757,6 @@ export function LibraryPage({
             ? "empty"
             : "rows";
 
-  // The operator is no library user, so it has nothing to play as. In the
-  // desktop window a patron who elevated keeps listening as themselves.
-  const canListen = canListenAs(role, elevated);
-
   // Where the listener is in the loaded books, and which of them pass a
   // filter by progress, moves on without a new revision of the works.
   useLiveRefresh(["playback"], () => loadWorks("reread"), { pollMs: 0, enabled: canListen });
@@ -964,6 +970,7 @@ export function LibraryPage({
                         setFilters((prev) => withFilter(prev, "progress", next ? [next] : []))
                     : undefined
                 }
+                stageFits={filtersFit(withFilter(filters, "progress", ["listening"]))}
                 count={count}
                 coverWidth={
                   shownAs === "list" || shownAs === null

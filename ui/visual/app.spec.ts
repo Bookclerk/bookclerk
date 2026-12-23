@@ -2049,13 +2049,18 @@ test("a layout chosen on a second visit outlasts a save the first left waiting",
   await serveSamples(page, "owner");
   const stored = answer("owner", "GET", "/api/preferences")!.json as object;
   const saved: string[] = [];
+  let saving = 0;
+  let overlapped = false;
   let release = () => {};
   const held = new Promise<void>((resolve) => (release = resolve));
   await page.route("**/api/preferences", async (route) => {
     if (route.request().method() === "PATCH") {
       const { library_layout } = route.request().postDataJSON() as { library_layout: string };
+      overlapped ||= saving > 0;
+      saving += 1;
+      if (saved.length === 0) await held;
       saved.push(library_layout);
-      if (saved.length === 1) await held;
+      saving -= 1;
     }
     const library_layout = saved.at(-1) ?? "shelves";
     return route.fulfill({ json: { ...stored, library_layout } });
@@ -2063,7 +2068,7 @@ test("a layout chosen on a second visit outlasts a save the first left waiting",
   await page.goto(APP_ORIGIN + "/library");
   const choice = (name: string) => page.getByRole("button", { name, exact: true });
   await choice("Covers").click();
-  await expect.poll(() => saved).toEqual(["covers"]);
+  await expect.poll(() => saving).toBe(1);
   await choice("List").click();
   await page.getByRole("link", { name: "Wishlist" }).first().click();
   await expect(page).toHaveURL(/\/wishlist$/);
@@ -2071,7 +2076,44 @@ test("a layout chosen on a second visit outlasts a save the first left waiting",
   await choice("Shelves").click();
   release();
   await expect.poll(() => saved).toEqual(["covers", "shelves"]);
+  expect(overlapped).toBe(false);
+  await page.reload();
   await expect(choice("Shelves")).toHaveAttribute("aria-pressed", "true");
+});
+
+test("ending an impersonation reads the layout of the person who is back", async ({ page }) => {
+  await serveSamples(page, "owner");
+  const me = answer("owner", "GET", "/api/auth/me")!.json as object;
+  const stored = answer("owner", "GET", "/api/preferences")!.json as object;
+  let over = false;
+  await page.route("**/api/auth/me", (route) =>
+    route.fulfill({
+      json: over
+        ? me
+        : { ...me, impersonating: { user_id: 2, display_name: "Ben", expires_in_secs: 900 } },
+    }),
+  );
+  await page.route("**/api/auth/impersonate", (route) => {
+    over = true;
+    return route.fulfill({ json: {} });
+  });
+  await page.route("**/api/preferences", (route) =>
+    route.fulfill({ json: { ...stored, library_layout: over ? "list" : "covers" } }),
+  );
+  await page.goto(APP_ORIGIN + "/library");
+  const choice = (name: string) => page.getByRole("button", { name, exact: true });
+  await expect(choice("Covers")).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
+  await expect(choice("List")).toHaveAttribute("aria-pressed", "true");
+});
+
+test("a shared address with someone's own filters shows the operator every book", async ({
+  page,
+}) => {
+  await serveSamples(page, "operator");
+  await page.goto(APP_ORIGIN + "/library?progress=finished&tag=reread&status=acquired");
+  await expect(page).toHaveURL(/\/library\?status=acquired$/);
+  await expect(page.locator("[data-work-id]").first()).toBeVisible();
 });
 
 test("a Library row follows the listener's place as it changes", async ({ page }) => {

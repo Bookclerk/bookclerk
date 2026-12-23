@@ -2,12 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 
 import { ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  fetchFacetValues,
-  MAX_WORKS_FILTER_VALUES,
-  type WorkFacet,
-  type WorksFilters,
-} from "@/lib/api";
+import { fetchFacetValues, type WorkFacet, type WorksFilters } from "@/lib/api";
 import { storeLabel } from "@/lib/catalogTitle";
 import { useLatest, useLoad, useNewestRead } from "@/lib/hooks";
 import type { LibraryPlace } from "@/lib/libraryMerge";
@@ -138,7 +133,6 @@ function FacetChoices({
     );
   }
   const chosen = filters[facet] ?? [];
-  const full = filterCount(filters) >= MAX_WORKS_FILTER_VALUES;
   const nameOf = (option: FacetOption) =>
     facet === "source" ? storeLabel(option.label) : option.label;
   // A value filtered by from elsewhere (a book's genre) that no list has.
@@ -184,7 +178,7 @@ function FacetChoices({
                 <input
                   type="checkbox"
                   checked={on}
-                  disabled={!on && full}
+                  disabled={toggleFilter(filters, facet, option.value) === filters}
                   onChange={() => onChange(toggleFilter(filters, facet, option.value))}
                   className="h-4 w-4 shrink-0 accent-teal"
                 />

@@ -13,7 +13,7 @@ import {
   type WorksFilters,
 } from "@/lib/api";
 import type { LibraryPlace } from "@/lib/libraryMerge";
-import { FILTER_LISTS, NAMED_VALUES } from "@/lib/libraryWorks";
+import { FILTER_LISTS, NAMED_VALUES, filterCost } from "@/lib/libraryWorks";
 
 /** What the Library lists: its titles, or the series, authors or narrators of them. */
 export type BrowseMode = "titles" | EntityKind;
@@ -78,7 +78,9 @@ function takesValue(facet: WorkFacet, value: string): boolean {
   const named = NAMED_VALUES[facet];
   if (named) return named.some((option) => option.value === value);
   if (value === "") return facet === "series";
-  return value.trim() === value && new TextEncoder().encode(value).length <= MAX_VALUE_BYTES;
+  // What the server's trim takes off, which is not quite what `trim()` does.
+  if (/^\p{White_Space}|\p{White_Space}$/u.test(value)) return false;
+  return new TextEncoder().encode(value).length <= MAX_VALUE_BYTES;
 }
 
 /**
@@ -96,10 +98,12 @@ export function readLibraryAddress(search: string): LibraryAddress {
   const filters: WorksFilters = {};
   let room = MAX_WORKS_FILTER_VALUES;
   for (const { facet } of FILTER_LISTS) {
-    const values = [...new Set(params.getAll(facet))]
-      .filter((value) => takesValue(facet, value))
-      .slice(0, room);
-    room -= values.length;
+    const values = [...new Set(params.getAll(facet))].filter((value) => {
+      const cost = filterCost(facet, value);
+      if (!takesValue(facet, value) || cost > room) return false;
+      room -= cost;
+      return true;
+    });
     if (values.length > 0) filters[facet] = values;
   }
   return {
@@ -127,10 +131,8 @@ export function writeLibraryAddress(search: string, state: LibraryAddress): stri
   const params = new URLSearchParams(search);
   for (const name of LIBRARY_PARAMS) params.delete(name);
   if (state.browse !== "titles") params.set("browse", state.browse);
-  if (state.q) {
-    params.set("q", state.q);
-    if (state.searchMode === "meaning") params.set("by", "meaning");
-  }
+  if (state.q) params.set("q", state.q);
+  if (state.searchMode === "meaning") params.set("by", "meaning");
   for (const { facet } of FILTER_LISTS) {
     for (const value of state.filters[facet] ?? []) params.append(facet, value);
   }

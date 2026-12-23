@@ -1605,6 +1605,8 @@ export async function stopImpersonate(): Promise<void> {
       body: "{}",
     });
     await parseJson(res);
+    // A save still waiting, and prices read for them, are not the next one's.
+    clearLookupCaches();
     announceSessionChange("identity");
   });
 }
