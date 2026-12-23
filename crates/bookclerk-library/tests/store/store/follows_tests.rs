@@ -61,17 +61,18 @@ async fn the_series(store: &LibraryStore) -> String {
         .id
 }
 
-/// The `follow_changed` events published so far, oldest first.
-async fn follow_events(store: &LibraryStore) -> Vec<serde_json::Value> {
+/// The follow events published so far, oldest first: each one's type and
+/// payload.
+async fn follow_events(store: &LibraryStore) -> Vec<(String, serde_json::Value)> {
     use sea_orm::{ColumnTrait as _, QueryOrder as _};
     crate::entities::domain_events::Entity::find()
-        .filter(crate::entities::domain_events::Column::EventType.eq(crate::FOLLOW_CHANGED))
+        .filter(crate::entities::domain_events::Column::EventType.starts_with("follow_"))
         .order_by_asc(crate::entities::domain_events::Column::OccurredAt)
         .all(store.db())
         .await
         .unwrap()
         .into_iter()
-        .map(|e| serde_json::from_str(&e.payload).unwrap())
+        .map(|e| (e.event_type, serde_json::from_str(&e.payload).unwrap()))
         .collect()
 }
 
@@ -163,10 +164,22 @@ async fn a_follow_is_kept_once_and_announced() {
             .unwrap());
         assert!(store.list_follows(&subject).await.unwrap().is_empty());
         let events = follow_events(&store).await;
-        assert_eq!(events.len(), 3, "{profile:?}");
-        assert_eq!(events[0]["subjectKey"], "user:7");
-        assert_eq!(events[0]["entityKind"], "series");
-        assert_eq!(events[2]["following"], false);
+        let types: Vec<&str> = events.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(
+            types,
+            [
+                crate::FOLLOW_ADDED,
+                crate::FOLLOW_UPDATED,
+                crate::FOLLOW_REMOVED
+            ],
+            "{profile:?}"
+        );
+        for (event, payload) in &events {
+            assert_eq!(payload["subjectKey"], "user:7", "{profile:?} {event}");
+            assert_eq!(payload["entityKind"], "series", "{profile:?} {event}");
+            assert_eq!(payload["entityId"], series, "{profile:?} {event}");
+            assert_eq!(payload["name"], "The Expanse", "{profile:?} {event}");
+        }
     }
 }
 
@@ -615,7 +628,12 @@ async fn an_interrupted_backlog_is_finished_without_the_dropped_entries() {
         let first = store.list_wishlist(None).await.unwrap();
         assert_eq!(first.len(), 1, "{profile:?}");
         store
-            .update_title_request_status(&first[0].uuid, crate::RequestStatus::Cancelled, None)
+            .update_title_request_status(
+                &first[0].uuid,
+                crate::RequestStatus::Cancelled,
+                None,
+                bookclerk_library::ChangeOrigin::Patron,
+            )
             .await
             .unwrap();
 

@@ -2187,11 +2187,11 @@ async fn edition_of(store: &LibraryStore, asin: &str) -> String {
 /// Saves `user`'s position in `edition` on `store`.
 async fn listen(store: &LibraryStore, user: i64, edition: &str, position_ms: u64) {
     store
-        .set_playback_progress(
+        .set_edition_progress(
             user,
             edition,
             None,
-            &bookclerk_library::PlaybackProgressEdit {
+            &bookclerk_library::EditionProgressEdit {
                 position: Some(bookclerk_library::PlaybackMs::new(position_ms).unwrap()),
                 duration: None,
                 finished: Some(false),
@@ -2204,7 +2204,7 @@ async fn listen(store: &LibraryStore, user: i64, edition: &str, position_ms: u64
 /// `user`'s position in `edition` on `store`, if any.
 async fn position(store: &LibraryStore, user: i64, edition: &str) -> Option<u64> {
     store
-        .playback_progress(user, edition)
+        .edition_progress(user, edition)
         .await
         .unwrap()
         .map(|progress| progress.position.get())

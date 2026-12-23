@@ -1142,11 +1142,11 @@ async fn a_listed_work_says_how_far_the_caller_is_in_it() {
         .clone();
     let ms = |value| bookclerk_library::PlaybackMs::new(value).expect("a length");
     library
-        .set_playback_progress(
+        .set_edition_progress(
             ana,
             &edition,
             Some(&ids[1]),
-            &bookclerk_library::PlaybackProgressEdit {
+            &bookclerk_library::EditionProgressEdit {
                 position: Some(ms(60_000)),
                 duration: Some(ms(600_000)),
                 finished: None,

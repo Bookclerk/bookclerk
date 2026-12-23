@@ -471,6 +471,29 @@ async fn a_patron_holding_acquires_its_edition() {
             "{name}"
         );
         assert_eq!(acquired.holding_id, holding, "{name}");
+        // The job ran again: the arrival was announced once, and names the
+        // book by ids a plugin can look up.
+        assert!(
+            record_ingest_acquired(store, &edition, &holding, "Tolkien/The Hobbit/a.mp3")
+                .await
+                .unwrap(),
+            "{name}"
+        );
+        let events = crate::entities::domain_events::Entity::find()
+            .filter(crate::entities::domain_events::Column::EventType.eq(crate::BOOK_ACQUIRED))
+            .all(store.db())
+            .await
+            .unwrap();
+        assert_eq!(events.len(), 1, "{name}: {events:?}");
+        assert_eq!(events[0].source, "core.import", "{name}");
+        let payload: serde_json::Value = serde_json::from_str(&events[0].payload).unwrap();
+        assert_eq!(payload["editionId"], edition.as_str(), "{name}");
+        assert_eq!(payload["isbn"], "9780261102217", "{name}");
+        assert_eq!(
+            payload["pathKeys"],
+            serde_json::json!(["Tolkien/The Hobbit/a.mp3"]),
+            "{name}"
+        );
         assert!(
             !record_ingest_acquired(store, &edition, "no-such-holding", "x")
                 .await

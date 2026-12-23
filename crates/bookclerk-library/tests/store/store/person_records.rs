@@ -11,7 +11,7 @@ pub use bookclerk_library::store::person_records::*;
 #[path = "person_records_tests.rs"]
 pub mod tests;
 
-use super::playback::{PlaybackMs, PlaybackProgressEdit, MAX_BOOKMARKS_PER_EDITION};
+use super::playback::{EditionProgressEdit, PlaybackMs, MAX_BOOKMARKS_PER_EDITION};
 use super::user_title_state::{FieldEdit, UserStateEdit};
 use super::{now_str, DiscoverSubject, FollowKind, LibraryStore, TasteWorkId};
 use crate::error::{LibraryError, Result};
