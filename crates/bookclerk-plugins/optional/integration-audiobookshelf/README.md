@@ -1,6 +1,6 @@
 # Audiobookshelf integration
 
-Outbound Audiobookshelf plugin (scan, listening sync, credential return-visit,
+Outbound Audiobookshelf plugin (scan, listening sync and history, credential return-visit,
 and Audiobookshelf's sidecar files).
 A TypeScript guest that runs in `workerd`; setup is in
 [docs/server/integrations.md](../../../../docs/server/integrations.md#audiobookshelf).
@@ -14,6 +14,7 @@ A TypeScript guest that runs in `workerd`; setup is in
 | `src/client.ts` | The Audiobookshelf REST client (no redirects, size and request caps) |
 | `src/watch.ts` | Remembers which users were reported, in `LISTENING_STATE` |
 | `src/listening.ts` | Remembers what listening progress was sent, in `LISTENING_STATE` |
+| `src/history.ts` | Pages through the listening sessions the server keeps, for `listeningSessions` |
 | `src/keyed.ts` | Paged reads and chunked writes within the database's limits |
 | `src/push.ts` | The Socket.io conversation, frame by frame |
 | `src/hash.ts` | The hashed keys the database stores instead of user ids |
