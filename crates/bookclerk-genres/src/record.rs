@@ -51,6 +51,75 @@ impl Vocabulary {
         kept.into_iter().map(|c| &self.concepts[c]).collect()
     }
 
+    /// Resolves a record's genre label paths as [`Self::record_concepts`]
+    /// does, and lets one path settle what another leaves open.
+    ///
+    /// A composite label ("Science Fiction & Fantasy") names each of its
+    /// members. When another label of the record names one of them, or a
+    /// concept below it, that is the one the record means, and the members
+    /// only the composite named are left out.
+    ///
+    /// # Arguments
+    ///
+    /// * `paths` - The record's label paths, each broadest first.
+    ///
+    /// # Returns
+    ///
+    /// The record's most specific concepts, in first-matched order, each
+    /// once.
+    pub fn settled_concepts(&self, paths: &[Vec<LabelPiece<'_>>]) -> Vec<&Concept> {
+        let mut plain: Vec<usize> = Vec::new();
+        let mut composites: Vec<Vec<usize>> = Vec::new();
+        let mut pieces: Vec<PieceOutcome> = Vec::new();
+        let mut context: Vec<usize> = Vec::new();
+        let mut retry: Vec<&[LabelPiece<'_>]> = Vec::new();
+        for path in paths {
+            let result = self.match_path_in(path, &[]);
+            if path.len() == 1 && result.pieces == [PieceOutcome::Unmatched] {
+                retry.push(path);
+            }
+            self.push_concepts(&mut context, &result.concepts);
+            pieces.extend(result.pieces);
+        }
+        if !context.is_empty() {
+            for path in retry {
+                pieces.extend(self.match_path_in(path, &context).pieces);
+            }
+        }
+        for piece in pieces {
+            let PieceOutcome::Matched(found) = piece else {
+                continue;
+            };
+            let composite = found
+                .iter()
+                .any(|(_, kind)| *kind == crate::MatchKind::CompositeAlias);
+            let named = found
+                .iter()
+                .filter_map(|(id, _)| self.by_id.get(id).copied());
+            if composite {
+                composites.push(named.collect());
+            } else {
+                plain.extend(named);
+            }
+        }
+        let backed = |member: usize| plain.iter().any(|&c| self.is_within(c, member));
+        let open: Vec<usize> = composites
+            .iter()
+            .filter(|members| members.iter().any(|&m| backed(m)))
+            .flatten()
+            .copied()
+            .filter(|&m| !backed(m))
+            .collect();
+        self.record_concepts(paths)
+            .into_iter()
+            .filter(|concept| {
+                self.by_id
+                    .get(&concept.id)
+                    .is_none_or(|index| !open.contains(index))
+            })
+            .collect()
+    }
+
     /// Adds a path's concepts to a record's, each once.
     ///
     /// # Arguments
@@ -221,5 +290,36 @@ mod tests {
         assert!(composite.contains(&"fantasy".to_owned()), "{composite:?}");
         assert!(ids("Epic").contains(&"epic-fantasy".to_owned()));
         assert!(ids("Not a genre at all").is_empty());
+    }
+
+    #[test]
+    fn another_label_settles_which_genre_a_composite_means() {
+        let vocabulary = Vocabulary::bundled();
+        let path = |names: &[&'static str]| -> Vec<LabelPiece<'static>> {
+            names
+                .iter()
+                .map(|&name| LabelPiece {
+                    name,
+                    source_id: None,
+                })
+                .collect()
+        };
+        let ids = |paths: &[Vec<LabelPiece<'_>>]| -> Vec<&str> {
+            vocabulary
+                .settled_concepts(paths)
+                .iter()
+                .map(|c| c.id.as_str())
+                .collect()
+        };
+        let both = path(&["Science Fiction & Fantasy"]);
+        let epic = path(&["Science Fiction & Fantasy", "Fantasy", "Epic"]);
+        assert_eq!(ids(&[both.clone(), epic]), ["epic-fantasy"]);
+        assert_eq!(ids(std::slice::from_ref(&both)).len(), 2, "still open");
+        // A flat tag only the record's other labels give a meaning to.
+        assert_eq!(ids(&[both.clone(), path(&["Epic"])]), ["epic-fantasy"]);
+        // A genre a label names on its own stays.
+        let sf = path(&["Science Fiction"]);
+        let named = ids(&[both, sf, path(&["Fantasy"])]);
+        assert_eq!(named.len(), 2, "{named:?}");
     }
 }

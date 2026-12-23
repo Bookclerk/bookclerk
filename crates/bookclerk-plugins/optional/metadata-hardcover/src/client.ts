@@ -35,7 +35,9 @@ import {
 } from "./hardcover.ts";
 import {
   booksFromMatch,
+  booksToReread,
   datesMutation,
+  datesOnReads,
   entriesFor,
   mutationAnswers,
   outcomesOf,
@@ -303,12 +305,19 @@ export async function writePersonal(
     const id = added ?? shelf.get(step.bookId)?.id;
     if (id !== undefined) rowIds.set(step.bookId, id);
   });
-  const datesRequest = datesMutation(steps, rowIds);
+  // Hardcover may open a read of its own when a book changes shelf: dates
+  // then go on that one, so one reading never shows twice.
+  const unread = booksToReread(steps);
+  const dated =
+    unread.length === 0
+      ? steps
+      : datesOnReads(steps, shelfFromBody(await post(options, planShelf(unread))));
+  const datesRequest = datesMutation(dated, rowIds);
   const dates: Map<number, MutationAnswer> =
     datesRequest === undefined
       ? new Map()
       : mutationAnswers(await post(options, datesRequest), "d", steps.length);
-  return [...refused, ...outcomesOf(steps, rows, dates, datesRequest !== undefined)];
+  return [...refused, ...outcomesOf(dated, rows, dates, datesRequest !== undefined)];
 }
 
 /**

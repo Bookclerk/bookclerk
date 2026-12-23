@@ -799,7 +799,7 @@ On `/`, the web app opens the user's **`default_view`**: `discover` (the
 default), `wishlist`, `library` or `accounts`. A deep link such as
 `/library` wins over it, and the header logo goes to the start page.
 
-Change it with **Preferences** in the header, or:
+Change it with **Preferences** in the account menu, or:
 
 ```http
 PATCH /api/preferences
@@ -1024,8 +1024,9 @@ join, and the fingerprint a joining operator checks.
 - Branch invites come from **Add a branch** in User Management (and each
   user's own menu), and are shown once.
 - On a fresh install, the operator first sees a welcome screen: **Start a
-  new library** or **Join a library**. In the desktop app it opens on
-  **Sign in to your library** with a library card instead. An install
+  new library** or **Join a library**. The desktop app first asks
+  whether the computer is a clerk, which opens **Sign in to your library**
+  with a library card, or a branch, which gets those two choices. An install
   that holds a library card is no longer fresh.
 
 See [Libraries and branches](branches.md).

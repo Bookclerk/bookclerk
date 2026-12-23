@@ -21,6 +21,7 @@ fn stream(track_ref: u32, language: &str, role: StreamRole, ms: u64) -> AudioStr
 /// An MP4 file at `key` on `local` with `streams`.
 fn file(key: &str, streams: Vec<AudioStream>) -> ProbedAudioFile {
     ProbedAudioFile {
+        position: None,
         destination: "local".into(),
         storage_key: key.into(),
         role: FileRole::Audio,

@@ -12,7 +12,7 @@ import {
 } from "@/lib/api";
 import { useLiveRefresh } from "@/lib/live";
 import { age, cores, ownerName, relationshipLabel, size } from "@/lib/nodeFormat";
-import { cn, pageWidthClass } from "@/lib/utils";
+import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
 import { useLatest, useLoad } from "@/lib/hooks";
 
 /**
@@ -127,7 +127,7 @@ export function StatusPage({ onLogout, nav }: { onLogout: () => void; nav: AppNa
   const owned = status?.capabilities.scope === "owned";
   return (
     <div className="flex h-full flex-col">
-      <header className="sticky top-0 z-10 border-b border-ink/10 bg-paper/85 px-3 py-3 backdrop-blur-md sm:px-5">
+      <header className={pageHeaderClass}>
         <div className={pageWidthClass}>
           <AppTopBar nav={nav} onSignOut={onSignOut} />
         </div>

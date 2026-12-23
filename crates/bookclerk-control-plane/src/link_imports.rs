@@ -34,6 +34,7 @@ use crate::error::{LibraryError, Result};
 use crate::models::AcquireStatus;
 use crate::store::AcquiredTitleKey;
 use crate::store::{AcquireTitle, FileRole, LibraryStore, NewBook};
+use bookclerk_library::PlayingPosition;
 
 /// Rows per read of [`books_imported_from_link`] when the database plugin
 /// advertises no smaller `maxResultRows`.
@@ -54,6 +55,9 @@ pub struct LinkImport<'a> {
     /// Every file of the copy: `(destination id, storage key)`, where the
     /// destination id is this install's (`local`, `s3`).
     pub files: &'a [(&'a str, &'a str)],
+    /// The copy's audio keys in playing order, the same on every
+    /// destination of the copy.
+    pub playing: &'a [String],
 }
 
 /// What [`import_link_title`] did.
@@ -109,8 +113,13 @@ pub async fn import_link_title(
         files.sort_by_key(|(_, key)| *key != import.primary_key);
         for (destination, key) in files {
             let role = FileRole::for_key(key, Some(import.primary_key));
+            let position = import
+                .playing
+                .iter()
+                .position(|audio| audio == key)
+                .and_then(PlayingPosition::from_index);
             if store
-                .record_edition_file(destination, key, &owner, role)
+                .record_placed_edition_file(destination, key, &owner, role, position)
                 .await?
             {
                 continue;

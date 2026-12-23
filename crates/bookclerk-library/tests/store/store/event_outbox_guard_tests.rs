@@ -51,12 +51,14 @@ async fn revoke(store: &LibraryStore, holding_id: &str) {
         .unwrap();
 }
 
-/// The `book_acquired` events in the outbox naming holding `holding_id`.
+/// The `book_acquired` events in the outbox of holding `holding_id`'s
+/// account (the events never name the holding).
 async fn acquired_events(store: &LibraryStore, holding_id: &str) -> usize {
+    let account = title_of(store, holding_id).await.account_id;
     crate::test_support::uncapped(
         domain_events::Entity::find()
             .filter(domain_events::Column::EventType.eq("book_acquired"))
-            .filter(domain_events::Column::OrderingKey.eq(holding_id))
+            .filter(domain_events::Column::AccountId.eq(account))
             .all(store.db()),
     )
     .await
@@ -588,7 +590,7 @@ async fn a_repeated_acquire_is_announced_once_and_again_after_a_reset() {
         assert_eq!(acquired_events(&store, &a).await, 1, "{name}");
         acquire(a.clone()).await;
         assert_eq!(acquired_events(&store, &a).await, 1, "a repeat ({name})");
-        // Another holding of the edition announces its own acquire.
+        // Another account's holding of the edition announces its own acquire.
         acquire(b.clone()).await;
         assert_eq!(acquired_events(&store, &b).await, 1, "{name}");
         // A reset through B counts for A's next acquire too.

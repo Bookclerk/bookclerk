@@ -3077,6 +3077,7 @@ mod tests {
                 bookclerk_library::FileRole::Audio,
                 None,
                 None,
+                None,
                 &delivery,
             )
             .await

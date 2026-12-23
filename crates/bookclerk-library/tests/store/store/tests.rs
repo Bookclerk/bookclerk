@@ -36,6 +36,24 @@ async fn next_event_of(store: &LibraryStore, event_type: &str) -> crate::DomainE
     }
 }
 
+/// Asserts that no part of `event` a consumer receives names holding
+/// `holding_id`: which copy an acquire came through stays private (#1645).
+fn assert_names_no_holding(event: &crate::DomainEventRecord, holding_id: &str) {
+    for part in [
+        &event.payload,
+        &event.correlation_id,
+        &event.causation_id,
+        &event.ordering_key,
+        &event.dedup_key,
+    ] {
+        assert!(
+            !part.contains(holding_id),
+            "{} names its holding: {part}",
+            event.event_type
+        );
+    }
+}
+
 #[tokio::test]
 async fn account_and_book_roundtrip() {
     let store = kit_store().await;
@@ -85,19 +103,21 @@ async fn account_and_book_roundtrip() {
         .unwrap()
         .unwrap();
     assert_eq!(by_uuid.product_id, "B00TEST");
-    // The event names the account holding.
-    let title = store
-        .acquire_title_of_holding(&updated.holding_id)
+    // The event names the edition, never the holding that acquired it.
+    let named = store
+        .edition_of_holding(&updated.holding_id)
         .await
         .unwrap()
         .unwrap();
     let pending = next_event_of(&store, "book_acquired").await;
     assert_eq!(pending.event_type, "book_acquired");
-    assert_eq!(pending.ordering_key, title.holding_id);
+    assert_eq!(pending.ordering_key, named);
+    assert_eq!(pending.correlation_id, named);
+    assert_names_no_holding(&pending, &updated.holding_id);
     assert!(
         pending
             .dedup_key
-            .starts_with(&format!("book_acquired:{}:", title.holding_id)),
+            .starts_with(&format!("book_acquired:{named}:")),
         "{}",
         pending.dedup_key
     );
@@ -136,23 +156,18 @@ async fn a_status_other_than_acquired_publishes_its_edition_change() {
             .await
             .unwrap()
             .unwrap();
-        let holding = store
-            .acquire_title_of_holding(&book.holding_id)
-            .await
-            .unwrap()
-            .unwrap()
-            .holding_id;
         for status in [AcquireStatus::Queued, AcquireStatus::Error] {
             store
                 .set_acquire_status("B00Q", "user-1", status, None, Some("x"))
                 .await
                 .unwrap();
             let event = next_event_of(&store, crate::EDITION_ACQUIRE_CHANGED).await;
-            assert_eq!(event.ordering_key, holding);
+            assert_eq!(event.ordering_key, edition);
+            assert_eq!(event.correlation_id, edition);
+            assert_names_no_holding(&event, &book.holding_id);
             assert_eq!(event.source, "audible");
             let payload: serde_json::Value = serde_json::from_str(&event.payload).unwrap();
             assert_eq!(payload["editionId"], edition.as_str());
-            assert_eq!(payload["titleId"], holding.as_str());
             assert_eq!(payload["status"], status.as_str());
             store
                 .dispatch_event_deliveries(&event.id, &[], &Uuid::new_v4().to_string())
@@ -386,7 +401,9 @@ async fn a_per_language_copy_records_each_files_language() {
         ] {
             assert_eq!(
                 store
-                    .record_run_edition_file("local", key, &owner, role, copy, language, &writer)
+                    .record_run_edition_file(
+                        "local", key, &owner, role, copy, language, None, &writer
+                    )
                     .await
                     .unwrap(),
                 crate::RecordedFile::New,
@@ -425,6 +442,7 @@ async fn a_per_language_copy_records_each_files_language() {
                     &owner,
                     crate::FileRole::Part,
                     Some(&opus),
+                    None,
                     None,
                     &next,
                 )
@@ -480,6 +498,7 @@ async fn the_probe_walk_waits_for_an_acquires_write_to_complete() {
                 "D/D.m4b",
                 &owner,
                 crate::FileRole::Audio,
+                None,
                 None,
                 None,
                 &writer,
@@ -547,6 +566,7 @@ async fn a_cleared_probe_returns_the_row_to_the_walk() {
             "C/C.m4b",
             &owner,
             crate::FileRole::Audio,
+            None,
             None,
             None,
             &writer,
@@ -623,6 +643,7 @@ async fn a_cleared_probe_returns_the_row_to_the_walk() {
                 crate::FileRole::Audio,
                 None,
                 None,
+                None,
                 &later,
             )
             .await
@@ -668,7 +689,7 @@ async fn a_title_acquired_again_after_a_reset_publishes_again() {
         let acquired = || async {
             crate::entities::domain_events::Entity::find()
                 .filter(crate::entities::domain_events::Column::EventType.eq("book_acquired"))
-                .filter(crate::entities::domain_events::Column::OrderingKey.eq(&book.holding_id))
+                .filter(crate::entities::domain_events::Column::OrderingKey.eq(&book.edition_id))
                 .count(store.db())
                 .await
                 .unwrap()
@@ -724,7 +745,7 @@ async fn a_reset_through_another_holding_lets_the_next_acquire_publish() {
         let acquired = || async {
             crate::entities::domain_events::Entity::find()
                 .filter(crate::entities::domain_events::Column::EventType.eq("book_acquired"))
-                .filter(crate::entities::domain_events::Column::OrderingKey.eq(&first.holding_id))
+                .filter(crate::entities::domain_events::Column::OrderingKey.eq(&first.edition_id))
                 .count(store.db())
                 .await
                 .unwrap()
@@ -792,7 +813,7 @@ async fn a_holding_writes_its_edition_state_until_it_is_removed() {
         assert_eq!(row.status, AcquireStatus::Acquired);
         let event = next_event_of(&store, "book_acquired").await;
         let payload: serde_json::Value = serde_json::from_str(&event.payload).unwrap();
-        assert_eq!(payload["titleId"], title.holding_id.as_str());
+        assert_names_no_holding(&event, &title.holding_id);
         assert_eq!(payload["editionId"], title.edition_id.as_str());
         store
             .set_holding_pdf_status(
@@ -4394,14 +4415,14 @@ async fn publish_domain_event_dedupes_and_rejects_oversized_payload() {
     let store = kit_store().await;
     let first = persist_outbox_event(
         &store,
-        outbox_spec("book_acquired", "book_acquired:u1", r#"{"titleId":"u1"}"#),
+        outbox_spec("book_acquired", "book_acquired:u1", r#"{"editionId":"u1"}"#),
     )
     .await
     .unwrap();
     let id = expect_created(first);
     let again = persist_outbox_event(
         &store,
-        outbox_spec("book_acquired", "book_acquired:u1", r#"{"titleId":"u1"}"#),
+        outbox_spec("book_acquired", "book_acquired:u1", r#"{"editionId":"u1"}"#),
     )
     .await
     .unwrap();
@@ -4671,7 +4692,11 @@ async fn dispatch_is_idempotent_and_isolates_subscribers() {
     let store = kit_store().await;
     let created = persist_outbox_event(
         &store,
-        outbox_spec("book_acquired", "book_acquired:iso", r#"{"titleId":"iso"}"#),
+        outbox_spec(
+            "book_acquired",
+            "book_acquired:iso",
+            r#"{"editionId":"iso"}"#,
+        ),
     )
     .await
     .unwrap();
@@ -5384,7 +5409,7 @@ async fn crash_between_publish_and_dispatch_leaves_pending_outbox() {
         outbox_spec(
             "book_acquired",
             "book_acquired:crash",
-            r#"{"titleId":"crash"}"#,
+            r#"{"editionId":"crash"}"#,
         ),
     )
     .await
@@ -5411,7 +5436,7 @@ async fn reclaim_expired_event_delivery_and_stale_fence_ignored() {
         outbox_spec(
             "book_acquired",
             "book_acquired:reclaim",
-            r#"{"titleId":"reclaim"}"#,
+            r#"{"editionId":"reclaim"}"#,
         ),
     )
     .await
@@ -5470,7 +5495,7 @@ async fn deliveries_with_checkpoints_near_the_cap_are_claimed_under_every_profil
         let store = kit.store();
         let name = profile.name();
         let checkpoint = format!("\"{}\"", "c".repeat(65_536 - 2));
-        let filter = format!(r#"{{"titleId":"{}"}}"#, "f".repeat(4_000));
+        let filter = format!(r#"{{"editionId":"{}"}}"#, "f".repeat(4_000));
         let error = "e".repeat(4_000);
         let mut parked = Vec::new();
         for i in 0..6 {
@@ -5479,7 +5504,7 @@ async fn deliveries_with_checkpoints_near_the_cap_are_claimed_under_every_profil
                 outbox_spec(
                     "book_acquired",
                     &format!("book_acquired:wide-{i}"),
-                    r#"{"titleId":"wide"}"#,
+                    r#"{"editionId":"wide"}"#,
                 ),
             )
             .await
@@ -5546,7 +5571,7 @@ async fn a_claim_that_cannot_be_read_back_is_released() {
         outbox_spec(
             "book_acquired",
             "book_acquired:unreadable",
-            r#"{"titleId":"unreadable"}"#,
+            r#"{"editionId":"unreadable"}"#,
         ),
     )
     .await
@@ -5592,7 +5617,7 @@ async fn reclaim_expired_resume_restores(store: &LibraryStore) {
         outbox_spec(
             "book_acquired",
             "book_acquired:reclaim-resume",
-            r#"{"titleId":"reclaim-resume"}"#,
+            r#"{"editionId":"reclaim-resume"}"#,
         ),
     )
     .await
@@ -5655,7 +5680,7 @@ async fn suspend_resume_does_not_increment_attempt_count() {
         outbox_spec(
             "book_acquired",
             "book_acquired:suspend",
-            r#"{"titleId":"suspend"}"#,
+            r#"{"editionId":"suspend"}"#,
         ),
     )
     .await
@@ -5787,7 +5812,11 @@ async fn operator_retry_and_ack_dead_letter() {
     let store = kit_store().await;
     let created = persist_outbox_event(
         &store,
-        outbox_spec("book_acquired", "book_acquired:dlq", r#"{"titleId":"dlq"}"#),
+        outbox_spec(
+            "book_acquired",
+            "book_acquired:dlq",
+            r#"{"editionId":"dlq"}"#,
+        ),
     )
     .await
     .unwrap();
@@ -5854,7 +5883,7 @@ async fn retry_at_max_attempts_dead_letters() {
         outbox_spec(
             "book_acquired",
             "book_acquired:retry-max",
-            r#"{"titleId":"retry-max"}"#,
+            r#"{"editionId":"retry-max"}"#,
         ),
     )
     .await
@@ -5904,7 +5933,7 @@ async fn postgres_event_outbox_publish_dispatch_claim() {
     let store = postgres_test_store().await;
     let created = persist_outbox_event(
         &store,
-        outbox_spec("book_acquired", "book_acquired:pg", r#"{"titleId":"pg"}"#),
+        outbox_spec("book_acquired", "book_acquired:pg", r#"{"editionId":"pg"}"#),
     )
     .await
     .unwrap();
@@ -6155,7 +6184,7 @@ async fn postgres_duplicate_publish_replays_skipped_wake() {
     let parked = park_echo_wake(
         &store,
         "book_acquired:pg-dup-wake-1",
-        r#"{"titleId":"one","source":"audible"}"#,
+        r#"{"editionId":"one","source":"audible"}"#,
         "book_acquired",
         r#"{"source":"audible"}"#,
     )
@@ -6165,7 +6194,7 @@ async fn postgres_duplicate_publish_replays_skipped_wake() {
         outbox_spec(
             "book_acquired",
             "book_acquired:pg-dup-wake-2",
-            r#"{"titleId":"two","source":"audible"}"#,
+            r#"{"editionId":"two","source":"audible"}"#,
         ),
     )
     .await
@@ -6186,7 +6215,7 @@ async fn postgres_duplicate_publish_replays_skipped_wake() {
         outbox_spec(
             "book_acquired",
             "book_acquired:pg-dup-wake-2",
-            r#"{"titleId":"two","source":"audible"}"#,
+            r#"{"editionId":"two","source":"audible"}"#,
         ),
     )
     .await
@@ -6401,14 +6430,8 @@ async fn acquire_status_and_outbox_commit_together() {
         )
         .await
         .unwrap();
-    let holding = store
-        .acquire_title_of_holding(&book.holding_id)
-        .await
-        .unwrap()
-        .unwrap()
-        .holding_id;
     let pending = store.next_undispatched_event().await.unwrap().unwrap();
-    assert_eq!(pending.ordering_key, holding);
+    assert_eq!(pending.ordering_key, book.edition_id);
     assert_eq!(pending.event_type, "book_acquired");
     assert_eq!(pending.source, "audible");
 }
@@ -6544,7 +6567,7 @@ async fn catalog_dispatch_creates_rows_claim_filters_loaded_plugins() {
         outbox_spec(
             "book_acquired",
             "book_acquired:catalog-two",
-            r#"{"titleId":"catalog-two"}"#,
+            r#"{"editionId":"catalog-two"}"#,
         ),
     )
     .await
@@ -6596,7 +6619,7 @@ async fn catalog_filter_match_and_miss() {
         outbox_spec(
             "book_acquired",
             "book_acquired:filter-hit",
-            r#"{"source":"audible","titleId":"hit"}"#,
+            r#"{"source":"audible","editionId":"hit"}"#,
         ),
     )
     .await
@@ -6606,7 +6629,7 @@ async fn catalog_filter_match_and_miss() {
         outbox_spec(
             "book_acquired",
             "book_acquired:filter-miss",
-            r#"{"source":"libro","titleId":"miss"}"#,
+            r#"{"source":"libro","editionId":"miss"}"#,
         ),
     )
     .await
@@ -6642,7 +6665,7 @@ async fn cancel_pending_and_running_delivery() {
         outbox_spec(
             "book_acquired",
             "book_acquired:cancel-pending",
-            r#"{"titleId":"cancel-pending"}"#,
+            r#"{"editionId":"cancel-pending"}"#,
         ),
     )
     .await
@@ -6669,7 +6692,7 @@ async fn cancel_pending_and_running_delivery() {
         outbox_spec(
             "book_acquired",
             "book_acquired:cancel-running",
-            r#"{"titleId":"cancel-running"}"#,
+            r#"{"editionId":"cancel-running"}"#,
         ),
     )
     .await
@@ -6701,7 +6724,7 @@ async fn resume_suspended_delivery_sets_run_after_now() {
         outbox_spec(
             "book_acquired",
             "book_acquired:resume",
-            r#"{"titleId":"resume"}"#,
+            r#"{"editionId":"resume"}"#,
         ),
     )
     .await
@@ -6742,7 +6765,7 @@ async fn prune_event_retention_independent_of_dead_letters() {
         outbox_spec(
             "book_acquired",
             "book_acquired:prune-ack",
-            r#"{"titleId":"prune-ack"}"#,
+            r#"{"editionId":"prune-ack"}"#,
         ),
     )
     .await
@@ -6760,7 +6783,7 @@ async fn prune_event_retention_independent_of_dead_letters() {
         outbox_spec(
             "book_acquired",
             "book_acquired:prune-dl",
-            r#"{"titleId":"prune-dl"}"#,
+            r#"{"editionId":"prune-dl"}"#,
         ),
     )
     .await
@@ -6810,7 +6833,7 @@ async fn event_delivery_metrics_split_pending_and_suspended() {
         outbox_spec(
             "book_acquired",
             "book_acquired:metrics",
-            r#"{"titleId":"metrics"}"#,
+            r#"{"editionId":"metrics"}"#,
         ),
     )
     .await
@@ -6863,7 +6886,7 @@ async fn catalog_union_enabled_wins_and_expired_nodes_drop_out() {
         outbox_spec(
             "book_acquired",
             "book_acquired:union-enable",
-            r#"{"titleId":"union-enable"}"#,
+            r#"{"editionId":"union-enable"}"#,
         ),
     )
     .await
@@ -7035,7 +7058,7 @@ async fn wake_on_matching_event_makes_delivery_claimable() {
         outbox_spec(
             "book_acquired",
             "book_acquired:wake-1",
-            r#"{"titleId":"one","source":"audible"}"#,
+            r#"{"editionId":"one","source":"audible"}"#,
         ),
     )
     .await
@@ -7084,7 +7107,7 @@ async fn wake_on_matching_event_makes_delivery_claimable() {
         outbox_spec(
             "book_acquired",
             "book_acquired:wake-2",
-            r#"{"titleId":"two","source":"audible"}"#,
+            r#"{"editionId":"two","source":"audible"}"#,
         ),
     )
     .await
@@ -7148,7 +7171,7 @@ async fn duplicate_publish_replays_skipped_wake() {
     let parked = park_echo_wake(
         &store,
         "book_acquired:dup-wake-1",
-        r#"{"titleId":"one","source":"audible"}"#,
+        r#"{"editionId":"one","source":"audible"}"#,
         "book_acquired",
         r#"{"source":"audible"}"#,
     )
@@ -7158,7 +7181,7 @@ async fn duplicate_publish_replays_skipped_wake() {
         outbox_spec(
             "book_acquired",
             "book_acquired:dup-wake-2",
-            r#"{"titleId":"two","source":"audible"}"#,
+            r#"{"editionId":"two","source":"audible"}"#,
         ),
     )
     .await
@@ -7173,7 +7196,7 @@ async fn duplicate_publish_replays_skipped_wake() {
         outbox_spec(
             "book_acquired",
             "book_acquired:dup-wake-2",
-            r#"{"titleId":"two","source":"audible"}"#,
+            r#"{"editionId":"two","source":"audible"}"#,
         ),
     )
     .await
@@ -7199,7 +7222,7 @@ async fn process_pending_wakes_repairs_dispatched_gap() {
     let parked = park_echo_wake(
         &store,
         "book_acquired:gap-wake-1",
-        r#"{"titleId":"one","source":"audible"}"#,
+        r#"{"editionId":"one","source":"audible"}"#,
         "book_acquired",
         "",
     )
@@ -7209,7 +7232,7 @@ async fn process_pending_wakes_repairs_dispatched_gap() {
         outbox_spec(
             "book_acquired",
             "book_acquired:gap-wake-2",
-            r#"{"titleId":"two"}"#,
+            r#"{"editionId":"two"}"#,
         ),
     )
     .await
@@ -7239,7 +7262,7 @@ async fn wake_stays_inside_account_boundary() {
     let parked = park_echo_wake(
         &store,
         "book_acquired:acct-a-1",
-        r#"{"titleId":"one"}"#,
+        r#"{"editionId":"one"}"#,
         "book_acquired",
         "",
     )
@@ -7249,7 +7272,7 @@ async fn wake_stays_inside_account_boundary() {
         outbox_spec_account(
             "book_acquired",
             "book_acquired:acct-b",
-            r#"{"titleId":"two"}"#,
+            r#"{"editionId":"two"}"#,
             "",
             "other",
         ),
@@ -7265,7 +7288,7 @@ async fn wake_stays_inside_account_boundary() {
         outbox_spec(
             "book_acquired",
             "book_acquired:acct-a-2",
-            r#"{"titleId":"three"}"#,
+            r#"{"editionId":"three"}"#,
         ),
     )
     .await
@@ -7731,7 +7754,7 @@ async fn stale_wake_delivery_update_does_not_clear(store: &LibraryStore) {
     let parked = park_echo_wake(
         store,
         "book_acquired:stale-wake-upd-1",
-        r#"{"titleId":"one","source":"audible"}"#,
+        r#"{"editionId":"one","source":"audible"}"#,
         "book_acquired",
         r#"{"source":"audible"}"#,
     )
@@ -7741,7 +7764,7 @@ async fn stale_wake_delivery_update_does_not_clear(store: &LibraryStore) {
         outbox_spec(
             "book_acquired",
             "book_acquired:stale-wake-upd-2",
-            r#"{"titleId":"two","source":"audible"}"#,
+            r#"{"editionId":"two","source":"audible"}"#,
         ),
     )
     .await
@@ -7826,7 +7849,7 @@ async fn wake_consumes_registration_so_retry_is_not_rewoken() {
     let parked = park_echo_wake(
         &store,
         "book_acquired:consume-wake-1",
-        r#"{"titleId":"one","source":"audible"}"#,
+        r#"{"editionId":"one","source":"audible"}"#,
         "book_acquired",
         r#"{"source":"audible"}"#,
     )
@@ -7836,7 +7859,7 @@ async fn wake_consumes_registration_so_retry_is_not_rewoken() {
         outbox_spec(
             "book_acquired",
             "book_acquired:consume-wake-2",
-            r#"{"titleId":"two","source":"audible"}"#,
+            r#"{"editionId":"two","source":"audible"}"#,
         ),
     )
     .await
@@ -7864,7 +7887,7 @@ async fn wake_consumes_registration_so_retry_is_not_rewoken() {
         outbox_spec(
             "book_acquired",
             "book_acquired:consume-wake-3",
-            r#"{"titleId":"three","source":"audible"}"#,
+            r#"{"editionId":"three","source":"audible"}"#,
         ),
     )
     .await
@@ -7904,7 +7927,7 @@ async fn wake_consumes_registration_so_retry_is_not_rewoken() {
         outbox_spec(
             "book_acquired",
             "book_acquired:consume-wake-4",
-            r#"{"titleId":"four","source":"audible"}"#,
+            r#"{"editionId":"four","source":"audible"}"#,
         ),
     )
     .await
@@ -9664,7 +9687,11 @@ async fn unleased_deliveries_expire_after_their_retention_under_every_profile() 
         let event_id = expect_created(
             persist_outbox_event(
                 store,
-                outbox_spec("book_acquired", "book_acquired:ttl", r#"{"titleId":"ttl"}"#),
+                outbox_spec(
+                    "book_acquired",
+                    "book_acquired:ttl",
+                    r#"{"editionId":"ttl"}"#,
+                ),
             )
             .await
             .unwrap(),
@@ -9767,10 +9794,10 @@ async fn unleased_deliveries_expire_after_their_retention_under_every_profile() 
 async fn expiry_uses_the_subscription_that_matches_the_event() {
     let store = test_store().await;
     let mut quick = EventCatalogSubscription::new("book_acquired", vec![1]);
-    quick.filter = Some(serde_json::json!({"titleId": "quick"}));
+    quick.filter = Some(serde_json::json!({"editionId": "quick"}));
     quick.message_retention_secs = Some(60);
     let mut slow = EventCatalogSubscription::new("book_acquired", vec![1]);
-    slow.filter = Some(serde_json::json!({"titleId": "slow"}));
+    slow.filter = Some(serde_json::json!({"editionId": "slow"}));
     slow.message_retention_secs = Some(14 * 86_400);
     store
         .upsert_event_subscriber("node-a", "split", &[quick, slow], true)
@@ -9784,7 +9811,7 @@ async fn expiry_uses_the_subscription_that_matches_the_event() {
                 outbox_spec(
                     "book_acquired",
                     &format!("book_acquired:{title}"),
-                    &format!(r#"{{"titleId":"{title}"}}"#),
+                    &format!(r#"{{"editionId":"{title}"}}"#),
                 ),
             )
             .await
@@ -9847,7 +9874,7 @@ async fn bounded_expiry_scans_resume_and_skip_exempt_consumers() {
                 outbox_spec(
                     "book_acquired",
                     &format!("book_acquired:{title}"),
-                    &format!(r#"{{"titleId":"{title}"}}"#),
+                    &format!(r#"{{"editionId":"{title}"}}"#),
                 ),
             )
             .await

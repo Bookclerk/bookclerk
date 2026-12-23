@@ -396,8 +396,7 @@ library database, so the whole library shares one index:
   `holding_access_changed` and `book_acquired`. The catalog folds the registrations into one
   subscriber, so each event is handled once in the library. An edition
   event refreshes its edition's work, a holding event the work of its
-  listing, and `book_acquired` the work of its edition (or of its title,
-  when the payload names no edition). A refresh reads the work as it is
+  listing, and `book_acquired` the work of its edition. A refresh reads the work as it is
   now and writes its whole row. A link writes a title's credits and
   series in batches after the link itself, so the last of those batches
   publishes an `edition_updated` for the listing's edition while some
@@ -876,8 +875,8 @@ holds across plugin instances and every node of the cluster.
   joined library then replaced, and a missing companion PDF fetched for a
   title whose audio was already stored (`AcquireResult::store_fetches`). A
   library copy from another store that replaced the download and then
-  failed packaging sends the acquire back to the store, and that second
-  download is a second row. A
+  failed packaging adds no row: the acquire kept that download and stores
+  it, since the pace is checked only before an acquire starts. A
   copy matched in storage or taken straight from a joined library is not
   counted, nor is a title no destination takes or one the
   store refused with `rateLimited`. A title a Host downloaded for a

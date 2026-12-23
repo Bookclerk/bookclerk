@@ -267,8 +267,7 @@ The host `EventPublisher` writes straight into the library outbox
   `book_acquired` is one: a source plugin's acquire handler returns the
   book, then the host's acquire pipeline records it and publishes
   `book_acquired` in the same transaction as the edition's acquire state.
-  Its payload names the title by the account holding that acquired it
-  (`titleId`), its edition (`editionId`), `source`, `asin`, `isbn`,
+  Its payload names the edition (`editionId`), `source`, `asin`, `isbn`,
   `accountId` and the written `pathKeys`.
   `edition_linked`, `edition_updated`, `holding_added` and
   `holding_access_changed` are written by the library model resolver in
@@ -1233,10 +1232,11 @@ piling up work.
 
 **`book_acquired`.** A successful acquire writes `book_acquired` into
 `domain_events` in the same transaction as the edition's acquire state
-(the account holding as `titleId`, the edition, storage key, product ids;
-never media bytes). The holding is also the event's correlation and
-ordering key. It sets the envelope `source` to the book's storefront
-plugin id. A write that only repeats an acquire already announced (no
+(the edition, storage key, product ids and store account; never media
+bytes). The edition is also the event's correlation and ordering key. No
+acquire event names the holding, the copy of an account, patron or branch
+that acquired the edition. It sets the envelope `source` to the book's
+storefront plugin id. A write that only repeats an acquire already announced (no
 `edition_acquire_changed` for the edition since, through any of its
 holdings) publishes nothing, while a title acquired again after it was
 reset or failed publishes a new `book_acquired`. The host decides this
@@ -1246,9 +1246,8 @@ still at least once, so a consumer must tolerate seeing an event again.
 
 **`edition_acquire_changed`.** Any other acquire state change of a title
 (queued, downloading, failed, or reset to not acquired) writes
-`edition_acquire_changed` (`editionId`, `titleId`, the account holding,
-and `status`, one of `not_acquired`, `queued`, `downloading` or `error`)
-in the same transaction. Its `source` is the book's storefront plugin id
+`edition_acquire_changed` (`editionId`, and `status`, one of
+`not_acquired`, `queued`, `downloading` or `error`) in the same transaction. Its `source` is the book's storefront plugin id
 too.
 
 A write is recorded only while its holding still holds the edition: one

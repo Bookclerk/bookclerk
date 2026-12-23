@@ -97,7 +97,8 @@ operator, a household user, or a portal identity) has a **subject key**
    "Popular in {Genre}" shelves as the starter genres. A title that looks
    like a compilation of books sold on their own (a box set, an omnibus,
    "Books 1-3", a complete series or trilogy) is left out of the shelves,
-   since it repeats books they already show; search still lists it.
+   since it repeats books they already show, also when only the subtitle
+   says so ("Books 17-24"); search still lists it.
    Every title a store returns goes into the **shared listing pool**
    (see [Shared listing pool](#shared-listing-pool)), and the person's
    `discover_candidates` rows are references to those listings plus what
@@ -414,6 +415,27 @@ These answers go into the fetch's
 answer cache, so they cost no call from the store's budget, and each hit
 names where it came from (`related to "<title>"`, `series ("<series>")`).
 A seed with no fresh related list is asked as before.
+
+The genres a taste leans to are filled from the pool too
+(`pooled_genre_rows`). A store answers a genre with its 24 most popular
+titles, most of which may not suit the person, while the pool holds every
+listing any earlier answer named. Each fetch reads the store's pooled
+audiobook listings of each of those genres, most rated first, at no store call: the
+database narrows them by the names of the genre and of the genres below
+it, and each listing's genre text
+is then resolved to the [genre vocabulary](#precomputed-shelves), so a
+narrower genre counts as well. A broad label of two genres ("Science
+Fiction & Fantasy") counts for the one the listing's other labels name.
+Up to 48 a genre and store
+(`POOL_GENRE_TITLES`) that the store did not name itself, that the library
+does not hold and that are in the reader's languages join the candidates
+with the origin `also listed in <genre>`. They are there to fill the shelf
+with what fits, so once the taste is known they show only when their fit is
+measured and high enough (see [off taste](#precomputed-shelves)). A store
+that is not asked in a fetch, or does not answer, keeps the rows it had, and
+what the pool brought stays when the pool cannot be read.
+The starter genres of a thin taste are not filled this way: there is no
+taste yet to choose by.
 
 ### Shared listing pool
 
@@ -2065,7 +2087,8 @@ Candidates are **unowned** storefront hits (plus open wishlist items), scored by
    Narrators also record children's books, so the narrator of *The Silent
    Patient* brought *Panda Panic*.
 3. Liked **authors and narrators**. A candidate gets points for the
-   strongest of its liked authors only, rising with that author's weight
+   strongest of its liked authors only (one person however a store spells
+   the name, so *C.S. Lewis* is *C. S. Lewis*), rising with that author's weight
    and saturating at 3 (narrators at 2): `most × (1 − e^(−weight / 3))`
    (`liked_person_points` in `bookclerk-discover`). A second liked
    author on the same book adds a reason but no points, and an author the
@@ -2120,6 +2143,8 @@ again. The web app reads the feed as soon as the choice is saved, as
 **Refresh** does: the ranking it started replaces the rows on screen when it
 lands, also when that read failed and was tried again.
 Titles fetched before are filtered again; stores are not asked in a language.
+The genres' [pooled titles](#edges-from-the-pool) in a newly chosen language
+come with the next fetch.
 
 A candidate whose store gave no language, or one `normalize_language` does not
 recognize, stays, as in catalog search, so a store's related titles should carry their language.
@@ -2162,9 +2187,24 @@ one, and the Top picks fallback, stored only when no other shelf is and
 then however short, so a small new library still sees its picks. A
 title that only a [browsed genre](#precomputed-shelves) brought in, with a measured fit of 0.25
 or less and no liked author, narrator, series or follow behind it, is
-**off taste** (`off_taste` in `recommend.rs`): it is on no "Popular in"
-or store shelf nor among the Top picks, and only a store feed that lists it shows it. A title
-whose fit is not known yet is never off taste, and neither is any title
+**off taste** (`off_taste` in `recommend.rs`): it is on no "Popular in",
+"Because you like", "If you like" or store shelf nor among the Top picks,
+and only a store feed that lists it shows it. A title
+whose fit is not known yet is off taste only when the
+[pool](#edges-from-the-pool) alone brought it for the genre, whoever
+wrote or reads it. A **children's
+title** is off taste, with no fit at all, when children's books are less
+than a tenth of the taste's books by weight (`CHILDRENS_MIN_SHARE`) and the
+person does not follow its series or author (a followed narrator does not
+count, whichever recording the follow brought): one or two children's books in
+a large library form a small interest that every children's book is close
+to. The rows about a series or an author the person has still show it, so a
+children's series they started stays on **Finish these series**.
+A title is for children when its store files it under the `children`
+audience of the genre vocabulary and under no adult department as well, so
+*The Fellowship of the Ring* is not (`readership_of`); one store's answer
+counts for every listing of the work.
+No title is off taste
 while the taste's interests hold fewer than five works, since the starter
 genres are there to widen such a taste. The store shelves hold every other
 title that is not wished, each under the

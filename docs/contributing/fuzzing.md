@@ -1276,7 +1276,11 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   track, every one of them numbered 1 to n when the copy has parts. A
   `copy.offer` that passes its validator names a holding id of 1 to 128
   bytes with no control character and 1 to 512 files under the same name
-  and track rules, each at most 8 GiB with a lowercase hex SHA-256. The
+  and track rules, each at most 8 GiB with a lowercase hex SHA-256; only
+  the primary audio (of a `catalog.offer` too) lists chapters, at most
+  2000, each with a title of 1 to 512 bytes that is not blank and has no
+  control character and a start of at most 1,000 hours, never before the
+  chapter above it, with at most 64 KiB of titles together. The
   `copy_*` seeds' names say whether the receiver takes
   the frame, and the replay test checks each against its name. An
   `accounts.refresh_wanted` that passes its validator names at most 256
@@ -1847,11 +1851,13 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   shared oracle is `fuzz/oracles/throttle_reason.rs`, replayed from
   `bookclerk-storefront`.
 - **`tray_menu`**: the first byte counts the ids that follow, and the rest
-  is property or event names by line. A table of the menu, written out in
-  the oracle, says what every request gets: a layout only for the root and
-  the five entries, children only below the root, exactly the properties
-  asked for, each known id once however often it was asked for, and an
-  action only for the event `clicked` on a button. Unknown ids are refused
+  is property or event names by line. Each input is asked of the daemon's
+  menu and of one with check marks, as the desktop app's has, before and
+  after a mark changes. A table of each menu, written out in the oracle,
+  says what every request gets: a layout only for the root and the five
+  entries, children only below the root, exactly the properties asked for,
+  each known id once however often it was asked for, and an action only for
+  the event `clicked` on a line that does something. Unknown ids are refused
   or reported, never acted on. The shared oracle is
   `fuzz/oracles/tray_menu.rs`, replayed from `bookclerk-tray`.
 - **`media_controls`**: the first byte says whether something is loaded,

@@ -1819,7 +1819,7 @@ mod tests {
             correlation_id: "corr".into(),
             causation_id: String::new(),
             dedup_key: "book_acquired:u1".into(),
-            payload: r#"{"titleId":"u1"}"#.into(),
+            payload: r#"{"editionId":"u1"}"#.into(),
             ordering_key: "u1".into(),
             dispatch_state: "dispatched".into(),
             created_at: Utc.timestamp_millis_opt(1_700_000_000_000).unwrap(),
@@ -1976,7 +1976,7 @@ mod tests {
         assert_eq!(domain.checkpoint_schema_version, 0);
         assert_eq!(domain.invocation_sequence, 0);
         assert!(!domain.resume_pending);
-        assert_eq!(domain.payload, br#"{"titleId":"u1"}"#);
+        assert_eq!(domain.payload, br#"{"editionId":"u1"}"#);
     }
 
     #[test]
@@ -2068,7 +2068,7 @@ mod tests {
                 schema_versions: vec![1],
                 supports_suspend: false,
                 resource_class: "network".into(),
-                filter: Some(serde_json::json!({"titleId":"u1"})),
+                filter: Some(serde_json::json!({"editionId":"u1"})),
                 queue: String::new(),
                 max_retries: None,
                 dead_letter_queue: None,
@@ -2081,13 +2081,13 @@ mod tests {
             event_type: "book_acquired".into(),
             schema_versions: vec![1],
             supports_suspend: false,
-            filter: Some(r#"{"titleId":"u1"}"#.into()),
+            filter: Some(r#"{"editionId":"u1"}"#.into()),
         });
         let kept = filter_catalog_by_granted_consumers(&catalog, &admitted);
         assert_eq!(kept.len(), 1);
         assert_eq!(
             kept[0].filter.as_ref(),
-            Some(&serde_json::json!({"titleId":"u1"}))
+            Some(&serde_json::json!({"editionId":"u1"}))
         );
     }
 
@@ -2176,10 +2176,11 @@ mod tests {
             Err("wake filter not within subscription")
         );
         let narrowed =
-            wake_grants_from_subscriptions(&subs, "book_acquired", r#"{"titleId":"u1"}"#).unwrap();
+            wake_grants_from_subscriptions(&subs, "book_acquired", r#"{"editionId":"u1"}"#)
+                .unwrap();
         assert_eq!(
             narrowed[0].filter,
-            Some(serde_json::json!({"source":"audible","titleId":"u1"}))
+            Some(serde_json::json!({"source":"audible","editionId":"u1"}))
         );
     }
 
@@ -2219,7 +2220,7 @@ mod tests {
             correlation_id: String::new(),
             causation_id: String::new(),
             dedup_key: dedup.into(),
-            payload: r#"{"titleId":"t","source":"audible"}"#.into(),
+            payload: r#"{"editionId":"t","source":"audible"}"#.into(),
             ordering_key: String::new(),
             ..PublishDomainEventSpec::default()
         }

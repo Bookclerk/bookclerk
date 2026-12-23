@@ -3414,6 +3414,7 @@ fn offered_audio() -> Vec<bookclerk_node_proto::OfferedFile> {
         content_type: Some("audio/mp4".into()),
         probe: None,
         track: Some(1),
+        chapters: Vec::new(),
     }]
 }
 

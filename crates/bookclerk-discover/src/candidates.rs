@@ -124,6 +124,12 @@ pub struct StorefrontCandidate {
     /// of them agree on (see `merge_candidate_metadata`). Never sent.
     #[serde(skip)]
     pub publisher_votes: Vec<String>,
+    /// The genre text of each store listing merged into this row, each
+    /// distinct one once. Empty until a second listing merges in, since
+    /// [`Self::categories`] then keeps the longest alone and one store may
+    /// say what another leaves out ("Children's Audiobooks"). Never sent.
+    #[serde(skip)]
+    pub genre_texts: Vec<String>,
 }
 
 /// Options for storefront candidate expansion.
@@ -231,7 +237,7 @@ pub async fn gather_storefront_candidates(
                 Ok(hits) => {
                     remote_calls += 1;
                     for hit in hits {
-                        if looks_like_compilation(&hit.title)
+                        if is_compilation(&hit.title, hit.subtitle.as_deref())
                             || (opts.exclude_graphicaudio_series_sets
                                 && id.eq_ignore_ascii_case("graphicaudio")
                                 && looks_like_series_set(&hit.title))
@@ -292,7 +298,7 @@ pub async fn gather_storefront_candidates(
                     remote_calls += 1;
                     for hit in hits
                         .into_iter()
-                        .filter(|h| !looks_like_compilation(&h.title))
+                        .filter(|h| !is_compilation(&h.title, h.subtitle.as_deref()))
                     {
                         insert_candidate(
                             &mut by_key,
@@ -392,7 +398,7 @@ async fn read_store_feeds(
                     continue;
                 }
                 audio += 1;
-                if looks_like_compilation(&entry.hit.title) {
+                if is_compilation(&entry.hit.title, entry.hit.subtitle.as_deref()) {
                     continue;
                 }
                 let mut hit = entry.hit;
@@ -490,7 +496,21 @@ pub(crate) fn hit_to_candidate(source_id: &str, hit: CatalogHit) -> StorefrontCa
         work_id: None,
         expression_id: None,
         publisher_votes: Vec::new(),
+        genre_texts: Vec::new(),
         store_url: None,
+    }
+}
+
+impl StorefrontCandidate {
+    /// Every genre text the listings behind this row gave: those merged
+    /// into it, or its own.
+    pub(crate) fn listed_genres(&self) -> impl Iterator<Item = &str> {
+        let own = self
+            .genre_texts
+            .is_empty()
+            .then_some(self.categories.as_deref())
+            .flatten();
+        self.genre_texts.iter().map(String::as_str).chain(own)
     }
 }
 
@@ -498,6 +518,49 @@ pub(crate) fn hit_to_candidate(source_id: &str, hit: CatalogHit) -> StorefrontCa
 pub(crate) fn looks_like_series_set(title: &str) -> bool {
     let title = title.to_ascii_lowercase();
     title.contains("series set") || title.ends_with(" set")
+}
+
+/// Whether a lower-cased title or subtitle says it holds several books: a
+/// box set, an omnibus, "Books 1-3".
+fn names_several_books(lower: &str) -> bool {
+    if ["box set", "boxed set", "boxset", "omnibus", "bundle"]
+        .iter()
+        .any(|marker| lower.contains(marker))
+    {
+        return true;
+    }
+    // "Books 1-3", "Books 1 to 3", "Volumes 1-2", "Books One-Three".
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let numberish = |w: &str| {
+        w.chars().all(|c| c.is_ascii_digit())
+            || [
+                "one", "two", "three", "four", "five", "six", "seven", "i", "ii", "iii",
+            ]
+            .contains(&w)
+    };
+    words.windows(3).any(|w| {
+        matches!(w[0], "books" | "volumes" | "vols" | "novels" | "parts")
+            && numberish(w[1])
+            && (numberish(w[2]) || w[2] == "to" || w[2] == "through")
+    })
+}
+
+/// [`looks_like_compilation`] for a title a store prints in two parts: a
+/// collection is often named only in the subtitle ("Magic Tree House
+/// Collection", "Books 17-24"). A subtitle naming the series the book is of
+/// ("The Red Rising Trilogy") does not count.
+///
+/// # Arguments
+///
+/// * `title` - The title as the store gives it.
+/// * `subtitle` - The subtitle, when the store gives one.
+#[must_use]
+pub fn is_compilation(title: &str, subtitle: Option<&str>) -> bool {
+    looks_like_compilation(title)
+        || subtitle.is_some_and(|subtitle| names_several_books(&subtitle.to_lowercase()))
 }
 
 /// True when a title looks like a compilation of books sold on their own:
@@ -514,31 +577,7 @@ pub(crate) fn looks_like_series_set(title: &str) -> bool {
 #[must_use]
 pub fn looks_like_compilation(title: &str) -> bool {
     let lower = title.to_lowercase();
-    if looks_like_series_set(&lower)
-        || ["box set", "boxed set", "boxset", "omnibus", "bundle"]
-            .iter()
-            .any(|marker| lower.contains(marker))
-    {
-        return true;
-    }
-    // "Books 1-3", "Books 1 to 3", "Volumes 1-2", "Books One-Three".
-    let words: Vec<&str> = lower
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .collect();
-    let numberish = |w: &str| {
-        w.chars().all(|c| c.is_ascii_digit())
-            || [
-                "one", "two", "three", "four", "five", "six", "seven", "i", "ii", "iii",
-            ]
-            .contains(&w)
-    };
-    let ranged = words.windows(3).any(|w| {
-        matches!(w[0], "books" | "volumes" | "vols" | "novels" | "parts")
-            && numberish(w[1])
-            && (numberish(w[2]) || w[2] == "to" || w[2] == "through")
-    });
-    if ranged {
+    if looks_like_series_set(&lower) || names_several_books(&lower) {
         return true;
     }
     // The title proper, without a parenthesized or trailing series name.
@@ -1147,6 +1186,17 @@ mod tests {
         ] {
             assert!(!looks_like_compilation(title), "{title}");
         }
+        assert!(is_compilation(
+            "Magic Tree House Collection",
+            Some("Books 17-24")
+        ));
+        assert!(is_compilation("Dune", Some("An Omnibus Edition")));
+        assert!(!is_compilation(
+            "Red Rising",
+            Some("The Red Rising Trilogy")
+        ));
+        assert!(!is_compilation("Exit Strategy", Some("Murderbot, Book 4")));
+        assert!(!is_compilation("Dune", None));
     }
 
     #[test]
@@ -1239,6 +1289,7 @@ mod tests {
                 work_id: None,
                 expression_id: Some("x-hail".into()),
                 publisher_votes: Vec::new(),
+                genre_texts: Vec::new(),
                 store_url: None,
             },
             &owned_asins,
@@ -1281,6 +1332,7 @@ mod tests {
                 work_id: None,
                 expression_id: Some("x-hail".into()),
                 publisher_votes: Vec::new(),
+                genre_texts: Vec::new(),
                 store_url: None,
             },
             &owned_asins,
@@ -1323,6 +1375,7 @@ mod tests {
                 work_id: None,
                 expression_id: Some("x-hail".into()),
                 publisher_votes: Vec::new(),
+                genre_texts: Vec::new(),
                 store_url: None,
             },
             &owned_asins,
@@ -1381,6 +1434,7 @@ mod tests {
             work_id: Some("w-sunlit".into()),
             expression_id: Some(format!("x-{product_id}")),
             publisher_votes: Vec::new(),
+            genre_texts: Vec::new(),
             store_url: None,
         };
         let none = HashSet::new();
@@ -1440,6 +1494,7 @@ mod tests {
                 .filter(|l| *l == "Spanish")
                 .map(|_| String::from("x-es")),
             publisher_votes: Vec::new(),
+            genre_texts: Vec::new(),
             store_url: None,
         };
         let none = HashSet::new();
