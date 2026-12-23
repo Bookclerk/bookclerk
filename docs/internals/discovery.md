@@ -2701,7 +2701,8 @@ Listening sync fans out through `IntegrationRegistry` (every integration with
 Shelf visibility is **per-user** (SQLite `user_preferences`, not TOML). Use
 the Preferences dialog in the GUI header, or `GET` / `PATCH /api/preferences` with
 `{ "disabled_shelves": ["feed", "genre"] }`. Empty list = all shelves on.
-CLI `discover recommend` applies the operator prefs row.
+CLI `discover recommend` applies the operator prefs row: its hidden shelves
+and its preferred language.
 
 ## Catalog search vs shelves
 

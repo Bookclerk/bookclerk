@@ -87,6 +87,7 @@ mod integration {
             storefront_max_remote_calls: 0,
             exclude_graphicaudio_series_sets: false,
             disabled_shelves: Vec::new(),
+            discover_language: None,
             embeddings_enabled: true,
         };
         let registry = bookclerk_source::SourceRegistry::new();

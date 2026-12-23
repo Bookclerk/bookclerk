@@ -67,6 +67,11 @@ pub struct RecommendOptions {
     /// Shelf kinds / ids to hide (`finish_series`, `author`, `genre`, `from_store`, …).
     /// Empty = offer every shelf Discover can build.
     pub disabled_shelves: Vec<String>,
+    /// The preferred language as saved (a code, or `__all__` for every
+    /// language); `None` detects the languages from the taste. Read by the
+    /// ranking that uses no stored taste ([`recommend_feed`]); a stored
+    /// taste takes it from its subject's preferences.
+    pub discover_language: Option<String>,
     /// When false, skip embedding similarity and use heuristic ranking only.
     pub embeddings_enabled: bool,
 }
@@ -86,6 +91,7 @@ impl Default for RecommendOptions {
             storefront_max_remote_calls: 32,
             exclude_graphicaudio_series_sets: false,
             disabled_shelves: Vec::new(),
+            discover_language: None,
             embeddings_enabled: true,
         }
     }
@@ -700,7 +706,7 @@ async fn recommend_all(
     } = rank_candidates(
         library,
         registry,
-        &reader_languages(books, &TasteWeights::new(), &listening),
+        &chosen_or_reader_languages(opts, books, &listening),
         TasteToRank {
             scores: build_taste_scores(books, &TasteWeights::new(), &listening),
             semantic: None,
@@ -711,6 +717,17 @@ async fn recommend_all(
     )
     .await?;
     Ok((recs, feeds))
+}
+
+/// The languages of a ranking made without a stored taste: the preferred
+/// language in `opts`, else the ones [`reader_languages`] detects.
+fn chosen_or_reader_languages(
+    opts: &RecommendOptions,
+    books: &[TasteTitle],
+    listening: &[ListeningSignal],
+) -> ShelfLanguages {
+    ShelfLanguages::of_preference(opts.discover_language.as_deref())
+        .unwrap_or_else(|| reader_languages(books, &TasteWeights::new(), listening))
 }
 
 /// Strongest listening engagement per book uuid (rows without a book are skipped).
@@ -3503,6 +3520,22 @@ mod tests {
         assert_eq!(of(Some("Spanish")), Some(spanish.clone()));
         assert!(spanish.allows("es") && !spanish.allows("en"));
         assert!(ShelfLanguages::Every.allows("en"));
+    }
+
+    /// A ranking without a stored taste follows the preferred language it is
+    /// given, and detects the languages without one.
+    #[test]
+    fn a_direct_ranking_follows_the_preferred_language() {
+        let languages = |choice: Option<&str>| {
+            let opts = RecommendOptions {
+                discover_language: choice.map(String::from),
+                ..RecommendOptions::default()
+            };
+            chosen_or_reader_languages(&opts, &[], &[])
+        };
+        assert!(languages(Some("es")).allows("es") && !languages(Some("es")).allows("en"));
+        assert!(languages(Some(EVERY_LANGUAGE)).allows("es"));
+        assert!(languages(None).allows("en") && !languages(None).allows("es"));
     }
 
     /// One edition in another language among many books does not open the
