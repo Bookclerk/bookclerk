@@ -43,10 +43,11 @@ screen, open the book for them. Each row has its reason, for example:
 
 Each row shows up to 20 books. When a row has more, **See all** at its
 end (and beside its heading) opens every book on it, up to 200, with their
-customer ratings, series and lengths. They start in the order that suits you best (**For you**),
-or in the store's order for a store list, and you can sort them by newest,
-lowest price, shortest or longest instead. The page's address keeps the row
-and its order.
+customer ratings, series and lengths. They start in the order that suits you
+best (**For you**), or in the store's order for a store list, and you can
+sort them by newest, lowest price, shortest or longest instead. The page's
+address keeps the row and its order.
+
 No book is among the first six of two rows, so the top of the page
 never repeats itself; further along a row, a book may also appear on
 another. Store lists are the exception: they show the list as the store
@@ -181,23 +182,22 @@ and a book close to several ranks higher still.
 
 ### How well a book matches
 
-In the Library and beside the results of a store search, a small radar with
-a percentage says the same in one
-number: how well that book goes with your taste, from 0 to 100 %. It comes
-from the group the book is closest to, so a book does not have to suit all
-of your taste to score high. About 80 % and up is a strong match, and 60 % a
-good one.
+In the Library, on Discover and beside the results of a store search, a
+small radar with a percentage says the same in one number: how well that
+book goes with your taste, from 0 to 100 %. It comes from the group the book
+is closest to, so a book does not have to suit all of your taste to score
+high. About 80 % and up is a strong match, and 60 % a good one.
 
-Books you started or finished show no percentage, and in a store search
-neither do books the library has. A book Bookclerk has not read closely
-enough yet has none either, though a store result can gain one a few seconds
-after it appears, and nobody sees one before they
-have a taste. The number changes as you finish, rate and wish for books.
+Books you started or finished show no percentage, and on Discover and in a
+store search neither do books the library has. A book Bookclerk has not read
+closely enough yet has none either, though a store result can gain one a few
+seconds after it appears, and nobody sees one before they have a taste. The
+number changes as you finish, rate and wish for books.
 
 Sort the Library or a store search by **For you** to see the best matches
-first, or open **Filters** and pick **Match with your taste** to see only good ones. To hide
-the percentages, open the account menu, then **Preferences**, and turn off
-**Show how well books match my taste**.
+first, or open **Filters** and pick **Match with your taste** to see only
+good ones. To hide the percentages, open the account menu, then
+**Preferences**, and turn off **Show how well books match my taste**.
 
 ## My taste
 
