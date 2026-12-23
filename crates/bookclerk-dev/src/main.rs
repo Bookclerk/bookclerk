@@ -149,7 +149,7 @@ enum Commands {
         /// Version stamped into the archive name (default: workspace version).
         version: Option<String>,
     },
-    /// Build hosts + platform guests (`sqlite`, `local`, `embedder`) installer archive.
+    /// Build hosts + platform guests (`sqlite`, `local`, `embedder`, `media_download`, `metadata_files`) installer archive.
     PackagePlatform {
         #[arg(long)]
         /// Output directory for the platform installer archive (default: `target/dist`).

@@ -590,6 +590,11 @@ paths = [
 ]
 
 [[test_input]]
+package = "bookclerk-plugin-host"
+# The platform consent tests install the shipped media_download package.
+paths = ["crates/bookclerk-plugins/platform/media-download/modules/*.js"]
+
+[[test_input]]
 package = "bookclerk-plugin-catalog"
 # The model fetch oracle is shared with the replay test through `#[path]`;
 # the same test holds the embedder's model list to the pins the pack

@@ -364,12 +364,12 @@ stay on the bind mount so you can run built Linux binaries on the host afterward
 ### External plugins (local dev)
 
 Hosts default to **external guests only** (jailed subprocesses — including
-platform `sqlite` / `local`). Product storefronts are optional; reference Echo
+platform `sqlite` / `local` / `embedder` / `media_download` / `metadata_files`). Product storefronts are optional; reference Echo
 examples under `examples/` are CI/dev-only (never packaged).
 
 ```bash
 cargo reset --yes             # wipe BookclerkFiles/ (stale DB / config)
-cargo dev                     # platform: hosts + helpers + sqlite/local + UI, then bookclerkd
+cargo dev                     # platform: hosts + helpers + platform guests + UI, then bookclerkd
 cargo dev --optional          # also build/stage optional storefronts
 cargo dev --examples          # also stage reference Echo examples
 cargo dev --skip-build        # install/stage + exec when target/ is already warm

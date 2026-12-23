@@ -1,5 +1,5 @@
-# Hosted demo image: the production image plus the four storefront plugins
-# and the media_download plugin, minus everything that could acquire a book. Built on
+# Hosted demo image: the production image plus the four storefront plugins,
+# minus everything that could acquire a book. Built on
 # the production builder and runtime stages of packaging/docker/Dockerfile
 # from the same commit, so every crate and plugin in the demo is the version
 # production ships, in one BuildKit build that never exports the builder:
@@ -15,11 +15,11 @@
 # commit) into it.
 #
 # What differs from production, and why:
-#   - The storefronts (Audible, Libro.fm, Chirp, GraphicAudio) and the
-#     media_download plugin are staged from the production builder, with their
-#     shipped network grants. Covers, store icons and avatars are downloaded
-#     through `media_download` and re-encoded by bookclerk-media-worker, so the web
-#     app can load them from its own origin.
+#   - The storefronts (Audible, Libro.fm, Chirp, GraphicAudio) are staged
+#     from the production builder, with their shipped network grants. Covers,
+#     store icons and avatars are downloaded through the production image's
+#     own `media_download` plugin and re-encoded by bookclerk-media-worker,
+#     so the web app can load them from its own origin.
 #   - No `local` output plugin: with no destination deployed, the host
 #     refuses acquire work by its own fail-closed rules. The demo Worker
 #     refuses the acquire routes before that (tools/demo/src/routes.ts).
@@ -35,9 +35,8 @@
 #   - The library is seeded at build time (the `seeded` stage, bake-seed.sh):
 #     bookclerk-demo-seed adds a second library user with books, a wishlist
 #     and an offline branch (crates/bookclerk-demo-seed), approves and
-#     deploys the storefronts and media_download (their manifest grants, as the
-#     Worker does), fetches each title's record from its store's catalog
-#     through them, and writes through the library code of this commit,
+#     deploys the storefronts (their manifest grants, as the Worker does),
+#     fetches each title's record from its store's catalog through them, and writes through the library code of this commit,
 #     never raw SQL. bookclerkd then downloads the default embedding
 #     model, embeds the library with it and stores Sam's Discover shelves
 #     (a container never downloads a model, so the image ships it under
@@ -82,10 +81,10 @@ RUN set -eu; \
     cargo build --release \
       -p bookclerk-plugin-source-audible \
       -p bookclerk-plugin-observability-store; \
-    cargo stage-plugins --release --skip-build --plugin audible --plugin libro --plugin chirp --plugin graphicaudio --plugin media_download --plugin store \
+    cargo stage-plugins --release --skip-build --plugin audible --plugin libro --plugin chirp --plugin graphicaudio --plugin store \
     && mkdir -p /out \
     && cp -a target/plugin-artifacts/. /out/ \
-    && test "$(find /out -mindepth 2 -maxdepth 2 -name plugin.toml | wc -l)" -eq 6 \
+    && test "$(find /out -mindepth 2 -maxdepth 2 -name plugin.toml | wc -l)" -eq 5 \
     && install -m 0755 target/release/bookclerk-demo-seed /bookclerk-demo-seed
 
 FROM ${RUNTIME} AS demo-base
@@ -95,7 +94,8 @@ RUN test -x /opt/bookclerk/bookclerk-media-worker \
          if grep -qx 'id = "local"' "$manifest"; then rm -rf "$(dirname "$manifest")"; fi; \
        done \
     && ! grep -rqx 'id = "local"' /opt/bookclerk/plugins \
-    && grep -rqx 'id = "sqlite"' /opt/bookclerk/plugins
+    && grep -rqx 'id = "sqlite"' /opt/bookclerk/plugins \
+    && grep -rqx 'id = "media_download"' /opt/bookclerk/plugins
 COPY --from=storefronts /out/ /opt/bookclerk/storefronts/
 COPY --from=storefronts /bookclerk-demo-seed /opt/bookclerk/bookclerk-demo-seed
 COPY version.txt /opt/bookclerk/DEMO_VERSION

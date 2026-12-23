@@ -1,6 +1,7 @@
 api_version = 3
 id = "fmt_full"
 name = "Format Full Tools"
+description = "Uses every table the formatter writes."
 version = "1.2.3"
 logo = "https://example.com/logo.png"
 runtime = "workerd"
