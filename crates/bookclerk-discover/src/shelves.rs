@@ -518,7 +518,10 @@ pub fn order_shelf(items: &mut [Recommendation], sort: ShelfSort) {
 enum SeriesRule {
     /// At most [`SERIES_CAP`] titles per series; the rest wait for another shelf.
     Cap,
-    /// [`Self::Cap`], and at most [`AUTHOR_CAP`] titles by one author, for
+    /// [`Self::Cap`], the first row shared out between the interests of the
+    /// taste ([`varied`]).
+    CapInterests,
+    /// [`Self::CapInterests`], and at most [`AUTHOR_CAP`] titles by one author, for
     /// a shelf that is about what books are like and not who wrote them.
     CapAuthors,
     /// Every title may stay, but series take turns so the top of the shelf
@@ -832,7 +835,8 @@ pub fn build_discover_feed_with(
     // Each store's shelf is ordered as its subtitle says, by how well a
     // title fits the taste by meaning, the fit its radar shows: a title
     // the radar finds little overlap with does not lead it on points from
-    // a genre label or a popular list. Titles of equal fit (none, for a
+    // a genre label or a popular list. Its first row is shared out between
+    // the interests of the taste by how much of it each is. Titles of equal fit (none, for a
     // taste with no profile yet) keep the order they were ranked in,
     // highest whole score first.
     for source in sources {
@@ -843,7 +847,7 @@ pub fn build_discover_feed_with(
         }
         let items = builder.take_by(
             |r| placed.get(&recommendation_map_key(r)) == Some(&source),
-            SeriesRule::Cap,
+            SeriesRule::CapInterests,
             |r| r.taste_points,
             Ties::ByScore,
         );
@@ -1174,6 +1178,9 @@ impl<'a> FeedBuilder<'a> {
         let all = sorted.len();
         let ordered = match rule {
             SeriesRule::Cap => cap_series(&sorted, all, None),
+            SeriesRule::CapInterests => {
+                cap_series(&varied(&sorted, self.variety_window(), &key), all, None)
+            }
             SeriesRule::CapAuthors => cap_series(
                 &varied(&sorted, self.variety_window(), &key),
                 all,
@@ -1378,26 +1385,26 @@ impl<'a> FeedBuilder<'a> {
     }
 }
 
-/// `sorted` (best first by `key`) with its first `row` places shared
-/// between the interests of the taste: at most half of them go to titles
-/// that fit the same taste axis best while titles of another axis fit
-/// nearly as well ([`crate::taste_profile::varied_order`]). Titles that
-/// fit no axis keep their places.
+/// `sorted` (best first by `key`) with its first `row` places shared out
+/// between the interests of the taste, each getting about as many as it is
+/// of the taste, among titles that fit nearly as well
+/// ([`crate::taste_profile::varied_order`]). Titles that fit no interest
+/// keep their places.
 fn varied<'a>(
     sorted: &[&'a Recommendation],
     row: usize,
     key: &impl Fn(&Recommendation) -> f64,
 ) -> Vec<&'a Recommendation> {
-    let ranked: Vec<(f32, Option<usize>)> = sorted
+    let ranked: Vec<(f32, Option<crate::taste_profile::RowInterest>)> = sorted
         .iter()
         .map(|r| {
             // Points of a ranking are small numbers: nothing is lost.
             #[allow(clippy::cast_possible_truncation)]
             let score = key(r) as f32;
-            (score, r.taste_axis)
+            (score, r.taste_interest)
         })
         .collect();
-    crate::taste_profile::varied_order(&ranked, row, 0.0)
+    crate::taste_profile::varied_order(&ranked, row)
         .into_iter()
         .map(|at| sorted[at])
         .collect()
@@ -2757,29 +2764,44 @@ mod tests {
         assert!(titles(&feed, "similar_taste").is_empty());
     }
 
+    /// The similar shelf and a store's shelf share their row out between
+    /// the taste's interests by how much of the taste each is.
     #[test]
-    fn the_similar_shelf_shares_its_row_between_the_tastes_interests() {
-        let similar = |title: &str, taste_points: f64, axis: usize| Recommendation {
+    fn taste_shelves_share_their_row_by_the_tastes_interests() {
+        let fits = |title: &str, taste_points: f64, axis: usize, weight: f64| Recommendation {
             taste_points,
-            taste_axis: Some(axis),
+            taste_interest: Some(crate::taste_profile::RowInterest {
+                axis,
+                weight,
+                pull: 1.0,
+            }),
             authors: Some(format!("Author of {title}")),
             series: None,
             ..rec(title, taste_points, &["similar_taste"])
         };
-        // Six titles of one interest fit a little better than three of
-        // another: of a row of four, each interest gets two.
+        // Ships are three times as much of the taste as dragons, though
+        // more books of dragons fit a little better.
         let mut recs: Vec<Recommendation> = (0..6_u8)
-            .map(|n| similar(&format!("Dragons {n}"), 5.9 - 0.1 * f64::from(n), 0))
+            .map(|n| fits(&format!("Dragons {n}"), 5.9 - 0.1 * f64::from(n), 0, 10.0))
             .collect();
-        recs.extend((0..3_u8).map(|n| similar(&format!("Ships {n}"), 5.2 - 0.1 * f64::from(n), 1)));
-        let feed = build_discover_feed(&recs, &ShelfTaste::default(), 4, &[]);
-        assert_eq!(
-            titles(&feed, "similar_taste"),
-            ["Dragons 0", "Dragons 1", "Ships 0", "Ships 1"]
+        recs.extend(
+            (0..4_u8).map(|n| fits(&format!("Ships {n}"), 5.2 - 0.1 * f64::from(n), 1, 30.0)),
         );
-        // A second interest that fits far worse does not take the places.
+        let row = ["Ships 0", "Dragons 0", "Ships 1", "Ships 2"];
+        let feed = build_discover_feed(&recs, &ShelfTaste::default(), 4, &[]);
+        assert_eq!(titles(&feed, "similar_taste"), row);
+        let stored: Vec<Recommendation> = recs
+            .iter()
+            .map(|r| Recommendation {
+                categories: vec!["from_store".into()],
+                ..r.clone()
+            })
+            .collect();
+        let feed = build_discover_feed(&stored, &ShelfTaste::default(), 4, &[]);
+        assert_eq!(titles(&feed, "from_audible"), row);
+        // An interest whose books fit far worse takes no places.
         let mut far: Vec<Recommendation> = recs[..6].to_vec();
-        far.extend((0..3_u8).map(|n| similar(&format!("Ships {n}"), 2.0, 1)));
+        far.extend((0..3_u8).map(|n| fits(&format!("Ships {n}"), 2.0, 1, 30.0)));
         let feed = build_discover_feed(&far, &ShelfTaste::default(), 4, &[]);
         assert_eq!(
             titles(&feed, "similar_taste"),

@@ -25,7 +25,7 @@
 //! space gets [`FitUnavailable`], never a number.
 //! See `docs/internals/discovery.md`, *The taste profile*.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use bookclerk_library::{DiscoverSubject, LibraryStore, VectorSpace, VECTOR_KIND_WORK};
 use chrono::{DateTime, Utc};
@@ -86,10 +86,10 @@ pub const CALIBRATION_VERSION: u32 = 4;
 /// more books of the axis's own kind do (76 in 100 against 66).
 const REFERENCE_FAR_SHARE: (usize, usize) = (9, 10);
 
-/// How much of a held-back book's score a book of another interest must
-/// reach to take its place in a row ([`varied_order`]). Lower shares were
-/// measured and gave up more of the ranking for the same variety.
-const VARIETY_SHARE: f32 = 0.85;
+/// How much of the best fit left a book must reach to take a place in a
+/// row for its interest ([`varied_order`]). Measured
+/// (`docs/internals/taste-evaluation.md`).
+const VARIETY_SHARE: f32 = 0.75;
 
 /// The fit on another axis from which a work is told as also near it
 /// ([`ProfileMember::also`]).
@@ -409,6 +409,17 @@ impl ProfileAxis {
     #[must_use]
     pub fn learned_pull(&self) -> f32 {
         0.5 + 0.5 * self.strength.clamp(0.0, 1.0)
+    }
+
+    /// The axis, the `at`th of its profile, as a row of books is shared by
+    /// (`varied_order`).
+    #[must_use]
+    pub fn row_interest(&self, at: usize) -> RowInterest {
+        RowInterest {
+            axis: at,
+            weight: self.mass * f64::from(self.importance.clamp(IMPORTANCE_LEAST, IMPORTANCE_MOST)),
+            pull: self.pull(),
+        }
     }
 
     /// How many works stand behind the axis.
@@ -1676,60 +1687,117 @@ impl SemanticProfile {
     }
 }
 
-/// The order of a row of books ranked by fit so that one interest does not
-/// take it all: the first `row` places hold at most half of `row` books
-/// whose best axis is the same, while books of other axes that still fit
-/// are left to take the places.
+/// The interest a ranked book stands for in a row (`varied_order`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RowInterest {
+    /// The position of the interest in its profile's axes.
+    pub axis: usize,
+    /// How much of the taste the interest is: the summed weight of its
+    /// works, which the radar draws its size by, times what the person
+    /// asked of it. Only its size beside the other interests' matters.
+    pub weight: f64,
+    /// What the book's score was multiplied by for the interest
+    /// ([`ProfileAxis::pull`]).
+    pub pull: f32,
+}
+
+/// The order of a row of books ranked by fit so that each interest of the
+/// taste has about as much of it as it has of the taste.
+///
+/// Every place goes to the interest furthest behind its part of the row
+/// (its weight over twice the places it has, and one), and there to its
+/// best book left. Only interests whose best book left fits nearly as well
+/// as the best of them take part: a book that fits much worse is never
+/// moved up for variety. That is judged before the pull, which already
+/// tells interests of heavy works from interests of light ones: judged
+/// after it, a few wishes filled a row on their own.
 ///
 /// # Arguments
 ///
-/// * `ranked` - The books best first: each one's score and its best axis
-///   ([`BookFit::best_axis`]), `None` for a book that fits no axis.
-/// * `row` - How many places are seen first.
-/// * `floor` - The score a book must pass to take a place from a better
-///   one: a book that does not fit is never moved up for variety. It must
-///   also reach 85% of the score of the book it passes.
+/// * `ranked` - The books best first: each one's score and the interest it
+///   ranks by ([`BookFit::best_axis`]), `None` for a book that fits none,
+///   which keeps its place among the others.
+/// * `row` - How many places are shared out: those seen first.
 ///
 /// # Returns
 ///
 /// Positions in `ranked`, each once, in the order to show them. Books
 /// past the first `row` places follow in their ranked order.
 #[must_use]
-pub fn varied_order(ranked: &[(f32, Option<usize>)], row: usize, floor: f32) -> Vec<usize> {
-    let cap = row.div_ceil(2).max(1);
-    let mut taken: HashMap<usize, usize> = HashMap::new();
-    let mut first: Vec<usize> = Vec::with_capacity(row);
-    let mut held_back: Vec<usize> = Vec::new();
-    for (at, (score, axis)) in ranked.iter().enumerate() {
-        if first.len() >= row {
-            break;
-        }
-        let Some(axis) = axis else {
-            first.push(at);
-            continue;
-        };
-        let others_wait = || {
-            ranked[at + 1..].iter().any(|(other_score, other)| {
-                *other_score > floor.max(VARIETY_SHARE * *score)
-                    && other.is_some_and(|o| o != *axis)
-            })
-        };
-        let count = taken.entry(*axis).or_insert(0);
-        if *count >= cap && *score > floor && others_wait() {
-            held_back.push(at);
-            continue;
-        }
-        *count += 1;
-        first.push(at);
+pub fn varied_order(ranked: &[(f32, Option<RowInterest>)], row: usize) -> Vec<usize> {
+    varied_order_near(ranked, row, VARIETY_SHARE)
+}
+
+/// [`varied_order`], a book taking part from `near` of the best fit left.
+pub(crate) fn varied_order_near(
+    ranked: &[(f32, Option<RowInterest>)],
+    row: usize,
+    near: f32,
+) -> Vec<usize> {
+    /// The books of one interest still waiting, and the places it has.
+    struct Waiting {
+        /// The interest's weight.
+        weight: f64,
+        /// Its books, best first: position and fit before the pull.
+        books: VecDeque<(usize, f32)>,
+        /// Twice the places it has, and one.
+        divisor: f64,
     }
-    let placed: std::collections::HashSet<usize> = first.iter().copied().collect();
-    let mut order = first;
-    // Books held back come next, then the rest, both as ranked.
-    let mut rest: Vec<usize> = (0..ranked.len())
-        .filter(|at| !placed.contains(at))
-        .collect();
-    rest.sort_by_key(|at| (!held_back.contains(at), *at));
-    order.extend(rest);
+    let mut interests: BTreeMap<usize, Waiting> = BTreeMap::new();
+    let mut plain: VecDeque<usize> = VecDeque::new();
+    for (at, (score, interest)) in ranked.iter().enumerate() {
+        let Some(interest) = interest else {
+            plain.push_back(at);
+            continue;
+        };
+        interests
+            .entry(interest.axis)
+            .or_insert_with(|| Waiting {
+                weight: interest.weight,
+                books: VecDeque::new(),
+                divisor: 1.0,
+            })
+            .books
+            .push_back((at, score / interest.pull.max(f32::MIN_POSITIVE)));
+    }
+    let row = row.min(ranked.len());
+    let mut order: Vec<usize> = Vec::with_capacity(ranked.len());
+    let mut placed = vec![false; ranked.len()];
+    while order.len() < row {
+        let heads = || {
+            interests
+                .values()
+                .filter_map(|waiting| waiting.books.front())
+        };
+        let first = heads().map(|(at, _)| *at).min();
+        let best = heads().map(|(_, fit)| *fit).fold(0.0_f32, f32::max);
+        // A book on no interest goes where it ranks: before the rest once
+        // it is ahead of every one of them.
+        let ahead = plain
+            .front()
+            .is_some_and(|at| first.is_none_or(|first| *at < first));
+        let next = if ahead {
+            plain.pop_front()
+        } else {
+            interests
+                .values_mut()
+                .filter_map(|waiting| {
+                    let (at, fit) = *waiting.books.front()?;
+                    (fit >= near * best).then_some((waiting.weight / waiting.divisor, at, waiting))
+                })
+                // Of interests equally behind, the one whose book ranks first.
+                .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)))
+                .map(|(_, at, waiting)| {
+                    waiting.books.pop_front();
+                    waiting.divisor += 2.0;
+                    at
+                })
+        };
+        let Some(at) = next else { break };
+        placed[at] = true;
+        order.push(at);
+    }
+    order.extend((0..ranked.len()).filter(|at| !placed[*at]));
     order
 }
 
@@ -3019,40 +3087,66 @@ mod tests {
         assert_eq!((none.best_axis(), none.closest_axis()), (None, None));
     }
 
+    /// A book scoring `score` on interest `axis` of weight `weight`, whose
+    /// pull is 1.
+    fn on(score: f32, axis: usize, weight: f64) -> (f32, Option<RowInterest>) {
+        let pull = 1.0;
+        (score, Some(RowInterest { axis, weight, pull }))
+    }
+
     #[test]
-    fn a_row_is_shared_between_interests_that_fit_nearly_as_well() {
+    fn a_row_is_shared_by_how_much_of_the_taste_each_interest_is() {
+        // Interest 0 is three times interest 1: three places in four.
+        let ranked: Vec<_> = (0..8)
+            .map(|_| on(1.0, 0, 6.0))
+            .chain((0..8).map(|_| on(0.9, 1, 2.0)))
+            .collect();
+        let row = varied_order(&ranked, 8);
+        assert_eq!(row[..8], [0, 1, 8, 2, 3, 4, 9, 5]);
+        // Every book is placed once, those past the row as ranked.
+        assert_eq!(row[8..], [6, 7, 10, 11, 12, 13, 14, 15]);
+        // The larger interest leads though the smaller one's books score
+        // higher, and an interest with no books left leaves its places.
+        let ranked = [on(1.0, 1, 2.0), on(0.95, 1, 2.0), on(0.9, 0, 6.0)];
+        assert_eq!(varied_order(&ranked, 3), [2, 0, 1]);
+        assert!(varied_order(&[], 4).is_empty());
+        assert_eq!(varied_order(&ranked, 0), [0, 1, 2]);
+    }
+
+    #[test]
+    fn a_book_that_fits_much_worse_takes_no_place_for_variety() {
+        let ranked = [on(1.0, 0, 1.0), on(0.9, 0, 1.0), on(0.3, 1, 9.0)];
+        assert_eq!(varied_order(&ranked, 3), [0, 1, 2]);
+        assert_eq!(varied_order(&ranked, 1), [0, 1, 2]);
+        // A book on no interest keeps its place.
+        let plain = [on(1.0, 0, 1.0), (0.95, None), on(0.9, 1, 9.0)];
+        assert_eq!(varied_order(&plain, 3), [2, 0, 1]);
+        let plain = [(1.0, None), on(0.9, 0, 1.0), (0.5, None)];
+        assert_eq!(varied_order(&plain, 3), [0, 1, 2]);
+    }
+
+    #[test]
+    fn heavy_works_do_not_keep_a_large_interest_off_a_row() {
+        // Books as close to a few wishes as to many books held: the pull
+        // of the held ones lowers their score, and their weight still
+        // gives them their part of the row.
+        let held = |score| {
+            let interest = RowInterest {
+                axis: 0,
+                weight: 30.0,
+                pull: 0.6,
+            };
+            (score, Some(interest))
+        };
         let ranked = [
-            (1.0, Some(0)),
-            (0.95, Some(0)),
-            (0.94, Some(0)),
-            (0.9, Some(1)),
-            (0.5, None),
-            (0.4, Some(1)),
+            on(1.0, 1, 10.0),
+            on(1.0, 1, 10.0),
+            on(1.0, 1, 10.0),
+            held(0.6),
+            held(0.6),
+            held(0.6),
         ];
-        // Of a row of four, two places for one axis; the third book of
-        // axis 0 waits for the book of axis 1 that fits nearly as well,
-        // and a book on no axis keeps its place.
-        assert_eq!(varied_order(&ranked, 4, 0.25), [0, 1, 3, 4, 2, 5]);
-        // A book of another axis that fits much worse passes nobody.
-        let lopsided = [
-            (1.0, Some(0)),
-            (0.9, Some(0)),
-            (0.8, Some(0)),
-            (0.3, Some(1)),
-        ];
-        assert_eq!(varied_order(&lopsided, 2, 0.25), [0, 1, 2, 3]);
-        assert_eq!(varied_order(&lopsided, 4, 0.25), [0, 1, 2, 3]);
-        // Nor does one under the floor.
-        let low = [
-            (0.2, Some(0)),
-            (0.19, Some(0)),
-            (0.18, Some(0)),
-            (0.18, Some(1)),
-        ];
-        assert_eq!(varied_order(&low, 2, 0.25), [0, 1, 2, 3]);
-        // Every book is placed once, and an empty row is empty.
-        assert_eq!(varied_order(&ranked, 0, 0.25).len(), ranked.len());
-        assert!(varied_order(&[], 4, 0.25).is_empty());
+        assert_eq!(varied_order(&ranked, 4), [3, 0, 4, 5, 1, 2]);
     }
 
     #[test]
