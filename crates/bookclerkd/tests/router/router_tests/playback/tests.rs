@@ -1600,6 +1600,7 @@ async fn cut_in(
 /// edition's own, or that has no chapters, is not compared.
 #[tokio::test]
 async fn a_place_in_another_language_is_matched_by_chapter_without_a_copy() {
+    use sea_orm::ConnectionTrait as _;
     let _dek = crate::auth::tests::process_dek_lock().await;
     let world = world().await;
     let riley = world.riley.as_str();
@@ -1622,7 +1623,6 @@ async fn a_place_in_another_language_is_matched_by_chapter_without_a_copy() {
         ("B0PATRLN04", None, "es", None),
     ] {
         let mut book = NewBook::minimal(asin, "acct", "us", asin);
-        book.language = language.map(Into::into);
         book.length_minutes = Some(600);
         let saved = world.store.upsert_book(&book).await.unwrap();
         let id = world
@@ -1631,6 +1631,10 @@ async fn a_place_in_another_language_is_matched_by_chapter_without_a_copy() {
             .await
             .unwrap()
             .unwrap();
+        if let Some(language) = language {
+            let sql = format!("UPDATE expressions SET language = '{language}'");
+            world.store.db().execute_unprepared(&sql).await.unwrap();
+        }
         cut(&world, &id, &[0, 600_000, 1_200_000]).await;
         cut_in(
             &world,
