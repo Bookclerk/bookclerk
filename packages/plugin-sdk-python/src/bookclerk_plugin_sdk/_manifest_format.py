@@ -413,6 +413,21 @@ def _webhook(src: Table) -> Table:
                 ("secret_setting", _str(sig, "secret_setting")),
             ]
         )
+    elif scheme == "ed25519":
+        signature = _table(
+            [
+                ("scheme", scheme),
+                ("header", _str(sig, "header")),
+                ("prefix", _non_empty_str(sig, "prefix")),
+                ("encoding", _str(sig, "encoding", "hex")),
+                ("timestamp_header", _opt_str(sig, "timestamp_header")),
+                (
+                    "timestamp_tolerance_secs",
+                    _int_unless(sig, "timestamp_tolerance_secs", 300),
+                ),
+                ("public_key_setting", _str(sig, "public_key_setting")),
+            ]
+        )
     else:
         signature = {"scheme": scheme}
     return _table(
@@ -422,6 +437,8 @@ def _webhook(src: Table) -> Table:
             ("rate_per_minute", _int_unless(src, "rate_per_minute", 60)),
             ("retention_secs", _int_unless(src, "retention_secs", 86_400)),
             ("headers", _non_empty_strings(src, "headers")),
+            ("respond", _true_only(src, "respond")),
+            ("response_timeout_ms", _int_unless(src, "response_timeout_ms", 2_500)),
             ("signature", signature),
         ]
     )

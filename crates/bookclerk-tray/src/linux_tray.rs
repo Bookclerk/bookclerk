@@ -1,11 +1,11 @@
 //! The Linux tray: a StatusNotifierItem ([`crate::sni`]), with no GTK.
 
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 
 use crate::client::SharedTrayConfig;
 use crate::icon;
-use crate::menu::TrayAction;
-use crate::sni;
+use crate::menu::{self, TrayAction};
+use crate::sni::{Look, PanelItem};
 
 /// StatusNotifierItem tray that opens the UI, triggers a scan, and copies a sign-in link.
 pub struct BookclerkTray {
@@ -45,26 +45,21 @@ impl BookclerkTray {
             .enable_all()
             .build()?;
         let (actions, clicks) = mpsc::channel();
-        let name = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
-        let (conn, changes) = runtime.block_on(async {
-            let conn = sni::serve(builder, icon::tray_icon(), actions).await?;
-            conn.request_name(name.as_str()).await?;
-            let changes = sni::watcher_changes(&conn).await;
-            sni::register(&conn, &name).await?;
-            anyhow::Ok((conn, changes))
-        })?;
-        let entered = runtime.enter();
-        bookclerk_config::task::spawn_service(sni::WATCH_SERVICE, async move {
-            match changes {
-                Ok(changes) => sni::follow_watcher(&conn, &name, changes).await,
-                Err(err) => {
-                    tracing::debug!(%err, "the tray does not follow panel restarts");
-                    // Keep serving the icon the panel has.
-                    std::future::pending::<()>().await;
-                }
-            }
+        let look = Look {
+            id: "bookclerk",
+            icon: icon::tray_icon(),
+            description: "Open the library web UI in your browser",
+            activate: TrayAction::Open,
+        };
+        let on_click = Arc::new(move |action| {
+            // A tray that is shutting down no longer listens, and then the
+            // click has nothing left to do.
+            let _ = actions.send(action);
         });
-        drop(entered);
+        let item = runtime.block_on(PanelItem::on(builder, look, menu::daemon_menu(), on_click))?;
+        if !item.is_shown() {
+            anyhow::bail!("nothing on this desktop shows tray icons");
+        }
         for action in clicks {
             if action == TrayAction::Hide {
                 break;

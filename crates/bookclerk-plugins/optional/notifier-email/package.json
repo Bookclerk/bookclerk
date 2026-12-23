@@ -11,15 +11,15 @@
   },
   "dependencies": {
     "@bookclerk/email": "file:../../../../packages/email",
-    "@react-email/render": "2.3.1",
+    "@react-email/render": "2.3.2",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "react-email": "6.11.19"
+    "react-email": "6.11.20"
   },
   "devDependencies": {
     "@bookclerk/plugin-sdk": "file:../../../../packages/plugin-sdk",
-    "@types/node": "26.6.11",
-    "@types/react": "19.3.3",
+    "@types/node": "26.6.12",
+    "@types/react": "19.3.4",
     "esbuild": "0.28.2",
     "typescript": "7.0.2"
   },

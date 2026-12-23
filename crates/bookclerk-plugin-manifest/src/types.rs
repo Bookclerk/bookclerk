@@ -3901,7 +3901,8 @@ impl PluginManifest {
         crate::validate_webhooks(&self.webhooks, |key| {
             self.settings
                 .iter()
-                .any(|s| s.key == key && s.kind == bookclerk_plugin_abi::SettingKind::Secret)
+                .find(|setting| setting.key == key)
+                .map(|setting| setting.kind)
         })?;
         self.validate_metadata_files()?;
         self.validate_notifier()?;

@@ -846,11 +846,11 @@ class DiffAndRenderTests(unittest.TestCase):
             "a" * 40,
             "b" * 40,
             {"desktop/x--light.png": "c" * 40},
-            [("desktop/x--light.png", "changed")] * 50,
+            [("desktop/x--light.png", "changed")],
             "https://r",
             BOT,
         )
-        self.assertEqual(body.count("![proposed]"), 50)
+        self.assertEqual(body.count('<img alt="proposed"'), 1)
         self.assertIn("`@bookclerk approve-visuals`", body)
         event = {
             "action": "edited",
@@ -866,6 +866,11 @@ class DiffAndRenderTests(unittest.TestCase):
         self.assertEqual(
             module_approval(json.dumps(event).encode()), (2, 1, "m", "a" * 40, "b" * 40)
         )
+
+
+def img(column: str, width: int, commit: str, path: str) -> str:
+    """The image tag a comment shows ``path`` of set ``commit * 40`` with."""
+    return f'<img alt="{column}" width="{width}" src="https://r/{commit * 40}/{path}">'
 
 
 class CategoryCommentTests(unittest.TestCase):
@@ -885,41 +890,83 @@ class CategoryCommentTests(unittest.TestCase):
         self.assertIn("differ from the approved baselines", body)
         self.assertIn("1 changed, 2 new, 1 removed", body)
         self.assertEqual(body.count("<details>"), 3)
-        self.assertLess(body.index("Changed (1)"), body.index("New (2)"))
-        self.assertLess(body.index("New (2)"), body.index("Removed (1)"))
+        self.assertLess(body.index("Changed: 1 screen"), body.index("New: 2 screen"))
+        self.assertLess(body.index("New: 2 screen"), body.index("Removed: 1 screen"))
         self.assertIn(
-            "| `desktop/a--light` | ![approved](https://r/"
-            + "c" * 40
-            + "/desktop/a--light.png)"
-            " | ![proposed](https://r/" + "b" * 40 + "/desktop/a--light.png) |",
-            body,
-        )
-        self.assertIn("| Screenshot | Proposed |", body)
-        self.assertIn(
-            "| `desktop/b--light` | ![proposed](https://r/"
-            + "b" * 40
-            + "/desktop/b--light.png) |",
+            "**`a`**\n\n"
+            "| Desktop light, approved | Desktop light, proposed |\n"
+            "| --- | --- |\n"
+            f"| {img('approved', 360, 'c', 'desktop/a--light.png')}"
+            f" | {img('proposed', 360, 'b', 'desktop/a--light.png')} |\n",
             body,
         )
         self.assertIn(
-            "| `phone/d--dark` | ![approved](https://r/"
-            + "d" * 40
-            + "/phone/d--dark.png) |",
+            "| Desktop light |\n| --- |\n"
+            f"| {img('proposed', 360, 'b', 'desktop/b--light.png')} |\n",
             body,
         )
-        self.assertNotIn("| new |", body)
+        self.assertIn(
+            "| Phone dark |\n| --- |\n"
+            f"| {img('approved', 168, 'd', 'phone/d--dark.png')} |\n",
+            body,
+        )
         self.assertLess(body.index("- [ ]"), body.index("<details>"))
 
-    def test_a_set_too_large_for_one_comment_keeps_every_name(self) -> None:
-        changes = [(f"desktop/story-{i:04}--light.png", "added") for i in range(900)]
-        body = vb.render_comment("a" * 40, "b" * 40, {}, changes, "https://r" * 5, BOT)
-        self.assertLessEqual(len(body), vb.MAX_COMMENT_CHARS)
-        for path, _ in changes:
-            self.assertEqual(body.count(f"`{path[:-4]}`"), 1)
-        self.assertGreater(body.count("![proposed]"), 100)
+    def test_a_screens_viewports_and_themes_sit_together(self) -> None:
+        paths = [
+            f"{viewport}/{name}--{theme}.png"
+            for viewport in ("desktop", "phone")
+            for name in ("one", "two")
+            for theme in ("dark", "light")
+        ]
+        body = vb.render_comment(
+            "a" * 40,
+            "b" * 40,
+            dict.fromkeys(paths, "c" * 40),
+            [(path, "changed") for path in paths],
+            "https://r",
+            BOT,
+        )
+        self.assertIn("Changed: 2 screen(s)", body)
+        one = body[body.index("**`one`**") : body.index("**`two`**")]
+        self.assertEqual(
+            [
+                line
+                for line in one.splitlines()
+                if line.startswith("| D") or "Phone" in line
+            ],
+            [
+                "| Desktop light, approved | Desktop light, proposed |",
+                "| Desktop dark, approved | Desktop dark, proposed |",
+                "| Phone light, approved | Phone light, proposed "
+                "| Phone dark, approved | Phone dark, proposed |",
+            ],
+        )
+        self.assertEqual(one.count("<img"), 8)
 
-    def test_images_without_room_move_to_continuation_comments(self) -> None:
-        changes = [(f"desktop/c-{i:04}--light.png", "changed") for i in range(150)]
+    def test_images_are_never_drawn_enlarged(self) -> None:
+        path = "desktop/x--light.png"
+        body = vb.render_comments(
+            "a" * 40,
+            "b" * 40,
+            {path: "c" * 40},
+            [(path, "changed")],
+            "https://r",
+            BOT,
+            {("Approved", path): 120, ("Proposed", path): 1280},
+        )[0]
+        self.assertIn(img("approved", 120, "c", path), body)
+        self.assertIn(img("proposed", 360, "b", path), body)
+        self.assertIsNone(vb.image_width(b"not a PNG"))
+        self.assertEqual(vb.image_width((CORPUS / "png__valid").read_bytes()), 4)
+
+    def test_a_large_set_keeps_every_image_and_no_empty_row(self) -> None:
+        changes = [
+            (f"{viewport}/c-{i:04}--{theme}.png", "changed")
+            for viewport in ("desktop", "phone")
+            for i in range(75)
+            for theme in ("dark", "light")
+        ]
         changes += [(f"phone/n-{i:04}--dark.png", "added") for i in range(600)]
         approved = {path: "c" * 40 for path, _ in changes}
         bodies = vb.render_comments(
@@ -934,49 +981,76 @@ class CategoryCommentTests(unittest.TestCase):
             self.assertEqual((more.group(1), more.group(2)), ("b" * 40, str(part)))
         for body in bodies:
             self.assertLessEqual(len(body), vb.MAX_COMMENT_CHARS)
+            self.assertNotIn("| |", body)
+            # Nothing sits outside a collapsed section, and none is long.
+            self.assertEqual(body.count("<details>"), body.count("</details>"))
+            for section in body.split("<details>")[1:]:
+                inside, outside = section.split("</details>")
+                self.assertNotIn("<img", outside)
+                self.assertLessEqual(inside.count("**`"), vb.SCREENS_PER_SECTION)
+        self.assertNotIn("<img", bodies[1].split("<details>")[0])
         joined = "\n".join(bodies)
-        # Every image appears exactly once across the comments.
         for path, change in changes:
-            self.assertEqual(joined.count(f"/{'b' * 40}/{path})"), 1)
+            self.assertEqual(joined.count(f'/{"b" * 40}/{path}"'), 1)
             if change == "changed":
-                self.assertEqual(joined.count(f"/{'c' * 40}/{path})"), 1)
-            # Each name is listed once in the review comment.
-            self.assertEqual(bodies[0].count(f"`{path[:-4]}`"), 1)
+                self.assertEqual(joined.count(f'/{"c" * 40}/{path}"'), 1)
+        # A screen is in one comment only, under its name once.
+        for name in [f"c-{i:04}" for i in range(75)] + [
+            f"n-{i:04}" for i in range(600)
+        ]:
+            self.assertEqual(joined.count(f"**`{name}`**"), 1)
+        here = bodies[0].count("**`")
+        self.assertGreater(here, 0)
         self.assertIn(
-            f"they are in the {len(bodies) - 1} comment(s) that follow", bodies[0]
+            f"{675 - here} of 675 screen(s) have no room here; "
+            f"they are in the {len(bodies) - 1} comment(s) that follow.",
+            bodies[0],
+        )
+        self.assertIn(
+            "Changed: screens 1 to 10 of 75, <code>c-0000</code> to <code>c-0009</code>",
+            bodies[0],
         )
 
-    def test_full_pages_are_links_on_their_screens_row(self) -> None:
+    def test_full_pages_are_links_under_their_screens_image(self) -> None:
         screen = "phone/app--library--dark.png"
         full = "phone/app--library--full--dark.png"
+        grew = "phone/app--accounts--dark.png"
+        grew_full = "phone/app--accounts--full--dark.png"
         lone = "phone/app--wishlist--full--light.png"
-        changes = [(screen, "changed"), (full, "changed"), (lone, "added")]
-        approved = {screen: "c" * 40, full: "d" * 40}
+        changes = [
+            (screen, "changed"),
+            (full, "changed"),
+            (grew, "changed"),
+            (grew_full, "added"),
+            (lone, "added"),
+        ]
+        approved = {screen: "c" * 40, full: "d" * 40, grew: "c" * 40}
         body = vb.render_comment(
             "a" * 40, "b" * 40, approved, changes, "https://r", BOT
         )
-        self.assertIn("2 changed, 1 new", body)
+        self.assertIn("3 changed, 2 new", body)
         self.assertIn(
-            "| `phone/app--library--dark` | ![approved](https://r/"
-            + "c" * 40
-            + f"/{screen})<br>[full page](https://r/"
-            + "d" * 40
-            + f"/{full}) | ![proposed](https://r/"
-            + "b" * 40
-            + f"/{screen})<br>[full page](https://r/"
-            + "b" * 40
-            + f"/{full}) |",
+            f"| {img('approved', 168, 'c', screen)}"
+            f"<br>[full page](https://r/{'d' * 40}/{full})"
+            f" | {img('proposed', 168, 'b', screen)}"
+            f"<br>[full page](https://r/{'b' * 40}/{full}) |",
             body,
         )
-        # Not a row of its own, and never an inline image.
-        self.assertNotIn("`phone/app--library--full--dark`", body)
-        self.assertNotIn(f"![proposed](https://r/{'b' * 40}/{full})", body)
+        # A full page the screen did not have before is still on its row.
         self.assertIn(
-            "| `phone/app--wishlist--full--light` | [full page](https://r/"
-            + "b" * 40
-            + f"/{lone}) |",
+            f"| {img('approved', 168, 'c', grew)}<br>no full page"
+            f" | {img('proposed', 168, 'b', grew)}"
+            f"<br>[full page (new)](https://r/{'b' * 40}/{grew_full}) |",
             body,
         )
+        self.assertIn("New: 1 screen(s)", body)
+        self.assertIn(
+            "**`app--wishlist`**\n\n| Phone light |\n| --- |\n"
+            f"| [full page](https://r/{'b' * 40}/{lone}) |",
+            body,
+        )
+        # Never an inline image.
+        self.assertNotIn('--full--dark.png"', body)
 
     def test_full_page_screen(self) -> None:
         self.assertEqual(
@@ -1262,7 +1336,7 @@ class BotTests(unittest.TestCase):
             ),
         )
         self.assertNotIn("refused", out)
-        self.assertIn("New (1)", write.sent[0][2]["body"])
+        self.assertIn("New: 1 screen(s)", write.sent[0][2]["body"])
 
     def propose_with(
         self,
@@ -1560,14 +1634,14 @@ class BotTests(unittest.TestCase):
             ],
         )
         review, page = write.sent[0][2]["body"], write.sent[1][2]["body"]
-        self.assertIn("1 row(s) below have no room for their images here", review)
-        self.assertNotIn("![proposed]", review)
+        self.assertIn("1 of 1 screen(s) have no room here", review)
+        self.assertNotIn("<img", review)
         self.assertTrue(
             page.startswith(
                 f"<!-- bookclerk-visual-baselines-more v1 set={'e' * 40} part=1 -->"
             )
         )
-        self.assertIn("/" + "e" * 40 + "/desktop/x--light.png)", page)
+        self.assertIn("/" + "e" * 40 + '/desktop/x--light.png"', page)
 
     def test_changes_after_an_approval_go_in_a_new_comment(self) -> None:
         approved = "a" * 40
@@ -1622,7 +1696,7 @@ class BotTests(unittest.TestCase):
         failed = ["app-x--desktop/x--light-actual.png"]
         out, write, _ = self.noisy((self.REPORT, failed))
         self.assertIn("proposed", out)
-        self.assertIn("Changed (1)", write.sent[0][2]["body"])
+        self.assertIn("Changed: 1 screen(s)", write.sent[0][2]["body"])
 
     def test_an_unfinished_comparison_counts_every_byte(self) -> None:
         report = (CORPUS / "report__setup_error").read_bytes()
@@ -2216,9 +2290,7 @@ class RecheckTests(unittest.TestCase):
 
     def pick_with_pins(self, raw: bytes | None) -> tuple[list, list]:
         """Picks from one pull request that changes the pins to ``raw``."""
-        files = {
-            12: [{"filename": "ui/package.json"}, {"filename": ".tool-versions"}]
-        }
+        files = {12: [{"filename": "ui/package.json"}, {"filename": ".tool-versions"}]}
         answers = self.answers([self.pull(12)], files=files)
         if raw is not None:
             answers.update(self.pins(raw))

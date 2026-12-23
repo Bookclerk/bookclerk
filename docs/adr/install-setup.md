@@ -1,7 +1,7 @@
 # ADR: An install is a clerk or a branch, and a branch runs its server
 
 - **Status:** Accepted (decisions made with the maintainer on 2026-12-22);
-  points 1 and 2 are built, the rest follows in later pull requests
+  points 1 to 4 are built, point 5 follows in a later pull request
 - **Date:** 2026-12-22
 - **Related:** [Desktop window identity](desktop-window-identity.md),
   [Libraries and branches](../server/branches.md)
@@ -58,5 +58,9 @@ needs. It holds nothing to serve.
   app keeps trying while other programs hold every address, and its window
   works meanwhile. Whatever is still connected when a server stops is cut off
   after a few seconds, since the process lives on.
-- The tray and a public address through an ingress plugin stay `bookclerkd`'s
-  until the desktop app has a tray of its own.
+- The desktop app's tray opens its window, not a browser, and is there only
+  for a branch. Where the desktop shows no tray icons, closing the window asks
+  first, so a branch never keeps running unseen without the person's say.
+- Starting with the computer is on for a new branch and then the person's to
+  change. The app never turns it back on.
+- A public address through an ingress plugin stays `bookclerkd`'s.

@@ -27,7 +27,7 @@ use crate::entities::{
     series_entries, store_listings, user_title_state,
 };
 use crate::error::{LibraryError, Result};
-use crate::models::{TasteHolder, TasteTitle, UserTitleState};
+use crate::models::{HeldAs, TasteHolder, TasteTitle, UserTitleState};
 
 /// How long the household's taste titles are kept after they were read.
 ///
@@ -198,6 +198,33 @@ struct HoldingRow {
     account_id: Option<String>,
     /// When the account bought the title, RFC 3339, when known.
     purchased_at: Option<String>,
+    /// Why the holder may use the title (`holdings.entitlement`).
+    entitlement: String,
+}
+
+impl HoldingRow {
+    /// How the holder came by the title. An entitlement a newer release
+    /// wrote counts as [`HeldAs::Included`], which says least.
+    fn held_as(&self) -> HeldAs {
+        use resolve::Entitlement;
+        match Entitlement::parse(&self.entitlement) {
+            Some(Entitlement::Purchase | Entitlement::Own) => HeldAs::Bought,
+            Some(Entitlement::Plus | Entitlement::Loan | Entitlement::Free) | None => {
+                HeldAs::Included
+            }
+        }
+    }
+}
+
+/// What one account holds of a work, over all its listings of it.
+#[derive(Default)]
+struct AccountHolds {
+    /// Its newest purchase of the work, RFC 3339, when known.
+    purchased_at: Option<String>,
+    /// How it came by a dramatisation of the work.
+    dramatised: Option<HeldAs>,
+    /// How it came by another recording of the work.
+    narrated: Option<HeldAs>,
 }
 
 /// One edition's place in the model, read once per edition.
@@ -211,6 +238,8 @@ struct EditionPlace {
     language: Option<String>,
     /// Whether its expression is abridged.
     abridged: bool,
+    /// Whether its expression is a dramatisation.
+    dramatised: bool,
 }
 
 /// One held listing of a work, a candidate for the representative.
@@ -458,6 +487,7 @@ impl LibraryStore {
                     plugin_key: row.plugin_key,
                     account_id: row.account_id,
                     purchased_at: row.purchased_at,
+                    entitlement: row.entitlement,
                 });
         }
         listings.retain(|listing| held.contains_key(&listing.id));
@@ -501,22 +531,52 @@ impl LibraryStore {
 
         // Group held listings by work.
         let mut by_work: BTreeMap<String, Vec<HeldListing>> = BTreeMap::new();
-        // Each work's holders, with each holder's newest purchase of it.
-        let mut holders_of: BTreeMap<String, BTreeMap<(String, String), Option<String>>> =
+        // Each work's holders, with what each holds of it.
+        let mut holders_of: BTreeMap<String, BTreeMap<(String, String), AccountHolds>> =
             BTreeMap::new();
+        // How each work's dramatisations, and its other recordings, are held.
+        let mut dramatised: BTreeMap<String, HeldAs> = BTreeMap::new();
+        let mut narrated: BTreeMap<String, HeldAs> = BTreeMap::new();
         for listing in listings {
             let Some(place) = places.get(&listing.edition_id) else {
                 continue;
             };
             let rows = held.get(&listing.id).map(Vec::as_slice).unwrap_or_default();
+            // Some stores type a dramatisation as a narration and say what
+            // it is only in its text.
+            let drama = place.dramatised
+                || resolve::labels::names_dramatisation(&listing.title)
+                || listing
+                    .subtitle
+                    .as_deref()
+                    .is_some_and(resolve::labels::names_dramatisation)
+                || listing
+                    .narrators
+                    .as_deref()
+                    .is_some_and(resolve::labels::credits_full_cast);
+            if let Some(held_as) = rows.iter().map(HoldingRow::held_as).max() {
+                let recordings = if drama {
+                    &mut dramatised
+                } else {
+                    &mut narrated
+                };
+                let known = recordings.entry(place.work_id.clone()).or_insert(held_as);
+                *known = (*known).max(held_as);
+            }
             let purchased_at = rows.iter().filter_map(|r| r.purchased_at.clone()).max();
             let holders = holders_of.entry(place.work_id.clone()).or_default();
             for row in rows {
                 if let (Some(plugin_key), Some(account_id)) = (&row.plugin_key, &row.account_id) {
-                    let bought = holders
+                    let holds = holders
                         .entry((plugin_key.clone(), account_id.clone()))
                         .or_default();
-                    *bought = (*bought).clone().max(row.purchased_at.clone());
+                    holds.purchased_at = holds.purchased_at.take().max(row.purchased_at.clone());
+                    let recording = if drama {
+                        &mut holds.dramatised
+                    } else {
+                        &mut holds.narrated
+                    };
+                    *recording = (*recording).max(Some(row.held_as()));
                 }
             }
             by_work
@@ -574,14 +634,16 @@ impl LibraryStore {
                 .remove(&work_id)
                 .unwrap_or_default()
                 .into_iter()
-                .map(|((plugin_key, account_id), bought)| TasteHolder {
+                .map(|((plugin_key, account_id), holds)| TasteHolder {
                     source: sources
                         .get(&(plugin_key.clone(), account_id.clone()))
                         .cloned()
                         .unwrap_or_else(|| plugin_key.clone()),
                     plugin_key,
                     account_id,
-                    purchased_at: bought.as_deref().map(parse_dt),
+                    purchased_at: holds.purchased_at.as_deref().map(parse_dt),
+                    dramatised: holds.dramatised,
+                    narrated: holds.narrated,
                 })
                 .collect();
             let source = holders
@@ -634,6 +696,8 @@ impl LibraryStore {
                 length_minutes: place.edition.duration_minutes,
                 published_at: place.edition.published_at.clone(),
                 is_abridged: place.abridged,
+                dramatised: dramatised.get(&work_id).copied(),
+                narrated: narrated.get(&work_id).copied(),
                 is_podcast: is_podcast_kind(&work.kind) || work.parent_work_id.is_some(),
                 purchased_at: newest_purchase
                     .get(&work_id)
@@ -714,6 +778,7 @@ impl LibraryStore {
                 .column(holdings::Column::PluginKey)
                 .column(holdings::Column::AccountId)
                 .column(holdings::Column::PurchasedAt)
+                .column(holdings::Column::Entitlement)
                 .order_by_asc(holdings::Column::Id)
                 .limit(page_size);
             if let Some(after) = &after {
@@ -776,6 +841,8 @@ impl LibraryStore {
                         work_id: expression.work_id.clone(),
                         language: expression.language.clone(),
                         abridged: expression.abridgement == resolve::Abridgement::Abridged.as_str(),
+                        dramatised: expression.kind
+                            == resolve::ExpressionKind::Dramatisation.as_str(),
                         edition,
                     },
                 ))

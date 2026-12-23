@@ -136,7 +136,7 @@ impl IngressHost for FakeHost {
 }
 
 /// A runtime over an in-memory library.
-async fn runtime(files: &tempfile::TempDir) -> LiveDeploymentRuntime {
+pub(crate) async fn runtime(files: &tempfile::TempDir) -> LiveDeploymentRuntime {
     let db = bookclerk_plugin_database_sqlite::open(&files.path().join("library.db"))
         .await
         .unwrap();

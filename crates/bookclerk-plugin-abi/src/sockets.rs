@@ -8,11 +8,14 @@
 //! heartbeat. Keeping them here, over plain values, lets the fuzz target and
 //! the unit tests drive the code the broker runs.
 
-use crate::generated::{SocketAutoResponse, SocketConnectRequest, SocketFrame};
+use crate::generated::{
+    SocketAutoResponse, SocketConnectRequest, SocketFrame, SocketFrameMatch, SocketHeartbeat,
+};
 use crate::limits::{
     MAX_SOCKET_ATTACHMENT_BYTES, MAX_SOCKET_AUTO_RESPONSES, MAX_SOCKET_AUTO_RESPONSE_BYTES,
-    MAX_SOCKET_FRAME_BYTES, MAX_SOCKET_HEADERS, MAX_SOCKET_SERVER_NAME_BYTES,
-    MAX_SOCKET_TRUST_ANCHORS, MAX_SOCKET_TRUST_ANCHOR_BYTES, MAX_SOCKET_URL_BYTES,
+    MAX_SOCKET_FRAME_BYTES, MAX_SOCKET_HEADERS, MAX_SOCKET_HEARTBEAT_MATCHES,
+    MAX_SOCKET_HEARTBEAT_MS, MAX_SOCKET_SERVER_NAME_BYTES, MAX_SOCKET_TRUST_ANCHORS,
+    MAX_SOCKET_TRUST_ANCHOR_BYTES, MAX_SOCKET_URL_BYTES, MIN_SOCKET_HEARTBEAT_MS,
 };
 use crate::{PluginError, Result};
 
@@ -673,6 +676,92 @@ pub fn auto_response_for<'a>(
         .iter()
         .find(|pair| &pair.request == frame)
         .map(|pair| &pair.response)
+}
+
+/// The members of a [`SocketFrameMatch::Json`] matcher, when it is one the
+/// broker accepts: a JSON object with at least one member.
+fn json_members(text: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
+    match serde_json::from_str(text) {
+        Ok(serde_json::Value::Object(members)) if !members.is_empty() => Some(members),
+        _ => None,
+    }
+}
+
+/// Checks a heartbeat the guest asked the broker to send.
+///
+/// A zero interval stops the heartbeat, so nothing else in it is checked.
+///
+/// # Errors
+///
+/// Returns `invalid_params` for an interval outside
+/// `minSocketHeartbeatMs..=maxSocketHeartbeatMs`, a frame that is empty or
+/// over `maxSocketAutoResponseBytes`, more than `maxSocketHeartbeatMatches`
+/// matchers in either list, or a matcher that is empty, too long, or a JSON
+/// one that is not an object with members.
+pub fn check_socket_heartbeat(heartbeat: &SocketHeartbeat) -> Result<()> {
+    if heartbeat.interval_ms == 0 {
+        return Ok(());
+    }
+    if !(MIN_SOCKET_HEARTBEAT_MS..=MAX_SOCKET_HEARTBEAT_MS).contains(&heartbeat.interval_ms) {
+        return Err(PluginError::invalid_params(format!(
+            "a heartbeat interval must be {MIN_SOCKET_HEARTBEAT_MS} to \
+             {MAX_SOCKET_HEARTBEAT_MS} ms, or 0 to stop"
+        )));
+    }
+    let fits = |len: usize| (1..=MAX_SOCKET_AUTO_RESPONSE_BYTES as usize).contains(&len);
+    if !fits(socket_frame_len(&heartbeat.frame)) {
+        return Err(PluginError::invalid_params(format!(
+            "heartbeat frames must be 1 to {MAX_SOCKET_AUTO_RESPONSE_BYTES} bytes"
+        )));
+    }
+    for matchers in [&heartbeat.acks, &heartbeat.requests] {
+        if matchers.len() > MAX_SOCKET_HEARTBEAT_MATCHES as usize {
+            return Err(PluginError::invalid_params(format!(
+                "{} heartbeat matchers exceed {MAX_SOCKET_HEARTBEAT_MATCHES}",
+                matchers.len()
+            )));
+        }
+        for matcher in matchers {
+            let ok = match matcher {
+                SocketFrameMatch::Exact(frame) => fits(socket_frame_len(frame)),
+                SocketFrameMatch::Json(text) => fits(text.len()) && json_members(text).is_some(),
+            };
+            if !ok {
+                return Err(PluginError::invalid_params(format!(
+                    "a heartbeat matcher must be a frame or a JSON object with members, \
+                     of 1 to {MAX_SOCKET_AUTO_RESPONSE_BYTES} bytes"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether an incoming frame matches any of `matchers`
+/// ([`SocketHeartbeat::acks`] or [`SocketHeartbeat::requests`]).
+///
+/// # Returns
+///
+/// False for every frame over `maxSocketAutoResponseBytes`, which is never
+/// parsed, so a server's large messages cost nothing here.
+#[must_use]
+pub fn matches_heartbeat_frame(frame: &SocketFrame, matchers: &[SocketFrameMatch]) -> bool {
+    if matchers.is_empty() || socket_frame_len(frame) > MAX_SOCKET_AUTO_RESPONSE_BYTES as usize {
+        return false;
+    }
+    let members = match frame {
+        SocketFrame::Text(text) => json_members(text),
+        SocketFrame::Binary(_) => None,
+    };
+    matchers.iter().any(|matcher| match matcher {
+        SocketFrameMatch::Exact(exact) => exact == frame,
+        SocketFrameMatch::Json(text) => match (json_members(text), &members) {
+            (Some(wanted), Some(members)) => wanted
+                .iter()
+                .all(|(name, value)| members.get(name) == Some(value)),
+            _ => false,
+        },
+    })
 }
 
 #[cfg(test)]

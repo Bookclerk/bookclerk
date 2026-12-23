@@ -72,7 +72,7 @@ const TASTE_AXES = [
   { id: "ax_3f9c1d2e4a", name: "Fantasy", score: 0.82, strength: 1, books: 4 },
   { id: "ax_9a8b7c6d5e", name: "Science Fiction", score: 0.55, strength: 0.81, books: 3 },
   { id: "ax_1b2c3d4e5f", name: "Mystery", score: 0.18, strength: 0.62, books: 2 },
-  { id: "ax_6e5d4c3b2a", name: "Like SPQR", score: 0, strength: 0.5, books: 2 },
+  { id: "ax_6e5d4c3b2a", name: "Like SPQR", score: 0, position: -0.6, strength: 0.5, books: 2 },
   { id: "ax_0f1e2d3c4b", name: "New York Times bestseller", score: 0.34, strength: 0.41, books: 2 },
 ];
 
@@ -1495,9 +1495,15 @@ function signedIn(viewer: "owner" | "operator"): Routes {
           // The owner's own name for the axis, as My Taste shows it.
           name: i === 1 ? "Space operas" : axis.name,
           score: axis.score,
+          position: "position" in axis ? axis.position : axis.score,
           importance_factor: i === 1 ? 1.5 : 1,
           contribution: axis.score * (0.5 + 0.5 * axis.strength) * (i === 1 ? 1.5 : 1),
           strength: axis.strength,
+          share: axis.strength,
+          // The book's own part of each axis, on the taste's scale: it
+          // reaches past the outline where it is more of the axis.
+          book_share: axis.score * 1.2,
+          picked: "taste",
           confidence: axis.books / (axis.books + 2),
           books: axis.books,
           provenance: "own",
@@ -1505,6 +1511,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
             work_id: book.id,
             title: book.title,
             evidence: ["finished", "held"],
+            held: true,
           })),
         })),
       },
@@ -1526,6 +1533,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
           importance_factor: i === 1 ? 1.5 : 1,
           pull: (0.5 + 0.5 * axis.strength) * (i === 1 ? 1.5 : 1),
           strength: axis.strength,
+          share: axis.strength,
           confidence: axis.books / (axis.books + 2),
           books: axis.books,
           provenance: "own",
@@ -1541,6 +1549,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
           id: axis.id,
           name: i === 1 ? "Space operas" : axis.name,
           axes: [axis.id],
+          share: axis.strength,
         })),
         unplaced: 1,
         excluded: [{ work_id: BOOKS[5]?.id ?? "w-x", title: BOOKS[5]?.title ?? "", evidence: [] }],

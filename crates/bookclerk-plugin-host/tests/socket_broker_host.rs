@@ -16,7 +16,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use bookclerk_config::{Config, Paths};
-use bookclerk_plugin_abi::{SocketConnectRequest, SocketFrame, SocketMessageOk, Sockets as _};
+use bookclerk_plugin_abi::{
+    SocketConnectRequest, SocketFrame, SocketHeartbeat, SocketMessageOk, Sockets as _,
+};
 use bookclerk_plugin_host::{
     consent_request, discover_plugins, fence_plugin_key, BrokerSockets, DiscoveredPlugin,
     PluginGrantStore, SocketBroker, SocketEvent, SocketSink,
@@ -147,6 +149,22 @@ async fn the_host_broker_holds_a_socket_and_stops_when_it_closes() {
         .set_attachment(info.socket.clone(), b"cursor-2".to_vec())
         .await
         .expect("attachment");
+    let heartbeat = SocketHeartbeat {
+        frame: SocketFrame::Text("beat".into()),
+        interval_ms: 60_000,
+        ..SocketHeartbeat::default()
+    };
+    for beat in [heartbeat.clone(), SocketHeartbeat::default()] {
+        sockets
+            .set_heartbeat(info.socket.clone(), beat)
+            .await
+            .expect("heartbeat");
+    }
+    let unknown = sockets.set_heartbeat("nope".into(), heartbeat).await;
+    assert_eq!(
+        unknown.unwrap_err().code,
+        bookclerk_plugin_abi::PluginErrorCode::NotFound
+    );
     broker
         .send(info.socket.clone(), SocketFrame::Text("40".into()))
         .await
