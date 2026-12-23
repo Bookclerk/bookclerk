@@ -1699,8 +1699,9 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   string for `default_view`, `discover_sort`, `discover_sort_dir`,
   `theme` and `discover_language` (present at all, a change), `null` or a
   list of strings for `disabled_shelves` and `discover_excluded_sources`,
-  `null`, `treemap`, `sunburst` or `bubbles` for `taste_chart`, and
-  `null`, `shelves`, `covers` or `list` for `library_layout`. Other
+  `null`, `treemap`, `sunburst` or `bubbles` for `taste_chart`,
+  `null`, `shelves`, `covers` or `list` for `library_layout`, and
+  `null`, `covers`, `list` or `prices` for `store_search_layout`. Other
   keys are ignored, however often written: their values are skipped as
   JSON without being read, so bytes in their strings that are not UTF-8
   refuse nothing, as in the route's JSON reader. A refused body is

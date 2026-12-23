@@ -47,6 +47,13 @@ describe("syncUrlToView", () => {
     expect(syncFrom("/library", `${filtered}&host=a`, "discover")).toBe("/discover?host=a");
     expect(syncFrom("/", filtered, "library")).toBe(`/library${filtered}`);
   });
+
+  it("leaves a store search behind on another page", () => {
+    const searched = "?q=voyage&sort=price&store=chirp&owned=hide&book=isbn%3A1";
+    expect(syncFrom("/discover", searched, "library")).toBe("/library");
+    expect(syncFrom("/discover", searched, "taste")).toBe("/taste");
+    expect(syncFrom("/", searched, "discover")).toBe(`/discover${searched}`);
+  });
 });
 
 describe("routes", () => {

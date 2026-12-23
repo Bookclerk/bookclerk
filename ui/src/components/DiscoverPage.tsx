@@ -1,24 +1,24 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowDownAZ,
   ArrowLeft,
-  ArrowUpAZ,
   ChevronRight,
   Bookmark,
-  Check,
   Loader2,
-  Search,
   SlidersHorizontal,
   Sparkles,
 } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
 import { inAppClick } from "@/lib/links";
 import { AppTopBar } from "@/components/AppTopBar";
-import { PageHeading } from "@/components/PageHeading";
+import { LayoutSwitch } from "@/components/LayoutSwitch";
+import { readSavedPreferences, useLayoutPreference } from "@/components/layoutPreference";
 import { CoverThumb } from "@/components/CoverThumb";
-import { DiscoverFilterRail } from "@/components/DiscoverFilterRail";
 import { StarRating } from "@/components/StarRating";
 import { StoreLogo } from "@/components/StoreLogo";
+import { StoreSearch } from "@/components/StoreSearch";
+import { STORE_LAYOUT_OPTIONS } from "@/components/storeSearchLayouts";
+import { StoreSearchBox } from "@/components/StoreSearchBox";
+import { useTitlePrices } from "@/components/titlePrices";
 import { WaveformThrobber } from "@/components/WaveformThrobber";
 import { WisherAvatars } from "@/components/WisherAvatars";
 import { useRegisterShelvesChangeListener } from "@/components/usePreferences";
@@ -29,35 +29,18 @@ import {
 } from "@/components/TitleDetailModal";
 import { type TitleDetail } from "@/lib/titleDetail";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { loadEnabledSources } from "@/lib/enabledSources";
 import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
 import {
   applyTitleMeta,
   attachWishersFromQueue,
-  buildCatalogSearchFilters,
-  CATALOG_LANGUAGE_ALL,
-  CATALOG_SORT_OPTIONS,
-  catalogFilterValues,
-  seriesKey,
-  catalogLanguageSearchOpts,
-  catalogLanguageSelectOptions,
-  catalogTitleFromHit,
   catalogTitleFromRec,
-  defaultSortDirFor,
   discoverSearchFromMeta,
   formatShelfBestPrice,
   formatSeriesLabel,
   preferCatalogLanguageOrder,
-  preferredCatalogLanguage,
-  splitGenres,
-  storeLabel,
-  titleNeedsMeta,
   titleNeedsShelfMeta,
-  type CatalogFilterKind,
-  type CatalogSortKey,
   type CatalogTitle,
-  type RuntimeBucket,
 } from "@/lib/catalogTitle";
 import {
   appendShelfPage,
@@ -71,7 +54,6 @@ import {
   type FeedRead,
   type ShownFeed,
 } from "@/lib/discoverShelves";
-import { myWishFor } from "@/lib/myWish";
 import { LatestRead } from "@/lib/latestRead";
 import { useLiveRefresh } from "@/lib/live";
 import { watchNearScreen } from "@/lib/nearScreen";
@@ -79,38 +61,40 @@ import {
   createWishlistItem,
   fetchDiscoverFeed,
   fetchDiscoverShelf,
-  fetchPreferences,
-  fetchPurchaseHints,
   fetchRequestQueue,
   fetchTitleMeta,
-  fetchTitleMetaBatch,
   fetchWishlist,
   removeWishlistItem,
   requestDiscoverRefresh,
-  searchCatalog,
   signOut,
   userFacingApiError,
   ApiError,
   availableThroughLabel,
-  inLibraryLabel,
   type BranchAvailability,
-  type CatalogSearchHit,
-  type CatalogSortDir,
   type DiscoverFeed,
   type DiscoverShelf,
   type ShelfSort,
-  type LibraryCopy,
-  type PurchaseHint,
   type Recommendation,
-  type TitleMeta,
-  type StoreEdition,
   type TitleRequest,
-  type UserPreferences,
 } from "@/lib/api";
 import { formatDuration } from "@/lib/libraryFilters";
-import { pathForView, takeQueuedDiscoverSearch, type DiscoverSearchHandoff } from "@/lib/routes";
+import { pathForView, takeQueuedDiscoverSearch } from "@/lib/routes";
 import { descriptionPlainText } from "@/lib/safeHtml";
-import { useKeyChanged, useLoadOn } from "@/lib/hooks";
+import { useKeyChanged, useLatest, useLoadOn } from "@/lib/hooks";
+import { pricesVisible } from "@/lib/pricesVisible";
+import { USUAL_SEARCH_DEFAULTS, type StoreSearchDefaults } from "@/lib/storeSearch";
+import {
+  MIN_SEARCH_LENGTH,
+  openBookFrom,
+  readStoreSearchAddress,
+  searchForText,
+  storeSearchFromHandoff,
+  withOpenBook,
+  writeStoreSearchAddress,
+  type StoreSearchAddress,
+} from "@/lib/storeSearchAddress";
+import { playWork } from "@/lib/webPlayer";
+import { wishlistUuidForRec } from "@/lib/wishMatch";
 
 /**
  * Cards a shelf adds at a time as it scrolls sideways. A shelf on screen
@@ -119,7 +103,6 @@ import { useKeyChanged, useLoadOn } from "@/lib/hooks";
  */
 const SHELF_CHUNK = 8;
 const SHELVES_INITIAL = 6;
-const RESULTS_PAGE_SIZE = 24;
 /** Delay between re-reads of a Discover feed that is still being prepared. */
 const FEED_POLL_MS = 4_000;
 /** Quick re-reads of an unfinished feed before slowing to {@link FEED_POLL_SLOW_MS}. */
@@ -130,123 +113,36 @@ const FEED_POLL_LIMIT = 15;
  * and before retrying a live re-read that failed.
  */
 const FEED_POLL_SLOW_MS = 30_000;
-/** Times a card asks again for prices the server had not finished. */
-const PRICING_RETRIES = 2;
-/** Wait before asking again for unfinished prices, in milliseconds. */
-const PRICING_RETRY_MS = 15_000;
+/** How long typing pauses on the results page before it searches, in milliseconds. */
+const TYPING_PAUSE_MS = 400;
+/** Marks a history entry made by opening a book's details on this page. */
+const OPENED_HERE = "bookclerk.book";
 
 const selectClassName =
   "rounded-md border border-ink/15 bg-card-strong px-3 py-2 text-sm shadow-sm focus:border-teal focus:outline-none focus:ring-2 focus:ring-teal/30";
 
-function normalizeIsbn(raw: string): string {
-  return raw.replace(/[^0-9Xx]/g, "").toUpperCase();
+/**
+ * Puts a query into the page's address.
+ *
+ * @param query - The query with its `?`, or an empty string.
+ * @param mode - A new history entry, or the current one changed.
+ * @param state - What the entry remembers.
+ */
+function writeAddress(query: string, mode: "push" | "replace", state: string | null = null) {
+  const url = `${window.location.pathname}${query}${window.location.hash}`;
+  if (mode === "push") window.history.pushState(state, "", url);
+  else window.history.replaceState(state ?? window.history.state, "", url);
 }
 
 /**
- * Whether two lists of store editions share a listing: the same store and
- * product id (ids compared without case).
+ * Makes a read that asks once and gives everyone the same answer.
+ *
+ * @param read - The read.
+ * @returns The shared read.
  */
-function shareStoreEdition(a: StoreEdition[] | undefined, b: StoreEdition[] | undefined): boolean {
-  if (!a?.length || !b?.length) return false;
-  return a.some((x) =>
-    b.some(
-      (y) =>
-        x.source === y.source &&
-        x.product_id.trim().toUpperCase() === y.product_id.trim().toUpperCase(),
-    ),
-  );
-}
-
-/**
- * Whether a wish names the very edition of a card: same ASIN or ISBN, or a
- * store listing both carry. Such a wish is for the card's recording
- * whatever kind of recording that is.
- */
-function sameEdition(
-  req: TitleRequest,
-  card: {
-    asin: string | null;
-    isbn: string | null;
-    work_key?: string;
-    store_editions?: StoreEdition[];
-  },
-): boolean {
-  if (card.asin && req.asin && card.asin.toUpperCase() === req.asin.toUpperCase()) return true;
-  if (card.isbn && req.isbn && normalizeIsbn(card.isbn) === normalizeIsbn(req.isbn)) return true;
-  if (shareStoreEdition(req.store_editions, card.store_editions)) return true;
-  if (!req.work_key) return false;
-  if (card.asin && req.work_key === `asin:${card.asin.toUpperCase()}`) return true;
-  return !!card.isbn && req.work_key === `isbn:${normalizeIsbn(card.isbn)}`;
-}
-
-/**
- * Whether the viewer's wish is behind a Discover card. A card from a
- * request-queue entry matches as the entry does ({@link myWishFor}): a wish
- * for another recording of the work is not behind it. A store card matches
- * a wish for its own edition, and otherwise only a wish for any recording of
- * its work, since the card does not say which recording it is.
- */
-function wishMatchesRec(req: TitleRequest, rec: Recommendation): boolean {
-  if (req.status !== "open") return false;
-  if (rec.from_request && rec.work_id) {
-    const entry = {
-      work_id: rec.work_id,
-      work_key: rec.work_key ?? "",
-      recording: rec.recording,
-      own_track_only: rec.own_track_only,
-    };
-    return myWishFor([req], entry) !== undefined;
-  }
-  if (sameEdition(req, rec)) return true;
-  if (req.recording) return false;
-  if (req.work_id && rec.work_id && req.work_id === rec.work_id) return true;
-  if (req.work_key && rec.work_key && req.work_key === rec.work_key) return true;
-  return req.title.trim().toLowerCase() === rec.title.trim().toLowerCase();
-}
-
-/**
- * Whether the viewer's wish is behind a catalog search row. Rows are one per
- * recording, so a wish for a named recording matches only its own edition;
- * a wish for any recording also matches by key or title.
- */
-function wishMatchesHit(req: TitleRequest, hit: CatalogSearchHit): boolean {
-  if (req.status !== "open") return false;
-  if (sameEdition(req, hit)) return true;
-  if (req.recording) return false;
-  if (req.work_key && hit.work_key && req.work_key === hit.work_key) return true;
-  return req.title.trim().toLowerCase() === hit.title.trim().toLowerCase();
-}
-
-function wishlistUuidForHit(wishlist: TitleRequest[], hit: CatalogSearchHit): string | null {
-  return wishlist.find((r) => wishMatchesHit(r, hit))?.uuid ?? null;
-}
-
-/**
- * The viewer's wish for a card, from the wishlist as last read. The card's
- * own `request_uuid` comes first while that wish is still open on the list
- * and still covers the card's recording (shelves stay on screen across wish
- * changes); otherwise the first wish that matches the card and its
- * recording.
- */
-function wishlistUuidForRec(wishlist: TitleRequest[], rec: Recommendation): string | null {
-  const stored = rec.request_uuid;
-  const own = stored ? wishlist.find((r) => r.uuid === stored) : undefined;
-  if (own && wishMatchesRec(own, rec)) return own.uuid;
-  return wishlist.find((r) => wishMatchesRec(r, rec))?.uuid ?? null;
-}
-
-function parseSortKey(raw: string | undefined): CatalogSortKey {
-  switch (raw) {
-    case "popularity":
-    case "rating":
-    case "title":
-    case "author":
-    case "price":
-    case "length":
-      return raw;
-    default:
-      return "relevance";
-  }
+function once<T>(read: () => Promise<T>): () => Promise<T> {
+  let answer: Promise<T> | null = null;
+  return () => (answer ??= read());
 }
 
 /**
@@ -283,50 +179,22 @@ export function DiscoverPage({
   const [visibleShelves, setVisibleShelvesCount] = useState(SHELVES_INITIAL);
   const shelfSentinelRef = useRef<HTMLDivElement | null>(null);
 
-  const [searchQ, setSearchQ] = useState("");
-  const [suggestions, setSuggestions] = useState<CatalogSearchHit[]>([]);
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [searchBusy, setSearchBusy] = useState(false);
-  const searchWrapRef = useRef<HTMLDivElement | null>(null);
-  const searchSeq = useRef(0);
-
-  const [panel, setPanel] = useState<"shelves" | "results">("shelves");
-  const [resultsQ, setResultsQ] = useState("");
-  const [resultsField, setResultsField] = useState<
-    "author" | "narrator" | "series" | "genre" | undefined
-  >(undefined);
-  const [results, setResults] = useState<CatalogSearchHit[]>([]);
-  const [resultMeta, setResultMeta] = useState<Record<string, TitleMeta>>({});
-  const [resultsBusy, setResultsBusy] = useState(false);
-  const [resultsLoadingMore, setResultsLoadingMore] = useState(false);
-  const [resultsHasMore, setResultsHasMore] = useState(false);
-  const [resultsCursor, setResultsCursor] = useState<string | null>(null);
-  const [sortKey, setSortKey] = useState<CatalogSortKey>("relevance");
-  const [sortDir, setSortDir] = useState<CatalogSortDir>("desc");
-  const [hideVirtualVoice, setHideVirtualVoice] = useState(true);
-  const [filterLanguage, setFilterLanguage] = useState(() => preferredCatalogLanguage());
-  const [filterAuthors, setFilterAuthors] = useState<string[]>([]);
-  const [filterNarrators, setFilterNarrators] = useState<string[]>([]);
-  const [filterSeries, setFilterSeries] = useState<string[]>([]);
-  const [filterGenres, setFilterGenres] = useState<string[]>([]);
-  const [excludedSources, setExcludedSources] = useState<string[]>([]);
+  // The store search in the address (`?q=`), or null for the shelves.
+  const [search, setSearch] = useState<StoreSearchAddress | null>(() =>
+    readStoreSearchAddress(window.location.search),
+  );
+  const [searchText, setSearchText] = useState(search?.q ?? "");
+  // The search page and the layout switch both follow the preferences,
+  // which are asked for once.
+  const [readPrefs] = useState(() => once(readSavedPreferences));
+  const storeLayout = useLayoutPreference("store_search_layout", readPrefs);
+  const [searchDefaults, setSearchDefaults] = useState<StoreSearchDefaults | null>(null);
   const [enabledSourceIds, setEnabledSourceIds] = useState<string[]>([]);
-  const [minRating, setMinRating] = useState<number | null>(null);
-  const [runtimeBucket, setRuntimeBucket] = useState<RuntimeBucket>("any");
-  const [filtersOpen, setFiltersOpen] = useState(false);
-  const [prefsReady, setPrefsReady] = useState(false);
-  const discoverPrefsRef = useRef<UserPreferences | null>(null);
   const [selected, setSelected] = useState<CatalogTitle | null>(null);
-  const resultsSentinelRef = useRef<HTMLDivElement | null>(null);
-  const resultsSeenKeys = useRef<Set<string>>(new Set());
-  const resultsSeq = useRef(0);
-
-  function applyDiscoverPrefs(prefs: UserPreferences) {
-    setSortKey(parseSortKey(prefs.discover_sort));
-    setSortDir(prefs.discover_sort_dir);
-    setFilterLanguage(prefs.discover_language ?? preferredCatalogLanguage());
-    setExcludedSources(prefs.discover_excluded_sources ?? []);
-  }
+  // The book whose details the address names, until it is found.
+  const [wantedBook, setWantedBook] = useState(() => openBookFrom(window.location.search));
+  // Books opened on this visit, so Back and Forward reopen them.
+  const openedBooks = useRef(new Map<string, CatalogTitle>());
 
   // With `retry`, a feed read that fails is tried again as a live read is,
   // and still counts as what the viewer asked for.
@@ -456,24 +324,24 @@ export function DiscoverPage({
 
   useLoadOn(null, refresh);
 
+  // A name pressed on another page (a wish's author, say) opens its search.
   useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      try {
-        const prefs = await fetchPreferences();
-        if (cancelled) return;
-        discoverPrefsRef.current = prefs;
-        applyDiscoverPrefs(prefs);
-      } catch {
-        // Keep browser/language defaults when prefs fail.
-      } finally {
-        if (!cancelled) setPrefsReady(true);
-      }
-    })();
+    let current = true;
+    void readPrefs()
+      // Without them a search still works, in its usual order.
+      .catch(() => USUAL_SEARCH_DEFAULTS)
+      .then((prefs) => {
+        if (current) setSearchDefaults(prefs);
+      });
     return () => {
-      cancelled = true;
+      current = false;
     };
-  }, []);
+  }, [readPrefs]);
+  useLoadOn(null, async () => {
+    const queued = takeQueuedDiscoverSearch();
+    const asked = queued ? storeSearchFromHandoff(queued) : null;
+    if (asked) showSearch(asked, "replace");
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -488,294 +356,69 @@ export function DiscoverPage({
     };
   }, []);
 
-  useEffect(() => {
-    if (!prefsReady) return;
-    const queued = takeQueuedDiscoverSearch();
-    if (queued) void runResultsSearch(queued.q, queued);
-    // Prefs-ready handoff from Wishlist / other views.
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional
-  }, [prefsReady]);
-
   useRegisterShelvesChangeListener((read) => {
     // The preference is saved and a failed feed read is retried, so there
     // is nothing for the viewer to do about it.
     refreshFeed(read, true).catch(() => undefined);
   });
 
-  // Suggestions follow the typed query once it has two characters, and not
-  // on the results panel. A new query shows as searching (or clears) while
-  // rendering; the effect waits for typing to pause, then asks.
-  const suggestQ = searchQ.trim();
-  const suggesting = panel !== "results" && suggestQ.length >= 2;
-  const suggestChanged = useKeyChanged(suggesting ? suggestQ : null);
-  if (suggestChanged) {
-    if (!suggesting) setSuggestions([]);
-    setSearchBusy(suggesting);
-  }
-  useEffect(() => {
-    // A newer query (or none) drops an older one's late answer.
-    const seq = ++searchSeq.current;
-    if (!suggesting) return;
-    const q = suggestQ;
-    const t = window.setTimeout(() => {
-      void (async () => {
-        try {
-          const page = await searchCatalog(q, {
-            page_size: 10,
-            rank: "store",
-          });
-          if (seq !== searchSeq.current) return;
-          setSuggestions(page.items);
-          setSearchOpen(true);
-        } catch {
-          if (seq !== searchSeq.current) return;
-          setSuggestions([]);
-        } finally {
-          if (seq === searchSeq.current) setSearchBusy(false);
-        }
-      })();
-    }, 280);
-    return () => window.clearTimeout(t);
-  }, [suggesting, suggestQ]);
-
-  useEffect(() => {
-    function onDocClick(e: MouseEvent) {
-      if (!searchWrapRef.current?.contains(e.target as Node)) {
-        setSearchOpen(false);
-      }
-    }
-    document.addEventListener("mousedown", onDocClick);
-    return () => document.removeEventListener("mousedown", onDocClick);
-  }, []);
-
-  function handoffToFilterState(opts?: DiscoverSearchHandoff) {
-    const prefs = discoverPrefsRef.current;
-    const authors =
-      opts?.authors ??
-      (opts?.filterKind === "authors" && opts.filterValue ? [opts.filterValue] : []);
-    const narrators =
-      opts?.narrators ??
-      (opts?.filterKind === "narrators" && opts.filterValue ? [opts.filterValue] : []);
-    const series =
-      opts?.series ?? (opts?.filterKind === "series" && opts.filterValue ? [opts.filterValue] : []);
-    const genres =
-      opts?.genres ?? (opts?.filterKind === "genres" && opts.filterValue ? [opts.filterValue] : []);
-    setFilterAuthors(authors);
-    setFilterNarrators(narrators);
-    setFilterSeries(series);
-    setFilterGenres(genres);
-    const excluded =
-      opts?.excludeSources ??
-      (opts?.filterKind === "sources" && opts.filterValue
-        ? [] // legacy include-only; leave prefs exclusions
-        : prefs?.discover_excluded_sources) ??
-      excludedSources;
-    setExcludedSources(excluded);
-    setMinRating(opts?.minRating ?? null);
-    setRuntimeBucket(opts?.runtimeBucket ?? "any");
-    setHideVirtualVoice(opts?.hideVirtualVoice ?? true);
-    setFilterLanguage(opts?.language ?? prefs?.discover_language ?? preferredCatalogLanguage());
-    const nextSort = parseSortKey(opts?.sort ?? opts?.sortKey ?? prefs?.discover_sort);
-    setSortKey(nextSort);
-    setSortDir(opts?.sortDir ?? prefs?.discover_sort_dir ?? defaultSortDirFor(nextSort));
-    setResultsField(opts?.field);
-  }
-
-  async function enrichResultMeta(hits: CatalogSearchHit[]) {
-    const sparse = hits.map((hit) => catalogTitleFromHit(hit)).filter(titleNeedsMeta);
-    if (sparse.length === 0) return;
-    try {
-      const metas = await fetchTitleMetaBatch(
-        sparse.map((t) => ({
-          title: t.title,
-          authors: t.authors,
-          asin: t.asin,
-          isbn: t.isbn,
-          narrators: t.narrators,
-          length_minutes: t.length_minutes,
-          store_editions: t.store_editions,
-        })),
-      );
-      setResultMeta((prev) => {
-        const next = { ...prev };
-        sparse.forEach((t, i) => {
-          const meta = metas[i];
-          if (meta) next[t.work_key] = meta;
-        });
-        return next;
-      });
-    } catch {
-      // Enrichment is best-effort.
-    }
-  }
-
-  async function runResultsSearch(q: string, opts?: DiscoverSearchHandoff) {
-    const trimmed = q.trim();
-    if (trimmed.length < 2) return;
-    setSearchOpen(false);
-    setSuggestions([]);
-    setPanel("results");
-    setResultsQ(trimmed);
-    setSearchQ(trimmed);
-    handoffToFilterState(opts);
-    const prefs = discoverPrefsRef.current;
-    const sort = parseSortKey(opts?.sort ?? opts?.sortKey ?? prefs?.discover_sort);
-    const dir: CatalogSortDir =
-      opts?.sortDir ?? prefs?.discover_sort_dir ?? defaultSortDirFor(sort);
-    const hideVV = opts?.hideVirtualVoice ?? true;
-    const language = opts?.language ?? prefs?.discover_language ?? preferredCatalogLanguage();
-    const langOpts = catalogLanguageSearchOpts(language);
-    const authors =
-      opts?.authors ??
-      (opts?.filterKind === "authors" && opts.filterValue ? [opts.filterValue] : []);
-    const narrators =
-      opts?.narrators ??
-      (opts?.filterKind === "narrators" && opts.filterValue ? [opts.filterValue] : []);
-    const series =
-      opts?.series ?? (opts?.filterKind === "series" && opts.filterValue ? [opts.filterValue] : []);
-    const genres =
-      opts?.genres ?? (opts?.filterKind === "genres" && opts.filterValue ? [opts.filterValue] : []);
-    const exclude = opts?.excludeSources ?? prefs?.discover_excluded_sources ?? [];
-    const rating = opts?.minRating ?? null;
-    const runtime = opts?.runtimeBucket ?? "any";
-    const seq = ++resultsSeq.current;
-    resultsSeenKeys.current = new Set();
-    setResultsBusy(true);
-    setResultsLoadingMore(false);
-    setResults([]);
-    setResultsCursor(null);
-    setResultsHasMore(false);
-    setResultMeta({});
+  /**
+   * Shows a store search, or the shelves for null, and puts it in the
+   * address: a new entry for something the viewer opened, the same entry
+   * for a search they are still changing.
+   */
+  function showSearch(next: StoreSearchAddress | null, mode: "push" | "replace") {
+    setSearch(next);
+    setSearchText(next?.q ?? "");
     setError(null);
-    try {
-      const page = await searchCatalog(trimmed, {
-        page_size: RESULTS_PAGE_SIZE,
-        sort,
-        sort_dir: dir,
-        field: opts?.field,
-        allLanguages: langOpts.allLanguages,
-        filters: buildCatalogSearchFilters({
-          authors,
-          narrators,
-          series,
-          genres,
-          excludeSources: exclude,
-          languages: langOpts.languages,
-          hideVirtualVoice: hideVV,
-          minRating: rating,
-          runtimeBucket: runtime,
-        }),
-      });
-      if (seq !== resultsSeq.current) return;
-      const items: CatalogSearchHit[] = [];
-      for (const hit of page.items) {
-        if (resultsSeenKeys.current.has(hit.work_key)) continue;
-        resultsSeenKeys.current.add(hit.work_key);
-        items.push(hit);
-      }
-      setResults(items);
-      setResultsCursor(page.next_cursor ?? null);
-      setResultsHasMore(Boolean(page.has_more && page.next_cursor));
-      void enrichResultMeta(items);
-    } catch (err) {
-      if (seq !== resultsSeq.current) return;
-      setResults([]);
-      setResultMeta({});
-      setError(
-        userFacingApiError(err, "Couldn't search the catalog. Try again, or narrow your filters."),
-      );
-    } finally {
-      if (seq === resultsSeq.current) setResultsBusy(false);
+    writeAddress(writeStoreSearchAddress(window.location.search, next), mode);
+    if (mode === "push" || next?.q !== search?.q) {
+      document.querySelector("[data-page-scroll]")?.scrollTo({ top: 0 });
     }
   }
 
-  async function loadMoreResults() {
-    if (
-      resultsBusy ||
-      resultsLoadingMore ||
-      !resultsHasMore ||
-      !resultsCursor ||
-      resultsQ.trim().length < 2
-    ) {
-      return;
-    }
-    const seq = resultsSeq.current;
-    setResultsLoadingMore(true);
-    setError(null);
-    try {
-      const langOpts = catalogLanguageSearchOpts(filterLanguage);
-      const page = await searchCatalog(resultsQ, {
-        page_size: RESULTS_PAGE_SIZE,
-        cursor: resultsCursor,
-        sort: sortKey,
-        sort_dir: sortDir,
-        field: resultsField,
-        allLanguages: langOpts.allLanguages,
-        filters: buildCatalogSearchFilters({
-          authors: filterAuthors,
-          narrators: filterNarrators,
-          series: filterSeries,
-          genres: filterGenres,
-          excludeSources: excludedSources,
-          languages: langOpts.languages,
-          hideVirtualVoice,
-          minRating,
-          runtimeBucket,
-        }),
-      });
-      if (seq !== resultsSeq.current) return;
-      const appended: CatalogSearchHit[] = [];
-      for (const hit of page.items) {
-        if (resultsSeenKeys.current.has(hit.work_key)) continue;
-        resultsSeenKeys.current.add(hit.work_key);
-        appended.push(hit);
-      }
-      setResults((prev) => [...prev, ...appended]);
-      setResultsCursor(page.next_cursor ?? null);
-      setResultsHasMore(Boolean(page.has_more && page.next_cursor));
-      void enrichResultMeta(appended);
-    } catch (err) {
-      if (seq !== resultsSeq.current) return;
-      setError(
-        userFacingApiError(
-          err,
-          "Couldn't load more results. Try narrowing with filters, or start a new search.",
-        ),
-      );
-    } finally {
-      if (seq === resultsSeq.current) setResultsLoadingMore(false);
+  /** Searches for the text in the box, from the shelves or over the last results. */
+  function searchTyped() {
+    if (searchText.trim().length < MIN_SEARCH_LENGTH) return;
+    const next = searchForText(search, searchText);
+    if (!search) {
+      setSeeAll(null);
+      const url = searchWithSeeAll(window.location.search, null);
+      setSearch(next);
+      setSearchText(next.q);
+      writeAddress(writeStoreSearchAddress(url, next), "push");
+      document.querySelector("[data-page-scroll]")?.scrollTo({ top: 0 });
+    } else if (next !== search) {
+      showSearch(next, "replace");
     }
   }
 
-  function refetchWithFilters(next: {
-    sort?: CatalogSortKey;
-    sortDir?: CatalogSortDir;
-    hideVirtualVoice?: boolean;
-    language?: string;
-    authors?: string[];
-    narrators?: string[];
-    series?: string[];
-    genres?: string[];
-    excludeSources?: string[];
-    minRating?: number | null;
-    runtimeBucket?: RuntimeBucket;
-  }) {
-    void runResultsSearch(resultsQ, {
-      q: resultsQ,
-      field: resultsField,
-      sort: next.sort ?? sortKey,
-      sortDir: next.sortDir ?? sortDir,
-      hideVirtualVoice: next.hideVirtualVoice ?? hideVirtualVoice,
-      language: next.language ?? filterLanguage,
-      authors: next.authors ?? filterAuthors,
-      narrators: next.narrators ?? filterNarrators,
-      series: next.series ?? filterSeries,
-      genres: next.genres ?? filterGenres,
-      excludeSources: next.excludeSources ?? excludedSources,
-      minRating:
-        next.minRating === undefined ? (minRating ?? undefined) : (next.minRating ?? undefined),
-      runtimeBucket: next.runtimeBucket ?? runtimeBucket,
-    });
+  // On the results page the results follow the text once typing pauses.
+  const typed = searchText.trim();
+  const follows = search !== null && typed.length >= MIN_SEARCH_LENGTH && typed !== search.q;
+  const searchTypedRef = useLatest(searchTyped);
+  useEffect(() => {
+    if (!follows) return;
+    const timer = window.setTimeout(() => searchTypedRef.current(), TYPING_PAUSE_MS);
+    return () => window.clearTimeout(timer);
+  }, [follows, typed, searchTypedRef]);
+
+  /** Opens a book's details, which the address then names. */
+  function openBook(title: CatalogTitle) {
+    setSelected(title);
+    setWantedBook(null);
+    if (!title.work_key) return;
+    openedBooks.current.set(title.work_key, title);
+    writeAddress(withOpenBook(window.location.search, title.work_key), "push", OPENED_HERE);
+  }
+
+  /** Closes the details; one opened here goes back to the entry before it. */
+  function closeBook() {
+    setSelected(null);
+    setWantedBook(null);
+    if (openBookFrom(window.location.search) === null) return;
+    if (window.history.state === OPENED_HERE) window.history.back();
+    else writeAddress(withOpenBook(window.location.search, null), "replace");
   }
 
   async function onWishlistTitle(title: CatalogTitle | TitleDetail) {
@@ -859,26 +502,62 @@ export function DiscoverPage({
   // reload reopens it.
   function openSeeAll(shelfId: string | null) {
     setSeeAll(shelfId);
-    const url = `${window.location.pathname}${searchWithSeeAll(window.location.search, shelfId)}${window.location.hash}`;
-    window.history.pushState(null, "", url);
+    writeAddress(searchWithSeeAll(window.location.search, shelfId), "push");
     document.querySelector("[data-page-scroll]")?.scrollTo({ top: 0 });
   }
   useEffect(() => {
-    const onPop = () => setSeeAll(seeAllShelfFromSearch(window.location.search));
+    const onPop = () => {
+      const { search: query } = window.location;
+      const next = readStoreSearchAddress(query);
+      const book = openBookFrom(query);
+      const known = book === null ? undefined : openedBooks.current.get(book);
+      setSeeAll(seeAllShelfFromSearch(query));
+      setSearch(next);
+      setSearchText(next?.q ?? "");
+      setSelected(known ?? null);
+      setWantedBook(known ? null : book);
+    };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
+
+  /** Leaves a store search or a See all for the shelves. */
+  function showShelves() {
+    if (search === null && seeAll === null) return;
+    setSeeAll(null);
+    setSearch(null);
+    setSearchText("");
+    setSelected(null);
+    const rest = searchWithSeeAll(window.location.search, null);
+    writeAddress(writeStoreSearchAddress(rest, null), "push");
+    document.querySelector("[data-page-scroll]")?.scrollTo({ top: 0 });
+  }
 
   async function onSignOut() {
     await signOut();
     onLogout();
   }
 
+  /** Plays the library's copy of a search result. */
+  async function onPlayHeld(title: CatalogTitle) {
+    if (!title.library_work_id) return;
+    setError(null);
+    try {
+      setError(await playWork(title.library_work_id));
+    } catch (err) {
+      setError(userFacingApiError(err, "Couldn't play that book."));
+    }
+  }
+
+  // Someone who may not see prices has no use for the price table.
+  const searchLayout =
+    storeLayout.layout === "prices" && !pricesVisible() ? "list" : storeLayout.layout;
+
   const shownShelves = feed.shelves.slice(0, visibleShelves);
 
   useEffect(() => {
     const el = shelfSentinelRef.current;
-    if (!el || panel !== "shelves") return;
+    if (!el || search) return;
     const obs = new IntersectionObserver(
       (entries) => {
         if (!entries.some((e) => e.isIntersecting)) return;
@@ -889,489 +568,164 @@ export function DiscoverPage({
     obs.observe(el);
     return () => obs.disconnect();
     // Leaving See all mounts a new sentinel, so the observer follows it.
-  }, [feed.shelves.length, shownShelves.length, panel, seeAll]);
+  }, [feed.shelves.length, shownShelves.length, search, seeAll]);
 
-  const resultTitles = useMemo(
-    () =>
-      results.map((hit) =>
-        applyTitleMeta(
-          catalogTitleFromHit(hit, wishlistUuidForHit(wishlist, hit)),
-          resultMeta[hit.work_key],
-        ),
-      ),
-    [results, wishlist, resultMeta],
-  );
+  // An address opened afresh names a book; it is one of the shelves' until
+  // a search is showing, whose results bring their own.
+  const wantedRec =
+    wantedBook !== null && !search
+      ? feed.shelves.flatMap((shelf) => shelf.items).find((rec) => rec.work_key === wantedBook)
+      : undefined;
+  if (wantedRec) {
+    setWantedBook(null);
+    setSelected(catalogTitleFromRec(wantedRec, wishlistUuidForRec(wishlist, wantedRec)));
+  }
 
-  const facetOptions = useMemo(() => {
-    const withSeed = (kind: CatalogFilterKind, selected: string[]) => {
-      const opts = catalogFilterValues(resultTitles, kind);
-      // A selected series stays one choice when the results spell it
-      // differently (`King & Maxwell` for `King and Maxwell`).
-      const same = (a: string, b: string) =>
-        kind === "series" ? seriesKey(a) === seriesKey(b) : a === b;
-      const missing = selected.filter((v) => !opts.some((o) => same(o.value, v)));
-      return [...missing.map((v) => ({ value: v, label: v })), ...opts];
-    };
-    return {
-      authors: withSeed("authors", filterAuthors),
-      narrators: withSeed("narrators", filterNarrators),
-      series: withSeed("series", filterSeries),
-      genres: withSeed("genres", filterGenres),
-      sources: catalogFilterValues(resultTitles, "sources"),
-    };
-  }, [resultTitles, filterAuthors, filterNarrators, filterSeries, filterGenres]);
-
-  useEffect(() => {
-    if (panel !== "results" || !resultsHasMore) return;
-    const el = resultsSentinelRef.current;
-    if (!el) return;
-    const obs = new IntersectionObserver(
-      (entries) => {
-        if (!entries.some((e) => e.isIntersecting)) return;
-        void loadMoreResults();
-      },
-      { rootMargin: "240px" },
-    );
-    obs.observe(el);
-    return () => obs.disconnect();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- sentinel reload when page state changes
-  }, [panel, resultsHasMore, resultsCursor, resultsBusy, resultsLoadingMore, results.length]);
+  const alert = error ? (
+    <p
+      className="rounded-md border border-brick/25 bg-brick/5 px-3 py-2 text-sm text-brick-text"
+      role="alert"
+    >
+      {error}
+    </p>
+  ) : null;
 
   return (
     <div className="flex h-full flex-col">
       <header className={pageHeaderClass}>
-        <div className={cn("flex flex-col gap-3", pageWidthClass)}>
-          <AppTopBar nav={nav} onSignOut={onSignOut} />
-
-          <div ref={searchWrapRef} className="relative">
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink/70" />
-              <Input
-                value={searchQ}
-                onChange={(e) => {
-                  setSearchQ(e.target.value);
-                  if (panel === "shelves") setSearchOpen(true);
-                }}
-                onFocus={() => {
-                  if (panel === "shelves" && suggestions.length > 0) setSearchOpen(true);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    void runResultsSearch(searchQ);
-                  }
-                  if (e.key === "Escape") setSearchOpen(false);
-                }}
-                placeholder="Search Book Stores... (Enter for results)"
-                className={cn("h-11 pl-9", searchBusy || resultsBusy ? "pr-10" : null)}
-                role="combobox"
-                aria-label="Search store catalogs"
-                aria-autocomplete="list"
-                aria-controls="discover-search-suggestions"
-                aria-expanded={searchOpen}
-                aria-busy={searchBusy || resultsBusy}
-              />
-              {searchBusy || resultsBusy ? (
-                <Loader2
-                  className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-teal-text"
-                  aria-hidden
-                />
-              ) : null}
-            </div>
-            {panel === "shelves" &&
-            searchOpen &&
-            (searchBusy || suggestions.length > 0 || searchQ.trim().length >= 2) ? (
-              <ul
-                id="discover-search-suggestions"
-                className="absolute z-20 mt-1 max-h-80 w-full overflow-auto border border-ink/10 bg-paper shadow-lg"
-                role="listbox"
-              >
-                {searchBusy && suggestions.length === 0 ? (
-                  <li
-                    className="flex items-center gap-2 px-3 py-3 text-sm text-ink/70"
-                    role="status"
-                    aria-live="polite"
-                  >
-                    <Loader2 className="h-4 w-4 shrink-0 animate-spin text-teal-text" aria-hidden />
-                    Searching catalogs…
-                  </li>
-                ) : null}
-                {!searchBusy && suggestions.length === 0 && searchQ.trim().length >= 2 ? (
-                  <li className="px-3 py-2 text-sm text-ink/70">
-                    No quick matches — press Enter for a full results page.
-                  </li>
-                ) : null}
-                {suggestions.map((hit) => {
-                  const already = wishlist.some((r) => wishMatchesHit(r, hit));
-                  return (
-                    <li
-                      key={hit.work_key}
-                      role="option"
-                      className="flex items-center justify-between gap-2 border-b border-ink/5 px-3 py-2 last:border-0"
-                    >
-                      <button
-                        type="button"
-                        className="flex min-w-0 flex-1 items-center gap-3 text-left"
-                        onClick={() => {
-                          setSearchOpen(false);
-                          setSelected(catalogTitleFromHit(hit, wishlistUuidForHit(wishlist, hit)));
-                        }}
-                      >
-                        <CoverThumb path={hit.cover_path} />
-                        <div className="min-w-0">
-                          <p className="truncate text-sm font-medium text-ink">{hit.title}</p>
-                          <p className="truncate text-xs text-ink/70">
-                            {hit.authors ?? "Unknown author"}
-                            {formatSeriesLabel(hit.series, hit.series_index)
-                              ? ` · ${formatSeriesLabel(hit.series, hit.series_index)}`
-                              : ""}
-                            {hit.sources.length
-                              ? ` · ${hit.sources.map(storeLabel).join(", ")}`
-                              : ""}
-                          </p>
-                        </div>
-                      </button>
-                      <Button
-                        variant={already ? "secondary" : "ghost"}
-                        className="h-8 shrink-0 gap-1 px-2 text-[11px]"
-                        disabled={busy || already}
-                        onClick={() =>
-                          void onWishlistTitle(
-                            catalogTitleFromHit(hit, wishlistUuidForHit(wishlist, hit)),
-                          )
-                        }
-                      >
-                        <Bookmark className={`h-3.5 w-3.5 ${already ? "fill-current" : ""}`} />
-                        {already ? "Wishlisted" : "Wishlist"}
-                      </Button>
-                    </li>
-                  );
-                })}
-                {searchQ.trim().length >= 2 ? (
-                  <li className="border-t border-ink/10 px-3 py-2">
-                    <button
-                      type="button"
-                      className="w-full text-left text-sm font-medium text-teal-text hover:underline"
-                      onClick={() => void runResultsSearch(searchQ)}
-                    >
-                      See all results for “{searchQ.trim()}”
-                    </button>
-                  </li>
-                ) : null}
-              </ul>
-            ) : null}
-          </div>
-
-          {panel === "results" ? (
-            <div className="flex flex-col gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  variant="ghost"
-                  className="h-9 w-fit shrink-0 px-2"
-                  onClick={() => {
-                    setPanel("shelves");
-                    setResults([]);
-                    setResultsQ("");
-                    setResultsCursor(null);
-                    setResultsHasMore(false);
-                    setFiltersOpen(false);
-                  }}
-                >
-                  <ArrowLeft className="h-4 w-4" />
-                  Shelves
-                </Button>
-                <select
-                  value={sortKey}
-                  onChange={(e) => {
-                    const next = parseSortKey(e.target.value);
-                    const nextDir = defaultSortDirFor(next);
-                    setSortKey(next);
-                    setSortDir(nextDir);
-                    refetchWithFilters({ sort: next, sortDir: nextDir });
-                  }}
-                  className={selectClassName}
-                  aria-label="Sort by"
-                >
-                  {CATALOG_SORT_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      Sort: {opt.label}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  className={cn(
-                    "inline-flex h-9 items-center gap-1.5 rounded-md border px-3 text-sm shadow-sm",
-                    sortKey === "relevance"
-                      ? "cursor-not-allowed border-ink/10 bg-card text-ink/70"
-                      : "border-ink/15 bg-card-strong text-ink hover:bg-paper",
-                  )}
-                  disabled={sortKey === "relevance"}
-                  aria-label={sortDir === "asc" ? "Sort ascending" : "Sort descending"}
-                  title={
-                    sortKey === "relevance"
-                      ? "Relevance uses store ranking order"
-                      : sortDir === "asc"
-                        ? "Ascending — click for descending"
-                        : "Descending — click for ascending"
-                  }
-                  onClick={() => {
-                    const next: CatalogSortDir = sortDir === "asc" ? "desc" : "asc";
-                    setSortDir(next);
-                    refetchWithFilters({ sortDir: next });
-                  }}
-                >
-                  {sortDir === "asc" ? (
-                    <ArrowUpAZ className="h-4 w-4" />
-                  ) : (
-                    <ArrowDownAZ className="h-4 w-4" />
-                  )}
-                  <span className="hidden sm:inline">
-                    {sortDir === "asc" ? "Ascending" : "Descending"}
-                  </span>
-                </button>
-                <select
-                  value={filterLanguage}
-                  onChange={(e) => {
-                    const next = e.target.value;
-                    setFilterLanguage(next);
-                    refetchWithFilters({ language: next });
-                  }}
-                  className={selectClassName}
-                  aria-label="Language"
-                >
-                  {catalogLanguageSelectOptions(preferredCatalogLanguage()).map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.value === CATALOG_LANGUAGE_ALL ? opt.label : `Language: ${opt.label}`}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  className={cn(
-                    "h-9 rounded-md border px-3 text-sm shadow-sm",
-                    hideVirtualVoice
-                      ? "border-teal/40 bg-teal/10 text-ink"
-                      : "border-ink/15 bg-card-strong text-ink/70",
-                  )}
-                  aria-pressed={hideVirtualVoice}
-                  onClick={() => {
-                    const next = !hideVirtualVoice;
-                    setHideVirtualVoice(next);
-                    refetchWithFilters({ hideVirtualVoice: next });
-                  }}
-                >
-                  Hide Virtual Voice
-                </button>
-                <Button
-                  variant="secondary"
-                  className="h-9 lg:hidden"
-                  aria-expanded={filtersOpen}
-                  onClick={() => setFiltersOpen((v) => !v)}
-                >
-                  <SlidersHorizontal className="h-4 w-4" />
-                  Filters
-                </Button>
-              </div>
-              <p className="text-xs text-ink/70">
-                Catalog browse across connected stores — shelves stay personalized.
-              </p>
-            </div>
-          ) : null}
+        <div className={pageWidthClass}>
+          <AppTopBar
+            nav={{
+              ...nav,
+              // Discover pressed on a search goes back to its shelves.
+              onNavigate: (view) => (view === "discover" ? showShelves() : nav.onNavigate(view)),
+            }}
+            onSignOut={onSignOut}
+          />
         </div>
       </header>
 
-      <div data-page-scroll className="min-h-0 flex-1 overflow-auto">
-        <main className={cn("flex flex-col gap-8 px-4 py-6 sm:px-5", pageWidthClass)}>
-          {panel === "results" ? (
-            <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
-              <div
-                className={cn(
-                  // Header sits outside this scrollport (~13–15rem); keep the
-                  // rail inside the visible area so overflow-y can scroll it.
-                  // Keep alerts out of this column so they cannot shrink the
-                  // sticky height and clip the bottom of the filter rail.
-                  "min-h-0 lg:sticky lg:top-3 lg:block lg:h-[calc(100dvh-15rem)] lg:max-h-[calc(100dvh-15rem)] lg:self-start lg:w-56 xl:w-64",
-                  filtersOpen ? "block max-h-[min(70vh,32rem)]" : "hidden lg:block",
-                )}
-              >
-                <DiscoverFilterRail
-                  authorOptions={facetOptions.authors}
-                  narratorOptions={facetOptions.narrators}
-                  seriesOptions={facetOptions.series}
-                  genreOptions={facetOptions.genres}
-                  sourceOptions={facetOptions.sources}
-                  filterAuthors={filterAuthors}
-                  filterNarrators={filterNarrators}
-                  filterSeries={filterSeries}
-                  filterGenres={filterGenres}
-                  excludedSources={excludedSources}
-                  enabledSourceIds={enabledSourceIds}
-                  minRating={minRating}
-                  runtimeBucket={runtimeBucket}
-                  onAuthorsChange={(vals) => {
-                    setFilterAuthors(vals);
-                    refetchWithFilters({ authors: vals });
-                  }}
-                  onNarratorsChange={(vals) => {
-                    setFilterNarrators(vals);
-                    refetchWithFilters({ narrators: vals });
-                  }}
-                  onSeriesChange={(vals) => {
-                    setFilterSeries(vals);
-                    refetchWithFilters({ series: vals });
-                  }}
-                  onGenresChange={(vals) => {
-                    setFilterGenres(vals);
-                    refetchWithFilters({ genres: vals });
-                  }}
-                  onExcludedSourcesChange={(vals) => {
-                    setExcludedSources(vals);
-                    refetchWithFilters({ excludeSources: vals });
-                  }}
-                  onMinRatingChange={(val) => {
-                    setMinRating(val);
-                    refetchWithFilters({ minRating: val });
-                  }}
-                  onRuntimeBucketChange={(val) => {
-                    setRuntimeBucket(val);
-                    refetchWithFilters({ runtimeBucket: val });
-                  }}
-                />
-              </div>
-
-              <div className="min-w-0 flex-1 space-y-4">
-                {error ? (
-                  <p
-                    className="rounded-md border border-brick/25 bg-brick/5 px-3 py-2 text-sm text-brick-text"
-                    role="alert"
-                  >
-                    {error}
-                  </p>
-                ) : null}
-                <div className="space-y-1">
-                  <h1 className="font-display text-2xl font-semibold tracking-tight text-ink">
-                    Results for “{resultsQ}”
-                  </h1>
-                  <p className="flex items-center gap-2 text-sm text-ink/70">
-                    {resultsBusy ? (
-                      <>
-                        <WaveformThrobber size="sm" className="shrink-0" />
-                        <span>Searching storefront catalogs…</span>
-                      </>
-                    ) : (
-                      <span>
-                        {`${resultTitles.length} title${resultTitles.length === 1 ? "" : "s"} · click for details`}
-                        {resultsHasMore ? " · scroll for more" : ""}
-                      </span>
-                    )}
-                  </p>
-                </div>
-
-                {resultsBusy && resultTitles.length === 0 ? (
-                  <div
-                    className="flex flex-col items-center justify-center gap-4 border border-dashed border-ink/15 bg-card px-4 py-16 text-center"
-                    role="status"
-                    aria-live="polite"
-                    aria-busy="true"
-                  >
-                    <WaveformThrobber size="lg" />
-                    <div className="space-y-1">
-                      <p className="text-sm font-medium text-ink/70">Searching storefronts</p>
-                      <p className="text-xs text-ink/70">
-                        Querying enabled book stores — usually a few seconds
-                      </p>
-                    </div>
-                  </div>
-                ) : resultTitles.length === 0 ? (
-                  <p className="text-sm text-ink/70">No catalog matches for this view.</p>
-                ) : (
-                  <>
-                    <ul className="divide-y divide-ink/10 border border-ink/10 bg-card">
-                      {resultTitles.map((title) => (
-                        <ResultRow
-                          key={title.work_key}
-                          title={title}
-                          busy={busy}
-                          onOpen={() => setSelected(title)}
-                          onWishlist={() => void onWishlistTitle(title)}
-                        />
-                      ))}
-                    </ul>
-                    {resultsHasMore ? (
-                      <div
-                        ref={resultsSentinelRef}
-                        className="flex items-center justify-center gap-2 py-4 text-sm text-ink/70"
-                      >
-                        {resultsLoadingMore ? (
-                          <>
-                            <Loader2 className="h-4 w-4 animate-spin text-teal-text" aria-hidden />
-                            <span>Loading more…</span>
-                          </>
-                        ) : (
-                          <span>Scroll for more results</span>
-                        )}
-                      </div>
-                    ) : null}
-                  </>
-                )}
-              </div>
-            </div>
-          ) : (
-            <>
-              {error ? (
-                <p
-                  className="rounded-md border border-brick/25 bg-brick/5 px-3 py-2 text-sm text-brick-text"
-                  role="alert"
+      <div data-page-scroll className="min-h-0 flex-1 overflow-auto px-3 py-5 sm:px-5">
+        <main className={cn("flex flex-col gap-5", pageWidthClass)}>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-3 sm:gap-x-4 lg:gap-x-6">
+            <div className="flex min-w-0 items-center gap-1">
+              {search ? (
+                <a
+                  href={pathForView("discover")}
+                  onClick={inAppClick(showShelves)}
+                  aria-label="Back to Discover"
+                  title="Back to Discover"
+                  className="-ml-2 rounded-md p-2 text-ink/70 hover:bg-ink/5 hover:text-ink focus-visible:outline-2 focus-visible:outline-teal"
                 >
-                  {error}
+                  <ArrowLeft className="h-5 w-5" aria-hidden />
+                </a>
+              ) : null}
+              <h1 className="font-display text-2xl font-semibold tracking-tight text-ink sm:text-3xl">
+                {search ? "Store search" : "Discover"}
+              </h1>
+            </div>
+            <div className="order-last w-full md:order-none md:w-auto md:min-w-48 md:max-w-160 md:flex-1">
+              <StoreSearchBox
+                text={searchText}
+                onText={setSearchText}
+                onSearch={searchTyped}
+                busy={search !== null && follows}
+                quick={
+                  search
+                    ? null
+                    : {
+                        defaults: searchDefaults ?? USUAL_SEARCH_DEFAULTS,
+                        wishlist,
+                        busy,
+                        onOpen: openBook,
+                        onWishlist: (title) => void onWishlistTitle(title),
+                        onRemoveWishlist: (title) => void onRemoveWishlist(title),
+                      }
+                }
+              />
+            </div>
+            <div className="ml-auto flex shrink-0 items-center gap-2">
+              {search ? (
+                <LayoutSwitch
+                  options={
+                    pricesVisible()
+                      ? STORE_LAYOUT_OPTIONS
+                      : STORE_LAYOUT_OPTIONS.filter((option) => option.value !== "prices")
+                  }
+                  layout={searchLayout}
+                  onLayout={storeLayout.choose}
+                />
+              ) : (
+                <>
+                  <a
+                    href={pathForView("taste")}
+                    onClick={inAppClick(() => nav.onNavigate("taste"))}
+                    className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-sm font-medium text-ink/70 hover:bg-ink/5 hover:text-ink"
+                  >
+                    <SlidersHorizontal className="h-4 w-4" aria-hidden />
+                    My taste
+                  </a>
+                  <Button
+                    variant="secondary"
+                    onClick={() => void rebuild()}
+                    disabled={busy || feed.state === "refreshing"}
+                  >
+                    {feed.state === "refreshing" ? (
+                      <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                    ) : (
+                      <Sparkles className="h-4 w-4" aria-hidden />
+                    )}
+                    Refresh
+                  </Button>
+                </>
+              )}
+            </div>
+          </div>
+          {alert}
+          {search ? (
+            <>
+              {storeLayout.saveFailed ? (
+                <p className="text-sm text-brick-text" role="alert">
+                  Changed for this visit only. It could not be saved to your account.
                 </p>
               ) : null}
-              <PageHeading
-                title="Discover"
-                actions={
-                  <>
-                    <a
-                      href={pathForView("taste")}
-                      onClick={inAppClick(() => nav.onNavigate("taste"))}
-                      className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-sm font-medium text-ink/70 hover:bg-ink/5 hover:text-ink"
-                    >
-                      <SlidersHorizontal className="h-4 w-4" aria-hidden />
-                      My taste
-                    </a>
-                    <Button
-                      variant="secondary"
-                      onClick={() => void rebuild()}
-                      disabled={busy || feed.state === "refreshing"}
-                    >
-                      {feed.state === "refreshing" ? (
-                        <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
-                      ) : (
-                        <Sparkles className="h-4 w-4" />
-                      )}
-                      Refresh
-                    </Button>
-                  </>
-                }
-              >
-                <p className="text-sm text-ink/70">
-                  Personalized shelves from your library, listening, and storefront catalogs.
+              <StoreSearch
+                search={search}
+                onSearch={(next) => showSearch(next, "replace")}
+                defaults={searchDefaults}
+                wishlist={wishlist}
+                layout={searchLayout}
+                stores={enabledSourceIds}
+                wantedBook={wantedBook}
+                onWantedBook={(title) => {
+                  setWantedBook(null);
+                  setSelected(title);
+                }}
+                handlers={{
+                  onOpen: openBook,
+                  onWishlist: (title) => void onWishlistTitle(title),
+                  onRemoveWishlist: (title) => void onRemoveWishlist(title),
+                  onPlay: library?.canListen ? (title) => void onPlayHeld(title) : undefined,
+                  busy,
+                }}
+              />
+            </>
+          ) : (
+            <>
+              {feed.state === "refreshing" && feed.shelves.length > 0 ? (
+                <p
+                  className="flex items-center gap-2 text-sm text-teal-text"
+                  role="status"
+                  aria-live="polite"
+                >
+                  <WaveformThrobber size="sm" className="shrink-0" />
+                  <span>Updating shelves from your latest changes…</span>
                 </p>
-                {feed.state === "refreshing" && feed.shelves.length > 0 ? (
-                  <p
-                    className="flex items-center gap-2 text-sm text-teal-text"
-                    role="status"
-                    aria-live="polite"
-                  >
-                    <WaveformThrobber size="sm" className="shrink-0" />
-                    <span>Updating shelves from your latest changes…</span>
-                  </p>
-                ) : shown.newerReady ? (
-                  <p className="text-sm text-teal-text" role="status" aria-live="polite">
-                    New shelves are ready. Press Refresh to see them.
-                  </p>
-                ) : null}
-              </PageHeading>
+              ) : shown.newerReady ? (
+                <p className="text-sm text-teal-text" role="status" aria-live="polite">
+                  New shelves are ready. Press Refresh to see them.
+                </p>
+              ) : null}
 
               {seeAll ? (
                 <ShelfSeeAll
@@ -1383,7 +737,7 @@ export function DiscoverPage({
                   wishlist={wishlist}
                   busy={busy}
                   onBack={() => openSeeAll(null)}
-                  onOpen={(title) => setSelected(title)}
+                  onOpen={openBook}
                   onWishlist={(title) => void onWishlistTitle(title)}
                 />
               ) : feed.shelves.length === 0 &&
@@ -1415,7 +769,7 @@ export function DiscoverPage({
                       shelf={shelf}
                       wishlist={wishlist}
                       busy={busy}
-                      onOpen={(title) => setSelected(title)}
+                      onOpen={openBook}
                       onWishlist={(title) => void onWishlistTitle(title)}
                       onSeeAll={() => openSeeAll(shelf.id)}
                     />
@@ -1437,23 +791,22 @@ export function DiscoverPage({
           // otherwise attach a wish for another recording of the work.
           wishlist={wishlist.filter((r) => r.uuid === selected.wishlist_uuid)}
           busy={busy}
-          onClose={() => setSelected(null)}
+          onClose={closeBook}
           onWishlist={(t) => void onWishlistTitle(t)}
           onRemoveWishlist={(t) => void onRemoveWishlist(t)}
           library={library}
           onMetaSearch={(kind: TitleMetaSearchKind, value: string) => {
             setSelected(null);
-            const composed = discoverSearchFromMeta(kind, value);
-            void runResultsSearch(composed.q, composed);
+            const asked = storeSearchFromHandoff(discoverSearchFromMeta(kind, value));
+            if (!asked) return;
+            setSeeAll(null);
+            showSearch(asked, "push");
           }}
         />
       ) : null}
     </div>
   );
 }
-
-const RESULT_GENRE_CAP_MOBILE = 1;
-const RESULT_GENRE_CAP = 3;
 
 /**
  * "Available through Riley's branch": the branches of this library that
@@ -1472,122 +825,6 @@ function AvailableThrough({
     <p className={cn("line-clamp-1 font-medium text-teal-text", className)} title={label}>
       {label}
     </p>
-  );
-}
-
-/**
- * "In your library" / "Another edition in your library" on a search row
- * for a title the library already holds. Renders nothing otherwise.
- */
-function InLibrary({
-  copy,
-  languages,
-  className,
-}: {
-  copy: LibraryCopy | null | undefined;
-  languages?: string[];
-  className?: string;
-}) {
-  const label = inLibraryLabel(copy, languages);
-  if (!label) return null;
-  return (
-    <p className={cn("flex items-center gap-1 font-medium text-teal-text", className)}>
-      <Check className="h-3.5 w-3.5 shrink-0" aria-hidden />
-      <span className="line-clamp-1">{label}</span>
-    </p>
-  );
-}
-
-function ResultRow({
-  title,
-  busy,
-  onOpen,
-  onWishlist,
-}: {
-  title: CatalogTitle;
-  busy: boolean;
-  onOpen: () => void;
-  onWishlist: () => void;
-}) {
-  const wishlisted = Boolean(title.wishlist_uuid);
-  const authors = title.authors?.trim() || "Unknown author";
-  const secondaryFacts = [
-    title.narrators ? `narr. ${title.narrators}` : null,
-    formatSeriesLabel(title.series, title.series_index),
-    title.length_minutes ? formatDuration(title.length_minutes) : null,
-    title.publisher,
-  ].filter(Boolean) as string[];
-  const genres = splitGenres(title.genres);
-  const shownGenres = genres.slice(0, RESULT_GENRE_CAP);
-  const extraGenres = genres.length - shownGenres.length;
-  const sources = title.sources.length
-    ? title.sources
-    : (title.store_editions ?? []).map((e) => e.source);
-  const uniqueSources = [...new Set(sources.map((s) => s.trim()).filter(Boolean))];
-
-  return (
-    <li className="grid grid-cols-[56px_1fr_auto] items-start gap-3 px-3 py-2.5 transition-colors hover:bg-card-strong/50 sm:grid-cols-[64px_1fr_auto] sm:gap-4 sm:px-4">
-      <button
-        type="button"
-        className="overflow-hidden rounded-sm"
-        onClick={onOpen}
-        aria-label={`Open details for ${title.title}`}
-      >
-        <CoverThumb path={title.cover_path} className="h-14 w-14 sm:h-16 sm:w-16" />
-      </button>
-      <button type="button" className="min-w-0 text-left" onClick={onOpen}>
-        <h2 className="line-clamp-2 font-display text-base font-semibold leading-tight text-ink hover:underline sm:line-clamp-1 sm:text-lg">
-          {title.title}
-        </h2>
-        <p className="mt-0.5 line-clamp-2 text-xs text-ink/70 sm:line-clamp-1 sm:text-sm">
-          {authors}
-        </p>
-        {secondaryFacts.length > 0 ? (
-          <p className="mt-0.5 line-clamp-2 text-xs leading-snug text-ink/70 sm:line-clamp-1 sm:text-sm">
-            {secondaryFacts.join(" · ")}
-          </p>
-        ) : null}
-        <InLibrary
-          copy={title.in_library}
-          languages={title.library_languages}
-          className="mt-0.5 text-xs"
-        />
-        <AvailableThrough through={title.available_through} className="mt-0.5 text-xs" />
-        {uniqueSources.length > 0 || shownGenres.length > 0 ? (
-          <div className="mt-1.5 flex items-center gap-1.5 overflow-hidden">
-            {uniqueSources.map((source) => (
-              <StoreLogo key={source} source={source} className="h-4 w-4 shrink-0" />
-            ))}
-            {shownGenres.map((genre, i) => (
-              <span
-                key={genre}
-                className={cn(
-                  "inline-flex max-w-[9rem] shrink-0 items-center truncate rounded-md bg-ink/8 px-2 py-0.5 text-[11px] font-medium normal-case tracking-normal text-ink/75 sm:max-w-none sm:text-xs",
-                  i >= RESULT_GENRE_CAP_MOBILE && "hidden sm:inline-flex",
-                )}
-              >
-                {genre}
-              </span>
-            ))}
-            {extraGenres > 0 ? (
-              <span className="hidden shrink-0 text-[11px] font-medium text-ink/70 sm:inline">
-                +{extraGenres}
-              </span>
-            ) : null}
-          </div>
-        ) : null}
-      </button>
-      <Button
-        variant={wishlisted ? "secondary" : "ghost"}
-        className="h-9 shrink-0 gap-1 px-2 text-[11px]"
-        disabled={busy || wishlisted}
-        onClick={onWishlist}
-        aria-label={wishlisted ? "Wishlisted" : "Add to wishlist"}
-      >
-        <Bookmark className={`h-3.5 w-3.5 ${wishlisted ? "fill-current" : ""}`} />
-        <span className="hidden sm:inline">{wishlisted ? "Wishlisted" : "Wishlist"}</span>
-      </Button>
-    </li>
   );
 }
 
@@ -1935,88 +1172,48 @@ function ShelfCard({
   onWishlist: (title: CatalogTitle) => void;
 }) {
   const [title, setTitle] = useState(() => catalogTitleFromRec(rec, wishlistUuid));
-  const [, setHints] = useState<PurchaseHint[]>(rec.purchase_hints);
-  const [best, setBest] = useState<PurchaseHint | null>(rec.purchase_hints[0] ?? null);
-  // A card already near the screen looks its prices up as it mounts.
-  const [pricing, setPricing] = useState<"idle" | "loading" | "done">(active ? "loading" : "idle");
-  // Bumped to ask again when the server answered before every store did;
-  // a new `rec` starts again from zero.
-  const [retryState, setRetryState] = useState({ rec, n: 0 });
-  const pricingAttempt = retryState.rec === rec ? retryState.n : 0;
-
-  // A new recommendation or wishlist entry starts the card again, and each
-  // price lookup the effect below makes shows as loading; both while
+  // A new recommendation or wishlist entry starts the card again while
   // rendering, so the last card is never painted under the new one.
   const recChanged = useKeyChanged(rec);
   const wishChanged = useKeyChanged(wishlistUuid);
-  const activeChanged = useKeyChanged(active);
-  const attemptChanged = useKeyChanged(pricingAttempt);
   if (recChanged || wishChanged) setTitle(catalogTitleFromRec(rec, wishlistUuid));
-  if (active && (recChanged || wishChanged || activeChanged || attemptChanged)) {
-    if (pricingAttempt === 0) {
-      setHints(rec.purchase_hints);
-      setBest(rec.purchase_hints[0] ?? null);
-    }
-    setPricing("loading");
-  }
+
+  const query = useMemo(
+    () => ({
+      title: rec.title,
+      authors: rec.authors,
+      asin: rec.asin,
+      isbn: rec.isbn,
+      candidate_source: rec.candidate_source,
+      candidate_product_id: rec.candidate_product_id,
+      store_editions: rec.store_editions,
+    }),
+    [rec],
+  );
+  const { hints, best, loading } = useTitlePrices(query, rec.purchase_hints, active);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || !titleNeedsShelfMeta(catalogTitleFromRec(rec, wishlistUuid))) return;
     let cancelled = false;
-    let retry: ReturnType<typeof setTimeout> | null = null;
-    void (async () => {
-      try {
-        const [res, meta] = await Promise.all([
-          fetchPurchaseHints({
-            title: rec.title,
-            authors: rec.authors,
-            asin: rec.asin,
-            isbn: rec.isbn,
-            candidate_source: rec.candidate_source,
-            candidate_product_id: rec.candidate_product_id,
-            store_editions: rec.store_editions,
-          }),
-          titleNeedsShelfMeta(catalogTitleFromRec(rec, wishlistUuid))
-            ? fetchTitleMeta({
-                title: rec.title,
-                authors: rec.authors,
-                asin: rec.asin,
-                isbn: rec.isbn,
-                narrators: rec.narrators,
-                length_minutes: rec.length_minutes,
-                store_editions: rec.store_editions,
-              })
-            : Promise.resolve(null),
-        ]);
-        if (cancelled) return;
-        if (res.incomplete && pricingAttempt < PRICING_RETRIES) {
-          retry = setTimeout(() => setRetryState({ rec, n: pricingAttempt + 1 }), PRICING_RETRY_MS);
-        }
-        // An unfinished answer never replaces prices or links the card
-        // already has: it keeps them when they are priced or when the answer
-        // brings nothing in their place.
-        const priced = (hints: PurchaseHint[]) => hints.some((h) => h.price_cents != null);
-        const keep = <T,>(prev: T, next: T, prevWins: boolean) =>
-          res.incomplete && prevWins ? prev : next;
-        const keepHints = (prev: PurchaseHint[]) =>
-          keep(prev, res.hints, priced(prev) || res.hints.length === 0);
-        setHints(keepHints);
-        setBest((prev) => keep(prev, res.best, prev?.price_cents != null || res.best == null));
-        setTitle((prev) => {
-          const next = { ...prev, purchase_hints: keepHints(prev.purchase_hints ?? []) };
-          return meta ? applyTitleMeta(next, meta) : next;
-        });
-      } catch {
-        // Keep seed links / sparse catalog fields from the feed.
-      } finally {
-        if (!cancelled) setPricing("done");
-      }
-    })();
+    fetchTitleMeta({
+      title: rec.title,
+      authors: rec.authors,
+      asin: rec.asin,
+      isbn: rec.isbn,
+      narrators: rec.narrators,
+      length_minutes: rec.length_minutes,
+      store_editions: rec.store_editions,
+    })
+      .then((meta) => {
+        if (!cancelled && meta) setTitle((prev) => applyTitleMeta(prev, meta));
+      })
+      .catch(() => {
+        // The card keeps what the feed said.
+      });
     return () => {
       cancelled = true;
-      if (retry) clearTimeout(retry);
     };
-  }, [active, rec, wishlistUuid, pricingAttempt]);
+  }, [active, rec, wishlistUuid]);
 
   const blurb = descriptionPlainText(title.description);
   const seriesLabel = formatSeriesLabel(title.series, title.series_index);
@@ -2024,7 +1221,11 @@ function ShelfCard({
 
   return (
     <article className="w-40 shrink-0 snap-start rounded-lg bg-card-mid p-2.5 shadow-sm ring-1 ring-ink/5 sm:w-44">
-      <button type="button" className="w-full text-left" onClick={() => onOpen(title)}>
+      <button
+        type="button"
+        className="w-full text-left"
+        onClick={() => onOpen({ ...title, purchase_hints: hints })}
+      >
         <CoverThumb
           path={title.cover_path}
           size={360}
@@ -2074,7 +1275,7 @@ function ShelfCard({
         </div>
       ) : null}
 
-      {best || pricing === "loading" ? (
+      {best || (active && loading) ? (
         <div
           className={
             title.rating_overall != null || (title.wishers?.length ?? 0) > 0 ? "mt-1" : "mt-2"
@@ -2091,15 +1292,13 @@ function ShelfCard({
             >
               <StoreLogo source={best.source} className="h-4 w-4" />
               <span className="tabular-nums">
-                {bestPrice ?? (pricing === "loading" ? "…" : "Open")}
+                {bestPrice ?? (active && loading ? "…" : "Open")}
               </span>
             </a>
           ) : (
             <p className="inline-flex max-w-full items-center gap-1.5 text-[12px] font-semibold text-ink/70">
               {best ? <StoreLogo source={best.source} className="h-4 w-4" /> : null}
-              <span className="tabular-nums">
-                {bestPrice ?? (pricing === "loading" ? "…" : "")}
-              </span>
+              <span className="tabular-nums">{bestPrice ?? (active && loading ? "…" : "")}</span>
             </p>
           )}
         </div>

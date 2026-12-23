@@ -43,7 +43,12 @@ import {
   withAudibleEditionFromAsin,
   type CatalogTitle,
 } from "@/lib/catalogTitle";
-import { titleDetailFromCatalog, titleDetailFromWork, type TitleDetail } from "@/lib/titleDetail";
+import {
+  detailIdentityKey,
+  titleDetailFromCatalog,
+  titleDetailFromWork,
+  type TitleDetail,
+} from "@/lib/titleDetail";
 import { formatDate, formatDuration } from "@/lib/libraryFilters";
 import { StoreLogo } from "@/components/StoreLogo";
 import { TasteRadar } from "@/components/TasteRadar";
@@ -485,10 +490,6 @@ function mergePublicMeta(detail: TitleDetail, meta: TitleMeta): TitleDetail {
 
 function formatCount(n: number): string {
   return new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(n);
-}
-
-function detailIdentityKey(d: TitleDetail): string {
-  return [d.work_key ?? "", d.work_id ?? "", d.asin ?? "", d.isbn ?? "", d.title].join("|");
 }
 
 function ReviewBlock({ review }: { review: TitleReview }) {

@@ -182,15 +182,60 @@ books. A group that goes away keeps them in case it comes back.
 
 ## Search every store
 
-The search box at the top searches every store's catalog at once. Each
-recording shows up once, with where to buy it and the best current price,
-even when several stores, or one store under two publishers, sell it.
+The search box at the top of Discover searches every store's catalog at
+once. While you type, the first few books show under the box, each with its
+price and a wishlist button: select one for its details, or press
+<kbd>Enter</kbd> (or select **See all results**) for the results page. On
+that page the results follow what you type.
+
+Each recording shows up once, with where to buy it and the best current
+price, even when several stores, or one store under two publishers, sell it.
+
+### Choose how results look
+
+Pick a layout beside the search box. Bookclerk remembers it for you on every
+device.
+
+- **Covers**: large covers with the best price and the customer rating.
+- **List**: one line per book with its narrator, description, genres,
+  length, rating and best price.
+- **Prices**: what each store asks for each book, side by side, with the
+  best price marked. It is missing when your account does not show prices.
+
+Books in your library offer **Play** in the list and the price table, and
+other books a sample and the wishlist. Select the wishlist button again to
+take a book off your wishlist. In **Covers**, the same buttons appear when
+you point at a cover; on a touch screen, open the book for them.
+
+### Narrow the results
+
+1. Select **Filters**. On a wide screen the filters are open beside the
+   results already.
+2. Tick what you want: stores, customer reviews, runtime, genre, author,
+   narrator or series. Two ticks in one group show books that match either;
+   ticks in different groups must all match.
+3. Under **Show**, tick **Hide books I have** to leave out books in your
+   library. **Hide Virtual Voice**, which leaves out books read by a
+   computer voice, is ticked to begin with.
+
+The number beside a choice counts the results loaded so far, and grows as
+you scroll. A store you tick is searched even if your preferences leave it
+out.
+
+The page's address keeps your search, filters, order and the open book, so
+you can reload it, bookmark it or send it to someone. The names after the
+number of results open the pages of the authors and series that the books in
+your library belong to.
+
+### Books you already have
 
 Search also shows books your library already has. Those say **In your
 library**, or **Another edition in your library** when you have the book in
 another recording or from another store. The line names the languages you
 have the book in, such as **Another edition in your library (German)**,
 counting a second language that came inside the same audiobook file.
+
+### Prices and order
 
 Prices take the stores you have connected into account, so a member price
 counts where you are a member.
@@ -199,7 +244,7 @@ When your library has an embedding model, results sorted by relevance are
 ordered by what you asked for as well as by the stores' own ranking, so a
 description such as "a slow mystery in a small town" brings the closest
 titles of each page forward. Between results that match equally well, the
-one closer to your taste comes first. The suggestions under the search box
+one closer to your taste comes first. The quick results under the search box
 keep the stores' order.
 
 ## Available through a branch

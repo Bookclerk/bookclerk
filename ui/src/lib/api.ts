@@ -2457,6 +2457,8 @@ export interface UserPreferences {
   taste_chart: TasteChart;
   /** How the Library shows its titles. */
   library_layout: LibraryLayout;
+  /** How a store search shows its results. */
+  store_search_layout: StoreSearchLayout;
 }
 
 /**
@@ -2476,6 +2478,25 @@ export const LIBRARY_LAYOUTS: readonly LibraryLayout[] = ["shelves", "covers", "
  */
 export function normalizeLibraryLayout(raw: unknown): LibraryLayout {
   return LIBRARY_LAYOUTS.find((layout) => layout === raw) ?? "shelves";
+}
+
+/**
+ * How a store search shows its results: covers, rows that say more about
+ * each book, or a table of what each store asks for it.
+ */
+export type StoreSearchLayout = "covers" | "list" | "prices";
+
+/** The store search layouts, in the order the switcher lists them. */
+export const STORE_SEARCH_LAYOUTS: readonly StoreSearchLayout[] = ["covers", "list", "prices"];
+
+/**
+ * The store search layout a stored or sent value names.
+ *
+ * @param raw - The value as the server sent it.
+ * @returns The layout, covers for anything unknown.
+ */
+export function normalizeStoreSearchLayout(raw: unknown): StoreSearchLayout {
+  return STORE_SEARCH_LAYOUTS.find((layout) => layout === raw) ?? "covers";
 }
 
 /** A chart My Taste can draw a taste as. */
@@ -3069,6 +3090,7 @@ function parsePreferencesBody(body: {
   theme?: string;
   taste_chart?: string;
   library_layout?: string;
+  store_search_layout?: string;
 }): UserPreferences {
   return {
     default_view: normalizeView(body.default_view),
@@ -3087,6 +3109,7 @@ function parsePreferencesBody(body: {
     theme: normalizeThemePreference(body.theme),
     taste_chart: normalizeTasteChart(body.taste_chart),
     library_layout: normalizeLibraryLayout(body.library_layout),
+    store_search_layout: normalizeStoreSearchLayout(body.store_search_layout),
   };
 }
 
@@ -3122,6 +3145,7 @@ export async function patchPreferences(body: {
   theme?: ThemePreference;
   taste_chart?: TasteChart;
   library_layout?: LibraryLayout;
+  store_search_layout?: StoreSearchLayout;
 }): Promise<UserPreferences> {
   const res = await fetchWithTimeout(
     "/api/preferences",

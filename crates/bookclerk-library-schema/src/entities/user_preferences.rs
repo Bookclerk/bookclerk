@@ -33,6 +33,8 @@ pub struct Model {
     pub taste_chart: String,
     /// How the Library shows its titles (`shelves`, `covers` or `list`).
     pub library_layout: String,
+    /// How store search shows its results (`covers`, `list` or `prices`).
+    pub store_search_layout: String,
     /// RFC 3339 timestamp when the row was last modified.
     pub updated_at: String,
 }

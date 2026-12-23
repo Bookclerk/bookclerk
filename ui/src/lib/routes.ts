@@ -1,5 +1,6 @@
 import type { AppView, EntityKind } from "@/lib/api";
 import { LIBRARY_PARAMS } from "@/lib/libraryAddress";
+import { STORE_SEARCH_PARAMS } from "@/lib/storeSearchAddress";
 
 /** The library's consent page for a branch's sign-in. */
 export const JOIN_APPROVE_PATH = "/join/approve";
@@ -336,6 +337,8 @@ export function dropTicketUnlessInvitePath(): void {
  * `/discover?ticket=…` (a refresh of that path would skip the 410 invite page),
  * and `trace` on any page but Observability, so an opened trace stays with its
  * own history entry instead of reopening from the next Observability link.
+ * The Library's and a store search's own parameters stay only while their
+ * page does: both have a `q`, which must not follow from one to the other.
  *
  * @param view - View to reflect in the path.
  * @param mode - History `push` (default) or `replace`.
@@ -346,7 +349,13 @@ export function syncUrlToView(view: AppView, mode: "push" | "replace" = "push") 
   params.delete("ticket");
   params.delete("sso_error");
   if (view !== "observability") params.delete("trace");
-  if (view !== "library") for (const name of LIBRARY_PARAMS) params.delete(name);
+  const from = viewFromPath(window.location.pathname);
+  const drop = (names: readonly string[]) => names.forEach((name) => params.delete(name));
+  const searchable = view === "library" || view === "discover";
+  if (!searchable || ((from === "library" || from === "discover") && from !== view)) {
+    drop(LIBRARY_PARAMS);
+    drop(STORE_SEARCH_PARAMS);
+  }
   const search = params.toString();
   const url = `${next}${search ? `?${search}` : ""}${window.location.hash}`;
   const current = `${normalizePathname(window.location.pathname)}${window.location.search}${window.location.hash}`;

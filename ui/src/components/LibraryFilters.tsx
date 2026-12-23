@@ -33,7 +33,7 @@ const PERSONAL_LISTS: ReadonlySet<WorkFacet> = new Set(["tag", "progress"]);
  * @param props - The name, how many of its values are on, whether it is
  *   open, and its content, which is only made while open.
  */
-function Section({
+export function FilterSection({
   label,
   count,
   open,
@@ -80,8 +80,95 @@ function Section({
 }
 
 /** One checkbox or radio button's row. */
-const choiceClass =
+export const choiceClass =
   "flex min-h-9 cursor-pointer items-center gap-2.5 rounded-md px-1 text-sm text-ink hover:bg-ink/5 pointer-coarse:min-h-11";
+
+/**
+ * How many books a choice would show, at the end of its row.
+ *
+ * @param props - The number; nothing is drawn while it is unknown.
+ */
+export function ChoiceCount({ works }: { works: number | undefined }) {
+  if (works === undefined) return null;
+  return (
+    <span className="shrink-0 text-xs tabular-nums text-ink/70">
+      {works}
+      <span className="sr-only"> {works === 1 ? "book" : "books"}</span>
+    </span>
+  );
+}
+
+/**
+ * A filter's values as checkboxes, with how many books have each. A long
+ * list gets a box to find a value in, and shows its first part until then.
+ *
+ * @param props - The filter's name; its values; the ones ticked; whether
+ *   one can be ticked or cleared now; and what does it.
+ */
+export function ValueChoices({
+  label,
+  options,
+  chosen,
+  canToggle,
+  onToggle,
+}: {
+  label: string;
+  options: readonly FacetOption[];
+  chosen: readonly string[];
+  canToggle?: (value: string) => boolean;
+  onToggle: (value: string) => void;
+}) {
+  const [find, setFind] = useState("");
+  const wanted = find.trim().toLocaleLowerCase();
+  const matches = wanted
+    ? options.filter((option) => option.label.toLocaleLowerCase().includes(wanted))
+    : options;
+  // A chosen value shows wherever it is in the list, so it can be taken off.
+  const shown = matches.filter((option, i) => i < SHOWN_VALUES || chosen.includes(option.value));
+  return (
+    <>
+      {options.length > FIND_FROM ? (
+        <Input
+          type="search"
+          value={find}
+          onChange={(e) => setFind(e.target.value)}
+          aria-label={`Find in ${label}`}
+          placeholder="Find…"
+          className="mb-1 py-1.5"
+        />
+      ) : null}
+      <div className={cn(options.length > FIND_FROM && "max-h-72 overflow-y-auto")}>
+        {shown.map((option, i) => (
+          <div key={option.value}>
+            {option.group && option.group !== shown[i - 1]?.group ? (
+              <p className="px-1 pt-1.5 text-xs font-semibold text-ink/70">{option.group}</p>
+            ) : null}
+            <label
+              className={choiceClass}
+              style={wanted ? undefined : { paddingLeft: `${0.25 + (option.depth ?? 0) * 1.1}rem` }}
+            >
+              <input
+                type="checkbox"
+                checked={chosen.includes(option.value)}
+                disabled={canToggle ? !canToggle(option.value) : false}
+                onChange={() => onToggle(option.value)}
+                className="h-4 w-4 shrink-0 accent-teal"
+              />
+              <span className="min-w-0 flex-1 truncate">{option.label}</span>
+              <ChoiceCount works={option.works} />
+            </label>
+          </div>
+        ))}
+      </div>
+      {shown.length === 0 ? <p className="px-1 text-sm text-ink/70">Nothing found.</p> : null}
+      {matches.length > shown.length ? (
+        <p className="px-1 pt-1 text-xs text-ink/70">
+          {matches.length - shown.length} more. Type above to find one.
+        </p>
+      ) : null}
+    </>
+  );
+}
 
 /**
  * The values of one facet as checkboxes, with how many books have each.
@@ -102,7 +189,6 @@ function FacetChoices({
 }) {
   const [options, setOptions] = useState<FacetOption[] | null>(null);
   const [failed, setFailed] = useState(false);
-  const [find, setFind] = useState("");
   const startRead = useNewestRead();
   const load = useCallback(async () => {
     void reads;
@@ -133,8 +219,6 @@ function FacetChoices({
     );
   }
   const chosen = filters[facet] ?? [];
-  const nameOf = (option: FacetOption) =>
-    facet === "source" ? storeLabel(option.label) : option.label;
   // A value filtered by from elsewhere (a book's genre) that no list has.
   const known = new Set(options.map((option) => option.value));
   const all = [
@@ -142,65 +226,14 @@ function FacetChoices({
     ...options,
   ];
   if (all.length === 0) return <p className="px-1 text-sm text-ink/70">None in this library.</p>;
-  const wanted = find.trim().toLocaleLowerCase();
-  const matches = wanted
-    ? all.filter((option) => nameOf(option).toLocaleLowerCase().includes(wanted))
-    : all;
-  // A chosen value shows wherever it is in the list, so it can be taken off.
-  const shown = matches.filter((option, i) => i < SHOWN_VALUES || chosen.includes(option.value));
-  const label = FILTER_LISTS.find((list) => list.facet === facet)?.label ?? facet;
   return (
-    <>
-      {all.length > FIND_FROM ? (
-        <Input
-          type="search"
-          value={find}
-          onChange={(e) => setFind(e.target.value)}
-          aria-label={`Find in ${label}`}
-          placeholder="Find…"
-          className="mb-1 py-1.5"
-        />
-      ) : null}
-      <div className={cn(all.length > FIND_FROM && "max-h-72 overflow-y-auto")}>
-        {shown.map((option, i) => {
-          const on = chosen.includes(option.value);
-          return (
-            <div key={option.value}>
-              {option.group && option.group !== shown[i - 1]?.group ? (
-                <p className="px-1 pt-1.5 text-xs font-semibold text-ink/70">{option.group}</p>
-              ) : null}
-              <label
-                className={choiceClass}
-                style={
-                  wanted ? undefined : { paddingLeft: `${0.25 + (option.depth ?? 0) * 1.1}rem` }
-                }
-              >
-                <input
-                  type="checkbox"
-                  checked={on}
-                  disabled={toggleFilter(filters, facet, option.value) === filters}
-                  onChange={() => onChange(toggleFilter(filters, facet, option.value))}
-                  className="h-4 w-4 shrink-0 accent-teal"
-                />
-                <span className="min-w-0 flex-1 truncate">{nameOf(option)}</span>
-                {option.works === undefined ? null : (
-                  <span className="shrink-0 text-xs tabular-nums text-ink/70">
-                    {option.works}
-                    <span className="sr-only"> {option.works === 1 ? "book" : "books"}</span>
-                  </span>
-                )}
-              </label>
-            </div>
-          );
-        })}
-      </div>
-      {shown.length === 0 ? <p className="px-1 text-sm text-ink/70">Nothing found.</p> : null}
-      {matches.length > shown.length ? (
-        <p className="px-1 pt-1 text-xs text-ink/70">
-          {matches.length - shown.length} more. Type above to find one.
-        </p>
-      ) : null}
-    </>
+    <ValueChoices
+      label={FILTER_LISTS.find((list) => list.facet === facet)?.label ?? facet}
+      options={facet === "source" ? all.map((o) => ({ ...o, label: storeLabel(o.label) })) : all}
+      chosen={chosen}
+      canToggle={(value) => toggleFilter(filters, facet, value) !== filters}
+      onToggle={(value) => onChange(toggleFilter(filters, facet, value))}
+    />
   );
 }
 
@@ -272,7 +305,7 @@ export function LibraryFilters({
         ) : null}
       </div>
       {hosts.length > 0 ? (
-        <Section
+        <FilterSection
           label="Library"
           count={place === "all" ? 0 : 1}
           open={open.has("place")}
@@ -291,11 +324,11 @@ export function LibraryFilters({
               <span className="min-w-0 flex-1 truncate">{label}</span>
             </label>
           ))}
-        </Section>
+        </FilterSection>
       ) : null}
       {FILTER_LISTS.filter(({ facet }) => personal || !PERSONAL_LISTS.has(facet)).map(
         ({ facet, label }) => (
-          <Section
+          <FilterSection
             key={facet}
             label={label}
             count={filters[facet]?.length ?? 0}
@@ -303,7 +336,7 @@ export function LibraryFilters({
             onToggle={() => toggle(facet)}
           >
             <FacetChoices facet={facet} filters={filters} onChange={onChange} reads={reads} />
-          </Section>
+          </FilterSection>
         ),
       )}
     </>

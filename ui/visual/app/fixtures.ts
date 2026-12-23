@@ -215,6 +215,158 @@ const SUGGESTIONS = [
   { title: "The Invisible Man", authors: "H. G. Wells", narrators: "Iris Vale", minutes: 300 },
 ].map((s, i) => ({ ...s, id: `w-s${i}`, key: `s${i}` }));
 
+/**
+ * What the stores answer to every catalog search, whatever its text: more
+ * than one store and price a book, a held book, one held in another
+ * recording, and some with little known about them.
+ */
+const STORE_RESULTS = [
+  {
+    key: "r-treasure",
+    title: "Treasure Island",
+    narrators: "Iris Vale",
+    minutes: 412,
+    genres: "Classics, Adventure",
+    rating: 4.6,
+    prices: { echo: 1299, libro: 1499 },
+    held: { id: "w-treasure", as: "this_edition" },
+  },
+  {
+    key: "s6",
+    title: "Kidnapped",
+    narrators: "Theo Marsh",
+    minutes: 520,
+    genres: "Classics, Adventure",
+    rating: 4.3,
+    series: "David Balfour",
+    position: "1",
+    prices: { echo: 1499 },
+  },
+  {
+    key: "r-jekyll",
+    title: "Strange Case of Dr Jekyll and Mr Hyde",
+    narrators: "Ada Quill",
+    minutes: 178,
+    genres: "Classics, Horror, Science Fiction & Fantasy",
+    rating: 4.4,
+    prices: { echo: 799, libro: 899, chirp: 299 },
+  },
+  {
+    key: "r-treasure-cast",
+    title: "Treasure Island: A Full-Cast Dramatisation",
+    narrators: "Theo Marsh, Iris Vale, Ada Quill and a full cast",
+    minutes: 265,
+    genres: "Adventure, Children's Audiobooks",
+    rating: 4.1,
+    prices: { libro: 1999 },
+    held: { id: "w-treasure", as: "other_edition" },
+  },
+  {
+    key: "r-catriona",
+    title: "Catriona",
+    narrators: "Theo Marsh",
+    minutes: 640,
+    genres: "Classics, Adventure",
+    rating: 3.9,
+    series: "David Balfour",
+    position: "2",
+    prices: { echo: 1499, libro: 1399, chirp: 499 },
+  },
+  {
+    key: "r-arrow",
+    title: "The Black Arrow",
+    narrators: "Iris Vale",
+    minutes: 545,
+    genres: "Historical Fiction, Adventure",
+    rating: 4,
+    prices: { echo: 1299, chirp: 399 },
+  },
+  {
+    key: "r-ballantrae",
+    title: "The Master of Ballantrae: A Winter's Tale",
+    narrators: "Ada Quill",
+    minutes: 560,
+    genres: "Classics",
+    rating: 4.2,
+    prices: { libro: 1699 },
+  },
+  {
+    key: "r-verses",
+    title: "A Child's Garden of Verses",
+    narrators: null,
+    minutes: 61,
+    genres: "Poetry",
+    rating: null,
+    prices: { echo: 499, libro: 599 },
+  },
+  {
+    key: "r-donkey",
+    title: "Travels with a Donkey in the Cévennes",
+    narrators: "Theo Marsh",
+    minutes: 236,
+    genres: "Travel & Tourism",
+    rating: 3.4,
+    prices: { chirp: 199 },
+  },
+  {
+    key: "r-nights",
+    title: "New Arabian Nights",
+    narrators: "Iris Vale",
+    minutes: 470,
+    genres: "Classics, Short Stories",
+    rating: 4.1,
+    prices: { echo: null },
+  },
+] as const;
+
+/**
+ * One store's offer for a search result.
+ *
+ * @param key - The result's key.
+ * @param source - The store.
+ * @param cents - Its price in cents, or null when only the page is known.
+ * @returns The purchase hint.
+ */
+function storeOffer(key: string, source: string, cents: number | null) {
+  return {
+    source,
+    product_id: `p-${key}`,
+    url: `https://${source}.example.com/p-${key}`,
+    price_cents: cents,
+    currency: "USD",
+    price_label: cents === null ? null : `$${(cents / 100).toFixed(2)}`,
+  };
+}
+
+/**
+ * A search result as the server sends it.
+ *
+ * @param r - The sample.
+ * @returns The search hit.
+ */
+function storeHit(r: (typeof STORE_RESULTS)[number]) {
+  const offers = Object.entries(r.prices).map(([s, cents]) => storeOffer(r.key, s, cents));
+  const held = "held" in r ? r.held : null;
+  return {
+    work_key: r.key,
+    title: r.title,
+    authors: "Robert Louis Stevenson",
+    narrators: r.narrators,
+    cover_path: `/api/covers/${r.key}`,
+    store_editions: offers.map(({ source, product_id }) => ({ source, product_id })),
+    sources: offers.map((offer) => offer.source),
+    length_minutes: r.minutes,
+    language: "en",
+    genres: r.genres,
+    rating_overall: r.rating,
+    rating_count: r.rating === null ? null : 410,
+    description: `<p>${r.title} by Robert Louis Stevenson. A public-domain classic of the sea, the heather and the inn at the edge of the cove, in a new unabridged recording made for listening by the fire.</p>`,
+    purchase_hints: offers,
+    ...("series" in r ? { series: r.series, series_index: r.position } : {}),
+    ...(held ? { in_library: held.as, library_work_id: held.id } : {}),
+  };
+}
+
 /** Cover colors, picked by a stable hash of the cover's key. */
 const PALETTE = [
   ["#1f3a5f", "#f3e5c6"],
@@ -235,7 +387,8 @@ const PALETTE = [
 function cover(key: string): Answer {
   const book = BOOKS.find((b) => b.edition === key);
   const suggestion = SUGGESTIONS.find((s) => s.key === key);
-  const title = book?.title ?? suggestion?.title ?? "";
+  const result = STORE_RESULTS.find((r) => r.key === key);
+  const title = book?.title ?? suggestion?.title ?? result?.title ?? "";
   let hash = 0;
   for (const ch of key) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
   const [bg, fg] = PALETTE[hash % PALETTE.length] ?? PALETTE[0];
@@ -544,6 +697,13 @@ function queries(body: unknown): string[] {
  */
 function hintsFor(title: string) {
   const t = TITLES.find((x) => x.title === title);
+  const result = STORE_RESULTS.find((r) => r.title === title);
+  if (!t && result) {
+    const hints = storeHit(result).purchase_hints;
+    const priced = hints.filter((h) => h.price_cents !== null);
+    const best = [...priced].sort((x, y) => x.price_cents! - y.price_cents!)[0] ?? hints[0]!;
+    return { hints, best, incomplete: false };
+  }
   if (!t) return { hints: [], best: null, incomplete: false };
   const hint = {
     source: t.store,
@@ -1386,6 +1546,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         theme: "system",
         taste_chart: "treemap",
         library_layout: "shelves",
+        store_search_layout: "covers",
       },
     }),
     "PATCH /api/preferences": () => ({
@@ -1399,6 +1560,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         theme: "system",
         taste_chart: "treemap",
         library_layout: "shelves",
+        store_search_layout: "covers",
       },
     }),
     "GET /api/portal/sources": () => ({ json: { sources: SOURCES } }),
@@ -2024,31 +2186,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
     }),
     "GET /api/discover/search": () => ({
       json: {
-        items: SUGGESTIONS.filter((s) => s.authors === "Robert Louis Stevenson")
-          .concat(SUGGESTIONS.slice(0, 2))
-          .map((s, i) => ({
-            work_key: s.key,
-            title: s.title,
-            authors: s.authors,
-            narrators: s.narrators,
-            cover_path: `/api/covers/${s.key}`,
-            store_editions: [{ source: i % 2 ? "libro" : "echo", product_id: `p-${s.key}` }],
-            sources: [i % 2 ? "libro" : "echo"],
-            length_minutes: s.minutes,
-            language: "en",
-            genres: "Fiction, Classics",
-            rating_overall: 4.3,
-            rating_count: 410,
-            purchase_hints: [
-              {
-                source: i % 2 ? "libro" : "echo",
-                product_id: `p-${s.key}`,
-                price_cents: 1499,
-                currency: "USD",
-                price_label: "$14.99",
-              },
-            ],
-          })),
+        items: STORE_RESULTS.map(storeHit),
         page_size: 24,
         has_more: false,
         next_cursor: null,

@@ -166,6 +166,17 @@ export function titleDetailFromCatalog(
   });
 }
 
+/**
+ * What tells one title's details from another's, for the dialog's own state
+ * and for the sample in the player bar.
+ *
+ * @param d - The details.
+ * @returns A string equal for the same title. Compare it, never parse it.
+ */
+export function detailIdentityKey(d: TitleDetail): string {
+  return [d.work_key ?? "", d.work_id ?? "", d.asin ?? "", d.isbn ?? "", d.title].join("|");
+}
+
 /** Most store editions a title-meta or title-sample query may name. */
 const MAX_STORE_EDITIONS = 16;
 

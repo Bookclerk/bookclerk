@@ -1,0 +1,293 @@
+import { describe, expect, it } from "vitest";
+import type { CatalogSearchHit, PurchaseHint } from "@/lib/api";
+import { catalogTitleFromHit, type CatalogTitle } from "@/lib/catalogTitle";
+import {
+  countChoice,
+  heldWorks,
+  inRuntime,
+  joinHits,
+  mergePrices,
+  nameChoices,
+  priceColumns,
+  rankNamedPages,
+  resolvedChoices,
+  resultCountText,
+  showsTitle,
+  soldAtText,
+  storeFilterCount,
+  storePrice,
+  storeSearchRequest,
+  titleStores,
+  USUAL_SEARCH_DEFAULTS,
+} from "@/lib/storeSearch";
+import { newStoreSearch, type StoreSearchAddress } from "@/lib/storeSearchAddress";
+
+/**
+ * A search hit with the given parts.
+ *
+ * @param over - The parts that differ from an empty hit.
+ * @returns The hit.
+ */
+function hit(over: Partial<CatalogSearchHit>): CatalogSearchHit {
+  return {
+    work_key: over.title ?? "k",
+    title: "Kidnapped",
+    authors: null,
+    narrators: null,
+    series: null,
+    asin: null,
+    isbn: null,
+    store_editions: [],
+    sources: [],
+    ...over,
+  };
+}
+
+/**
+ * A result with the given parts.
+ *
+ * @param over - The parts of its hit.
+ * @returns The result.
+ */
+const title = (over: Partial<CatalogSearchHit>): CatalogTitle => catalogTitleFromHit(hit(over));
+
+/**
+ * A search for `sea` with the given filters.
+ *
+ * @param over - The filters.
+ * @returns The search.
+ */
+const search = (over: Partial<StoreSearchAddress> = {}): StoreSearchAddress => ({
+  ...newStoreSearch("sea"),
+  ...over,
+});
+
+/**
+ * A store's offer.
+ *
+ * @param source - The store.
+ * @param cents - Its price, or `null` for a link without one.
+ * @returns The offer.
+ */
+function hint(source: string, cents: number | null): PurchaseHint {
+  return {
+    source,
+    product_id: source,
+    title: null,
+    url: `https://${source}.example/`,
+    price_cents: cents,
+    price_label: cents === null ? null : `$${(cents / 100).toFixed(2)}`,
+  };
+}
+
+const POOL = [
+  title({
+    title: "Kidnapped",
+    authors: "Robert Louis Stevenson",
+    genres: "Adventure; Classics",
+    series: "King & Maxwell",
+    sources: ["libro", "chirp"],
+    rating_overall: 4.5,
+    length_minutes: 520,
+  }),
+  title({
+    title: "Treasure Island",
+    authors: "Robert Louis Stevenson",
+    genres: "Adventure",
+    series: "King and Maxwell",
+    sources: ["Libro"],
+    rating_overall: 3.2,
+    length_minutes: 340,
+    in_library: "this_edition",
+    library_work_id: "w1",
+  }),
+  title({
+    title: "Moby-Dick",
+    authors: "Herman Melville",
+    narrators: "Virtual Voice",
+    genres: "Classics",
+    sources: ["audible"],
+    length_minutes: 1460,
+  }),
+];
+
+describe("what the server is asked", () => {
+  it("follows the preferences where nothing was chosen", () => {
+    const defaults = {
+      discover_sort: "rating" as const,
+      discover_sort_dir: "asc" as const,
+      discover_language: "de",
+      discover_excluded_sources: ["chirp"],
+    };
+    expect(storeSearchRequest(search(), defaults).options).toMatchObject({
+      sort: "rating",
+      sort_dir: "asc",
+      filters: { languages: ["de"], exclude_sources: ["chirp"] },
+    });
+    expect(resolvedChoices(search({ sort: "title" }), defaults).dir).toBe("asc");
+    expect(resolvedChoices(search({ sort: "price" }), defaults).dir).toBe("desc");
+    expect(resolvedChoices(search({ sort: "price", dir: "asc" }), defaults).dir).toBe("asc");
+  });
+
+  it("lets stores picked for a search win over the ones left out", () => {
+    const defaults = { ...USUAL_SEARCH_DEFAULTS, discover_excluded_sources: ["chirp"] };
+    const { filters } = storeSearchRequest(search({ stores: ["chirp"] }), defaults).options;
+    expect(filters.sources).toEqual(["chirp"]);
+    expect(filters.exclude_sources).toBeUndefined();
+  });
+
+  it("asks for the lowest rating and the span of the runtimes", () => {
+    const { filters } = storeSearchRequest(
+      search({ ratings: [4, 3], runtimes: ["under6", "12to20"] }),
+      USUAL_SEARCH_DEFAULTS,
+    ).options;
+    expect(filters).toMatchObject({ min_rating: 3, max_length_minutes: 1200 });
+    expect(filters.min_length_minutes).toBeUndefined();
+    const long = storeSearchRequest(search({ runtimes: ["over20"] }), USUAL_SEARCH_DEFAULTS);
+    expect(long.options.filters).toMatchObject({ min_length_minutes: 1201 });
+    expect(long.options.filters.max_length_minutes).toBeUndefined();
+  });
+});
+
+describe("what the page leaves out itself", () => {
+  it("hides owned books when asked", () => {
+    expect(POOL.map((t) => showsTitle(t, search()))).toEqual([true, true, true]);
+    expect(POOL.map((t) => showsTitle(t, search({ hideOwned: true })))).toEqual([
+      true,
+      false,
+      true,
+    ]);
+  });
+
+  it("hides lengths between two runtimes, and unknown ones", () => {
+    const picked = search({ runtimes: ["under6", "over20"] });
+    expect(POOL.map((t) => showsTitle(t, picked))).toEqual([false, true, true]);
+    expect(inRuntime(title({}), "under6")).toBe(false);
+  });
+});
+
+describe("the choices of the filters", () => {
+  it("counts each name once per book, commonest first", () => {
+    expect(nameChoices(POOL, search({ hideVirtualVoice: false }), "genres")).toEqual([
+      { value: "Adventure", label: "Adventure", works: 2 },
+      { value: "Classics", label: "Classics", works: 2 },
+    ]);
+  });
+
+  it("counts what the other parts let through, not its own", () => {
+    const picked = search({ genres: ["Classics"], hideOwned: true });
+    expect(nameChoices(POOL, picked, "genres").map((c) => c.works)).toEqual([1, 1]);
+    expect(nameChoices(POOL, picked, "authors")).toEqual([
+      { value: "Robert Louis Stevenson", label: "Robert Louis Stevenson", works: 1 },
+      { value: "Herman Melville", label: "Herman Melville", works: 0 },
+    ]);
+  });
+
+  it("joins the spellings of a series and keeps a picked name no result has", () => {
+    const picked = search({ series: ["king and maxwell"], authors: ["Homer"] });
+    expect(nameChoices(POOL, picked, "series")).toEqual([
+      { value: "king and maxwell", label: "King & Maxwell", works: 0 },
+    ]);
+    expect(nameChoices(POOL, search({ authors: ["Homer"] }), "authors")[0]).toEqual({
+      value: "Homer",
+      label: "Homer",
+      works: 0,
+    });
+  });
+
+  it("counts the fixed choices the same way", () => {
+    const owned = (t: CatalogTitle) => Boolean(t.in_library);
+    expect(countChoice(POOL, search({ hideOwned: true }), "show", owned)).toBe(1);
+    expect(countChoice(POOL, search({ ratings: [4] }), "show", owned)).toBe(0);
+    const libro = (t: CatalogTitle) => titleStores(t).includes("libro");
+    expect(countChoice(POOL, search({ stores: ["chirp"] }), "stores", libro)).toBe(2);
+    expect(countChoice(POOL, search({ stores: ["chirp"] }), "ratings", () => true)).toBe(1);
+  });
+
+  it("counts the filters that are on", () => {
+    expect(storeFilterCount(search())).toBe(0);
+    expect(
+      storeFilterCount(search({ hideVirtualVoice: false, hideOwned: true, genres: ["a", "b"] })),
+    ).toBe(4);
+  });
+});
+
+describe("the words over the results", () => {
+  it("counts results and stores", () => {
+    expect(resultCountText(POOL, false)).toBe("3 results at 3 stores");
+    expect(resultCountText(POOL.slice(2), false)).toBe("1 result at 1 store");
+    expect(resultCountText(POOL.slice(2), true)).toBe("1+ results at 1 store");
+    expect(resultCountText([], false)).toBe("0 results");
+  });
+
+  it("names the stores of a book without a price", () => {
+    expect(soldAtText(title({}))).toBeNull();
+    expect(soldAtText(POOL[1]!)).toBe("At Libro.fm");
+    expect(soldAtText(title({ sources: ["audible", "libro", "chirp"] }))).toBe(
+      "At Audible, Libro.fm and Chirp",
+    );
+  });
+});
+
+describe("the price table", () => {
+  const prices = {
+    hints: [hint("libro", 1099), hint("chirp", 399), hint("audible", null)],
+    best: hint("chirp", 399),
+    loading: false,
+  };
+
+  it("marks the best price", () => {
+    expect(storePrice(POOL[0]!, "libro", prices)).toMatchObject({ label: "$10.99", best: false });
+    expect(storePrice(POOL[0]!, "Chirp", prices)).toMatchObject({ label: "$3.99", best: true });
+  });
+
+  it("tells unpriced, awaited and unsold apart", () => {
+    expect(storePrice(POOL[0]!, "audible", prices)).toEqual({
+      kind: "listed",
+      url: "https://audible.example/",
+    });
+    expect(storePrice(POOL[0]!, "graphicaudio", prices)).toEqual({ kind: "absent" });
+    expect(storePrice(POOL[0]!, "graphicaudio", { ...prices, loading: true })).toEqual({
+      kind: "waiting",
+    });
+  });
+
+  it("has a column for each store with results, or the picked ones", () => {
+    const enabled = ["Chirp", "audible", "graphicaudio"];
+    expect(priceColumns(POOL, enabled, search())).toEqual(["chirp", "audible", "libro"]);
+    expect(priceColumns(POOL, enabled, search({ stores: ["libro"] }))).toEqual(["libro"]);
+  });
+
+  it("keeps prices an unfinished answer lacks, and takes a finished one", () => {
+    const shown = { hints: [hint("chirp", 399)], best: hint("chirp", 399) };
+    const links = { hints: [hint("libro", null)], best: hint("libro", null) };
+    expect(mergePrices(shown, links, true)).toEqual(shown);
+    expect(mergePrices(shown, links, false)).toEqual(links);
+    expect(mergePrices(links, shown, true)).toEqual(shown);
+    expect(mergePrices(links, { hints: [], best: null }, true)).toEqual(links);
+  });
+});
+
+describe("the pages the results lead to", () => {
+  it("puts the ones the text names first, then the commonest", () => {
+    const pages = [
+      { kind: "authors" as const, id: "a2", name: "Herman Melville" },
+      { kind: "authors" as const, id: "a1", name: "Robert Louis Stevenson" },
+      { kind: "series" as const, id: "s1", name: "The Sea Wolves" },
+      { kind: "authors" as const, id: "a1", name: "Robert Louis Stevenson" },
+      { kind: "authors" as const, id: "a3", name: "Homer" },
+    ];
+    expect(rankNamedPages(pages, POOL, "sea").map((page) => page.id)).toEqual(["s1", "a1", "a2"]);
+  });
+
+  it("reads them from the books the library holds", () => {
+    expect(heldWorks([...POOL, POOL[1]!])).toEqual(["w1"]);
+  });
+});
+
+describe("joining pages of results", () => {
+  it("adds only what is new", () => {
+    const [a, b] = [hit({ title: "a" }), hit({ title: "b" })];
+    expect(joinHits([a], [b, a, b])).toEqual([a, b]);
+  });
+});

@@ -87,6 +87,22 @@ async function openAccountMenu(page: Page): Promise<void> {
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
 }
 
+/**
+ * Picks a layout for a store search. The sample server keeps no choice, so
+ * a page that wants one picks it.
+ *
+ * @param name - The layout's name.
+ * @returns A prepare step.
+ */
+function storeLayout(name: string): (page: Page) => Promise<void> {
+  return async (page) => {
+    const choice = page.getByRole("button", { name, exact: true });
+    await choice.click();
+    await expect(choice).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("button", { name: "Kidnapped", exact: true })).toBeVisible();
+  };
+}
+
 /** How long the API must go without a request before a page counts as settled. */
 const SETTLE_MS = 500;
 
@@ -334,7 +350,39 @@ const PAGES: AppPage[] = [
       await search.press("Enter");
       // The sample answers any term, so check the app asked for this one.
       expect(new URL((await sent).url()).searchParams.get("q")).toBe("Stevenson");
-      await expect(page.getByText("Kidnapped").first()).toBeVisible();
+      await expect(page.getByRole("button", { name: "Kidnapped", exact: true })).toBeVisible();
+    },
+  },
+  {
+    name: "discover-search-list",
+    viewer: "owner",
+    path: "/discover?q=stevenson",
+    prepare: storeLayout("List"),
+  },
+  {
+    name: "discover-search-prices",
+    viewer: "owner",
+    path: "/discover?q=stevenson",
+    prepare: storeLayout("Prices"),
+  },
+  {
+    name: "discover-search-filters",
+    viewer: "owner",
+    path: "/discover?q=stevenson&owned=hide&genre=Classics",
+    prepare: async (page) => {
+      await openFilters(page);
+      await expect(page.getByRole("checkbox", { name: /^Hide books I have/ })).toBeChecked();
+    },
+  },
+  {
+    name: "discover-quick-results",
+    viewer: "owner",
+    path: "/discover",
+    prepare: async (page) => {
+      await page.getByRole("combobox", { name: "Search store catalogs" }).fill("Stevenson");
+      await expect(
+        page.getByRole("dialog", { name: "Quick results" }).getByText("Kidnapped"),
+      ).toBeVisible();
     },
   },
   {
@@ -2891,4 +2939,80 @@ test("visible attachment failures retry without replacing linked pages", async (
   expect(reads).toBe(3);
   expect(pages).toEqual([null, "next"]);
   await expect(page.getByText("Second linked page", { exact: true })).toBeVisible();
+});
+
+test("a store search is in the address: its text, order, filters and open book", async ({
+  page,
+}) => {
+  const { problems } = await serveSamples(page, "owner");
+  await page.goto(APP_ORIGIN + "/discover?q=stevenson&sort=price&owned=hide&genre=Classics");
+  const box = page.getByRole("combobox", { name: "Search store catalogs" });
+  const result = (name: string) => page.getByRole("button", { name, exact: true });
+  await expect(box).toHaveValue("stevenson");
+  await expect(page.getByLabel("Sort by")).toHaveValue("price");
+  await expect(result("Kidnapped")).toBeVisible();
+  // Held, so left out.
+  await expect(result("Treasure Island")).toHaveCount(0);
+
+  await openFilters(page);
+  await page.getByRole("checkbox", { name: /^Hide books I have/ }).uncheck();
+  await expect(page).not.toHaveURL(/owned=/);
+  const done = page.getByRole("button", { name: /^Show \d+ results?/ });
+  if (await done.isVisible()) await done.click();
+  await expect(result("Treasure Island")).toBeVisible();
+
+  // An open book has its own entry in the history: Back closes it.
+  await result("Kidnapped").click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await expect(page).toHaveURL(/[?&]book=/);
+  await page.reload();
+  await expect(page.getByRole("dialog")).toContainText("Kidnapped");
+  await page.goBack();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page).toHaveURL(/q=stevenson/);
+
+  // Another text keeps the order and drops the genre of the old results.
+  await box.fill("sea stories");
+  await expect(page).toHaveURL(/q=sea\+stories&sort=price$/);
+
+  await page.getByRole("link", { name: "Back to Discover" }).click();
+  await expect(page).toHaveURL(/\/discover$/);
+  await expect(box).toHaveValue("");
+  expect(problems).toEqual([]);
+});
+
+test("the store search layout is saved for the patron", async ({ page }) => {
+  await serveSamples(page, "owner");
+  const saved: unknown[] = [];
+  await page.route("**/api/preferences", (route) => {
+    if (route.request().method() !== "PATCH") return route.fallback();
+    saved.push(route.request().postDataJSON());
+    const sample = answer("owner", "GET", "/api/preferences", null)!.json as object;
+    return route.fulfill({ json: { ...sample, store_search_layout: "prices" } });
+  });
+  await page.goto(APP_ORIGIN + "/discover?q=stevenson");
+  await page.getByRole("button", { name: "Prices", exact: true }).click();
+  await expect.poll(() => saved).toEqual([{ store_search_layout: "prices" }]);
+  await expect(page.getByRole("link", { name: /^\$2\.99 at Chirp, the best price/ })).toBeVisible();
+});
+
+test("the quick results follow the arrow keys and close on Escape", async ({ page }) => {
+  await serveSamples(page, "owner");
+  await page.goto(APP_ORIGIN + "/discover");
+  const box = page.getByRole("combobox", { name: "Search store catalogs" });
+  const quick = page.getByRole("dialog", { name: "Quick results" });
+  await box.fill("stevenson");
+  await expect(quick.getByText("Kidnapped")).toBeVisible();
+  await box.press("ArrowDown");
+  await expect(quick.getByRole("button", { name: /^Treasure Island Robert/ })).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(quick.getByRole("button", { name: /^Kidnapped/ })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(quick).toHaveCount(0);
+  await expect(box).toBeFocused();
+  // Down brings them back.
+  await box.press("ArrowDown");
+  await expect(quick.getByText("Kidnapped")).toBeVisible();
+  await box.press("Enter");
+  await expect(page).toHaveURL(/\/discover\?q=stevenson$/);
 });

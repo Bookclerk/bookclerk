@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
  *
  * @param props - Standard input attributes.
  */
-export function Input({ className, ...props }: React.InputHTMLAttributes<HTMLInputElement>) {
+export function Input({ className, ...props }: React.ComponentProps<"input">) {
   const invalid = props["aria-invalid"] === true || props["aria-invalid"] === "true";
   return (
     <input
