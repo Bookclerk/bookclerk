@@ -1,7 +1,7 @@
 import { useCallback, useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { fetchWorks, type WorkSort, type WorkSummary, type WorksFilters } from "@/lib/api";
-import { useLoad } from "@/lib/hooks";
+import { useLoad, useNewestRead } from "@/lib/hooks";
 import { isPersonalFilter } from "@/lib/libraryWorks";
 import { useLiveRefresh, type LiveTopic } from "@/lib/live";
 
@@ -74,13 +74,16 @@ export function LibraryShelf({
   onSeeAll: () => void;
 }) {
   const [works, setWorks] = useState<WorkSummary[]>([]);
+  const startRead = useNewestRead();
   const refresh = useCallback(async () => {
+    const isNewest = startRead();
     try {
-      setWorks((await fetchWorks({ sort, filters, limit: SHELF_BOOKS })).works);
+      const page = await fetchWorks({ sort, filters, limit: SHELF_BOOKS });
+      if (isNewest()) setWorks(page.works);
     } catch {
       // The full list below says when the library cannot be read.
     }
-  }, [sort, filters]);
+  }, [sort, filters, startRead]);
   useLoad(refresh);
   // A shelf of the person's own progress changes as they listen too.
   const personal = isPersonalFilter(filters ?? {});

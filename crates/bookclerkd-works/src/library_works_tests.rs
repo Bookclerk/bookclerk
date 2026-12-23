@@ -1180,8 +1180,13 @@ async fn a_listed_work_says_how_far_the_caller_is_in_it() {
     );
     let at = listening.works[0].listening.as_ref().expect("a place");
     assert_eq!(
-        (at.is_finished, at.position_ms, at.duration_ms),
-        (false, Some(60_000), Some(600_000))
+        (
+            at.is_finished,
+            at.is_started,
+            at.position_ms,
+            at.duration_ms
+        ),
+        (false, true, Some(60_000), Some(600_000))
     );
     let mine = page(&headers, None).await;
     let theirs = page(&others, None).await;

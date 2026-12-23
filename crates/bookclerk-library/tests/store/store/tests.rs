@@ -1332,7 +1332,7 @@ async fn user_preferences_roundtrip_operator_and_portal() {
 /// Saves and reads back an operator's and a portal identity's preferences,
 /// and checks that only a new language moves the subject's taste inputs.
 async fn check_user_preferences_roundtrip(store: &LibraryStore) {
-    use crate::models::{portal_prefs_key, OPERATOR_PREFS_KEY};
+    use crate::models::{portal_prefs_key, UserPreferencesEdit, OPERATOR_PREFS_KEY};
 
     let defaults = store
         .get_user_preferences_or_default(OPERATOR_PREFS_KEY, None)
@@ -1349,20 +1349,19 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
         .unwrap()
         .is_none());
 
+    let everything = UserPreferencesEdit {
+        default_view: Some("library".into()),
+        disabled_shelves: Some(vec!["chirp_deals".into(), "genre".into()]),
+        discover_sort: Some("rating".into()),
+        discover_sort_dir: Some("asc".into()),
+        discover_language: Some(Some("en".into())),
+        discover_excluded_sources: Some(vec!["chirp".into()]),
+        theme: Some("dark".into()),
+        taste_chart: Some(TasteChart::Sunburst),
+        library_layout: Some(LibraryLayout::List),
+    };
     let saved = store
-        .upsert_user_preferences(
-            OPERATOR_PREFS_KEY,
-            None,
-            "library",
-            &["chirp_deals".into(), "genre".into()],
-            "rating",
-            "asc",
-            Some("en"),
-            &["chirp".into()],
-            "dark",
-            TasteChart::Sunburst,
-            LibraryLayout::List,
-        )
+        .edit_user_preferences(OPERATOR_PREFS_KEY, None, &everything)
         .await
         .unwrap();
     assert_eq!(saved.default_view, "library");
@@ -1375,20 +1374,12 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
     let moved = fence().await.unwrap().subject;
     assert_eq!(moved, 1);
     for (language, revision) in [(Some("en"), 1), (None, 2), (Some("en"), 3)] {
+        let edit = UserPreferencesEdit {
+            discover_language: Some(language.map(str::to_string)),
+            ..everything.clone()
+        };
         store
-            .upsert_user_preferences(
-                OPERATOR_PREFS_KEY,
-                None,
-                "library",
-                &["chirp_deals".into(), "genre".into()],
-                "rating",
-                "asc",
-                language,
-                &["chirp".into()],
-                "dark",
-                TasteChart::Sunburst,
-                LibraryLayout::List,
-            )
+            .edit_user_preferences(OPERATOR_PREFS_KEY, None, &edit)
             .await
             .unwrap();
         assert_eq!(fence().await.unwrap().subject, revision);
@@ -1409,24 +1400,42 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
     assert_eq!(again.taste_chart, TasteChart::Sunburst);
     assert_eq!(again.library_layout, LibraryLayout::List);
 
+    // A save of one preference leaves the rest as they are stored now.
+    let one = UserPreferencesEdit {
+        theme: Some("light".into()),
+        ..UserPreferencesEdit::default()
+    };
+    let after = store
+        .edit_user_preferences(OPERATOR_PREFS_KEY, None, &one)
+        .await
+        .unwrap();
+    assert_eq!(after.theme, "light");
+    assert_eq!(after.default_view, "library");
+    assert_eq!(after.disabled_shelves, vec!["chirp_deals", "genre"]);
+    assert_eq!(after.discover_sort, "rating");
+    assert_eq!(after.discover_sort_dir, "asc");
+    assert_eq!(after.discover_language.as_deref(), Some("en"));
+    assert_eq!(after.discover_excluded_sources, vec!["chirp"]);
+    assert_eq!(after.taste_chart, TasteChart::Sunburst);
+    assert_eq!(after.library_layout, LibraryLayout::List);
+    assert_eq!(fence().await.unwrap().subject, 3);
+
     let identity = store
         .upsert_portal_identity("audiobookshelf", "usr_prefs", Some("alice"))
         .await
         .unwrap();
     let key = portal_prefs_key(identity.id);
     let portal = store
-        .upsert_user_preferences(
+        .edit_user_preferences(
             &key,
             Some(identity.id),
-            "accounts",
-            &["narrator".into()],
-            "relevance",
-            "desc",
-            None,
-            &[],
-            "system",
-            TasteChart::Bubbles,
-            LibraryLayout::Covers,
+            &UserPreferencesEdit {
+                default_view: Some("accounts".into()),
+                disabled_shelves: Some(vec!["narrator".into()]),
+                taste_chart: Some(TasteChart::Bubbles),
+                library_layout: Some(LibraryLayout::Covers),
+                ..UserPreferencesEdit::default()
+            },
         )
         .await
         .unwrap();

@@ -21,7 +21,7 @@ import { SimilarWorks } from "@/components/SimilarWorks";
 import { LibraryFilters, FiltersScreen } from "@/components/LibraryFilters";
 import { useCoverWidth, useLibraryLayoutState } from "@/components/libraryLayoutState";
 import { LibraryShelf } from "@/components/LibraryShelf";
-import { LibraryHeading, LibraryToolbar, type BrowseMode } from "@/components/LibraryToolbar";
+import { LibraryHeading, LibraryToolbar } from "@/components/LibraryToolbar";
 import { WorkListHeading, WorkRow } from "@/components/WorkRow";
 import { WorkTile } from "@/components/WorkTile";
 import { JobsStrip } from "@/components/JobsStrip";
@@ -59,6 +59,7 @@ import {
   isPersonalFilter,
   metaSearchQuery,
   readWorks,
+  keepUnchanged,
   patchWorks,
   withFilter,
 } from "@/lib/libraryWorks";
@@ -75,6 +76,7 @@ import {
   showsStandaloneLinkedBooks,
   type LibraryPlace,
 } from "@/lib/libraryMerge";
+import { readLibraryAddress, writeLibraryAddress, type BrowseMode } from "@/lib/libraryAddress";
 import { useWindowBooks } from "@/lib/useWindowBooks";
 import { canListenAs } from "@/lib/desktop";
 import { useLiveRefresh } from "@/lib/live";
@@ -82,42 +84,13 @@ import { CoversNearScreen, watchNearScreen } from "@/lib/nearScreen";
 import { playableEdition } from "@/lib/playTarget";
 import { playWork, usePlayerState } from "@/lib/webPlayer";
 import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
-import { listeningByWork, workStatus } from "@/lib/workStatus";
-import { fetchPlaybackProgress } from "@/lib/playback";
+import { workStatus } from "@/lib/workStatus";
 import { useMedia } from "@/lib/useMedia";
 
 const PAGE_SIZE = 40;
 
-/**
- * The browse mode the address names (`?browse=series`), so Back from a
- * series or person page returns to the list it was opened from.
- *
- * @returns The mode, `titles` when the address names none.
- */
-function browseFromLocation(): BrowseMode {
-  const v = new URLSearchParams(window.location.search).get("browse");
-  return v === "series" || v === "authors" || v === "narrators" ? v : "titles";
-}
-
-/**
- * Writes the browse mode into the address without a history entry.
- *
- * @param mode - The mode now shown.
- */
-function rememberBrowse(mode: BrowseMode): void {
-  const params = new URLSearchParams(window.location.search);
-  if (mode === "titles") params.delete("browse");
-  else params.set("browse", mode);
-  const search = params.toString();
-  window.history.replaceState(
-    window.history.state,
-    "",
-    `${window.location.pathname}${search ? `?${search}` : ""}${window.location.hash}`,
-  );
-}
-
 /** What a title load does; see `loadWorks` in {@link LibraryPage}. */
-type LoadKind = "replace" | "reload" | "append";
+type LoadKind = "replace" | "reread" | "reload" | "append";
 
 /** No filters, one object so a load does not see a change in it. */
 const NO_FILTERS: WorksFilters = {};
@@ -170,6 +143,8 @@ export function LibraryPage({
   /** Whether the caller is a patron elevated to the operator. */
   elevated?: boolean;
 }) {
+  // What the address asked for when the page opened.
+  const [opened] = useState(() => readLibraryAddress(window.location.search));
   const [works, setWorks] = useState<WorkSummary[]>([]);
   // False until the first load answers, so the list shows that it is
   // loading rather than "no books".
@@ -179,28 +154,24 @@ export function LibraryPage({
   const [status, setStatus] = useState<StatusResponse | null>(null);
   const [jobs, setJobs] = useState<JobInfo[]>([]);
   const [deliveries, setDeliveries] = useState<EventDeliveryInfo[]>([]);
-  const [q, setQ] = useState("");
-  const [debouncedQ, setDebouncedQ] = useState("");
+  const [q, setQ] = useState(opened.q);
+  const [debouncedQ, setDebouncedQ] = useState(opened.q.trim());
   // Whether the search reads the words of `q` or what it means; the
   // choice is offered once the library has an embedding model.
-  const [searchMode, setSearchMode] = useState<WorkSearchMode>("words");
+  const [searchMode, setSearchMode] = useState<WorkSearchMode>(opened.searchMode);
   const [meaning, setMeaning] = useState<MeaningStatus | null>(null);
   const byMeaning = searchMode === "meaning" && meaning?.search === "ready";
-  const [filters, setFilters] = useState<WorksFilters>(NO_FILTERS);
+  const [filters, setFilters] = useState<WorksFilters>(opened.filters);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const wide = useMedia("(min-width: 64rem)");
   const { layout, choose: chooseLayout, saveFailed: layoutUnsaved } = useLibraryLayoutState();
   const [coverPx, setCoverPx] = useCoverWidth();
   // Set by See all on Recently added: every title, in the shelf's order.
-  const [everything, setEverything] = useState(false);
+  const [everything, setEverything] = useState(opened.everything);
   // How many works pass the filters; null while the server has not said.
   const [total, setTotal] = useState<number | null>(null);
-  const [browse, setBrowseState] = useState<BrowseMode>(browseFromLocation);
-  const setBrowse = (mode: BrowseMode) => {
-    setBrowseState(mode);
-    rememberBrowse(mode);
-  };
-  const [sortKey, setSortKey] = useState<WorkSort>("title");
+  const [browse, setBrowse] = useState<BrowseMode>(opened.browse);
+  const [sortKey, setSortKey] = useState<WorkSort>(opened.sort);
   // Bumped by Refresh to read the filters' values again.
   const [facetReads, setFacetReads] = useState(0);
   const [selected, setSelected] = useState<WorkSummary | null>(null);
@@ -213,7 +184,7 @@ export function LibraryPage({
   // One load runs at a time; a request made meanwhile waits in
   // `pendingRef` and runs when it finishes (see `loadWorks`).
   const loadingRef = useRef(false);
-  const pendingRef = useRef<"replace" | "reload" | null>(null);
+  const pendingRef = useRef<Exclude<LoadKind, "append"> | null>(null);
   // Bumped by every load that replaces the list, so an answer for a
   // previous search or filter never lands on top of it.
   const generationRef = useRef(0);
@@ -229,7 +200,23 @@ export function LibraryPage({
   // whether it is still in view (the list may not have grown).
   const [sentinelCheck, setSentinelCheck] = useState(0);
   // Books of the libraries this server is a branch of or holds a card for.
-  const [place, setPlace] = useState<LibraryPlace>("all");
+  const [place, setPlace] = useState<LibraryPlace>(opened.place);
+  // The address follows without history entries, so Back leaves the Library.
+  useEffect(() => {
+    const { pathname, search, hash } = window.location;
+    const next = writeLibraryAddress(search, {
+      browse,
+      q: debouncedQ,
+      searchMode,
+      filters,
+      place,
+      sort: sortKey,
+      everything,
+    });
+    if (next !== search) {
+      window.history.replaceState(window.history.state, "", `${pathname}${next}${hash}`);
+    }
+  }, [browse, debouncedQ, searchMode, filters, place, sortKey, everything]);
   const [visibleIds, setVisibleIds] = useState("");
   const media = filters.media_kind ?? NO_VALUES;
   const narrowed = filterCount(filters) > media.length;
@@ -412,6 +399,8 @@ export function LibraryPage({
    * conditionally and keeps the loaded list at an unchanged revision. A
    * changed revision starts at a new first page in the current order. Search
    * and personal facets reread their loaded range since they have no revision.
+   * `reread` reads the loaded range whatever its revision, for what rows say
+   * of the caller alone.
    * `append` reads the next page and is dropped while another load runs
    * (the sentinel asks again afterwards).
    */
@@ -428,6 +417,8 @@ export function LibraryPage({
         if (kind === "replace") {
           ++generationRef.current;
           pendingRef.current = "replace";
+        } else if (kind === "reread" && pendingRef.current !== "replace") {
+          pendingRef.current = "reread";
         } else if (kind === "reload" && pendingRef.current === null) {
           pendingRef.current = "reload";
         }
@@ -440,7 +431,7 @@ export function LibraryPage({
       // unchanged reply retains every loaded row and the current cursor.
       const unversionedQuery = Boolean(debouncedQ) || isPersonalFilter(filters);
       const wanted =
-        kind === "reload" && unversionedQuery
+        kind === "reread" || (kind === "reload" && unversionedQuery)
           ? Math.max(PAGE_SIZE, worksRef.current.length)
           : PAGE_SIZE;
       if (kind === "append") setLoadingMore(true);
@@ -465,6 +456,7 @@ export function LibraryPage({
             : undefined,
           () => generation === generationRef.current,
           clearWorks,
+          unversionedQuery ? undefined : PAGE_SIZE,
         );
         if (generation !== generationRef.current) return;
         if (read.unchanged) {
@@ -489,7 +481,8 @@ export function LibraryPage({
         if (kind === "append" && !read.replaced) {
           worksRef.current = [...worksRef.current, ...read.works];
         } else {
-          worksRef.current = read.works;
+          worksRef.current =
+            kind === "reread" ? keepUnchanged(worksRef.current, read.works) : read.works;
           setTotal(read.total ?? null);
         }
         revisionRef.current = read.revision;
@@ -758,24 +751,13 @@ export function LibraryPage({
   // desktop window a patron who elevated keeps listening as themselves.
   const canListen = canListenAs(role, elevated);
 
-  // Where the listener is moves on without a new revision of the works, so
-  // rows show the newest of what they came with and what was read since.
+  // Where the listener is in the loaded books, and which of them pass a
+  // filter by progress, moves on without a new revision of the works.
+  useLiveRefresh(["playback"], () => loadWorks("reread"), { pollMs: 0, enabled: canListen });
+
   const { speed } = usePlayerState();
-  const [listening, setListening] = useState(() => listeningByWork([]));
-  useLiveRefresh(
-    ["playback"],
-    async () => {
-      try {
-        const page = await fetchPlaybackProgress({ limit: 100, includeFinished: true });
-        setListening(listeningByWork(page.items));
-      } catch {
-        // The rows keep what they show.
-      }
-    },
-    { pollMs: 0, enabled: canListen },
-  );
   const statusOf = (work: WorkSummary) =>
-    workStatus(work, listening.get(work.id) ?? work.listening, { personal: canListen, speed });
+    workStatus(work, work.listening, { personal: canListen, speed });
 
   const searching = Boolean(debouncedQ);
   const filtersOn = filterCount(filters) + (shownPlace === "all" ? 0 : 1);

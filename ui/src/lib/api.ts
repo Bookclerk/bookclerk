@@ -263,6 +263,8 @@ export interface WorkSummary {
 export interface WorkListening {
   /** Whether they marked the work finished. */
   is_finished: boolean;
+  /** Whether they have played any of it, here or in a connected player. */
+  is_started: boolean;
   /** Where they are in the edition last played; absent once at its end. */
   position_ms?: number;
   /** That edition's runtime, when a player reported it. */

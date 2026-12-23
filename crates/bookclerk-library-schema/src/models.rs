@@ -1509,6 +1509,30 @@ impl UserPreferences {
     }
 }
 
+/// A change to some of a subject's [`UserPreferences`]; `None` leaves the
+/// stored value alone, so two saves of different preferences both hold.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UserPreferencesEdit {
+    /// New landing view identifier.
+    pub default_view: Option<String>,
+    /// New list of hidden shelf kind ids.
+    pub disabled_shelves: Option<Vec<String>>,
+    /// New Discover sort column.
+    pub discover_sort: Option<String>,
+    /// New Discover sort direction (`asc` / `desc`).
+    pub discover_sort_dir: Option<String>,
+    /// New content language; `Some(None)` goes back to the browser's.
+    pub discover_language: Option<Option<String>>,
+    /// New list of store ids hidden in Discover.
+    pub discover_excluded_sources: Option<Vec<String>>,
+    /// New appearance (`system`, `light`, or `dark`).
+    pub theme: Option<String>,
+    /// New chart for My Taste.
+    pub taste_chart: Option<TasteChart>,
+    /// New way for the Library to show its titles.
+    pub library_layout: Option<LibraryLayout>,
+}
+
 /// Subject key for the shared operator account.
 pub const OPERATOR_PREFS_KEY: &str = "operator";
 

@@ -1014,11 +1014,21 @@ function workSummary(b: Book): Record<string, unknown> {
 /** Where the owner is in the books they started; the operator listens to none. */
 const LISTENING: Record<
   string,
-  { is_finished: boolean; position_ms?: number; duration_ms?: number }
+  { is_finished: boolean; is_started: boolean; position_ms?: number; duration_ms?: number }
 > = {
-  "w-dracula": { is_finished: false, position_ms: 23_713_200, duration_ms: 56_460_000 },
-  "w-pride": { is_finished: false, position_ms: 33_936_000, duration_ms: 42_420_000 },
-  "w-hound": { is_finished: true },
+  "w-dracula": {
+    is_finished: false,
+    is_started: true,
+    position_ms: 23_713_200,
+    duration_ms: 56_460_000,
+  },
+  "w-pride": {
+    is_finished: false,
+    is_started: true,
+    position_ms: 33_936_000,
+    duration_ms: 42_420_000,
+  },
+  "w-hound": { is_finished: true, is_started: true },
 };
 
 /** A sample book's genres, as the vocabulary's concepts. */

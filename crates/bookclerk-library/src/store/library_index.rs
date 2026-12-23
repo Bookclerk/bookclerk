@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use bookclerk_resolve::{HoldingAccess, MediaKind, WorkKind};
 use chrono::Utc;
-use sea_orm::sea_query::{Expr, Query};
+use sea_orm::sea_query::{Expr, Func, Query};
 use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -460,8 +460,8 @@ pub enum WorkFilter {
         finished: bool,
     },
     /// Works the user is part way through: an unfinished position in the
-    /// web player or a connected player, or one a listening sync reported
-    /// for a work they have not finished. With no user, nothing matches.
+    /// web player, a connected player or a listening sync, unless they
+    /// marked the work finished after it. With no user, nothing matches.
     Listening {
         /// The user (`users.id`) whose listening counts.
         user_id: Option<i64>,
@@ -2922,11 +2922,7 @@ fn filter_condition(filter: &WorkFilter) -> Condition {
             };
             Condition::any()
                 .add(C::WorkId.in_subquery(played_works_subquery(user_id, true)))
-                .add(
-                    Condition::all()
-                        .add(C::WorkId.in_subquery(reported_works_subquery(user_id, true)))
-                        .add(C::WorkId.not_in_subquery(finished_works_subquery(user_id))),
-                )
+                .add(C::WorkId.in_subquery(reported_works_subquery(user_id, true)))
         }
         WorkFilter::NotStarted { user_id } => {
             let Some(user_id) = *user_id else {
@@ -3037,13 +3033,49 @@ fn finished_works_subquery(user_id: i64) -> sea_orm::sea_query::SelectStatement 
         .to_owned()
 }
 
+/// True while a user finished the top-level work of the row of `works` at
+/// or after `heard_at`, the time of their unfinished position in it: that
+/// position is from before they finished. [`LibraryStore::work_listening`]
+/// decides a row's position the same way.
+///
+/// # Arguments
+///
+/// * `user_id` - The listener (`users.id`).
+/// * `heard_at` - When the position is from, as stored.
+/// * `undated` - Whether a finish with no stored time counts too.
+fn finished_since(
+    user_id: i64,
+    heard_at: sea_orm::sea_query::SimpleExpr,
+    undated: bool,
+) -> sea_orm::sea_query::SimpleExpr {
+    use sea_orm::sea_query::ExprTrait as _;
+    use user_title_state::Column as S;
+    let state = |column: S| Expr::col((user_title_state::Entity, column));
+    // Stored times are RFC 3339 in UTC, whose text order is their order.
+    let mut since = Condition::any().add(state(S::FinishedChangedAt).gte(heard_at));
+    if undated {
+        since = since.add(state(S::FinishedChangedAt).is_null());
+    }
+    Expr::exists(
+        Query::select()
+            .expr(Expr::val(1_i64))
+            .from(user_title_state::Entity)
+            .and_where(state(S::UserId).eq(Expr::val(user_id)))
+            .and_where(state(S::IsFinished).ne(Expr::val(0_i64)))
+            .and_where(state(S::WorkId).eq(Expr::cust(TOP_LEVEL_WORK)))
+            .cond_where(since)
+            .to_owned(),
+    )
+}
+
 /// The top-level works (the show, for an episode) a user has a position
 /// in, in an edition they played here.
 ///
 /// # Arguments
 ///
 /// * `user_id` - The listener (`users.id`).
-/// * `unfinished` - Count only editions they have not reached the end of.
+/// * `unfinished` - Count only editions they have not reached the end of,
+///   played since they last finished the work.
 fn played_works_subquery(user_id: i64, unfinished: bool) -> sea_orm::sea_query::SelectStatement {
     use sea_orm::sea_query::ExprTrait as _;
     let mut select = Query::select();
@@ -3079,6 +3111,12 @@ fn played_works_subquery(user_id: i64, unfinished: bool) -> sea_orm::sea_query::
             ))
             .eq(Expr::val(0_i64)),
         );
+        let played = |column| Expr::col((playback_progress::Entity, column));
+        let heard_at = Func::coalesce([
+            played(playback_progress::Column::PositionChangedAt),
+            played(playback_progress::Column::UpdatedAt),
+        ]);
+        select.and_where(finished_since(user_id, heard_at.into(), false).not());
     }
     select
 }
@@ -3089,8 +3127,9 @@ fn played_works_subquery(user_id: i64, unfinished: bool) -> sea_orm::sea_query::
 /// # Arguments
 ///
 /// * `user_id` - The listener (`users.id`).
-/// * `unfinished` - Count only works they are part way through there; else
-///   finished ones count too. An item only opened (no position) never does.
+/// * `unfinished` - Count only works they are part way through there, since
+///   they last finished them if they did; else finished ones count too. An
+///   item only opened (no position) never does.
 fn reported_works_subquery(user_id: i64, unfinished: bool) -> sea_orm::sea_query::SelectStatement {
     use listening_progress::Column as L;
     use sea_orm::sea_query::ExprTrait as _;
@@ -3103,6 +3142,8 @@ fn reported_works_subquery(user_id: i64, unfinished: bool) -> sea_orm::sea_query
         heard = Condition::all()
             .add(heard)
             .add(reported(L::IsFinished).eq(Expr::val(0_i64)));
+        let heard_at = Func::coalesce([reported(L::LastListenedAt), reported(L::UpdatedAt)]);
+        select.and_where(finished_since(user_id, heard_at.into(), true).not());
     } else {
         heard = heard.add(reported(L::IsFinished).ne(Expr::val(0_i64)));
     }

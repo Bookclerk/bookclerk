@@ -70,6 +70,9 @@ store, library tags, collection, your own tags and your progress.
    either; values of different parts show only books with both.
 3. Press **Clear all** to see everything again.
 
+The page's address keeps your search, filters and order, so you can reload
+or bookmark a view, or send it to someone else who uses the library.
+
 Genres are Bookclerk's own list, so every store's books share one menu. It
 lists genres, audiences (such as *Teen*), forms and themes, with each
 genre's narrower ones under it, and choosing one includes the narrower ones.

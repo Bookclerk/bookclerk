@@ -94,6 +94,8 @@ export const MAX_WORKS_PAGE = 200;
  * @param isCurrent - Checked between pages; a read for a stale query stops
  *   early, returning what it has.
  * @param invalidate - Clears the displayed rows before replacing a changed scope.
+ * @param pageSize - How many works to ask for at a time: the size later
+ *   pages will ask with, when the order has a revision.
  * @returns The works and the cursor after them.
  */
 export async function readWorks(
@@ -103,13 +105,14 @@ export async function readWorks(
   continuation?: WorksContinuation,
   isCurrent: () => boolean = () => true,
   invalidate: () => void = () => {},
+  pageSize: number = wanted,
 ): Promise<WorksRead> {
   const works: WorkSummary[] = [];
   let next: string | null = continuation?.cursor ?? null;
   let first = true;
   let total: number | undefined;
   let revision = continuation?.revision;
-  const pageLimit = Math.min(MAX_WORKS_PAGE, Math.max(1, wanted));
+  const pageLimit = Math.min(MAX_WORKS_PAGE, Math.max(1, pageSize));
   while (first || (next !== null && works.length < wanted && isCurrent())) {
     const page = await fetchPage({
       ...query,
@@ -211,6 +214,24 @@ export function patchWorks(loaded: WorkSummary[], updated: WorkSummary[]): WorkS
   return changes.size ? null : rows;
 }
 
+/**
+ * A list read again, with the rows that say the same as before kept as the
+ * objects they were, so what was looked up for them still holds.
+ *
+ * @param loaded - The list before.
+ * @param read - The list now.
+ * @returns The list now; `loaded` itself when nothing changed.
+ */
+export function keepUnchanged(loaded: WorkSummary[], read: WorkSummary[]): WorkSummary[] {
+  const before = new Map(loaded.map((row) => [row.id, row]));
+  const rows = read.map((row) => {
+    const known = before.get(row.id);
+    return known && JSON.stringify(known) === JSON.stringify(row) ? known : row;
+  });
+  const same = rows.length === loaded.length && rows.every((row, i) => row === loaded[i]);
+  return same ? loaded : rows;
+}
+
 /** The Library's filter lists, in the order the Filters panel shows them. */
 export const FILTER_LISTS: readonly { facet: WorkFacet; label: string }[] = [
   { facet: "status", label: "Status" },
@@ -245,8 +266,16 @@ export interface FacetOption {
   depth?: number;
 }
 
+/** A filter value with a fixed name. */
+interface NamedValue {
+  /** The value the server knows. */
+  value: string;
+  /** What people read. */
+  label: string;
+}
+
 /** The facets whose values are fixed names, with their labels in list order. */
-const NAMED_VALUES: Partial<Record<WorkFacet, readonly { value: string; label: string }[]>> = {
+export const NAMED_VALUES: Partial<Record<WorkFacet, readonly NamedValue[]>> = {
   status: [
     { value: "not_acquired", label: "Not acquired" },
     { value: "queued", label: "Queued" },

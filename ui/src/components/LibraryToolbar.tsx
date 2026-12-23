@@ -15,17 +15,14 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
   LIBRARY_LAYOUTS,
-  type EntityKind,
   type LibraryLayout,
   type ListeningStage,
   type MeaningStatus,
   type WorkSearchMode,
   type WorkSort,
 } from "@/lib/api";
+import type { BrowseMode } from "@/lib/libraryAddress";
 import { cn } from "@/lib/utils";
-
-/** What the Library lists: its titles, or the series, authors or narrators of them. */
-export type BrowseMode = "titles" | EntityKind;
 
 /** The Library's browse modes, in the order the tabs show them. */
 const BROWSE_MODES: { value: BrowseMode; label: string }[] = [

@@ -90210,13 +90210,19 @@
                 "description": "How far the caller is in the work; absent when they have not\nstarted it, and for a caller with no listening of their own.",
                 "type": "object",
                 "required": [
-                  "is_finished"
+                  "is_finished",
+                  "is_started"
                 ],
                 "properties": {
                   "is_finished": {
                     "type": "boolean",
                     "description": "Whether they marked the work finished.",
                     "example": false
+                  },
+                  "is_started": {
+                    "type": "boolean",
+                    "description": "Whether they have played any of it, here or in a connected player.\nTrue without a `position_ms` when that player only told the share\nof the work they are through.",
+                    "example": true
                   },
                   "position_ms": {
                     "type": "integer",
@@ -95840,13 +95846,19 @@
         "type": "object",
         "description": "How far the caller is in a listed work.",
         "required": [
-          "is_finished"
+          "is_finished",
+          "is_started"
         ],
         "properties": {
           "is_finished": {
             "type": "boolean",
             "description": "Whether they marked the work finished.",
             "example": false
+          },
+          "is_started": {
+            "type": "boolean",
+            "description": "Whether they have played any of it, here or in a connected player.\nTrue without a `position_ms` when that player only told the share\nof the work they are through.",
+            "example": true
           },
           "position_ms": {
             "type": "integer",
@@ -96239,13 +96251,19 @@
             "description": "How far the caller is in the work; absent when they have not\nstarted it, and for a caller with no listening of their own.",
             "type": "object",
             "required": [
-              "is_finished"
+              "is_finished",
+              "is_started"
             ],
             "properties": {
               "is_finished": {
                 "type": "boolean",
                 "description": "Whether they marked the work finished.",
                 "example": false
+              },
+              "is_started": {
+                "type": "boolean",
+                "description": "Whether they have played any of it, here or in a connected player.\nTrue without a `position_ms` when that player only told the share\nof the work they are through.",
+                "example": true
               },
               "position_ms": {
                 "type": "integer",

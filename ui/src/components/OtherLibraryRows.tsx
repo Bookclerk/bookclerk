@@ -105,7 +105,14 @@ export function RemoteWorkRow({ entry }: { entry: WindowEntryView }) {
         <h2 className="truncate font-semibold leading-snug text-ink">{first.title}</h2>
         {first.authors ? <p className="truncate text-sm text-ink/70">{first.authors}</p> : null}
         <p className="truncate text-xs text-ink/70 empty:hidden @4xl:hidden">
-          {[series, formats].filter(Boolean).join(" · ")}
+          {[
+            first.narrators ? `narr. ${first.narrators}` : null,
+            series,
+            formats,
+            ...stores.map(storeLabel),
+          ]
+            .filter(Boolean)
+            .join(" · ")}
         </p>
         <p className="flex flex-wrap items-center gap-1.5 text-sm text-ink/75 @4xl:hidden">
           {where}

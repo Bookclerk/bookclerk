@@ -1,3 +1,4 @@
+import { lookupGeneration } from "@/lib/lookupCache";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchPreferences, patchPreferences, type LibraryLayout } from "@/lib/api";
 
@@ -9,6 +10,18 @@ export const MAX_COVER_PX = 280;
 const DEFAULT_COVER_PX = 160;
 /** Where this browser keeps the width; a screen's size is the device's, not the person's. */
 const COVER_KEY = "bookclerk.libraryCoverPx";
+
+/**
+ * The layout saves of this page, one after another. Shared by every visit
+ * to the Library, so one made on an earlier visit cannot land after, and
+ * undo, one made since.
+ */
+const saves = {
+  /** How many choices were made; only the last one is worth saving. */
+  made: 0,
+  /** Settles once every save so far has. */
+  done: Promise.resolve(),
+};
 
 /** How the viewer looks at the Library. */
 export type LibraryLayoutState = {
@@ -30,17 +43,17 @@ export type LibraryLayoutState = {
 export function useLibraryLayoutState(): LibraryLayoutState {
   const [layout, setLayout] = useState<LibraryLayout | null>(null);
   const [saveFailed, setSaveFailed] = useState(false);
-  const choices = useRef(0);
-  const saving = useRef<Promise<void>>(Promise.resolve());
+  const chosen = useRef(false);
 
   useEffect(() => {
     let current = true;
-    void fetchPreferences()
+    void saves.done
+      .then(() => fetchPreferences())
       .then((prefs) => prefs.library_layout)
       // Without the stored choice the Library still opens, on its usual layout.
       .catch((): LibraryLayout => "shelves")
       .then((stored) => {
-        if (current && choices.current === 0) setLayout(stored);
+        if (current && !chosen.current) setLayout(stored);
       });
     return () => {
       current = false;
@@ -48,14 +61,18 @@ export function useLibraryLayoutState(): LibraryLayoutState {
   }, []);
 
   const choose = useCallback((next: LibraryLayout) => {
-    const at = ++choices.current;
+    const at = ++saves.made;
+    // A save still waiting when the viewer signs out is not the next one's.
+    const viewer = lookupGeneration();
+    chosen.current = true;
     setLayout(next);
     setSaveFailed(false);
-    saving.current = saving.current.then(async () => {
+    saves.done = saves.done.then(async () => {
+      if (saves.made !== at || lookupGeneration() !== viewer) return;
       try {
         await patchPreferences({ library_layout: next });
       } catch {
-        if (choices.current === at) setSaveFailed(true);
+        if (saves.made === at) setSaveFailed(true);
       }
     });
   }, []);

@@ -2424,19 +2424,15 @@ async fn listening_filters_and_places_follow_every_player_under(profile: Profile
     let ben = user(UserRole::Member, "Ben").await;
     let ms = |value| PlaybackMs::new(value).unwrap();
     // Part way through one here, at the end of another.
+    let edition_of = async |work: &str| {
+        let detail = store.library_work_detail(work).await.unwrap().unwrap();
+        detail.editions[0].id.clone()
+    };
     for (work, position) in [(messiah, 60_000), (dune, 600_000)] {
-        let edition = store
-            .library_work_detail(work)
-            .await
-            .unwrap()
-            .unwrap()
-            .editions[0]
-            .id
-            .clone();
         store
             .set_playback_progress(
                 ana,
-                &edition,
+                &edition_of(work).await,
                 Some(work),
                 &PlaybackProgressEdit {
                     position: Some(ms(position)),
@@ -2452,21 +2448,22 @@ async fn listening_filters_and_places_follow_every_player_under(profile: Profile
         .ensure_local_portal_identity(ana, Some("Ana"))
         .await
         .unwrap();
+    let heard = |work: &str, at: f64| NewListeningProgress {
+        identity_id: Some(identity.id),
+        provider: "audiobookshelf".into(),
+        external_user_id: "ana".into(),
+        work_id: work.to_string(),
+        edition_id: None,
+        external_item_id: format!("item-{work}"),
+        progress: Some(at / 600.0),
+        current_time_seconds: Some(at),
+        duration_seconds: Some(600.0),
+        is_finished: false,
+        last_listened_at: Some(chrono::Utc::now()),
+    };
     for (work, at) in [(children, 120.0), (piranesi, 0.0)] {
         store
-            .upsert_listening_progress(&NewListeningProgress {
-                identity_id: Some(identity.id),
-                provider: "audiobookshelf".into(),
-                external_user_id: "ana".into(),
-                work_id: work.clone(),
-                edition_id: None,
-                external_item_id: format!("item-{work}"),
-                progress: Some(at / 600.0),
-                current_time_seconds: Some(at),
-                duration_seconds: Some(600.0),
-                is_finished: false,
-                last_listened_at: Some(chrono::Utc::now()),
-            })
+            .upsert_listening_progress(&heard(work, at))
             .await
             .unwrap();
     }
@@ -2529,23 +2526,62 @@ async fn listening_filters_and_places_follow_every_player_under(profile: Profile
     assert!(!places.contains_key(piranesi), "{profile:?}");
     assert!(store.work_listening(ben, &ids).await.unwrap().is_empty());
 
-    // Marking a title finished by hand ends it wherever it was played.
+    // Marking a title finished by hand ends it wherever it was played, and
+    // its older position no longer shows.
+    for work in [children, messiah] {
+        store
+            .set_user_title_state(
+                ana,
+                work,
+                &UserBookFields {
+                    is_finished: Some(true),
+                    ..UserBookFields::default()
+                },
+            )
+            .await
+            .unwrap();
+    }
+    assert!(
+        at(ListeningStage::Listening, Some(ana)).await.is_empty(),
+        "{profile:?}"
+    );
+    let places = store.work_listening(ana, &ids).await.unwrap();
+    let ended = WorkListening {
+        is_finished: true,
+        is_started: true,
+        position: None,
+        duration: None,
+    };
+    assert_eq!(places[children], ended, "{profile:?}");
+    assert_eq!(places[messiah], ended, "{profile:?}");
+
+    // Playing it again, here or there, is listening again.
     store
-        .set_user_title_state(
+        .set_playback_progress(
             ana,
-            children,
-            &UserBookFields {
-                is_finished: Some(true),
-                ..UserBookFields::default()
+            &edition_of(messiah).await,
+            Some(messiah),
+            &PlaybackProgressEdit {
+                position: Some(ms(0)),
+                duration: None,
+                finished: None,
             },
         )
         .await
         .unwrap();
+    store
+        .upsert_listening_progress(&heard(children, 240.0))
+        .await
+        .unwrap();
     assert_eq!(
         at(ListeningStage::Listening, Some(ana)).await,
-        ["Dune Messiah"],
+        ["Children of Dune", "Dune Messiah"],
         "{profile:?}"
     );
+    let places = store.work_listening(ana, &ids).await.unwrap();
+    assert_eq!(places[children].position, Some(ms(240_000)), "{profile:?}");
+    assert_eq!(places[messiah].position, Some(ms(0)), "{profile:?}");
+    assert!(places[messiah].is_finished, "{profile:?}");
 }
 
 /// [`filtered`] over a filter the future owns.

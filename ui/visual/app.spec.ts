@@ -2043,26 +2043,61 @@ test("the Library keeps the layout a person picks, or says when it cannot", asyn
   await expect(choice("Covers")).toHaveAttribute("aria-pressed", "true");
 });
 
+test("a layout chosen on a second visit outlasts a save the first left waiting", async ({
+  page,
+}) => {
+  await serveSamples(page, "owner");
+  const stored = answer("owner", "GET", "/api/preferences")!.json as object;
+  const saved: string[] = [];
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/api/preferences", async (route) => {
+    if (route.request().method() === "PATCH") {
+      const { library_layout } = route.request().postDataJSON() as { library_layout: string };
+      saved.push(library_layout);
+      if (saved.length === 1) await held;
+    }
+    const library_layout = saved.at(-1) ?? "shelves";
+    return route.fulfill({ json: { ...stored, library_layout } });
+  });
+  await page.goto(APP_ORIGIN + "/library");
+  const choice = (name: string) => page.getByRole("button", { name, exact: true });
+  await choice("Covers").click();
+  await expect.poll(() => saved).toEqual(["covers"]);
+  await choice("List").click();
+  await page.getByRole("link", { name: "Wishlist" }).first().click();
+  await expect(page).toHaveURL(/\/wishlist$/);
+  await page.goBack();
+  await choice("Shelves").click();
+  release();
+  await expect.poll(() => saved).toEqual(["covers", "shelves"]);
+  await expect(choice("Shelves")).toHaveAttribute("aria-pressed", "true");
+});
+
 test("a Library row follows the listener's place as it changes", async ({ page }) => {
   let live: WebSocketRoute | undefined;
   await serveSamples(page, "owner", undefined, (socket) => {
     socket.send(JSON.stringify({ v: 1, type: "hello", topics: [] }));
     live = socket;
   });
-  const progress = answer("owner", "GET", "/api/playback/progress")!.json as {
-    items: { work_id: string; is_finished: boolean }[];
-  };
   let finished = false;
-  await page.route("**/api/playback/progress?**", (route) =>
-    route.fulfill({
+  await page.route(/\/api\/library\/works\?/, async (route) => {
+    if (!finished) return route.fallback();
+    const url = new URL(route.request().url());
+    const listed = answer("owner", "GET", url.pathname, null, undefined, url.search)!.json as {
+      works: { id: string }[];
+    };
+    return route.fulfill({
       json: {
-        ...progress,
-        items: progress.items.map((item) =>
-          item.work_id === "w-dracula" ? { ...item, is_finished: finished } : item,
+        ...listed,
+        works: listed.works.map((work) =>
+          work.id === "w-dracula"
+            ? { ...work, listening: { is_finished: true, is_started: true } }
+            : work,
         ),
       },
-    }),
-  );
+    });
+  });
   await openLibraryList(page);
   const row = page.locator('[data-work-id="w-dracula"]');
   await expect(row.getByText("9 h 5 min left").filter({ visible: true })).toHaveCount(1);
@@ -2091,6 +2126,46 @@ test("the Not started shelf drops a book once the listener starts it", async ({ 
   started = true;
   live!.send(JSON.stringify({ v: 1, type: "changed", topics: ["playback"] }));
   await expect(shelf).toHaveCount(0);
+});
+
+test("a list filtered by progress is read again when the listener starts a book", async ({
+  page,
+}) => {
+  let live: WebSocketRoute | undefined;
+  await serveSamples(page, "owner", undefined, (socket) => {
+    socket.send(JSON.stringify({ v: 1, type: "hello", topics: [] }));
+    live = socket;
+  });
+  let started = false;
+  await page.route(/\/api\/library\/works\?/, (route) =>
+    started ? route.fulfill({ json: { works: [], total: 0 } }) : route.fallback(),
+  );
+  await page.goto(APP_ORIGIN + "/library?progress=not_started");
+  await expect(page.locator("[data-work-id]").first()).toBeVisible();
+  await expect.poll(() => Boolean(live)).toBe(true);
+  started = true;
+  live!.send(JSON.stringify({ v: 1, type: "changed", topics: ["playback"] }));
+  await expect(page.getByText("No books match this view.")).toBeVisible();
+});
+
+test("the Library's search, filters and order survive a reload", async ({ page }) => {
+  await serveSamples(page, "owner");
+  await page.goto(APP_ORIGIN + "/library");
+  await page.getByRole("button", { name: "See all of Recently added" }).click();
+  await expect(page).toHaveURL(/\?sort=added&show=all$/);
+  await page.getByRole("button", { name: "Finished", exact: true }).click();
+  await page.getByRole("searchbox", { name: "Search the library" }).fill("moby");
+  await expect(page).toHaveURL(/\?q=moby&progress=finished&sort=added&show=all$/);
+  const asked = page.waitForRequest((request) => {
+    const url = new URL(request.url());
+    return url.pathname === "/api/library/works" && url.searchParams.get("q") === "moby";
+  });
+  await page.reload();
+  const query = new URL((await asked).url()).searchParams;
+  expect(JSON.parse(query.get("filters") ?? "{}")).toEqual({ progress: ["finished"] });
+  await expect(page.getByRole("searchbox", { name: "Search the library" })).toHaveValue("moby");
+  await page.getByRole("button", { name: "Back to shelves" }).click();
+  await expect(page).toHaveURL(/\/library$/);
 });
 
 test("a tap on a cover's corner opens the book where there is no pointer", async ({ page }) => {

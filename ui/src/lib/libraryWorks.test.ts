@@ -17,6 +17,7 @@ import {
   toggleFilter,
   withFilter,
   readWorks,
+  keepUnchanged,
   patchWorks,
 } from "@/lib/libraryWorks";
 
@@ -81,6 +82,17 @@ describe("readWorks", () => {
     expect(patchWorks(loaded, [changed])).toEqual([loaded[0], changed]);
     expect(patchWorks(loaded, [{ ...changed, title: "aardvark" }])).toBeNull();
     expect(patchWorks(loaded, [work("gamma")])).toBeNull();
+  });
+
+  it("keeps the rows a second read did not change", () => {
+    const loaded = [work("alpha"), work("beta")];
+    expect(keepUnchanged(loaded, [work("alpha"), work("beta")])).toBe(loaded);
+    const started = { ...work("beta"), listening: { is_finished: false, is_started: true } };
+    const rows = keepUnchanged(loaded, [work("alpha"), started, work("gamma")]);
+    expect(rows.map((row) => row.id)).toEqual(["alpha", "beta", "gamma"]);
+    expect(rows[0]).toBe(loaded[0]);
+    expect(rows[1]).toBe(started);
+    expect(keepUnchanged(loaded, [work("beta")])).toEqual([loaded[1]]);
   });
   it("reconciles a 2,000-row tab in one request with no item transfer", async () => {
     const asked: WorksQuery[] = [];

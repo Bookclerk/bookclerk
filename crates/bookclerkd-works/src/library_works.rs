@@ -498,6 +498,11 @@ pub(crate) struct WorkListeningJson {
     /// Whether they marked the work finished.
     #[schema(example = false)]
     is_finished: bool,
+    /// Whether they have played any of it, here or in a connected player.
+    /// True without a `position_ms` when that player only told the share
+    /// of the work they are through.
+    #[schema(example = true)]
+    is_started: bool,
     /// Milliseconds from the start of the edition they last played to
     /// where they are; absent once they reached its end.
     #[schema(example = 5_400_000)]
@@ -513,6 +518,7 @@ impl From<WorkListening> for WorkListeningJson {
     fn from(value: WorkListening) -> Self {
         Self {
             is_finished: value.is_finished,
+            is_started: value.is_started,
             position_ms: value.position.map(|at| at.get()),
             duration_ms: value.duration.map(|length| length.get()),
         }
@@ -2053,6 +2059,10 @@ pub(crate) async fn put_work_state(
         &id,
         crate::personal_sync::SyncReason::Edit,
     );
+    if edit.is_finished.is_some() {
+        // Lists of how far the person is follow the mark.
+        crate::live::poke(bookclerk_control_plane::LiveTopic::Playback);
+    }
     let json = state_json(Some(stored), stored_review).ok_or_else(|| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,

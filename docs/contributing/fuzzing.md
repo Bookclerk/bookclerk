@@ -1681,7 +1681,9 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   once, naming a list of strings: for a text facet at most 256 bytes once
   the white space around them is dropped (and empty only under `series`),
   for `progress`, `status`, `media_kind` and `kind` one of the names each
-  has, and at most 40 in all once repeats are dropped. Refused text is
+  has, and at most 40 in all once repeats are dropped, where each `,`,
+  `;`, `|` and `>` inside a `genre` value counts as one more (a store's
+  label can name several genres). Refused text is
   `Invalid`. The shared oracle is `fuzz/oracles/works_filters_request.rs`,
   replayed from `bookclerk-library`.
 - **`preferences_request`**: reads the body as an untyped JSON object,

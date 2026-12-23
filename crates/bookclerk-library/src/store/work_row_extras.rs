@@ -6,13 +6,14 @@
 
 use std::collections::HashMap;
 
+use chrono::{DateTime, Utc};
 use sea_orm::sea_query::{Expr, ExprTrait as _, Query};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
 use super::library_index::WorkFacet;
 use super::library_model::{find_chunked, find_chunked_paged};
 use super::playback::PlaybackMs;
-use super::LibraryStore;
+use super::{parse_dt, parse_dt_opt, LibraryStore};
 use crate::entities::{
     editions, expressions, library_work_facets, listening_progress, playback_progress,
     portal_identities, user_title_state,
@@ -37,9 +38,10 @@ pub struct WorkListening {
     /// sync reads.
     pub is_started: bool,
     /// Where they are in the edition they last played, unless they reached
-    /// its end.
+    /// its end or marked the work finished since.
     pub position: Option<PlaybackMs>,
-    /// That edition's whole runtime, once a player reported it.
+    /// The whole runtime of the edition they last played, once a player
+    /// reported it.
     pub duration: Option<PlaybackMs>,
 }
 
@@ -102,8 +104,10 @@ impl LibraryStore {
     ///
     /// The position is the one of the edition they last played here; for a
     /// work they only played elsewhere, the last one a listening sync
-    /// reported. A podcast's episodes are works of their own, so a show has
-    /// a finished flag but no position.
+    /// reported. A position from before they marked the work finished no
+    /// longer counts, so a work finished by hand has none until it is
+    /// played again. A podcast's episodes are works of their own, so a show
+    /// has a finished flag but no position.
     ///
     /// # Arguments
     ///
@@ -148,9 +152,20 @@ impl LibraryStore {
             ),
         )?;
         let mut state: HashMap<String, WorkListening> = HashMap::new();
+        let mut finished_at: HashMap<String, Option<DateTime<Utc>>> = HashMap::new();
         for row in finished {
-            state.entry(row.work_id).or_default().is_finished = true;
+            state.entry(row.work_id.clone()).or_default().is_finished = true;
+            let at = parse_dt_opt(row.finished_changed_at.as_deref());
+            finished_at.insert(row.work_id, at);
         }
+        // Whether an unfinished position from `heard_at` is from before the
+        // work was finished; `undated` is the answer for a finish with no
+        // stored time. The page index's `finished_since` is the same rule.
+        let finished_since = |work_id: &str, heard_at: &str, undated: bool| {
+            finished_at.get(work_id).is_some_and(|finished| {
+                finished.map_or(undated, |finished| finished >= parse_dt(heard_at))
+            })
+        };
         // Oldest first, so the newest of a work's rows settles its place.
         let mut reported = reported;
         reported.sort_by(|a, b| {
@@ -167,14 +182,24 @@ impl LibraryStore {
             if !heard {
                 continue;
             }
+            let heard_at = row.last_listened_at.as_ref().unwrap_or(&row.updated_at);
+            let ended = row.is_finished == 0 && finished_since(&row.work_id, heard_at, true);
             let entry = state.entry(row.work_id).or_default();
             entry.is_started = true;
+            if ended {
+                continue;
+            }
             entry.position = reported_ms(row.current_time_seconds).filter(|_| row.is_finished == 0);
             entry.duration = reported_ms(row.duration_seconds);
         }
         for (work_id, row) in played {
+            let heard_at = row.position_changed_at.as_ref().unwrap_or(&row.updated_at);
+            let ended = row.is_finished == 0 && finished_since(&work_id, heard_at, false);
             let entry = state.entry(work_id).or_default();
             entry.is_started = true;
+            if ended {
+                continue;
+            }
             entry.position =
                 (row.is_finished == 0).then(|| PlaybackMs::from_stored(row.position_ms));
             entry.duration = row.duration_ms.map(PlaybackMs::from_stored);

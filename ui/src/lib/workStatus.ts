@@ -5,7 +5,6 @@
  * @module
  */
 import type { WorkListening, WorkSummary } from "@/lib/api";
-import type { PlaybackProgress } from "@/lib/playback";
 import { formatRemaining } from "@/lib/playerTimeline";
 
 /** What a work's state line says and how it is marked. */
@@ -45,7 +44,7 @@ export function workStatus(
   }
   if (!viewer.personal) return { label: "Acquired", tone: "good" };
   // A book finished once and started again is being listened to.
-  if (listening?.position_ms) {
+  if (listening?.position_ms !== undefined) {
     return {
       label: listening.duration_ms
         ? `${formatRemaining(listening.duration_ms - listening.position_ms, viewer.speed)} left`
@@ -54,26 +53,9 @@ export function workStatus(
     };
   }
   if (listening?.is_finished) return { label: "Finished", tone: "good" };
+  // Another player can report a share of the book with no place in it.
+  if (listening?.is_started) return { label: "Started", tone: "good" };
   return { label: work.media_kinds.includes("audio") ? "Not started" : "Acquired", tone: "good" };
-}
-
-/**
- * The newest progress of each work, for overlaying on rows read before it.
- *
- * @param items - Progress rows, most recent first.
- * @returns Where the listener is, by work id.
- */
-export function listeningByWork(items: readonly PlaybackProgress[]): Map<string, WorkListening> {
-  const byWork = new Map<string, WorkListening>();
-  for (const item of items) {
-    if (!item.work_id || byWork.has(item.work_id)) continue;
-    byWork.set(item.work_id, {
-      is_finished: item.is_finished,
-      ...(item.is_finished ? {} : { position_ms: item.position_ms }),
-      ...(item.duration_ms === null ? {} : { duration_ms: item.duration_ms }),
-    });
-  }
-  return byWork;
 }
 
 /** Names of the formats a work comes in, as a row lists them. */

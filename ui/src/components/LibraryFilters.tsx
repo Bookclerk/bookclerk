@@ -9,7 +9,7 @@ import {
   type WorksFilters,
 } from "@/lib/api";
 import { storeLabel } from "@/lib/catalogTitle";
-import { useLatest, useLoad } from "@/lib/hooks";
+import { useLatest, useLoad, useNewestRead } from "@/lib/hooks";
 import type { LibraryPlace } from "@/lib/libraryMerge";
 import {
   FILTER_LISTS,
@@ -108,16 +108,19 @@ function FacetChoices({
   const [options, setOptions] = useState<FacetOption[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [find, setFind] = useState("");
+  const startRead = useNewestRead();
   const load = useCallback(async () => {
     void reads;
+    const isNewest = startRead();
     try {
       const values = await readFacetValues(fetchFacetValues, facet);
+      if (!isNewest()) return;
       setOptions(values);
       setFailed(false);
     } catch {
-      setFailed(true);
+      if (isNewest()) setFailed(true);
     }
-  }, [facet, reads]);
+  }, [facet, reads, startRead]);
   useLoad(load);
 
   if (options === null) {
@@ -352,7 +355,15 @@ export function FiltersScreen({
       <div className="flex h-full flex-col">
         <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-3">{children}</div>
         <div className="border-t border-ink/15 bg-bar p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-          <Button className="w-full py-2.5" onClick={() => ref.current?.close()}>
+          <Button
+            className="w-full py-2.5"
+            onClick={() => {
+              // The dialog's own `close` event comes a task later; until then
+              // the Filters button would still say it is open.
+              ref.current?.close();
+              close.current();
+            }}
+          >
             {done}
           </Button>
         </div>
