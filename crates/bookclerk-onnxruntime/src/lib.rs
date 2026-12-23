@@ -43,6 +43,13 @@ const DOWNLOAD_ATTEMPTS: u32 = 4;
 /// Time one download attempt may take.
 const DOWNLOAD_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// How many times the finished library is moved into place before the
+/// installation is given up.
+const PLACE_ATTEMPTS: u32 = 5;
+
+/// Pause between two attempts to move the library into place.
+const PLACE_PAUSE: Duration = Duration::from_millis(100);
+
 /// Most bytes of a wheel that are read (the largest pinned one is 28 MB).
 const MAX_WHEEL_BYTES: u64 = 128 * 1024 * 1024;
 
@@ -177,9 +184,59 @@ fn download(url: &str) -> Result<Vec<u8>> {
     }
 }
 
+/// Moves `staging` over `dest` in one step.
+///
+/// Several processes may install the same library at once (each test runs in
+/// a process of its own). On Windows the move is refused while another
+/// process holds `dest` open or has it loaded, so a `dest` that already is
+/// the pinned library counts as success, and any other refusal is tried
+/// again after [`PLACE_PAUSE`], up to [`PLACE_ATTEMPTS`] times.
+///
+/// # Arguments
+///
+/// * `staging` - The complete library, in the same directory as `dest`.
+///   Left behind when another process's copy is accepted.
+/// * `dest` - Where the library belongs.
+/// * `asset` - The pin entry `dest` is compared with.
+///
+/// # Errors
+///
+/// The last refusal, when `dest` never became the pinned library.
+fn place(staging: &Path, dest: &Path, asset: &Asset) -> Result<()> {
+    let mut attempt = 1;
+    loop {
+        // Replaces an existing file on every platform. Removing it first
+        // would leave a moment without the library for a process that has
+        // just checked it.
+        let Err(err) = fs::rename(staging, dest) else {
+            return Ok(());
+        };
+        if is_pinned_library(dest, asset) {
+            return Ok(());
+        }
+        if attempt >= PLACE_ATTEMPTS {
+            return Err(err)
+                .with_context(|| format!("move {} to {}", staging.display(), dest.display()));
+        }
+        std::thread::sleep(PLACE_PAUSE);
+        attempt += 1;
+    }
+}
+
 /// Writes `library` to `dest` through a sibling temporary file, so a
 /// reader never sees half a library.
-fn install(library: &[u8], dest: &Path) -> Result<()> {
+///
+/// # Arguments
+///
+/// * `library` - The library's bytes, already checked against the pin.
+/// * `dest` - Where the library belongs.
+/// * `asset` - The pin entry; a `dest` that already matches it is kept when
+///   it cannot be replaced ([`place`]).
+///
+/// # Errors
+///
+/// When the temporary file cannot be written or moved into place.
+fn install(library: &[u8], dest: &Path, asset: &Asset) -> Result<()> {
     let dir = dest
         .parent()
         .with_context(|| format!("{} has no parent", dest.display()))?;
@@ -200,16 +257,10 @@ fn install(library: &[u8], dest: &Path) -> Result<()> {
             .with_context(|| format!("write {}", staging.display()))?;
         file.sync_all().ok();
         drop(file);
-        // Windows cannot rename over an existing file.
-        if cfg!(windows) && fs::symlink_metadata(dest).is_ok() {
-            fs::remove_file(dest).with_context(|| format!("replace {}", dest.display()))?;
-        }
-        fs::rename(&staging, dest)
-            .with_context(|| format!("move {} to {}", staging.display(), dest.display()))
+        place(&staging, dest, asset)
     })();
-    if written.is_err() {
-        let _ = fs::remove_file(&staging);
-    }
+    // Already gone after a successful move.
+    let _ = fs::remove_file(&staging);
     written
 }
 
@@ -247,7 +298,10 @@ pub fn ensure_onnxruntime(dir: &Path) -> Result<Option<PathBuf>> {
         bail!("the wheel from {} does not match the pin", asset.wheel_url);
     }
     let library = extract_library(&wheel, &asset)?;
-    install(&library, &dest)?;
+    // Another process may have installed it during the download.
+    if !is_pinned_library(&dest, &asset) {
+        install(&library, &dest, &asset)?;
+    }
     Ok(Some(dest))
 }
 
@@ -350,10 +404,67 @@ mod tests {
         let dest = dir.path().join(LIBRARY_FILE_NAME);
         let asset = asset_for("m", b"pinned");
         assert!(!is_pinned_library(&dest, &asset));
-        install(b"pinned", &dest).unwrap();
+        install(b"pinned", &dest, &asset).unwrap();
         assert!(is_pinned_library(&dest, &asset));
-        install(b"pinnee", &dest).unwrap();
+        install(b"pinnee", &dest, &asset).unwrap();
         assert!(!is_pinned_library(&dest, &asset));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_refused_move_accepts_only_the_pinned_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join(LIBRARY_FILE_NAME);
+        let asset = asset_for("m", b"pinned");
+        // A staging file that is not there makes every move fail, as an
+        // open or loaded destination does on Windows.
+        let staging = dir.path().join("absent");
+        assert!(place(&staging, &dest, &asset).is_err());
+        fs::write(&dest, b"other!").unwrap();
+        assert!(place(&staging, &dest, &asset).is_err());
+        assert_eq!(fs::read(&dest).unwrap(), b"other!");
+        fs::write(&dest, b"pinned").unwrap();
+        place(&staging, &dest, &asset).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"pinned");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_library_another_process_holds_open_is_accepted() {
+        use std::os::windows::fs::OpenOptionsExt;
+        /// `FILE_SHARE_READ`: others may read the file, not replace it, as
+        /// while a library is loaded.
+        const SHARE_READ: u32 = 1;
+
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join(LIBRARY_FILE_NAME);
+        let asset = asset_for("m", b"pinned");
+        fs::write(&dest, b"pinned").unwrap();
+        let held = OpenOptions::new()
+            .read(true)
+            .share_mode(SHARE_READ)
+            .open(&dest)
+            .unwrap();
+        install(b"pinned", &dest, &asset).unwrap();
+        drop(held);
+        assert!(is_pinned_library(&dest, &asset));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn many_installs_at_once_all_succeed() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join(LIBRARY_FILE_NAME);
+        let library = vec![7u8; 1 << 20];
+        let asset = asset_for("m", &library);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    install(&library, &dest, &asset).unwrap();
+                    assert!(is_pinned_library(&dest, &asset));
+                });
+            }
+        });
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
