@@ -3,8 +3,8 @@
 //! (`docs/adr/untrusted-input-fuzzing.md`).
 //!
 //! The input is one `POST /sockets/<op>` call a workerd isolate sends on the
-//! granted reverse channel: the first byte picks the operation (`0` to `4`
-//! name `connect`, `send`, `close`, `attachment` and `list`; anything else is
+//! granted reverse channel: the first byte picks the operation (`0` to `5`
+//! name `connect`, `send`, `close`, `attachment`, `list` and `heartbeat`; anything else is
 //! an operation the route does not serve) and the rest is the JSON body.
 //! [`parse_socket_call`] must:
 //!
@@ -16,8 +16,9 @@
 //! - accept only calls inside the restated ABI rules: socket ids of 1 to 64
 //!   bytes from `[A-Za-z0-9_-]`, frames up to `MAX_SOCKET_FRAME_BYTES`,
 //!   attachments up to `MAX_SOCKET_ATTACHMENT_BYTES`, close codes a peer may
-//!   send with reasons up to 123 bytes, and connect requests the broker
-//!   would dial (the `socket_request` oracle's independent restatement of
+//!   send with reasons up to 123 bytes, heartbeats inside the
+//!   `socket_request` oracle's restated bounds, and connect requests the
+//!   broker would dial (the `socket_request` oracle's independent restatement of
 //!   `validate_socket_connect`);
 //! - parse what it accepts the same way again after the call is written back
 //!   out in the route's JSON form.
@@ -27,8 +28,8 @@ use bookclerk_plugin_abi::{
     PluginErrorCode, SocketFrame, MAX_SOCKET_ATTACHMENT_BYTES, MAX_SOCKET_FRAME_BYTES,
 };
 use bookclerk_workerd::granted_sockets::{
-    parse_socket_call, RouteAttachment, RouteAutoResponse, RouteClose, RouteConnect, RouteList,
-    RouteSend, SocketCall, SOCKET_ROUTE_OPS,
+    parse_socket_call, RouteAttachment, RouteAutoResponse, RouteClose, RouteConnect,
+    RouteHeartbeat, RouteList, RouteSend, SocketCall, SOCKET_ROUTE_OPS,
 };
 
 /// The connect rules, restated independently of `validate_socket_connect` in
@@ -52,6 +53,7 @@ fn allowed_fields(op: &str) -> &'static [&'static str] {
         "send" => &["socket", "frame"],
         "close" => &["socket", "code", "reason"],
         "attachment" => &["socket", "attachment"],
+        "heartbeat" => &["socket", "intervalMs", "frame", "acks", "requests"],
         _ => &[],
     }
 }
@@ -113,6 +115,13 @@ fn route_body(call: &SocketCall) -> Vec<u8> {
             attachment: attachment.clone(),
         }),
         SocketCall::List => serde_json::to_vec(&RouteList {}),
+        SocketCall::SetHeartbeat { socket, heartbeat } => serde_json::to_vec(&RouteHeartbeat {
+            socket: socket.clone(),
+            interval_ms: heartbeat.interval_ms,
+            frame: Some(heartbeat.frame.clone().into()),
+            acks: heartbeat.acks.iter().cloned().map(Into::into).collect(),
+            requests: heartbeat.requests.iter().cloned().map(Into::into).collect(),
+        }),
     };
     match encoded {
         Ok(bytes) => bytes,
@@ -201,6 +210,14 @@ pub fn check(data: &[u8]) {
             );
         }
         SocketCall::List => assert_eq!(op, "list"),
+        SocketCall::SetHeartbeat { socket, heartbeat } => {
+            assert!(id_ok(socket), "heartbeat id");
+            assert!(
+                bookclerk_plugin_abi::sockets::check_socket_heartbeat(heartbeat).is_ok(),
+                "heartbeat outside the rules"
+            );
+            socket_request::check_heartbeat(heartbeat);
+        }
     }
     let again = parse_socket_call(op, &route_body(&call));
     assert_eq!(again.ok(), Some(call), "{op}: round trip");

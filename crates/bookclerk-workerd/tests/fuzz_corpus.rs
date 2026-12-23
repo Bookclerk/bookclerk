@@ -320,6 +320,40 @@ impl BrokerScript {
         self.0.extend([7, slot, code[0], code[1], reason_len]);
         self
     }
+
+    /// Op 8: `every` picks the interval, `label` the frame, `checked`
+    /// whether acknowledgements count.
+    fn heartbeat(mut self, slot: u8, every: u8, draw: u16, label: u8, checked: bool) -> Self {
+        let draw = draw.to_le_bytes();
+        self.0
+            .extend([8, slot, every, draw[0], draw[1], label, u8::from(checked)]);
+        self
+    }
+
+    /// Op 9: `ms` milliseconds pass, then the beat is taken.
+    fn advance(mut self, slot: u8, ms: u16, reading: bool) -> Self {
+        let ms = ms.to_le_bytes();
+        self.0.extend([9, slot, ms[0], ms[1], u8::from(reading)]);
+        self
+    }
+
+    /// Op 10.
+    fn missed_reading(mut self, slot: u8) -> Self {
+        self.0.extend([10, slot]);
+        self
+    }
+
+    /// Op 3 with the heartbeat's acknowledgement.
+    fn ack(mut self, slot: u8) -> Self {
+        self.0.extend([3, slot, 254, 0, 0, 0]);
+        self
+    }
+
+    /// Op 3 with the server asking for a beat.
+    fn ask(mut self, slot: u8) -> Self {
+        self.0.extend([3, slot, 252, 0, 0, 0]);
+        self
+    }
 }
 
 /// Seeds for `socket_broker`. Refresh with `UPDATE_FUZZ_SEEDS=1`.
@@ -394,6 +428,51 @@ fn socket_broker_seeds_are_current() {
                 .attach(0, 2049, 0)
                 .attach(0, 2048, 9)
                 .closed(0, 1001, 5)
+                .0,
+        ),
+        (
+            "timed_heartbeat.bin",
+            BrokerScript::default()
+                .reserve(0, &[], 1)
+                .heartbeat(0, 1, 0, 1, true)
+                .establish(0, false)
+                .heartbeat(0, 3, 0, 1, true)
+                .heartbeat(0, 1, 500, 1, true)
+                .advance(0, 499, true)
+                .advance(0, 1, true)
+                .ack(0)
+                .heartbeat(0, 1, 0, 2, true)
+                .ask(0)
+                .advance(0, 1000, true)
+                .ack(0)
+                .heartbeat(0, 0, 0, 0, false)
+                .advance(0, 5000, true)
+                .ack(0)
+                .0,
+        ),
+        (
+            "timed_heartbeat_lost.bin",
+            BrokerScript::default()
+                .reserve(0, &[], 1)
+                .establish(0, false)
+                .heartbeat(0, 1, 0, 1, true)
+                .advance(0, 0, true)
+                .advance(0, 1000, true)
+                .advance(0, 1000, true)
+                .0,
+        ),
+        (
+            "timed_heartbeat_not_judged.bin",
+            BrokerScript::default()
+                .reserve(0, &[], 1)
+                .establish(0, false)
+                .heartbeat(0, 1, 0, 1, true)
+                .advance(0, 0, true)
+                .missed_reading(0)
+                .advance(0, 1000, true)
+                .advance(0, 1000, false)
+                .advance(0, 60_000, true)
+                .advance(0, 1000, true)
                 .0,
         ),
     ];
@@ -520,6 +599,24 @@ fn socket_route_seeds_are_current() {
         ("list.bin", route_seed(4, "{}")),
         ("list_not_object.bin", route_seed(4, "[]")),
         ("unknown_op.bin", route_seed(9, "{}")),
+        (
+            "heartbeat.bin",
+            route_seed(
+                5,
+                r#"{"socket":"g1_abc","intervalMs":30000,"frame":{"text":"{\"type\":\"ping\",\"seq\":7}"},"acks":[{"json":"{\"type\":\"pong\"}"}],"requests":[{"exact":{"text":"ping?"}}]}"#,
+            ),
+        ),
+        (
+            "heartbeat_stop.bin",
+            route_seed(5, r#"{"socket":"g1_abc","intervalMs":0}"#),
+        ),
+        (
+            "heartbeat_two_matchers.bin",
+            route_seed(
+                5,
+                r#"{"socket":"g1_abc","intervalMs":1000,"frame":{"text":"a"},"acks":[{"json":"{}","exact":{"text":"a"}}]}"#,
+            ),
+        ),
     ];
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/socket_route");
     if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
@@ -859,6 +956,7 @@ fn request_seed(mode: u8, secret: &[u8], body: &[u8], headers: &[(&str, &[u8])])
 #[test]
 fn webhook_request_seeds_are_current() {
     let json: &[(&str, &[u8])] = &[("Content-Type", b"application/json")];
+    let stamp: &[(&str, &[u8])] = &[("X-Timestamp", b"1700000000")];
     let seeds: Vec<(&str, Vec<u8>)> = vec![
         (
             "unsigned.bin",
@@ -902,6 +1000,57 @@ fn webhook_request_seeds_are_current() {
         (
             "long_key.bin",
             request_seed(3 | 4, &[b'k'; 100], b"{}", json),
+        ),
+        (
+            "ed25519_body_only.bin",
+            request_seed(8 | 4, b"seed", b"{}", json),
+        ),
+        (
+            "ed25519_timestamped.bin",
+            request_seed(8 | 4 | 2, b"seed", b"{\"a\":1}", stamp),
+        ),
+        (
+            "ed25519_base64_prefixed.bin",
+            request_seed(16 | 8 | 4 | 2 | 1, b"seed", b"{}", stamp),
+        ),
+        (
+            "ed25519_stale.bin",
+            request_seed(8 | 4 | 2, b"seed", b"{}", &[("X-Timestamp", b"1699999699")]),
+        ),
+        (
+            "ed25519_timestamp_not_digits.bin",
+            request_seed(
+                8 | 4 | 2,
+                b"seed",
+                b"{}",
+                &[("X-Timestamp", b"+1700000000")],
+            ),
+        ),
+        (
+            "ed25519_no_timestamp.bin",
+            request_seed(8 | 4 | 2, b"seed", b"{}", json),
+        ),
+        (
+            "ed25519_wrong_signature.bin",
+            request_seed(
+                8,
+                b"seed",
+                b"{}",
+                &[("x-signature", "0".repeat(128).as_bytes())],
+            ),
+        ),
+        (
+            "ed25519_small_order_key.bin",
+            request_seed(
+                32 | 8,
+                format!("01{}", "0".repeat(62)).as_bytes(),
+                b"{}",
+                &[("x-signature", format!("01{}", "0".repeat(126)).as_bytes())],
+            ),
+        ),
+        (
+            "ed25519_malformed_key.bin",
+            request_seed(32 | 8 | 4, b"not a key", b"{}", json),
         ),
     ];
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/webhook_request");

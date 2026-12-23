@@ -185,12 +185,14 @@ A plugin that declares `[sockets]` (see
 [Pushed sockets](../../abi.md#pushed-sockets-sockets)) receives `Sockets`
 on `Bindings::sockets` in `open` and may return a `SocketHandler` on
 `Entrypoints::socket_handler`. The host holds each connection, answers the
-declared heartbeats and calls the handler once per message, so the plugin
+declared requests, sends a declared heartbeat and calls the handler once per message, so the plugin
 process may sleep in between. The `sockets` module wraps one socket id
-in `HostWebSocket` (`send_text`, `close`, `serialize_attachment`,
+in `HostWebSocket` (`send_text`, `close`, `set_heartbeat`, `serialize_attachment`,
 `deserialize_attachment`), the same surface the TypeScript and Python
-SDKs give their handlers, and `text_heartbeat("2", "3")` builds a
-heartbeat pair. Attachments are JSON of at most 2 KiB, so a socket reads
+SDKs give their handlers, and `text_heartbeat("2", "3")` builds an
+automatic reply. `set_heartbeat` takes a `SocketHeartbeat` the host sends
+on a timer, with `json_match` for the acknowledgements it expects.
+Attachments are JSON of at most 2 KiB, so a socket reads
 the same from every SDK. `SocketHandler::message` returns a `SocketMessageOk`; a remote
 library sets `poll_events` when a message announced a new user, and the
 host calls `poll_events` right away instead of at its next scheduled
@@ -205,7 +207,10 @@ A plugin that declares `[[webhooks]]` (see
 `Webhooks` on `Bindings::webhooks` in `open` (`url`, `pull` and `ack`,
 with `WebhookPullRequest` and `WebhookAckRequest`), and may return a
 `WebhookHandler` on `Entrypoints::webhook_handler`, whose `delivered` the
-host calls on a running guest once a request is stored. The SDK re-exports
+host calls on a running guest once a request is stored. For a row with
+`respond = true` the host starts a sleeping guest and calls the handler's
+`respond` with a `WebhookRequest`; the `WebhookResponse` it returns goes to
+the sender (see [Answering a webhook](../../abi.md#answering-a-webhook)). The SDK re-exports
 these types and the `MAX_WEBHOOK_PULL_BATCH` and
 `MAX_WEBHOOK_VISIBILITY_MS` limits. `bookclerk_plugin_abi::webhooks` has the checks the host applies, so a
 plugin can validate a pull before sending it.

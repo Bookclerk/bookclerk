@@ -406,6 +406,8 @@ const INTEGER_FIELDS: ReadonlyArray<readonly [ReadonlyArray<string>, IntegerType
     ["webhooks.*.max_body_bytes", "u32"],
     ["webhooks.*.rate_per_minute", "u32"],
     ["webhooks.*.retention_secs", "u32"],
+    ["webhooks.*.response_timeout_ms", "u32"],
+    ["webhooks.*.signature.timestamp_tolerance_secs", "u32"],
     ["acquire.downloads_per_day", "i64"],
     ["acquire.min_gap_seconds", "i64"],
     ["acquire.cooldown_seconds", "i64"],

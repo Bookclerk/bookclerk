@@ -10,7 +10,7 @@ import { RecoveryCopySetupStep } from "./RecoveryCopy";
 
 /**
  * The step inside the first-run frame, as the window shows it after
- * "Start a library on this computer", with a key that needs a copy.
+ * "Start a new library", with a key that needs a copy.
  */
 function SetupStep() {
   return (

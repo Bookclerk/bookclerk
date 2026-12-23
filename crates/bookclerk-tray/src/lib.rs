@@ -20,12 +20,15 @@ mod linux_tray;
 #[cfg(target_os = "linux")]
 pub mod menu;
 #[cfg(target_os = "linux")]
-mod sni;
+pub mod sni;
 
 #[cfg(any(windows, target_os = "macos"))]
 mod native_tray;
 
 pub use client::{SharedTrayConfig, TrayConfig};
+#[cfg(target_os = "linux")]
+pub use icon::tray_icon;
+pub use icon::{icon_rgba, IconRgba};
 
 /// Run the tray on the current thread until the user chooses Quit tray.
 ///

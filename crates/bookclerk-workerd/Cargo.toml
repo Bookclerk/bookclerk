@@ -40,6 +40,8 @@ capnp-rpc.workspace = true
 flate2 = "1"
 base64.workspace = true
 hex.workspace = true
+# Webhook signatures; the version `bookclerk-node-proto` pins.
+ed25519-dalek = { version = "3.0", default-features = false, features = ["zeroize"] }
 hmac.workspace = true
 rand.workspace = true
 serde.workspace = true
@@ -66,6 +68,8 @@ libc = "0.2"
 [dev-dependencies]
 bookclerk-plugin-abi = { workspace = true, features = ["host"] }
 chrono.workspace = true
+# The webhook_request oracle checks Ed25519 against a second implementation.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 bookclerk-sandbox.workspace = true
 # The egress_relay_head oracle checks heads against an independent parser.
 httparse = "1"

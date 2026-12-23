@@ -62,6 +62,15 @@ and a book whose store does not give its language can still appear.
 Until you have a few books or listens of your own, your household's library
 shapes your rows too.
 
+Discover also learns whether you like **dramatized** editions: full-cast
+productions sold beside the plain narration of the same book. If you
+rarely buy or play them, they rank lower and stay off the genre, store and
+**Similar to your books and wishes** rows. If you do, they rank like any other book. Either way, **Finish
+these series** never offers a dramatized edition of a series you own
+mostly as narrated books, and no row offers a dramatized edition of a
+book you already have. A dramatized edition you wish for still shows on
+your wishlist.
+
 If your household uses Audiobookshelf, Bookclerk can also learn from what
 you listen to there.
 

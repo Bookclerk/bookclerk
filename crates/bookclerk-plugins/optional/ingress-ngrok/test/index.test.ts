@@ -220,6 +220,7 @@ function world(partial: Partial<Behaviour> = {}, refuse = false): World {
         return Promise.resolve();
       },
       serializeAttachment: () => Promise.resolve(),
+      setHeartbeat: () => Promise.resolve(),
       deserializeAttachment: () => attachment,
     };
     return ws;
@@ -251,6 +252,7 @@ function world(partial: Partial<Behaviour> = {}, refuse = false): World {
         return Promise.resolve();
       },
       serializeAttachment: () => Promise.resolve(),
+      setHeartbeat: () => Promise.resolve(),
       deserializeAttachment: () => attachment,
     };
     return ws;

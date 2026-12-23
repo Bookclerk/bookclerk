@@ -207,6 +207,18 @@ impl Guest for FakeGuest {
     async fn stop_guest(&self) -> std::result::Result<(), String> {
         Integration::stop(self).await.map_err(|err| err.to_string())
     }
+
+    async fn respond_webhook(
+        &self,
+        request: bookclerk_plugin_abi::WebhookRequest,
+    ) -> crate::Result<bookclerk_plugin_abi::WebhookResponse> {
+        self.delivered.fetch_add(1, Ordering::SeqCst);
+        Ok(bookclerk_plugin_abi::WebhookResponse {
+            status: 200,
+            content_type: Some("application/json".into()),
+            body: request.body,
+        })
+    }
 }
 
 /// Starter double that hands out fresh [`FakeGuest`]s and remembers them.
@@ -417,6 +429,30 @@ async fn a_socket_message_wakes_a_sleeping_guest() {
     assert_eq!(proxy.wakes(), 1);
     let guests = started.lock().expect("started").clone();
     assert_eq!(guests[0].delivered.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_webhook_request_wakes_a_sleeping_guest_for_its_answer() {
+    let (proxy, first, started) = proxy(Duration::from_millis(20), Duration::ZERO, None);
+    wait_asleep(&proxy, &first).await;
+    let request = bookclerk_plugin_abi::WebhookRequest {
+        name: "calls".into(),
+        body: br#"{"kind":"ping"}"#.to_vec(),
+        ..bookclerk_plugin_abi::WebhookRequest::default()
+    };
+    let response = OnDemandStatus::respond_webhook(proxy.as_ref(), request.clone())
+        .await
+        .expect("answered");
+    assert_eq!(response.status, 200);
+    assert_eq!(response.body, request.body);
+    assert_eq!(proxy.wakes(), 1);
+    let guests = started.lock().expect("started").clone();
+    assert_eq!(guests[0].delivered.load(Ordering::SeqCst), 1);
+    proxy.retire().await;
+    let err = OnDemandStatus::respond_webhook(proxy.as_ref(), request)
+        .await
+        .expect_err("a stopped instance answers nothing");
+    assert!(err.to_string().contains("was stopped"), "{err}");
 }
 
 #[tokio::test]

@@ -13,15 +13,16 @@ use super::{empty_reply, from_capnp, read_error, text_of, write_error};
 use crate::generated::RoundTripFailure;
 use crate::generated::{
     read_socket_closed, read_socket_connect_reply, read_socket_connect_request, read_socket_frame,
-    read_socket_list_reply, read_socket_message, read_socket_message_reply, write_socket_closed,
-    write_socket_connect_reply, write_socket_connect_request, write_socket_frame,
-    write_socket_list_reply, write_socket_message, write_socket_message_reply, SocketClosed,
-    SocketConnectRequest, SocketFrame, SocketInfo, SocketList, SocketMessage, SocketMessageOk,
+    read_socket_heartbeat, read_socket_list_reply, read_socket_message, read_socket_message_reply,
+    write_socket_closed, write_socket_connect_reply, write_socket_connect_request,
+    write_socket_frame, write_socket_heartbeat, write_socket_list_reply, write_socket_message,
+    write_socket_message_reply, SocketClosed, SocketConnectRequest, SocketFrame, SocketHeartbeat,
+    SocketInfo, SocketList, SocketMessage, SocketMessageOk,
 };
 use crate::plugin_capnp::{socket_handler as socket_handler_capnp, sockets as sockets_capnp};
 use crate::sockets::{
-    check_socket_attachment, check_socket_close, check_socket_frame, check_socket_id,
-    validate_socket_connect,
+    check_socket_attachment, check_socket_close, check_socket_frame, check_socket_heartbeat,
+    check_socket_id, validate_socket_connect,
 };
 use crate::{PluginError, Result, SocketHandler, Sockets};
 
@@ -146,6 +147,23 @@ impl sockets_capnp::Server for SocketsServer {
             .map(|sockets| SocketList { sockets });
         write_socket_list_reply(results.get().init_result(), &outcome)
     }
+
+    async fn set_heartbeat(
+        self: Rc<Self>,
+        params: sockets_capnp::SetHeartbeatParams,
+        mut results: sockets_capnp::SetHeartbeatResults,
+    ) -> capnp::Result<()> {
+        let p = params.get()?;
+        let socket = text_of(p.get_socket()?);
+        let heartbeat = read_socket_heartbeat(p.get_heartbeat()?)?;
+        let outcome =
+            match check_socket_id(&socket).and_then(|()| check_socket_heartbeat(&heartbeat)) {
+                Ok(()) => self.inner.set_heartbeat(socket, heartbeat).await,
+                Err(err) => Err(err),
+            };
+        write_unit(results.get().init_result(), outcome);
+        Ok(())
+    }
 }
 
 /// Guest-side client for the host [`Sockets`] binding.
@@ -219,6 +237,19 @@ impl Sockets for SocketsClient {
         read_socket_list_reply(reply_result!(reply))
             .map_err(from_capnp)?
             .map(|list| list.sockets)
+    }
+
+    async fn set_heartbeat(&self, socket: String, heartbeat: SocketHeartbeat) -> Result<()> {
+        check_socket_id(&socket)?;
+        check_socket_heartbeat(&heartbeat)?;
+        let mut req = self.client.set_heartbeat_request();
+        {
+            let mut p = req.get();
+            p.set_socket(&socket);
+            write_socket_heartbeat(p.init_heartbeat(), &heartbeat).map_err(from_capnp)?;
+        }
+        let reply = req.send().promise.await.map_err(from_capnp)?;
+        read_unit(reply_result!(reply))
     }
 }
 
@@ -299,6 +330,9 @@ pub enum SocketCodec {
     /// `SocketMessage`, which a guest decodes from the host (and the host
     /// decodes from the broker before delivery).
     Message,
+    /// `SocketHeartbeat`, which the host decodes from a guest and the broker
+    /// from the host.
+    Heartbeat,
 }
 
 /// A value [`roundtrip_socket_message`] decoded.
@@ -308,10 +342,12 @@ pub enum SocketWireMessage {
     ConnectRequest(SocketConnectRequest),
     /// A decoded `SocketMessage`.
     Message(SocketMessage),
+    /// A decoded `SocketHeartbeat`.
+    Heartbeat(SocketHeartbeat),
 }
 
-/// Decodes one unpacked single-segment `SocketConnectRequest` or
-/// `SocketMessage` with the codec the RPC server and client use, then checks
+/// Decodes one unpacked single-segment `SocketConnectRequest`,
+/// `SocketMessage` or `SocketHeartbeat` with the codec the RPC server and client use, then checks
 /// `read(write(v)) == v`. The `socket_request` fuzz target and its replay
 /// test drive this, so they reach the same decoder a peer's bytes do; the
 /// caller then applies [`crate::sockets`] checks to the value.
@@ -377,6 +413,23 @@ pub fn roundtrip_socket_message(
                 ));
             }
             Ok(SocketWireMessage::Message(first))
+        }
+        SocketCodec::Heartbeat => {
+            let first = read_socket_heartbeat(reader.get_root()?)?;
+            write_socket_heartbeat(message.init_root(), &first)
+                .map_err(|err| codec_failure("re-encode", &err))?;
+            let again = read_socket_heartbeat(
+                message
+                    .get_root_as_reader()
+                    .map_err(|err| codec_failure("re-read", &err))?,
+            )
+            .map_err(|err| codec_failure("re-decode", &err))?;
+            if first != again {
+                return Err(RoundTripFailure::Codec(
+                    "round trip changed the decoded SocketHeartbeat".to_string(),
+                ));
+            }
+            Ok(SocketWireMessage::Heartbeat(first))
         }
     }
 }

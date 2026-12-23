@@ -54,7 +54,7 @@ fuzz_target!(|data: &[u8]| {
     let Some((selector, bytes)) = abi_decode_selector::split(data) else {
         return;
     };
-    let total = HAND_WRITTEN + u16::from(READ_ANY_COUNT);
+    let total = HAND_WRITTEN + READ_ANY_COUNT;
     match selector % (total + TRAILING) {
         0 => {
             let _ = decode_execute_request_bytes(bytes);
@@ -122,7 +122,7 @@ fuzz_target!(|data: &[u8]| {
         },
         trailing if trailing > total + 3 => commit_reply::check(bytes),
         generated => {
-            let table = u8::try_from(generated - HAND_WRITTEN).expect("below READ_ANY_COUNT");
+            let table = generated - HAND_WRITTEN;
             let _ = read_any_message(table, bytes);
         }
     }

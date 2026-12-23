@@ -15,6 +15,7 @@ use bookclerk_source::SourceRegistry;
 use crate::listening::ListeningSignal;
 
 use crate::candidates::{gather_storefront_candidates, select_taste_seeds, CandidateFetchOptions};
+use crate::dramatised::HeldDramatisations;
 use crate::embed::{
     bytes_to_vector, cosine, embed_text, is_stand_in, text_hash, text_vectors, EmbedFields,
     VectorSource,
@@ -132,6 +133,19 @@ pub struct Recommendation {
     /// Kept only while a feed is built, not stored or served.
     #[serde(skip)]
     pub off_taste: bool,
+    /// Whether the card is a dramatisation and the subject passes those
+    /// over. It then stays off every shelf an [`Self::off_taste`] card
+    /// stays off, and off the "Because you like" genre shelves and
+    /// "Similar to your books and wishes".
+    /// Kept only while a feed is built, not stored or served.
+    #[serde(skip)]
+    pub passed_over: bool,
+    /// Whether the card is a dramatisation that gives the work's card to a
+    /// narration whatever their scores: the subject passes dramatisations
+    /// over, or holds the card's series as narrated.
+    /// Kept only while a feed is built, not stored or served.
+    #[serde(skip)]
+    pub yields: bool,
     /// How close the card is by meaning to each of the subject's wished
     /// works the ranking was given: `(work id, cosine)`, in the order of
     /// those wishes, for the wishes whose work and the card's text both
@@ -452,6 +466,11 @@ pub fn combine_wishlist_score(taste_score: f64, wish_count: i64) -> f64 {
 pub(crate) struct SeriesAffinity {
     /// Owned titles in this series (any acquire status).
     pub(crate) owned_count: usize,
+    /// Owned titles in this series held as a dramatisation.
+    dramatised_count: usize,
+    /// Owned titles in this series held as another recording; a title may
+    /// be held as both.
+    narrated_count: usize,
     /// Owned titles in this series marked finished.
     finished_count: usize,
     /// Owned books in this series that have listening activity.
@@ -885,10 +904,14 @@ pub(crate) async fn rank_candidates(
             similar = None;
             share = Some(0.0);
         }
+        let continues = c
+            .series
+            .as_deref()
+            .is_none_or(|series| !c.is_dramatised || profile.goes_on_dramatised(series));
         let (mut score, mut reasons, mut categories) = score_work_against_taste(
             c.authors.as_deref(),
             c.narrators.as_deref(),
-            c.series.as_deref(),
+            c.series.as_deref().filter(|_| continues),
             c.series_index.as_deref(),
             &profile,
             similar,
@@ -916,20 +939,42 @@ pub(crate) async fn rank_candidates(
             score += 2.0;
             push_shelf_category(&mut categories, "follows");
         }
+        // A dramatisation counts as much as the taste takes to them, but
+        // for one of a series held dramatised, or of a series or person
+        // the subject follows. Only the latter is on the general shelves
+        // of someone who passes dramatisations over.
+        let weighed = c.is_dramatised
+            && !categories
+                .iter()
+                .any(|kind| kind == "finish_series" || kind == "follows");
+        let liking = if weighed {
+            profile.dramatisations.weight()
+        } else {
+            1.0
+        };
         let off_taste = settled
             && (off_taste(&c, &categories, share)
                 || (childrens && !follows_writer_or_series(&c.origin)));
+        let passed_over = c.is_dramatised
+            && profile.dramatisations.avoided()
+            && !categories.iter().any(|kind| kind == "follows");
         if c.starter_genre.is_some() {
             push_shelf_category(&mut categories, "starter_genre");
         }
         push_shelf_category(&mut categories, "from_store");
 
         let mut rec = listed_card(c, &opts.region);
-        rec.taste_points = similar.map_or(0.0, |similar| similar.score);
+        rec.taste_points = similar.map_or(0.0, |similar| similar.score) * f64::from(liking);
         rec.taste_axis = similar.and_then(|similar| similar.axis);
         rec.off_taste = off_taste;
+        rec.passed_over = passed_over;
+        rec.yields = passed_over || !continues;
         rec.wish_fits = similarity.wish_fits_of(text);
-        rec.score = score;
+        // A fit below zero is no liking to scale down: scaled, it would rise.
+        for (_, fit) in &mut rec.wish_fits {
+            *fit = fit.min(*fit * liking);
+        }
+        rec.score = score * f64::from(liking);
         rec.reasons = reasons;
         rec.categories = categories;
         rec.work_key = recommendation_map_key(&rec);
@@ -1057,6 +1102,8 @@ pub(crate) struct TasteScores {
     pub(crate) liked_categories: HashMap<String, f64>,
     /// Lowercased series name → ownership and listening affinity.
     pub(crate) series_affinity: HashMap<String, SeriesAffinity>,
+    /// How many of the taste's books are dramatisations.
+    pub(crate) dramatisations: HeldDramatisations,
     /// The share of the taste's books, by weight, that are for children
     /// alone, 0 to 1; `None` when no book's genres are known.
     pub(crate) childrens_share: Option<f64>,
@@ -1077,6 +1124,8 @@ struct TasteProfile {
     childrens_share: Option<f64>,
     /// Lowercased series name → ownership and listening affinity.
     series_affinity: HashMap<String, SeriesAffinity>,
+    /// How many of the taste's books are dramatisations.
+    dramatisations: HeldDramatisations,
     /// Mean embedding of seed works when embeddings are available.
     seed_centroid: Option<Vec<f32>>,
     /// The taste's stored profile, when it has axes and this ranking can
@@ -1109,9 +1158,25 @@ impl TasteProfile {
             liked_categories: scores.liked_categories,
             childrens_share: scores.childrens_share,
             series_affinity: scores.series_affinity,
+            dramatisations: scores.dramatisations,
             seed_centroid,
             semantic,
         })
+    }
+
+    /// Whether a dramatisation of a book of `series` would go on with it:
+    /// not when more of the held books of the series are narrations than
+    /// dramatisations, and for a taste that passes dramatisations over not
+    /// when any is a narration. Someone who listens to a series as narrated
+    /// does not finish it with a dramatised volume.
+    fn goes_on_dramatised(&self, series: &str) -> bool {
+        self.series_affinity
+            .get(&series.trim().to_lowercase())
+            .is_none_or(|affinity| {
+                affinity.narrated_count == 0
+                    || (affinity.dramatised_count >= affinity.narrated_count
+                        && !self.dramatisations.avoided())
+            })
     }
 
     /// Whether the taste's axes hold enough works to say what the taste
@@ -1261,8 +1326,19 @@ pub(crate) fn build_taste_scores(
     let (mut labelled, mut childrens) = (0.0_f64, 0.0_f64);
     let mut seed_work_ids: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut listening_engagement_by_uuid: HashMap<String, f64> = HashMap::new();
+    let mut dramatisations = HeldDramatisations::default();
+    let listens = strongest_listens(listening, weights);
+    let listened: HashSet<&str> = listens
+        .iter()
+        .filter_map(|(row, _)| row.work_id.as_deref())
+        .collect();
 
     for book in books {
+        dramatisations.count(
+            book,
+            listened.contains(book.work_id.as_str()),
+            taste_multiplier(weights, book),
+        );
         let weight = book_taste_weight(book, weights);
         if weight <= 0.0 {
             continue;
@@ -1274,7 +1350,7 @@ pub(crate) fn build_taste_scores(
             }
         }
         if let Some(narrators) = &book.narrators {
-            for n in split_tokens_display(narrators) {
+            for n in named_narrators(narrators) {
                 *liked_narrators.entry(person_key(&n)).or_default() += weight;
             }
         }
@@ -1293,7 +1369,7 @@ pub(crate) fn build_taste_scores(
         }
     }
 
-    for (row, weight) in strongest_listens(listening, weights) {
+    for (row, weight) in listens {
         if let Some(wid) = &row.work_id {
             seed_work_ids.insert(wid.clone());
             listening_engagement_by_uuid.insert(wid.clone(), weight);
@@ -1312,6 +1388,7 @@ pub(crate) fn build_taste_scores(
         liked_categories,
         childrens_share: (labelled > 0.0).then(|| childrens / labelled),
         series_affinity,
+        dramatisations,
         seed_work_ids,
     }
 }
@@ -1924,21 +2001,44 @@ pub(crate) async fn retain_unowned_works(
                 library.work_for(&query).await?
             }
         };
-        placed.push((c, work_id));
+        // A dramatisation marked in square brackets is a work of its own to
+        // the resolver, so the book it adapts is looked up by its title.
+        let adapted = match bookclerk_resolve::labels::strip_dramatisation_note(&c.title) {
+            Some(title) => {
+                let query = bookclerk_library::TitleQuery {
+                    title,
+                    authors: c.authors.as_deref(),
+                    asin: None,
+                    isbn: None,
+                    series: c.series.as_deref(),
+                    series_index: c.series_index.as_deref(),
+                };
+                library.work_for(&query).await?
+            }
+            None => None,
+        };
+        placed.push((c, work_id, adapted));
     }
     // Which of those works the library holds, in one chunked read rather
     // than one per work: a page of candidates is a few hundred works.
     let works: Vec<String> = placed
         .iter()
-        .filter_map(|(_, work_id)| work_id.clone())
+        .flat_map(|(_, work_id, adapted)| [work_id, adapted])
+        .flatten()
+        .cloned()
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
     let held = library.held_works(&works).await?;
     Ok(placed
         .into_iter()
-        .filter(|(_, work_id)| work_id.as_ref().is_none_or(|w| !held.contains(w)))
-        .map(|(mut c, work_id)| {
+        .filter(|(_, work_id, adapted)| {
+            ![work_id, adapted]
+                .into_iter()
+                .flatten()
+                .any(|work| held.contains(work))
+        })
+        .map(|(mut c, work_id, _)| {
             // A live hit keeps the work it resolved to, so the ranking
             // makes one card per work without comparing titles.
             c.work_id = work_id;
@@ -2160,11 +2260,13 @@ fn card_relation(a: &Recommendation, b: &Recommendation) -> CardRelation {
 
 /// Whether `challenger` should own a card instead of `holder`: a wish
 /// always owns its work's card (it names the edition someone asked for);
-/// between two store cards, the higher score does.
+/// between two store cards, one that does not yield does
+/// ([`Recommendation::yields`]), then the higher score.
 fn takes_card_from(challenger: &Recommendation, holder: &Recommendation) -> bool {
     match (challenger.from_request, holder.from_request) {
         (true, false) => true,
         (false, true) => false,
+        _ if challenger.yields != holder.yields => holder.yields,
         _ => challenger.score > holder.score,
     }
 }
@@ -2264,6 +2366,8 @@ fn fold_other_recording(owner: &mut Recommendation, other: Recommendation) {
     owner.wish_count = owner.wish_count.max(other.wish_count);
     // One recording that belongs on the shelves is enough for the work.
     owner.off_taste &= other.off_taste;
+    owner.passed_over &= other.passed_over;
+    owner.yields &= other.yields;
     absorb_signals(
         owner,
         other.score,
@@ -2544,7 +2648,7 @@ pub(crate) fn shelf_taste(
                 .insert(book.title.to_lowercase(), split_tokens_display(authors));
         }
         if let Some(narrators) = &book.narrators {
-            for n in split_tokens_display(narrators) {
+            for n in named_narrators(narrators) {
                 back(heading_key("narrator", &n), Some(&book.work_id), weight);
                 let key = person_key(&n);
                 let entry = taste.narrators.entry(key).or_insert((n.clone(), 0.0));
@@ -2612,6 +2716,8 @@ fn build_series_affinity(
         let key = series.to_lowercase();
         let entry = by_series.entry(key).or_default();
         entry.owned_count += 1;
+        entry.dramatised_count += usize::from(book.dramatised.is_some());
+        entry.narrated_count += usize::from(book.narrated.is_some());
         if book.is_finished {
             entry.finished_count += 1;
         }
@@ -2990,6 +3096,15 @@ fn genre_tokens(s: &str) -> Vec<String> {
         .collect()
 }
 
+/// The narrators a display list names, without credits that name nobody:
+/// `Full Cast` on two productions is two casts, so liking one says nothing
+/// of the other.
+fn named_narrators(s: &str) -> Vec<String> {
+    let mut names = split_tokens_display(s);
+    names.retain(|name| !bookclerk_resolve::labels::is_full_cast_credit(name));
+    names
+}
+
 /// Splits a display list on `,; /|&` and trims empty tokens.
 fn split_tokens_display(s: &str) -> Vec<String> {
     s.split([',', ';', '/', '|', '&'])
@@ -3028,6 +3143,7 @@ mod tests {
             liked_categories: HashMap::new(),
             childrens_share: None,
             series_affinity: HashMap::new(),
+            dramatisations: HeldDramatisations::default(),
             seed_centroid: None,
             semantic: None,
         };
@@ -3063,6 +3179,7 @@ mod tests {
                     ..SeriesAffinity::default()
                 },
             )]),
+            dramatisations: HeldDramatisations::default(),
             seed_centroid: None,
             semantic: None,
         };
@@ -3314,6 +3431,37 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A dramatisation of a series held as narrated never takes the card
+    /// from the narration of the same book, however it scores: folding the
+    /// two would put it on the narration's series shelf.
+    #[test]
+    fn a_yielding_dramatisation_leaves_the_card_to_the_narration() {
+        let narration = || Recommendation {
+            categories: vec!["finish_series".into()],
+            ..sunlit_listing("audible", "narrated", "x-narrated", 1.0)
+        };
+        let drama = |yields: bool| Recommendation {
+            yields,
+            ..sunlit_listing("graphicaudio", "drama", "x-drama", 9.0)
+        };
+        let card = |cards: [Recommendation; 2]| {
+            let mut map = HashMap::new();
+            for card in cards {
+                upsert_recommendation(&mut map, card);
+            }
+            only_card(map)
+        };
+        for cards in [[narration(), drama(true)], [drama(true), narration()]] {
+            let card = card(cards);
+            assert_eq!(card.candidate_product_id.as_deref(), Some("narrated"));
+            assert!(card.categories.iter().any(|c| c == "finish_series"));
+            assert!(!card.yields);
+        }
+        // One that yields to nothing wins by its score, as any recording.
+        let card = card([narration(), drama(false)]);
+        assert_eq!(card.candidate_product_id.as_deref(), Some("drama"));
     }
 
     /// A store card for one listing of *The Sunlit Man*, in work
@@ -3578,6 +3726,7 @@ mod tests {
                 rating_overall: None,
                 rating_count: None,
                 is_abridged: None,
+                is_dramatised: false,
                 is_explicit: None,
                 store_rank: None,
                 work_id: None,
@@ -3702,6 +3851,150 @@ mod tests {
             ranked(books).await,
             ["english", "spanish", "unknown", "unparsed"]
         );
+    }
+
+    /// A dramatisation never finishes a series held as narrated, ranks
+    /// under a narration that is otherwise alike and stays off the general
+    /// shelves of a taste that passes dramatisations over. A series held
+    /// dramatised, and one the person follows, still bring theirs.
+    #[tokio::test]
+    async fn dramatisations_follow_the_taste_and_the_series_held() {
+        use bookclerk_library::HeldAs;
+
+        let (store, books) = rated_library().await;
+        let held = |work: usize, series: &str, dramatised: bool| {
+            let mut book = books[0].clone();
+            book.work_id = format!("held-{work}");
+            book.series = Some(series.into());
+            book.series_index = Some(work.to_string());
+            (book.narrated, book.dramatised) = if dramatised {
+                (None, Some(HeldAs::Included))
+            } else {
+                (Some(HeldAs::Bought), None)
+            };
+            book.is_finished = false;
+            book.rating_overall = None;
+            book.narrators = Some("A Full Cast, Nat Narrator".into());
+            book
+        };
+        let candidate = |id: &str, title: &str, series: Option<&str>, origin: &str| {
+            let mut hit = bookclerk_source::CatalogHit {
+                product_id: id.into(),
+                title: title.into(),
+                origin: origin.into(),
+                ..Default::default()
+            };
+            hit.series_entries = bookclerk_source::records::series_entries(series, Some("41"));
+            crate::candidates::hit_to_candidate("audible", hit)
+        };
+        let pool = || {
+            vec![
+                candidate("narrated", "Network Effect", Some("Murderbot"), "series"),
+                candidate(
+                    "drama",
+                    "System Collapse [Dramatized Adaptation]",
+                    Some("Murderbot"),
+                    "series",
+                ),
+                candidate(
+                    "drama-series",
+                    "Winter 4 (Dramatized Adaptation)",
+                    Some("Impact"),
+                    "series",
+                ),
+                candidate("plain", "A Stranger", None, "similar"),
+                candidate("plain-drama", "A Stranger: An Audio Drama", None, "similar"),
+                candidate(
+                    "followed-drama",
+                    "Another: An Audio Drama",
+                    None,
+                    crate::precompute::FOLLOW_ORIGIN,
+                ),
+            ]
+        };
+        let opts = RecommendOptions {
+            include_purchase_hints: false,
+            embeddings_enabled: false,
+            ..RecommendOptions::default()
+        };
+        let rank = |books: Vec<TasteTitle>| {
+            let (store, opts, pool) = (&store, &opts, pool());
+            async move {
+                let scores = build_taste_scores(&books, &TasteWeights::new(), &[]);
+                assert!(scores.liked_narrators.contains_key("nat narrator"));
+                assert!(!scores.liked_narrators.contains_key("a full cast"));
+                rank_candidates(
+                    store,
+                    &SourceRegistry::new(),
+                    &reader_languages(&books, &TasteWeights::new(), &[]),
+                    TasteToRank {
+                        scores,
+                        semantic: None,
+                        wishes: &[],
+                    },
+                    pool,
+                    opts,
+                )
+                .await
+                .unwrap()
+                .recommendations
+                .into_iter()
+                .filter_map(|r| Some((r.candidate_product_id.clone()?, r)))
+                .collect::<HashMap<String, Recommendation>>()
+            }
+        };
+        let finishes = |r: &Recommendation| r.categories.iter().any(|c| c == "finish_series");
+
+        let mut library: Vec<TasteTitle> = (0..40).map(|at| held(at, "Murderbot", false)).collect();
+        library.push(held(40, "Impact", true));
+        let recs = rank(library).await;
+        assert!(finishes(&recs["narrated"]));
+        assert!(!finishes(&recs["drama"]), "{:?}", recs["drama"]);
+        assert!(recs["drama"].yields && !recs["narrated"].yields);
+        assert!(finishes(&recs["drama-series"]));
+        assert!(recs["plain-drama"].score < recs["plain"].score);
+        for id in ["plain-drama", "drama", "drama-series"] {
+            assert!(recs[id].passed_over, "{id}");
+        }
+        for id in ["narrated", "plain", "followed-drama"] {
+            assert!(!recs[id].passed_over, "{id}");
+        }
+
+        // A series held in both kinds goes on dramatised only for a taste
+        // that takes to dramatisations.
+        let both = |narrations: usize| {
+            let mut library: Vec<TasteTitle> =
+                (0..narrations).map(|at| held(at, "Other", false)).collect();
+            library.push(held(41, "Impact", true));
+            library.push(held(42, "Impact", true));
+            library.push(held(43, "Impact", false));
+            library
+        };
+        assert!(!finishes(&rank(both(40)).await["drama-series"]));
+        assert!(finishes(&rank(both(1)).await["drama-series"]));
+
+        // An included title says little until someone rates any part of
+        // it; a podcast says nothing.
+        let weight = |edit: &dyn Fn(&mut TasteTitle)| {
+            let mut drama = held(41, "Impact", true);
+            edit(&mut drama);
+            let mut library: Vec<TasteTitle> = (0..40).map(|at| held(at, "Other", false)).collect();
+            library.push(drama);
+            build_taste_scores(&library, &TasteWeights::new(), &[])
+                .dramatisations
+                .weight()
+        };
+        let unplayed = weight(&|_| {});
+        assert!(weight(&|drama| drama.rating_story = Some(4.0)) > unplayed);
+        assert!(weight(&|drama| drama.rating_performance = Some(4.0)) > unplayed);
+        assert!(weight(&|drama| drama.is_podcast = true) < unplayed);
+
+        // Too few books to tell: the series rule alone holds.
+        let recs = rank(vec![held(1, "Murderbot", false)]).await;
+        assert!(!finishes(&recs["drama"]));
+        assert!(!recs["plain-drama"].passed_over);
+        assert!(recs["drama"].yields && !recs["plain-drama"].yields);
+        assert!((recs["plain-drama"].score - recs["plain"].score).abs() < 1e-9);
     }
 
     /// A chosen language, or every language, stands in for the detected
@@ -3941,6 +4234,18 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(titles(&kept), ["other-work"]);
+
+        // A dramatisation of a held book is one of its editions, also when
+        // the pool placed it in a work of its own; one of another book is
+        // not.
+        let live = candidate("audible", "live", "Dune [Dramatized Adaptation]");
+        let mut pooled = candidate("audible", "pooled", "Dune (1 of 2) [Dramatized Adaptation]");
+        pooled.work_id = Some(String::from("work-of-its-own"));
+        let sequel = candidate("audible", "sequel", "Dune Messiah [Dramatized Adaptation]");
+        let kept = retain_unowned_works(&store, vec![live, pooled, sequel])
+            .await
+            .unwrap();
+        assert_eq!(titles(&kept), ["sequel"]);
 
         // No candidates, or one with no title to place, pass through.
         assert!(retain_unowned_works(&store, Vec::new())
@@ -4226,6 +4531,7 @@ mod tests {
             liked_categories: HashMap::new(),
             childrens_share: None,
             series_affinity: HashMap::new(),
+            dramatisations: HeldDramatisations::default(),
             seed_centroid: None,
             semantic: Some(semantic.clone()),
         };
@@ -4336,6 +4642,7 @@ mod tests {
             liked_categories: HashMap::new(),
             childrens_share: None,
             series_affinity: HashMap::new(),
+            dramatisations: HeldDramatisations::default(),
             // A centroid between the axes, close to none of them: what the
             // axes replace.
             seed_centroid: Some(vec![1.0, 1.0, 1.0, 0.0]),
@@ -4631,6 +4938,7 @@ mod tests {
                 liked_categories: HashMap::new(),
                 childrens_share: None,
                 series_affinity: HashMap::new(),
+                dramatisations: HeldDramatisations::default(),
                 seed_centroid,
                 semantic,
             };
@@ -4749,6 +5057,7 @@ mod tests {
                 active_listen_weight: 3.0,
                 listen_engagement_sum: 6.0,
                 max_owned_index: Some(2.0),
+                ..SeriesAffinity::default()
             },
         );
         let mut score = 1.0;
