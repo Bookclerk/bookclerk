@@ -27,18 +27,13 @@ use sea_orm::sea_query::Query;
 use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use uuid::Uuid;
 
+use super::listing_ids::ListingIds;
 use super::write_batches::WriteBatches;
 use super::LibraryStore;
 use crate::entities::{holdings, store_listings};
 use crate::error::{LibraryError, Result};
 use crate::store_support::{batch, LiveTopic};
-
-/// Event type published when a holding is removed.
-pub const HOLDING_REMOVED: &str = "holding_removed";
-
-/// Event type of a new holding (the link batch publishes most of them).
-#[doc(hidden)]
-pub const HOLDING_ADDED: &str = "holding_added";
+use crate::{HOLDING_ADDED, HOLDING_REMOVED};
 
 /// Most holdings one keyset page of a removal reads.
 const REMOVAL_PAGE: u64 = 200;
@@ -241,16 +236,6 @@ pub async fn share_title_of(
     }
 }
 
-/// A listing's id and plugin, the source a node holding's removal event
-/// names.
-#[derive(Debug, sea_orm::FromQueryResult)]
-struct ListingSource {
-    /// The listing (`store_listings.id`).
-    id: String,
-    /// The plugin that sells it.
-    plugin_key: String,
-}
-
 /// Whose holdings a removal reads: one account, or one branch node.
 #[derive(Debug, Clone, Copy)]
 #[doc(hidden)]
@@ -297,6 +282,8 @@ pub struct Doomed {
     pub account_id: String,
     /// The event's `source`: the listing's plugin key.
     pub source: String,
+    /// What names the book held.
+    pub ids: ListingIds,
 }
 
 impl LibraryStore {
@@ -556,48 +543,19 @@ impl LibraryStore {
     /// account and plugin; a node holding's names no account and its
     /// listing's plugin, as the link batch's `holding_added` does.
     async fn doomed(&self, scope: Scope<'_>, rows: Vec<holdings::Model>) -> Result<Vec<Doomed>> {
-        let sources: std::collections::BTreeMap<String, String> = match scope {
-            Scope::Account { .. } => std::collections::BTreeMap::new(),
-            Scope::Node(_) => {
-                let ids: Vec<String> = rows.iter().map(|m| m.listing_id.clone()).collect();
-                let query = |part: &[String]| {
-                    store_listings::Entity::find()
-                        .select_only()
-                        .column(store_listings::Column::Id)
-                        .column(store_listings::Column::PluginKey)
-                        .filter(store_listings::Column::Id.is_in(part.iter().cloned()))
-                };
-                let fits = |part: &[String]| {
-                    crate::store_support::sea_exec(&query(part))
-                        .map(|stmt| self.admits_read(&stmt))
-                        .unwrap_or(true)
-                };
-                let mut out = std::collections::BTreeMap::new();
-                for chunk in fitting_chunks(&ids, self.wide_lookup_chunk(), fits) {
-                    for listing in query(chunk)
-                        .into_model::<ListingSource>()
-                        .all(&self.db)
-                        .await
-                        .map_err(LibraryError::Orm)?
-                    {
-                        out.insert(listing.id, listing.plugin_key);
-                    }
-                }
-                out
-            }
-        };
+        let listing_ids: Vec<String> = rows.iter().map(|m| m.listing_id.clone()).collect();
+        let mut listings = self.listing_ids(&listing_ids).await?;
         Ok(rows
             .into_iter()
             .map(|m| {
+                // A holder has one holding of a listing.
+                let ids = listings.remove(&m.listing_id).unwrap_or_default();
                 let (account_id, source) = match scope {
                     Scope::Account {
                         plugin_key,
                         account_id,
                     } => (account_id.to_string(), plugin_key.to_string()),
-                    Scope::Node(_) => (
-                        String::new(),
-                        sources.get(&m.listing_id).cloned().unwrap_or_default(),
-                    ),
+                    Scope::Node(_) => (String::new(), ids.plugin_key.clone()),
                 };
                 Doomed {
                     id: m.id,
@@ -605,6 +563,7 @@ impl LibraryStore {
                     holder: m.holder,
                     account_id,
                     source,
+                    ids,
                 }
             })
             .collect())
@@ -729,13 +688,17 @@ impl LibraryStore {
             let now = super::now_str();
             let mut batches = WriteBatches::new(self.db_capabilities(), "holding move")
                 .with_trailer(crate::store_support::bump(LiveTopic::Library))?;
+            let listings: Vec<String> = page.iter().map(|m| m.listing_id.clone()).collect();
+            let mut listings = self.listing_ids(&listings).await?;
             for old in page {
+                let ids = listings.remove(&old.listing_id).unwrap_or_default();
                 let doomed = Doomed {
                     id: old.id.clone(),
                     listing_id: old.listing_id.clone(),
                     holder: old.holder.clone(),
                     account_id: from.to_string(),
                     source: plugin_key.to_string(),
+                    ids: ids.clone(),
                 };
                 let new_id = Uuid::new_v4().to_string();
                 let mut group = vec![holding_event(
@@ -765,6 +728,7 @@ impl LibraryStore {
                     holder: to_holder.clone(),
                     account_id: to.to_string(),
                     source: plugin_key.to_string(),
+                    ids,
                 };
                 group.push(holding_event(
                     HOLDING_ADDED,
@@ -818,12 +782,12 @@ fn holding_event(
     guard_binds: Vec<bookclerk_plugin_abi::DbValue>,
 ) -> bookclerk_plugin_abi::TypedDbStatement {
     let dedup_key = format!("{event_type}:{}", holding.id);
-    let payload = serde_json::json!({
-        "listingId": holding.listing_id,
-        "holder": holding.holder,
-        "holdingId": holding.id,
-    })
-    .to_string();
+    let mut payload = serde_json::Map::new();
+    payload.insert("listingId".into(), holding.listing_id.as_str().into());
+    payload.insert("holder".into(), holding.holder.as_str().into());
+    payload.insert("holdingId".into(), holding.id.as_str().into());
+    holding.ids.add_to(&mut payload);
+    let payload = serde_json::Value::Object(payload).to_string();
     let mut binds = vec![
         batch::text(&Uuid::new_v4().to_string()),
         batch::text(event_type),

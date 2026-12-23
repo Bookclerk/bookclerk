@@ -16,10 +16,10 @@ use bookclerk_control_plane::{
 };
 use bookclerk_library::{
     parse_progress_cursor, parse_track_path, progress_cursor_token, Bookmark, BookmarkEditBody,
-    EntityKind, LibraryError, LibraryStore, NewBookmarkBody, NewPlaybackSession, OpenSessionBody,
-    PlaybackChange, PlaybackEdition, PlaybackEvent, PlaybackMs, PlaybackProgress, PlaybackSession,
-    PlaybackSyncBody, ProgressEditBody, MAX_PLAYBACK_BODY_BYTES, MAX_PLAYBACK_SYNC_BYTES,
-    MAX_PLAYBACK_TRACKS,
+    EditionProgress, EntityKind, LibraryError, LibraryStore, NewBookmarkBody, NewPlaybackSession,
+    OpenSessionBody, PlaybackChange, PlaybackEdition, PlaybackMs, PlaybackSession,
+    PlaybackSyncBody, ProgressEditBody, ProgressEvent, MAX_PLAYBACK_BODY_BYTES,
+    MAX_PLAYBACK_SYNC_BYTES, MAX_PLAYBACK_TRACKS,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
