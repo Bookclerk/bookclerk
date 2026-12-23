@@ -1461,7 +1461,17 @@ function signedIn(viewer: "owner" | "operator"): Routes {
       },
     }),
     "GET /api/wishlist": () => ({
-      json: SUGGESTIONS.slice(1, 3).map((s, i) => ({
+      json: [
+        ...[...SUGGESTIONS.slice(1, 3), ...SUGGESTIONS.slice(5, 7)].map((s) => ({
+          ...s,
+          book: undefined,
+        })),
+        // Two wishes the library has bought since: one to play, one waiting.
+        ...["w-alice", "w-sherlock"].map((id) => {
+          const book = BOOKS.find((b) => b.id === id)!;
+          return { ...book, key: id, book };
+        }),
+      ].map((s, i) => ({
         id: 100 + i,
         uuid: `00000000-0000-4000-8000-00000000010${i}`,
         title: s.title,
@@ -1486,6 +1496,15 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         ],
         created_at: ago((i + 2) * DAY),
         updated_at: ago((i + 2) * DAY),
+        ...(s.book
+          ? {
+              arrival: {
+                acquire_status: s.book.status,
+                ...(s.book.status === "acquired" ? { play_edition_id: s.book.edition } : {}),
+                is_started: false,
+              },
+            }
+          : {}),
       })),
     }),
     "GET /api/request-queue": () => ({

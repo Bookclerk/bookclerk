@@ -5885,6 +5885,25 @@ export interface TitleRequest {
   taste_match?: number;
 }
 
+/** How far a wished recording has come since the library got hold of it. */
+export interface WishArrival {
+  /** How far its download is. */
+  acquire_status: WorkSummary["acquire_status"];
+  /** The edition to play, once its audio is stored. */
+  play_edition_id?: string | null;
+  /** Whether the reader has begun or finished it. */
+  is_started: boolean;
+}
+
+/** One of the reader's own open wishes. */
+export interface Wish extends TitleRequest {
+  /**
+   * How far the wished recording has come, once the library holds one of the
+   * kind the wish is for and the reader may see it.
+   */
+  arrival?: WishArrival | null;
+}
+
 /**
  * Person who has a title on an open wishlist (global queue avatars).
  */
@@ -6740,7 +6759,7 @@ export async function searchCatalog(
  *
  * @returns Title-request rows.
  */
-export async function fetchWishlist(): Promise<TitleRequest[]> {
+export async function fetchWishlist(): Promise<Wish[]> {
   const res = await fetchWithTimeout(
     "/api/wishlist",
     { credentials: "include" },

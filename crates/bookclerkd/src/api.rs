@@ -7970,12 +7970,26 @@ fn split_csv_query(raw: Option<&str>) -> Vec<String> {
         .collect()
 }
 
-/// Lists open wishlist rows for the caller (portal identity or operator-owned).
+/// One of the caller's open wishes.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+struct WishJson {
+    /// The wish itself.
+    #[serde(flatten)]
+    wish: TitleRequestRecord,
+    /// How far the wished recording has come, once the library holds one of
+    /// the kind the wish is for. Absent before that, and for a work outside
+    /// the caller's patron scope.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    arrival: Option<crate::wished_works::WishArrivalJson>,
+}
+
+/// Lists open wishlist rows for the caller (portal identity or operator-owned),
+/// each with how far its book has come once the library holds it.
 #[utoipa::path(
     get,
     path = "/api/wishlist",
     responses(
-        (status = 200, description = "The caller's open requests.", body = Vec<bookclerk_library::TitleRequestRecord>),
+        (status = 200, description = "The caller's open requests.", body = Vec<WishJson>),
         (status = 401, description = "No signed-in caller."),
         (status = 500, description = "The request could not be read or written.", body = String, content_type = "text/plain", example = json!("ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection")),
     ),
@@ -7983,7 +7997,7 @@ fn split_csv_query(raw: Option<&str>) -> Vec<String> {
 async fn list_wishlist(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-) -> Result<Json<Vec<TitleRequestRecord>>, auth::TextRefusal> {
+) -> Result<Json<Vec<WishJson>>, auth::TextRefusal> {
     let identity_id = auth::caller_portal_identity(&state, &headers)
         .await?
         .map(|identity| identity.id);
@@ -8010,7 +8024,18 @@ async fn list_wishlist(
             row.hide_prices_and_links();
         }
     }
-    Ok(Json(rows))
+    let mut arrivals =
+        crate::wished_works::wish_arrivals(&state, &library, &headers, &rows, "GET /api/wishlist")
+            .await
+            .map_err(|(status, Json(body))| (status, body.error))?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|wish| WishJson {
+                arrival: arrivals.remove(&wish.uuid),
+                wish,
+            })
+            .collect(),
+    ))
 }
 
 /// Creates a wishlist / title-request row for the authenticated caller.

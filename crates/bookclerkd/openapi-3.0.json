@@ -37024,7 +37024,7 @@
         "tags": [
           "Wishlist"
         ],
-        "summary": "Lists open wishlist rows for the caller (portal identity or operator-owned).",
+        "summary": "Lists open wishlist rows for the caller (portal identity or operator-owned),\neach with how far its book has come once the library holds it.",
         "operationId": "list_wishlist",
         "responses": {
           "200": {
@@ -37034,7 +37034,7 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/TitleRequestRecord"
+                    "$ref": "#/components/schemas/WishJson"
                   }
                 }
               }
@@ -102267,6 +102267,83 @@
             "description": "Where the copy would come from."
           }
         }
+      },
+      "WishArrivalJson": {
+        "type": "object",
+        "description": "How far a wished recording has come since the library got hold of it.",
+        "required": [
+          "acquire_status",
+          "is_started"
+        ],
+        "properties": {
+          "acquire_status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AcquireStatus"
+              }
+            ],
+            "description": "How far its download is: the furthest state of its held editions."
+          },
+          "play_edition_id": {
+            "type": "string",
+            "description": "The edition to play, once its audio is stored.",
+            "example": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+            "nullable": true
+          },
+          "is_started": {
+            "type": "boolean",
+            "description": "Whether the caller has begun or finished it.",
+            "example": false
+          }
+        }
+      },
+      "WishJson": {
+        "allOf": [
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TitleRequestRecord"
+              }
+            ],
+            "description": "The wish itself."
+          },
+          {
+            "type": "object",
+            "properties": {
+              "arrival": {
+                "description": "How far the wished recording has come, once the library holds one of\nthe kind the wish is for. Absent before that, and for a work outside\nthe caller's patron scope.",
+                "type": "object",
+                "required": [
+                  "acquire_status",
+                  "is_started"
+                ],
+                "properties": {
+                  "acquire_status": {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/AcquireStatus"
+                      }
+                    ],
+                    "description": "How far its download is: the furthest state of its held editions."
+                  },
+                  "play_edition_id": {
+                    "type": "string",
+                    "description": "The edition to play, once its audio is stored.",
+                    "example": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+                    "nullable": true
+                  },
+                  "is_started": {
+                    "type": "boolean",
+                    "description": "Whether the caller has begun or finished it.",
+                    "example": false
+                  }
+                },
+                "nullable": true
+              }
+            }
+          }
+        ],
+        "description": "One of the caller's open wishes."
       },
       "WishlistPurchaseHint": {
         "type": "object",

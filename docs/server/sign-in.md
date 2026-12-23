@@ -843,9 +843,13 @@ teal, brick and parchment palette.
 
 ### Wishlist
 
-- **Your wishes**: removing one removes your row and lowers or drops the
-  title in the shared queue.
-- **Global queue** (sidebar): one shared order for everyone, ranked by
+- **Ready to play**: wished books the library now holds, in the kind of
+  recording wished for, that you have not started. `GET /api/wishlist` sends
+  how far each such recording has come as `arrival` (its download, the
+  edition to play, whether you started it), within your patron scope.
+- **Your wishlist**: removing a wish removes your row and lowers or drops the
+  title in the shared list.
+- **Wished for by everyone**: one shared order for everyone, ranked by
   Discover taste with a strong boost for titles several people want. It is
   store-agnostic, and each row shows who wishlisted it.
 

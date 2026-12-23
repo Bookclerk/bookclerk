@@ -32,7 +32,7 @@ and make a new one.
 | Shared with everyone | Each person's own |
 | --- | --- |
 | The library: every book anyone's accounts own | Their store accounts and passwords |
-| The Global queue of wanted books | Their wishlist |
+| The list of books everyone wishes for | Their wishlist |
 | Where books are saved | Their Discover rows and preferences |
 
 Each person connects their own store accounts on **Accounts**. Their books

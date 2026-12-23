@@ -673,7 +673,7 @@ export default function App() {
   if (view === "accounts") {
     page = <AccountsPage onLogout={onLogout} nav={nav} role={role} />;
   } else if (view === "wishlist") {
-    page = <WishlistPage onLogout={onLogout} nav={nav} />;
+    page = <WishlistPage onLogout={onLogout} nav={nav} elevated={session.elevated} />;
   } else if (view === "taste") {
     page = <TastePage onLogout={onLogout} nav={nav} />;
   } else if (view === "settings") {

@@ -659,6 +659,92 @@ async fn discover_answers_drop_prices_for_a_patron_who_may_not_see_them() {
 }
 
 #[tokio::test]
+async fn a_wish_shows_its_book_once_the_library_holds_what_the_patron_may_see() {
+    let (_state, app, library) = phase2_harness("op-token-wished-works").await;
+    let member_cookie = portal_cookie_for(&library, "test", "member-ext").await;
+    let admin = portal_cookie_for(&library, "test", "administrator-ext").await;
+    library
+        .upsert_account("audible", "acct", "us", None, true, "audible")
+        .await
+        .unwrap();
+    library
+        .upsert_book(&bookclerk_library::NewBook::minimal(
+            "B0EMMA0001",
+            "acct",
+            "us",
+            "Emma",
+        ))
+        .await
+        .unwrap();
+    for body in [
+        r#"{"title":"Emma","asin":"B0EMMA0001"}"#,
+        r#"{"title":"Persuasion","asin":"B0PERSUA01"}"#,
+    ] {
+        let (status, wish) = send(&app, "POST", "/api/wishlist", &member_cookie, Some(body)).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{wish}");
+    }
+    let list = || async {
+        let (status, body) = send(&app, "GET", "/api/wishlist", &member_cookie, None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let of = |title: &str| {
+            body.as_array()
+                .unwrap()
+                .iter()
+                .find(|wish| wish["title"] == title)
+                .unwrap_or_else(|| panic!("no {title}: {body}"))
+                .clone()
+        };
+        (of("Emma"), of("Persuasion"))
+    };
+
+    // The Library's list is an index a job keeps; no job runs here.
+    let (emma, _) = list().await;
+    let work = emma["work_id"].as_str().unwrap().to_string();
+    library
+        .refresh_library_works(std::slice::from_ref(&work))
+        .await
+        .unwrap();
+    let (emma, persuasion) = list().await;
+    assert_eq!(
+        emma["arrival"],
+        serde_json::json!({"acquire_status": "not_acquired", "is_started": false}),
+        "{emma}"
+    );
+    assert!(persuasion.get("arrival").is_none(), "{persuasion}");
+
+    library
+        .set_acquire_status(
+            "B0EMMA0001",
+            "acct",
+            bookclerk_library::AcquireStatus::Acquired,
+            Some("emma.m4b"),
+            None,
+        )
+        .await
+        .unwrap();
+    library.refresh_library_works(&[work]).await.unwrap();
+    let (emma, _) = list().await;
+    assert_eq!(emma["arrival"]["acquire_status"], "acquired", "{emma}");
+    let editions = library.acquire_titles_named(None, "B0EMMA0001").await;
+    assert_eq!(
+        emma["arrival"]["play_edition_id"],
+        editions.unwrap()[0].edition_id.as_str(),
+        "{emma}"
+    );
+
+    // A patron whose scope hides the book sees only their own wish.
+    let (_, scope) = send(&app, "GET", "/api/users/default-scope", &admin, None).await;
+    let kids = format!(
+        r#"{{"expected_version":{},"scope":{{"rules":[{{"field":"genre","value":"Kids","effect":"include"}}]}}}}"#,
+        scope["version"]
+    );
+    let (status, body) = send(&app, "PUT", "/api/users/default-scope", &admin, Some(&kids)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (emma, _) = list().await;
+    assert!(emma.get("arrival").is_none(), "{emma}");
+}
+
+#[tokio::test]
 async fn a_title_meta_batch_answers_one_incomplete_flag_per_query() {
     let (_state, app, library) = phase2_harness("op-token-title-meta-batch").await;
     let member_cookie = portal_cookie_for(&library, "test", "member-ext").await;

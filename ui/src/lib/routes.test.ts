@@ -39,6 +39,7 @@ describe("syncUrlToView", () => {
   it("keeps an open trace on its Observability entry only", () => {
     expect(syncFrom("/observability", "?trace=abc&q=1", "library")).toBe("/library?q=1");
     expect(syncFrom("/activity", "?upkeep=1", "library")).toBe("/library");
+    expect(syncFrom("/wishlist", "?book=w1", "discover")).toBe("/discover");
     expect(syncFrom("/library", "?trace=abc", "observability")).toBe("/observability?trace=abc");
   });
 

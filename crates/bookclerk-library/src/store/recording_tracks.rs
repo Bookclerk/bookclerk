@@ -12,10 +12,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
-use super::library_model::find_chunked_paged;
+use bookclerk_resolve::MediaKind;
+
+use super::library_model::{find_chunked, find_chunked_paged};
 use super::LibraryStore;
-use crate::entities::{editions, expressions, holdings, store_listings};
+use crate::entities::{
+    edition_acquisitions, edition_progress, editions, expressions, holdings, store_listings,
+};
 use crate::error::Result;
+use crate::models::AcquireStatus;
 
 pub use bookclerk_library_schema::recording_track::{RecordingKind, RecordingTrack};
 
@@ -164,6 +169,113 @@ impl LibraryStore {
         Ok(out)
     }
 
+    /// The editions the library holds of each of `work_ids`, with what of
+    /// them can be heard.
+    ///
+    /// # Arguments
+    ///
+    /// * `work_ids` - The works.
+    /// * `user_id` - The listener whose positions tell
+    ///   [`HeldEdition::played`] (`users.id`); without one nothing is.
+    ///
+    /// # Returns
+    ///
+    /// Each held work, mapped to its held editions in id order.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn held_editions(
+        &self,
+        work_ids: &[String],
+        user_id: Option<i64>,
+    ) -> Result<BTreeMap<String, Vec<HeldEdition>>> {
+        let recordings = self.work_recordings(work_ids).await?;
+        let mut recording_of: BTreeMap<&str, (&String, &WorkRecording)> = BTreeMap::new();
+        for (work, list) in &recordings {
+            for recording in list.iter().filter(|r| r.held) {
+                recording_of.insert(recording.expression_id.as_str(), (work, recording));
+            }
+        }
+        let expression_ids: Vec<String> = recording_of.keys().map(|id| id.to_string()).collect();
+        let released: BTreeMap<String, editions::Model> =
+            find_chunked_paged(self, &expression_ids, &[editions::Column::Id], |chunk| {
+                editions::Entity::find()
+                    .filter(editions::Column::ExpressionId.is_in(chunk.iter().cloned()))
+            })
+            .await?
+            .into_iter()
+            .map(|e| (e.id.clone(), e))
+            .collect();
+        let listing_ids: Vec<String> = recording_of
+            .values()
+            .flat_map(|(_, r)| r.listing_ids.iter().cloned())
+            .collect();
+        let held_listings: Vec<String> =
+            find_chunked_paged(self, &listing_ids, &[holdings::Column::Id], |chunk| {
+                super::holdings::find_holdings()
+                    .filter(holdings::Column::ListingId.is_in(chunk.iter().cloned()))
+            })
+            .await?
+            .into_iter()
+            .map(|h| h.listing_id)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let held: Vec<String> =
+            find_chunked_paged(self, &held_listings, &[store_listings::Column::Id], |chunk| {
+                store_listings::Entity::find()
+                    .filter(store_listings::Column::Id.is_in(chunk.iter().cloned()))
+            })
+            .await?
+            .into_iter()
+            .map(|l| l.edition_id)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let status_of: BTreeMap<String, AcquireStatus> =
+            find_chunked::<edition_acquisitions::Entity, _>(self, &held, |chunk| {
+                edition_acquisitions::Entity::find()
+                    .filter(edition_acquisitions::Column::EditionId.is_in(chunk.iter().cloned()))
+            })
+            .await?
+            .into_iter()
+            .filter_map(|row| Some((row.edition_id, AcquireStatus::parse(&row.status)?)))
+            .collect();
+        let played: BTreeSet<String> = match user_id {
+            None => BTreeSet::new(),
+            Some(user_id) => find_chunked::<edition_progress::Entity, _>(self, &held, |chunk| {
+                edition_progress::Entity::find()
+                    .filter(edition_progress::Column::UserId.eq(user_id))
+                    .filter(edition_progress::Column::EditionId.is_in(chunk.iter().cloned()))
+            })
+            .await?
+            .into_iter()
+            .map(|row| row.edition_id)
+            .collect(),
+        };
+        let mut out: BTreeMap<String, Vec<HeldEdition>> = BTreeMap::new();
+        for id in held {
+            let Some(edition) = released.get(&id) else {
+                continue;
+            };
+            let Some((work, recording)) = recording_of.get(edition.expression_id.as_str()) else {
+                continue;
+            };
+            out.entry((*work).clone()).or_default().push(HeldEdition {
+                track: recording.track.clone(),
+                is_audio: edition.media_kind == MediaKind::Audio.as_str(),
+                acquire_status: status_of
+                    .get(&id)
+                    .copied()
+                    .unwrap_or(AcquireStatus::NotAcquired),
+                played: played.contains(&id),
+                edition_id: id,
+            });
+        }
+        Ok(out)
+    }
+
     /// The track a wish naming each of `edition_ids` wants: its
     /// expression's, for an edition a store lists.
     ///
@@ -257,6 +369,49 @@ impl LibraryStore {
             .filter_map(|(edition, expression)| Some((edition, track_of.get(&expression)?.clone())))
             .collect())
     }
+}
+
+/// One edition the library holds, with what of it can be heard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldEdition {
+    /// The edition (`editions.id`).
+    pub edition_id: String,
+    /// Its recording's track; `None` for an expression kind this version
+    /// does not know.
+    pub track: Option<RecordingTrack>,
+    /// True for an audiobook or podcast, false for an ebook or print.
+    pub is_audio: bool,
+    /// How far its download is.
+    pub acquire_status: AcquireStatus,
+    /// Whether the listener asked about has a position in it.
+    pub played: bool,
+}
+
+impl HeldEdition {
+    /// True when this edition is one a wish for `wanted` asked for; a wish
+    /// naming no track asked for any.
+    #[must_use]
+    pub fn answers(&self, wanted: Option<&RecordingTrack>) -> bool {
+        match wanted {
+            None => true,
+            Some(wanted) => self.track.as_ref().is_some_and(|track| wanted.accepts(track)),
+        }
+    }
+}
+
+/// The furthest along of `editions`' downloads.
+///
+/// # Returns
+///
+/// `None` for no editions.
+#[must_use]
+pub fn furthest_acquire<'a>(
+    editions: impl IntoIterator<Item = &'a HeldEdition>,
+) -> Option<AcquireStatus> {
+    editions
+        .into_iter()
+        .map(|edition| edition.acquire_status)
+        .max_by_key(|status| super::library_index::acquire_rank(*status))
 }
 
 /// One track of a set of works (a series), with what each work has in it.

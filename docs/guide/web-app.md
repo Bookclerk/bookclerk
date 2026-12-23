@@ -18,7 +18,8 @@ dark switch, **Add a branch** and **Sign out**.
   [My taste](discover.md#my-taste)).
 - **Library**: every book in the library, whoever bought it, once
   however many accounts or formats it has. See [The Library](#the-library).
-- **Wishlist**: your wishlist and the Global queue everyone shares.
+- **Wishlist**: books you wished for that are ready to play, the rest of
+  your wishlist, and what everyone in the library wishes for.
 - **Accounts**: connect and disconnect your store accounts. See
   [Stores](stores.md).
 - **Activity**: for Administrators, Owners and the operator, what the

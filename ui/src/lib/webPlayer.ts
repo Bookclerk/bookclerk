@@ -308,10 +308,15 @@ export function usePlayerState(): PlayerState {
  *
  * @param workId - The work.
  * @param known - The work's detail, when the caller already read it.
+ * @param editionId - The edition to play instead, when it has audio here.
  * @returns `null` once playback was asked for; words for the listener
  *   when the work has no audio on this server.
  */
-export async function playWork(workId: string, known?: WorkDetail | null): Promise<string | null> {
+export async function playWork(
+  workId: string,
+  known?: WorkDetail | null,
+  editionId?: string | null,
+): Promise<string | null> {
   const player = webPlayer();
   const latest = player.claim();
   // Only a preference between editions, read alongside the work: a read
@@ -328,8 +333,9 @@ export async function playWork(workId: string, known?: WorkDetail | null): Promi
     throw err;
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const asked = audioEditions(work).find((edition) => edition.id === editionId);
   const recent =
-    audioEditions(work).length > 1
+    !asked && audioEditions(work).length > 1
       ? await Promise.race([
           history,
           new Promise<[]>((resolve) => {
@@ -341,7 +347,7 @@ export async function playWork(workId: string, known?: WorkDetail | null): Promi
   // The listener chose, started or stopped another book while this one
   // was being read: that later choice stands, and nothing is said of this.
   if (!latest()) return null;
-  const edition = playableEdition(work, recent);
+  const edition = asked ?? playableEdition(work, recent);
   if (!edition) return `No audio of “${work.title}” is on this server yet.`;
   void player.play(targetFor(work, edition));
   return null;

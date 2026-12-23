@@ -262,19 +262,30 @@ A branch drops off a book within two days of no longer listing it.
 Add a book to your wishlist from any card or search result. Your wishlist is
 yours, whichever store the book comes from.
 
+**Wishlist** shows it as covers. Open a cover for the book's details, or
+press the bin beside its title to take it off your list. An open book has its
+own address, so you can bookmark it or go back to it.
+
+- **Ready to play**, at the top, has the books you wished for that are in the
+  library now and that you haven't started. Press **Play** to listen. A wished
+  book stays on your list until you remove it.
+- A cover says when the library has bought its book but not downloaded it
+  yet. Otherwise it shows the best price a store asks, if you may see prices.
+
 A wish is for the kind of recording you picked. If you wish for a
 dramatised edition, owning the narrated one doesn't count: the wish stays
 until the library has a dramatised copy. The wishlist names the kind when
 it isn't an unabridged narration.
 
-## Global queue
+## What everyone wishes for
 
-Beside your list, the **Global queue** shows every book that anyone has on
-their wishlist, with the faces of the people who want it.
+Under your list, **Wished for by everyone** shows every book that anyone has
+on their wishlist, with the faces of the people who want it and the best
+price a store asks. Press **Wishlist** on a row to wish for the book too.
 
 - Books more people want rise to the top.
-- When a book on the queue joins the library in the kind of recording
-  people wished for, it leaves the queue. Wishes for different kinds of
+- When a book on the list joins the library in the kind of recording
+  people wished for, it leaves the list. Wishes for different kinds of
   the same book are separate entries.
 - There is no approval step. Whoever buys books for the household can
   simply work down the list.

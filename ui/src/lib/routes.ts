@@ -2,6 +2,7 @@ import type { AppView, EntityKind } from "@/lib/api";
 import { UPKEEP_PARAM } from "@/lib/activity";
 import { LIBRARY_PARAMS } from "@/lib/libraryAddress";
 import { pathForSettings, settingsFromPath, type SettingsRoute } from "@/lib/settingsPages";
+import { OPEN_BOOK_PARAM } from "@/lib/wishlist";
 
 /** The library's consent page for a branch's sign-in. */
 export const JOIN_APPROVE_PATH = "/join/approve";
@@ -365,6 +366,7 @@ export function syncUrlToView(
   params.delete("sso_error");
   if (view !== "observability") params.delete("trace");
   if (view !== "activity") params.delete(UPKEEP_PARAM);
+  if (view !== "wishlist") params.delete(OPEN_BOOK_PARAM);
   if (view !== "library") for (const name of LIBRARY_PARAMS) params.delete(name);
   const search = params.toString();
   const url = `${next}${search ? `?${search}` : ""}${window.location.hash}`;

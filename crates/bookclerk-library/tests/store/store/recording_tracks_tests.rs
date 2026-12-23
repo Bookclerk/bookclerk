@@ -962,3 +962,81 @@ async fn an_intake_pass_never_overwrites_a_track_named_after_its_read() {
         assert_eq!(franks_now.edition_id, None, "{profile:?}");
     }
 }
+
+#[tokio::test]
+async fn each_held_edition_tells_its_own_download_and_listener() {
+    for profile in crate::test_support::Profile::ALL {
+        let store = store_under(profile).await;
+        let name = profile.name();
+        store
+            .upsert_account("audible", "acct-1", "us", None, true, "audible")
+            .await
+            .unwrap();
+        let mut full = crate::NewBook::minimal("B0FULL", "acct-1", "us", "All Systems Red");
+        full.authors = Some("Martha Wells".into());
+        let mut short = crate::NewBook::minimal("B0SHORT", "acct-1", "us", "All Systems Red");
+        short.authors = Some("Martha Wells".into());
+        short.is_abridged = true;
+        let saved = store.upsert_book(&full).await.unwrap();
+        store.upsert_book(&short).await.unwrap();
+        // In the pool only: nobody holds it.
+        store
+            .record_catalog_listing(&dramatised_listing())
+            .await
+            .unwrap();
+        let work = store
+            .work_of_holding(&saved.holding_id)
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .set_acquire_status(
+                "B0FULL",
+                "acct-1",
+                crate::AcquireStatus::Acquired,
+                Some("full.m4b"),
+                None,
+            )
+            .await
+            .unwrap();
+        let user = store
+            .create_user(crate::UserRole::Member, Some("robin"), None)
+            .await
+            .unwrap();
+        let full_edition = store.acquire_titles_named(None, "B0FULL").await.unwrap()[0]
+            .edition_id
+            .clone();
+        store
+            .set_edition_progress(
+                user.id,
+                &full_edition,
+                Some(&work),
+                &crate::EditionProgressEdit {
+                    position: crate::PlaybackMs::new(5_000),
+                    duration: None,
+                    finished: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let works = [work.clone()];
+        let held = store.held_editions(&works, Some(user.id)).await.unwrap();
+        let editions = &held[&work];
+        assert_eq!(editions.len(), 2, "{name}: {editions:?}");
+        let (full, short): (Vec<_>, Vec<_>) =
+            editions.iter().partition(|e| e.edition_id == full_edition);
+        assert_eq!(full[0].acquire_status, crate::AcquireStatus::Acquired);
+        assert!(full[0].is_audio && full[0].played, "{name}");
+        assert_eq!(short[0].acquire_status, crate::AcquireStatus::NotAcquired);
+        assert!(!short[0].played, "{name}");
+        assert!(!short[0].answers(full[0].track.as_ref()), "{name}");
+        assert!(short[0].answers(None));
+        let furthest = crate::furthest_acquire(editions);
+        assert_eq!(furthest, Some(crate::AcquireStatus::Acquired));
+
+        let nobody = store.held_editions(&works, None).await.unwrap();
+        assert!(nobody[&work].iter().all(|e| !e.played), "{name}");
+        assert!(store.held_editions(&[], None).await.unwrap().is_empty());
+    }
+}
