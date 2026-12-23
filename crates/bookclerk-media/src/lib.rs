@@ -83,6 +83,8 @@ pub use bookclerk_mp4::{
 };
 pub use bookclerk_tags::{ByteSpan, TagRecord};
 pub use chapter_align::{align_chapter_starts, scale_chapters_to_duration, ChapterAlignOptions};
+#[doc(hidden)] // For the fuzz target and its replay test.
+pub use chapters_mp4::{main_stream_has_chapters, write_audiobook_chapters};
 pub use cover_worker::{COVER_THREADS_ENV, COVER_WORKER_ARG};
 pub use error::{MediaError, Result};
 pub use job::{MediaJob, MediaJobOutput, MediaJobReply};

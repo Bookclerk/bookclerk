@@ -607,6 +607,14 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-media"
+# The chapter_write oracle is shared with the replay test through `#[path]`.
+paths = [
+    "fuzz/corpus/chapter_write/**",
+    "fuzz/oracles/chapter_write.rs",
+]
+
+[[test_input]]
+package = "bookclerk-media"
 # The media_keep_codec oracle is shared with the replay test through `#[path]`.
 paths = [
     "fuzz/corpus/media_keep_codec/**",
