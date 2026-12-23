@@ -318,6 +318,9 @@ pub struct CatalogListingRecord {
     /// text, so their prices compare; listings of one work in different
     /// expressions (a narration and a full-cast dramatisation) do not.
     pub expression_id: Option<String>,
+    /// What that expression is (a narration, a dramatisation, ...); `None`
+    /// without an expression, or for a kind a newer release wrote.
+    pub expression_kind: Option<resolve::ExpressionKind>,
     /// Title as the store lists it.
     pub title: String,
     /// Store category labels.
@@ -553,6 +556,7 @@ fn record_of(m: store_listings::Model) -> CatalogListingRecord {
         edition_id: m.edition_id,
         work_id: None,
         expression_id: None,
+        expression_kind: None,
         title: m.title,
         categories: m.categories,
         asin: None,
@@ -1567,6 +1571,7 @@ impl LibraryStore {
             if let Some(placement) = placement_of.get(&record.edition_id) {
                 record.work_id = Some(placement.work_id.clone());
                 record.expression_id = Some(placement.expression_id.clone());
+                record.expression_kind = placement.kind;
             }
             if let Some(ids) = identifiers.get(&record.edition_id) {
                 let asins = || ids.iter().filter(|m| m.scheme == "asin");

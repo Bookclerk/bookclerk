@@ -934,13 +934,25 @@ async fn gather_subject_taste(
     // A book on no linked account (listened or stated) carries no
     // purchase date of theirs. The household's books keep the
     // household's dates.
+    // Which recordings of it they chose is told by their own accounts
+    // too; a book on none of them is heard as the library holds it.
     for book in &mut own {
-        book.purchased_at = book
+        let theirs: Vec<&bookclerk_library::TasteHolder> = book
             .holders
             .iter()
             .filter(|h| held.contains(&(h.plugin_key.clone(), h.account_id.clone())))
-            .filter_map(|h| h.purchased_at)
-            .max();
+            .collect();
+        let purchased_at = theirs.iter().filter_map(|h| h.purchased_at).max();
+        let recordings = (!theirs.is_empty()).then(|| {
+            (
+                theirs.iter().filter_map(|h| h.dramatised).max(),
+                theirs.iter().filter_map(|h| h.narrated).max(),
+            )
+        });
+        book.purchased_at = purchased_at;
+        if let Some((dramatised, narrated)) = recordings {
+            (book.dramatised, book.narrated) = (dramatised, narrated);
+        }
     }
     // The rest of the household's books carry the household's state, as
     // they do in a household taste.
@@ -4379,10 +4391,10 @@ pub(crate) fn seed_ages(newest: &HashMap<String, DateTime<Utc>>) -> HashMap<Stri
 
 /// Version of the rules a ranking scores by beside the profile: how
 /// evidence becomes seed weights, the library's share, what a low rating
-/// does, what a candidate's genres add and which languages the reader
-/// listens in. Part of a taste's input digest, so a release that weighs
-/// evidence another way builds every taste again.
-pub const RANKING_POLICY_VERSION: u32 = 4;
+/// does, what a candidate's genres add, which languages the reader listens
+/// in and how a dramatisation counts. Part of a taste's input digest, so a
+/// release that weighs evidence another way builds every taste again.
+pub const RANKING_POLICY_VERSION: u32 = 5;
 
 /// How often a taste is built before its store gives up: once, and again
 /// each time its inputs changed or another builder published while it
@@ -5750,7 +5762,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_member_dates_a_shared_book_by_their_own_purchase() {
+    async fn a_member_reads_a_shared_book_by_their_own_purchase() {
         let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
@@ -5770,6 +5782,8 @@ mod tests {
             book.isbn = Some("9780000000011".into());
             book.authors = Some("Ann Author".into());
             book.purchased_at = Some(bought.parse().unwrap());
+            // Bob's copy is the full-cast production.
+            book.narrators = (product == "b1").then(|| "A Full Cast".into());
             library.upsert_book(&book).await.unwrap();
         }
         let alice = library
@@ -5800,11 +5814,14 @@ mod tests {
             shared.purchased_at,
             Some("2020-01-01T00:00:00Z".parse().unwrap())
         );
+        // Nor does his dramatisation count as her choice.
+        assert!(shared.dramatised.is_none() && shared.narrated.is_some());
         // The household's taste dates it by anyone's purchase.
         let operator = load_subject_taste(&library, &DiscoverSubject::Operator, &opts)
             .await
             .unwrap();
         assert_eq!(operator.books[0].purchased_at, bob_bought);
+        assert!(operator.books[0].dramatised.is_some() && operator.books[0].narrated.is_some());
     }
 
     #[tokio::test]
