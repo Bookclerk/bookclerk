@@ -551,7 +551,8 @@ The image holds the same bundle as a platform release
 (`cargo package-platform`), under `/opt/bookclerk`: `bookclerk`,
 `bookclerkd`, `bookclerk-media-worker`, `bookclerk-jail`,
 `bookclerk-workerd`, the pinned `workerd`, the web app, and the `sqlite`,
-`local`, `embedder`, `media_download` and `metadata_files` platform plugins in `/opt/bookclerk/plugins/`.
+`local`, `embedder`, `media_download` and `metadata_files` platform plugins
+in `/opt/bookclerk/plugins/`.
 
 ### Published images
 
