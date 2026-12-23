@@ -50,6 +50,9 @@ pub struct Model {
     /// Milliseconds it leaves out at its end; `None` exactly when
     /// [`Self::lead_in_cut_ms`] is.
     pub tail_cut_ms: Option<i64>,
+    /// Where the part being heard without a jump began, in milliseconds:
+    /// the session's start, or the last place the listener skipped to.
+    pub run_from_ms: i64,
 }
 
 /// Declared SeaORM relations (none).

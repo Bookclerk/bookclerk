@@ -1143,6 +1143,12 @@ impl LibraryStore {
                 },
             );
             let mut statements = statements;
+            // The patron listened up to it at the store.
+            statements.push(super::playback::heard_statement(
+                user_id,
+                &title.edition_id,
+                position,
+            ));
             statements.extend(person_change(
                 user_id,
                 PersonKind::Progress,

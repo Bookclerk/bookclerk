@@ -16,6 +16,11 @@
 //! (`bookclerk_control_plane::authorize_playback` checks it afresh on every
 //! request), and it stays as listening history once closed.
 //!
+//! Beside the position, a progress row keeps the furthest place the person
+//! has heard ([`FurthestHeard`]), which is what other patrons are shown
+//! (`store::patron_places`): going back does not lower it, and skipping
+//! ahead does not raise it until a minute has been heard there.
+//!
 //! Every write is one atomic batch through the database plugin, never an
 //! interactive transaction. The `playback` live topic moves when a session
 //! opens or closes, an edition is finished, progress is set outright or a
@@ -59,6 +64,20 @@ const FINISHED_TAIL_MS: u64 = 30_000;
 /// work counts as being read: long enough that opening a book to look at
 /// it moves no shelf.
 pub const READING_AFTER_MS: u64 = 60_000;
+
+/// How much of a recording is heard on from a place someone skipped to, in
+/// milliseconds, before it counts as the furthest place they have heard: a
+/// look further on is not having heard the book up to there.
+pub const HEARD_AFTER_SKIP_MS: u64 = 60_000;
+
+/// The most a report's position may be past where the listened time alone
+/// takes it, in milliseconds, for the listener to have gone on without a
+/// jump: room for the skip buttons and for a report that arrives late.
+const RUN_SLACK_MS: u64 = 60_000;
+
+/// The fastest a player plays, as recording time for each unit of time
+/// listened.
+const FASTEST_PLAY: u64 = 4;
 
 /// A length of time on a recording's timeline, in milliseconds: a
 /// position, a duration or time listened. At most [`MAX_PLAYBACK_MS`].
@@ -206,6 +225,23 @@ pub struct PlaybackProgress {
     /// (normalized, `en`); `None` when the files have one stream or the
     /// player chose none. Files with a stream per language have a timeline
     /// per language.
+    pub language: Option<String>,
+    /// The furthest place they have heard.
+    pub furthest: FurthestHeard,
+}
+
+/// The furthest place one person has heard in one edition.
+///
+/// It only rises: going back, or starting a finished edition over, leaves
+/// it. Skipping ahead raises it once [`HEARD_AFTER_SKIP_MS`] of the
+/// recording has been heard on from there, so what lies before it is what
+/// the person knows of the book, or was content to skip.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FurthestHeard {
+    /// The place, on the edition's timeline in `language`.
+    pub position: PlaybackMs,
+    /// The language of the recording it was measured on, as
+    /// [`PlaybackProgress::language`] is for the position.
     pub language: Option<String>,
 }
 
@@ -385,7 +421,7 @@ pub struct ProgressCursor {
 }
 
 /// Maps a stored progress row.
-fn map_progress(m: playback_progress::Model) -> PlaybackProgress {
+pub(super) fn map_progress(m: playback_progress::Model) -> PlaybackProgress {
     PlaybackProgress {
         user_id: m.user_id,
         edition_id: m.edition_id,
@@ -396,6 +432,10 @@ fn map_progress(m: playback_progress::Model) -> PlaybackProgress {
         finished_at: parse_dt_opt(m.finished_at.as_deref()),
         updated_at: parse_dt(&m.updated_at),
         language: Some(m.language).filter(|code| !code.is_empty()),
+        furthest: FurthestHeard {
+            position: PlaybackMs::from_stored(m.furthest_ms),
+            language: Some(m.furthest_language).filter(|code| !code.is_empty()),
+        },
     }
 }
 
@@ -581,30 +621,37 @@ pub(crate) fn rebase_progress(
     let (condition, condition_binds) = other_cut_condition(edition_id, whose, cut);
     let (lead_in, tail) = CopyTimelineCut::to_stored(Some(cut));
     let both = lead_in.zip(tail).map(|(a, b)| a.saturating_add(b));
-    let mut binds = vec![
+    // Every column is read as it was before the statement. The branches:
+    // the start (also of a place inside the intro this copy cuts), past
+    // this copy's end, and the plain move.
+    let moved = |place: &str| {
+        format!(
+            "CASE WHEN {place} = 0 OR {place} + lead_in_cut_ms <= ? THEN 0 \
+             WHEN duration_ms IS NOT NULL \
+             AND {place} + ? > duration_ms + COALESCE(tail_cut_ms, 0) \
+             THEN CASE WHEN duration_ms + lead_in_cut_ms + COALESCE(tail_cut_ms, 0) > ? \
+             THEN duration_ms + lead_in_cut_ms + COALESCE(tail_cut_ms, 0) - ? ELSE 0 END \
+             ELSE {place} + lead_in_cut_ms - ? END"
+        )
+    };
+    let moved_binds = [
         batch::int_opt(lead_in),
         batch::int_opt(tail),
         batch::int_opt(both),
         batch::int_opt(both),
         batch::int_opt(lead_in),
-        batch::int_opt(lead_in),
-        batch::int_opt(tail),
     ];
+    let mut binds = moved_binds.to_vec();
+    binds.extend(moved_binds);
+    binds.extend([batch::int_opt(lead_in), batch::int_opt(tail)]);
     binds.extend(condition_binds);
     batch::exec(
         &format!(
-            // Every column is read as it was before the statement. The
-            // branches: the start (also of a position inside the intro this
-            // copy cuts), past this copy's end, and the plain move.
-            "UPDATE playback_progress SET position_ms = CASE \
-             WHEN position_ms = 0 OR position_ms + lead_in_cut_ms <= ? THEN 0 \
-             WHEN duration_ms IS NOT NULL \
-             AND position_ms + ? > duration_ms + COALESCE(tail_cut_ms, 0) \
-             THEN CASE WHEN duration_ms + lead_in_cut_ms + COALESCE(tail_cut_ms, 0) > ? \
-             THEN duration_ms + lead_in_cut_ms + COALESCE(tail_cut_ms, 0) - ? ELSE 0 END \
-             ELSE position_ms + lead_in_cut_ms - ? END, \
+            "UPDATE playback_progress SET position_ms = {}, furthest_ms = {}, \
              duration_ms = NULL, lead_in_cut_ms = ?, tail_cut_ms = ? \
-             WHERE {condition}"
+             WHERE {condition}",
+            moved("position_ms"),
+            moved("furthest_ms"),
         ),
         binds,
     )
@@ -852,6 +899,76 @@ pub(crate) fn progress_language_statement(
             batch::text(language.unwrap_or_default()),
             batch::int(user_id),
             batch::text(edition_id),
+        ],
+    )
+}
+
+/// The statement that raises the furthest place someone has heard to
+/// `position`, for a position that says they listened up to it: the store's
+/// own, one from another library, or a session an app played offline. Run
+/// after the statements that store the position and its language. A place
+/// measured in another language than the row's is replaced: the two
+/// timelines do not compare.
+pub(crate) fn heard_statement(
+    user_id: i64,
+    edition_id: &str,
+    position: PlaybackMs,
+) -> TypedDbStatement {
+    batch::exec(
+        "UPDATE playback_progress SET \
+         furthest_ms = CASE WHEN furthest_language = language AND furthest_ms > ? \
+         THEN furthest_ms ELSE ? END, furthest_language = language \
+         WHERE user_id = ? AND edition_id = ?",
+        vec![
+            batch::int(position.stored()),
+            batch::int(position.stored()),
+            batch::int(user_id),
+            batch::text(edition_id),
+        ],
+    )
+}
+
+/// The statement that raises the furthest place heard with a session's
+/// report, run after the ones that store the report in the same batch.
+///
+/// It moves only when the batch stored the report's position as the
+/// person's, and only for a part heard without a jump: one that began at a
+/// place already heard, or one [`HEARD_AFTER_SKIP_MS`] long. A place
+/// measured in another language is replaced only by such a long part.
+///
+/// # Arguments
+///
+/// * `session` - The session the report is for.
+/// * `position` - The position it states.
+/// * `now` - The batch's timestamp.
+fn heard_in_session(
+    session: &PlaybackSession,
+    position: PlaybackMs,
+    now: &str,
+) -> TypedDbStatement {
+    let language = session.language.as_deref().unwrap_or_default();
+    batch::exec(
+        "UPDATE playback_progress SET \
+         furthest_ms = CASE WHEN furthest_language = language AND furthest_ms > ? \
+         THEN furthest_ms ELSE ? END, furthest_language = language \
+         WHERE user_id = ? AND edition_id = ? AND language = ? AND position_ms = ? \
+         AND updated_at = ? AND EXISTS (SELECT 1 FROM playback_sessions s \
+         WHERE s.id = ? AND s.updated_at = ? AND s.listened_ms > 0 \
+         AND (s.run_from_ms + ? <= ? \
+         OR (playback_progress.furthest_language = playback_progress.language \
+         AND s.run_from_ms <= playback_progress.furthest_ms)))",
+        vec![
+            batch::int(position.stored()),
+            batch::int(position.stored()),
+            batch::int(session.user_id),
+            batch::text(&session.edition_id),
+            batch::text(language),
+            batch::int(position.stored()),
+            batch::text(now),
+            batch::text(&session.id),
+            batch::text(now),
+            batch::int(PlaybackMs(HEARD_AFTER_SKIP_MS).stored()),
+            batch::int(position.stored()),
         ],
     )
 }
@@ -1205,6 +1322,17 @@ fn reaches_end_sql(position: &SqlOperand, duration: &SqlOperand) -> (String, Vec
     (sql, binds)
 }
 
+/// How far past the last report's position a report with `listened` of new
+/// listening may be for the listener to have gone on without a jump, in
+/// milliseconds.
+fn run_reach(listened: PlaybackMs) -> i64 {
+    let reach = listened
+        .get()
+        .saturating_mul(FASTEST_PLAY)
+        .saturating_add(RUN_SLACK_MS);
+    i64::try_from(reach).unwrap_or(i64::MAX)
+}
+
 /// An optional timeline length as a bind.
 fn ms_opt(value: Option<PlaybackMs>) -> DbValue {
     batch::int_opt(value.map(PlaybackMs::stored))
@@ -1308,6 +1436,9 @@ impl LibraryStore {
                 let runtime = progress.duration.take().map(PlaybackMs::get);
                 let moved = from.rebase_within(progress.position.get(), runtime, to);
                 progress.position = PlaybackMs::new(moved).unwrap_or(progress.position);
+                let furthest = &mut progress.furthest.position;
+                let moved = from.rebase_within(furthest.get(), runtime, to);
+                *furthest = PlaybackMs::new(moved).unwrap_or(*furthest);
             }
         }
         Ok(Some(progress))
@@ -1510,6 +1641,11 @@ impl LibraryStore {
         );
         let (probe, browse) = (shelving + write.probe, shelving + write.browse);
         statements.extend(write.statements);
+        if let (Some(position), Some(heard)) = (edit.position, heard) {
+            if heard.listened.get() >= HEARD_AFTER_SKIP_MS {
+                statements.push(heard_statement(user_id, edition_id, position));
+            }
+        }
         statements.extend(person_change(
             user_id,
             PersonKind::Progress,
@@ -1622,9 +1758,12 @@ impl LibraryStore {
         // records none and goes on matching an unlabelled place.
         if let (Some(_), Some(default)) = (new.language, new.default_language) {
             statements.push(batch::exec(
-                "UPDATE playback_progress SET language = ? \
+                "UPDATE playback_progress SET language = ?, \
+                 furthest_language = CASE WHEN furthest_language = '' THEN ? \
+                 ELSE furthest_language END \
                  WHERE user_id = ? AND edition_id = ? AND COALESCE(language, '') = ''",
                 vec![
+                    batch::text(default),
                     batch::text(default),
                     batch::int(new.user_id),
                     batch::text(new.edition_id),
@@ -1668,8 +1807,8 @@ impl LibraryStore {
                     "INSERT INTO playback_sessions \
                      (id, user_id, edition_id, serving_node_id, destination, files_digest, \
                       client_kind, client_name, start_position_ms, position_ms, listened_ms, \
-                      started_at, updated_at, language, lead_in_cut_ms, tail_cut_ms) \
-                     SELECT ?, ?, ?, ?, ?, ?, ?, ?, {start}, {start}, 0, ?, ?, ?, ?, ? \
+                      started_at, updated_at, language, lead_in_cut_ms, tail_cut_ms, run_from_ms) \
+                     SELECT ?, ?, ?, ?, ?, ?, ?, ?, {start}, {start}, 0, ?, ?, ?, ?, ?, {start} \
                      FROM playback_progress WHERE user_id = ? AND edition_id = ?",
                     // A position a report measured in another language
                     // since the caller chose this one is not this
@@ -1693,23 +1832,22 @@ impl LibraryStore {
                         batch::text(new.client_kind.as_str()),
                         batch::text(client_name),
                     ];
-                    match (new.start, new.language) {
-                        (Some(start), _) => {
-                            binds.push(batch::int(start.stored()));
-                            binds.push(batch::int(start.stored()));
-                        }
-                        (None, Some(language)) => {
-                            binds.push(batch::text(language));
-                            binds.push(batch::text(language));
-                        }
-                        (None, None) => {}
-                    }
+                    let start = match (new.start, new.language) {
+                        (Some(start), _) => Some(batch::int(start.stored())),
+                        (None, Some(language)) => Some(batch::text(language)),
+                        (None, None) => None,
+                    };
+                    binds.extend(start.clone());
+                    binds.extend(start.clone());
                     binds.extend([
                         batch::text(&now),
                         batch::text(&now),
                         batch::text(new.language.unwrap_or_default()),
                         batch::int_opt(lead_in_cut),
                         batch::int_opt(tail_cut),
+                    ]);
+                    binds.extend(start);
+                    binds.extend([
                         batch::int(new.user_id),
                         batch::text(new.edition_id),
                     ]);
@@ -1898,11 +2036,20 @@ impl LibraryStore {
             // statement, so two reports that overlap both count.
             batch::exec(
                 "UPDATE playback_sessions SET position_ms = ?, \
+                 run_from_ms = CASE WHEN position_ms = ? \
+                 OR (? > 0 AND position_ms < ? AND position_ms + ? >= ?) \
+                 THEN run_from_ms ELSE ? END, \
                  listened_ms = CASE WHEN listened_ms + ? > ? THEN ? ELSE listened_ms + ? END, \
                  updated_at = ?, \
                  closed_at = CASE WHEN ? = 1 THEN ? ELSE closed_at END \
                  WHERE id = ? AND user_id = ? AND closed_at IS NULL",
                 vec![
+                    batch::int(sync.position.stored()),
+                    batch::int(sync.position.stored()),
+                    batch::int(sync.listened.stored()),
+                    batch::int(sync.position.stored()),
+                    batch::int(run_reach(sync.listened)),
+                    batch::int(sync.position.stored()),
                     batch::int(sync.position.stored()),
                     batch::int(sync.listened.stored()),
                     batch::int(PlaybackMs(MAX_PLAYBACK_MS).stored()),
@@ -1933,6 +2080,7 @@ impl LibraryStore {
                 ),
                 progress_binds,
             ),
+            heard_in_session(session, sync.position, &now),
         ];
         if let Some(work_id) = work_id {
             // Before the finish, so a session that starts and finishes a

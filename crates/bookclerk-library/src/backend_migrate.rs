@@ -44,7 +44,7 @@ use crate::entities::{
     notify_patron_offers, notify_patron_prefs, notify_patron_targets, notify_route_revisions,
     notify_routes, oidc_auth_codes, oidc_clients, oidc_refresh_tokens, oidc_rp_states,
     operator_sessions, patron_controls, patron_follows, patron_links, patron_scope_keys,
-    patron_scopes, pending_joins, person_changes, person_held_works, person_links,
+    patron_scopes, patron_sharing, pending_joins, person_changes, person_held_works, person_links,
     person_notified_works, person_outbox, person_records, playback_progress, playback_sessions,
     player_card_tokens, player_cards, player_passwords, plugin_artifacts, plugin_cron_cursors,
     plugin_deployments, plugin_installs, plugin_instance_defaults, plugin_instances, plugin_kv,
@@ -381,6 +381,7 @@ macro_rules! copied_entities {
         $each!(patron_controls);
         $each!(admin_controls);
         $each!(patron_scopes);
+        $each!(patron_sharing);
         $each!(patron_scope_keys);
         $each!(encrypted_secrets);
         $each!(security_audit_events);

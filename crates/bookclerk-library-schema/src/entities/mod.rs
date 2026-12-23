@@ -123,6 +123,7 @@ pub mod patron_follows;
 pub mod patron_links;
 pub mod patron_scope_keys;
 pub mod patron_scopes;
+pub mod patron_sharing;
 pub mod pending_joins;
 pub mod person_changes;
 pub mod person_held_works;
