@@ -462,6 +462,48 @@ async fn an_acquire_moves_the_works_status_and_a_rebuild_walks_every_work_under(
 }
 
 #[tokio::test]
+async fn edition_subtitles_name_only_editions_that_have_one() {
+    for profile in Profile::ALL {
+        edition_subtitles_name_only_editions_that_have_one_under(profile).await;
+    }
+}
+
+/// [`edition_subtitles_name_only_editions_that_have_one`] under `profile`.
+async fn edition_subtitles_name_only_editions_that_have_one_under(profile: Profile) {
+    let store = store_under(profile).await;
+    let mut book = NewBook::minimal(
+        "B00DAGGERS",
+        "acct-1",
+        "us",
+        "Path of Daggers: Book Eight of The Wheel of Time",
+    );
+    book.subtitle = Some("Book Eight of The Wheel of Time".into());
+    let with = store.upsert_book(&book).await.unwrap();
+    let without = store
+        .upsert_book(&NewBook::minimal(
+            "B00HOBBIT1",
+            "acct-1",
+            "us",
+            "The Hobbit",
+        ))
+        .await
+        .unwrap();
+    let mut editions = Vec::new();
+    for holding in [&with.holding_id, &without.holding_id] {
+        editions.push(store.edition_of_holding(holding).await.unwrap().unwrap());
+    }
+    let subtitles = store.edition_subtitles(&editions).await.unwrap();
+    assert_eq!(
+        subtitles.get(&editions[0]).map(String::as_str),
+        Some("Book Eight of The Wheel of Time")
+    );
+    assert!(
+        !subtitles.contains_key(&editions[1]),
+        "an edition without a subtitle is left out"
+    );
+}
+
+#[tokio::test]
 async fn a_work_detail_names_an_all_digit_asin_as_an_asin() {
     for profile in Profile::ALL {
         a_work_detail_names_an_all_digit_asin_as_an_asin_under(profile).await;
