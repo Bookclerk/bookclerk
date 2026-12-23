@@ -1,6 +1,6 @@
 //! Biographies and pictures of authors and narrators: what the metadata
 //! providers' `person` answered (`person_profiles`), when each person is
-//! looked up again (`person_lookups`) and what this library wrote itself
+//! looked up with each provider again (`person_lookups`) and what this library wrote itself
 //! (`person_biographies`).
 //!
 //! A provider such as the `audnexus` or `wikipedia` plugin answers
@@ -68,8 +68,6 @@ pub struct PersonToLookUp {
     /// Lower-cased languages of those works' recordings, the most common
     /// first.
     pub languages: Vec<String>,
-    /// Failed attempts since the last answer.
-    pub attempts: u32,
 }
 
 /// An id a store or catalog gave a person.
@@ -234,12 +232,13 @@ fn profile_of(row: person_profiles::Model) -> PersonProfile {
     }
 }
 
-/// The people whose lookup is not recorded yet: the ones with no row at
-/// all in `person_lookups`, as a subquery to exclude.
-fn looked_up() -> sea_orm::sea_query::SelectStatement {
+/// The people `provider` was asked about, or is wanted for: the ones with a
+/// row of it in `person_lookups`, as a subquery to exclude.
+fn looked_up(provider: &str) -> sea_orm::sea_query::SelectStatement {
     Query::select()
         .column(person_lookups::Column::ContributorId)
         .from(person_lookups::Entity)
+        .and_where(person_lookups::Column::Provider.eq(provider))
         .to_owned()
 }
 
@@ -289,81 +288,130 @@ fn interleaved(mut per_work: Vec<Vec<LookupIdentifier>>) -> Vec<LookupIdentifier
         .collect()
 }
 
+/// The people found due so far, each once, in the order they are asked
+/// about.
+struct DuePeople {
+    /// Their ids (`contributors.id`).
+    ids: Vec<String>,
+    /// Most people to find.
+    limit: u64,
+}
+
+impl DuePeople {
+    /// Nobody yet, of at most `limit`.
+    fn new(limit: u64) -> Self {
+        Self {
+            ids: Vec::new(),
+            limit,
+        }
+    }
+
+    /// How many people were found.
+    fn taken(&self) -> u64 {
+        u64::try_from(self.ids.len()).unwrap_or(u64::MAX)
+    }
+
+    /// How many more people may be found.
+    fn left(&self) -> u64 {
+        self.limit.saturating_sub(self.taken())
+    }
+
+    /// How many `person_lookups` rows hold that many more people: each
+    /// person has one per provider, and some may have been found already.
+    fn rows(&self, providers: &[String]) -> u64 {
+        self.left()
+            .saturating_add(self.taken())
+            .saturating_mul(u64::try_from(providers.len()).unwrap_or(u64::MAX))
+    }
+
+    /// Adds the people of `ids` not found before, up to the limit.
+    fn extend(&mut self, ids: impl IntoIterator<Item = String>) {
+        for id in ids {
+            if self.left() == 0 {
+                break;
+            }
+            if !self.ids.contains(&id) {
+                self.ids.push(id);
+            }
+        }
+    }
+}
+
 impl LibraryStore {
-    /// Up to `limit` people due for a lookup at `now`: first the ones an
-    /// opened page waits for, then the authors, hosts and narrators of held
-    /// works never looked up, then those whose answer is older than
-    /// [`PERSON_REFRESH`] or whose failure's backoff has passed.
+    /// Up to `limit` people due for a lookup with any of `providers` at
+    /// `now`: first the ones an opened page waits for, then the authors,
+    /// hosts and narrators of held works a provider was never asked about,
+    /// then those whose answer is older than [`PERSON_REFRESH`] or whose
+    /// failure's backoff has passed. Nobody is due without a provider.
     ///
     /// # Errors
     ///
     /// Returns the database error.
     pub async fn people_due_for_lookup(
         &self,
+        providers: &[String],
         now: DateTime<Utc>,
         limit: u64,
     ) -> Result<Vec<PersonToLookUp>> {
-        let mut due: Vec<(String, u32)> = Vec::new();
-        let left = |due: &Vec<(String, u32)>| {
-            limit.saturating_sub(u64::try_from(due.len()).unwrap_or(u64::MAX))
-        };
-        let attempts = |row: person_lookups::Model| {
-            (
-                row.contributor_id,
-                u32::try_from(row.attempts).unwrap_or(0),
-            )
-        };
-        if left(&due) > 0 {
+        let mut due = DuePeople::new(limit);
+        if !providers.is_empty() && due.left() > 0 {
             due.extend(
                 person_lookups::Entity::find()
+                    .filter(person_lookups::Column::Provider.is_in(providers))
                     .filter(person_lookups::Column::WantedAt.is_not_null())
                     .filter(person_lookups::Column::ContributorId.in_subquery(existing()))
                     .filter(person_lookups::Column::RetryAt.lte(stamp(now)))
                     .order_by_asc(person_lookups::Column::WantedAt)
                     .order_by_asc(person_lookups::Column::ContributorId)
-                    .limit(left(&due))
+                    .limit(due.rows(providers))
                     .all(&self.db)
                     .await
                     .map_err(LibraryError::from_db_err)?
                     .into_iter()
-                    .map(attempts),
+                    .map(|row| row.contributor_id),
             );
         }
-        if left(&due) > 0 {
+        for provider in providers {
+            if due.left() == 0 {
+                break;
+            }
+            // Room for the people another provider already made due.
+            let rows = due.left().saturating_add(due.taken());
             due.extend(
                 read_keyset_limit(
                     self,
                     contributors::Entity::find()
-                        .filter(contributors::Column::Id.not_in_subquery(looked_up()))
+                        .filter(contributors::Column::Id.not_in_subquery(looked_up(provider)))
                         .filter(of_held_works(contributors::Column::Id)),
                     &[contributors::Column::Id],
                     KeyOrder::Ascending,
-                    left(&due),
+                    rows,
                 )
                 .await?
                 .into_iter()
-                .map(|person| (person.id, 0)),
+                .map(|person| person.id),
             );
         }
-        if left(&due) > 0 {
+        if !providers.is_empty() && due.left() > 0 {
             due.extend(
                 person_lookups::Entity::find()
+                    .filter(person_lookups::Column::Provider.is_in(providers))
                     .filter(person_lookups::Column::WantedAt.is_null())
                     .filter(person_lookups::Column::RetryAt.lte(stamp(now)))
                     .filter(of_held_works(person_lookups::Column::ContributorId))
                     .order_by_asc(person_lookups::Column::RetryAt)
                     .order_by_asc(person_lookups::Column::ContributorId)
-                    .limit(left(&due))
+                    .limit(due.rows(providers))
                     .all(&self.db)
                     .await
                     .map_err(LibraryError::from_db_err)?
                     .into_iter()
-                    .map(attempts),
+                    .map(|row| row.contributor_id),
             );
         }
-        let mut out = Vec::with_capacity(due.len());
-        for (id, attempts) in due {
-            if let Some(person) = self.person_to_look_up(id, attempts).await? {
+        let mut out = Vec::with_capacity(due.ids.len());
+        for id in due.ids {
+            if let Some(person) = self.person_to_look_up(id).await? {
                 out.push(person);
             }
         }
@@ -375,7 +423,6 @@ impl LibraryStore {
     async fn person_to_look_up(
         &self,
         contributor_id: String,
-        attempts: u32,
     ) -> Result<Option<PersonToLookUp>> {
         let Some(person) = contributors::Entity::find_by_id(contributor_id.clone())
             .one(&self.db)
@@ -496,13 +543,18 @@ impl LibraryStore {
             ids,
             work_identifiers,
             languages: languages.into_iter().map(|(language, _)| language).collect(),
-            attempts,
         }))
     }
 
     /// Asks for a lookup of `contributor_id`, whose page was opened, when
-    /// one is due: the person was never looked up, or their answer or
-    /// failure is old enough to ask again.
+    /// one is due: a provider was never asked about the person, or its
+    /// answer or failure is old enough to ask again.
+    ///
+    /// # Arguments
+    ///
+    /// * `contributor_id` - The person.
+    /// * `providers` - PluginKeys of the providers that can be asked.
+    /// * `now` - When the page was opened.
     ///
     /// # Returns
     ///
@@ -514,72 +566,102 @@ impl LibraryStore {
     pub async fn want_person_lookup(
         &self,
         contributor_id: &str,
+        providers: &[String],
         now: DateTime<Utc>,
     ) -> Result<bool> {
         let at = stamp(now);
         // Most openings find a recent answer, so nothing is written for them.
-        let row = person_lookups::Entity::find_by_id(contributor_id.to_string())
-            .one(&self.db)
-            .await
-            .map_err(LibraryError::from_db_err)?;
-        if let Some(row) = row {
-            if row.retry_at > at || row.wanted_at.is_some() {
-                return Ok(row.retry_at <= at);
-            }
+        let rows = self.person_lookup_rows(contributor_id).await?;
+        let due: Vec<&String> = providers
+            .iter()
+            .filter(|provider| rows.get(*provider).is_none_or(|row| row.retry_at <= at))
+            .collect();
+        let unmarked: Vec<&String> = due
+            .iter()
+            .copied()
+            .filter(|provider| {
+                rows.get(*provider)
+                    .is_none_or(|row| row.wanted_at.is_none())
+            })
+            .collect();
+        if unmarked.is_empty() {
+            return Ok(!due.is_empty());
         }
+        let statements = unmarked
+            .into_iter()
+            .flat_map(|provider| {
+                [
+                    batch::exec(
+                        "INSERT OR IGNORE INTO person_lookups \
+                         (contributor_id, provider, state, attempts, retry_at, wanted_at) \
+                         VALUES (?, ?, 'queued', 0, ?, ?)",
+                        vec![
+                            batch::text(contributor_id),
+                            batch::text(provider),
+                            batch::text(&at),
+                            batch::text(&at),
+                        ],
+                    ),
+                    batch::exec(
+                        "UPDATE person_lookups SET wanted_at = ? \
+                         WHERE contributor_id = ? AND provider = ? \
+                         AND wanted_at IS NULL AND retry_at <= ?",
+                        vec![
+                            batch::text(&at),
+                            batch::text(contributor_id),
+                            batch::text(provider),
+                            batch::text(&at),
+                        ],
+                    ),
+                ]
+            })
+            .collect();
         let operation_id = format!("person-wanted-{}", uuid::Uuid::new_v4());
-        self.execute_host_batch(batch::request(
-            &operation_id,
-            vec![
-                batch::exec(
-                    "INSERT OR IGNORE INTO person_lookups \
-                     (contributor_id, state, attempts, retry_at, wanted_at) \
-                     VALUES (?, 'queued', 0, ?, ?)",
-                    vec![
-                        batch::text(contributor_id),
-                        batch::text(&at),
-                        batch::text(&at),
-                    ],
-                ),
-                batch::exec(
-                    "UPDATE person_lookups SET wanted_at = ? \
-                     WHERE contributor_id = ? AND wanted_at IS NULL AND retry_at <= ?",
-                    vec![
-                        batch::text(&at),
-                        batch::text(contributor_id),
-                        batch::text(&at),
-                    ],
-                ),
-            ],
-        ))
-        .await?;
+        self.execute_host_batch(batch::request(&operation_id, statements))
+            .await?;
         Ok(true)
     }
 
-    /// Records one person's lookup.
+    /// The `person_lookups` rows of `contributor_id`, by provider.
+    async fn person_lookup_rows(
+        &self,
+        contributor_id: &str,
+    ) -> Result<HashMap<String, person_lookups::Model>> {
+        Ok(person_lookups::Entity::find()
+            .filter(person_lookups::Column::ContributorId.eq(contributor_id))
+            .all(&self.db)
+            .await
+            .map_err(LibraryError::from_db_err)?
+            .into_iter()
+            .map(|row| (row.provider.clone(), row))
+            .collect())
+    }
+
+    /// Records one person's lookup, each provider on its own.
     ///
-    /// Each provider that answered has its earlier row replaced (or removed
-    /// when it knows nothing); a provider that failed keeps it. When none
-    /// failed, rows of providers that were not asked any more go too.
+    /// A provider that answered has its earlier row replaced (or removed
+    /// when it knows nothing) and is asked again after [`PERSON_REFRESH`];
+    /// one that failed keeps it and is asked again after a backoff. Nothing
+    /// changes for a provider named in neither list, such as one that runs
+    /// on another node.
     ///
     /// # Arguments
     ///
-    /// * `person` - The person as [`Self::people_due_for_lookup`] gave them.
+    /// * `contributor_id` - The person.
     /// * `answered` - One entry per provider that answered, with neither
     ///   biography nor picture when it does not know the person.
-    /// * `failed` - Whether a provider could not answer; the person is then
-    ///   asked about again after a backoff instead of [`PERSON_REFRESH`].
+    /// * `failed` - PluginKeys of the providers that could not answer.
     /// * `now` - When the lookup finished.
     ///
     /// # Errors
     ///
-    /// Returns the database error. Each provider's row is written on its
+    /// Returns the database error. Each provider's answer is written on its
     /// own and the lookup last, so an error leaves the person due.
     pub async fn record_person_lookup(
         &self,
-        person: &PersonToLookUp,
+        contributor_id: &str,
         answered: &[PersonProfile],
-        failed: bool,
+        failed: &[String],
         now: DateTime<Utc>,
     ) -> Result<()> {
         // A biography may be as long as a batch allows, so each goes alone.
@@ -587,56 +669,56 @@ impl LibraryStore {
             let operation_id = format!("person-profile-{}", uuid::Uuid::new_v4());
             self.execute_host_batch(batch::request(
                 &operation_id,
-                profile_statements(&person.contributor_id, profile),
+                profile_statements(contributor_id, profile),
             ))
             .await?;
         }
-        let id = batch::text(&person.contributor_id);
-        let known = answered
-            .iter()
-            .any(|p| p.biography.is_some() || p.picture.is_some());
-        let (state, attempts, retry) = if failed {
-            let attempts = person.attempts.saturating_add(1);
-            ("failed", attempts, now + passage_backoff(attempts))
-        } else if known {
-            ("found", 0, now + PERSON_REFRESH)
+        let earlier = if failed.is_empty() {
+            HashMap::new()
         } else {
-            ("none", 0, now + PERSON_REFRESH)
+            self.person_lookup_rows(contributor_id).await?
         };
-        let attempts = batch::int(i64::from(attempts));
-        let retry = batch::text(&stamp(retry));
-        let mut statements = Vec::with_capacity(3);
-        if !failed {
-            let mut binds = vec![id.clone()];
-            binds.extend(answered.iter().map(|p| batch::text(&p.provider)));
-            let others = if answered.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    " AND provider NOT IN ({})",
-                    vec!["?"; answered.len()].join(", ")
-                )
-            };
-            statements.push(batch::exec(
-                &format!("DELETE FROM person_profiles WHERE contributor_id = ?{others}"),
-                binds,
-            ));
+        let answers = answered.iter().map(|profile| {
+            let known = profile.biography.is_some() || profile.picture.is_some();
+            let state = if known { "found" } else { "none" };
+            (&profile.provider, state, 0, now + PERSON_REFRESH)
+        });
+        let failures = failed.iter().map(|provider| {
+            let attempts = earlier
+                .get(provider)
+                .and_then(|row| u32::try_from(row.attempts).ok())
+                .unwrap_or(0)
+                .saturating_add(1);
+            (provider, "failed", attempts, now + passage_backoff(attempts))
+        });
+        let statements: Vec<TypedDbStatement> = answers
+            .chain(failures)
+            .flat_map(|(provider, state, attempts, retry)| {
+                let key = [batch::text(contributor_id), batch::text(provider)];
+                let row = [
+                    batch::text(state),
+                    batch::int(i64::from(attempts)),
+                    batch::text(&stamp(retry)),
+                ];
+                [
+                    batch::exec(
+                        "UPDATE person_lookups \
+                         SET state = ?, attempts = ?, retry_at = ?, wanted_at = NULL \
+                         WHERE contributor_id = ? AND provider = ?",
+                        row.iter().chain(&key).cloned().collect(),
+                    ),
+                    batch::exec(
+                        "INSERT OR IGNORE INTO person_lookups \
+                         (contributor_id, provider, state, attempts, retry_at) \
+                         VALUES (?, ?, ?, ?, ?)",
+                        key.iter().chain(&row).cloned().collect(),
+                    ),
+                ]
+            })
+            .collect();
+        if statements.is_empty() {
+            return Ok(());
         }
-        statements.push(batch::exec(
-            "UPDATE person_lookups SET state = ?, attempts = ?, retry_at = ?, wanted_at = NULL \
-             WHERE contributor_id = ?",
-            vec![
-                batch::text(state),
-                attempts.clone(),
-                retry.clone(),
-                id.clone(),
-            ],
-        ));
-        statements.push(batch::exec(
-            "INSERT OR IGNORE INTO person_lookups (contributor_id, state, attempts, retry_at) \
-             VALUES (?, ?, ?, ?)",
-            vec![id, batch::text(state), attempts, retry],
-        ));
         let operation_id = format!("person-lookup-{}", uuid::Uuid::new_v4());
         self.execute_host_batch(batch::request(&operation_id, statements))
             .await?;
@@ -644,30 +726,44 @@ impl LibraryStore {
     }
 
     /// Deletes the lookups and provider answers of people that merged into
-    /// another. Biographies this library wrote stay; they are found through
-    /// the merge.
+    /// another, and the ones no node refreshed for a whole
+    /// [`PERSON_REFRESH`] after they came due: their provider was turned
+    /// off. Biographies this library wrote stay; they are found through the
+    /// merge.
     ///
     /// # Errors
     ///
     /// Returns the database error.
-    pub async fn prune_orphan_people(&self) -> Result<()> {
+    pub async fn prune_person_lookups(&self, now: DateTime<Utc>) -> Result<()> {
+        let cutoff = batch::text(&stamp(now - PERSON_REFRESH));
+        let mut statements: Vec<TypedDbStatement> = ["person_lookups", "person_profiles"]
+            .into_iter()
+            .map(|table| {
+                batch::exec(
+                    &format!(
+                        "DELETE FROM {table} \
+                         WHERE contributor_id NOT IN (SELECT id FROM contributors)"
+                    ),
+                    Vec::new(),
+                )
+            })
+            .collect();
+        // The answers first: which ones go is read from the lookups.
+        statements.push(batch::exec(
+            "DELETE FROM person_profiles WHERE EXISTS (SELECT 1 FROM person_lookups l \
+             WHERE l.contributor_id = person_profiles.contributor_id \
+             AND l.provider = person_profiles.provider \
+             AND l.retry_at < ? AND (l.wanted_at IS NULL OR l.wanted_at < ?))",
+            vec![cutoff.clone(), cutoff.clone()],
+        ));
+        statements.push(batch::exec(
+            "DELETE FROM person_lookups \
+             WHERE retry_at < ? AND (wanted_at IS NULL OR wanted_at < ?)",
+            vec![cutoff.clone(), cutoff],
+        ));
         let operation_id = format!("person-prune-{}", uuid::Uuid::new_v4());
-        self.execute_host_batch(batch::request(
-            &operation_id,
-            ["person_lookups", "person_profiles"]
-                .into_iter()
-                .map(|table| {
-                    batch::exec(
-                        &format!(
-                            "DELETE FROM {table} \
-                             WHERE contributor_id NOT IN (SELECT id FROM contributors)"
-                        ),
-                        Vec::new(),
-                    )
-                })
-                .collect(),
-        ))
-        .await?;
+        self.execute_host_batch(batch::request(&operation_id, statements))
+            .await?;
         Ok(())
     }
 

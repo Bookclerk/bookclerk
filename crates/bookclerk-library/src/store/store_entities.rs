@@ -1002,6 +1002,10 @@ impl LibraryStore {
 
     /// Records one listing of a store id: what the store said and when.
     ///
+    /// A store that finds the id but gives no description or picture keeps
+    /// the ones it gave before: a store plugin may fetch them apart from the
+    /// books, and leaves them out when only that request fails.
+    ///
     /// # Arguments
     ///
     /// * `key` - The store id.
@@ -1023,14 +1027,29 @@ impl LibraryStore {
         // (and of the due list): prose is cut to fit, a link too wide is
         // dropped.
         let room = cell_room(self.db_capabilities().max_cell_bytes);
+        let description = prose_fit(profile.description.as_deref(), room);
+        let image_url = token_fit(profile.image_url.as_deref(), room);
+        let mut replaced = vec![
+            store_entities::Column::Name,
+            store_entities::Column::PageUrl,
+            store_entities::Column::BookCount,
+            store_entities::Column::Found,
+            store_entities::Column::FilledAt,
+        ];
+        if description.is_some() || !profile.found {
+            replaced.push(store_entities::Column::Description);
+        }
+        if image_url.is_some() || !profile.found {
+            replaced.push(store_entities::Column::ImageUrl);
+        }
         store_entities::Entity::insert(store_entities::ActiveModel {
             kind: Set(key.kind.as_str().to_string()),
             scheme: Set(key.scheme.clone()),
             marketplace: Set(key.marketplace.clone()),
             value: Set(key.value.clone()),
             name: Set(prose_fit(profile.name.as_deref(), room)),
-            description: Set(prose_fit(profile.description.as_deref(), room)),
-            image_url: Set(token_fit(profile.image_url.as_deref(), room)),
+            description: Set(description),
+            image_url: Set(image_url),
             page_url: Set(token_fit(profile.page_url.as_deref(), room)),
             book_count: Set(profile.book_count.map(i64::from)),
             found: Set(i64::from(profile.found)),
@@ -1044,15 +1063,7 @@ impl LibraryStore {
                 store_entities::Column::Marketplace,
                 store_entities::Column::Value,
             ])
-            .update_columns([
-                store_entities::Column::Name,
-                store_entities::Column::Description,
-                store_entities::Column::ImageUrl,
-                store_entities::Column::PageUrl,
-                store_entities::Column::BookCount,
-                store_entities::Column::Found,
-                store_entities::Column::FilledAt,
-            ])
+            .update_columns(replaced)
             .to_owned(),
         )
         .exec_without_returning(&self.db)

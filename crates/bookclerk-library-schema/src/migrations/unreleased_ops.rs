@@ -1104,18 +1104,20 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_work_passages_retry ON work_passages(retry_at)",
     ),
-    // When each author or narrator was last looked up with the metadata
-    // providers' `person` (docs/internals/discovery.md, *Biographies and
-    // pictures*). `state` is `queued`, `found`, `none` or `failed`; a row
+    // When each author or narrator was last looked up with each metadata
+    // provider's `person` (docs/internals/discovery.md, *Biographies and
+    // pictures*); a provider with no row was never asked. `state` is `queued`, `found`, `none` or `failed`; a row
     // is due again from `retry_at` (RFC 3339 in whole UTC seconds), and
     // `wanted_at` is set while an opened page waits for the lookup.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS person_lookups (
-        contributor_id TEXT NOT NULL PRIMARY KEY,
+        contributor_id TEXT NOT NULL,
+        provider TEXT NOT NULL,
         state TEXT NOT NULL,
         attempts INTEGER NOT NULL,
         retry_at TEXT NOT NULL,
-        wanted_at TEXT
+        wanted_at TEXT,
+        PRIMARY KEY (contributor_id, provider)
     )",
     ),
     MigrationOp::Schema(

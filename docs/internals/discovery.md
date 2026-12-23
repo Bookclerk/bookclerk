@@ -2678,7 +2678,9 @@ holds or wishes for, through each store that can list them (see
    by the store's own ids. The store's first page gives the row its
    profile (name, blurb or biography, image, store page and book count)
    and its `filled_at`; text wider than the database's cells is cut to
-   fit, and a link too wide is dropped. An id starts only while the store has calls
+   fit, and a link too wide is dropped. A page without the text or the
+   image keeps the ones the store gave before, unless the store no longer
+   finds the id. An id starts only while the store has calls
    enough left today to list it whole (10, or the whole cap when that is
    less); a listing the cap still cuts short stays due and is listed
    whole another day, unless the cap is below 10, when what it reached is
@@ -2824,10 +2826,14 @@ The providers are asked in the background:
 - **When.** Opening a person's page asks for a lookup when they are due
   and answers `about.filling` until it is done. A sweep every 30 minutes
   admits a `person_lookup` job while anyone credited as an author, host
-  or narrator on a held work is due. A person is due when they were never
-  looked up, when their answer is 30 days old, or when their last
-  failure's backoff has passed (5 minutes, doubling per failure, up to a
-  day).
+  or narrator on a held work is due. A person is due with each provider
+  on its own: when it was never asked about them, when its answer is 30
+  days old, or when its last failure's backoff has passed (5 minutes,
+  doubling per failure, up to a day). So a provider turned on later is
+  asked about everyone.
+- **Where.** A job asks the providers of the node that admitted it, and
+  runs there. Nodes with different providers each ask their own and leave
+  what the others said alone.
 - **What is asked.** Each provider gets the name, the roles, the ids
   stores and catalogs gave the person, and the ISBNs, ASINs and Open
   Library ids of up to 12 of their books, held ones first. The languages
@@ -2836,8 +2842,8 @@ The providers are asked in the background:
   when it cannot tell two people apart.
 - **What is kept.** One biography (in the most preferred language) and
   one picture per provider. A provider that fails keeps what it said
-  before; one that no longer answers loses its row when everyone else
-  answered. A picture is kept as its address and shown through the cover
+  before. What a provider said goes a month after it came due and nobody
+  asked, such as once its plugin is turned off. A picture is kept as its address and shown through the cover
   cache, like a book's cover.
 - **Pace.** A job asks about at most 120 people, 8 at a time, and stops
   when a provider asks to be called less often or a whole batch fails.

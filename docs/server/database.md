@@ -1254,7 +1254,7 @@ so a database migration does not copy them.
 `person_profiles` holds what each metadata provider says about an author
 or narrator: a biography, a picture's address or both, each with its
 source, page, licence and credit. `person_lookups` says when each person
-was last looked up and is due again. Both are derived too.
+was last looked up with each provider and is due again. Both are derived too.
 `person_biographies` holds the biographies this library wrote itself, one
 per person, and is copied (see
 [Biographies and pictures](../internals/discovery.md#biographies-and-pictures)).

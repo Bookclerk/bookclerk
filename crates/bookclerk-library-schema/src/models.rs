@@ -1920,9 +1920,12 @@ impl JobKind {
             // One waiting lookup for the library: ISBNs queued while one
             // waits are read by it.
             Self::EditionLookup => "edition_lookup".into(),
-            // One waiting lookup for the library: people whose page opens
-            // while one waits are read by it.
-            Self::PersonLookup => "person_lookup".into(),
+            // One waiting lookup per node, whose providers it asks: people
+            // whose page opens while one waits are read by it.
+            Self::PersonLookup => format!(
+                "person_lookup:node={}",
+                payload.node_id.as_deref().unwrap_or("-")
+            ),
             // One queued or running lookup per node: works that come due
             // while one waits are read by it.
             Self::PassageLookup => format!(

@@ -81,8 +81,24 @@ fn profile(
     }
 }
 
+/// The providers the tests' nodes run, by key.
+fn both() -> Vec<String> {
+    vec!["audnexus".into(), "wikipedia".into()]
+}
+
 async fn due(store: &LibraryStore, now: DateTime<Utc>) -> Vec<PersonToLookUp> {
-    store.people_due_for_lookup(now, 10).await.unwrap()
+    due_with(store, &both(), now).await
+}
+
+async fn due_with(
+    store: &LibraryStore,
+    providers: &[String],
+    now: DateTime<Utc>,
+) -> Vec<PersonToLookUp> {
+    store
+        .people_due_for_lookup(providers, now, 10)
+        .await
+        .unwrap()
 }
 
 fn named<'a>(people: &'a [PersonToLookUp], name: &str) -> &'a PersonToLookUp {
@@ -119,92 +135,87 @@ async fn people_of_held_works_come_due_once_and_again_after_their_answer_ages() 
             "{author:?}"
         );
         assert_eq!(author.languages, ["en"], "{db:?}");
-        assert_eq!(store.people_due_for_lookup(at(), 1).await.unwrap().len(), 1);
+        assert_eq!(
+            store
+                .people_due_for_lookup(&both(), at(), 1)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
 
+        let known = [
+            profile("audnexus", Some(biography("From Audnexus.")), None),
+            profile(
+                "wikipedia",
+                None,
+                Some(picture("https://img.example/a.jpg")),
+            ),
+        ];
+        store
+            .record_person_lookup(&author.contributor_id, &known, &[], at())
+            .await
+            .unwrap();
         store
             .record_person_lookup(
-                &author,
-                &[
-                    profile("audnexus", Some(biography("From Audnexus.")), None),
-                    profile(
-                        "wikipedia",
-                        None,
-                        Some(picture("https://img.example/a.jpg")),
-                    ),
-                ],
-                false,
+                &narrator.contributor_id,
+                &[profile("audnexus", None, None)],
+                &["wikipedia".into()],
                 at(),
             )
             .await
             .unwrap();
-        store
-            .record_person_lookup(&narrator, &[profile("wikipedia", None, None)], true, at())
-            .await
-            .unwrap();
         assert!(due(&store, at()).await.is_empty(), "{db:?}");
         let stored = store.person_profiles(&author.contributor_id).await.unwrap();
-        assert_eq!(
-            stored,
-            [
-                profile("audnexus", Some(biography("From Audnexus.")), None),
-                profile(
-                    "wikipedia",
-                    None,
-                    Some(picture("https://img.example/a.jpg"))
-                ),
-            ],
-            "{db:?}"
-        );
+        assert_eq!(stored, known, "{db:?}");
 
-        // The failure is due after its backoff, with its attempt.
-        let later = at() + Duration::minutes(5);
-        let again = due(&store, later).await;
+        // The failure is due after its backoff, which doubles.
+        let failed_again = at() + Duration::minutes(5);
+        let again = due(&store, failed_again).await;
         assert_eq!(again.len(), 1, "{db:?}");
-        assert_eq!(
-            (again[0].name.as_str(), again[0].attempts),
-            ("Scott Brick", 1)
-        );
+        assert_eq!(again[0].name, "Scott Brick");
         store
-            .record_person_lookup(&again[0], &[profile("wikipedia", None, None)], false, later)
+            .record_person_lookup(
+                &narrator.contributor_id,
+                &[],
+                &["wikipedia".into()],
+                failed_again,
+            )
+            .await
+            .unwrap();
+        assert!(due(&store, failed_again + Duration::minutes(5))
+            .await
+            .is_empty());
+        let later = failed_again + Duration::minutes(10);
+        assert_eq!(due(&store, later).await.len(), 1, "{db:?}");
+        let nothing = [
+            profile("audnexus", None, None),
+            profile("wikipedia", None, None),
+        ];
+        store
+            .record_person_lookup(&narrator.contributor_id, &nothing, &[], later)
             .await
             .unwrap();
         assert!(due(&store, later + Duration::days(1)).await.is_empty());
 
         // A month on both are asked about again. A provider that fails
-        // keeps what it said; one no longer asked loses its row once
-        // everyone answered.
+        // keeps what it said; one that knows nothing any more loses it.
         let month = later + PERSON_REFRESH;
-        let again = due(&store, month).await;
-        assert_eq!(again.len(), 2, "{db:?}");
-        let author = named(&again, "Frank Herbert");
+        assert_eq!(due(&store, month).await.len(), 2, "{db:?}");
         store
             .record_person_lookup(
-                author,
+                &author.contributor_id,
                 &[profile("wikipedia", Some(biography("Newer.")), None)],
-                true,
+                &["audnexus".into()],
                 month,
             )
             .await
             .unwrap();
-        let providers = |stored: Vec<PersonProfile>| -> Vec<String> {
-            stored.into_iter().map(|p| p.provider).collect()
-        };
         let stored = store.person_profiles(&author.contributor_id).await.unwrap();
+        assert_eq!(stored[0], known[0], "{db:?}");
         assert_eq!(stored[1].picture, None, "{db:?}");
-        assert_eq!(providers(stored), ["audnexus", "wikipedia"], "{db:?}");
         store
-            .record_person_lookup(
-                author,
-                &[profile("wikipedia", Some(biography("Newest.")), None)],
-                false,
-                month,
-            )
-            .await
-            .unwrap();
-        let stored = store.person_profiles(&author.contributor_id).await.unwrap();
-        assert_eq!(providers(stored), ["wikipedia"], "{db:?}");
-        store
-            .record_person_lookup(author, &[], false, month)
+            .record_person_lookup(&author.contributor_id, &nothing, &[], month)
             .await
             .unwrap();
         assert!(store
@@ -216,13 +227,61 @@ async fn people_of_held_works_come_due_once_and_again_after_their_answer_ages() 
 }
 
 #[tokio::test]
+async fn each_provider_is_asked_on_its_own_and_keeps_what_it_said() {
+    for db in Profile::ALL {
+        let store = library(db).await;
+        let only = |provider: &str| vec![provider.to_string()];
+        let (audnexus, wikipedia) = (only("audnexus"), only("wikipedia"));
+        assert!(due_with(&store, &[], at()).await.is_empty(), "{db:?}");
+        for person in due_with(&store, &audnexus, at()).await {
+            let nothing = [profile("audnexus", None, None)];
+            store
+                .record_person_lookup(&person.contributor_id, &nothing, &[], at())
+                .await
+                .unwrap();
+        }
+        assert!(due_with(&store, &audnexus, at()).await.is_empty());
+
+        // A provider turned on later, or on another node, is asked about
+        // everyone at once, and an opened page waits for it.
+        let people = due_with(&store, &wikipedia, at()).await;
+        assert_eq!(people.len(), 2, "{db:?}");
+        assert_eq!(due(&store, at()).await.len(), 2, "{db:?}");
+        let id = &people[0].contributor_id;
+        assert!(!store.want_person_lookup(id, &audnexus, at()).await.unwrap());
+        assert!(store.want_person_lookup(id, &both(), at()).await.unwrap());
+        let known = [profile("wikipedia", Some(biography("Known.")), None)];
+        store
+            .record_person_lookup(id, &known, &[], at())
+            .await
+            .unwrap();
+
+        // The other provider's next answer leaves it alone.
+        let month = at() + PERSON_REFRESH;
+        store
+            .record_person_lookup(id, &[profile("audnexus", None, None)], &[], month)
+            .await
+            .unwrap();
+        store.prune_person_lookups(month).await.unwrap();
+        assert_eq!(store.person_profiles(id).await.unwrap(), known, "{db:?}");
+
+        // Turned off, it is asked no more, and its answer goes a month
+        // after it came due.
+        let gone = month + PERSON_REFRESH + Duration::seconds(1);
+        store.prune_person_lookups(gone).await.unwrap();
+        assert!(store.person_profiles(id).await.unwrap().is_empty());
+        assert_eq!(due_with(&store, &wikipedia, gone).await.len(), 2);
+    }
+}
+
+#[tokio::test]
 async fn an_opened_page_goes_first_and_waits_only_while_a_lookup_is_due() {
     for db in Profile::ALL {
         let store = library(db).await;
         let people = due(&store, at()).await;
         let last = people[1].clone();
         assert!(store
-            .want_person_lookup(&last.contributor_id, at())
+            .want_person_lookup(&last.contributor_id, &both(), at())
             .await
             .unwrap());
         let people = due(&store, at()).await;
@@ -230,26 +289,29 @@ async fn an_opened_page_goes_first_and_waits_only_while_a_lookup_is_due() {
         assert_eq!(people[0].name, last.name, "{db:?}");
 
         store
-            .record_person_lookup(&people[0], &[], true, at())
+            .record_person_lookup(&people[0].contributor_id, &[], &both(), at())
             .await
             .unwrap();
         // It failed just now, so opening the page again waits for nothing.
         assert!(!store
-            .want_person_lookup(&last.contributor_id, at())
+            .want_person_lookup(&last.contributor_id, &both(), at())
             .await
             .unwrap());
         assert!(store
-            .want_person_lookup(&last.contributor_id, at() + Duration::minutes(5))
+            .want_person_lookup(&last.contributor_id, &both(), at() + Duration::minutes(5),)
             .await
             .unwrap());
 
         // A person who merged away is dropped, not asked about.
-        assert!(store.want_person_lookup("gone", at()).await.unwrap());
+        assert!(store
+            .want_person_lookup("gone", &both(), at())
+            .await
+            .unwrap());
         assert!(due(&store, at())
             .await
             .iter()
             .all(|p| p.contributor_id != "gone"));
-        store.prune_orphan_people().await.unwrap();
+        store.prune_person_lookups(at()).await.unwrap();
         let waiting = due(&store, at() + Duration::minutes(5)).await;
         assert_eq!(waiting[0].name, last.name, "{db:?}");
     }
@@ -283,7 +345,7 @@ async fn a_written_biography_is_found_through_a_merge() {
         .insert(store.db())
         .await
         .unwrap();
-        store.prune_orphan_people().await.unwrap();
+        store.prune_person_lookups(at()).await.unwrap();
         assert_eq!(
             read().await.as_deref(),
             Some("Of the retired id."),
@@ -316,7 +378,7 @@ async fn a_tile_shows_a_stores_picture_before_a_providers() {
         for person in &people {
             store
                 .record_person_lookup(
-                    person,
+                    &person.contributor_id,
                     &[
                         profile("audnexus", Some(biography("No picture.")), None),
                         profile(
@@ -325,7 +387,7 @@ async fn a_tile_shows_a_stores_picture_before_a_providers() {
                             Some(picture("https://img.example/w.jpg")),
                         ),
                     ],
-                    false,
+                    &[],
                     at(),
                 )
                 .await

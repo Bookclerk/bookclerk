@@ -4,8 +4,10 @@
 //! pictures*).
 //!
 //! Opening a person's page admits it at once when they are due; a scheduler
-//! sweep admits it while anyone credited on a held work is due. One job
-//! serves the library.
+//! sweep admits it while anyone credited on a held work is due. A job asks
+//! the providers of the node it was admitted on, so it is pinned to that
+//! node; who is due is kept per provider, so nodes with different providers
+//! each ask their own.
 
 use std::time::Duration;
 
@@ -13,6 +15,7 @@ use bookclerk_library::{EnqueueJobSpec, JobKind, JobPayload, JobTrigger, Library
 use chrono::Utc;
 
 use crate::api::AppState;
+use crate::embedding::this_node;
 use crate::job_handler::JobExecCtx;
 use crate::jobs::{admit, job_cancelled, queue_limits, AdmitJob};
 
@@ -29,13 +32,14 @@ const MAX_BATCHES: usize = 15;
 /// library's first reading stays polite to the sources.
 const BATCH_PAUSE: Duration = Duration::from_secs(2);
 
-/// Admits the library's person lookup; a lookup already waiting takes this
-/// one's place.
+/// Admits this node's person lookup; a lookup already waiting here takes
+/// this one's place.
 ///
 /// # Errors
 ///
-/// Returns the admission error.
+/// Returns the node identity or admission error.
 async fn enqueue_person_lookup(state: &AppState, trigger: JobTrigger) -> anyhow::Result<AdmitJob> {
+    let node_id = this_node(state).await?;
     let (max_pending, max_attempts) = queue_limits(state).await;
     admit(
         state,
@@ -43,6 +47,7 @@ async fn enqueue_person_lookup(state: &AppState, trigger: JobTrigger) -> anyhow:
             kind: JobKind::PersonLookup,
             payload: JobPayload {
                 trigger,
+                node_id: Some(node_id),
                 ..JobPayload::default()
             },
             priority: 0,
@@ -54,10 +59,10 @@ async fn enqueue_person_lookup(state: &AppState, trigger: JobTrigger) -> anyhow:
     .await
 }
 
-/// Whether a metadata provider is deployed on this node.
-async fn provider_deployed(state: &AppState) -> bool {
+/// PluginKeys of the metadata providers deployed on this node.
+async fn deployed_providers(state: &AppState) -> Vec<String> {
     let registry = state.integrations.read().await;
-    !bookclerk_enrich::MetadataProviders::provider_keys(&*registry).is_empty()
+    bookclerk_enrich::MetadataProviders::provider_keys(&*registry)
 }
 
 /// Admits a person lookup when a metadata provider is deployed and someone
@@ -72,12 +77,13 @@ async fn provider_deployed(state: &AppState) -> bool {
 /// Returns the library or admission error.
 #[doc(hidden)]
 pub async fn sweep_person_lookups(state: &AppState) -> anyhow::Result<bool> {
-    if !provider_deployed(state).await {
+    let providers = deployed_providers(state).await;
+    if providers.is_empty() {
         return Ok(false);
     }
     let library = state.library_snapshot().await;
     if library
-        .people_due_for_lookup(Utc::now(), 1)
+        .people_due_for_lookup(&providers, Utc::now(), 1)
         .await?
         .is_empty()
     {
@@ -108,10 +114,14 @@ pub(crate) async fn want_page_person(
     library: &LibraryStore,
     contributor_id: &str,
 ) -> bool {
-    if !provider_deployed(state).await {
+    let providers = deployed_providers(state).await;
+    if providers.is_empty() {
         return false;
     }
-    match library.want_person_lookup(contributor_id, Utc::now()).await {
+    match library
+        .want_person_lookup(contributor_id, &providers, Utc::now())
+        .await
+    {
         Ok(true) => {}
         Ok(false) => return false,
         Err(err) => {
@@ -143,7 +153,7 @@ pub async fn run_person_lookup(
     ctx: Option<&JobExecCtx>,
 ) -> anyhow::Result<String> {
     let library = state.library_snapshot().await;
-    library.prune_orphan_people().await?;
+    library.prune_person_lookups(Utc::now()).await?;
     // The registry is cloned so its lock is not held across provider calls.
     let providers = state.integrations.read().await.clone();
     let mut total = bookclerk_discover::PersonBatch::default();
@@ -194,7 +204,7 @@ mod tests {
         assert!(!sweep_person_lookups(&state).await.expect("sweep"));
         assert!(!want_page_person(&state, &library, "ctb-1").await);
         assert!(library
-            .people_due_for_lookup(Utc::now(), 1)
+            .people_due_for_lookup(&[], Utc::now(), 1)
             .await
             .expect("due")
             .is_empty());

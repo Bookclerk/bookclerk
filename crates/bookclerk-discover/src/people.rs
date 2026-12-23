@@ -94,6 +94,15 @@ fn profile(answer: ProvidedPerson, languages: &[String]) -> PersonProfile {
     }
 }
 
+/// The answer of a provider that does not know a person.
+fn unknown_to(provider: &str) -> PersonProfile {
+    PersonProfile {
+        provider: provider.to_string(),
+        biography: None,
+        picture: None,
+    }
+}
+
 /// Looks up one batch of due people (at most [`PERSON_BATCH`]).
 ///
 /// # Arguments
@@ -120,10 +129,10 @@ pub async fn look_up_due_people(
     providers: &dyn MetadataProviders,
     now: DateTime<Utc>,
 ) -> Result<Option<PersonBatch>, DiscoverError> {
-    if providers.provider_keys().is_empty() {
-        return Ok(None);
-    }
-    let due = library.people_due_for_lookup(now, PERSON_BATCH).await?;
+    let keys = providers.provider_keys();
+    let due = library
+        .people_due_for_lookup(&keys, now, PERSON_BATCH)
+        .await?;
     if due.is_empty() {
         return Ok(None);
     }
@@ -134,28 +143,40 @@ pub async fn look_up_due_people(
         batch.asked += 1;
         if validate_metadata_person_params(&request).is_err() {
             // A name no provider can be asked by.
+            let nothing: Vec<PersonProfile> = keys.iter().map(|key| unknown_to(key)).collect();
             library
-                .record_person_lookup(&person, &[], false, now)
+                .record_person_lookup(&person.contributor_id, &nothing, &[], now)
                 .await?;
             batch.none += 1;
             continue;
         }
         let answer = providers.person(&request).await;
         // Nobody answers the method: the person is asked about again after
-        // a backoff, so an open page stops waiting, and everyone else stays
-        // due for a provider deployed later.
+        // a backoff, so an open page stops waiting, and the rest are not
+        // asked about for nothing.
         let unanswered = answer.people.is_empty() && answer.failures.is_empty();
-        let failed = unanswered || !answer.failures.is_empty();
         let pause = answer.failures.iter().filter_map(|f| f.retry_after).max();
-        let profiles: Vec<PersonProfile> = answer
+        let failed: Vec<String> = if unanswered {
+            keys.clone()
+        } else {
+            answer.failures.into_iter().map(|f| f.provider).collect()
+        };
+        let mut profiles: Vec<PersonProfile> = answer
             .people
             .into_iter()
             .map(|p| profile(p, &languages))
             .collect();
+        // A provider without the method, beside one that has it, knows
+        // nobody; with no answer of its own it would stay due for everyone.
+        for key in &keys {
+            if !failed.contains(key) && !profiles.iter().any(|p| p.provider == *key) {
+                profiles.push(unknown_to(key));
+            }
+        }
         library
-            .record_person_lookup(&person, &profiles, failed, now)
+            .record_person_lookup(&person.contributor_id, &profiles, &failed, now)
             .await?;
-        if failed {
+        if !failed.is_empty() {
             batch.failed += 1;
         } else if profiles
             .iter()
@@ -196,6 +217,8 @@ mod tests {
     /// Providers that give the answers they were made with, in order, and
     /// remember whom they were asked about.
     struct Scripted {
+        /// The deployed providers' keys.
+        keys: Vec<String>,
         /// The answers left; empty answers after the last.
         answers: Mutex<VecDeque<PersonAnswer>>,
         /// Every request, in call order.
@@ -205,6 +228,7 @@ mod tests {
     impl Scripted {
         fn new(answers: impl IntoIterator<Item = PersonAnswer>) -> Self {
             Self {
+                keys: vec!["wikipedia".into()],
                 answers: Mutex::new(answers.into_iter().collect()),
                 asked: Mutex::new(Vec::new()),
             }
@@ -214,7 +238,7 @@ mod tests {
     #[async_trait]
     impl MetadataProviders for Scripted {
         fn provider_keys(&self) -> Vec<String> {
-            vec!["wikipedia".into()]
+            self.keys.clone()
         }
 
         async fn lookup(&self, _params: &MetadataLookupParams) -> MetadataAnswer {
@@ -348,7 +372,11 @@ mod tests {
 
         // The first one asked about has the German text and the picture.
         let ids = library
-            .people_due_for_lookup(Utc::now() + chrono::Duration::days(31), 10)
+            .people_due_for_lookup(
+                &["wikipedia".to_string()],
+                Utc::now() + chrono::Duration::days(31),
+                10,
+            )
             .await
             .expect("due");
         let first = ids
@@ -384,7 +412,7 @@ mod tests {
         // The other person stays due.
         assert_eq!(
             library
-                .people_due_for_lookup(Utc::now(), 10)
+                .people_due_for_lookup(&["wikipedia".to_string()], Utc::now(), 10)
                 .await
                 .expect("due")
                 .len(),
@@ -402,6 +430,22 @@ mod tests {
             .expect("people were due");
         assert_eq!((batch.asked, batch.failed, batch.none), (2, 1, 1));
         assert_eq!(batch.paused, None);
+    }
+
+    #[tokio::test]
+    async fn a_provider_without_people_beside_one_with_them_leaves_nobody_due() {
+        let library = library().await;
+        let mut providers = Scripted::new([unknown(), unknown()]);
+        providers.keys.push("hardcover".into());
+        let batch = look_up_due_people(&library, &providers, Utc::now())
+            .await
+            .expect("batch")
+            .expect("people were due");
+        assert_eq!((batch.asked, batch.none, batch.failed), (2, 2, 0));
+        assert!(look_up_due_people(&library, &providers, Utc::now())
+            .await
+            .expect("batch")
+            .is_none());
     }
 
     #[tokio::test]

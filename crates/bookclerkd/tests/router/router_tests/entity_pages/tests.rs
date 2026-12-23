@@ -414,10 +414,14 @@ async fn a_person_page_credits_its_biography_and_an_administrator_may_write_one(
     let work = scan(&library, "B001", "Dune", "Frank Herbert", None).await;
     library.refresh_library_works(&[work]).await.expect("index");
     let now = chrono::Utc::now();
-    for person in library.people_due_for_lookup(now, 10).await.expect("due") {
+    for person in library
+        .people_due_for_lookup(&["wikipedia".to_string()], now, 10)
+        .await
+        .expect("due")
+    {
         library
             .record_person_lookup(
-                &person,
+                &person.contributor_id,
                 &[PersonProfile {
                     provider: "wikipedia".into(),
                     biography: Some(PersonBiography {
@@ -436,7 +440,7 @@ async fn a_person_page_credits_its_biography_and_an_administrator_may_write_one(
                         licence: Some("CC BY-SA 4.0".into()),
                     }),
                 }],
-                false,
+                &[],
                 now,
             )
             .await
