@@ -1178,13 +1178,15 @@ impl<'a> FeedBuilder<'a> {
         let all = sorted.len();
         let ordered = match rule {
             SeriesRule::Cap => cap_series(&sorted, all, None),
+            // Capped first: a title the cap takes away would count for its
+            // interest's part of the row and leave the place to another.
             SeriesRule::CapInterests => {
-                cap_series(&varied(&sorted, self.variety_window(), &key), all, None)
+                varied(cap_series(&sorted, all, None), self.variety_window(), &key)
             }
-            SeriesRule::CapAuthors => cap_series(
-                &varied(&sorted, self.variety_window(), &key),
-                all,
-                Some(AUTHOR_CAP),
+            SeriesRule::CapAuthors => varied(
+                cap_series(&sorted, all, Some(AUTHOR_CAP)),
+                self.variety_window(),
+                &key,
             ),
             SeriesRule::Interleave => interleave_series(&sorted, all),
         };
@@ -1390,11 +1392,11 @@ impl<'a> FeedBuilder<'a> {
 /// of the taste, among titles that fit nearly as well
 /// ([`crate::taste_profile::varied_order`]). Titles that fit no interest
 /// keep their places.
-fn varied<'a>(
-    sorted: &[&'a Recommendation],
+fn varied(
+    sorted: Vec<Recommendation>,
     row: usize,
     key: &impl Fn(&Recommendation) -> f64,
-) -> Vec<&'a Recommendation> {
+) -> Vec<Recommendation> {
     let ranked: Vec<(f32, Option<crate::taste_profile::RowInterest>)> = sorted
         .iter()
         .map(|r| {
@@ -1404,9 +1406,10 @@ fn varied<'a>(
             (score, r.taste_interest)
         })
         .collect();
+    let mut titles: Vec<Option<Recommendation>> = sorted.into_iter().map(Some).collect();
     crate::taste_profile::varied_order(&ranked, row)
         .into_iter()
-        .map(|at| sorted[at])
+        .filter_map(|at| titles.get_mut(at)?.take())
         .collect()
 }
 
@@ -2807,6 +2810,45 @@ mod tests {
             titles(&feed, "similar_taste"),
             ["Dragons 0", "Dragons 1", "Dragons 2", "Dragons 3"]
         );
+    }
+
+    /// Titles the series and author caps leave out take none of their
+    /// interest's part of a row.
+    #[test]
+    fn a_shared_row_counts_only_the_titles_the_caps_keep() {
+        let fits = |title: &str, axis: usize, weight: f64, pull: f32| Recommendation {
+            taste_points: 6.0 * f64::from(pull),
+            taste_interest: Some(crate::taste_profile::RowInterest { axis, weight, pull }),
+            authors: Some(format!("Author of {title}")),
+            series: None,
+            ..rec(title, 6.0, &["from_store"])
+        };
+        // Three quarters of the taste is ships, whose best titles are one
+        // long series; dragons are wishes and score higher.
+        let mut recs: Vec<Recommendation> = (0..8)
+            .map(|n| fits(&format!("Dragons {n}"), 0, 10.0, 1.0))
+            .collect();
+        recs.extend((0..6).map(|n| Recommendation {
+            series: Some("Long Voyage".into()),
+            authors: Some("One Writer".into()),
+            ..fits(&format!("Voyage {n}"), 1, 30.0, 0.6)
+        }));
+        recs.extend((0..6).map(|n| fits(&format!("Ships {n}"), 1, 30.0, 0.6)));
+        let ships = |id: &str, category: &str| {
+            let recs: Vec<Recommendation> = recs
+                .iter()
+                .map(|r| Recommendation {
+                    categories: vec![category.into()],
+                    ..r.clone()
+                })
+                .collect();
+            let feed = build_discover_feed(&recs, &ShelfTaste::default(), 8, &[]);
+            let row = titles(&feed, id);
+            assert_eq!(row.len(), 8, "{row:?}");
+            row.iter().filter(|t| !t.starts_with("Dragons")).count()
+        };
+        assert_eq!(ships("from_audible", "from_store"), 6);
+        assert_eq!(ships("similar_taste", "similar_taste"), 6);
     }
 
     /// Leaving a store out of Discover hides the shelves of its feeds, and

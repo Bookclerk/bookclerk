@@ -1394,7 +1394,8 @@ to score a book: the first 20 places of the "Similar to your books and
 wishes" shelf and of each store's shelf go to the interests in proportion to
 their weights, times what the person asked of them (`varied_order`). An
 interest takes part while its best title left fits at least 75% as well as
-the best title left, before the pull. Multiplying scores by the share was
+the best title left, before the pull. Titles that the series and author caps
+leave out take none of the places. Multiplying scores by the share was
 measured and left a row with one interest
 ([Taste evaluation](taste-evaluation.md#sharing-a-row)).
 
