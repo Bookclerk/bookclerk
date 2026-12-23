@@ -1042,6 +1042,9 @@ fn copy_dir_all(src: &Path, dest: &Path) -> Result<()> {
 
 /// Runs `cargo build [-p …]` for the selected packages; inherits stdio and fails on non-zero exit.
 ///
+/// A fat-LTO release build of both hosts runs in two steps, so that
+/// `bookclerkd`, the largest link, runs on its own ([`links_daemon_last`]).
+///
 /// # Arguments
 ///
 /// * `root` - Cargo workspace root directory.
@@ -1053,7 +1056,27 @@ fn copy_dir_all(src: &Path, dest: &Path) -> Result<()> {
 /// Returns an error when `cargo` cannot be spawned or exits non-zero.
 pub fn build_packages(root: &Path, release: bool, packages: &[String]) -> Result<()> {
     let format = std::env::var_os(MESSAGE_FORMAT_ENV);
-    let mut cmd = build_command(root, release, packages, format);
+    let lto = std::env::var(RELEASE_LTO_ENV).ok();
+    if links_daemon_last(release, packages, lto.as_deref()) {
+        let mut first = build_command(root, release, packages, format.clone());
+        first.args(BEFORE_DAEMON_TARGETS);
+        run_build(first)?;
+    }
+    run_build(build_command(root, release, packages, format))?;
+    eprintln!(
+        "built {} package(s) ({})",
+        packages.len(),
+        profile_dir(release)
+    );
+    Ok(())
+}
+
+/// Runs one `cargo build` with inherited stdio.
+///
+/// # Errors
+///
+/// Returns an error when `cargo` cannot be spawned or exits non-zero.
+fn run_build(mut cmd: Command) -> Result<()> {
     cmd.stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
@@ -1061,12 +1084,40 @@ pub fn build_packages(root: &Path, release: bool, packages: &[String]) -> Result
     if !status.success() {
         bail!("cargo build exited with {status}");
     }
-    eprintln!(
-        "built {} package(s) ({})",
-        packages.len(),
-        profile_dir(release)
-    );
     Ok(())
+}
+
+/// Environment variable that overrides the release profile's `lto` setting
+/// (Cargo's own name for it). Unset, `Cargo.toml`'s fat LTO applies.
+const RELEASE_LTO_ENV: &str = "CARGO_PROFILE_RELEASE_LTO";
+
+/// Target selection for the first step of a two-step build: every library,
+/// the CLI (`bookclerk`), and the helpers and guests (`bookclerk-*`), which
+/// leaves out only `bookclerkd`. A binary these patterns miss is linked
+/// beside `bookclerkd` in the second step.
+const BEFORE_DAEMON_TARGETS: [&str; 5] = ["--lib", "--bin", "bookclerk", "--bin", "bookclerk-*"];
+
+/// Whether to link `bookclerkd` in a second `cargo build`, after everything
+/// else.
+///
+/// With fat LTO and one codegen unit its link alone peaks near 11 GiB and
+/// the CLI's near 5 GiB. Cargo starts both together with the helpers' links,
+/// which outgrows a 16 GiB machine: it swaps until a CI runner stops
+/// answering (docs/contributing/packaging.md#container-images). Both steps
+/// name the same packages, so features resolve the same way and the second
+/// step only links. Thin or no LTO needs far less memory and stays one step.
+///
+/// # Arguments
+///
+/// * `release` - Whether this is a `--release` build.
+/// * `packages` - Cargo package names being built.
+/// * `lto` - Value of [`RELEASE_LTO_ENV`], when set.
+fn links_daemon_last(release: bool, packages: &[String], lto: Option<&str>) -> bool {
+    let builds = |name: &str| packages.iter().any(|p| p == name);
+    release
+        && matches!(lto, None | Some("true" | "fat"))
+        && builds("bookclerkd")
+        && builds("bookclerk-cli")
 }
 
 /// Cargo features a release build of `packages` turns on: the media
@@ -1514,6 +1565,21 @@ mode = "deny"
         assert_eq!(release_features(true, &worker), want);
         assert_eq!(release_features(false, &worker), None);
         assert_eq!(release_features(true, &["bookclerkd".to_string()]), None);
+    }
+
+    #[test]
+    fn only_fat_lto_builds_of_both_hosts_link_the_daemon_last() {
+        let hosts = ["bookclerk-cli".to_string(), "bookclerkd".to_string()];
+        assert!(links_daemon_last(true, &hosts, None));
+        assert!(links_daemon_last(true, &hosts, Some("true")));
+        assert!(links_daemon_last(true, &hosts, Some("fat")));
+        for lto in ["thin", "false", "off"] {
+            assert!(!links_daemon_last(true, &hosts, Some(lto)), "{lto}");
+        }
+        assert!(!links_daemon_last(false, &hosts, None));
+        for host in &hosts {
+            assert!(!links_daemon_last(true, std::slice::from_ref(host), None));
+        }
     }
 
     #[test]
