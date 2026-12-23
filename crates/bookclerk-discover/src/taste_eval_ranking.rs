@@ -315,33 +315,73 @@ fn table(
     }
 }
 
-#[test]
-#[ignore = "a measuring run: see the module documentation"]
-fn row_orders() {
+/// Reports every order on the exports `open` (broad kinds) and `sub`
+/// (sub-genres) read, for `draws` tastes of each of `sizes` works.
+fn report(open: Option<Read<'_>>, sub: Option<Read<'_>>, sizes: &[usize], draws: usize) -> String {
     let mut report = String::new();
-    let open = folder("BOOKCLERK_TASTE_GROUPING_DIR");
-    let sub = folder("BOOKCLERK_TASTE_GROUPING_SUB_DIR");
     let mut fixtures: Vec<(&str, Fixture)> = Vec::new();
-    if let Some(read) = open.as_ref().map(|read| read as Read<'_>) {
+    if let Some(read) = open {
         fixtures.push(("Broad kinds", parse_fixture(read("t2.tsv").lines(), "none")));
     }
-    if let Some(read) = sub.as_ref().map(|read| read as Read<'_>) {
-        fixtures.push((
-            "Sub-genres",
-            relabeled(
-                parse_fixture(read("sub.tsv").lines(), "none"),
-                &read("sub-kinds.tsv"),
-            ),
-        ));
+    if let Some(read) = sub {
+        let books = parse_fixture(read("sub.tsv").lines(), "none");
+        fixtures.push(("Sub-genres", relabeled(books, &read("sub-kinds.tsv"))));
     }
     for (title, fixture) in &fixtures {
         for wishes in [false, true] {
-            table(&mut report, title, fixture, &[40, 120, 300], 30, wishes);
+            table(&mut report, title, fixture, sizes, draws, wishes);
         }
     }
+    report
+}
+
+#[test]
+#[ignore = "a measuring run: see the module documentation"]
+fn row_orders() {
+    let open = folder("BOOKCLERK_TASTE_GROUPING_DIR");
+    let sub = folder("BOOKCLERK_TASTE_GROUPING_SUB_DIR");
+    let report = report(
+        open.as_ref().map(|read| read as Read<'_>),
+        sub.as_ref().map(|read| read as Read<'_>),
+        &[40, 120, 300],
+        30,
+    );
     println!("{report}");
     if let Ok(path) = std::env::var("BOOKCLERK_TASTE_GROUPING_REPORT") {
         std::fs::write(path, &report).expect("the report");
+    }
+}
+
+/// The measuring run at a small scale, with the run 7 fixture standing in
+/// for both exports, so the harness keeps working between runs.
+#[test]
+fn the_row_measurements_run_on_a_small_scale() {
+    let export = super::super::FIXTURE
+        .lines()
+        .filter(|line| line.starts_with("work\t") || line.starts_with("candidate\t"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let kinds = parse_fixture(export.lines(), "none")
+        .items
+        .iter()
+        .filter_map(|item| Some(format!("{}\t{}", item.id, item.kinds.first()?)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let read = |name: &str| match name {
+        "sub-kinds.tsv" => kinds.clone(),
+        _ => export.clone(),
+    };
+    let report = report(Some(&read), Some(&read), &[40], 1);
+    for section in [
+        "### Broad kinds\n",
+        "### Sub-genres, small kinds wished for\n",
+    ] {
+        assert!(report.contains(section), "{section} is missing:\n{report}");
+    }
+    // Every order is measured in each of the four tables.
+    for order in Order::ALL {
+        let row = format!("| 40 | {} | ", order.name());
+        assert_eq!(report.matches(&row).count(), 4, "{row}\n{report}");
     }
 }
 
