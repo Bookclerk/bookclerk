@@ -4276,6 +4276,15 @@ async fn store_plain_fetch(
                 evidence.part_names = Some(packaged_chapters.clone());
             }
             chapters = packaged_chapters;
+            // One file's own chapters outlive its packaging, in place of the
+            // single chapter named after the part. They are recorded as the
+            // file's already.
+            if let [part] = plain.parts.as_slice() {
+                if let Some(own) = crate::file_evidence::packaged_chapters_of(&part.path).await {
+                    chapters = own;
+                    replace_chapters = true;
+                }
+            }
         }
         outcome.output
     };
@@ -10667,6 +10676,96 @@ pub(crate) mod tests {
         acquire_book(&store, &destinations, req, &source)
             .await
             .expect("the split ran on the packaged audio");
+    }
+
+    /// A single MP3 packaged into an M4B keeps the chapters embedded in it
+    /// when the store lists none, not one chapter named after the part.
+    #[tokio::test]
+    async fn a_packaged_files_own_chapters_are_kept() {
+        media_in_process();
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let m4b = tmp.path().join("store.m4b");
+        real_m4b(&m4b);
+        let bare = tmp.path().join("bare.mp3");
+        let lame = bookclerk_config::LameConfig::default();
+        encode_to_mp3(&m4b, &bare, &lame, None, None).await.unwrap();
+        let part = tmp.path().join("store.mp3");
+        fixup_audiobook(FixupRequest {
+            chapters: vec![("Embedded one".into(), 0), ("Embedded two".into(), 2000)],
+            replace_chapters: true,
+            ..title_and_language_only(FixupRequest {
+                input: bare,
+                output: part.clone(),
+                title: "Packaged".into(),
+                author: None,
+                narrator: None,
+                cover: None,
+                chapters: Vec::new(),
+                replace_chapters: false,
+                subtitle: None,
+                publisher: None,
+                year: None,
+                genre: None,
+                series: None,
+                series_index: None,
+                asin: None,
+                isbn: None,
+                description: None,
+                language: None,
+                tool: None,
+                keep_album: false,
+            })
+        })
+        .await
+        .unwrap();
+
+        for (listed, expected) in [
+            (Vec::new(), vec!["Embedded one", "Embedded two"]),
+            (vec![("Listed".to_string(), 0)], vec!["Listed"]),
+        ] {
+            let run = tempfile::tempdir().unwrap();
+            // Outside the work folder, which a finished run empties.
+            let dest = tempfile::tempdir().unwrap();
+            let puts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let destinations = title_named_destinations(dest.path(), puts);
+            let mut req = dummy_req(run.path(), None, None);
+            req.options = destinations.primary_destination().options.clone();
+            req.options.format = bookclerk_config::OutputFormat::EnrichedM4b;
+            req.options.fixup_metadata = true;
+            let plain = PlainFetch {
+                parts: vec![bookclerk_source::PlainAudioPart {
+                    path: part.clone(),
+                    title: None,
+                    duration_ms: None,
+                }],
+                m4b_path: None,
+                cover_path: None,
+                chapters: listed,
+                chapter_kind: bookclerk_source::ChapterKind::Unknown,
+                pdf_url: None,
+                store_records: Default::default(),
+                timeline_cut: Default::default(),
+            };
+            let result = store_plain_fetch(
+                &store,
+                &destinations,
+                &req,
+                run.path(),
+                plain,
+                None,
+                None,
+                FetchedFiles::Kept,
+                AudioFrom::Store,
+            )
+            .await
+            .unwrap();
+            let stored = std::fs::read(dest.path().join(&result.storage_key)).unwrap();
+            let record = bookclerk_tags::read_all(&stored).unwrap();
+            assert_eq!(record.container, bookclerk_tags::Container::Mp4);
+            let titles: Vec<_> = record.chapters.iter().map(|c| c.title.as_str()).collect();
+            assert_eq!(titles, expected);
+        }
     }
 
     #[tokio::test]

@@ -275,7 +275,13 @@ the cut, and a range is answered as soon as its bytes are encoded.
 
 - **An edition's sample** is read from the destination that holds its
   first file. It starts at the second chapter when the first is shorter
-  than 3 minutes (single-file editions only) and runs 5 minutes.
+  than 3 minutes (single-file editions only) and runs 5 minutes. An MP4
+  with several audio streams is cut from the one a player would play: the
+  language the listener's position is in, else the edition's own, else the
+  default stream. The worker reads it through that stream's
+  [single-stream view](#a-file-in-several-languages), and the sample starts by
+  that language's chapters. Each stream's sample is kept apart. A Matroska
+  or WebM file is always cut from its default track.
 - **A store's sample** is downloaded through the `media_download` plugin
   (at most 32 MiB) and streamed into the worker as it arrives: the worker
   reads a range once its bytes are in, so the cut starts with the
@@ -455,6 +461,17 @@ The tag reader gives every stream of a multi-stream file the list it
 names; a stream that names the file-wide list is marked as playing it, so
 that list counts once toward the 4,096-chapter limit. A stream past the
 32-stream limit is dropped, and its chapter track is not read.
+
+### Chapters of a single packaged file
+
+When an acquire packages one delivered file that is not an M4B (an M4A,
+MP3, FLAC, Ogg, Matroska or WebM file) into an M4B and the store lists no
+chapters, the M4B keeps the chapters embedded in that file. From a file of
+several audio streams, it keeps those of the stream that is packaged. An
+output split by chapter is cut at them, and the sidecars list them. A
+file with no chapters gets one chapter named after it, and chapters from a
+metadata provider still replace either. Like every other tag, they are
+embedded only when `fixup_metadata` is on.
 
 ### Chapters an acquire records
 
@@ -784,10 +801,18 @@ written around them, so a title needs scratch room for its download and
 its header, not for two copies. The result is byte for byte what the
 two-file remux writes.
 
-Any track that is not audio, such as the chapter `text` track in an
-Audible download, is left out along with the audio tracks' references to
-it, because the output's `mdat` holds only audio samples. Chapters go back
-in afterwards, from the store's own chapter list.
+Any other track, such as a video or picture track, is left out. So is the
+main stream's chapter `text` track (the enabled audio track's, else the
+first's), along with every audio track's reference to it: those chapters go
+back in afterwards, from the store's own chapter list. When several audio
+tracks are kept and another one names a chapter track of its own (a dub on
+another timeline), that track is kept with it. A trim cuts its chapters
+with the audio, and its titles follow the audio in `mdat`. A chapter track
+that does not parse is left out rather than fail the remux.
+
+Writing chapters into an M4B follows the same line: the list replaces the
+main stream's, for every stream that shares it, and another stream's own
+chapter track stays as it is.
 
 No cipher, key or license code links into the shared crate, so leaving
 the plugin out of a build still leaves out every part of decryption. See

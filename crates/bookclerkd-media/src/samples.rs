@@ -7,9 +7,11 @@
 //! | `POST /api/discover/title-sample` | Which sample a title's details can play (the held edition's path when this node can cut one, else a storefront's, else none) and the formats it is offered in |
 //! | `GET /api/samples/{token}?format=` | That storefront sample's audio |
 //!
-//! - **Never listening.** No route here opens a play session, reads or
-//!   writes progress, or publishes an event, so a sample moves no position,
-//!   marks nothing finished and feeds nothing Discover learns taste from.
+//! - **Never listening.** No route here opens a play session, writes
+//!   progress, or publishes an event, so a sample moves no position, marks
+//!   nothing finished and feeds nothing Discover learns taste from. A copy
+//!   in several languages is sampled in the language the listener's
+//!   position is in; nothing else of it is read.
 //! - **The player's format.** Both kinds of sample are cut and encoded by
 //!   the media worker ([`bookclerk_media::MediaPool::stream_sample`]),
 //!   jailed to no path and no network, in the format the request's
@@ -24,7 +26,9 @@
 //!   store's announcement), else at its start, and runs
 //!   [`SAMPLE_LENGTH_MS`]. Anyone who may see the edition may hear it, as
 //!   with streaming; the worker reads the file from the destination one
-//!   block at a time.
+//!   block at a time. A file with a stream per language is cut from the
+//!   stream a player opens it in, through its single-stream view
+//!   ([`crate::stream_views`]).
 //! - **Store samples.** A storefront declares a sample on its catalog
 //!   record (`CatalogHit.sampleUrl`). The title-sample route asks the
 //!   stores that list a title, signs the URL into a same-origin path with
@@ -64,9 +68,9 @@ use axum::Json;
 use bookclerk_control_plane::plan_playback;
 use bookclerk_cover::token::is_coverable;
 use bookclerk_integrations::MediaBodyEvent;
+use bookclerk_library::PlayedCopy;
 use bookclerk_media::SampleCodec;
 use bookclerk_node_proto::{parse_copy_range, CopyRange};
-use bookclerk_storage::StorageBackend;
 use serde::{Deserialize, Serialize};
 
 use crate::api::AppState;
@@ -74,6 +78,7 @@ use crate::http_error::ErrorMessage;
 use crate::library_works::read_failed;
 use crate::node_api::uploads::owner_destinations;
 use crate::playback::{edition_in_scope, listener, playable_here};
+use crate::playback_languages::{chapters_in, CopyLanguages};
 
 pub use bookclerkd_core::samples::*;
 
@@ -227,46 +232,82 @@ pub(crate) async fn get_edition_sample(
         tracing::warn!(error = %err, route = ROUTE, "no output destination to sample from");
         refuse(StatusCode::SERVICE_UNAVAILABLE, "unavailable")
     })?;
-    let (destination_id, track_key, single_file) = {
+    let (destination_id, keys) = {
         let (destination, tracks) = playable_here(&plan, &destinations).ok_or_else(no_sample)?;
-        let first = tracks.first().ok_or_else(no_sample)?;
-        (destination.id.clone(), first.key.clone(), tracks.len() == 1)
+        let keys: Vec<String> = tracks.iter().map(|track| track.key.clone()).collect();
+        (destination.id.clone(), keys)
     };
+    let track_key = keys.first().cloned().ok_or_else(no_sample)?;
+    let failed = |err: bookclerk_library::LibraryError| read_failed(ROUTE, &err);
+    let files = library
+        .edition_audio_files(&edition.edition_id)
+        .await
+        .map_err(failed)?;
+    // A copy with a stream per language is sampled in the language a
+    // player opens it in: the one the listener's position is in, else the
+    // edition's own, else the default stream's.
+    let languages = CopyLanguages::of(&files, &destination_id, &keys);
+    let progress = if languages.languages().is_empty() {
+        None
+    } else {
+        let played = PlayedCopy {
+            destination: &destination_id,
+            key: Some(&track_key),
+        };
+        library
+            .playback_progress_on(user_id, &edition.edition_id, played)
+            .await
+            .map_err(failed)?
+    };
+    let language = languages.choose(
+        None,
+        progress.as_ref().and_then(|p| p.language.as_deref()),
+        &[],
+        edition.language.as_deref(),
+    );
+    // The stream to cut from, read through its single-stream view. A file
+    // of one stream, or of a container without views, is read whole; so is
+    // one whose stream the worker cannot decode, for the first it can.
+    let viewed = languages.view_for(0, language.as_deref()).filter(|stream| {
+        stream
+            .codec
+            .is_some_and(bookclerk_media::capabilities::decodes)
+    });
     // Chapter starts are on the copy's timeline, which is the first
     // file's only when there is one file. The chapters are the ones the
-    // player shows for this same copy: the edition's list, or the copy's
-    // own when its running time is off the list's timeline. A copy off
-    // the timeline with no chapters of its own starts at zero.
-    let start_ms = if single_file {
-        let chapters = library
-            .chapters_for_copy(
-                &edition.edition_id,
-                &destination_id,
-                std::slice::from_ref(&track_key),
-            )
-            .await
-            .map_err(|err| read_failed(ROUTE, &err))?;
-        let own_ms = library
-            .edition_audio_files(&edition.edition_id)
-            .await
-            .map_err(|err| read_failed(ROUTE, &err))?
-            .into_iter()
-            .find(|file| file.destination == destination_id && file.storage_key == track_key)
-            .and_then(|file| {
-                // The worker decodes the first audio track whose codec it
-                // knows, which need not be the default stream: the
-                // chapter check measures that same track.
-                file.streams
-                    .iter()
-                    .find(|stream| stream.codec.is_some())
-                    .and_then(|stream| stream.duration_ms)
-                    // Another stream's running time is no stand-in.
-                    .or_else(|| {
-                        (file.streams.len() <= 1)
-                            .then(|| file.duration_ms())
-                            .flatten()
-                    })
-            });
+    // player shows for this same copy and language: the edition's list, or
+    // the copy's own when its running time is off the list's timeline. A
+    // copy off the timeline with no chapters of its own starts at zero.
+    let start_ms = if keys.len() == 1 {
+        let chapters = chapters_in(
+            &library,
+            &edition.edition_id,
+            Some((&destination_id, &keys)),
+            &languages.chapter_language(language.as_deref(), &edition),
+            language.as_deref(),
+        )
+        .await
+        .map_err(failed)?;
+        let own_ms = match viewed {
+            Some(stream) => stream.duration_ms,
+            None => files
+                .iter()
+                .find(|file| file.destination == destination_id && file.storage_key == track_key)
+                .and_then(|file| {
+                    // The worker picks the stream itself, one whose codec
+                    // it knows: the chapter check measures that one.
+                    file.streams
+                        .iter()
+                        .find(|stream| stream.codec.is_some())
+                        .and_then(|stream| stream.duration_ms)
+                        // Another stream's running time is no stand-in.
+                        .or_else(|| {
+                            (file.streams.len() <= 1)
+                                .then(|| file.duration_ms())
+                                .flatten()
+                        })
+                }),
+        };
         let starts: Vec<u64> = chapters
             .filter(|found| on_copy_timeline(found.runtime_ms, own_ms))
             .map(|found| top_level_starts(found.list.chapters()))
@@ -275,12 +316,17 @@ pub(crate) async fn get_edition_sample(
     } else {
         0
     };
+    let view_track = viewed.map(|stream| stream.track_ref);
     let digest = plan.digest(&destination_id).unwrap_or_default().to_owned();
     let cache_key = format!(
-        "edition\n{}\n{destination_id}\n{digest}\n{track_key}\n{start_ms}\n{SAMPLE_LENGTH_MS}\n{}",
+        "edition\n{}\n{destination_id}\n{digest}\n{track_key}\n{start_ms}\n{SAMPLE_LENGTH_MS}\n{}{}",
         edition.edition_id,
-        codec.name()
+        codec.name(),
+        view_track
+            .map(|track| format!("\ntrack {track}"))
+            .unwrap_or_default(),
     );
+    let files_dir = state.config.read().await.paths().files_dir.clone();
     let backend = destinations
         .into_iter()
         .find(|destination| destination.id == destination_id)
@@ -289,7 +335,20 @@ pub(crate) async fn get_edition_sample(
     let body = state
         .samples
         .sample(&cache_key, || {
-            cut_stored(backend, track_key, start_ms, codec)
+            cut_stored(StoredCut {
+                stored: StoredFile {
+                    backend,
+                    key: track_key,
+                },
+                view: view_track.map(|track| StoredView {
+                    files_dir,
+                    destination: destination_id,
+                    files_digest: digest,
+                    track,
+                }),
+                start_ms,
+                codec,
+            })
         })
         .await
         .map_err(|failure| failure.answer(ROUTE))?;
@@ -301,26 +360,82 @@ pub(crate) async fn get_edition_sample(
     ))
 }
 
-/// Starts cutting an edition's sample from its file on a destination.
-async fn cut_stored(
-    backend: Box<dyn StorageBackend>,
-    key: String,
+/// What an edition's sample is cut from, and how.
+struct StoredCut {
+    /// The edition's first file.
+    stored: StoredFile,
+    /// The stream of it to cut from, for a file of several; `None` reads
+    /// the file whole.
+    view: Option<StoredView>,
+    /// Where the sample starts, in milliseconds.
     start_ms: u64,
+    /// The format to encode it in.
     codec: SampleCodec,
-) -> Result<SampleCut, SampleFailure> {
-    let size = match backend.head(&key).await {
-        Ok(Some(probe)) => probe.size,
-        Ok(None) => return Err(SampleFailure::Unavailable("the file is not stored".into())),
-        Err(err) => return Err(SampleFailure::Unavailable(err.to_string())),
+}
+
+/// Which single-stream view of a stored file to read
+/// ([`crate::stream_views`]).
+struct StoredView {
+    /// `$BOOKCLERK_FILES_DIR`, which holds the view cache.
+    files_dir: std::path::PathBuf,
+    /// The destination holding the file.
+    destination: String,
+    /// The digest of the edition's file rows.
+    files_digest: String,
+    /// The audio track's `tkhd` id.
+    track: u32,
+}
+
+/// Starts cutting an edition's sample from its file on a destination. A
+/// file whose view the worker refuses to build is read whole, as playback
+/// serves it.
+async fn cut_stored(cut: StoredCut) -> Result<SampleCut, SampleFailure> {
+    use crate::stream_views::{stored_size, view_of, ViewError, ViewFile, ViewKey};
+    let StoredCut {
+        stored,
+        view,
+        start_ms,
+        codec,
+    } = cut;
+    let failure = |err: ViewError| match err {
+        ViewError::Build(err) => SampleFailure::from(err),
+        ViewError::Unavailable(_) | ViewError::Io(_) => SampleFailure::Unavailable(err.to_string()),
     };
-    let stream = bookclerk_media::pool()
-        .stream_sample(
-            size,
-            start_ms,
-            SAMPLE_LENGTH_MS,
-            codec,
-            StoredFile { backend, key },
-        )
+    let size = stored_size(stored.backend.as_ref(), &stored.key)
+        .await
+        .map_err(failure)?;
+    let pool = bookclerk_media::pool();
+    if let Some(view) = view {
+        let key = ViewKey {
+            destination: &view.destination,
+            key: &stored.key,
+            files_digest: &view.files_digest,
+            track: view.track,
+        };
+        match view_of(&view.files_dir, stored.backend.as_ref(), key, size)
+            .await
+            .map_err(failure)
+        {
+            Ok(view) => {
+                let size = view.len();
+                let source = ViewFile { view, stored };
+                let stream = pool
+                    .stream_sample(size, start_ms, SAMPLE_LENGTH_MS, codec, source)
+                    .await?;
+                return Ok(worker_chunks(stream));
+            }
+            Err(SampleFailure::Refused(detail)) => {
+                tracing::warn!(
+                    detail,
+                    track = view.track,
+                    "no stream view; sampling the whole file"
+                );
+            }
+            Err(unavailable @ SampleFailure::Unavailable(_)) => return Err(unavailable),
+        }
+    }
+    let stream = pool
+        .stream_sample(size, start_ms, SAMPLE_LENGTH_MS, codec, stored)
         .await?;
     Ok(worker_chunks(stream))
 }

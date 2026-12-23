@@ -11,7 +11,7 @@ use id3::frame::{
 use id3::{Tag as Id3Tag, TagLike, Version as Id3Version};
 use mp4ameta::{Data, FreeformIdent, Img, ImgFmt, MediaType, Tag as Mp4Tag, WriteConfig};
 
-use crate::chapters_mp4::write_audiobook_chapters;
+use crate::chapters_mp4::{only_other_streams_have_chapters, write_audiobook_chapters};
 use crate::error::{MediaError, Result};
 use crate::MediaOutcome;
 
@@ -47,6 +47,9 @@ pub struct FixupRequest {
     /// When true, replace any chapters the file already has (an M4B chapter
     /// list/track, or MP3 `CHAP`/`CTOC` frames) with [`Self::chapters`]
     /// (used when overlaying Audible chapter trees onto Libro packaged M4Bs).
+    /// In an M4B of several audio streams the list is the main stream's (the
+    /// enabled one, else the first); another stream's own chapter track is
+    /// kept either way.
     /// When false, preserve existing chapters if the file already has them.
     pub replace_chapters: bool,
     /// Subtitle / album subtitle when known.
@@ -282,7 +285,10 @@ fn fixup_m4b(req: &FixupRequest) -> Result<()> {
     // chapter tracks that are track-boundary placeholders, not literary chapters.
     // Preserve those by default; callers that supply a preferred chapter list
     // (e.g. Audible tree overlaid onto Libro) set `replace_chapters`.
-    let has_existing_chapters = !tag.chapter_list().is_empty() || !tag.chapter_track().is_empty();
+    // A list only another stream has (a dub on another timeline, which a remux
+    // keeps) is not the main stream's: that one still needs its own.
+    let has_existing_chapters = !tag.chapter_list().is_empty()
+        || (!tag.chapter_track().is_empty() && !only_other_streams_have_chapters(&req.output)?);
     let write_chapters =
         !req.chapters.is_empty() && (req.replace_chapters || !has_existing_chapters);
     if !req.chapters.is_empty() && has_existing_chapters && !req.replace_chapters {

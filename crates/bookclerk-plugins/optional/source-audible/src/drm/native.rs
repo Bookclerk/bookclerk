@@ -809,6 +809,8 @@ mod tests {
                 kind: bookclerk_mp4::boxutil::FourCC(*b"trak"),
             },
             track_id: Some(1),
+            enabled: true,
+            chapter_track: None,
             timescale: 1,
             duration: 2,
             sample_entry_kind: SampleEntryKind::Mp4a,

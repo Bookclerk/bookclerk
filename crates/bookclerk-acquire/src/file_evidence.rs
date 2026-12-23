@@ -501,6 +501,71 @@ pub fn stream_chapters(tags: &TagRecord) -> Vec<StreamChapters> {
         .collect()
 }
 
+/// The chapters packaging `tags`' file into an M4B keeps, as `(title, start
+/// ms)`: those of the one stream packaging reads.
+///
+/// That is an MP4's first audio track, and any other container's default
+/// stream. A file of several streams gives that stream's own list, or the
+/// file-wide one when the stream is marked as playing it or when no stream
+/// says whose it is. Where the file-wide list belongs to another stream's
+/// timeline there is nothing to keep.
+///
+/// # Returns
+///
+/// `None` when that stream has no chapters, or its list fails the lenient
+/// checks.
+#[must_use]
+pub(crate) fn packaged_chapters(tags: &TagRecord) -> Option<Vec<(String, u64)>> {
+    let packaged = match tags.container {
+        bookclerk_tags::Container::Mp4 => tags.streams.first(),
+        bookclerk_tags::Container::Mp3
+        | bookclerk_tags::Container::Flac
+        | bookclerk_tags::Container::Ogg
+        | bookclerk_tags::Container::Matroska
+        | bookclerk_tags::Container::Webm => tags.default_stream().or_else(|| tags.streams.first()),
+    };
+    let own = match packaged {
+        Some(stream) if tags.streams.len() > 1 => {
+            if !stream.chapters.is_empty() {
+                &stream.chapters
+            } else if stream.plays_file_chapters
+                || !tags.streams.iter().any(|other| other.plays_file_chapters)
+            {
+                &tags.chapters
+            } else {
+                return None;
+            }
+        }
+        _ => &tags.chapters,
+    };
+    let input = own
+        .iter()
+        .map(|chapter| ChapterInput {
+            title: chapter.title.clone(),
+            start_ms: chapter.start_ms,
+            depth: 0,
+        })
+        .collect();
+    let list = ChapterList::new(input, ChapterCheck::Lenient).ok()?;
+    let chapters: Vec<_> = list
+        .chapters()
+        .iter()
+        .map(|chapter| (chapter.title.clone(), chapter.start_ms))
+        .collect();
+    (!chapters.is_empty()).then_some(chapters)
+}
+
+/// [`packaged_chapters`] of the file at `path`; `None` too when its tags
+/// cannot be read, as packaging does not depend on them.
+pub(crate) async fn packaged_chapters_of(path: &std::path::Path) -> Option<Vec<(String, u64)>> {
+    let size = tokio::fs::metadata(path).await.ok()?.len();
+    let tags = bookclerk_media::pool()
+        .read_tags(size, &bookclerk_media::FileRange::new(path))
+        .await
+        .ok()?;
+    packaged_chapters(&tags)
+}
+
 /// The language of `tags`' default stream, else its first, as the file
 /// spells it.
 #[must_use]
@@ -894,6 +959,52 @@ mod tests {
         assert_eq!(claims.len(), 1);
         assert_eq!(claims[0].language, ChapterLanguage::Edition);
         assert_eq!(claims[0].list.chapters()[0].title, "Untagged");
+    }
+
+    #[test]
+    fn packaging_keeps_the_chapters_of_the_stream_it_reads() {
+        use bookclerk_tags::fixtures::{
+            multitrack_m4b_sharing_chapters, multitrack_m4b_with_chapters, FixtureTrack,
+        };
+        let titles = |tags: &TagRecord| {
+            packaged_chapters(tags)
+                .map(|list| list.into_iter().map(|(title, _)| title).collect::<Vec<_>>())
+        };
+        let record = tags(&tagged_mp3());
+        let kept = packaged_chapters(&record).expect("the fixture has chapters");
+        assert_eq!(kept.len(), record.chapters.len());
+        assert_eq!(kept[0].1, record.chapters[0].start_ms);
+        let mut bare = record;
+        bare.chapters.clear();
+        assert_eq!(titles(&bare), None);
+
+        let track = |id, enabled| FixtureTrack {
+            id,
+            enabled,
+            alt_group: 0,
+            language: *b"eng",
+            extended_language: None,
+            name: None,
+            dash_role: None,
+            duration_ms: 1_000,
+            btrt_bits: None,
+        };
+        // The second track is the one a player starts with; packaging
+        // still reads the first.
+        let tracks = [track(1, false), track(2, true)];
+        let both = tags(&multitrack_m4b_with_chapters(
+            &tracks,
+            &[(1, &[("First", 0)]), (2, &[("Second", 0)])],
+        ));
+        assert_eq!(titles(&both), Some(vec!["First".to_string()]));
+        let shared = tags(&multitrack_m4b_sharing_chapters(&tracks, &[("Both", 0)]));
+        assert_eq!(titles(&shared), Some(vec!["Both".to_string()]));
+        // Only the other stream has a list: it is not this one's timeline.
+        let other = tags(&multitrack_m4b_with_chapters(
+            &tracks,
+            &[(2, &[("Second", 0)])],
+        ));
+        assert_eq!(titles(&other), None);
     }
 
     #[test]

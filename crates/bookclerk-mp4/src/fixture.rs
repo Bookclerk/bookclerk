@@ -34,6 +34,19 @@ pub struct ProgressiveFixture {
     /// payloads, with the first track's timing and sample entry and the
     /// language `spa`. Their samples follow the first track's in `mdat`.
     pub more_audio: Vec<Vec<Vec<u8>>>,
+    /// Chapter `text` tracks of the audio tracks' own, after the audio (and
+    /// after [`Self::chapter_track`]'s), with ids from 1001 up. Their
+    /// samples follow everything else in `mdat`.
+    pub own_chapters: Vec<OwnChapters>,
+}
+
+/// A chapter `text` track of [`ProgressiveFixture::own_chapters`].
+#[derive(Debug, Clone)]
+pub struct OwnChapters {
+    /// The audio tracks that name it, 0 for the first.
+    pub audio: Vec<usize>,
+    /// Each chapter's title and length in milliseconds, in order.
+    pub chapters: Vec<(String, u32)>,
 }
 
 impl Default for ProgressiveFixture {
@@ -46,6 +59,7 @@ impl Default for ProgressiveFixture {
             samples_per_chunk: 1,
             chapter_track: false,
             more_audio: Vec::new(),
+            own_chapters: Vec::new(),
         }
     }
 }
@@ -130,6 +144,29 @@ impl ProgressiveFixture {
     #[must_use]
     pub fn with_more_audio(mut self, samples: Vec<Vec<u8>>) -> Self {
         self.more_audio.push(samples);
+        self
+    }
+
+    /// Adds a chapter `text` track of its own for some of the audio tracks
+    /// (see [`Self::own_chapters`]).
+    ///
+    /// # Arguments
+    ///
+    /// * `audio` - The audio tracks that name it, 0 for the first.
+    /// * `chapters` - Each chapter's title and length in milliseconds.
+    ///
+    /// # Returns
+    ///
+    /// Updated `Self` for chaining.
+    #[must_use]
+    pub fn with_own_chapters(mut self, audio: &[usize], chapters: &[(&str, u32)]) -> Self {
+        self.own_chapters.push(OwnChapters {
+            audio: audio.to_vec(),
+            chapters: chapters
+                .iter()
+                .map(|(title, ms)| ((*title).to_owned(), *ms))
+                .collect(),
+        });
         self
     }
 
@@ -224,7 +261,12 @@ impl ProgressiveFixture {
             .flat_map(|t| t.iter())
             .map(Vec::len)
             .sum::<usize>()
-            + chapter_len;
+            + chapter_len
+            + self
+                .own_chapters
+                .iter()
+                .map(|own| own.payload().len())
+                .sum::<usize>();
         let path = crate::fs_path::validated(path)?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -239,6 +281,9 @@ impl ProgressiveFixture {
         }
         if self.chapter_track {
             out.write_all(&CHAPTER_SAMPLE)?;
+        }
+        for own in &self.own_chapters {
+            out.write_all(&own.payload())?;
         }
         out.sync_all()?;
         Ok(())
@@ -297,7 +342,11 @@ impl ProgressiveFixture {
             let id = index as u32 + 1;
             // The first track is "und", the rest Spanish ("spa").
             let language: u16 = if index == 0 { 0x55c4 } else { 0x4e01 };
-            let chapters = (index == 0 && self.chapter_track).then_some(chapter_id);
+            let own = (1001u32..)
+                .zip(&self.own_chapters)
+                .find(|(_, own)| own.audio.contains(&index))
+                .map(|(id, _)| id);
+            let chapters = own.or((index == 0 && self.chapter_track).then_some(chapter_id));
             traks.push(self.audio_trak(id, &sizes, offsets, language, chapters));
         }
         let mut body = concat(&[
@@ -308,9 +357,32 @@ impl ProgressiveFixture {
             body.extend_from_slice(&self.chapter_trak(
                 chapter_id,
                 self.duration_ms(),
-                media_duration,
-                chapter_offset,
+                &ChapterTable {
+                    timescale: self.timescale,
+                    sizes: vec![CHAPTER_SAMPLE.len() as u32],
+                    durations: vec![media_duration as u32],
+                    offset: chapter_offset,
+                },
             ));
+        }
+        let mut offset = chapter_offset;
+        if self.chapter_track {
+            offset += CHAPTER_SAMPLE.len() as u32;
+        }
+        for (id, own) in (1001u32..).zip(&self.own_chapters) {
+            let table = ChapterTable {
+                timescale: 1000,
+                sizes: own
+                    .chapters
+                    .iter()
+                    .map(|(t, _)| t.len() as u32 + 2)
+                    .collect(),
+                durations: own.chapters.iter().map(|(_, ms)| *ms).collect(),
+                offset,
+            };
+            offset += table.sizes.iter().sum::<u32>();
+            let length = table.durations.iter().map(|ms| u64::from(*ms)).sum();
+            body.extend_from_slice(&self.chapter_trak(id, length, &table));
         }
         boxed(b"moov", &body)
     }
@@ -458,22 +530,15 @@ impl ProgressiveFixture {
         }
     }
 
-    /// A `text` track holding one chapter sample at `offset` that spans the
-    /// whole book.
+    /// A `text` track holding the samples of `table`, in one chunk.
     ///
     /// # Arguments
     ///
     /// * `id` - The chapter track's id.
-    /// * `movie_duration` - The book's length in movie ticks (ms).
-    /// * `media_duration` - The book's length in audio ticks.
-    /// * `offset` - The file offset of the chapter sample.
-    fn chapter_trak(
-        &self,
-        id: u32,
-        movie_duration: u64,
-        media_duration: u64,
-        offset: u32,
-    ) -> Vec<u8> {
+    /// * `movie_duration` - The track's length in movie ticks (ms).
+    /// * `table` - Its samples.
+    fn chapter_trak(&self, id: u32, movie_duration: u64, table: &ChapterTable) -> Vec<u8> {
+        let media_duration: u32 = table.durations.iter().sum();
         let tkhd = boxed(
             b"tkhd",
             &concat(&[
@@ -499,8 +564,8 @@ impl ProgressiveFixture {
                 &0u32.to_be_bytes(),
                 &0u32.to_be_bytes(),
                 &0u32.to_be_bytes(),
-                &self.timescale.to_be_bytes(),
-                &(media_duration as u32).to_be_bytes(),
+                &table.timescale.to_be_bytes(),
+                &media_duration.to_be_bytes(),
                 &0x55c4u16.to_be_bytes(),
                 &0u16.to_be_bytes(),
             ]),
@@ -530,30 +595,24 @@ impl ProgressiveFixture {
             &concat(&[&0u32.to_be_bytes(), &1u32.to_be_bytes(), &entry]),
         );
         let one = 1u32.to_be_bytes();
-        let stts = boxed(
-            b"stts",
-            &concat(&[
-                &0u32.to_be_bytes(),
-                &one,
-                &one,
-                &(media_duration as u32).to_be_bytes(),
-            ]),
-        );
+        let count = (table.sizes.len() as u32).to_be_bytes();
+        let mut stts_body = concat(&[&0u32.to_be_bytes(), &count]);
+        for duration in &table.durations {
+            stts_body.extend_from_slice(&concat(&[&one, &duration.to_be_bytes()]));
+        }
+        let stts = boxed(b"stts", &stts_body);
         let stsc = boxed(
             b"stsc",
-            &concat(&[&0u32.to_be_bytes(), &one, &one, &one, &one]),
+            &concat(&[&0u32.to_be_bytes(), &one, &one, &count, &one]),
         );
-        let stsz = boxed(
-            b"stsz",
-            &concat(&[
-                &0u32.to_be_bytes(),
-                &(CHAPTER_SAMPLE.len() as u32).to_be_bytes(),
-                &one,
-            ]),
-        );
+        let mut stsz_body = concat(&[&0u32.to_be_bytes(), &0u32.to_be_bytes(), &count]);
+        for size in &table.sizes {
+            stsz_body.extend_from_slice(&size.to_be_bytes());
+        }
+        let stsz = boxed(b"stsz", &stsz_body);
         let stco = boxed(
             b"stco",
-            &concat(&[&0u32.to_be_bytes(), &one, &offset.to_be_bytes()]),
+            &concat(&[&0u32.to_be_bytes(), &one, &table.offset.to_be_bytes()]),
         );
         let stbl = boxed(b"stbl", &concat(&[&stsd, &stts, &stsc, &stsz, &stco]));
         let nmhd = boxed(b"nmhd", &0u32.to_be_bytes());
@@ -592,6 +651,31 @@ impl ProgressiveFixture {
         ]);
         boxed(&self.sample_entry, &body)
     }
+}
+
+impl OwnChapters {
+    /// The track's samples, one after another: each a 16-bit length, then
+    /// the title.
+    fn payload(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (title, _) in &self.chapters {
+            out.extend_from_slice(&(title.len() as u16).to_be_bytes());
+            out.extend_from_slice(title.as_bytes());
+        }
+        out
+    }
+}
+
+/// The samples of a fixture's chapter `text` track, contiguous in the file.
+struct ChapterTable {
+    /// Media timescale (ticks per second).
+    timescale: u32,
+    /// Each sample's size in bytes.
+    sizes: Vec<u32>,
+    /// Each sample's duration in timescale ticks.
+    durations: Vec<u32>,
+    /// The file offset of the first sample.
+    offset: u32,
 }
 
 /// The one chapter sample of a fixture's `text` track: a 16-bit length,

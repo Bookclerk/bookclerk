@@ -30,6 +30,7 @@ use axum::Json;
 use bookclerk_media::{ByteSpan, RangeSource, ViewRange};
 use bookclerk_node_proto::{parse_copy_range, CopyRange};
 use bookclerk_storage::{ByteRange, StorageBackend};
+use bookclerkd_core::samples::StoredFile;
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
 
@@ -400,6 +401,40 @@ async fn header_part(view: &CachedView, offset: u64, len: u64) -> std::io::Resul
     let mut bytes = vec![0; wanted];
     file.read_exact(&mut bytes).await?;
     Ok(bytes)
+}
+
+/// A view read a range at a time, for the media worker: the header part from
+/// the cache, the media part from the destination.
+pub struct ViewFile {
+    /// The view.
+    pub view: CachedView,
+    /// The stored file it is a view of.
+    pub stored: StoredFile,
+}
+
+impl RangeSource for ViewFile {
+    async fn read_range(&self, span: ByteSpan) -> std::io::Result<Vec<u8>> {
+        let end = span
+            .offset
+            .checked_add(span.len)
+            .filter(|&end| end <= self.view.len())
+            .ok_or_else(|| std::io::Error::other("a range past the view's end"))?;
+        let header_len = self.view.header_len;
+        let mut bytes = if span.offset < header_len {
+            header_part(&self.view, span.offset, end.min(header_len) - span.offset).await?
+        } else {
+            Vec::new()
+        };
+        let media_from = span.offset.max(header_len);
+        if end > media_from {
+            let media = ByteSpan {
+                offset: self.view.range.source_start + (media_from - header_len),
+                len: end - media_from,
+            };
+            bytes.extend(self.stored.read_range(media).await?);
+        }
+        Ok(bytes)
+    }
 }
 
 /// Streams `view` of the file at `key` on `destination`, whole or the one

@@ -58,9 +58,14 @@ const GMHD_TEXT_PAYLOAD: &[u8] = &[
 
 /// Write Nero `chpl` and an AVFoundation-readable QuickTime chapter track.
 ///
-/// Replaces any existing chapter track / `chpl`. Works on either M4B layout: the
-/// title samples go into their own `mdat` at the end of the file, so the audio
-/// never moves and only `moov` is read, edited and written back.
+/// The list is the main stream's (the enabled audio track's, else the
+/// first's): it replaces that track's chapter track and the file's `chpl`,
+/// for every audio track that shares them. Another audio track with a
+/// chapter track of its own (a dub on another timeline) keeps it.
+///
+/// Works on either M4B layout: the title samples go into their own `mdat` at the
+/// end of the file, so the audio never moves and only `moov` is read, edited and
+/// written back.
 pub fn write_audiobook_chapters(path: &Path, chapters: &[(String, u64)]) -> Result<()> {
     if chapters.is_empty() {
         return Ok(());
@@ -68,7 +73,13 @@ pub fn write_audiobook_chapters(path: &Path, chapters: &[(String, u64)]) -> Resu
 
     let (at, mut moov_buf) = bookclerk_mp4::read_moov(path)?;
     bookclerk_mp4::strip_trailing_free(&mut moov_buf)?;
-    strip_existing_chapters(&mut moov_buf)?;
+    let streams = audio_streams(&moov_buf);
+    if streams.is_empty() {
+        return Err(MediaError::Native(
+            "audio track not found for chap reference".into(),
+        ));
+    }
+    strip_existing_chapters(&mut moov_buf, &streams)?;
 
     let (movie_timescale, movie_duration) = read_mvhd_timing(&moov_buf)?;
     if movie_timescale == 0 {
@@ -78,7 +89,7 @@ pub fn write_audiobook_chapters(path: &Path, chapters: &[(String, u64)]) -> Resu
     let duration_ms = ((movie_duration as u128) * 1000 / movie_timescale as u128) as u64;
     let (sample_payload, sample_sizes, sample_deltas) =
         build_chapter_samples(chapters, duration_ms)?;
-    let sample_offset = append_chapter_media(path, &sample_payload)?;
+    let sample_offset = append_chapter_media(path, &sample_payload, &moov_buf)?;
     // The title samples now follow `moov`, so it is no longer the last box:
     // writing it back must pad or move what follows, never truncate the file
     // at its end and drop the samples just appended.
@@ -87,7 +98,6 @@ pub fn write_audiobook_chapters(path: &Path, chapters: &[(String, u64)]) -> Resu
         ..at
     };
 
-    let audio_track_id = first_audio_track_id(&moov_buf)?.unwrap_or(1);
     let chapter_track_id = next_track_id(&moov_buf);
 
     let chapter_trak = build_chapter_trak(
@@ -100,7 +110,9 @@ pub fn write_audiobook_chapters(path: &Path, chapters: &[(String, u64)]) -> Resu
         sample_offset,
     )?;
     insert_chapter_trak(&mut moov_buf, &chapter_trak)?;
-    set_audio_chap_ref(&mut moov_buf, audio_track_id, chapter_track_id)?;
+    for stream in streams.iter().filter(|s| s.chapters == Chapters::Main) {
+        set_audio_chap_ref(&mut moov_buf, stream.track_id, chapter_track_id)?;
+    }
     upsert_nero_chpl(&mut moov_buf, chapters)?;
     let moov_buf_len = moov_buf.len();
     set_atom_size(&mut moov_buf, 0, moov_buf_len)?;
@@ -124,8 +136,20 @@ pub fn write_audiobook_chapters(path: &Path, chapters: &[(String, u64)]) -> Resu
 /// rewrite if we try. A second `mdat` is ordinary ISO-BMFF.
 ///
 /// Re-running drops the one left by the previous run first, so writing chapters
-/// twice does not leave the first set stranded in the file.
-fn append_chapter_media(path: &Path, payload: &[u8]) -> Result<u64> {
+/// twice does not leave the first set stranded in the file. A last `mdat` that
+/// a track of `moov` still has samples in (another stream's titles, or audio)
+/// is left alone.
+///
+/// # Arguments
+///
+/// * `path` - The M4B.
+/// * `payload` - The title samples.
+/// * `moov` - Its `moov`, the replaced chapter track already taken out.
+///
+/// # Errors
+///
+/// A file with no `mdat`, or an I/O failure.
+fn append_chapter_media(path: &Path, payload: &[u8], moov: &[u8]) -> Result<u64> {
     let mut file = File::options().read(true).write(true).open(path)?;
     let boxes = bookclerk_mp4::top_level_boxes(&mut file)?;
 
@@ -134,7 +158,13 @@ fn append_chapter_media(path: &Path, payload: &[u8]) -> Result<u64> {
         .position(|header| header.kind.0 == *b"mdat")
         .ok_or_else(|| MediaError::Native("M4B missing mdat; cannot write chapters".into()))?;
     let end = match boxes.last() {
-        Some(last) if last.kind.0 == *b"mdat" && last.start != boxes[media].start => last.start,
+        Some(last)
+            if last.kind.0 == *b"mdat"
+                && last.start != boxes[media].start
+                && last_chunk_offset(moov).is_none_or(|offset| offset < last.start) =>
+        {
+            last.start
+        }
         _ => file.seek(SeekFrom::End(0))?,
     };
     file.set_len(end)?;
@@ -531,32 +561,158 @@ fn hdlr_type(data: &[u8], mdia: AtomSpan) -> Option<[u8; 4]> {
     data.get(p + 8..p + 12)?.try_into().ok()
 }
 
-/// Track id of the first `soun` handler, or `None` when the movie has no audio track.
-fn first_audio_track_id(moov: &[u8]) -> Result<Option<u32>> {
-    for trak in iter_children(moov, moov_span(moov))
+/// Where an audio track's chapters come from when the main stream's list is
+/// written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Chapters {
+    /// The list written: the main stream's track, and one that shared its
+    /// chapter track.
+    Main,
+    /// A chapter track of its own (this id), which is kept.
+    Own(u32),
+    /// None: the track names no chapter track.
+    None,
+}
+
+/// One audio track of a `moov`, as the chapter writer sees it.
+#[derive(Debug, Clone, Copy)]
+struct AudioStream {
+    /// Its `tkhd` id.
+    track_id: u32,
+    /// Where its chapters come from.
+    chapters: Chapters,
+}
+
+/// The first `kind` child of `parent`.
+fn child_of(data: &[u8], parent: AtomSpan, kind: [u8; 4]) -> Option<AtomSpan> {
+    iter_children(data, parent)
         .into_iter()
-        .filter(|a| atom_type(moov, *a) == *b"trak")
-    {
-        let kids = iter_children(moov, trak);
-        let Some(tkhd) = kids
-            .iter()
-            .copied()
-            .find(|a| atom_type(moov, *a) == *b"tkhd")
-        else {
-            continue;
-        };
-        let Some(mdia) = kids
-            .iter()
-            .copied()
-            .find(|a| atom_type(moov, *a) == *b"mdia")
-        else {
-            continue;
-        };
-        if hdlr_type(moov, mdia) == Some(*b"soun") {
-            return Ok(Some(read_tkhd_id(moov, tkhd)));
-        }
-    }
-    Ok(None)
+        .find(|atom| atom_type(data, *atom) == kind)
+}
+
+/// Every `trak` of `moov` with a readable id and handler: the id, whether
+/// `tkhd` enables it, the handler and its box.
+fn tracks_of(moov: &[u8]) -> Vec<(u32, bool, [u8; 4], AtomSpan)> {
+    iter_children(moov, moov_span(moov))
+        .into_iter()
+        .filter(|atom| atom_type(moov, *atom) == *b"trak")
+        .filter_map(|trak| {
+            let tkhd = child_of(moov, trak, *b"tkhd")?;
+            let handler = hdlr_type(moov, child_of(moov, trak, *b"mdia")?)?;
+            let enabled = moov.get(tkhd.offset + tkhd.header + 3)? & 0x01 != 0;
+            Some((read_tkhd_id(moov, tkhd), enabled, handler, trak))
+        })
+        .collect()
+}
+
+/// The audio tracks of `moov` and where each one's chapters come from. One
+/// of them is always [`Chapters::Main`] when there is any: the first enabled
+/// track, which a player plays unless told otherwise, else the first.
+fn audio_streams(moov: &[u8]) -> Vec<AudioStream> {
+    let tracks = tracks_of(moov);
+    let text: Vec<u32> = tracks
+        .iter()
+        .filter(|(_, _, handler, _)| handler == b"text")
+        .map(|(id, ..)| *id)
+        .collect();
+    // The first chapter track each audio track names that is there.
+    let audio: Vec<(u32, bool, Option<u32>)> = tracks
+        .iter()
+        .filter(|(_, _, handler, _)| handler == b"soun")
+        .map(|&(id, enabled, _, trak)| {
+            let named = chapter_refs(moov, trak)
+                .into_iter()
+                .find(|id| text.contains(id));
+            (id, enabled, named)
+        })
+        .collect();
+    let main = audio
+        .iter()
+        .position(|(_, enabled, _)| *enabled)
+        .unwrap_or(0);
+    let replaced = audio.get(main).and_then(|(_, _, named)| *named);
+    audio
+        .iter()
+        .enumerate()
+        .map(|(index, &(track_id, _, named))| AudioStream {
+            track_id,
+            chapters: match named {
+                _ if index == main => Chapters::Main,
+                Some(id) if Some(id) == replaced => Chapters::Main,
+                Some(id) => Chapters::Own(id),
+                None => Chapters::None,
+            },
+        })
+        .collect()
+}
+
+/// The track ids `trak` names by `tref`/`chap`, in order.
+fn chapter_refs(moov: &[u8], trak: AtomSpan) -> Vec<u32> {
+    child_of(moov, trak, *b"tref")
+        .and_then(|tref| child_of(moov, tref, *b"chap"))
+        .and_then(|chap| moov.get(chap.offset + chap.header..chap.offset + chap.size))
+        .map(|ids| {
+            ids.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|id| u32::from_be_bytes(*id))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Whether the only chapter tracks of the M4B at `path` belong to streams
+/// other than the main one, which then has no list yet. False for a file
+/// with none.
+///
+/// # Errors
+///
+/// A file whose `moov` cannot be read.
+pub(crate) fn only_other_streams_have_chapters(path: &Path) -> Result<bool> {
+    let (_, moov) = bookclerk_mp4::read_moov(path)?;
+    let streams = audio_streams(&moov);
+    let tracks = tracks_of(&moov);
+    let main_named = streams
+        .iter()
+        .find(|stream| stream.chapters == Chapters::Main)
+        .and_then(|main| tracks.iter().find(|(id, ..)| *id == main.track_id))
+        .is_some_and(|(_, _, _, trak)| !chapter_refs(&moov, *trak).is_empty());
+    let own = streams
+        .iter()
+        .any(|stream| matches!(stream.chapters, Chapters::Own(_)));
+    Ok(own && !main_named)
+}
+
+/// The highest chunk offset any track of `moov` names, or `None` when no
+/// track has a chunk.
+fn last_chunk_offset(moov: &[u8]) -> Option<u64> {
+    tracks_of(moov)
+        .into_iter()
+        .filter_map(|(_, _, _, trak)| {
+            let minf = child_of(moov, child_of(moov, trak, *b"mdia")?, *b"minf")?;
+            child_of(moov, minf, *b"stbl")
+        })
+        .flat_map(|stbl| iter_children(moov, stbl))
+        .filter_map(|table| {
+            // Version, flags and entry count come before the offsets.
+            let offsets = moov.get(table.offset + table.header + 8..table.offset + table.size)?;
+            match &atom_type(moov, table) {
+                b"stco" => offsets
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|offset| u64::from(u32::from_be_bytes(*offset)))
+                    .max(),
+                b"co64" => offsets
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .map(|offset| u64::from_be_bytes(*offset))
+                    .max(),
+                _ => None,
+            }
+        })
+        .max()
 }
 
 /// One past the highest existing track id, at least 2 so chapter tracks are never id 1.
@@ -576,8 +732,31 @@ fn next_track_id(moov: &[u8]) -> u32 {
     max_id.saturating_add(1).max(2)
 }
 
-/// Removes text-handler tracks, `chap` references, and Nero `chpl` before rewriting chapters.
-fn strip_existing_chapters(moov: &mut Vec<u8>) -> Result<()> {
+/// Removes text-handler tracks, `chap` references, and Nero `chpl` before rewriting chapters,
+/// except the chapter track a stream has of its own and that stream's reference to it.
+///
+/// # Arguments
+///
+/// * `moov` - The `moov` being edited.
+/// * `streams` - Its audio tracks ([`audio_streams`]).
+///
+/// # Errors
+///
+/// A `moov` too large to rebuild in memory.
+fn strip_existing_chapters(moov: &mut Vec<u8>, streams: &[AudioStream]) -> Result<()> {
+    let own = |track_id: Option<u32>| {
+        streams
+            .iter()
+            .filter(|stream| Some(stream.track_id) == track_id)
+            .find_map(|stream| match stream.chapters {
+                Chapters::Own(id) => Some(id),
+                Chapters::Main | Chapters::None => None,
+            })
+    };
+    let kept_lists: Vec<u32> = streams
+        .iter()
+        .filter_map(|stream| own(Some(stream.track_id)))
+        .collect();
     // Collect chapter track IDs referenced by chap, plus any text handler traks.
     let mut remove_ids = Vec::new();
     let children = iter_children(moov, moov_span(moov));
@@ -618,6 +797,7 @@ fn strip_existing_chapters(moov: &mut Vec<u8>) -> Result<()> {
             }
         }
     }
+    remove_ids.retain(|id| !kept_lists.contains(id));
     remove_ids.sort_unstable();
     remove_ids.dedup();
 
@@ -648,6 +828,11 @@ fn strip_existing_chapters(moov: &mut Vec<u8>) -> Result<()> {
             for k in kids {
                 let ktyp = atom_type(moov, k);
                 if ktyp == *b"tref" {
+                    if let Some(list) = own(id) {
+                        let chap = wrap_atom(b"chap", &list.to_be_bytes());
+                        trak_out.extend_from_slice(&wrap_container(b"tref", &[chap]));
+                        continue;
+                    }
                     // Drop entire tref when it only held chap; otherwise drop chap child.
                     let tref_kids = iter_children(moov, k);
                     let only_chap = tref_kids.len() == 1
@@ -1020,6 +1205,155 @@ mod tests {
         write_audiobook_chapters(&book, &chapters).unwrap();
         let again = bookclerk_tags::read_all(&std::fs::read(&book).unwrap()).unwrap();
         assert_eq!(again.chapters.len(), 2);
+    }
+
+    /// The chapter titles stream `index` of the M4B at `path` plays, as the
+    /// tag reader finds them.
+    fn stream_titles(path: &Path, index: usize) -> Vec<String> {
+        let record = bookclerk_tags::read_all(&std::fs::read(path).unwrap()).unwrap();
+        let stream = &record.streams[index];
+        let own = if stream.plays_file_chapters {
+            &record.chapters
+        } else {
+            &stream.chapters
+        };
+        own.iter().map(|chapter| chapter.title.clone()).collect()
+    }
+
+    /// A chapter list of a fixture file: the audio tracks that name it, by
+    /// position, and its titles with their lengths in ticks.
+    type FixtureChapters<'a> = (&'a [usize], &'a [(&'a str, u32)]);
+
+    /// An M4B of two streams on two timelines, each naming the chapter track
+    /// of its own that `chapters` lists for it.
+    fn two_streams(path: &Path, chapters: &[FixtureChapters<'_>]) {
+        let mut fixture = bookclerk_mp4::fixture::ProgressiveFixture {
+            timescale: 1000,
+            sample_duration: 100,
+            ..bookclerk_mp4::fixture::ProgressiveFixture::with_generated_samples(10)
+        }
+        .with_more_audio((0..10u8).map(|i| vec![i; 12]).collect());
+        for (audio, list) in chapters {
+            fixture = fixture.with_own_chapters(audio, list);
+        }
+        fixture.write(path).unwrap();
+    }
+
+    /// Writing the main stream's chapters replaces its own list only: a dub
+    /// on another timeline keeps its chapter track (#1971).
+    #[test]
+    fn another_streams_own_chapters_survive_the_main_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let book = dir.path().join("book.m4b");
+        two_streams(
+            &book,
+            &[
+                (&[0], &[("Old", 1000)]),
+                (&[1], &[("Anfang", 300), ("Eins", 700)]),
+            ],
+        );
+        assert!(!only_other_streams_have_chapters(&book).unwrap());
+        for titles in [["Opening", "One"], ["Prologue", "Two"]] {
+            let list = [(titles[0].to_string(), 0), (titles[1].to_string(), 500)];
+            write_audiobook_chapters(&book, &list).unwrap();
+            assert_eq!(stream_titles(&book, 0), titles);
+            assert_eq!(stream_titles(&book, 1), ["Anfang", "Eins"]);
+            let mp4 = bookclerk_mp4::parse_mp4(&book).unwrap();
+            assert_eq!(mp4.chapter_tracks.len(), 2, "the replaced track is gone");
+        }
+    }
+
+    /// Streams that share the main stream's chapter track get the new one
+    /// together, and a stream with none stays without.
+    #[test]
+    fn a_shared_chapter_track_is_replaced_for_every_stream_on_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let book = dir.path().join("book.m4b");
+        let list = [("Opening".to_string(), 0), ("One".to_string(), 500)];
+        two_streams(&book, &[(&[0, 1], &[("Old", 1000)])]);
+        write_audiobook_chapters(&book, &list).unwrap();
+        let (_, moov) = bookclerk_mp4::read_moov(&book).unwrap();
+        assert!(audio_streams(&moov)
+            .iter()
+            .all(|stream| stream.chapters == Chapters::Main));
+        let mp4 = bookclerk_mp4::parse_mp4(&book).unwrap();
+        assert_eq!(mp4.chapter_tracks.len(), 1);
+        assert_eq!(stream_titles(&book, 0), ["Opening", "One"]);
+
+        two_streams(&book, &[]);
+        write_audiobook_chapters(&book, &list).unwrap();
+        let (_, moov) = bookclerk_mp4::read_moov(&book).unwrap();
+        assert_eq!(audio_streams(&moov)[1].chapters, Chapters::None);
+    }
+
+    /// A last `mdat` that another stream's titles are in is not the one an
+    /// earlier run left behind, so it is not cut off.
+    #[test]
+    fn a_last_mdat_still_in_use_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let book = dir.path().join("book.m4b");
+        two_streams(&book, &[(&[1], &[("Anfang", 1000)])]);
+        // Move the dub's one title into an `mdat` of its own at the end.
+        let title = [&[0u8, 6][..], b"Anfang"].concat();
+        let mut bytes = std::fs::read(&book).unwrap();
+        let at = u32::try_from(bytes.len() + 8).unwrap();
+        bytes.extend_from_slice(&wrap_atom(b"mdat", &title));
+        let stco = bytes.windows(4).rposition(|w| w == b"stco").unwrap();
+        bytes[stco + 12..stco + 16].copy_from_slice(&at.to_be_bytes());
+        std::fs::write(&book, &bytes).unwrap();
+        assert_eq!(stream_titles(&book, 1), ["Anfang"]);
+
+        write_audiobook_chapters(&book, &[("Opening".into(), 0)]).unwrap();
+        assert_eq!(stream_titles(&book, 0), ["Opening"]);
+        assert_eq!(stream_titles(&book, 1), ["Anfang"]);
+    }
+
+    /// A list only the dub has is not the main stream's, so tagging still
+    /// writes the book's chapters without being told to replace any.
+    #[tokio::test]
+    async fn tagging_fills_the_main_list_beside_a_dubs() {
+        crate::init_pool(crate::MediaPool::in_process()).ok();
+        let dir = tempfile::tempdir().unwrap();
+        let book = dir.path().join("book.m4b");
+        two_streams(&book, &[(&[1], &[("Anfang", 1000)])]);
+        assert!(only_other_streams_have_chapters(&book).unwrap());
+        let mut input = book;
+        for (n, replace, title) in [
+            (0, false, "Opening"),
+            // The main stream has a list now: kept, then replaced on demand.
+            (1, false, "Opening"),
+            (2, true, "Changed"),
+        ] {
+            let output = dir.path().join(format!("fixed{n}.m4b"));
+            let first = if n == 0 { "Opening" } else { "Changed" };
+            fixup_audiobook(FixupRequest {
+                input,
+                output: output.clone(),
+                title: "Test Book".into(),
+                author: None,
+                narrator: None,
+                cover: None,
+                chapters: vec![(first.into(), 0)],
+                replace_chapters: replace,
+                subtitle: None,
+                publisher: None,
+                year: None,
+                genre: None,
+                series: None,
+                series_index: None,
+                asin: None,
+                isbn: None,
+                description: None,
+                language: None,
+                tool: None,
+                keep_album: false,
+            })
+            .await
+            .unwrap();
+            assert_eq!(stream_titles(&output, 0), [title], "round {n}");
+            assert_eq!(stream_titles(&output, 1), ["Anfang"], "round {n}");
+            input = output;
+        }
     }
 
     #[test]

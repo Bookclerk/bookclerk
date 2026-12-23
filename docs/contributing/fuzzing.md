@@ -202,8 +202,11 @@ The others check:
   payload bytes, and writes each track's samples in one run of `mdat`
   after the track before it. The in-place remux of the same file agrees
   with it. Payloads are compared one sample at a time,
-  so the check's memory follows the largest sample. Each audio track's
-  single-stream view (`bookclerk_mp4::stream_view`, found through the
+  so the check's memory follows the largest sample. A chapter track the
+  remux keeps is an input chapter track with the same titles and times,
+  named by the audio track that named it, and never the main stream's;
+  every other kept audio track with a list of its own still has it. Each
+  audio track's single-stream view (`bookclerk_mp4::stream_view`, found through the
   file's top-level boxes as the host finds them) that builds and lies
   inside the input parses as that one track, with its payloads.
 - **`sql_lower`**: quoted strings and comments survive lowering verbatim,
@@ -502,8 +505,9 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
 - **`tags_matroska`**: the input is a Matroska or WebM file; one that
   doesn't start with the EBML magic number gets it in front, so every
   input reaches the Matroska reader. It holds every `tags_read`
-  invariant, and an accepted file is a Matroska or WebM record with 1 to
-  32 streams whose ids are distinct track numbers that fit 32 bits, names
+  invariant, and an accepted file is a Matroska or WebM record with at
+  most 32 streams (none for a video without audio) whose ids are distinct
+  track numbers that fit 32 bits, names
   Matroska as its chapters' source exactly when it has chapters, and
   never gives a stream chapters of its own while saying it plays the
   file's. Seeds are two-language files with chapters per language, tags

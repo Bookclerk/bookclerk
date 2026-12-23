@@ -385,6 +385,131 @@ async fn a_member_hears_a_sample_that_is_not_listening() {
     );
 }
 
+/// An MP4 of two AAC tracks: English for about 2 s, Spanish for about 6 s.
+fn two_languages() -> Vec<u8> {
+    let dir = tempfile::tempdir().unwrap();
+    let one = dir.path().join("one.m4b");
+    bookclerk_media::package_m4b_from_pcm(&vec![0i16; 44_100 * 2 * 2], 44_100, 2, &one, &[])
+        .unwrap();
+    let bytes = std::fs::read(&one).unwrap();
+    let samples: Vec<Vec<u8>> = bookclerk_mp4::parse_mp4(&one)
+        .unwrap()
+        .audio
+        .samples
+        .iter()
+        .map(|sample| {
+            let at = usize::try_from(sample.offset).unwrap();
+            bytes[at..at + usize::try_from(sample.size).unwrap()].to_vec()
+        })
+        .collect();
+    let two = dir.path().join("two.m4b");
+    bookclerk_mp4::fixture::ProgressiveFixture {
+        timescale: 44_100,
+        sample_duration: 1024,
+        ..Default::default()
+    }
+    .with_samples(samples.clone())
+    .with_more_audio([&samples[..], &samples, &samples].concat())
+    .write(&two)
+    .unwrap();
+    std::fs::read(&two).unwrap()
+}
+
+/// A file with a stream per language is sampled in the one the listener's
+/// position is in, else the default stream, and each is kept apart
+/// (#1970).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sample_is_cut_from_the_stream_a_player_plays() {
+    use bookclerk_library::{AudioStream, FileProbe};
+    use bookclerk_tags::{AudioCodec, StreamRole};
+    if !bookclerk_media::pool().is_isolated() {
+        assert!(
+            std::env::var_os("BOOKCLERK_REQUIRE_TEST_GUESTS").is_none(),
+            "the media worker is not built"
+        );
+        return;
+    }
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let world = world().await;
+    let id = edition(&world, "B0SAMPLANG", Some(&two_languages())).await;
+    let owner = world
+        .store
+        .edition_file("local", KEY)
+        .await
+        .unwrap()
+        .unwrap()
+        .owner;
+    let stream = |track_ref: u32, language: &str, role, ms| AudioStream {
+        track_ref,
+        language: Some(language.into()),
+        role,
+        is_default: track_ref == 1,
+        codec: Some(AudioCodec::Aac),
+        duration_ms: Some(ms),
+        ..AudioStream::default()
+    };
+    let probe = FileProbe {
+        content_type: "audio/mp4".into(),
+        bitrate_kbps: None,
+        lossless: false,
+        source_store: None,
+    };
+    let streams = [
+        stream(1, "en", StreamRole::Main, 2_000),
+        stream(2, "es", StreamRole::Dub, 6_000),
+    ];
+    assert!(world
+        .store
+        .set_edition_file_probe("local", KEY, &owner, &probe, &streams)
+        .await
+        .unwrap());
+    let riley = Some(world.riley.as_str());
+    let uri = format!("/api/library/editions/{id}/sample");
+    let sample = || async {
+        let (status, _, body) = send(&world, Method::GET, &uri, riley, None).await;
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        body.len()
+    };
+    let english = sample().await;
+
+    // Riley listens to the Spanish reading for a while.
+    let (status, _, body) = send(
+        &world,
+        Method::POST,
+        "/api/playback/sessions",
+        riley,
+        Some(json!({"edition_id": id, "language": "es"})),
+    )
+    .await;
+    assert!(
+        status.is_success(),
+        "{status} {}",
+        String::from_utf8_lossy(&body)
+    );
+    let session: Value = serde_json::from_slice(&body).unwrap();
+    let (status, _, body) = send(
+        &world,
+        Method::POST,
+        &format!(
+            "/api/playback/sessions/{}/close",
+            session["session_id"].as_str().unwrap()
+        ),
+        riley,
+        Some(json!({"position_ms": 3_000, "listened_ms": 1_000})),
+    )
+    .await;
+    assert!(
+        status.is_success(),
+        "{status} {}",
+        String::from_utf8_lossy(&body)
+    );
+    let spanish = sample().await;
+    assert!(
+        spanish > english * 2,
+        "the Spanish track runs three times as long: {spanish} and {english} bytes"
+    );
+}
+
 /// A store sample path this node did not issue is refused, and a title no
 /// store offers a sample of gets no path.
 #[tokio::test]
