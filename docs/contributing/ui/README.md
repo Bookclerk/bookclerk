@@ -146,7 +146,9 @@ network can reach this host's web API.
 - These rules (which requests are refused, the headers the router sees,
   where the window may go, who may start the live feed) live in the `bookclerk-window-policy` crate,
   which the `window_policy` fuzz target checks (see
-  [Fuzzing](../fuzzing.md)).
+  [Fuzzing](../fuzzing.md)). It also decides which seek and position
+  requests from the Linux session bus reach the player
+  (`media_controls`, with a fuzz target of that name).
 
 #### First run in the window
 

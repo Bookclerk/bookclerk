@@ -8,6 +8,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use bookclerk_config::task::{fail_pass, pass_span, spawn_service};
+use bookclerk_window_policy::media_controls::{self, Loaded, Seek, TRACK};
 use mpris_server::zbus::{self, fdo};
 use mpris_server::{
     LoopStatus, Metadata, PlaybackRate, PlaybackStatus, PlayerInterface, Property, RootInterface,
@@ -25,10 +26,6 @@ const BUS_NAME: &str = "bookclerk";
 
 /// Name of the service that owns the MPRIS server, on its spans.
 const SERVICE: &str = "desktop.media_controls";
-
-/// The id of whatever is loaded. The page plays one edition at a time, on
-/// one timeline, so there is only ever one track.
-const TRACK: &str = "/app/bookclerk/track";
 
 /// Something new to show.
 #[derive(Debug)]
@@ -251,8 +248,8 @@ impl RootInterface for Player {
     }
 }
 
-/// What plays in it. The speed, the volume, repeat and shuffle are not
-/// offered here; asking to change them does nothing.
+/// What plays in it. The volume, repeat and shuffle are not offered here,
+/// and asking to change them is refused; there is only one speed.
 impl PlayerInterface for Player {
     async fn next(&self) -> fdo::Result<()> {
         self.press(Button::Next)
@@ -279,30 +276,24 @@ impl PlayerInterface for Player {
     }
 
     async fn seek(&self, offset: Time) -> fdo::Result<()> {
-        let direction = if offset.is_negative() {
-            Direction::Backward
-        } else {
-            Direction::Forward
+        let (direction, by) = match media_controls::seek(offset.as_micros()) {
+            Seek::Forward(by) => (Direction::Forward, by),
+            Seek::Backward(by) => (Direction::Backward, by),
         };
-        let by = Duration::from_micros(offset.as_micros().unsigned_abs());
         self.press(Button::SeekBy(direction, by))
     }
 
     async fn set_position(&self, track_id: TrackId, position: Time) -> fdo::Result<()> {
-        // The specification has both a position for another track and one
-        // outside this track ignored.
-        let (loaded, length) = {
+        let loaded = {
             let shown = self.shown();
-            (shown.playing.title.is_some(), shown.playing.duration)
+            shown.playing.title.is_some().then_some(Loaded {
+                length: shown.playing.duration,
+            })
         };
-        let Ok(micros) = u64::try_from(position.as_micros()) else {
-            return Ok(());
-        };
-        let at = Duration::from_micros(micros);
-        if !loaded || track() != Some(track_id) || length.is_some_and(|length| at > length) {
-            return Ok(());
+        match media_controls::set_position(loaded, track_id.as_str(), position.as_micros()) {
+            Some(at) => self.press(Button::SetPosition(at)),
+            None => Ok(()),
         }
-        self.press(Button::SetPosition(at))
     }
 
     async fn open_uri(&self, _uri: String) -> fdo::Result<()> {

@@ -1,16 +1,19 @@
-//! Replays the checked-in `window_policy` fuzz corpus in PR CI (no libFuzzer
-//! required) with the fuzz target's oracle: the desktop window's
-//! custom-scheme policy refuses, rewrites and navigates exactly as the
-//! oracle restates it (`docs/adr/untrusted-input-fuzzing.md`).
+//! Replays the checked-in `window_policy` and `media_controls` fuzz corpora
+//! in PR CI (no libFuzzer required) with the fuzz targets' oracles: the
+//! desktop window's custom-scheme policy refuses, rewrites and navigates,
+//! and its media controls take requests, exactly as the oracles restate it
+//! (`docs/adr/untrusted-input-fuzzing.md`).
 //!
-//! The oracle lives in `fuzz/oracles/window_policy.rs` and is included here
-//! with `#[path]`, so this test and the fuzz target cannot drift apart.
+//! The oracles live in `fuzz/oracles/` and are included here with
+//! `#[path]`, so these tests and the fuzz targets cannot drift apart.
 // Test code: a failed assertion or a missing corpus file is the test failing,
 // not a documented panic path.
 #![allow(clippy::missing_panics_doc)]
 
 use std::path::{Path, PathBuf};
 
+#[path = "../../../fuzz/oracles/media_controls.rs"]
+mod media_controls_oracle;
 #[path = "../../../fuzz/oracles/window_policy.rs"]
 mod oracle;
 
@@ -65,6 +68,26 @@ fn fuzz_corpus_window_policy_replays() {
     // The seeds reach both sides.
     assert!(routed > 0, "no window_policy seed reached the router");
     assert!(refused > 0, "every window_policy seed reached the router");
+}
+
+#[test]
+// A missing or unreadable seed is the test failing.
+#[allow(clippy::expect_used)]
+fn fuzz_corpus_media_controls_replays() {
+    let mut reached = [0, 0];
+    for path in corpus_files("media_controls") {
+        let taken = media_controls_oracle::check(&std::fs::read(&path).expect("read"));
+        if !name_is_regression(&path) {
+            let named_ignored = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("ignored"));
+            assert_eq!(taken, !named_ignored, "{}", path.display());
+        }
+        reached[usize::from(taken)] += 1;
+    }
+    // The seeds reach both sides.
+    assert!(reached.iter().all(|count| *count > 0), "{reached:?}");
 }
 
 /// Whether a seed is a minimized fuzzing regression, whose verdict is not

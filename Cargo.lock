@@ -1622,6 +1622,7 @@ dependencies = [
  "anyhow",
  "bookclerk-config",
  "bookclerk-player-engine",
+ "bookclerk-window-policy",
  "bookclerkd",
  "cpal",
  "mpris-server",

@@ -925,6 +925,13 @@ input_from = "any program on the desktop user's session bus"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.media_controls]
+crate = "bookclerk-window-policy"
+boundary = "Seek and position requests to the desktop window's MPRIS object: offsets, positions and track ids"
+input_from = "any program on the desktop user's session bus"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.window_policy]
 crate = "bookclerk-window-policy"
 boundary = "Requests a page sends on the desktop window's custom scheme, which reach the router with the operator token unless refused, the URLs the window is asked to open, and which pages may start the window's live updates"
