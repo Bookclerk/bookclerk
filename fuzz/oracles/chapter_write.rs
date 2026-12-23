@@ -4,7 +4,9 @@
 //! The input is an M4B the media worker writes a chapter list into: a store
 //! download, or an M4B remuxed from one. The writer reads the track ids,
 //! chapter references and chunk offsets of its `moov` itself, to replace the
-//! main stream's list only. The oracle writes two lists, one after the other,
+//! main stream's list only. Whether the main stream has a list to begin with
+//! is checked against a walk of the boxes here, for files with one and
+//! without. The oracle then writes two lists, one after the other,
 //! and reads each result with the independent parser in `bookclerk-mp4`:
 //!
 //! - a file the parser read before is still readable;
@@ -55,29 +57,85 @@ fn boxes(data: &[u8], mut at: usize, end: usize) -> Vec<([u8; 4], usize, usize)>
     out
 }
 
+/// The body of the first `kind` box in `span` of `data`.
+fn child(data: &[u8], span: (usize, usize), kind: &[u8; 4]) -> Option<(usize, usize)> {
+    boxes(data, span.0, span.1)
+        .into_iter()
+        .find(|found| found.0 == *kind)
+        .map(|(_, from, to)| (from, to))
+}
+
+/// Whether the main stream of `data` (the enabled audio track, else the
+/// first) names a `text` track with a chunk of titles; `None` when there is
+/// no whole `moov`.
+fn names_a_list(data: &[u8]) -> Option<bool> {
+    let moov = child(data, (0, data.len()), b"moov")?;
+    let word = |at: usize| {
+        data.get(at..)?
+            .first_chunk()
+            .map(|b| u32::from_be_bytes(*b))
+    };
+    let mut audio = Vec::new();
+    let mut lists = Vec::new();
+    for (kind, from, to) in boxes(data, moov.0, moov.1) {
+        if kind != *b"trak" {
+            continue;
+        }
+        // The same readable tracks as `tracks`, with what they hold.
+        let read = || {
+            let (head, head_end) = child(data, (from, to), b"tkhd")?;
+            let enabled = data[head..head_end].get(3)? & 1 != 0;
+            let at = head + if data[head] == 0 { 12 } else { 20 };
+            let id = word(at).filter(|_| at + 4 <= head_end)?;
+            let mdia = child(data, (from, to), b"mdia")?;
+            let (hdlr, hdlr_end) = child(data, mdia, b"hdlr")?;
+            let handler: [u8; 4] = *data[hdlr..hdlr_end].get(8..)?.first_chunk()?;
+            Some((enabled, id, mdia, handler))
+        };
+        let Some((enabled, id, mdia, handler)) = read() else {
+            continue;
+        };
+        if handler == *b"soun" {
+            let chap = child(data, (from, to), b"tref").and_then(|tref| child(data, tref, b"chap"));
+            let named: Vec<u32> = chap.map_or_else(Vec::new, |(from, to)| {
+                let ids = data[from..to].as_chunks::<4>().0.iter();
+                ids.map(|id| u32::from_be_bytes(*id)).collect()
+            });
+            audio.push((enabled, named));
+        } else if handler == *b"text" {
+            let tables = child(data, mdia, b"minf").and_then(|minf| child(data, minf, b"stbl"));
+            // Version, flags and a count come before the offsets.
+            let filled = tables.is_some_and(|(from, to)| {
+                boxes(data, from, to).iter().any(|(kind, from, to)| {
+                    (kind == b"stco" && to - from >= 12) || (kind == b"co64" && to - from >= 16)
+                })
+            });
+            if filled {
+                lists.push(id);
+            }
+        }
+    }
+    let main = audio.iter().find(|(enabled, _)| *enabled).or(audio.first());
+    Some(main.is_some_and(|(_, named)| named.iter().any(|id| lists.contains(id))))
+}
+
 /// The id and handler of every `trak` in `data`, with `None` for one that is
 /// cut short.
 fn tracks(data: &[u8]) -> Vec<(Option<u32>, Option<[u8; 4]>)> {
-    let child = |(from, to): (usize, usize), kind: &[u8; 4]| {
-        boxes(data, from, to)
-            .into_iter()
-            .find(|found| found.0 == *kind)
-            .map(|(_, from, to)| (from, to))
-    };
-    let Some(moov) = child((0, data.len()), b"moov") else {
+    let Some(moov) = child(data, (0, data.len()), b"moov") else {
         return Vec::new();
     };
     boxes(data, moov.0, moov.1)
         .into_iter()
         .filter(|(kind, ..)| kind == b"trak")
         .map(|(_, from, to)| {
-            let id = child((from, to), b"tkhd").and_then(|(from, to)| {
+            let id = child(data, (from, to), b"tkhd").and_then(|(from, to)| {
                 let body = &data[from..to];
                 let at = if *body.first()? == 0 { 12 } else { 20 };
                 Some(u32::from_be_bytes(*body.get(at..)?.first_chunk()?))
             });
-            let handler = child((from, to), b"mdia")
-                .and_then(|mdia| child(mdia, b"hdlr"))
+            let handler = child(data, (from, to), b"mdia")
+                .and_then(|mdia| child(data, mdia, b"hdlr"))
                 .and_then(|(from, to)| data[from..to].get(8..)?.first_chunk().copied());
             (id, handler)
         })
@@ -227,13 +285,13 @@ pub fn check(data: &[u8]) -> bool {
     let path = dir.path().join("book.m4b");
     std::fs::write(&path, data).expect("write input");
     let source = parse_mp4(&path);
-    let _ = main_stream_has_chapters(&path);
+    has_list(&path);
     for chapters in LISTS {
         let chapters = chapters.map(|(title, start)| (title.to_string(), start));
         if write_audiobook_chapters(&path, &chapters).is_err() {
             return false;
         }
-        assert!(readable_list(&path), "the main stream has its list");
+        assert!(has_list(&path), "the main stream has its list");
         if let Ok(source) = &source {
             let written = parse_mp4(&path).expect("a readable file stays readable");
             let bytes = std::fs::read(&path).expect("read output");
@@ -243,12 +301,16 @@ pub fn check(data: &[u8]) -> bool {
     true
 }
 
-/// Whether the file at `path` has a chapter list for its main stream, or two
-/// tracks with one id, which leaves open whose list it is.
-fn readable_list(path: &Path) -> bool {
-    let bytes = std::fs::read(path).expect("read output");
+/// Checks what the writer says of the main stream's list in the file at
+/// `path` against [`names_a_list`], and returns it. True as well when two
+/// tracks share an id, which leaves open whose list it is.
+fn has_list(path: &Path) -> bool {
+    let bytes = std::fs::read(path).expect("read file");
+    let found = main_stream_has_chapters(path);
+    if let (Ok(found), Some(want)) = (&found, names_a_list(&bytes)) {
+        assert_eq!(*found, want, "the main stream's list is seen");
+    }
     let mut ids: Vec<_> = tracks(&bytes).into_iter().map(|(id, _)| id).collect();
     ids.sort_unstable();
-    ids.windows(2).any(|pair| pair[0] == pair[1])
-        || main_stream_has_chapters(path).expect("a written file has a moov")
+    ids.windows(2).any(|pair| pair[0] == pair[1]) || found.unwrap_or(false)
 }

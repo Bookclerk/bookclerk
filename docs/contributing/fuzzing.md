@@ -575,8 +575,9 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   shim; FFmpeg itself is not instrumented for coverage (OSS-Fuzz fuzzes it
   upstream). The shared oracle is
   `fuzz/oracles/media_decode.rs`, replayed from `bookclerk-media`.
-- **`chapter_write`**: the input is a whole M4B, and two chapter lists are
-  written into it, one after the other. The independent ISO-BMFF parser in
+- **`chapter_write`**: the input is a whole M4B. Whether its main stream
+  has a chapter list is checked against a second walk of its boxes. Then two
+  chapter lists are written into it, one after the other. The independent ISO-BMFF parser in
   `bookclerk-mp4` reads each result: a file it could read before is still
   readable, every audio track keeps its sample table and the bytes of its
   samples, the main stream plays the list just written, and another
