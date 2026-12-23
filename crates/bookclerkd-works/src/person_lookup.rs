@@ -197,7 +197,122 @@ pub async fn run_person_lookup(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use async_trait::async_trait;
+    use bookclerk_integrations::{Integration, IntegrationContext, IntegrationHealth};
+    use bookclerk_library::NewBook;
+    use bookclerk_plugin_abi::{
+        DomainEvent, EventResult, MetadataPerson, MetadataPersonParams, PersonBiography,
+    };
+
     use super::*;
+
+    /// A metadata provider that knows a biography of everyone.
+    struct KnowsEveryone;
+
+    #[async_trait]
+    impl Integration for KnowsEveryone {
+        fn id(&self) -> &str {
+            "wikipedia"
+        }
+
+        async fn start(&self, _ctx: IntegrationContext) -> bookclerk_integrations::Result<()> {
+            Ok(())
+        }
+
+        async fn deliver_domain_event(
+            &self,
+            _event: DomainEvent,
+        ) -> bookclerk_integrations::Result<EventResult> {
+            Ok(EventResult::Ack)
+        }
+
+        async fn health(&self) -> bookclerk_integrations::Result<IntegrationHealth> {
+            Ok(IntegrationHealth {
+                id: "wikipedia".into(),
+                enabled: true,
+                ok: true,
+                detail: None,
+            })
+        }
+
+        fn supports_metadata(&self) -> bool {
+            true
+        }
+
+        async fn metadata_person(
+            &self,
+            params: MetadataPersonParams,
+        ) -> bookclerk_integrations::Result<Option<MetadataPerson>> {
+            Ok(Some(MetadataPerson {
+                biographies: vec![PersonBiography {
+                    language: "en".into(),
+                    text: format!("About {}.", params.name),
+                    source_name: "Wikipedia".into(),
+                    source_url: None,
+                    revision: None,
+                    licence: None,
+                }],
+                pictures: Vec::new(),
+            }))
+        }
+    }
+
+    #[tokio::test]
+    async fn due_people_are_swept_looked_up_on_this_node_and_then_left_alone() {
+        let files = tempfile::tempdir().expect("dir");
+        let (state, library) = crate::node_api::tests::test_state(&files).await;
+        library
+            .upsert_account("audible", "acct", "us", None, true, "audible")
+            .await
+            .expect("account");
+        let mut book = NewBook::minimal("B001", "acct", "us", "Dune");
+        book.authors = Some("Frank Herbert".into());
+        let saved = library.upsert_book(&book).await.expect("book");
+        let work = library
+            .work_of_holding(&saved.holding_id)
+            .await
+            .expect("read")
+            .expect("work");
+        library.refresh_library_works(&[work]).await.expect("index");
+        state
+            .integrations
+            .write()
+            .await
+            .register(Arc::new(KnowsEveryone));
+        let providers = deployed_providers(&state).await;
+        let author = library
+            .people_due_for_lookup(&providers, Utc::now(), 1)
+            .await
+            .expect("due")
+            .remove(0)
+            .contributor_id;
+
+        assert!(want_page_person(&state, &library, &author).await);
+        assert!(sweep_person_lookups(&state).await.expect("sweep"));
+        let node = this_node(&state).await.expect("node");
+        let AdmitJob::Duplicate(id) = enqueue_person_lookup(&state, JobTrigger::Api)
+            .await
+            .expect("admit")
+        else {
+            panic!("the page's lookup is still waiting");
+        };
+        let job = library.get_job(&id).await.expect("read").expect("job");
+        assert_eq!(job.payload.node_id.as_deref(), Some(node.as_str()));
+
+        assert_eq!(
+            run_person_lookup(&state, None).await.expect("run"),
+            "looked up 1 people in 1 batch(es): 1 found, 0 not known, 0 failed"
+        );
+        let known = library.person_profiles(&author).await.expect("profiles");
+        assert_eq!(
+            known[0].biography.as_ref().map(|b| b.text.as_str()),
+            Some("About Frank Herbert.")
+        );
+        assert!(!want_page_person(&state, &library, &author).await);
+        assert!(!sweep_person_lookups(&state).await.expect("sweep"));
+    }
 
     #[tokio::test]
     async fn without_a_provider_nothing_is_wanted_swept_or_looked_up() {
