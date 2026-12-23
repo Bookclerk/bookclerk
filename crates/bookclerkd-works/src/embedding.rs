@@ -729,6 +729,8 @@ async fn run_embed_turn(
             .store(false, Ordering::Release);
     }
     let turn_ends = Instant::now() + turn_duration;
+    // Whether this run has walked again for works still without a vector.
+    let mut walked_for_missing = false;
     let (serving, pruned, reranked) = 'walks: loop {
         loop {
             if job_cancelled(ctx, &library).await {
@@ -800,6 +802,14 @@ async fn run_embed_turn(
             resume = None;
             continue 'walks;
         }
+        // Works another node added, or added before a restart, ask no flag
+        // of this one: the library itself says whether some still have no
+        // vector of this space, once a run.
+        if !walked_for_missing && works_without_vector(&library, &space).await? > 0 {
+            walked_for_missing = true;
+            resume = None;
+            continue 'walks;
+        }
         break 'walks (serving, pruned, reranked);
     };
     tracing::info!(
@@ -814,6 +824,24 @@ async fn run_embed_turn(
         space.model,
         serving.same_as(&space),
     ))
+}
+
+/// How many of the library's works have no vector of `space`.
+///
+/// # Errors
+///
+/// Returns the library read error.
+async fn works_without_vector(library: &LibraryStore, space: &VectorSpace) -> anyhow::Result<u64> {
+    let works = library.count_works().await?;
+    let covered = library
+        .work_vector_spaces()
+        .await?
+        .into_iter()
+        .filter(|coverage| coverage.space.same_as(space))
+        .map(|coverage| coverage.works)
+        .max()
+        .unwrap_or(0);
+    Ok(works.saturating_sub(covered))
 }
 
 /// Queues a ranking for every subject that has a stored feed, and answers
@@ -1427,17 +1455,22 @@ pub(crate) mod tests {
                 bookclerk_discover::serving_space,
             )
         };
+        // Asked by no fill (another node's, or one before a restart), the
+        // walk still sees the works behind it lack a vector and walks
+        // again before it ends.
         let detail = walk().await.unwrap();
-        assert!(detail.contains("written=0"), "{detail}");
+        assert!(detail.contains("written=2"), "{detail}");
 
-        // A fill finds the job already there.
+        // A fill finds the job already there and asks it to walk again;
+        // the walk does, and clears the ask.
         assert!(matches!(
             enqueue_discover_embed(&state, JobTrigger::Scheduler).await,
             Ok(AdmitJob::Duplicate(_))
         ));
         embed_added_works(&state).await;
+        assert!(state.work_vectors.embed_again.load(Ordering::Acquire));
         let detail = walk().await.unwrap();
-        assert!(detail.contains("written=2"), "{detail}");
+        assert!(detail.contains("written=0"), "{detail}");
         assert!(!state.work_vectors.embed_again.load(Ordering::Acquire));
     }
 

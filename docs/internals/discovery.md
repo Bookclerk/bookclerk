@@ -867,7 +867,10 @@ node whose plugin serves the model. It is queued when:
   it read, by id, and would pass over new works behind it. A fill while
   the job ranks and prunes at its end, and the daemon's start with a job
   parked from before, ask the same, so the job walks again before it
-  ends.
+  ends. Whatever asked, a job that ends with works still lacking a vector
+  of its model walks once more from the first work, since a fill on
+  another node or before a restart can leave works behind its cursor
+  with nothing in this daemon's memory to say so.
 
 The job walks `works` in id order, 128 at a time. Each page costs one
 read of the works, one read of their stored text hashes, and model runs
