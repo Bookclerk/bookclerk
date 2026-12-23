@@ -2953,6 +2953,11 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Data(
         r"INSERT OR IGNORE INTO live_topic_revisions (topic, revision) VALUES ('notifications', 0)",
     ),
+    // The `accounts` live topic: a store account was connected or
+    // disconnected.
+    MigrationOp::Data(
+        r"INSERT OR IGNORE INTO live_topic_revisions (topic, revision) VALUES ('accounts', 0)",
+    ),
     // Notifications (`store::notifications`, `docs/adr/notifications.md`).
     // A destination is where a notifier instance sends: a library channel
     // the instance's own settings point at (`user_id` NULL, `address_json`
@@ -3615,6 +3620,23 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         state TEXT NOT NULL,
         synced_at TEXT NOT NULL,
         PRIMARY KEY (plugin_key, account_id, product_id),
+        FOREIGN KEY (plugin_key, account_id) REFERENCES accounts(plugin_key, account_id) ON DELETE CASCADE
+    )",
+    ),
+    // The entries of a store account's want-to-read list, by the store's own
+    // reference, each tied to its patron's wish (`title_requests.uuid`, not
+    // enforced: an entry outlives its wish). An entry here that the list or
+    // the wishlist lost since is a removal to carry to the other side;
+    // `listed` is 0 for a wish the store did not take.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS store_wanted_titles (
+        plugin_key TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        store_ref TEXT NOT NULL,
+        wish_uuid TEXT,
+        listed INTEGER NOT NULL DEFAULT 1 CHECK (listed IN (0, 1)),
+        seen_at TEXT NOT NULL,
+        PRIMARY KEY (plugin_key, account_id, store_ref),
         FOREIGN KEY (plugin_key, account_id) REFERENCES accounts(plugin_key, account_id) ON DELETE CASCADE
     )",
     ),

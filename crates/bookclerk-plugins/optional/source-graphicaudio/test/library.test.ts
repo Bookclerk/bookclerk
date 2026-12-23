@@ -328,13 +328,26 @@ test("scan rows are dramatisations", () => {
   assert.equal(row.lengthMinutes, 300n);
   assert.deepEqual(row.genres, [{ path: [{ name: "Science Fiction" }] }]);
   const card = libraryScanBook(
-    { productId: "ga-2", title: " ", listenPath: undefined },
+    { productId: "ga-2", title: " ", listenPath: undefined, coverUrl: undefined },
     "acct",
     "us",
   );
   assert.equal(card.title, "GraphicAudio ga-2");
+  assert.ok(!("coverUrl" in card));
   assert.equal(
-    libraryScanBook({ productId: "3", title: "Named", listenPath: undefined }, "a", "us").title,
+    libraryScanBook(
+      { productId: "4", title: "T", listenPath: undefined, coverUrl: "https://ga.example/c.jpg" },
+      "a",
+      "us",
+    ).coverUrl,
+    "https://ga.example/c.jpg",
+  );
+  assert.equal(
+    libraryScanBook(
+      { productId: "3", title: "Named", listenPath: undefined, coverUrl: undefined },
+      "a",
+      "us",
+    ).title,
     "Named",
   );
 });

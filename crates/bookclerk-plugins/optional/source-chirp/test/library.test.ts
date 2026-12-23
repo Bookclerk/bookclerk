@@ -252,6 +252,7 @@ test("a scan row splits display names into credits", () => {
       durationMs: 600_000,
       abridged: false,
       releasedOn: "2005-10-03",
+      coverUrl: " https://covers.example/lincoln.jpg ",
       tracks: [],
     },
     "acct",
@@ -266,6 +267,7 @@ test("a scan row splits display names into credits", () => {
     ["Dick Hill", "Peter Giles"],
   );
   assert.equal(row.credits[0]?.role, "author");
+  assert.equal(row.coverUrl, "https://covers.example/lincoln.jpg");
 });
 
 test("with the SCAN_STATE database a rescan sends only what changed", async () => {

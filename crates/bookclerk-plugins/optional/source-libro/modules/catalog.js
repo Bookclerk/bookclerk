@@ -17,7 +17,7 @@
  */
 import { PluginError, abridgementFromFlag, creditsFromNames, identifier, normalizeIdentifier, sampleUrl, seriesEntries, splitDisplayNames, } from "@bookclerk/plugin-sdk/workerd";
 import { APP_VER, LIBRARY_PATH, rateLimited } from "./client.js";
-import { asObject, firstField, integerText, parseJson, rows, shapeError, text, trim, } from "./parse.js";
+import { absoluteUrl, asObject, firstField, integerText, parseJson, rows, shapeError, text, trim, } from "./parse.js";
 /** This guest's version, named in its catalog user agent. */
 export const PLUGIN_VERSION = "0.2.0";
 /**
@@ -149,16 +149,6 @@ export function isbnDigits(raw) {
         return s.slice(0, dash).toUpperCase();
     const compact = s.replaceAll("-", "");
     return isIsbnDigits(compact) ? compact.toUpperCase() : undefined;
-}
-/**
- * A scheme-relative URL (`//covers.libro.fm/…`, as the app API sends
- * covers) made absolute over HTTPS; other values pass through.
- *
- * @param raw - The URL.
- * @returns The absolute URL.
- */
-function absoluteUrl(raw) {
-    return raw.startsWith("//") ? `https:${raw}` : raw;
 }
 /**
  * Names from a string (split like a display list), a `{name}` object, or a

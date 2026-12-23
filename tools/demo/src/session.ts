@@ -20,6 +20,7 @@ import {
   type ContainerCall,
   enableDemoPlugins,
   followPortalSession,
+  liveVisitorSession,
   randomHex,
   signInVisitor,
   signOutStores,
@@ -317,16 +318,57 @@ export class DemoSession extends Container<Env> implements SessionApi {
   }
 
   /**
+   * The check {@link portalSession} has running, shared by the requests a
+   * page sends at once, so they sign the visitor in again only once.
+   */
+  private handoff: Promise<PortalHandoff | null> | null = null;
+
+  /**
    * The visitor's portal session, handed to their browser on entry and
-   * again whenever the browser has lost it.
+   * again whenever the browser has lost it. One that has ended is replaced
+   * first.
    *
    * @returns The session and the hard stop when ready; otherwise null.
    */
   async portalSession(): Promise<PortalHandoff | null> {
+    this.handoff ??= this.checkedPortalSession().finally(() => {
+      this.handoff = null;
+    });
+    return this.handoff;
+  }
+
+  /**
+   * Reads the kept portal session and replaces it when it has ended.
+   *
+   * @returns The session and the hard stop when ready; otherwise null.
+   */
+  private async checkedPortalSession(): Promise<PortalHandoff | null> {
     const meta = await this.meta();
     if (meta?.state !== "ready") return null;
     const secrets = await this.ctx.storage.get<SessionSecrets>("secrets");
-    return secrets ? { value: secrets.portalSession, endsAt: meta.endsAt } : null;
+    if (!secrets) return null;
+    let value = secrets.portalSession;
+    // Asking a stopped VM would start a new, empty one.
+    if (this.vmRunning()) {
+      try {
+        value = await liveVisitorSession(
+          (path, init) => this.containerFetch(`http://container${path}`, init, PORT),
+          value,
+        );
+      } catch (err) {
+        console.error(`demo session ${meta.id} could not check its sign-in: ${String(err)}`);
+      }
+      // Read again: the session may have ended meanwhile, or the browser got
+      // another one, which counts for more than the one checked here.
+      const kept = await this.ctx.storage.get<SessionSecrets>("secrets");
+      if (!kept) return null;
+      if (kept.portalSession !== secrets.portalSession) {
+        value = kept.portalSession;
+      } else if (value !== kept.portalSession) {
+        await this.ctx.storage.put<SessionSecrets>("secrets", { ...kept, portalSession: value });
+      }
+    }
+    return { value, endsAt: meta.endsAt };
   }
 
   /**

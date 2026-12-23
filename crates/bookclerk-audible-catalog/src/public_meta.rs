@@ -1752,8 +1752,19 @@ fn price_from_catalog_product(p: &Value) -> (Option<i64>, Option<String>, Option
     (Some(cents), Some(currency), Some(label))
 }
 
-/// Prefer a mid-size Audible `product_images` entry (keys are pixel sizes as strings).
-fn product_cover_url(p: &Value) -> Option<String> {
+/// The cover URL of a catalog product or library item: its `product_images`
+/// entry (keys are pixel sizes as strings) closest to 500 px.
+///
+/// # Arguments
+///
+/// * `p` - The product or item, as Audible returned it with the `media`
+///   response group.
+///
+/// # Returns
+///
+/// `None` when it names no image.
+#[must_use]
+pub fn product_cover_url(p: &Value) -> Option<String> {
     let images = p.get("product_images")?.as_object()?;
     const TARGET: i64 = 500;
     let mut best: Option<(i64, &str)> = None;

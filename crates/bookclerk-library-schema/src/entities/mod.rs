@@ -171,6 +171,7 @@ pub mod store_feeds;
 pub mod store_listings;
 pub mod store_personal_baseline;
 pub mod store_personal_sync;
+pub mod store_wanted_titles;
 pub mod taste_row_marks;
 pub mod taste_work_row_parts;
 pub mod taste_work_rows;

@@ -128,6 +128,7 @@ pub mod settings_schema;
 pub mod sign_in;
 pub mod sockets;
 pub mod tail;
+pub mod wanted_titles;
 pub use bookclerk_plugin_abi_sql::sql_desugar;
 #[cfg(feature = "host")]
 use bookclerk_plugin_abi_sql::sql_overflow;
@@ -425,6 +426,11 @@ pub use storage_ops::{
     MoveManyRequest, MoveManyTarget, MoveOptions, MoveResult, ObjectChange, ObjectChangeKind,
     StorageReply, StorageReplyKind, MAX_BATCH_KEYS, MAX_CHANGES_CURSOR_BYTES, MAX_CHANGES_PAGE,
     MAX_TRANSLATED_KEY_BYTES,
+};
+pub use wanted_titles::{
+    decode_wanted_titles_bytes, encode_wanted_titles_bytes, validate_wanted_titles, WantedField,
+    WantedTitlesError, MAX_WANTED_TITLES, MAX_WANTED_TITLE_AUTHORS, MAX_WANTED_TITLE_AUTHOR_BYTES,
+    MAX_WANTED_TITLE_BYTES,
 };
 
 /// Embedded JSON Schema for install `plugin.toml` files (shared with language

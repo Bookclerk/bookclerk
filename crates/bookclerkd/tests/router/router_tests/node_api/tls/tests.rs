@@ -412,6 +412,27 @@ async fn self_signed_serves_the_node_api_and_pins_links() {
     assert!(url.ends_with(&format!(".{pin}")), "{url}");
     let token = bookclerk_control_plane::parse_enrollment_token(url).unwrap();
     assert_eq!(token.spki_pin.as_deref(), Some(pin.as_str()));
+
+    // Stopping it, as a desktop app does once it is no longer a branch,
+    // cuts off a connection that stays open and frees the port.
+    let tcp = tokio::net::TcpStream::connect(local).await.unwrap();
+    let mut open = connector
+        .connect(ServerName::try_from("localhost").unwrap(), tcp)
+        .await
+        .unwrap();
+    open.write_all(b"GET /half HTTP/1.1\r\n").await.unwrap();
+    assert_eq!(*state.node_api_tls_bound.lock().unwrap(), Some(local));
+    let stopped = started.stop(&state, Duration::from_millis(200));
+    tokio::time::timeout(Duration::from_secs(10), stopped)
+        .await
+        .expect("the open connection does not hold it up");
+    assert_eq!(*state.node_api_tls_bound.lock().unwrap(), None);
+    let mut rest = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(10), open.read_to_end(&mut rest));
+    let _ = read.await.expect("the connection ended");
+    tokio::net::TcpListener::bind(local)
+        .await
+        .expect("the port is free again");
 }
 
 /// Issues a certificate from a Pebble ACME server when

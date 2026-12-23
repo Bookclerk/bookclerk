@@ -266,6 +266,7 @@ fn item_to_scan_book(
         description,
         entitlement: entitlement(item),
         access: access(item),
+        cover_url: bookclerk_audible_catalog::product_cover_url(item),
     };
     Some(book)
 }

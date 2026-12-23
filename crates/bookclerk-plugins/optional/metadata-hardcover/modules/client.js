@@ -7,6 +7,7 @@
  */
 import { GRAPHQL_URL, ProviderFailure, authorization, groupsFromPlacement, hardcoverId, planEditions, planLookup, planSearch, recordsFromLookup, recordsFromSearch, retryAfterMs, userAgent, } from "./hardcover.js";
 import { booksFromMatch, datesMutation, entriesFor, mutationAnswers, outcomesOf, planMatch, planShelf, planWrites, rowMutation, shelfFromBody, } from "./personal.js";
+import { planWantedBooks, planWantedRows, wantedRowsFromBody, wantedTitlesFromBody, } from "./wanted.js";
 /** Longest a request may take before it is abandoned, in milliseconds (Hardcover stops queries at 30 s). */
 export const REQUEST_TIMEOUT_MS = 32_000;
 /**
@@ -219,4 +220,21 @@ export async function writePersonal(options, changes, today) {
         ? new Map()
         : mutationAnswers(await post(options, datesRequest), "d", steps.length);
     return [...refused, ...outcomesOf(steps, rows, dates, datesRequest !== undefined)];
+}
+/**
+ * One page of the patron's "Want to read" shelf: one request lists its rows,
+ * one reads their books.
+ *
+ * @param options - How to reach Hardcover, as the patron's account.
+ * @param cursor - The previous page's cursor; empty for the first.
+ * @returns The page's titles and the next cursor.
+ * @throws {ProviderFailure} When the cursor is not one of ours, or a request
+ *   fails or is answered only in part.
+ */
+export async function listWanted(options, cursor) {
+    const rows = wantedRowsFromBody(await post(options, planWantedRows(cursor)), cursor);
+    const titles = rows.books.length === 0
+        ? []
+        : wantedTitlesFromBody(await post(options, planWantedBooks(rows.books)), rows.books);
+    return { titles, nextCursor: rows.nextCursor };
 }

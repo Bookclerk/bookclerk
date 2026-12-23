@@ -573,6 +573,20 @@ impl LibraryStore {
                 ],
             ));
         }
+        // A store's want-to-read entry for the folded wish follows the
+        // survivor, or its sync would read the fold as the patron's cancel.
+        statements.push(batch::exec(
+            "UPDATE store_wanted_titles SET wish_uuid = ? WHERE wish_uuid = ? \
+             AND EXISTS (SELECT 1 FROM title_requests AS w \
+             WHERE w.uuid = ? AND w.status = ? AND w.updated_at = ?)",
+            vec![
+                batch::text(&survivor.uuid),
+                batch::text(&row.uuid),
+                batch::text(&row.uuid),
+                batch::text(cancelled),
+                batch::text(&stamp),
+            ],
+        ));
         let reply = self
             .execute_host_batch(batch::request(
                 &format!("wish-fold-{}-{}", row.uuid, Uuid::new_v4()),
