@@ -20,8 +20,8 @@ use super::library_model::{find_chunked_by, find_chunked_paged, find_chunked_pag
 use super::playback::{map_furthest, FurthestHeard, READING_AFTER_MS};
 use super::{now_str, LibraryStore};
 use crate::entities::{
-    editions, expressions, patron_sharing, playback_furthest, playback_progress, portal_identities, user_title_state,
-    users,
+    editions, expressions, patron_sharing, playback_furthest, playback_progress, portal_identities,
+    user_title_state, users,
 };
 use crate::error::{LibraryError, Result};
 use crate::models::UserStatus;
@@ -47,9 +47,8 @@ impl Telling {
     /// the same length, which the caller checks.
     #[must_use]
     pub fn tells_the_same_chapters(&self, other: &Self) -> bool {
-        let whole = |telling: &Self| {
-            telling.abridgement != "abridged" && telling.kind != "dramatisation"
-        };
+        let whole =
+            |telling: &Self| telling.abridgement != "abridged" && telling.kind != "dramatisation";
         self.expression_id == other.expression_id
             || (self.kind == other.kind && whole(self) && whole(other))
     }
@@ -165,11 +164,7 @@ impl LibraryStore {
             ),
             batch::exec(
                 "UPDATE patron_sharing SET places = ?, updated_at = ? WHERE user_id = ?",
-                vec![
-                    batch::int(places),
-                    batch::text(&now),
-                    batch::int(user_id),
-                ],
+                vec![batch::int(places), batch::text(&now), batch::int(user_id)],
             ),
             bump(LiveTopic::Playback),
         ];
@@ -325,9 +320,9 @@ impl LibraryStore {
         Ok(people
             .into_iter()
             .map(|user| {
- let own = pictures.remove(&user.id).unwrap_or_default();
- face(user, &own)
- })
+                let own = pictures.remove(&user.id).unwrap_or_default();
+                face(user, &own)
+            })
             .collect())
     }
 
@@ -335,8 +330,7 @@ impl LibraryStore {
     async fn tellings_of_work(&self, work_id: &str) -> Result<BTreeMap<String, Telling>> {
         let expressions: HashMap<String, Telling> = read_paged(
             self,
-            expressions::Entity::find()
-                .filter(expressions::Column::WorkId.eq(work_id)),
+            expressions::Entity::find().filter(expressions::Column::WorkId.eq(work_id)),
             None,
         )
         .await?
