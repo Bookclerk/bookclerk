@@ -162,13 +162,13 @@ fn write_failed(route: &str, err: &LibraryError) -> PlaybackError {
 
 /// The signed-in library user, or the 403 a session without one gets.
 ///
-/// In the desktop window ([`AppState::in_window`]) the listener is the
+/// In the desktop window ([`bookclerkd_core::embedded::in_window`]) the listener is the
 /// patron the window is signed in as, whoever the request acts as: while
 /// that patron is elevated to the operator, or impersonating someone from
 /// the elevation, their own listening state stays theirs
 /// (`elevated_from_user_id`). Before the library has an Owner the window
-/// is the operator token and has nothing to play as. A daemon with a
-/// listener plays as the caller, so impersonation there plays as the
+/// is the operator token and has nothing to play as. A browser's request
+/// plays as the caller, so impersonation there plays as the
 /// person impersonated, as every other per-person route does.
 ///
 /// # Errors
@@ -183,7 +183,7 @@ pub async fn listener(state: &AppState, headers: &HeaderMap) -> Result<i64, Play
             "this session has no library user to keep listening state for",
         )
     };
-    if state.in_window.get().is_some() {
+    if bookclerkd_core::embedded::in_window() {
         // The window plays as its own patron even while elevated or
         // impersonating: the listening state belongs to the person at
         // this computer, who started the elevation.

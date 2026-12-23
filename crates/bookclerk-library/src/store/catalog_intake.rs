@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use super::catalog_listings::{CatalogListingRecord, ListedProduct};
 use super::keyset::{read_keyset_limit, KeyOrder};
+use super::personal_events::ChangeOrigin;
 use super::wish_events::WishChange;
 use super::LibraryStore;
 use crate::entities::{catalog_intake, store_listings, title_requests};
@@ -398,13 +399,28 @@ impl LibraryStore {
                 .await?
             {
                 Fold::Done => {
-                    self.after_wish_change(uuid, row.identity_id, Some(WishChange::Removed))
-                        .await;
-                    if refine_to.is_some() {
+                    self.after_wish_change(
+                        uuid,
+                        row.identity_id,
+                        Some(WishChange::Removed),
+                        ChangeOrigin::Host,
+                    )
+                    .await;
+                    // The survivor stands for the folded wish too, which a
+                    // store's want-to-read list has to hear.
+                    let change = if row.work_id != existing.work_id {
+                        Some(WishChange::Moved {
+                            from: row.work_id.clone(),
+                        })
+                    } else {
+                        refine_to.is_some().then_some(WishChange::Updated)
+                    };
+                    if change.is_some() {
                         self.after_wish_change(
                             &existing.uuid,
                             existing.identity_id,
-                            Some(WishChange::Updated),
+                            change,
+                            ChangeOrigin::Host,
                         )
                         .await;
                     }
@@ -432,7 +448,14 @@ impl LibraryStore {
         if !self.exec_on_read_wish(update, &row).await? {
             return Ok(Repointed::Changed);
         }
-        self.after_wish_change(uuid, row.identity_id, Some(WishChange::Updated))
+        let change = if row.work_id == work.work_id {
+            WishChange::Updated
+        } else {
+            WishChange::Moved {
+                from: row.work_id.clone(),
+            }
+        };
+        self.after_wish_change(uuid, row.identity_id, Some(change), ChangeOrigin::Host)
             .await;
         Ok(Repointed::Moved)
     }
@@ -570,6 +593,20 @@ impl LibraryStore {
                 ],
             ));
         }
+        // A store's want-to-read entry for the folded wish follows the
+        // survivor, or its sync would read the fold as the patron's cancel.
+        statements.push(batch::exec(
+            "UPDATE store_wanted_titles SET wish_uuid = ? WHERE wish_uuid = ? \
+             AND EXISTS (SELECT 1 FROM title_requests AS w \
+             WHERE w.uuid = ? AND w.status = ? AND w.updated_at = ?)",
+            vec![
+                batch::text(&survivor.uuid),
+                batch::text(&row.uuid),
+                batch::text(&row.uuid),
+                batch::text(cancelled),
+                batch::text(&stamp),
+            ],
+        ));
         let reply = self
             .execute_host_batch(batch::request(
                 &format!("wish-fold-{}-{}", row.uuid, Uuid::new_v4()),
@@ -649,8 +686,13 @@ impl LibraryStore {
             return Ok(());
         };
         if row.status == RequestStatus::Open.as_str() {
-            self.after_wish_change(uuid, row.identity_id, Some(WishChange::Updated))
-                .await;
+            self.after_wish_change(
+                uuid,
+                row.identity_id,
+                Some(WishChange::Updated),
+                ChangeOrigin::Host,
+            )
+            .await;
         }
         Ok(())
     }
@@ -688,6 +730,7 @@ mod tests {
                     cover_url: None,
                 },
                 None,
+                super::ChangeOrigin::Patron,
             )
             .await
             .expect("wish")

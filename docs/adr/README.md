@@ -73,6 +73,8 @@ a later change supersedes one, its **Status** says so.
 - [Desktop window identity](desktop-window-identity.md): the desktop
   window is the person signed in to the computer's OS account, whose session its
   branch keeps sealed, and elevates like anyone else.
+- [Install setup](install-setup.md): an install is a clerk or a branch, and
+  a branch runs its server, in the desktop app too.
 - [What needs the operator](owner-and-operator.md): the rule for which
   actions need elevation, and the switches an Owner sets on each
   Administrator.

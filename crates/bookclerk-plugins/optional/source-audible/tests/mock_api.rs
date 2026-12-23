@@ -394,7 +394,7 @@ async fn a_resumed_page_sends_its_continuation_token() {
 }
 
 #[tokio::test]
-async fn library_rows_carry_the_titles_summary_and_skip_series_placeholders() {
+async fn library_rows_carry_the_titles_summary_and_cover_and_skip_series_placeholders() {
     use bookclerk_plugin_source_audible::{fetch_library_page, LibraryPageRequest};
 
     let mut with_publisher_summary = library_item("B00SUM1", "Red Rising");
@@ -404,6 +404,10 @@ async fn library_rows_carry_the_titles_summary_and_skip_series_placeholders() {
     merchandising_only["publisher_summary"] = "  ".into();
     merchandising_only["merchandising_summary"] = "<p>Darrow rises.</p>".into();
     // A series placeholder Audible files ahead of a real edition is no title.
+    with_publisher_summary["product_images"] = serde_json::json!({
+        "500": "https://m.media-amazon.com/images/I/red._SL500_.jpg",
+        "1215": "https://m.media-amazon.com/images/I/red._SL1215_.jpg",
+    });
     let mut placeholder = library_item("B073FFWWWS", "The Hero of Ages");
     placeholder["publisher_name"] = "ZZZ \u{2013} Series Advisor Placeholder".into();
     let server = MockServer::start().await;
@@ -443,6 +447,19 @@ async fn library_rows_carry_the_titles_summary_and_skip_series_placeholders() {
         [
             Some("<p>Darrow is a Red.</p>"),
             Some("<p>Darrow rises.</p>"),
+            None
+        ]
+    );
+    let covers: Vec<_> = rows
+        .books
+        .iter()
+        .map(|book| book.cover_url.as_deref())
+        .collect();
+    assert_eq!(
+        covers,
+        [
+            Some("https://m.media-amazon.com/images/I/red._SL500_.jpg"),
+            None,
             None
         ]
     );

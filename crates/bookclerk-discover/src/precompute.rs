@@ -1233,7 +1233,8 @@ pub async fn fetch_allocated_subject_candidates(
         }
         report.priced += priced;
         // One row per listing (the first seed that found it explains it,
-        // and a follow that found it too joins its origin, so the title
+        // also when a browsed genre found it before that seed did, and a
+        // follow that found it too joins its origin, so the title
         // still counts as followed), leaving out titles the library holds.
         // Merging editions of one work across stores is the ranking's job.
         let mut seen: HashMap<String, usize> = HashMap::new();
@@ -1244,6 +1245,7 @@ pub async fn fetch_allocated_subject_candidates(
             if let Some(&at) = seen.get(&p.listing_id) {
                 if let Some(row) = rows.get_mut(at) {
                     join_follow_origin(&mut row.origin, &p.candidate.origin);
+                    join_seed(row, p.candidate.seed_title, p.candidate.seed_categories);
                 }
                 continue;
             }
@@ -1275,6 +1277,7 @@ pub async fn fetch_allocated_subject_candidates(
                     };
                     if let Some(row) = rows.get_mut(at) {
                         join_other_origin(&mut row.origin, &c.origin);
+                        join_seed(row, c.seed_title.clone(), c.seed_categories.clone());
                     }
                     false
                 })
@@ -2618,6 +2621,22 @@ pub(crate) fn from_a_follow(origin: &str) -> bool {
     origin
         .split("; ")
         .any(|part| part.starts_with(FOLLOW_ORIGIN))
+}
+
+/// Gives `row` the seed another find of the same listing came from, when it
+/// has none: a title one of the person's own books or wishes also led to is
+/// not there for a browsed genre alone.
+///
+/// # Arguments
+///
+/// * `row` - The listing's row.
+/// * `seed_title` - Title of the other find's seed, if it had one.
+/// * `seed_categories` - That seed's genres.
+fn join_seed(row: &mut CandidateRef, seed_title: Option<String>, seed_categories: Option<String>) {
+    if row.seed_title.is_none() && seed_title.is_some() {
+        row.seed_title = seed_title;
+        row.seed_categories = seed_categories;
+    }
 }
 
 /// Adds the follow parts of `other` to `origin`, for one listing found
@@ -4110,10 +4129,10 @@ pub(crate) fn seed_ages(newest: &HashMap<String, DateTime<Utc>>) -> HashMap<Stri
 }
 
 /// Version of the rules a ranking scores by beside the profile: how
-/// evidence becomes seed weights, the library's share and what a low
-/// rating does. Part of a taste's input digest, so a release that weighs
+/// evidence becomes seed weights, the library's share, what a low rating
+/// does and what a candidate's genres add. Part of a taste's input digest, so a release that weighs
 /// evidence another way builds every taste again.
-pub const RANKING_POLICY_VERSION: u32 = 1;
+pub const RANKING_POLICY_VERSION: u32 = 2;
 
 /// How often a taste is built before its store gives up: once, and again
 /// each time its inputs changed or another builder published while it
@@ -9497,6 +9516,27 @@ mod tests {
             origins().await.is_empty(),
             "a row only a follow brought goes"
         );
+    }
+
+    /// A genre browse that found a title before one of the person's books
+    /// did does not hide that the book led to it; a seed already there
+    /// stays.
+    #[test]
+    fn a_row_takes_the_seed_of_a_later_find() {
+        let mut row = CandidateRef {
+            listing_id: "listing".into(),
+            origin: "audible genre search (Fantasy)".into(),
+            seed_title: None,
+            seed_categories: None,
+            starter_genre: Some("Fantasy".into()),
+        };
+        join_seed(&mut row, None, Some("Ignored".into()));
+        assert_eq!((&row.seed_title, &row.seed_categories), (&None, &None));
+        join_seed(&mut row, Some("Dune".into()), Some("Space Opera".into()));
+        join_seed(&mut row, Some("Emma".into()), Some("Classics".into()));
+        assert_eq!(row.seed_title.as_deref(), Some("Dune"));
+        assert_eq!(row.seed_categories.as_deref(), Some("Space Opera"));
+        assert_eq!(row.starter_genre.as_deref(), Some("Fantasy"));
     }
 
     /// A listing a deal and a follow both found keeps the follow in its

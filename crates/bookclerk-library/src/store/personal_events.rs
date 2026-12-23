@@ -16,7 +16,7 @@ use crate::entities::{editions, user_reviews, user_title_state};
 use crate::error::{LibraryError, Result};
 use crate::models::PublishDomainEventSpec;
 
-/// Who made a change to a patron's reading. A consumer that writes changes
+/// Who made a change to a patron's reading or wishlist. A consumer that writes changes
 /// itself reads it from the payload to leave its own alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChangeOrigin<'a> {
@@ -29,6 +29,9 @@ pub enum ChangeOrigin<'a> {
     Library,
     /// An import of another program's library, or the command line.
     Import,
+    /// Bookclerk itself: a wish made from a follow, the store lookups of a
+    /// wish, or what goes with a deleted user.
+    Host,
 }
 
 impl ChangeOrigin<'_> {
@@ -40,14 +43,15 @@ impl ChangeOrigin<'_> {
             Self::Store(_) => "store",
             Self::Library => "library",
             Self::Import => "import",
+            Self::Host => "host",
         }
     }
 
     /// The store's plugin key, for a change a store sync read.
-    fn plugin_key(self) -> Option<String> {
+    pub(super) fn plugin_key(self) -> Option<String> {
         match self {
             Self::Store(key) => Some(key.to_owned()),
-            Self::Patron | Self::Library | Self::Import => None,
+            Self::Patron | Self::Library | Self::Import | Self::Host => None,
         }
     }
 }

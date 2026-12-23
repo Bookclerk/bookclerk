@@ -89,6 +89,9 @@ export function scanBook(book, accountId, marketplace) {
     const published = book.releasedOn === undefined ? undefined : chirpDate(book.releasedOn);
     if (published !== undefined)
         row.publishedAt = published;
+    const cover = nonBlank(book.coverUrl);
+    if (cover !== undefined)
+        row.coverUrl = cover;
     return row;
 }
 /**

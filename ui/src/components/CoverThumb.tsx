@@ -1,10 +1,18 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { coverSrc, type CoverSize } from "@/lib/api";
 import { coverRetryDelay } from "@/lib/coverRetry";
 import { trackCoverLoad } from "@/lib/coverLoads";
+import { CoversNearScreen, watchNearScreen } from "@/lib/nearScreen";
 import { cn } from "@/lib/utils";
 
 const FALLBACK_COVER = "/bookclerk-mark.svg";
+
+/**
+ * How far from the screen a long list's covers load, in screens: the next
+ * screenful is in before the viewer scrolls to it, and a cover they scroll
+ * past is dropped once it is this far behind.
+ */
+const COVER_BUFFER_SCREENS = 1;
 
 /**
  * Cover art from same-origin sources only, over a placeholder.
@@ -14,6 +22,12 @@ const FALLBACK_COVER = "/bookclerk-mark.svg";
  * none loads, the placeholder stays and the candidates are tried again later
  * (see {@link coverRetryDelay}), once the cover is on screen. Images load
  * lazily, and one still loading when the cover leaves the page is cancelled.
+ *
+ * Under {@link CoversNearScreen} an image is asked for only within
+ * {@link COVER_BUFFER_SCREENS} of the screen, and one still loading when it
+ * goes further away is cancelled, so scrolling fast through a long list
+ * loads the covers where the viewer stops and not every one passed. A cover
+ * that did not load starts over when it comes near again.
  *
  * @param props - `path` is a `cover_path` from the API, loaded at `size`;
  *   `sources` are other same-origin URLs (a library sidecar), tried before
@@ -42,6 +56,19 @@ export function CoverThumb({
   const src = candidates[current.index] ?? null;
   const exhausted = candidates.length > 0 && src === null;
   const frameRef = useRef<HTMLSpanElement>(null);
+  const byDistance = useContext(CoversNearScreen);
+  const [near, setNear] = useState(false);
+  const wanted = !byDistance || near || current.loaded;
+
+  useEffect(() => {
+    const frame = frameRef.current;
+    if (!byDistance || !frame) return;
+    return watchNearScreen(frame, COVER_BUFFER_SCREENS, (isNear) => {
+      setNear(isNear);
+      if (!isNear) return;
+      setState((prev) => (prev.loaded ? prev : { ...freshState(prev.key), round: prev.round + 1 }));
+    });
+  }, [byDistance]);
 
   useEffect(() => {
     if (!exhausted) return;
@@ -91,11 +118,12 @@ export function CoverThumb({
           className="absolute inset-0 h-full w-full object-contain p-[18%] opacity-70"
         />
       )}
-      {src ? (
+      {src && wanted ? (
         <CoverLayer
           // A new round remounts the image so the browser asks again.
           key={`${current.round}\n${src}`}
           src={src}
+          lazy={!byDistance}
           onLoad={() => setState({ ...current, loaded: true, retry: 0 })}
           onError={() => setState({ ...current, index: current.index + 1, loaded: false })}
         />
@@ -132,14 +160,17 @@ function freshState(key: string): CoverState {
  * One cover image that fades in once loaded and cancels its download when it
  * unmounts first.
  *
- * @param props - Image URL and load/error callbacks.
+ * @param props - Image URL, whether the browser decides when to load it
+ *   (`lazy`), and load/error callbacks.
  */
 function CoverLayer({
   src,
+  lazy,
   onLoad,
   onError,
 }: {
   src: string;
+  lazy: boolean;
   onLoad: () => void;
   onError: () => void;
 }) {
@@ -165,7 +196,7 @@ function CoverLayer({
       ref={ref}
       src={src}
       alt=""
-      loading="lazy"
+      loading={lazy ? "lazy" : "eager"}
       decoding="async"
       className={cn(
         "absolute inset-0 h-full w-full object-cover motion-safe:transition-opacity motion-safe:duration-300",

@@ -331,6 +331,54 @@ impl Daemon {
             .collect()
     }
 
+    /// Riley's wish for `title`, made by `origin`.
+    async fn wish(
+        &self,
+        title: &str,
+        origin: ChangeOrigin<'_>,
+    ) -> bookclerk_library::TitleRequestRecord {
+        let identity = self
+            .library
+            .ensure_local_portal_identity(self.user, Some("Riley"))
+            .await
+            .unwrap();
+        self.library
+            .create_title_request_for(
+                &bookclerk_library::NewTitleRequest {
+                    uuid: None,
+                    identity_id: Some(identity.id),
+                    title: title.into(),
+                    authors: Some("An Author".into()),
+                    asin: None,
+                    isbn: None,
+                    notes: None,
+                    status: bookclerk_library::RequestStatus::Open,
+                    resolved_edition_id: None,
+                    cover_url: None,
+                },
+                None,
+                origin,
+            )
+            .await
+            .unwrap()
+    }
+
+    /// How many syncs of `work_id` wait; marks every sync done, so a later
+    /// one is counted alone.
+    async fn take_syncs_of(&self, work_id: &str) -> usize {
+        let waiting = self
+            .syncs()
+            .await
+            .into_iter()
+            .filter(|job| {
+                job.state == JobState::Pending && job.payload.title.as_deref() == Some(work_id)
+            })
+            .count();
+        self.alter_job("state = 'succeeded', created_at = '2020-01-01T00:00:00+00:00'")
+            .await;
+        waiting
+    }
+
     /// Runs SQL on the only sync job's row.
     async fn alter_job(&self, set: &str) {
         use sea_orm::ConnectionTrait as _;
@@ -412,7 +460,7 @@ async fn a_patrons_ratings_become_one_sync_with_the_store() {
     assert_eq!(daemon.syncs().await.len(), 1, "a burst is one sync");
 
     let detail = daemon.run().await.expect("the sync ran");
-    assert_eq!(detail, "pulled=0 pushed=1 refused=0");
+    assert_eq!(detail, "pulled=0 pushed=1 refused=0 wished=0 unwished=0");
     let writes = source.writes.lock().unwrap();
     assert_eq!(writes.len(), 1);
     assert_eq!(
@@ -520,19 +568,101 @@ async fn a_change_no_store_takes_queues_nothing() {
     assert_eq!(delivery.state.as_str(), "acked", "{delivery:?}");
     assert!(daemon.syncs().await.is_empty(), "keeps no reading state");
 
-    let unknown = ReadingPayload {
-        user_id: daemon.user,
-        work_id: None,
+    for (user_id, work_id) in [(Some(daemon.user), None), (None, Some(daemon.work.clone()))] {
+        let unknown = Change {
+            user_id,
+            work_id,
+            origin: Origin::Patron,
+            previous_work_id: None,
+        };
+        assert!(queue_syncs(
+            &daemon.state,
+            &daemon.library,
+            &unknown,
+            EDIT_DELAY,
+            Utc::now()
+        )
+        .await
+        .unwrap());
+    }
+    assert!(daemon.syncs().await.is_empty());
+}
+
+/// A wish the patron makes, or that a follow makes for them, reaches their
+/// stores, and so does taking it back; one read from a store's own list,
+/// from a linked library or from the command line does not.
+#[tokio::test]
+async fn a_patrons_wishes_become_syncs() {
+    let daemon = Daemon::new(true).await;
+    daemon
+        .storefront(None, true, PersonalWriteStatus::Applied)
+        .await;
+    for (origin, added, removed) in [
+        (ChangeOrigin::Patron, 1, 1),
+        (ChangeOrigin::Host, 1, 0),
+        (ChangeOrigin::Store(STORE), 0, 0),
+        (ChangeOrigin::Library, 0, 0),
+        (ChangeOrigin::Import, 0, 0),
+    ] {
+        let wish = daemon.wish(&format!("Wished by {origin:?}"), origin).await;
+        let delivery = daemon.deliver(WISHLIST_ADDED).await.expect("subscribed");
+        assert_eq!(delivery.state.as_str(), "acked", "{delivery:?}");
+        assert_eq!(
+            daemon.take_syncs_of(&wish.work_id).await,
+            added,
+            "{origin:?}"
+        );
+        daemon
+            .library
+            .update_title_request_status(
+                &wish.uuid,
+                bookclerk_library::RequestStatus::Cancelled,
+                None,
+                origin,
+            )
+            .await
+            .unwrap();
+        let delivery = daemon.deliver(WISHLIST_REMOVED).await.expect("subscribed");
+        assert_eq!(delivery.state.as_str(), "acked", "{delivery:?}");
+        assert_eq!(
+            daemon.take_syncs_of(&wish.work_id).await,
+            removed,
+            "{origin:?}"
+        );
+    }
+}
+
+/// A wish the store lookups place on another work syncs that work; lookups
+/// that leave it where it was sync nothing.
+#[tokio::test]
+async fn a_wish_that_moves_syncs_its_new_work() {
+    let daemon = Daemon::new(true).await;
+    daemon
+        .storefront(None, true, PersonalWriteStatus::Applied)
+        .await;
+    let wish = daemon.wish("A Guess", ChangeOrigin::Patron).await;
+    let moved = daemon
+        .library
+        .repoint_title_request(
+            &wish.uuid,
+            &bookclerk_library::WishWork {
+                work_id: daemon.work.clone(),
+                edition_id: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(moved, bookclerk_library::Repointed::Moved);
+    daemon.deliver(WISHLIST_UPDATED).await.expect("subscribed");
+    assert_eq!(daemon.take_syncs_of(&daemon.work).await, 1);
+
+    let settled = Change {
+        user_id: Some(daemon.user),
+        work_id: Some(daemon.work.clone()),
+        origin: Origin::Host,
+        previous_work_id: None,
     };
-    assert!(queue_syncs(
-        &daemon.state,
-        &daemon.library,
-        &unknown,
-        EDIT_DELAY,
-        Utc::now()
-    )
-    .await
-    .unwrap());
+    assert!(!settled.goes_to_stores(WISHLIST_UPDATED));
 }
 
 /// A payload the consumer cannot read is not tried again.
@@ -671,6 +801,9 @@ fn listening_syncs_sooner_than_an_edit() {
         RATING_REMOVED,
         REVIEW_SAVED,
         REVIEW_REMOVED,
+        WISHLIST_ADDED,
+        WISHLIST_UPDATED,
+        WISHLIST_REMOVED,
     ] {
         assert_eq!(delay_of(edit), EDIT_DELAY, "{edit}");
     }

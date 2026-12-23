@@ -1,14 +1,19 @@
-//! Store sync's host consumer of a patron's reading events, and the job
+//! Store sync's host consumer of a patron's reading and wishlist events, and the job
 //! it queues (`docs/adr/store-personal-state.md`).
 //!
 //! When a patron finishes a book, rates it, reviews it, moves it to
-//! another shelf or stops listening, the library publishes an event for it
-//! (`docs/plugins/abi.md`, *Reading events*). The daemon registers one
+//! another shelf or stops listening, or wishes for a book, the library
+//! publishes an event for it (`docs/plugins/abi.md`, *Reading events* and
+//! *Wishlist and follow events*). The daemon registers one
 //! library-wide consumer, [`STORE_SYNC_CONSUMER_ID`], for the changes the
 //! patron made themselves, and each delivery queues one `personal_sync`
 //! job per store account that may hold the work. A change a sync read from
 //! a store, an import or a linked library is not sent on from here: the
 //! next scan of the account merges it.
+//!
+//! Wishes have one more source, Bookclerk itself: a wish made from a
+//! follow goes to the patron's want-to-read list too, and a wish the store
+//! lookups place on another work is synced again under that work.
 //!
 //! The job requires the account's storefront instance, so it runs on a
 //! node that has it, and it survives a restart.
@@ -20,7 +25,8 @@ use bookclerk_control_plane::{default_instance_for_key, deployed_on_database_nod
 use bookclerk_library::{
     DomainEventRecord, EnqueueJobSpec, EventCatalogSubscription, EventDeliveryRecord, JobKind,
     JobPayload, JobTrigger, LibraryStore, PROGRESS_FINISHED, PROGRESS_UPDATED, RATING_REMOVED,
-    RATING_SAVED, READING_STATUS_CHANGED, REVIEW_REMOVED, REVIEW_SAVED,
+    RATING_SAVED, READING_STATUS_CHANGED, REVIEW_REMOVED, REVIEW_SAVED, WISHLIST_ADDED,
+    WISHLIST_REMOVED, WISHLIST_UPDATED,
 };
 use bookclerk_source::{AccountMatch, SourceError};
 use chrono::{DateTime, Utc};
@@ -40,7 +46,7 @@ use crate::personal_sync::{CLOSE_DELAY, EDIT_DELAY};
 pub const STORE_SYNC_CONSUMER_ID: &str = "host:store-sync";
 
 /// The event types a store may hear of.
-pub const STORE_SYNC_EVENT_TYPES: [&str; 7] = [
+pub const STORE_SYNC_EVENT_TYPES: [&str; 10] = [
     PROGRESS_UPDATED,
     PROGRESS_FINISHED,
     READING_STATUS_CHANGED,
@@ -48,7 +54,14 @@ pub const STORE_SYNC_EVENT_TYPES: [&str; 7] = [
     RATING_REMOVED,
     REVIEW_SAVED,
     REVIEW_REMOVED,
+    WISHLIST_ADDED,
+    WISHLIST_UPDATED,
+    WISHLIST_REMOVED,
 ];
+
+/// The wishlist events among them, whose origin [`Change::goes_to_stores`]
+/// reads: a filter matches one value, and two origins may sync.
+const WISHLIST_EVENT_TYPES: [&str; 3] = [WISHLIST_ADDED, WISHLIST_UPDATED, WISHLIST_REMOVED];
 
 /// How long a delivery waits when the sync it needs has already started
 /// and may have read the state before the change.
@@ -85,17 +98,19 @@ pub fn is_store_sync_consumer_id(plugin_id: &str) -> bool {
     plugin_id == STORE_SYNC_CONSUMER_ID
 }
 
-/// The consumer's catalog subscriptions: schema 1 of each event, for the
-/// changes a patron made themselves.
+/// The consumer's catalog subscriptions: schema 1 of each event, the
+/// reading events only for the changes a patron made themselves.
 #[must_use]
 pub fn catalog_subscriptions() -> Vec<EventCatalogSubscription> {
     STORE_SYNC_EVENT_TYPES
         .iter()
         .map(|event_type| {
             let mut sub = EventCatalogSubscription::new(*event_type, vec![1]);
-            sub.filter = Some(serde_json::json!({
-                "origin": bookclerk_library::ChangeOrigin::Patron.as_str(),
-            }));
+            if !WISHLIST_EVENT_TYPES.contains(event_type) {
+                sub.filter = Some(serde_json::json!({
+                    "origin": bookclerk_library::ChangeOrigin::Patron.as_str(),
+                }));
+            }
             sub.max_retries = Some(MAX_RETRIES);
             sub
         })
@@ -122,14 +137,51 @@ pub async fn upsert_catalog_row(library: &LibraryStore, node_id: &str) {
     }
 }
 
-/// The part of a reading event's payload the consumer reads.
+/// Who made a change, as an event's `origin` spells
+/// [`bookclerk_library::ChangeOrigin`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Origin {
+    /// The patron.
+    Patron,
+    /// A store sync.
+    Store,
+    /// A linked library.
+    Library,
+    /// An import or the command line.
+    Import,
+    /// Bookclerk itself.
+    Host,
+}
+
+/// The part of a reading or wishlist event's payload the consumer reads.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ReadingPayload {
-    /// The patron.
-    user_id: i64,
+struct Change {
+    /// The patron; a wish that belongs to no user syncs nothing.
+    user_id: Option<i64>,
     /// The work; an edition the library has no work for syncs nothing.
     work_id: Option<String>,
+    /// Who made the change.
+    origin: Origin,
+    /// The work a moved wish was for before; `None` on every other event.
+    previous_work_id: Option<String>,
+}
+
+impl Change {
+    /// Whether the patron's stores hear of this change from here.
+    ///
+    /// Of Bookclerk's own changes only a new wish and one that now stands
+    /// for another work do: finished store lookups change nothing on a
+    /// want-to-read list, and the removal of a folded wish is no wish the
+    /// patron took back.
+    fn goes_to_stores(&self, event_type: &str) -> bool {
+        match self.origin {
+            Origin::Patron => true,
+            Origin::Host => event_type == WISHLIST_ADDED || self.previous_work_id.is_some(),
+            Origin::Store | Origin::Library | Origin::Import => false,
+        }
+    }
 }
 
 /// How long the sync an event queues waits: a patron who stopped listening
@@ -165,11 +217,11 @@ fn delay_of(event_type: &str) -> Duration {
 async fn queue_syncs(
     state: &AppState,
     library: &LibraryStore,
-    change: &ReadingPayload,
+    change: &Change,
     delay: Duration,
     since: DateTime<Utc>,
 ) -> anyhow::Result<bool> {
-    let Some(work_id) = change.work_id.as_deref() else {
+    let (Some(user_id), Some(work_id)) = (change.user_id, change.work_id.as_deref()) else {
         return Ok(true);
     };
     let (max_pending, max_attempts) = queue_limits(state).await;
@@ -177,10 +229,7 @@ async fn queue_syncs(
         .ok()
         .map(|delay| Utc::now() + delay);
     let mut all_queued = true;
-    for (plugin_key, account_id) in library
-        .personal_sync_accounts_for(change.user_id, work_id)
-        .await?
-    {
+    for (plugin_key, account_id) in library.personal_sync_accounts_for(user_id, work_id).await? {
         // A storefront that runs here says whether it keeps any of this;
         // the node that runs another one finds out in the job.
         let here = state.sources.read().await.get(&plugin_key);
@@ -246,7 +295,7 @@ pub async fn run_store_sync_delivery(
     delivery: &EventDeliveryRecord,
 ) {
     let fence = delivery.fence();
-    let change = match serde_json::from_str::<ReadingPayload>(&event.payload) {
+    let change = match serde_json::from_str::<Change>(&event.payload) {
         Ok(change) => change,
         Err(err) => {
             let reason = format!("bad {} payload: {err}", event.event_type);
@@ -255,6 +304,12 @@ pub async fn run_store_sync_delivery(
             return;
         }
     };
+    if !change.goes_to_stores(&event.event_type) {
+        if let Err(err) = library.ack_event_delivery(&fence).await {
+            warn!(delivery_id = %delivery.id, error = %err, "store sync delivery update failed");
+        }
+        return;
+    }
     let delay = delay_of(&event.event_type);
     let result = match queue_syncs(state, library, &change, delay, event.created_at).await {
         Ok(true) => library.ack_event_delivery(&fence).await,
@@ -376,8 +431,12 @@ pub async fn run_personal_sync(
             return Ok(match summary.skipped {
                 Some(reason) => reason.to_owned(),
                 None => format!(
-                    "pulled={} pushed={} refused={}",
-                    summary.pulled, summary.pushed, summary.refused
+                    "pulled={} pushed={} refused={} wished={} unwished={}",
+                    summary.pulled,
+                    summary.pushed,
+                    summary.refused,
+                    summary.wished,
+                    summary.unwished
                 ),
             })
         }

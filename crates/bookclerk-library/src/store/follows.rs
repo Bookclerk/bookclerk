@@ -1160,7 +1160,7 @@ impl LibraryStore {
                 resolved_edition_id: None,
                 cover_url: None,
             };
-            if let Err(err) = self.create_title_request_for(&request, Some(&wished)).await {
+            if let Err(err) = self.create_title_request_for(&request, Some(&wished), super::personal_events::ChangeOrigin::Host).await {
                 // The id is taken when another pass made this wish first.
                 let taken = match &request.uuid {
                     Some(uuid) => self.get_title_request_by_uuid(uuid).await?,
@@ -1173,7 +1173,7 @@ impl LibraryStore {
                     }
                     Some(_) => {
                         request.uuid = None;
-                        self.create_title_request_for(&request, Some(&wished))
+                        self.create_title_request_for(&request, Some(&wished), super::personal_events::ChangeOrigin::Host)
                             .await?;
                     }
                 }

@@ -152,6 +152,7 @@ test("describe names the plugin", async () => {
         personalWrites: PERSONAL_FIELDS,
         personalMatch: "identifiers",
         ratingScale: { kind: "halfStars", steps: 0, dimensions: false },
+        wantedTitles: true,
       },
     },
   );
@@ -225,6 +226,41 @@ test("personal state reads by identifiers and answers only the asked fields", as
   });
   assert.deepEqual(none.entries, []);
   assert.equal(seen.length, 0, "product ids alone ask nothing");
+  reply = () => new Response(JSON.stringify({ data: { byIsbn: [] } }));
+});
+
+test("the want-to-read shelf is listed as the call's account", async () => {
+  const storefront = new Storefront({} as never, {
+    CONFIG: { lookup_account: undefined },
+    SECRETS: {},
+    OAUTH: {},
+  });
+  const answers: unknown[] = [
+    { data: { me: [{ user_books: [{ id: 70, book_id: 7 }] }] } },
+    { data: { books: [{ id: 7, title: "A Book" }] } },
+  ];
+  reply = () => new Response(JSON.stringify(answers.shift()));
+  seen.length = 0;
+  const page = await storefront.listWantedTitles({ accountId: "42", credential, cursor: "" });
+  assert.deepEqual(page, {
+    titles: [
+      {
+        storeRef: "7",
+        title: "A Book",
+        authors: [],
+        identifiers: [{ scheme: "hardcoverBook", value: "7" }],
+        otherIdentifiers: [],
+      },
+    ],
+    nextCursor: "",
+  });
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0]?.auth, "Bearer test-token-123");
+  await assert.rejects(
+    storefront.listWantedTitles({ accountId: "42", credential, cursor: "../7" }),
+    /unknown want-to-read cursor/,
+  );
+  assert.equal(seen.length, 2, "a foreign cursor asks nothing");
   reply = () => new Response(JSON.stringify({ data: { byIsbn: [] } }));
 });
 

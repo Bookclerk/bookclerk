@@ -123,9 +123,8 @@ pub async fn accept_wish(
     }
     // A wish whose caller cannot be identified is refused rather than
     // stored as the operator's.
-    let identity_id = auth::caller_portal_identity(state, headers)
-        .await?
-        .map(|identity| identity.id);
+    let identity = auth::caller_portal_identity(state, headers).await?;
+    let identity_id = identity.as_ref().map(|identity| identity.id);
     let library = state.library_snapshot().await;
     let mut sources = wishlist_sources_from_body(&body);
     // Each product keeps the index of the source it came from: a source
@@ -169,6 +168,7 @@ pub async fn accept_wish(
                 cover_url: body.cover_url.clone(),
             },
             work.as_ref(),
+            bookclerk_library::ChangeOrigin::Patron,
         )
         .await
         .map_err(|err| match err {

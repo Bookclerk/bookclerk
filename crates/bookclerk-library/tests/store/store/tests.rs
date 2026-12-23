@@ -1612,7 +1612,12 @@ async fn scoped_wishlist_pages_and_hydrates_under_every_profile() {
         assert_eq!(shared.work_id, wishes[1].work_id);
         assert_eq!(shared.work_id, wishes[5].work_id);
         store
-            .update_title_request_status(&wishes[5].uuid, RequestStatus::Cancelled, None)
+            .update_title_request_status(
+                &wishes[5].uuid,
+                RequestStatus::Cancelled,
+                None,
+                bookclerk_library::ChangeOrigin::Patron,
+            )
             .await
             .unwrap();
         let offers: Vec<_> = ["audible", "chirp", "libro"]
@@ -8819,7 +8824,12 @@ async fn each_wishlist_write_publishes_its_own_event() {
     // Wishing for the same title again changes nothing, so publishes nothing.
     store.create_title_request(&wish).await.unwrap();
     store
-        .update_title_request_status(&row.uuid, RequestStatus::Cancelled, None)
+        .update_title_request_status(
+            &row.uuid,
+            RequestStatus::Cancelled,
+            None,
+            bookclerk_library::ChangeOrigin::Patron,
+        )
         .await
         .unwrap();
     let events: Vec<_> = store
@@ -8830,6 +8840,12 @@ async fn each_wishlist_write_publishes_its_own_event() {
         .filter(|e| e.event_type.starts_with("wishlist_"))
         .collect();
     assert_eq!(events.len(), 2, "one per write: {events:?}");
+    let patron = store
+        .get_portal_identity_by_id(alice.id)
+        .await
+        .unwrap()
+        .and_then(|identity| identity.user_id)
+        .expect("alice's patron");
     let payloads: Vec<serde_json::Value> = events
         .iter()
         .map(|e| serde_json::from_str::<serde_json::Value>(&e.payload).unwrap())
@@ -8837,7 +8853,10 @@ async fn each_wishlist_write_publishes_its_own_event() {
     for payload in &payloads {
         assert_eq!(payload["requestId"], row.uuid.as_str());
         assert_eq!(payload["identityId"], alice.id);
+        assert_eq!(payload["userId"], patron);
+        assert_eq!(payload["originPlugin"], serde_json::Value::Null);
         assert_eq!(payload["workId"], row.work_id.as_str());
+        assert_eq!(payload["previousWorkId"], serde_json::Value::Null);
         assert_eq!(payload["title"], "Hail Mary");
         assert_eq!(payload["authors"], "Andy Weir");
         assert_eq!(payload["asin"], "B00HAIL");
@@ -8879,7 +8898,12 @@ async fn each_wishlist_write_publishes_its_own_event() {
         .await
         .unwrap();
     store
-        .update_title_request_status(&cancelled.uuid, RequestStatus::Cancelled, None)
+        .update_title_request_status(
+            &cancelled.uuid,
+            RequestStatus::Cancelled,
+            None,
+            bookclerk_library::ChangeOrigin::Patron,
+        )
         .await
         .unwrap();
     store.delete_user(doomed.id).await.unwrap();
@@ -10407,7 +10431,12 @@ async fn missing_rows_name_their_kind() {
     );
     assert_missing(
         store
-            .update_title_request_status("no-such-request", RequestStatus::Cancelled, None)
+            .update_title_request_status(
+                "no-such-request",
+                RequestStatus::Cancelled,
+                None,
+                bookclerk_library::ChangeOrigin::Patron,
+            )
             .await,
         EntityKind::TitleRequest,
     );
@@ -10857,6 +10886,108 @@ async fn a_scan_keeps_the_stores_synopsis_on_the_listing_and_its_work_under_ever
             Some("Golden Son."),
             "{name}"
         );
+    }
+}
+
+#[tokio::test]
+async fn a_scan_gives_a_title_its_cover_and_tells_the_library_page_under_every_profile() {
+    for profile in crate::test_support::Profile::ALL {
+        let name = profile.name();
+        let kit = crate::test_support::sqlite::memory(profile).await;
+        let store = kit.store();
+        store
+            .upsert_account("audible", "acct", "us", None, true, "audible")
+            .await
+            .unwrap();
+        let title = |asin: &str, cover: Option<&str>| ScannedTitle {
+            cover_url: cover.map(str::to_string),
+            ..ScannedTitle::from(NewBook::minimal(asin, "acct", "us", asin))
+        };
+        let covers = |asin: &'static str| async move {
+            let listing = crate::entities::store_listings::Entity::find()
+                .filter(crate::entities::store_listings::Column::ProductId.eq(asin))
+                .one(store.db())
+                .await
+                .unwrap()
+                .expect("listing");
+            let shown = store
+                .edition_cover_urls(std::slice::from_ref(&listing.edition_id))
+                .await
+                .unwrap()
+                .remove(&listing.edition_id);
+            (listing.cover_url, shown)
+        };
+        let red = "https://covers.example/red.jpg";
+        let both = |cover: &str| (Some(cover.to_string()), Some(cover.to_string()));
+
+        // Writes every work's page index row, as the consumer of a scan's
+        // events does after it.
+        let index = || async {
+            let works = crate::test_support::uncapped(
+                crate::entities::works::Entity::find().all(store.db()),
+            )
+            .await
+            .unwrap();
+            let ids: Vec<String> = works.into_iter().map(|work| work.id).collect();
+            store.refresh_library_works(&ids).await.unwrap();
+        };
+
+        // Held before the store's scans carried covers.
+        store
+            .upsert_scanned_titles(&[title("B0COVER01", None), title("B0COVER02", Some("  "))])
+            .await
+            .unwrap();
+        assert_eq!(covers("B0COVER01").await, (None, None), "{name}");
+        assert_eq!(covers("B0COVER02").await, (None, None), "{name}");
+
+        index().await;
+
+        // The next scan fills it, and an open library page hears of it.
+        let before = store.browse_revision().await.unwrap();
+        store
+            .upsert_scanned_titles(&[title("B0COVER01", Some(red))])
+            .await
+            .unwrap();
+        assert_eq!(covers("B0COVER01").await, both(red), "{name}");
+        let filled = store.browse_revision().await.unwrap();
+        assert!(filled > before, "{name}: {filled} after {before}");
+
+        // The same cover again, or none, changes nothing.
+        for cover in [Some(red), None] {
+            store
+                .upsert_scanned_titles(&[title("B0COVER01", cover)])
+                .await
+                .unwrap();
+            assert_eq!(covers("B0COVER01").await, both(red), "{name}");
+            assert_eq!(store.browse_revision().await.unwrap(), filled, "{name}");
+        }
+
+        // One title at a time fills it too.
+        store
+            .upsert_scanned_title(&title("B0COVER02", Some(red)))
+            .await
+            .unwrap();
+        assert_eq!(covers("B0COVER02").await, both(red), "{name}");
+        assert!(store.browse_revision().await.unwrap() > filled, "{name}");
+
+        // A refresh that fails after the cover is stored is made up for by
+        // an index rebuild: no later scan would see the cover as new.
+        store
+            .upsert_scanned_titles(&[title("B0COVER03", None)])
+            .await
+            .unwrap();
+        index().await;
+        store.finish_library_index_build().await.unwrap();
+        assert!(store.library_index_built().await.unwrap(), "{name}");
+        kit.aim_faults_at(Some("INSERT OR IGNORE INTO library_work_rows"));
+        kit.lock_next_requests(1);
+        store
+            .upsert_scanned_titles(&[title("B0COVER03", Some(red))])
+            .await
+            .unwrap();
+        kit.aim_faults_at(None);
+        assert_eq!(covers("B0COVER03").await, both(red), "{name}");
+        assert!(!store.library_index_built().await.unwrap(), "{name}");
     }
 }
 

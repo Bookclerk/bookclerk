@@ -1683,7 +1683,12 @@ async fn a_wish_and_its_cancel_cross_under_every_profile() {
         assert!(echo.records.is_empty(), "{name}: {echo:?}");
 
         branch
-            .update_title_request_status(&wish.uuid, crate::RequestStatus::Cancelled, None)
+            .update_title_request_status(
+                &wish.uuid,
+                crate::RequestStatus::Cancelled,
+                None,
+                bookclerk_library::ChangeOrigin::Patron,
+            )
             .await
             .unwrap();
         let page = outgoing(&branch, "lib-b", "library:lib-l").await;

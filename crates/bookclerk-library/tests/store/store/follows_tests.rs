@@ -628,7 +628,12 @@ async fn an_interrupted_backlog_is_finished_without_the_dropped_entries() {
         let first = store.list_wishlist(None).await.unwrap();
         assert_eq!(first.len(), 1, "{profile:?}");
         store
-            .update_title_request_status(&first[0].uuid, crate::RequestStatus::Cancelled, None)
+            .update_title_request_status(
+                &first[0].uuid,
+                crate::RequestStatus::Cancelled,
+                None,
+                bookclerk_library::ChangeOrigin::Patron,
+            )
             .await
             .unwrap();
 

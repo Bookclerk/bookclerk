@@ -116,7 +116,8 @@ pub fn clerk_topic(topic: LiveTopic) -> Option<ClerkTopic> {
         | LiveTopic::Libraries
         | LiveTopic::Users
         | LiveTopic::Playback
-        | LiveTopic::Notifications => None,
+        | LiveTopic::Notifications
+        | LiveTopic::Accounts => None,
     }
 }
 

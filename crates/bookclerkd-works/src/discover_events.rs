@@ -881,7 +881,12 @@ mod tests {
             .expect("claim job")
             .expect("claimed");
         library
-            .update_title_request_status(&wish.uuid, RequestStatus::Cancelled, None)
+            .update_title_request_status(
+                &wish.uuid,
+                RequestStatus::Cancelled,
+                None,
+                bookclerk_library::ChangeOrigin::Patron,
+            )
             .await
             .expect("cancel");
         let (event, delivery) = claim(&library, WISHLIST_REMOVED).await;

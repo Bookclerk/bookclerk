@@ -1,8 +1,9 @@
 //! `bookclerkd` — long-running scan / acquire daemon with HTTP control plane.
 //!
 //! The library holds the whole host. The `bookclerkd` binary runs it behind
-//! the HTTP listeners ([`run`]); the desktop window runs the same host with
-//! no listener and hands it requests in-process ([`embedded`]).
+//! the HTTP listeners ([`run`]); the desktop window runs the same host and
+//! hands it requests in-process, and serves the same listeners only while
+//! this computer is a branch ([`embedded`]).
 
 // Axum `Response` as handler `Err` exceeds Clippy's 128-byte `result_large_err` cap.
 #![allow(clippy::result_large_err)]
@@ -77,6 +78,7 @@ mod quality_upgrades;
 /// Builds the daemon source / integration registry for [`AppState`].
 mod requirements_sweep;
 mod scheduler;
+mod serve;
 #[cfg(test)]
 mod startup_tests;
 #[cfg(test)]
@@ -118,9 +120,8 @@ pub(crate) use bookclerkd_node::{ingress, node_api};
 pub(crate) use bookclerkd_auth::notify_jobs;
 pub(crate) use bookclerkd_auth::{auth, oidc, profile, totp};
 
-use bookclerk_config::task::JoinSetExt as _;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tracing::Instrument as _;
@@ -132,8 +133,8 @@ use bookclerk_config::{
 use tokio::sync::{Mutex, Notify, RwLock, Semaphore};
 
 use crate::api::{
-    bind_listen_addrs, build_operator_auth, resolve_ui_dist, revert_listen_after_bind_failure,
-    router, start_integration_watchers, validate_daemon_listen, AppState,
+    build_operator_auth, resolve_ui_dist, router, start_integration_watchers,
+    validate_daemon_listen, AppState,
 };
 // Only the Unix SIGHUP handler reloads config from a signal.
 #[cfg(unix)]
@@ -495,7 +496,9 @@ fn keep_logging(logging: LoggingHandle) -> bool {
 enum HostMode {
     /// `bookclerkd`: `daemon.listen` is validated and bound.
     Listening,
-    /// The desktop window: no listener, so `daemon.listen` is not checked.
+    /// The desktop window: `daemon.listen` is checked only when the window
+    /// starts serving it as a branch (`embedded::branch_server`), so an
+    /// address it can't serve never keeps the window from opening.
     Embedded,
 }
 
@@ -762,8 +765,7 @@ async fn assemble_host(
         tray: RwLock::new(None),
         tray_handoff: Mutex::new(None),
         deployment_runtime: std::sync::OnceLock::new(),
-        node_api_tls_bound: std::sync::OnceLock::new(),
-        in_window: std::sync::OnceLock::new(),
+        node_api_tls_bound: std::sync::Mutex::default(),
         catalog_lease: Default::default(),
         library_swaps: tokio::sync::watch::Sender::new(0),
         covers: Arc::new(open_cover_service(&paths.cache_dir)),
@@ -885,93 +887,18 @@ async fn serve_listeners(host: HostParts) -> anyhow::Result<()> {
         ingress.set_router(app.clone().layer(axum::Extension(node_api_gate.clone())));
     }
 
-    loop {
-        if process_shutdown.load(Ordering::SeqCst) {
-            break;
-        }
-
-        let listeners = loop {
-            if process_shutdown.load(Ordering::SeqCst) {
-                if restart::is_requested() {
-                    restart::reexec()?;
-                }
-                return Ok(());
-            }
-
-            let listen = config.read().await.daemon.listen.clone();
-            match bind_listen_addrs(&listen).await {
-                Ok(listeners) => {
-                    *state.last_bound_listen.write().await = Some(listen);
-                    break listeners;
-                }
-                Err(err) => {
-                    let reverted = revert_listen_after_bind_failure(&state).await;
-                    tracing::error!(
-                        error = %err,
-                        reverted,
-                        "failed to bind any daemon.listen address; retrying in 5s or on config reload"
-                    );
-                    tokio::select! {
-                        () = tokio::time::sleep(Duration::from_secs(5)) => {}
-                        () = listen_reload.notified() => {
-                            tracing::info!("daemon.listen changed during bind retry; re-reading address");
-                        }
-                    }
-                }
-            }
-        };
-
-        for listener in &listeners {
-            if let Ok(addr) = listener.local_addr() {
-                tracing::info!(%addr, "bookclerkd listening");
-            }
-        }
-
-        // After bind so the tray's first browser open reaches a live listener.
-        let cfg = config.read().await.clone();
-        {
-            let mut tray_slot = state.tray.write().await;
-            match tray_slot.as_ref() {
-                Some(handle) => {
-                    let auth = state.auth_snapshot().await;
-                    tray_companion::update_tray_after_reload(handle, &cfg, &auth);
-                }
-                None => {
-                    let auth = state.auth_snapshot().await;
-                    *tray_slot = tray_companion::maybe_spawn_tray(&cfg, &auth);
-                }
-            }
-        }
-
-        let mut set = tokio::task::JoinSet::new();
-        for listener in listeners {
-            // The node API's transport policy needs both ends of each
-            // connection: the accepted socket's local address, which stays
-            // loopback for a same-machine client on a wildcard bind.
-            let app = app.clone().layer(axum::Extension(node_api_gate.clone()));
-            let app = node_api::transport::ConnAddrsMakeService::new(app);
-            let reload = listen_reload.clone();
-            let shutdown_flag = process_shutdown.clone();
-            set.spawn_traced(async move {
-                axum::serve(listener, app)
-                    .with_graceful_shutdown(serve_shutdown(reload, shutdown_flag))
-                    .await
-            });
-        }
-
-        while let Some(joined) = set.join_next().await {
-            match joined {
-                Ok(Ok(())) => {}
-                Ok(Err(err)) => tracing::error!(error = %err, "HTTP listener exited with error"),
-                Err(err) => tracing::error!(error = %err, "HTTP listener task panicked"),
-            }
-        }
-
-        if process_shutdown.load(Ordering::SeqCst) {
-            break;
-        }
-        tracing::info!("HTTP listeners shut down for rebind");
-    }
+    serve::until_stopped(
+        &serve::Serving {
+            state: state.clone(),
+            app,
+            node_api_gate,
+            listen_reload,
+            tray: true,
+            cut: None,
+        },
+        serve::Stop::Process(process_shutdown),
+    )
+    .await;
 
     // Send what the observability pipeline holds while destinations still run.
     observability::shutdown().await;
@@ -1021,20 +948,6 @@ fn open_sample_service(cache_dir: &std::path::Path) -> samples::SampleService {
         tracing::error!(error = %err, "sample cache unavailable; samples will not be kept");
         samples::SampleService::detached()
     })
-}
-
-/// Completes when the process should exit or listeners must rebind after a config reload.
-async fn serve_shutdown(listen_reload: Arc<Notify>, process_shutdown: Arc<AtomicBool>) {
-    let process = shutdown_signal();
-    tokio::select! {
-        () = process => {
-            process_shutdown.store(true, Ordering::SeqCst);
-        }
-        () = restart::requested() => {
-            process_shutdown.store(true, Ordering::SeqCst);
-        }
-        () = listen_reload.notified() => {}
-    }
 }
 
 /// Installs a SIGHUP handler that reloads daemon config (no-op on non-Unix).

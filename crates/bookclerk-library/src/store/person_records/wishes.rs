@@ -10,6 +10,7 @@ use super::{
     int_col, orm, text_col, wire_text, AfterWrite, ImportedWrite, LibraryStore, PersonKind,
 };
 use crate::error::Result;
+use crate::store::personal_events::ChangeOrigin;
 use crate::store::wish_events::WishChange;
 use crate::store_support::batch;
 use bookclerk_node_proto::{MAX_WISH_AUTHOR_BYTES, MAX_WISH_TITLE_BYTES};
@@ -32,13 +33,13 @@ pub(super) struct WishLanded {
 }
 
 impl LibraryStore {
-    /// The person's open wish for `work_id`, as a record's state: the
-    /// work's title and authors; `None` when they have none.
+    /// Whether `user_id` has a wish for `work_id` that is not cancelled, on
+    /// any of their identities.
     ///
     /// # Errors
     ///
     /// Returns the database error.
-    pub(super) async fn open_wish(&self, user_id: i64, work_id: &str) -> Result<Option<WishState>> {
+    pub(crate) async fn has_open_wish(&self, user_id: i64, work_id: &str) -> Result<bool> {
         let open = bookclerk_db_exec::query_canonical(
             self.db(),
             OPEN_WISH,
@@ -46,7 +47,17 @@ impl LibraryStore {
         )
         .await
         .map_err(orm)?;
-        if open.is_empty() {
+        Ok(!open.is_empty())
+    }
+
+    /// The person's open wish for `work_id`, as a record's state: the
+    /// work's title and authors; `None` when they have none.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub(super) async fn open_wish(&self, user_id: i64, work_id: &str) -> Result<Option<WishState>> {
+        if !self.has_open_wish(user_id, work_id).await? {
             return Ok(None);
         }
         let titles = bookclerk_db_exec::query_canonical(
@@ -235,7 +246,8 @@ impl LibraryStore {
             return;
         }
         for (uuid, identity, change) in &landed.changed {
-            self.after_wish_change(uuid, *identity, Some(*change)).await;
+            self.after_wish_change(uuid, *identity, Some(change.clone()), ChangeOrigin::Library)
+                .await;
         }
         if let Some((uuid, payload)) = landed.intake {
             if let Err(err) = self

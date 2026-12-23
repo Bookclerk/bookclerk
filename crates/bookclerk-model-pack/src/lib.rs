@@ -14,10 +14,11 @@
 //! | language rows (`<tag>.rows`) | The other rows the texts of one language use. |
 //!
 //! The model plugin tokenizes with the whole vocabulary, looks each token's
-//! row up in the row packs it has, and passes only those rows to the
-//! graph. Token ids for a text are therefore the published model's own ids
-//! whichever packs are present, and the output for a text whose rows are
-//! all present is bit-identical to the published model's.
+//! row up in the row packs it has, reads only those rows from disk and
+//! passes them to the graph. Token ids for a text are therefore the
+//! published model's own ids whichever packs are present, and the output
+//! for a text whose rows are all present is bit-identical to the published
+//! model's.
 //!
 //! Everything here is sans-IO: functions take bytes and return validated
 //! values, so the plugin, the pack builder's tests and the fuzzers run the
@@ -27,11 +28,11 @@ mod manifest;
 mod rows;
 
 pub use manifest::{
-    file_matches, Element, GraphSpec, LanguageTag, PackFile, PackFileName, PackManifest, Pooling,
-    Sha256Hex, TableSpec, TokenizerSpec, MANIFEST_FILE, MAX_LANGUAGES, MAX_LITERAL_PIECES,
-    MAX_MANIFEST_BYTES, MAX_TABLES, PACK_FORMAT,
+    file_matches, reader_matches, Element, GraphSpec, LanguageTag, PackFile, PackFileName,
+    PackManifest, Pooling, Sha256Hex, TableSpec, TokenizerSpec, MANIFEST_FILE, MAX_LANGUAGES,
+    MAX_LITERAL_PIECES, MAX_MANIFEST_BYTES, MAX_TABLES, PACK_FORMAT,
 };
-pub use rows::{encode_rows, Rows, MAX_ROWS, MAX_ROW_BYTES, ROWS_HEADER_BYTES, ROWS_MAGIC};
+pub use rows::{encode_rows, RowIndex, MAX_ROWS, MAX_ROW_BYTES, ROWS_HEADER_BYTES, ROWS_MAGIC};
 
 /// Why a model directory's file was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

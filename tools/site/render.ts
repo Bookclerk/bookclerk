@@ -248,6 +248,7 @@ export const NAV: NavSpec[] = [
       "adr/playback",
       "adr/master-key-store",
       "adr/desktop-window-identity",
+      "adr/install-setup",
       "adr/ingress-plugins",
       "adr/notifications",
       "adr/one-click-unsubscribe",

@@ -81,8 +81,8 @@ impl DownloadOptions {
     }
 }
 
-/// The title a scan record describes: its scan fields, its listing and the
-/// store's synopsis.
+/// The title a scan record describes: its scan fields, its listing, and the
+/// store's synopsis and cover.
 ///
 /// The listing is `None` when the record fails listing validation (the
 /// library then derives the title's listing from its scan fields); see
@@ -110,6 +110,13 @@ pub fn scanned_title(plugin_id: &str, book: abi::ScanBook) -> Option<ScannedTitl
     };
     let is_explicit = bookclerk_storefront::abi::explicitness_to_flag(book.explicitness);
     let description = book.description.clone();
+    // Only an address the cover routes would serve: the edition keeps the
+    // first cover it gets, so another one would hide a usable cover.
+    let cover_url = book
+        .cover_url
+        .as_deref()
+        .and_then(bookclerk_storefront::records::sample_url)
+        .filter(|url| bookclerk_cover::token::is_coverable(url));
     let entitlement = scan_entitlement(book.entitlement);
     let access = scan_access(book.access);
     let book = scan_book_to_new(plugin_id, book)?;
@@ -118,6 +125,7 @@ pub fn scanned_title(plugin_id: &str, book: abi::ScanBook) -> Option<ScannedTitl
         listing,
         is_explicit,
         description,
+        cover_url,
         entitlement,
         access,
     })
@@ -277,6 +285,37 @@ mod tests {
             title.description.as_deref(),
             Some("<p>Darrow is a Red.</p>")
         );
+    }
+
+    #[test]
+    fn scanned_title_carries_the_stores_cover_when_the_host_could_load_it() {
+        let overlong = format!(
+            "https://covers.example/{}",
+            "x".repeat(bookclerk_cover::token::MAX_URL_BYTES)
+        );
+        for (sent, kept) in [
+            (
+                Some(" https://covers.example/red.jpg "),
+                Some("https://covers.example/red.jpg"),
+            ),
+            (Some("http://covers.example/red.jpg"), None),
+            (Some("//covers.example/red.jpg"), None),
+            (Some("https://covers.example/a b.jpg"), None),
+            (Some("https://[covers.example/red.jpg"), None),
+            (Some(&overlong), None),
+            (Some(""), None),
+            (None, None),
+        ] {
+            let book = abi::ScanBook {
+                account_id: "a".into(),
+                product_id: "p".into(),
+                title: "T".into(),
+                cover_url: sent.map(str::to_owned),
+                ..audio_book()
+            };
+            let title = scanned_title("echo", book).expect("audiobook title");
+            assert_eq!(title.cover_url.as_deref(), kept, "{sent:?}");
+        }
     }
 
     #[test]

@@ -116,9 +116,10 @@ impl Reader {
     async fn types_from(&mut self, origin: ChangeOrigin<'_>) -> Vec<String> {
         let plugin = match origin {
             ChangeOrigin::Store(key) => serde_json::json!(key),
-            ChangeOrigin::Patron | ChangeOrigin::Library | ChangeOrigin::Import => {
-                serde_json::Value::Null
-            }
+            ChangeOrigin::Patron
+            | ChangeOrigin::Library
+            | ChangeOrigin::Import
+            | ChangeOrigin::Host => serde_json::Value::Null,
         };
         self.events()
             .await

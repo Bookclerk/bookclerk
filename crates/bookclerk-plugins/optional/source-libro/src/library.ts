@@ -32,7 +32,15 @@ import {
   type LibraryBook,
   type ManifestTrack,
 } from "./client.ts";
-import { asObject, integerText, pointer, text, trim, type JsonObject } from "./parse.ts";
+import {
+  absoluteUrl,
+  asObject,
+  integerText,
+  pointer,
+  text,
+  trim,
+  type JsonObject,
+} from "./parse.ts";
 
 /** The plugin's id, which every account it signs in names. */
 export const ID = "libro";
@@ -288,6 +296,8 @@ export function scanBook(book: LibraryBook, accountId: string, marketplace: stri
   const added = pointer(row, "user_metadata", "added_at");
   const purchasedAt = typeof added === "string" ? libroDate(added) : undefined;
   if (purchasedAt !== undefined) out.purchasedAt = purchasedAt;
+  const cover = text(row["cover_url"]);
+  if (cover !== undefined) out.coverUrl = absoluteUrl(cover);
   return out;
 }
 

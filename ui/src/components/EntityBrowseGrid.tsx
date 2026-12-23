@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { fetchLibraryEntities, type EntityKind, type EntityTile } from "@/lib/api";
 import { useOpenEntity } from "@/lib/entityNav";
 import { pathForEntity } from "@/lib/routes";
+import { watchNearScreen } from "@/lib/nearScreen";
 import { useKeyChanged, useLoadOn } from "@/lib/hooks";
 
 /** Empty-list text for each list. */
@@ -92,11 +93,10 @@ export function EntityBrowseGrid({ kind, reload = 0 }: { kind: EntityKind; reloa
   useEffect(() => {
     const el = sentinel.current;
     if (!el || !next || moreFailed) return;
-    const obs = new IntersectionObserver((entries) => {
-      if (entries.some((e) => e.isIntersecting)) void loadMore();
+    // A screen ahead, so the next page is in before the viewer reaches it.
+    return watchNearScreen(el, 1, (near) => {
+      if (near) void loadMore();
     });
-    obs.observe(el);
-    return () => obs.disconnect();
   }, [next, loadMore, moreFailed]);
 
   if (state === "loading") {

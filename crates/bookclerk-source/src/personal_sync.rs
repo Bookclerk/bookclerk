@@ -2,7 +2,9 @@
 //! (`docs/adr/store-personal-state.md`): reads the linked patron's titles
 //! here, asks the store for its side, merges field by field against the
 //! last agreed baseline, writes what the store won, sends what Bookclerk
-//! won, and records the new baselines.
+//! won, and records the new baselines. For a store that lists the titles
+//! its patron wants to read, it also keeps that list and the patron's
+//! wishlist the same ([`wanted`]).
 //!
 //! It runs on the node that runs the account's storefront, after a scan of
 //! the account and from the daemon's `personal_sync` job.
@@ -28,6 +30,8 @@ use crate::{ContentSource, PersonalStateQuery, PersonalStateSupport, Result, Sou
 /// cursors never end cannot hold the sync.
 const MAX_READ_PAGES: usize = 20;
 
+mod wanted;
+
 /// What one sync run of one account did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PersonalSyncSummary {
@@ -44,6 +48,12 @@ pub struct PersonalSyncSummary {
     pub refused: usize,
     /// Titles whose write failed (retried on the next run).
     pub failed: usize,
+    /// Titles of the store's want-to-read list put on the patron's
+    /// wishlist.
+    pub wished: usize,
+    /// Titles taken off the patron's wishlist because they left the
+    /// store's want-to-read list.
+    pub unwished: usize,
     /// Why nothing ran, when nothing did.
     pub skipped: Option<&'static str>,
 }
@@ -288,6 +298,21 @@ async fn sync_account(
         titles: titles.len(),
         ..PersonalSyncSummary::default()
     };
+    let wanted = wanted::WantedSync {
+        library,
+        source,
+        scope,
+        account_id,
+        user_id,
+    };
+    // Before the read, so a title whose wish was just taken back is off
+    // the store's shelf when its state is read. A player waiting for its
+    // position does not wait for this.
+    if let (Some(work_id), true, None) = (work_id, support.wanted_titles, opened) {
+        if !wanted.one_work(work_id, &mut summary).await? {
+            return Ok(skipped(SWITCHED_OFF));
+        }
+    }
     let remote = read_remote(
         source, scope, account_id, &titles, sync_token, &support, run,
     )
@@ -435,7 +460,7 @@ async fn sync_account(
             })
         })
         .collect();
-    summary.pushed = pushes.len();
+    summary.pushed += pushes.len();
     for part in pushes.chunks_mut(MAX_PERSONAL_STATE_BATCH) {
         let sent = send_batch(
             library,
@@ -450,8 +475,12 @@ async fn sync_account(
             return Ok(skipped(SWITCHED_OFF));
         }
     }
-    // A run with failed writes has not pushed everything: the account
-    // shows the failure, and its last push time stays where it was.
+    if work_id.is_none() && support.wanted_titles && !wanted.whole(&mut summary).await? {
+        return Ok(skipped(SWITCHED_OFF));
+    }
+    // A run with failed writes, or one that stopped before this, has not
+    // pushed everything: the account shows the failure, and its last push
+    // time stays where it was.
     run.pushed = summary.failed == 0;
     Ok(summary)
 }

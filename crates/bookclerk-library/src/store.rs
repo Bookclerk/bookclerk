@@ -855,6 +855,7 @@ impl LibraryStore {
         am.connection_status = Set(String::from("revoked"));
         am.updated_at = Set(now_str());
         am.update(&self.db).await.map_err(LibraryError::Orm)?;
+        self.bump_live_topic(LiveTopic::Accounts).await?;
         self.remove_account_holdings(plugin_key, account_id, HoldingSelection::All)
             .await?;
         self.reset_scan_state(plugin_key, account_id).await?;
@@ -1314,6 +1315,7 @@ impl LibraryStore {
                 wish.identity_id,
                 Some(WishChange::Removed),
                 Some(&wish),
+                personal_events::ChangeOrigin::Host,
             )
             .await;
         }
@@ -4409,6 +4411,7 @@ impl LibraryStore {
         let model = am.insert(&self.db).await.map_err(LibraryError::Orm)?;
         self.bump_taste_inputs(taste_inputs::TasteInputKey::Evidence)
             .await?;
+        self.bump_live_topic(LiveTopic::Accounts).await?;
         Ok(map_account_link(model))
     }
 
@@ -4464,6 +4467,7 @@ impl LibraryStore {
         }
         self.bump_taste_inputs(taste_inputs::TasteInputKey::Evidence)
             .await?;
+        self.bump_live_topic(LiveTopic::Accounts).await?;
         Ok(())
     }
 
@@ -4620,7 +4624,7 @@ impl LibraryStore {
     /// Records `listing` as held by `book`'s account, with `book`'s store
     /// text and the fields it offers its work, and reads the title back.
     /// `title` adds what the scan knew beyond `book`: the store's explicit
-    /// flag and its synopsis; `holding` is the holding written (its access
+    /// flag, its synopsis and its cover; `holding` is the holding written (its access
     /// is `None` when the write is not a scan).
     ///
     /// # Errors
@@ -4635,7 +4639,9 @@ impl LibraryStore {
         holding: &bookclerk_resolve::HoldingDraft,
     ) -> Result<AcquireTitle> {
         let plan = self.record_listing(listing, holding).await?;
-        self.record_listing_detail(&plan.listing.id, &scanned_listing_detail(book, title))
+        let detail = scanned_listing_detail(book, title);
+        let covered = self.gains_cover(&plan.listing.id, &detail).await?;
+        self.record_listing_detail(&plan.listing.id, &detail)
             .await?;
         self.fill_work_from_book(&plan.listing.edition_id, &scanned_work_fields(book, title))
             .await?;
@@ -4643,6 +4649,10 @@ impl LibraryStore {
         // event announces a change to either alone.
         self.refresh_taste_rows_of_listings(std::slice::from_ref(&plan.listing.id))
             .await?;
+        if covered {
+            self.refresh_covered_works(std::slice::from_ref(&plan.listing.edition_id))
+                .await?;
+        }
         self.acquire_title(
             &plan.listing.key.plugin_key,
             &book.account_id,
@@ -5564,7 +5574,8 @@ impl LibraryStore {
     ///
     /// Returns a crate error when the database operation fails or inputs are invalid.
     pub async fn create_title_request(&self, req: &NewTitleRequest) -> Result<TitleRequestRecord> {
-        self.create_title_request_for(req, None).await
+        self.create_title_request_for(req, None, personal_events::ChangeOrigin::Import)
+            .await
     }
 
     /// Creates a wishlist / title-request row for a known work.
@@ -5579,6 +5590,7 @@ impl LibraryStore {
     /// * `req` - Insert / update request payload.
     /// * `work` - The work (and edition) of a pooled listing the wish
     ///   names, or `None` to resolve it from `req`.
+    /// * `origin` - Who wished, for the event.
     ///
     /// # Returns
     ///
@@ -5591,6 +5603,7 @@ impl LibraryStore {
         &self,
         req: &NewTitleRequest,
         work: Option<&WishWork>,
+        origin: personal_events::ChangeOrigin<'_>,
     ) -> Result<TitleRequestRecord> {
         let decoded;
         let req = if req.needs_html_entity_decode() {
@@ -5669,6 +5682,7 @@ impl LibraryStore {
                         &existing.uuid,
                         existing.identity_id,
                         Some(WishChange::Updated),
+                        origin,
                     )
                     .await;
                     existing
@@ -5696,7 +5710,7 @@ impl LibraryStore {
         };
         let model = am.insert(&self.db).await.map_err(LibraryError::Orm)?;
         let change = WishChange::between(RequestStatus::Cancelled, req.status);
-        self.after_wish_change(&model.uuid, model.identity_id, change)
+        self.after_wish_change(&model.uuid, model.identity_id, change, origin)
             .await;
         self.get_title_request_by_id(model.id)
             .await?
@@ -6650,6 +6664,7 @@ impl LibraryStore {
     /// * `uuid` - Book UUID.
     /// * `status` - Acquire or request status value.
     /// * `resolved_edition_id` - Edition that fulfilled the request, when it is now held.
+    /// * `origin` - Who changed it, for the event.
     ///
     /// # Returns
     ///
@@ -6663,6 +6678,7 @@ impl LibraryStore {
         uuid: &str,
         status: RequestStatus,
         resolved_edition_id: Option<&str>,
+        origin: personal_events::ChangeOrigin<'_>,
     ) -> Result<()> {
         let model = title_requests::Entity::find()
             .filter(title_requests::Column::Uuid.eq(uuid))
@@ -6683,6 +6699,7 @@ impl LibraryStore {
             &model.uuid,
             model.identity_id,
             WishChange::between(before, status),
+            origin,
         )
         .await;
         Ok(())
@@ -6983,6 +7000,10 @@ pub struct ScannedTitle {
     /// and offered to the work, which takes it only while it has no
     /// description of its own.
     pub description: Option<String>,
+    /// The store's cover image URL, when the scan carried one. Kept on the
+    /// listing (`store_listings.cover_url`) and on the edition it sells
+    /// while that edition has no cover of its own.
+    pub cover_url: Option<String>,
     /// On what terms the account holds the title: bought, or included with
     /// a membership while it lasts (`holdings.entitlement`).
     pub entitlement: bookclerk_resolve::Entitlement,
@@ -6998,6 +7019,7 @@ impl From<NewBook> for ScannedTitle {
             listing: None,
             is_explicit: None,
             description: None,
+            cover_url: None,
             entitlement: bookclerk_resolve::Entitlement::Purchase,
             access: bookclerk_resolve::HoldingAccess::Available,
         }
@@ -7015,11 +7037,17 @@ fn scanned_holding(book: &NewBook, title: &ScannedTitle) -> bookclerk_resolve::H
 }
 
 /// The store text a scanned title records on its listing: `book`'s, with
-/// the explicit flag and the synopsis the scan carried.
+/// the explicit flag, the synopsis and the cover the scan carried.
 fn scanned_listing_detail(book: &NewBook, title: &ScannedTitle) -> crate::ListingDetail {
     let mut detail = crate::ListingDetail::of_new_book(book);
     detail.is_explicit = title.is_explicit;
     detail.description = scanned_description(title);
+    detail.cover_url = title
+        .cover_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .map(str::to_string);
     detail
 }
 
@@ -7993,6 +8021,7 @@ test_visible_mod! {
     mod taste_titles;
     mod user_title_state;
     mod vectors;
+    mod wanted_titles;
     mod wish_events;
     mod work_batch;
     mod work_detail;

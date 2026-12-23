@@ -37,6 +37,7 @@ import {
 
 import { APP_VER, LIBRARY_PATH, rateLimited } from "./client.ts";
 import {
+  absoluteUrl,
   asObject,
   firstField,
   integerText,
@@ -195,17 +196,6 @@ export function isbnDigits(raw: string): string | undefined {
   if (dash >= 0 && isIsbnDigits(s.slice(0, dash))) return s.slice(0, dash).toUpperCase();
   const compact = s.replaceAll("-", "");
   return isIsbnDigits(compact) ? compact.toUpperCase() : undefined;
-}
-
-/**
- * A scheme-relative URL (`//covers.libro.fm/…`, as the app API sends
- * covers) made absolute over HTTPS; other values pass through.
- *
- * @param raw - The URL.
- * @returns The absolute URL.
- */
-function absoluteUrl(raw: string): string {
-  return raw.startsWith("//") ? `https:${raw}` : raw;
 }
 
 /**

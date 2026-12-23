@@ -1447,9 +1447,11 @@ pub(crate) async fn list_works(
                     Err(err) => return Err(read_failed("GET /api/library/works", &err)),
                 };
                 if visible.len() == ids.len() {
-                    let works =
-                        summaries(&state, &library, visible, "GET /api/library/works").await?;
+                    let (works, covers) =
+                        summaries_with_covers(&state, &library, visible, "GET /api/library/works")
+                            .await?;
                     if read_browse_revision(&library).await? == current {
+                        crate::covers::prefetch(&state, covers);
                         return Ok(Json(WorksPage {
                             works,
                             next_cursor: None,
@@ -1499,7 +1501,10 @@ pub(crate) async fn list_works(
             (page.works, page.next.map(|c| c.encode()))
         }
     };
-    let works = summaries(&state, &library, rows, "GET /api/library/works").await?;
+    let (works, covers) =
+        summaries_with_covers(&state, &library, rows, "GET /api/library/works").await?;
+    // Warmed before the browser asks, as the Discover feed's are.
+    crate::covers::prefetch(&state, covers);
     // The ordered rows, cursor and cover summaries can span several reads.
     // Only label a page if no index write committed across those reads.
     let revision = match revision {
@@ -1535,6 +1540,25 @@ pub(crate) async fn summaries(
     rows: Vec<LibraryWorkRow>,
     route: &str,
 ) -> Result<Vec<WorkSummaryJson>, WorksError> {
+    let (works, _) = summaries_with_covers(state, library, rows, route).await?;
+    Ok(works)
+}
+
+/// As [`summaries`], with the covers' remote addresses in the works' order.
+///
+/// A page that shows its rows straight away hands the addresses to
+/// [`crate::covers::prefetch`], once for the whole page: only a few of
+/// those batches run at a time and any more are dropped.
+///
+/// # Errors
+///
+/// As [`summaries`].
+pub(crate) async fn summaries_with_covers(
+    state: &AppState,
+    library: &bookclerk_library::LibraryStore,
+    rows: Vec<LibraryWorkRow>,
+    route: &str,
+) -> Result<(Vec<WorkSummaryJson>, Vec<String>), WorksError> {
     let cover_ids: Vec<String> = rows
         .iter()
         .filter_map(|w| w.cover_edition_id.clone())
@@ -1543,7 +1567,11 @@ pub(crate) async fn summaries(
         .edition_cover_urls(&cover_ids)
         .await
         .map_err(|err| read_failed(route, &err))?;
-    Ok(rows
+    let covers = cover_ids
+        .iter()
+        .filter_map(|id| urls.get(id).cloned())
+        .collect();
+    let works = rows
         .into_iter()
         .map(|row| {
             let cover_path = row
@@ -1553,7 +1581,8 @@ pub(crate) async fn summaries(
                 .and_then(|url| state.covers.path_for(url));
             summary(row, cover_path)
         })
-        .collect())
+        .collect();
+    Ok((works, covers))
 }
 
 /// Reads one work with its editions, listings, holdings and the caller's

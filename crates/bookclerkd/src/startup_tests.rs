@@ -6,6 +6,7 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use bookclerk_config::Config;
+use sea_orm::ConnectionTrait as _;
 use tower::ServiceExt;
 
 use super::embedded::{EmbeddedHost, EmbeddedOptions};
@@ -13,7 +14,7 @@ use super::{assemble_host, run, serve_listeners, Args, HostMode, OpenApiVersion}
 
 /// Opens the control plane over an in-process SQLite database in `files`,
 /// with `config_toml` as its `config.toml`.
-async fn opened(
+pub(crate) async fn opened(
     files: &tempfile::TempDir,
     config_toml: &str,
 ) -> bookclerk_plugin_host::HostControlPlane {
@@ -675,4 +676,182 @@ async fn every_line_a_started_host_writes_carries_trace_ids() {
         untraced.len(),
         untraced.join("\n")
     );
+}
+
+/// Loopback with a port the system picks, so tests never collide.
+const ANY_PORT: &str = "[daemon]\nlisten = \"127.0.0.1:0\"\n";
+
+/// The first Owner, as the window's setup screen creates one.
+const FIRST_OWNER: &str = r#"{"login_name":"dana","password":"correct horse battery staple"}"#;
+
+/// Whether the branch's server is up.
+async fn serving(state: &crate::api::AppState) -> bool {
+    state.last_bound_listen.read().await.is_some()
+}
+
+/// Waits until the branch's server is up (`up`) or down.
+async fn until_serving(state: &crate::api::AppState, up: bool) {
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while serving(state).await != up {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the server did not become {up}"));
+}
+
+/// Gives the branch server's service time for a pass it should do nothing in.
+async fn settle() {
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+}
+
+/// A free loopback port. Another program could take it before it is bound;
+/// the server would then keep retrying and the test time out, not pass.
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+#[tokio::test]
+async fn the_desktop_serves_localhost_once_it_is_set_up_as_a_branch() {
+    let _dek = bookclerkd_core::test_support::process_dek_lock().await;
+    let files = tempfile::tempdir().unwrap();
+    let port = free_port();
+    let config = format!("[daemon]\nlisten = \"127.0.0.1:{port}\"\n");
+    let parts = assemble_host(opened(&files, &config).await, HostMode::Embedded)
+        .await
+        .unwrap();
+    let state = parts.state.clone();
+    let host = EmbeddedHost::from_host(parts, None);
+    host.serve_as_branch();
+    settle().await;
+    assert!(!serving(&state).await, "nobody set this computer up yet");
+    let connect = || tokio::net::TcpStream::connect(("127.0.0.1", port));
+    assert!(connect().await.is_err(), "no port is open before setup");
+
+    let created = host
+        .handle(window_json("POST", "/api/auth/bootstrap", FIRST_OWNER))
+        .await;
+    assert!(created.status().is_success());
+    until_serving(&state, true).await;
+
+    // A browser gets the app, and none of the window's own sign-in.
+    let get = |path: &'static str| async move {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let mut socket = connect().await.unwrap();
+        let request =
+            format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+        socket.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        socket.read_to_string(&mut answer).await.unwrap();
+        answer
+    };
+    assert!(get("/health").await.starts_with("HTTP/1.1 200"));
+    assert!(get("/api/status").await.starts_with("HTTP/1.1 401"));
+    let window = host.handle(window_json("GET", "/api/auth/me", "")).await;
+    assert_eq!(window.status(), StatusCode::OK);
+
+    host.shutdown().await;
+    assert!(!serving(&state).await);
+    assert!(connect().await.is_err(), "the port closes with the window");
+}
+
+#[tokio::test]
+async fn a_desktop_that_joined_a_library_serves_from_launch_while_it_is_a_branch() {
+    let _dek = bookclerkd_core::test_support::process_dek_lock().await;
+    let files = tempfile::tempdir().unwrap();
+    let parts = assemble_host(opened(&files, ANY_PORT).await, HostMode::Embedded)
+        .await
+        .unwrap();
+    let state = parts.state.clone();
+    let library = state.library_snapshot().await;
+    bookclerk_control_plane::record_library_link(
+        &library,
+        &bookclerk_control_plane::NewLibraryLink {
+            parent_library_id: "library-parent".into(),
+            owner_origin: "https://owner.example".into(),
+            remote_node_id: "node-here".into(),
+            spki_pin: None,
+        },
+        &bookclerk_control_plane::LibraryLinkKeys::generate(),
+    )
+    .await
+    .unwrap();
+    let host = EmbeddedHost::from_host(parts, None);
+    host.serve_as_branch();
+    until_serving(&state, true).await;
+
+    // Leaving keeps the library here, so it is still a branch.
+    bookclerk_control_plane::leave_library_link(&library, "library-parent", None)
+        .await
+        .unwrap();
+    settle().await;
+    assert!(serving(&state).await);
+
+    library
+        .db()
+        .execute_unprepared("DELETE FROM library_links")
+        .await
+        .unwrap();
+    bookclerk_library::commit_signal::signal_topic(
+        bookclerk_library::commit_signal::CommitTopic::Links,
+    );
+    until_serving(&state, false).await;
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_desktop_branch_refuses_an_unsafe_listen_address_and_keeps_its_window() {
+    let _dek = bookclerkd_core::test_support::process_dek_lock().await;
+    let files = tempfile::tempdir().unwrap();
+    let config = "[daemon]\nlisten = \"0.0.0.0:0\"\n\n[daemon.auth]\nenabled = false\n";
+    let parts = assemble_host(opened(&files, config).await, HostMode::Embedded)
+        .await
+        .unwrap();
+    let state = parts.state.clone();
+    let host = EmbeddedHost::from_host(parts, None);
+    let created = host
+        .handle(window_json("POST", "/api/auth/bootstrap", FIRST_OWNER))
+        .await;
+    assert!(created.status().is_success());
+    host.serve_as_branch();
+    settle().await;
+    assert!(!serving(&state).await, "an unsafe address is never bound");
+    let health = host.handle(window_json("GET", "/health", "")).await;
+    assert_eq!(health.status(), StatusCode::OK);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_desktop_branch_whose_port_is_taken_serves_once_it_is_free() {
+    let _dek = bookclerkd_core::test_support::process_dek_lock().await;
+    let files = tempfile::tempdir().unwrap();
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listen = taken.local_addr().unwrap();
+    let config = format!("[daemon]\nlisten = \"{listen}\"\n");
+    let parts = assemble_host(opened(&files, &config).await, HostMode::Embedded)
+        .await
+        .unwrap();
+    let state = parts.state.clone();
+    let host = EmbeddedHost::from_host(parts, None);
+    host.serve_as_branch();
+    let created = host
+        .handle(window_json("POST", "/api/auth/bootstrap", FIRST_OWNER))
+        .await;
+    assert!(created.status().is_success());
+    settle().await;
+    assert!(!serving(&state).await, "another program has the port");
+    let health = host.handle(window_json("GET", "/health", "")).await;
+    assert_eq!(
+        health.status(),
+        StatusCode::OK,
+        "the window works meanwhile"
+    );
+
+    drop(taken);
+    until_serving(&state, true).await;
+    host.shutdown().await;
 }

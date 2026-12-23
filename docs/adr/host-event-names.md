@@ -47,8 +47,9 @@ its own.
 4. **What a patron records has events:** `reading_status_changed`,
    `rating_saved`, `rating_removed`, `review_saved` and `review_removed`. A
    review's words are never in an event.
-5. **A reading event names its origin**: the patron, a store sync (and
-   which store), a linked library or an import. A consumer that writes
+5. **A reading or wishlist event names its origin**: the patron, a store
+   sync (and which store), a linked library, an import, or for a wish
+   Bookclerk itself. A consumer that writes
    changes itself can then leave its own alone.
 6. **Events carry ids a plugin can use.** A holding event names the
    store's product id, the ASIN and the ISBN beside the host's row ids, and

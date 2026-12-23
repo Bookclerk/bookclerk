@@ -57,6 +57,20 @@ Commands for the accounts once they are connected:
 | Scan one store | `bookclerk library scan --source <id> [--instance <plugin-instance-id>]` |
 | Acquire one title | `bookclerk library acquire <title-id> [--instance <plugin-instance-id>]` |
 
+### The first scan
+
+Connecting an account, again or for the first time, queues one scan of
+that account alone, so its books appear without waiting for the next
+scheduled scan.
+
+- It is an ordinary scan job, shown on **Status**. No second one is
+  queued while a scan of the same account waits or runs.
+- It downloads nothing itself. Books are downloaded afterwards only if
+  `library.auto_acquire` is on.
+- An account whose scans are turned off is not scanned. That is so for a
+  store that links its accounts with scans off, such as a metadata
+  provider's [lookup account](../plugins/abi.md#lookup-accounts).
+
 ### How a scan reads a library
 
 A scan reads each account's library a page at a time and saves its place
@@ -175,6 +189,34 @@ reading dates in step with their store account. The design is in the
   expired, that server is asked to refresh it: the account shows an error,
   and a book's sync is tried again after 2, 5 and 20 minutes. A sync of
   the whole account waits for the next scan.
+
+#### Want-to-read books on the wishlist
+
+A store that keeps a want-to-read list, such as
+[Hardcover](integrations.md#hardcover-shelves), is kept in step with the
+patron's wishlist, both ways. There is nothing to set up.
+
+- The first sync joins the two lists and removes nothing. A book on the
+  store's list that the library does not have becomes a wish, and a wish
+  goes on the store's list.
+- After that, adding or removing a book on either side does the same on the
+  other. When both changed, the later change wins. The store does not say
+  when a book was taken off its list, so that counts as done when the sync
+  finds it.
+- A wish you make or remove reaches the store about a minute later. Changes
+  on the store arrive when the whole account syncs, after its scan.
+- A book you move to another shelf on the store, such as *Read*, is no
+  longer wanted, so its wish goes. A book already on another shelf stays
+  there when you wish for it.
+- A book the library gets stays on the store's list, also when you remove
+  its wish.
+- Books coming in are matched by their identifiers (ISBN, ASIN and the
+  store's own book id), of any edition. A book no identifier places is
+  matched by title and authors, as a wish made by hand is.
+- Wishes going out are matched by identifiers only. A wish without one, or
+  one the store does not know, stays in Bookclerk alone.
+- Turning the account's sync off on **Accounts** stops it. Both lists stay
+  as they are.
 
 ### Matching to Audible's catalog
 
