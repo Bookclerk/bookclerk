@@ -7999,7 +7999,10 @@ struct PreferencesResponse {
     /// Discover sort direction (`asc` or `desc`).
     #[schema(example = "desc")]
     discover_sort_dir: String,
-    /// `null` = use browser language on the client.
+    /// Language of catalog search and the Discover shelves (`en`), or
+    /// `__all__` for every language. `null` = the browser's language in
+    /// search, and the languages the caller listens in on the shelves
+    /// (English when none is known).
     #[schema(example = "en")]
     discover_language: Option<String>,
     /// Lowercased store ids hidden from Discover results.

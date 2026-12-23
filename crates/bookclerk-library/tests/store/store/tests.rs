@@ -1301,9 +1301,18 @@ async fn users_bridged_from_portal_identity() {
 
 #[tokio::test]
 async fn user_preferences_roundtrip_operator_and_portal() {
+    for profile in crate::test_support::Profile::ALL {
+        let kit = crate::test_support::sqlite::memory(profile).await;
+        check_user_preferences_roundtrip(kit.store()).await;
+        assert_eq!(kit.refused_begins(), 0, "{}", profile.name());
+    }
+}
+
+/// Saves and reads back an operator's and a portal identity's preferences,
+/// and checks that only a new language moves the subject's taste inputs.
+async fn check_user_preferences_roundtrip(store: &LibraryStore) {
     use crate::models::{portal_prefs_key, OPERATOR_PREFS_KEY};
 
-    let store = kit_store().await;
     let defaults = store
         .get_user_preferences_or_default(OPERATOR_PREFS_KEY, None)
         .await
@@ -1338,6 +1347,28 @@ async fn user_preferences_roundtrip_operator_and_portal() {
     assert_eq!(saved.discover_sort, "rating");
     assert_eq!(saved.discover_sort_dir, "asc");
     assert_eq!(saved.discover_language.as_deref(), Some("en"));
+    // A new language moves the subject's taste inputs; saving the rest does not.
+    let fence = || store.taste_input_fence_of(OPERATOR_PREFS_KEY);
+    let moved = fence().await.unwrap().subject;
+    assert_eq!(moved, 1);
+    for (language, revision) in [(Some("en"), 1), (None, 2), (Some("en"), 3)] {
+        store
+            .upsert_user_preferences(
+                OPERATOR_PREFS_KEY,
+                None,
+                "library",
+                &["chirp_deals".into(), "genre".into()],
+                "rating",
+                "asc",
+                language,
+                &["chirp".into()],
+                "dark",
+                TasteChart::Sunburst,
+            )
+            .await
+            .unwrap();
+        assert_eq!(fence().await.unwrap().subject, revision);
+    }
     assert_eq!(saved.discover_excluded_sources, vec!["chirp"]);
     assert_eq!(saved.theme, "dark");
     assert_eq!(saved.taste_chart, TasteChart::Sunburst);
