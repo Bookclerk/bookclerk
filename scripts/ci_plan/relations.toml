@@ -795,6 +795,14 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-plugin-host"
+# The event_consent oracle is shared with the replay test through `#[path]`.
+paths = [
+    "fuzz/corpus/event_consent/**",
+    "fuzz/oracles/event_consent.rs",
+]
+
+[[test_input]]
+package = "bookclerk-plugin-host"
 # plugin_inventory walks every plugin.toml. (rpc_proxy_like's sqlite/postgres
 # guest directories are covered by [test_guests.bookclerk-plugin-host].)
 paths = [

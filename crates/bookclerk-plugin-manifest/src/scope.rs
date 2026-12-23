@@ -524,6 +524,64 @@ impl From<Scope> for String {
     }
 }
 
+/// Whether one of `approved` approves `scope` ([`Scope::covers`]).
+#[must_use]
+pub fn scope_granted(approved: &BTreeSet<Scope>, scope: &Scope) -> bool {
+    approved.iter().any(|approved| approved.covers(scope))
+}
+
+/// How much of an event a plugin may see ([`event_access`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventAccess {
+    /// All of it, including who it is about.
+    WithIdentity,
+    /// The event without the patron, account or holder it is about.
+    WithoutIdentity,
+}
+
+/// Whether a plugin may receive an event of `event_type` that `source`
+/// published, and whether it learns who the event is about.
+///
+/// An `.identity` scope covers the events whose rows asked for it, which are
+/// the ones the consent screen listed. Another event of the same area stays
+/// without names.
+///
+/// # Arguments
+///
+/// * `approved` - The scopes an Administrator approved.
+/// * `requests` - What the approved manifest asked for.
+/// * `event_type` - The event's type.
+/// * `source` - Plugin key on the event's envelope.
+///
+/// # Returns
+///
+/// `None` when no approved scope covers the event.
+#[must_use]
+pub fn event_access(
+    approved: &BTreeSet<Scope>,
+    requests: &[ScopeRequest],
+    event_type: &str,
+    source: &str,
+) -> Option<EventAccess> {
+    let area = ScopeArea::of_event(event_type, source);
+    if !scope_granted(approved, &Scope::read(area.clone())) {
+        return None;
+    }
+    let named = Scope::read_identity(area).is_some_and(|scope| {
+        scope_granted(approved, &scope)
+            && requests.iter().any(|request| {
+                request.scope.is_identity()
+                    && request.scope.area().same_topic(scope.area())
+                    && request.events.contains(event_type)
+            })
+    });
+    Some(if named {
+        EventAccess::WithIdentity
+    } else {
+        EventAccess::WithoutIdentity
+    })
+}
+
 /// How an `[[events.consumers]]` row asks to learn who its events are about
 /// (`identity = { required = false, reason = "…" }`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

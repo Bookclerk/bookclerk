@@ -47,7 +47,8 @@ use bookclerk_plugin_manifest::{
 use crate::manifest::{PluginManifest, PluginRuntimeKind, WorkerdLimits};
 use crate::spawn_plan::GuestRuntimeKind;
 use crate::{PluginError, Result};
-use bookclerk_plugin_manifest::{Scope, ScopeArea, ScopeRequest};
+pub use bookclerk_plugin_manifest::{scope_granted, EventAccess};
+use bookclerk_plugin_manifest::{Scope, ScopeRequest};
 
 /// Filename under `$BOOKCLERK_FILES_DIR` for persisted grants.
 pub const GRANTS_FILE: &str = "plugin-grants.json";
@@ -576,21 +577,6 @@ pub fn granted_database_bindings(grant: &PluginGrant) -> Vec<String> {
         .collect()
 }
 
-/// How much of an event a plugin may see ([`PluginGrant::event_access`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EventAccess {
-    /// All of it, including who it is about.
-    WithIdentity,
-    /// The event without the patron, account or holder it is about.
-    WithoutIdentity,
-}
-
-/// Whether one of `granted` approves `scope` ([`Scope::covers`]).
-#[must_use]
-pub fn scope_granted(granted: &BTreeSet<Scope>, scope: &Scope) -> bool {
-    granted.iter().any(|approved| approved.covers(scope))
-}
-
 /// Drops every `.identity` scope whose own events are not approved: who an
 /// event is about means nothing without the event.
 pub(crate) fn settled_scopes(scopes: impl IntoIterator<Item = Scope>) -> BTreeSet<Scope> {
@@ -989,23 +975,12 @@ impl PluginGrant {
     /// `None` when no approved scope covers the event.
     #[must_use]
     pub fn event_access(&self, event_type: &str, source: &str) -> Option<EventAccess> {
-        let area = ScopeArea::of_event(event_type, source);
-        if !self.allows_scope(&Scope::read(area.clone())) {
-            return None;
-        }
-        let named = Scope::read_identity(area).is_some_and(|scope| {
-            self.allows_scope(&scope)
-                && self.scope_requests.iter().any(|request| {
-                    request.scope.is_identity()
-                        && request.scope.area().same_topic(scope.area())
-                        && request.events.contains(event_type)
-                })
-        });
-        Some(if named {
-            EventAccess::WithIdentity
-        } else {
-            EventAccess::WithoutIdentity
-        })
+        bookclerk_plugin_manifest::event_access(
+            &self.scopes,
+            &self.scope_requests,
+            event_type,
+            source,
+        )
     }
 
     /// True when this grant authorizes publishing the plugin event

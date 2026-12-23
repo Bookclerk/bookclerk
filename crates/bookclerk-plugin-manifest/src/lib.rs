@@ -89,8 +89,8 @@ pub use logo::{
     MAX_EMBEDDED_LOGO_BYTES,
 };
 pub use scope::{
-    event_identity_fields, validate_publisher_key, IdentityRequest, Scope, ScopeAccess, ScopeArea,
-    ScopeRequest, MAX_PUBLISHER_KEY_BYTES,
+    event_access, event_identity_fields, scope_granted, validate_publisher_key, EventAccess,
+    IdentityRequest, Scope, ScopeAccess, ScopeArea, ScopeRequest, MAX_PUBLISHER_KEY_BYTES,
 };
 pub use setting_network::{
     derive_setting_destination, DestinationScope, SettingDestination, SettingDestinationError,
