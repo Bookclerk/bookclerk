@@ -290,7 +290,9 @@ pub use store::{
         call_number, edition_id_for_listing, holding_from_book, listing_from_book, TitleQuery,
         WorkEnrichment,
     },
-    library_stats::{PatronRating, PlayingNow, SeriesShelf, ShelfWork, WorkFacetValue},
+    library_stats::{
+        FurthestPlace, PatronRating, PlayingNow, SeriesShelf, ShelfWork, WorkFacetValue,
+    },
     listening::{ListeningIdentifiers, ListeningMatch, ListeningProgressWrite},
     listening_history::{HistoryPeople, HistoryRead},
     listening_stats::{

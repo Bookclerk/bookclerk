@@ -62,7 +62,7 @@ pub struct HeardPage {
 /// # Errors
 ///
 /// Returns `invalid_params` for more than `MAX_LIST_PAGE` sessions or a
-/// cursor over `MAX_SCALAR_BYTES`.
+/// cursor over `MAX_SCALAR_BYTES` or with a NUL, which no database stores.
 pub fn read_listening_history(reply: ListeningSessionsResult) -> Result<HeardPage, PluginError> {
     let fits = |len: usize, most: u32| u32::try_from(len).is_ok_and(|len| len <= most);
     if !fits(reply.items.len(), MAX_LIST_PAGE) || !fits(reply.cursor.len(), MAX_SCALAR_BYTES) {
@@ -70,10 +70,19 @@ pub fn read_listening_history(reply: ListeningSessionsResult) -> Result<HeardPag
             "listeningSessions answered a page over the size limit",
         ));
     }
-    let id = |text: &String| !text.is_empty() && text.len() <= MAX_LISTENING_ID_BYTES;
+    if reply.cursor.contains('\0') {
+        return Err(PluginError::invalid_params(
+            "listeningSessions answered a cursor with a NUL",
+        ));
+    }
+    let id = |text: &String| {
+        !text.is_empty() && text.len() <= MAX_LISTENING_ID_BYTES && !text.contains('\0')
+    };
     let time = |ms: u64| i64::try_from(ms.min(MAX_LISTENING_TIME_MS)).ok();
     let identifier = |text: Option<String>| {
-        text.filter(|text| !text.is_empty() && text.len() <= MAX_LISTENING_IDENTIFIER_BYTES)
+        text.filter(|text| {
+            !text.is_empty() && text.len() <= MAX_LISTENING_IDENTIFIER_BYTES && !text.contains('\0')
+        })
     };
     let sessions = reply
         .items

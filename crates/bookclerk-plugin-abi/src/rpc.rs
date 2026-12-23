@@ -5891,7 +5891,16 @@ impl RemoteLibrary for RemoteLibraryClient {
         let mut req = self.client.listening_sessions_request();
         crate::generated::write_listening_sessions_params(req.get().init_params(), &params)
             .map_err(from_capnp)?;
-        let reply = req.send().promise.await.map_err(from_capnp)?;
+        let reply = req.send().promise.await.map_err(|err| {
+            // A guest built before the method existed keeps no history.
+            if err.kind == capnp::ErrorKind::Unimplemented {
+                PluginError::unsupported(
+                    "RemoteLibrary.listeningSessions is not implemented by this guest",
+                )
+            } else {
+                from_capnp(err)
+            }
+        })?;
         crate::generated::read_listening_sessions_reply(reply_result!(reply)).map_err(from_capnp)?
     }
 }

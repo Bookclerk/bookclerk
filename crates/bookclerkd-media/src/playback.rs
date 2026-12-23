@@ -59,10 +59,11 @@ use bookclerk_control_plane::{
 };
 use bookclerk_library::{
     parse_progress_cursor, parse_track_path, progress_cursor_token, Bookmark, BookmarkEditBody,
-    EntityKind, LibraryError, LibraryStore, NewBookmarkBody, NewPlaybackSession, OfflineListening,
-    OpenSessionBody, PlaybackChange, PlaybackEdition, PlaybackEvent, PlaybackMs, PlaybackProgress,
-    PlaybackProgressEdit, PlaybackSession, PlaybackSyncBody, PlayedCopy, PositionCopy,
-    ProgressEditBody, MAX_PLAYBACK_BODY_BYTES, MAX_PLAYBACK_SYNC_BYTES, MAX_PLAYBACK_TRACKS,
+    CopyTimelineCut, EntityKind, LibraryError, LibraryStore, NewBookmarkBody, NewPlaybackSession,
+    OfflineListening, OpenSessionBody, PlaybackChange, PlaybackEdition, PlaybackEvent, PlaybackMs,
+    PlaybackProgress, PlaybackProgressEdit, PlaybackSession, PlaybackSyncBody, PlayedCopy,
+    PositionCopy, ProgressEditBody, MAX_PLAYBACK_BODY_BYTES, MAX_PLAYBACK_SYNC_BYTES,
+    MAX_PLAYBACK_TRACKS,
 };
 use serde::{Deserialize, Serialize};
 
@@ -660,6 +661,11 @@ pub(crate) struct PlayedHere {
     tracks: Vec<TrackJson>,
     /// The listener's progress, on the copy's timeline.
     progress: Option<PlaybackProgress>,
+    /// The copy's destination and its files' keys; `None` when nothing
+    /// plays here.
+    pub copy: Option<(String, Vec<String>)>,
+    /// What the copy leaves out of the store's timeline, when known.
+    pub cut: Option<CopyTimelineCut>,
     /// What the copy's files hold.
     pub languages: CopyLanguages,
     /// The language that plays; `None` for a copy without a choice.
@@ -713,6 +719,17 @@ pub(crate) async fn played_here(
         },
         None => (Vec::new(), None),
     };
+    let cut = match &copy {
+        Some((destination, keys)) => library
+            .copy_cut(
+                &edition.edition_id,
+                destination,
+                keys.first().map(String::as_str),
+            )
+            .await
+            .map_err(|err| read_failed(route, &err))?,
+        None => None,
+    };
     // Where the listener is in the copy a session here would play.
     let progress = match &copy {
         Some((destination, keys)) => {
@@ -731,10 +748,10 @@ pub(crate) async fn played_here(
         }
     }
     .map_err(|err| read_failed(route, &err))?;
-    let copy = copy
+    let played = copy
         .as_ref()
         .map(|(destination, keys)| (destination.as_str(), keys.as_slice()));
-    let languages = match copy {
+    let languages = match played {
         Some((destination, keys)) => {
             CopyLanguages::read(library, &edition.edition_id, destination, keys)
                 .await
@@ -751,7 +768,7 @@ pub(crate) async fn played_here(
     let (duration, chapters) = timeline(
         library,
         edition,
-        copy,
+        played,
         &languages,
         language.as_deref(),
         progress.as_ref(),
@@ -761,6 +778,8 @@ pub(crate) async fn played_here(
     Ok(PlayedHere {
         tracks,
         progress,
+        copy,
+        cut,
         languages,
         language,
         duration,
@@ -797,6 +816,8 @@ pub(crate) async fn get_edition_playback(
     let PlayedHere {
         tracks,
         progress,
+        copy: _,
+        cut: _,
         languages,
         language,
         duration,

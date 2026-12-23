@@ -21,10 +21,12 @@ use std::ops::Range;
 
 use bookclerk_plugin_abi::{DbValue, TypedDbStatement};
 use chrono::{DateTime, Days, NaiveDate, NaiveTime, Offset as _, TimeDelta, TimeZone as _, Utc};
+use futures::{StreamExt as _, TryStreamExt as _};
 use sea_orm::sea_query::{Expr, SimpleExpr};
 use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
 use super::playback::PlaybackMs;
+use super::user_title_state::local_day;
 use super::write_batches::WriteBatches;
 use super::{now_str, LibraryStore};
 use crate::entities::{
@@ -52,6 +54,9 @@ pub const LISTENED_DAY_MS: u64 = 60_000;
 /// Most time one session is spread over, in milliseconds: a day. What a
 /// player or a server claims beyond it is not counted.
 const MAX_SPREAD_MS: i64 = 24 * 3600 * 1000;
+
+/// How many reads of days run at a time.
+const DAY_READS: usize = 4;
 
 /// Longest id of an outside session, in bytes.
 pub const MAX_OUTSIDE_SESSION_ID_BYTES: usize = 256;
@@ -193,6 +198,7 @@ impl OutsideSession<'_> {
         let key = format!("{}:{}", self.source, self.id);
         (!self.source.is_empty()
             && !self.id.is_empty()
+            && !key.contains('\0')
             && key.len() <= MAX_OUTSIDE_SESSION_ID_BYTES)
             .then_some(key)
     }
@@ -204,7 +210,8 @@ impl OutsideSession<'_> {
         let end = self.ended_at.min(now).timestamp_millis();
         let listened = self.listened.stored();
         match self.started_at.map(|at| at.timestamp_millis()) {
-            Some(start) if start < end => {
+            // 1970 is what an unset clock says, not a start.
+            Some(start) if start > 0 && start < end => {
                 let to = start
                     .saturating_add(listened.min(MAX_SPREAD_MS))
                     .min(end);
@@ -473,8 +480,20 @@ pub struct FinishedWork {
     pub user_id: i64,
     /// The work.
     pub work_id: String,
-    /// The day they finished it, when it is known.
+    /// The day they finished it, as it is written down, when it is known:
+    /// the one they chose, or the server's day at [`Self::at`].
     pub day: Option<NaiveDate>,
+    /// When they finished it, when the library saw it happen.
+    pub at: Option<DateTime<Utc>>,
+}
+
+impl FinishedWork {
+    /// The day they finished it on a zone's clocks. A day they chose is
+    /// that day in every zone.
+    #[must_use]
+    pub fn day_in(&self, zone: StatsZone) -> Option<NaiveDate> {
+        self.at.map(|at| zone.day(slot_of(at))).or(self.day)
+    }
 }
 
 /// What a yearly goal counts.
@@ -725,8 +744,8 @@ impl LibraryStore {
                     if let Some(last) = last {
                         select = select.filter(past(
                             last.user_id,
-                            Expr::col(S::Slot).into(),
-                            Expr::val(last.first_slot).into(),
+                            Expr::col(S::Slot),
+                            Expr::val(last.first_slot),
                         ));
                     }
                     async move {
@@ -750,6 +769,40 @@ impl LibraryStore {
         Ok(out)
     }
 
+    /// The part of a range people listened in: from the first quarter hour
+    /// anyone of them heard in it to the last; `None` when nobody did.
+    ///
+    /// # Errors
+    ///
+    /// Returns the read error.
+    async fn heard_between(
+        &self,
+        users: &[i64],
+        slots: &Range<i64>,
+    ) -> Result<Option<Range<i64>>> {
+        /// The ends of a range.
+        #[derive(sea_orm::FromQueryResult)]
+        struct Ends {
+            /// Its first slot.
+            first_slot: Option<i64>,
+            /// Its last.
+            last_slot: Option<i64>,
+        }
+        use listening_slots::Column as S;
+        let ends = listening_slots::Entity::find()
+            .select_only()
+            .column_as(S::Slot.min(), "first_slot")
+            .column_as(S::Slot.max(), "last_slot")
+            .filter(S::UserId.is_in(users.iter().copied()))
+            .filter(S::Slot.gte(slots.start))
+            .filter(S::Slot.lt(slots.end))
+            .into_model::<Ends>()
+            .one(self.db())
+            .await?;
+        Ok(ends
+            .and_then(|ends| Some(ends.first_slot?..ends.last_slot?.saturating_add(1))))
+    }
+
     /// What people heard on each day of a range, by person and day.
     ///
     /// # Arguments
@@ -771,7 +824,12 @@ impl LibraryStore {
         use listening_slots::Column as S;
         let mut days: BTreeMap<(i64, i64), u64> = BTreeMap::new();
         for part in users.chunks(in_chunk(self, 8)) {
-            for (range, ahead) in zone.parts(slots.clone()) {
+            let Some(range) = self.heard_between(part, &slots).await? else {
+                continue;
+            };
+            // Clocks change twice a year, and each stretch between is a read
+            // of its own; a few run at a time.
+            let reads = zone.parts(range).into_iter().map(|(range, ahead)| async move {
                 // Slots since 1970 are positive, so SQL's division, which
                 // cuts towards zero, is the calendar's.
                 let day = || -> SimpleExpr {
@@ -810,8 +868,8 @@ impl LibraryStore {
                                 .saturating_sub(ahead);
                             select = select.filter(past(
                                 last.user_id,
-                                Expr::col(S::Slot).into(),
-                                Expr::val(next.saturating_sub(1)).into(),
+                                Expr::col(S::Slot),
+                                Expr::val(next.saturating_sub(1)),
                             ));
                         }
                         async move {
@@ -825,6 +883,10 @@ impl LibraryStore {
                     },
                 )
                 .await?;
+                Ok::<_, LibraryError>((ahead, rows))
+            });
+            let mut reads = futures::stream::iter(reads).buffered(DAY_READS);
+            while let Some((ahead, rows)) = reads.try_next().await? {
                 for row in rows {
                     let day = row
                         .first_slot
@@ -895,8 +957,8 @@ impl LibraryStore {
                     if let Some(last) = last {
                         select = select.filter(past(
                             last.user_id,
-                            Expr::col(S::EditionId).into(),
-                            Expr::val(last.edition_id.clone()).into(),
+                            Expr::col(S::EditionId),
+                            Expr::val(last.edition_id.clone()),
                         ));
                     }
                     async move {
@@ -938,7 +1000,13 @@ impl LibraryStore {
     ///
     /// Returns the read error.
     pub async fn finished_works(&self, users: &[i64]) -> Result<Vec<FinishedWork>> {
-        let mut found: BTreeMap<(i64, String), Option<NaiveDate>> = BTreeMap::new();
+        /// The day written down, and the moment when it is known.
+        type Finish = (Option<NaiveDate>, Option<DateTime<Utc>>);
+        let moment = |at: Option<&str>| {
+            at.and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+                .map(|at| at.with_timezone(&Utc))
+        };
+        let mut found: BTreeMap<(i64, String), Finish> = BTreeMap::new();
         for part in users.chunks(in_chunk(self, 8)) {
             use user_title_state::Column as T;
             let states = read_paged(
@@ -950,11 +1018,15 @@ impl LibraryStore {
             )
             .await?;
             for state in states {
+                // The day was written with the finish when they agree;
+                // another was chosen, or is when an app played offline.
+                let at = moment(state.finished_changed_at.as_deref())
+                    .filter(|at| state.finished_on.as_deref() == Some(local_day(*at).as_str()));
                 let day = state
                     .finished_on
                     .as_deref()
                     .and_then(|day| day.parse().ok());
-                found.insert((state.user_id, state.work_id), day);
+                found.insert((state.user_id, state.work_id), (day, at));
             }
             use portal_identities::Column as I;
             let identities: BTreeMap<i64, i64> = read_paged(
@@ -982,24 +1054,23 @@ impl LibraryStore {
                     let Some(user) = row.identity_id.and_then(|id| identities.get(&id)) else {
                         continue;
                     };
-                    let day = row
-                        .last_listened_at
-                        .as_deref()
-                        .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
-                        .map(|at| super::user_title_state::local_day(at.with_timezone(&Utc)))
-                        .and_then(|day| day.parse().ok());
+                    let at = moment(row.last_listened_at.as_deref());
+                    let day = at.and_then(|at| local_day(at).parse().ok());
                     // The day this library knows wins.
-                    let known = found.entry((*user, row.work_id)).or_insert(day);
-                    *known = known.or(day);
+                    let known = found.entry((*user, row.work_id)).or_insert((day, at));
+                    if known.0.is_none() {
+                        *known = (day, at);
+                    }
                 }
             }
         }
         Ok(found
             .into_iter()
-            .map(|((user_id, work_id), day)| FinishedWork {
+            .map(|((user_id, work_id), (day, at))| FinishedWork {
                 user_id,
                 work_id,
                 day,
+                at,
             })
             .collect())
     }

@@ -1928,6 +1928,7 @@ dependencies = [
  "chrono-tz",
  "email_address 0.3.1",
  "flate2",
+ "futures",
  "hex",
  "hmac 0.13.0",
  "log",

@@ -102,7 +102,7 @@ async fn report(store: &LibraryStore, session: &PlaybackSession, minutes: u64, c
             None,
             &PlaybackSync {
                 position: PlaybackMs::new(minutes * 60_000).unwrap(),
-                listened: PlaybackMs::new(1_000).unwrap(),
+                listened: PlaybackMs::new(minutes * 60_000).unwrap(),
                 duration: None,
                 close,
             },
@@ -287,6 +287,8 @@ async fn playing_now_is_the_latest_open_session_under_every_profile() {
         let places = store.places_since(&[sam], day).await.unwrap();
         assert_eq!(places.len(), 1, "{name}");
         assert_eq!(places[0].edition_id, first, "{name}");
+        assert_eq!(places[0].furthest.get(), 6 * 60_000, "{name}");
+        assert!(!places[0].is_finished, "{name}");
         assert!(
             store
                 .places_since(&[riley], later)

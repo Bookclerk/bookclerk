@@ -255,7 +255,7 @@ impl LibraryStore {
     /// Returns the read error.
     async fn stored_sessions(&self, keys: &[String]) -> Result<Vec<StoredSession>> {
         use listening_slots::Column as S;
-        let slot = || -> SimpleExpr { Expr::col(S::Slot).into() };
+        let slot = || -> SimpleExpr { Expr::col(S::Slot) };
         let mut out = Vec::new();
         for part in keys.chunks(in_chunk(self, 8)) {
             let select = listening_slots::Entity::find()

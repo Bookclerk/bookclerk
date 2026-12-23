@@ -27,6 +27,7 @@ chrono.workspace = true
 # The days of listening stats in each patron's own time zone; it carries the
 # zone data, so a host without a tz database works too.
 chrono-tz.workspace = true
+futures.workspace = true
 email_address.workspace = true
 bookclerk-config.workspace = true
 bookclerk-keystore.workspace = true

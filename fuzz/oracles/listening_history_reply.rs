@@ -7,7 +7,7 @@
 //!
 //! - decoding and reading never panic;
 //! - [`read_listening_history`] refuses exactly a page over the ABI's size
-//!   limits;
+//!   limits or a cursor with a NUL;
 //! - every session the host keeps is one the restatement below keeps, in
 //!   the reply's order, with the values it works out in whole seconds and
 //!   floating point rather than through `Duration`.
@@ -26,7 +26,7 @@ const LAST_MS: u64 = 253_402_300_799_999;
 /// Whether a session has something to count, and how many milliseconds
 /// (to within one, since the product here rounds differently).
 fn heard(session: &ListeningSession) -> Option<f64> {
-    let named = |id: &str| (1..=200).contains(&id.len());
+    let named = |id: &str| (1..=200).contains(&id.len()) && !id.bytes().any(|byte| byte == 0);
     if !named(&session.session_id) || !named(&session.external_user_id) {
         return None;
     }
@@ -49,7 +49,9 @@ pub fn check(data: &[u8]) {
     let Ok(reply) = decode_listening_sessions_bytes(data) else {
         return;
     };
-    let too_big = reply.items.len() > 256 || reply.cursor.len() > 262_144;
+    let too_big = reply.items.len() > 256
+        || reply.cursor.len() > 262_144
+        || reply.cursor.bytes().any(|byte| byte == 0);
     let page = match read_listening_history(reply.clone()) {
         Ok(page) => page,
         Err(_) => {
@@ -57,7 +59,10 @@ pub fn check(data: &[u8]) {
             return;
         }
     };
-    assert!(!too_big, "a page over the limits is refused");
+    assert!(
+        !too_big,
+        "a page over the limits, or with a NUL in its cursor, is refused"
+    );
     assert_eq!(page.cursor, reply.cursor);
     assert_eq!(page.more, reply.more);
 
@@ -91,8 +96,11 @@ pub fn check(data: &[u8]) {
         #[allow(clippy::cast_precision_loss)] // At most the span above.
         let difference = (found.listened_ms as f64 - expected).abs();
         assert!(difference <= 1.0, "{found:?} for {session:?}");
-        let short =
-            |text: &Option<String>| text.clone().filter(|text| (1..=64).contains(&text.len()));
+        let short = |text: &Option<String>| {
+            text.clone().filter(|text| {
+                (1..=64).contains(&text.len()) && !text.bytes().any(|byte| byte == 0)
+            })
+        };
         assert_eq!(found.asin, short(&session.asin));
         assert_eq!(found.isbn, short(&session.isbn));
     }

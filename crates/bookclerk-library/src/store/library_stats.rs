@@ -14,10 +14,11 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
 use super::library_index::{held_works_in_scope, WorkFacet, WorkScope};
 use super::library_model::find_chunked_paged;
-use super::playback::{map_progress, PlaybackMs, PlaybackProgress};
+use super::playback::PlaybackMs;
 use super::LibraryStore;
 use crate::entities::{
-    editions, expressions, library_work_facets, library_work_rows, playback_progress,
+    editions, expressions, library_work_facets, library_work_rows, playback_furthest,
+    playback_progress,
     playback_sessions, series, series_entries, user_title_state,
 };
 use crate::error::{LibraryError, Result};
@@ -88,6 +89,23 @@ pub struct PlayingNow {
     pub language: Option<String>,
     /// RFC 3339 time the player last reported.
     pub reported_at: String,
+}
+
+/// How far one patron has heard in one edition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FurthestPlace {
+    /// The patron (`users.id`).
+    pub user_id: i64,
+    /// The edition.
+    pub edition_id: String,
+    /// The furthest place they heard.
+    pub furthest: PlaybackMs,
+    /// The runtime their player reported of that recording, when it did.
+    pub duration: Option<PlaybackMs>,
+    /// Whether they finished the edition.
+    pub is_finished: bool,
+    /// When they got that far.
+    pub heard_at: DateTime<Utc>,
 }
 
 /// One held work before its year is known.
@@ -409,12 +427,13 @@ impl LibraryStore {
         Ok(latest.into_values().collect())
     }
 
-    /// Where patrons are in every edition whose place changed since `since`.
+    /// How far patrons have heard in every edition they got further in since
+    /// `since`: in each, the language they were last heard in.
     ///
     /// # Arguments
     ///
     /// * `users` - Whose places; none for an empty list.
-    /// * `since` - The oldest change to include.
+    /// * `since` - The oldest advance to include.
     ///
     /// # Errors
     ///
@@ -423,21 +442,60 @@ impl LibraryStore {
         &self,
         users: &[i64],
         since: DateTime<Utc>,
-    ) -> Result<Vec<PlaybackProgress>> {
+    ) -> Result<Vec<FurthestPlace>> {
+        use playback_furthest::Column as F;
         use playback_progress::Column as P;
-        let mut out = Vec::new();
+        let mut furthest: BTreeMap<(i64, String), playback_furthest::Model> = BTreeMap::new();
         for part in users.chunks(in_chunk(self, 8)) {
             let rows = read_paged(
                 self,
-                playback_progress::Entity::find()
-                    .filter(P::UserId.is_in(part.iter().copied()))
-                    .filter(P::UpdatedAt.gte(since.to_rfc3339())),
+                playback_furthest::Entity::find()
+                    .filter(F::UserId.is_in(part.iter().copied()))
+                    .filter(F::UpdatedAt.gte(since.to_rfc3339())),
                 None,
             )
             .await?;
-            out.extend(rows.into_iter().map(map_progress));
+            for row in rows {
+                let key = (row.user_id, row.edition_id.clone());
+                let newer = furthest
+                    .get(&key)
+                    .is_none_or(|known| known.updated_at < row.updated_at);
+                if newer {
+                    furthest.insert(key, row);
+                }
+            }
         }
-        Ok(out)
+        let editions: BTreeSet<&String> = furthest.keys().map(|(_, edition)| edition).collect();
+        let editions: Vec<String> = editions.into_iter().cloned().collect();
+        let progress: BTreeMap<(i64, String), playback_progress::Model> =
+            find_chunked_paged(self, &editions, &[P::EditionId, P::UserId], |chunk| {
+                playback_progress::Entity::find()
+                    .filter(P::EditionId.is_in(chunk.iter().cloned()))
+            })
+            .await?
+            .into_iter()
+            .map(|row| ((row.user_id, row.edition_id.clone()), row))
+            .collect();
+        Ok(furthest
+            .into_iter()
+            .map(|(key, row)| {
+                let progress = progress.get(&key);
+                FurthestPlace {
+                    furthest: PlaybackMs::from_stored(row.furthest_ms),
+                    // The runtime is of the recording the position is in.
+                    duration: progress
+                        .filter(|progress| {
+                            progress.language == row.language
+                        })
+                        .and_then(|progress| progress.duration_ms)
+                        .map(PlaybackMs::from_stored),
+                    is_finished: progress.is_some_and(|progress| progress.is_finished != 0),
+                    heard_at: super::parse_dt(&row.updated_at),
+                    user_id: key.0,
+                    edition_id: key.1,
+                }
+            })
+            .collect())
     }
 
     /// The overall ratings patrons gave.

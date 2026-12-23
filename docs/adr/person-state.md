@@ -105,7 +105,10 @@ as their store connections already do.
   place instead of taking it over; a record that names none clears the
   language it replaces. A position saved without a duration takes the
   edition's catalog runtime only in the edition's own language, since the
-  runtime says nothing about another stream.
+  runtime says nothing about another stream. Since 2026-12-23 it also
+  names the furthest place heard in that language, which the receiver only
+  raises its own to; the position alone is not taken as heard, because it
+  may have been set by hand.
 - A wish crosses as open for its work, with the work's title and
   authors; only a cancel is its tombstone. A wish fulfilled or approved
   on one library stays open as a record, so nothing is cancelled behind

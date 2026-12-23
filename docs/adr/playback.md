@@ -81,8 +81,8 @@ batches also move the work's reading status and days
 per provider; `playback_progress` holds what Bookclerk's own players
 report.
 
-Since 2026-12-23 the row also keeps the furthest place the listener has
-heard, which only rises. Patrons may see each other's, so they know what
+Since 2026-12-23 `playback_furthest` keeps the furthest place the listener
+has heard in each language of an edition, which only rises. Patrons may see each other's, so they know what
 they can talk about without giving a story away; the current position
 would mislead after going back. The library has a switch for it and each
 patron an opt-out that works both ways, both starting on, and the server

@@ -4395,7 +4395,11 @@ fn listening_history_reply_seeds_are_current() {
     longer.listened_seconds = 9_999_999.0;
     let mut nobody = session("nobody");
     nobody.external_user_id = String::new();
-    odd.extend([longer, nobody]);
+    let mut nul = session("a\0b");
+    nul.asin = None;
+    odd.extend([longer, nobody, nul]);
+    let mut lost = page(vec![session("a")], false);
+    lost.cursor = "1\0".into();
     let seeds = [
         (
             "page.bin",
@@ -4404,6 +4408,7 @@ fn listening_history_reply_seeds_are_current() {
         ),
         ("last.bin", page(Vec::new(), false), Some(0)),
         ("unusable.bin", page(odd, false), Some(2)),
+        ("nul_cursor.bin", lost, None),
         (
             "too_many.bin",
             page((0..257).map(|n| session(&n.to_string())).collect(), true),

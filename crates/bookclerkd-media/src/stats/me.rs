@@ -273,7 +273,10 @@ impl History {
     pub(super) fn finished_in(&self, span: Span) -> usize {
         self.finished
             .iter()
-            .filter(|book| book.day.map_or(span.from.is_none(), |day| span.holds(day)))
+            .filter(|book| {
+                book.day_in(self.zone)
+                    .map_or(span.from.is_none(), |day| span.holds(day))
+            })
             .count()
     }
 
@@ -365,9 +368,13 @@ impl History {
         let mut books: Vec<&FinishedWork> = self
             .finished
             .iter()
-            .filter(|book| book.day.is_some_and(|day| year.holds(day)))
+            .filter(|book| book.day_in(self.zone).is_some_and(|day| year.holds(day)))
             .collect();
-        books.sort_by(|a, b| b.day.cmp(&a.day).then_with(|| a.work_id.cmp(&b.work_id)));
+        books.sort_by(|a, b| {
+            b.day_in(self.zone)
+                .cmp(&a.day_in(self.zone))
+                .then_with(|| a.work_id.cmp(&b.work_id))
+        });
         books
     }
 }
@@ -417,7 +424,7 @@ pub(super) fn fastest(
         .filter_map(|book| {
             let (first, listened_ms) = seen.get(book.work_id.as_str())?;
             let half_ms = lengths.get(&book.work_id)?.saturating_mul(30_000);
-            let days = (book.day? - history.zone.day(*first)).num_days();
+            let days = (book.day_in(history.zone)? - history.zone.day(*first)).num_days();
             (*listened_ms >= half_ms && days >= 0).then_some(FastestJson {
                 work_id: book.work_id.clone(),
                 days: u32::try_from(days).ok()?.saturating_add(1),

@@ -134,6 +134,7 @@ pub mod person_links;
 pub mod person_notified_works;
 pub mod person_outbox;
 pub mod person_records;
+pub mod playback_furthest;
 pub mod playback_progress;
 pub mod playback_sessions;
 pub mod player_card_tokens;

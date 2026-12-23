@@ -17,9 +17,9 @@ use axum::Json;
 use bookclerk_control_plane::{patron_sharing, shared_listening_goal, PatronSharing};
 use bookclerk_library::{
     current_run, longest_run, longest_sitting, parse_stats_query, slot_start, EditionListening,
-    FinishedWork, LibraryError, LibraryStore, LibraryWorkRow, ListeningSettings, PatronFace,
-    PatronShare, PlaybackProgress, PlayingNow, QueueWisher, SlotListening, StatsAsk, StatsPeriod,
-    StatsZone, WorkFacet, LISTENED_DAY_MS,
+    FinishedWork, FurthestPlace, LibraryError, LibraryStore, LibraryWorkRow, ListeningSettings,
+    PatronFace, PatronShare, PlayingNow, QueueWisher, SlotListening, StatsPeriod, StatsZone,
+    WorkFacet, LISTENED_DAY_MS,
 };
 use bookclerkd_auth::profile;
 use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
@@ -331,7 +331,7 @@ struct Readings {
     /// The same with the calendar year as the period.
     year: Vec<EditionListening>,
     /// Where they are in the books they played in the last 30 days.
-    places: Vec<PlaybackProgress>,
+    places: Vec<FurthestPlace>,
     /// Who is playing.
     playing: Vec<PlayingNow>,
     /// The work of each edition any of these name.
@@ -471,21 +471,22 @@ impl Readings {
         heard
     }
 
-    /// The leaderboard over `ask`'s period.
+    /// The leaderboard over a period.
     ///
     /// # Arguments
     ///
-    /// * `ask` - The period.
+    /// * `covers` - The period.
+    /// * `zone` - The caller's zone.
     /// * `span` - Its days where the caller is.
-    /// * `from` - Its first quarter hour there.
     /// * `authors` - The authors of every work heard, by work.
     fn board(
         &self,
-        ask: &StatsAsk,
+        covers: StatsPeriod,
+        zone: StatsZone,
         span: Span,
-        from: i64,
         authors: &BTreeMap<String, Vec<String>>,
     ) -> Vec<BoardRow> {
+        let from = span.slots(zone).start;
         // The first time each patron heard each author.
         let mut met: BTreeMap<(i64, &str), i64> = BTreeMap::new();
         for ((user_id, work), (first, _, _)) in self.heard_works() {
@@ -501,7 +502,7 @@ impl Readings {
                 let id = patron.user_id;
                 // Their own days, so nobody's streak breaks at the
                 // caller's midnight.
-                let own = Span::of(ask.period, patron.zone.today(self.now));
+                let own = Span::of(covers, patron.zone.today(self.now));
                 BoardRow {
                     user_id: id,
                     listened_ms: self
@@ -513,7 +514,10 @@ impl Readings {
                         .finished
                         .iter()
                         .filter(|book| book.user_id == id)
-                        .filter(|book| book.day.map_or(span.from.is_none(), |day| span.holds(day)))
+                        .filter(|book| {
+                            book.day_in(zone)
+                                .map_or(span.from.is_none(), |day| span.holds(day))
+                        })
                         .count(),
                     longest_run: longest_run(&patron.listened_days(own)).map_or(0, |run| run.days),
                     new_authors: met
@@ -548,20 +552,25 @@ impl Readings {
             }
         }
         for book in &self.finished {
-            let Some(day) = book.day.filter(|_| self.works.contains_key(&book.work_id)) else {
+            if !self.works.contains_key(&book.work_id) {
                 continue;
-            };
+            }
             let zone = self
                 .patrons
                 .iter()
                 .find(|patron| patron.user_id == book.user_id)
                 .map_or(StatsZone::UTC, |patron| patron.zone);
-            // The last they heard of it, when that was on the day.
-            let at = heard
-                .get(&(book.user_id, book.work_id.as_str()))
-                .map(|(_, last, _)| *last)
-                .filter(|last| zone.day(*last) == day)
-                .unwrap_or_else(|| zone.day_start(day));
+            let at = match (book.at, book.day) {
+                (Some(at), _) => bookclerk_library::slot_of(at),
+                // Of a day they wrote down, the last they heard of the book
+                // when that was on it.
+                (None, Some(day)) => heard
+                    .get(&(book.user_id, book.work_id.as_str()))
+                    .map(|(_, last, _)| *last)
+                    .filter(|last| zone.day(*last) == day)
+                    .unwrap_or_else(|| zone.day_start(day)),
+                (None, None) => continue,
+            };
             events.push(ListenEvent {
                 user_id: book.user_id,
                 kind: ListenKind::Finished,
@@ -584,13 +593,13 @@ impl Readings {
                         .map(|minutes| minutes.saturating_mul(60_000))
                 })
                 .filter(|ms| *ms > 0);
-            let share = whole.map(|ms| place.furthest.position.get().saturating_mul(100) / ms);
+            let share = whole.map(|ms| place.furthest.get().saturating_mul(100) / ms);
             if share.is_some_and(|share| HALFWAY.contains(&share)) {
                 events.push(ListenEvent {
                     user_id: place.user_id,
                     kind: ListenKind::Halfway,
                     work_id: work.work_id.clone(),
-                    at: place.updated_at,
+                    at: place.heard_at,
                 });
             }
         }
@@ -714,10 +723,10 @@ impl Readings {
     /// * `me` - The caller.
     /// * `placed` - The patrons who show their place in a book.
     fn read_together(&self, me: i64, placed: &BTreeSet<i64>) -> Vec<(String, String)> {
-        let open = |place: &&PlaybackProgress| {
+        let open = |place: &&FurthestPlace| {
             !place.is_finished
                 && placed.contains(&place.user_id)
-                && place.furthest.position.get() >= LISTENED_DAY_MS
+                && place.furthest.get() >= LISTENED_DAY_MS
         };
         let others: BTreeSet<&str> = self
             .places
@@ -726,13 +735,13 @@ impl Readings {
             .filter(|place| place.user_id != me)
             .filter_map(|place| Some(self.work(&place.edition_id)?.work_id.as_str()))
             .collect();
-        let mut mine: Vec<&PlaybackProgress> = self
+        let mut mine: Vec<&FurthestPlace> = self
             .places
             .iter()
             .filter(open)
             .filter(|place| place.user_id == me)
             .collect();
-        mine.sort_by_key(|place| std::cmp::Reverse(place.updated_at));
+        mine.sort_by_key(|place| std::cmp::Reverse(place.heard_at));
         let mut seen: BTreeSet<&str> = BTreeSet::new();
         mine.into_iter()
             .filter_map(|place| {
@@ -856,7 +865,7 @@ pub(crate) async fn patron_stats(
     let authors = by_work(&library, readings.works.values(), WorkFacet::Author)
         .await
         .map_err(failed)?;
-    answer.board = readings.board(&ask, span, period.start, &authors);
+    answer.board = readings.board(ask.period, zone, span, &authors);
     answer.latest = readings.latest(&placed);
     answer.awards = readings.awards(&genres_heard(&library, &readings).await.map_err(failed)?);
     answer.year = readings.shared_year(goal_hours);

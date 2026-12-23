@@ -39,6 +39,7 @@ fn finished(work: &str, on: Option<&str>) -> FinishedWork {
         user_id: 1,
         work_id: work.to_string(),
         day: on.map(day),
+        at: None,
     }
 }
 

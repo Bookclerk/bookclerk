@@ -517,3 +517,65 @@ async fn settings_change_one_at_a_time_under_every_profile() {
             .is_empty());
     }
 }
+
+/// A session whose clock never started counts back from its end, and one
+/// with a NUL in its id is left out.
+#[tokio::test]
+async fn an_unset_start_is_no_start_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let (user, edition) = listener(&store, "Riley", "B0STATS010").await;
+        let mut session = outside(
+            user,
+            &edition,
+            "zero",
+            "1970-01-01T00:00:00Z",
+            "2026-03-01T10:40:00Z",
+            minutes(40),
+        );
+        store
+            .record_outside_sessions(std::slice::from_ref(&session))
+            .await
+            .unwrap();
+        let days = store
+            .listening_days(&[user], StatsZone::UTC, ALL)
+            .await
+            .unwrap();
+        assert_eq!(
+            days.iter()
+                .map(|heard| (heard.day, heard.listened_ms))
+                .collect::<Vec<_>>(),
+            [(day("2026-03-01"), minutes(40).get())],
+            "{name}"
+        );
+        session.id = "a\0b";
+        assert_eq!(
+            store.record_outside_sessions(&[session]).await.unwrap(),
+            0,
+            "{name}"
+        );
+    }
+}
+
+/// A finish the library saw is on the day its patron's clocks showed; a day
+/// they chose is that day everywhere.
+#[test]
+fn a_finish_is_dated_where_the_patron_is() {
+    let seen = FinishedWork {
+        user_id: 1,
+        work_id: "w".into(),
+        day: Some(day("2027-01-01")),
+        at: Some(at("2027-01-01T01:00:00Z")),
+    };
+    assert_eq!(
+        seen.day_in(zone("America/Los_Angeles")),
+        Some(day("2026-12-31"))
+    );
+    assert_eq!(seen.day_in(StatsZone::UTC), Some(day("2027-01-01")));
+    let chosen = FinishedWork { at: None, ..seen };
+    assert_eq!(
+        chosen.day_in(zone("America/Los_Angeles")),
+        Some(day("2027-01-01"))
+    );
+}
