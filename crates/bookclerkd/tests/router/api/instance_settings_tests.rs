@@ -202,8 +202,7 @@ fn model_status_carries_cost_fit_and_state() {
 // The test's own literal manifest.
 #[allow(clippy::expect_used)]
 fn an_installed_plugin_shows_its_manifest_description() {
-    let manifest = bookclerk_plugin_host::PluginManifest::parse(
-        r#"api_version = 3
+    let toml = r#"api_version = 3
 id = "example"
 description = "Reads the files other apps keep beside a book."
 version = "0.1.0"
@@ -213,10 +212,11 @@ entrypoints = ["cli"]
 
 [capabilities.network]
 mode = "deny"
-"#,
-    )
-    .expect("manifest");
+"#;
+    let manifest = bookclerk_plugin_host::PluginManifest::parse(toml).expect("manifest");
     let root = tempfile::tempdir().expect("temp dir");
+    std::fs::write(root.path().join("plugin.toml"), toml).expect("write manifest");
+    std::fs::write(root.path().join("example"), "").expect("write guest");
     let plugin = bookclerk_plugin_host::DiscoveredPlugin::try_new(
         manifest,
         root.path().to_path_buf(),
