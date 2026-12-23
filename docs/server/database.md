@@ -1405,20 +1405,24 @@ library holds as works, expressions and editions:
   empty when unknown, as for a copy taken from another library. They are
   written with the file, so a run that stops before the copy is recorded
   doesn't lose them.
-- `edition_copies`: each edition's copy on each destination: `stored`
-  with the edition's primary audio key there, `pending` with the last
+- `edition_copies`: each output copy of an edition on each destination,
+  one row per copy (`copy_format` and `copy_quality`, spelled as in
+  `edition_files`; both empty when the row names none, as for an upload
+  or a destination that was unreachable) and per language of a copy made
+  once per language (`copy_language`): `stored`
+  with the copy's primary audio key there, `pending` with the last
   error and when the next background attempt is due, `failed` after 8
   failed attempts in a row, or `missing` when its file disappeared from
   the destination and `output.missing_files` is `mark_missing`. An acquire records each destination's outcome
   before it marks the title acquired, a branch's offered copy included,
   since the library's own acquire takes it. Acquire runs read it to visit an acquired
-  edition a destination still lacks (see [Several
+  edition a destination still lacks a copy of (see [Several
   destinations](output.md#several-destinations)). A stored copy also
   carries the timeline cut of its audio file (`lead_in_cut_ms`,
-  `tail_cut_ms`), so destinations that hold differently trimmed audio each
-  keep their own. Recording a copy whose cut differs from the one it
+  `tail_cut_ms`), so copies and destinations that hold differently trimmed
+  audio each keep their own. Recording a copy whose cut differs from the one it
   replaces moves every listener's position measured on the replaced audio
-  onto it, in the same batch, unless another destination still holds audio
+  onto it, in the same batch, unless another stored copy still holds audio
   cut the same way. Every write of a copy
   sets a fresh `write_id`, so a pass that read a copy changes it only
   while it is still that version, even when two writes fall in the same

@@ -61,8 +61,8 @@ use bookclerk_library::{
     parse_progress_cursor, parse_track_path, progress_cursor_token, Bookmark, BookmarkEditBody,
     EntityKind, LibraryError, LibraryStore, NewBookmarkBody, NewPlaybackSession, OpenSessionBody,
     PlaybackChange, PlaybackEdition, PlaybackEvent, PlaybackMs, PlaybackProgress,
-    PlaybackProgressEdit, PlaybackSession, PlaybackSyncBody, PositionCopy, ProgressEditBody,
-    MAX_PLAYBACK_BODY_BYTES, MAX_PLAYBACK_SYNC_BYTES, MAX_PLAYBACK_TRACKS,
+    PlaybackProgressEdit, PlaybackSession, PlaybackSyncBody, PlayedCopy, PositionCopy,
+    ProgressEditBody, MAX_PLAYBACK_BODY_BYTES, MAX_PLAYBACK_SYNC_BYTES, MAX_PLAYBACK_TRACKS,
 };
 use serde::{Deserialize, Serialize};
 
@@ -271,10 +271,15 @@ pub(crate) async fn store_progress(
         None => Ok(None),
     };
     let copy = match (&plan, &destinations) {
-        (Some(plan), Ok(Some(destinations))) => playable_here(plan, destinations)
-            .map_or(PositionCopy::AsStored, |(destination, _)| {
-                PositionCopy::On(&destination.id)
-            }),
+        (Some(plan), Ok(Some(destinations))) => playable_here(plan, destinations).map_or(
+            PositionCopy::AsStored,
+            |(destination, tracks)| {
+                PositionCopy::On(PlayedCopy {
+                    destination: &destination.id,
+                    key: tracks.first().map(|track| track.key.as_str()),
+                })
+            },
+        ),
         (_, Err(err)) => {
             // The player had a copy, but which one can't be told now: the
             // replaced position's cut may be another copy's.
@@ -697,9 +702,13 @@ pub(crate) async fn get_edition_playback(
     };
     // Where the listener is in the copy a session here would play.
     let progress = match &copy {
-        Some((destination, _)) => {
+        Some((destination, keys)) => {
+            let played = PlayedCopy {
+                destination,
+                key: keys.first().map(String::as_str),
+            };
             library
-                .playback_progress_on(user_id, &edition.edition_id, destination)
+                .playback_progress_on(user_id, &edition.edition_id, played)
                 .await
         }
         None => {
@@ -872,8 +881,12 @@ pub(crate) async fn post_session(
     let languages = CopyLanguages::read(&library, &edition.edition_id, &destination.id, &keys)
         .await
         .map_err(|err| read_failed(ROUTE, &err))?;
+    let played = PlayedCopy {
+        destination: &destination.id,
+        key: keys.first().map(String::as_str),
+    };
     let stored = library
-        .playback_progress_on(user_id, &edition.edition_id, &destination.id)
+        .playback_progress_on(user_id, &edition.edition_id, played)
         .await
         .map_err(|err| read_failed(ROUTE, &err))?;
     let language = languages.choose(
@@ -897,7 +910,7 @@ pub(crate) async fn post_session(
             user_id,
             edition_id: &edition.edition_id,
             serving_node_id: &this_node.node_id,
-            destination: &destination.id,
+            played,
             files_digest: &digest,
             client_kind: open.player,
             client_name: &open.player_name,

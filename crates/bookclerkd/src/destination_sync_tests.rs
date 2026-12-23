@@ -50,7 +50,12 @@ async fn stored_edition(store: &LibraryStore, destination: &str, key: &str) -> S
         .remove(0)
         .edition_id;
     store
-        .set_copy_stored(&edition, destination, key)
+        .set_copy_stored(
+            &edition,
+            destination,
+            &bookclerk_library::CopyLabel::default(),
+            key,
+        )
         .await
         .unwrap();
     edition

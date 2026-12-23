@@ -152,7 +152,10 @@ async fn sessions_list_newest_first_with_a_total() {
                     user_id: user,
                     edition_id: &edition,
                     serving_node_id: "node-1",
-                    destination: "local",
+                    played: crate::PlayedCopy {
+                        destination: "local",
+                        key: None,
+                    },
                     files_digest: "digest",
                     client_kind: PlayerKind::App,
                     client_name: "Lissen",
