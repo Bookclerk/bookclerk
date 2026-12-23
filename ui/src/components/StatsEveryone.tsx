@@ -109,7 +109,7 @@ function ListeningNow({ stats, patron, work, viewer, onOpen }: PartProps) {
       <h2 id={id} className="font-display text-lg font-semibold text-ink">
         Listening now
       </h2>
-      <ul className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,18rem),1fr))] gap-4">
+      <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,max(18rem,(100%-3rem)/4)),1fr))] gap-4">
         {now.map(({ user_id, chapter, book }) => (
           <li
             key={user_id}
@@ -343,7 +343,7 @@ function Together({
     <StatsCard
       title="Together"
       sub="This year"
-      wide
+      wide="most"
       action={
         maySetGoal && !editing ? (
           <Button type="button" variant="ghost" onClick={() => setEditing(true)}>

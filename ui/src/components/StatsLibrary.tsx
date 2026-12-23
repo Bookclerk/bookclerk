@@ -21,6 +21,7 @@ import {
   heardText,
   monthText,
   whenText,
+  yearsGroups,
   type HeldName,
   type LibraryStats,
   worksById,
@@ -35,6 +36,11 @@ function heldNames(names: readonly HeldName[]) {
 function lengthText({ from_hours, to_hours }: LibraryStats["lengths"][number]): string {
   if (from_hours === 0) return `Under ${to_hours ?? 0} h`;
   return to_hours === null ? `Over ${from_hours} h` : `${from_hours} to ${to_hours} h`;
+}
+
+/** What stands under a bar of years: `1890s`, or the year it begins with. */
+function yearsText(from: number, to: number): string {
+  return to - from < 10 ? `${from}s` : String(from);
 }
 
 /** A card of ranked names, left out while there are none. */
@@ -125,6 +131,7 @@ export function StatsLibrary({ onOpen }: { onOpen: OpenWork }) {
     const book = work(entry.work_id);
     return book ? [{ ...entry, book }] : [];
   });
+  const published = yearsGroups(answer.decades);
   if (answer.books === 0) {
     return (
       <StatsCard title="Nothing here yet">
@@ -168,13 +175,14 @@ export function StatsLibrary({ onOpen }: { onOpen: OpenWork }) {
           />
         </StatsCard>
         <NamesCard title="Genres" names={answer.genres} />
-        {answer.decades.length > 0 ? (
+        {published.length > 0 ? (
           <StatsCard title="When they came out">
             <StatsBars
-              bars={answer.decades.map(({ decade, works }) => ({
-                id: String(decade),
-                label: answer.decades.length > 7 ? `’${String(decade).slice(2)}` : `${decade}s`,
-                name: `${decade}s`,
+              bars={published.map(({ from, to, works }, index) => ({
+                id: String(from),
+                // Few enough are named for the names to fit side by side.
+                label: index % Math.ceil(published.length / 6) === 0 ? yearsText(from, to) : "",
+                name: to - from < 10 ? `${from}s` : `${from} to ${to}`,
                 value: works,
                 text: counted(works, "book"),
               }))}

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   calendarOf,
   comparedText,
+  daysInYearTo,
   dayText,
   goalText,
   heardText,
@@ -15,6 +16,7 @@ import {
   safeToDiscuss,
   whenText,
   writeStatsAddress,
+  yearsGroups,
   type BoardRow,
   type EditionPlaces,
   type PatronPlace,
@@ -132,6 +134,31 @@ describe("shapes", () => {
     expect(weeks[1]?.[0]).toEqual({ day: "2026-01-05", listened_ms: 10 * MIN, level: 1 });
     expect(weeks[2]?.at(-1)?.level).toBe(4);
     expect(months).toEqual([{ week: 0, month: "2026-01" }]);
+  });
+
+  it("counts the days of the last twelve months", () => {
+    const heard = ["2025-01-14", "2025-01-15", "2025-01-16", "2025-07-01", "2026-01-15"];
+    expect(
+      daysInYearTo(
+        heard.map((day) => ({ day })),
+        "2026-01-15",
+      ),
+    ).toBe(3);
+  });
+
+  it("keeps empty decades as gaps, and groups a long stretch by more years", () => {
+    const decade = (year: number, works = 1) => ({ decade: year, works });
+    expect(yearsGroups([])).toEqual([]);
+    expect(yearsGroups([decade(1990, 2), decade(2010)])).toEqual([
+      { from: 1990, to: 1999, works: 2 },
+      { from: 2000, to: 2009, works: 0 },
+      { from: 2010, to: 2019, works: 1 },
+    ]);
+    const long = yearsGroups([decade(1810), decade(1890, 3), decade(2020, 2)]);
+    expect(long).toHaveLength(12);
+    expect(long[0]).toEqual({ from: 1800, to: 1819, works: 1 });
+    expect(long.at(-1)).toEqual({ from: 2020, to: 2039, works: 2 });
+    expect(long.reduce((sum, { works }) => sum + works, 0)).toBe(6);
   });
 
   it("ranks by the order chosen, ties sharing a place", () => {

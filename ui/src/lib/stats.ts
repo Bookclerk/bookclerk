@@ -703,6 +703,59 @@ export function calendarOf(
   return { weeks: rows, months };
 }
 
+/**
+ * Counts the days with listening in the twelve months that end today.
+ *
+ * @param heard - The days with listening.
+ * @param today - The day it is.
+ * @returns How many.
+ */
+export function daysInYearTo(heard: readonly { day: string }[], today: string): number {
+  const end = new Date(dayTime(today));
+  const before = dayName(end.setUTCFullYear(end.getUTCFullYear() - 1));
+  return heard.filter(({ day }) => day > before && day <= today).length;
+}
+
+/** Books that came out in some years in a row. */
+export interface YearsGroup {
+  /** The first year. */
+  from: number;
+  /** The last year. */
+  to: number;
+  /** How many books. */
+  works: number;
+}
+
+/** How many years a group may span; the shortest that draws few enough bars is used. */
+const YEARS_SPANS = [10, 20, 50, 100, 500] as const;
+
+/** The most bars the years are drawn in. */
+const MOST_YEAR_BARS = 12;
+
+/**
+ * Lays decades out on an even scale: empty ones between the first and the
+ * last stay as gaps, and a long stretch is grouped by more years at a time.
+ *
+ * @param decades - The decades with books, by first year.
+ * @returns The groups in order, or none without a decade.
+ */
+export function yearsGroups(decades: readonly { decade: number; works: number }[]): YearsGroup[] {
+  const years = decades.map(({ decade }) => decade);
+  if (years.length === 0) return [];
+  const first = Math.min(...years);
+  const last = Math.max(...years);
+  const start = (year: number, span: number) => Math.floor(year / span) * span;
+  const bars = (span: number) => (start(last, span) - start(first, span)) / span + 1;
+  const span = YEARS_SPANS.find((years) => bars(years) <= MOST_YEAR_BARS) ?? 1000;
+  return Array.from({ length: bars(span) }, (_, index) => {
+    const from = start(first, span) + index * span;
+    const works = decades
+      .filter(({ decade }) => start(decade, span) === from)
+      .reduce((sum, group) => sum + group.works, 0);
+    return { from, to: from + span - 1, works };
+  });
+}
+
 /** One leaderboard row as it is drawn. */
 export interface RankedRow {
   /** The patron. */

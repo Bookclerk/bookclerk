@@ -19,7 +19,8 @@ export type OpenWork = (work: WorkSummary) => void;
  * One card of the Stats page, named by its heading.
  *
  * @param props - `sub` is a quiet line under the title, `action` sits at
- *   the end of the heading's row, and `wide` takes the whole row.
+ *   the end of the heading's row, and `wide` takes the whole row, or
+ *   with `"most"` leaves room for one other card beside it.
  */
 export function StatsCard({
   title,
@@ -31,7 +32,7 @@ export function StatsCard({
   title: string;
   sub?: ReactNode;
   action?: ReactNode;
-  wide?: boolean;
+  wide?: boolean | "most";
   children: ReactNode;
 }) {
   const id = useId();
@@ -40,7 +41,8 @@ export function StatsCard({
       aria-labelledby={id}
       className={cn(
         "flex flex-col gap-3.5 rounded-xl bg-card p-4 shadow-sm ring-1 ring-ink/10 sm:p-5",
-        wide && "basis-full!",
+        wide === true && "basis-full!",
+        wide === "most" && "basis-[min(100%,max(42rem,62%))]!",
       )}
     >
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
@@ -239,7 +241,11 @@ export function PatronPicture({
               ]
             : []
         }
-        className={cn("h-9 w-9 text-sm", className)}
+        className={cn(
+          // Initials need more than the menu's fill to stand out on a dark card.
+          "h-9 w-9 text-sm dark:*:bg-[color-mix(in_srgb,var(--color-teal)_28%,var(--color-card))]",
+          className,
+        )}
       />
     </span>
   );

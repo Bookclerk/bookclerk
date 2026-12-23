@@ -23,6 +23,7 @@ import {
   comparedText,
   counted,
   dayText,
+  daysInYearTo,
   fetchMyStats,
   goalText,
   heardText,
@@ -160,10 +161,13 @@ function CalendarGrid({
 
 /** The last weeks, a square a day. */
 function ListeningCalendar({ stats }: { stats: MyStats }) {
-  const year = stats.span.to.slice(0, 4);
-  const days = stats.calendar.filter(({ day }) => day.startsWith(year)).length;
+  const days = daysInYearTo(stats.calendar, stats.span.to);
   return (
-    <StatsCard title="Your calendar" sub={`${counted(days, "day")} with a book this year`} wide>
+    <StatsCard
+      title="Your calendar"
+      sub={`${counted(days, "day")} with a book in the last 12 months`}
+      wide
+    >
       {CALENDAR_SIZES.map((size) => (
         <CalendarGrid key={size.weeks} stats={stats} {...size} />
       ))}
