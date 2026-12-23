@@ -159,7 +159,7 @@ download from `/player` keeps every stream.
   runtime, or its last 30 seconds for a recording over a minute. A report
   without a runtime uses the one already stored for the same audio,
   including one another report stored a moment before.
-- **Shelves follow listening.** The report that takes a session past one
+- **Shelves follow listening.** The report that brings a session to one
   minute of listening puts the work on *reading* and records the day the
   person started, when it was on no shelf, *want to read* or *did not
   finish*. Reaching the end puts it on *read* and records the day they

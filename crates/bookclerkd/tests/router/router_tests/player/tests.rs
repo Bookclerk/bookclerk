@@ -1144,23 +1144,34 @@ async fn every_browse_route_answers_in_shape() {
 async fn offline_sessions_batches_and_downloads() {
     let world = world().await;
     let (access, refresh) = sign_in(&world).await;
-    let local = send(
+    // The second is older than the place the first one stored, now: it
+    // leaves that place alone and still counts for the shelf.
+    for (id, seconds, heard) in [("offline-0", 200, 5), ("offline-1", 300, 60)] {
+        let local = send(
+            &world,
+            Method::POST,
+            "/player/api/session/local",
+            As::Card(&access),
+            Some(json!({
+                "id": id,
+                "libraryItemId": world.item,
+                "currentTime": seconds,
+                "timeListening": heard,
+                "duration": 36000,
+                "updatedAt": 1_763_600_000_000_i64,
+            })),
+            &[],
+        )
+        .await;
+        assert_eq!(local.status, StatusCode::OK, "{:?}", local.json());
+    }
+    let place = get(
         &world,
-        Method::POST,
-        "/player/api/session/local",
-        As::Card(&access),
-        Some(json!({
-            "id": "offline-1",
-            "libraryItemId": world.item,
-            "currentTime": 300,
-            "timeListening": 60,
-            "duration": 36000,
-            "updatedAt": 1_763_600_000_000_i64,
-        })),
-        &[],
+        &access,
+        &format!("/player/api/me/progress/{}", world.item),
     )
     .await;
-    assert_eq!(local.status, StatusCode::OK, "{:?}", local.json());
+    assert_eq!(place.json()["currentTime"], 200.0);
     // A minute heard offline puts the book on the reading shelf, on the day
     // it was played.
     let work = world

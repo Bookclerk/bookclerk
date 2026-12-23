@@ -21,9 +21,9 @@ use bookclerk_control_plane::{
     load_or_create_node_identity, plan_playback, user_may, LiveTopic, MemberControl, PlaybackPlan,
 };
 use bookclerk_library::{
-    Bookmark, ChapterSpan, LibraryStore, NewPlaybackSession, PlaybackEvent, PlaybackMs,
-    PlaybackProgress, PlaybackProgressEdit, PlaybackSession as StoredSession, PlaybackSync,
-    PlayedCopy, PlayerItem, PlayerKind, WorkScope,
+    Bookmark, ChapterSpan, LibraryStore, NewPlaybackSession, OfflineListening, PlaybackEvent,
+    PlaybackMs, PlaybackProgress, PlaybackProgressEdit, PlaybackSession as StoredSession,
+    PlaybackSync, PlayedCopy, PlayerItem, PlayerKind, WorkScope,
 };
 use bookclerk_player_api::ids::{
     file_ino, is_entity_id, parse_file_ino, parse_file_language, WHOLE_LIBRARY_ID,
@@ -1129,7 +1129,8 @@ pub(crate) async fn post_session_close(
 }
 
 /// Applies one offline session: its position becomes the patron's
-/// progress when it is newer than what the library holds.
+/// progress when it is newer than what the library holds. Older or not, a
+/// minute heard in it puts the book on their reading shelf.
 ///
 /// # Errors
 ///
@@ -1151,7 +1152,28 @@ async fn apply_local(
         (None, _) | (Some(_), None) => true,
         (Some(current), Some(at)) => at > current.updated_at.timestamp_millis(),
     };
+    let heard = OfflineListening {
+        at: local
+            .updated_at_ms
+            .filter(|at| *at > 0)
+            .and_then(chrono::DateTime::from_timestamp_millis)
+            .unwrap_or_else(chrono::Utc::now),
+        listened: timeline(local.listened_ms)?,
+    };
     if !newer {
+        let shelved = patron
+            .library
+            .record_offline_listening(patron.user_id(), &item.work_id, heard)
+            .await
+            .map_err(|err| PlayerError::failed(route, &err))?;
+        if shelved {
+            crate::personal_sync::queue_personal_sync(
+                state,
+                patron.user_id(),
+                &item.work_id,
+                crate::personal_sync::SyncReason::Close,
+            );
+        }
         return Ok(());
     }
     let edit = PlaybackProgressEdit {
@@ -1159,21 +1181,6 @@ async fn apply_local(
         duration: local.duration_ms.map(timeline).transpose()?,
         finished: None,
     };
-    let played_at = local
-        .updated_at_ms
-        .filter(|at| *at > 0)
-        .and_then(chrono::DateTime::from_timestamp_millis)
-        .unwrap_or_else(chrono::Utc::now);
-    patron
-        .library
-        .record_offline_listening(
-            patron.user_id(),
-            &item.work_id,
-            timeline(local.listened_ms)?,
-            played_at,
-        )
-        .await
-        .map_err(|err| PlayerError::failed(route, &err))?;
     let change = store_progress(
         state,
         &patron.library,
@@ -1181,7 +1188,7 @@ async fn apply_local(
         &item.edition_id,
         Some(&item.work_id),
         &edit,
-        Some(played_at),
+        Some(heard),
     )
     .await
     .map_err(|err| PlayerError::failed(route, &err))?;

@@ -98,8 +98,8 @@ beginning.
 
 You don't have to move a book between shelves yourself:
 
-- After a minute of listening, it goes on **Reading**, with today as the
-  day you started.
+- After a minute of listening, it goes on **Reading**, with the day you
+  started listening.
 - When you finish it, it goes on **Read**, with the day you finished.
 
 Playing a book you already read leaves it on **Read**, and days you typed

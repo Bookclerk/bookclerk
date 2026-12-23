@@ -1076,7 +1076,7 @@ async fn offline_listening_keeps_a_newer_shelf_under_every_profile() {
                 .await
                 .unwrap();
             store
-                .record_offline_listening(user, &work, ms(90_000), before)
+                .record_offline_listening(user, &work, heard(ms(90_000), before))
                 .await
                 .unwrap();
             let state = store.user_title_state(user, &work).await.unwrap().unwrap();
@@ -1084,11 +1084,55 @@ async fn offline_listening_keeps_a_newer_shelf_under_every_profile() {
             assert_eq!(state.started_on, None, "{name}");
         }
         store
-            .record_offline_listening(user, &work, ms(90_000), chrono::Utc::now())
+            .record_offline_listening(user, &work, heard(ms(90_000), chrono::Utc::now()))
             .await
             .unwrap();
         let state = store.user_title_state(user, &work).await.unwrap().unwrap();
         assert_eq!(state.reading_status, Some(ReadingShelf::Reading), "{name}");
+    }
+}
+
+/// `listened` heard in a session that ended `at`, which the library did not
+/// see.
+fn heard(listened: PlaybackMs, at: chrono::DateTime<chrono::Utc>) -> crate::OfflineListening {
+    crate::OfflineListening { at, listened }
+}
+
+/// A place an app reports afterwards moves the shelf in the same write, on
+/// the day it was played.
+#[tokio::test]
+async fn an_offline_place_moves_the_shelf_with_it_under_every_profile() {
+    use crate::models::ReadingShelf;
+    let part_way = PlaybackProgressEdit {
+        position: Some(ms(600_000)),
+        duration: Some(ms(3_600_000)),
+        finished: None,
+    };
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let (user, edition, work) = listener(&store, "B0PLAY0331").await;
+        let played = chrono::Utc::now() - chrono::Duration::days(3);
+        for (listened, shelf) in [(59_999, None), (60_000, Some(ReadingShelf::Reading))] {
+            let change = store
+                .store_playback_progress(
+                    user,
+                    &edition,
+                    Some(&work),
+                    &part_way,
+                    crate::PositionCopy::AsStored,
+                    Some(heard(ms(listened), played)),
+                )
+                .await
+                .unwrap();
+            assert!(!change.became_finished, "{name}");
+            assert_eq!(change.progress.position, ms(600_000), "{name}");
+            let state = store.user_title_state(user, &work).await.unwrap();
+            assert_eq!(state.and_then(|s| s.reading_status), shelf, "{name}");
+        }
+        let state = store.user_title_state(user, &work).await.unwrap().unwrap();
+        let day = played.with_timezone(&chrono::Local).format("%Y-%m-%d");
+        assert_eq!(state.started_on, Some(day.to_string()), "{name}");
     }
 }
 
@@ -1112,17 +1156,13 @@ async fn an_offline_finish_keeps_its_day_under_every_profile() {
         let name = profile.name();
         let played = chrono::Utc::now() - chrono::Duration::days(3);
         let ahead = chrono::Utc::now() + chrono::Duration::days(3);
-        for (asin, at, heard, expected) in [
+        for (asin, at, listened, expected) in [
             ("B0PLAY0311", played, ms(90_000), day(played)),
             ("B0PLAY0312", played, ms(5_000), day(played)),
             ("B0PLAY0313", ahead, ms(90_000), today()),
         ] {
             let store = memory(profile).await.into_store();
             let (user, edition, work) = listener(&store, asin).await;
-            store
-                .record_offline_listening(user, &work, heard, at)
-                .await
-                .unwrap();
             let change = store
                 .store_playback_progress(
                     user,
@@ -1130,7 +1170,7 @@ async fn an_offline_finish_keeps_its_day_under_every_profile() {
                     Some(&work),
                     &end,
                     crate::PositionCopy::AsStored,
-                    Some(at),
+                    Some(heard(listened, at)),
                 )
                 .await
                 .unwrap();
@@ -1163,7 +1203,7 @@ async fn offline_listening_and_mark_finished_move_the_shelf_under_every_profile(
         let (user, edition, work) = listener(&store, "B0PLAY0301").await;
         let played = chrono::Utc::now() - chrono::Duration::days(3);
         store
-            .record_offline_listening(user, &work, ms(59_999), played)
+            .record_offline_listening(user, &work, heard(ms(59_999), played))
             .await
             .unwrap();
         assert!(
@@ -1171,7 +1211,7 @@ async fn offline_listening_and_mark_finished_move_the_shelf_under_every_profile(
             "{name}"
         );
         store
-            .record_offline_listening(user, &work, ms(60_000), played)
+            .record_offline_listening(user, &work, heard(ms(60_000), played))
             .await
             .unwrap();
         let state = store.user_title_state(user, &work).await.unwrap().unwrap();

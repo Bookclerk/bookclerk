@@ -525,6 +525,16 @@ pub enum PositionCopy<'a> {
     Unknown,
 }
 
+/// Listening done in a session the library did not see, such as one an app
+/// played offline and uploaded afterwards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OfflineListening {
+    /// When it ended; a time ahead of this server's clock counts as now.
+    pub at: DateTime<Utc>,
+    /// Time heard in the session.
+    pub listened: PlaybackMs,
+}
+
 /// Whose positions [`rebase_progress`] moves.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum RebasedPositions<'a> {
@@ -943,6 +953,36 @@ fn work_reading(
             insert,
         ),
     ]
+}
+
+/// The statements that put a work on the reading shelf for `heard`
+/// ([`work_reading`]), dated by when it was played, unless the person changed
+/// the shelf after that: their choice is the newer one. None when less than
+/// [`READING_AFTER_MS`] was heard.
+fn offline_reading(
+    user_id: i64,
+    work_id: &str,
+    heard: OfflineListening,
+    now: &str,
+) -> Vec<TypedDbStatement> {
+    if heard.listened < READING_AFTER {
+        return Vec::new();
+    }
+    let at = heard.at.min(parse_dt(now));
+    work_reading(
+        user_id,
+        work_id,
+        &local_day(at),
+        now,
+        "NOT EXISTS (SELECT 1 FROM user_title_state \
+         WHERE user_id = ? AND work_id = ? AND reading_status_changed_at > ?)",
+        &[
+            batch::int(user_id),
+            batch::text(work_id),
+            batch::text(&at.to_rfc3339()),
+        ],
+    )
+    .to_vec()
 }
 
 /// What finished an edition, which decides whether the day is known.
@@ -1421,9 +1461,9 @@ impl LibraryStore {
     /// * `work_id` - The edition's work, for the finished flag.
     /// * `edit` - What to store.
     /// * `copy` - The copy the position was measured on.
-    /// * `heard_at` - When the listening ended there, which dates a finish;
-    ///   a time ahead of this server's clock counts as now. `None` for
-    ///   progress set outright.
+    /// * `heard` - The listening that ended there, which dates a finish and
+    ///   moves the shelf as [`Self::record_offline_listening`] does, in the
+    ///   same batch. `None` for progress set outright.
     ///
     /// # Errors
     ///
@@ -1435,7 +1475,7 @@ impl LibraryStore {
         work_id: Option<&str>,
         edit: &PlaybackProgressEdit,
         copy: PositionCopy<'_>,
-        heard_at: Option<DateTime<Utc>>,
+        heard: Option<OfflineListening>,
     ) -> Result<PlaybackChange> {
         let cut = match copy {
             PositionCopy::AsStored => PositionCut::AsStored,
@@ -1446,14 +1486,17 @@ impl LibraryStore {
             PositionCopy::Unknown => PositionCut::Of(None),
         };
         let now = now_str();
-        let by = heard_at.map_or(FinishedBy::Edit, |at| {
-            FinishedBy::Listening(at.min(parse_dt(&now)))
+        let by = heard.map_or(FinishedBy::Edit, |heard| {
+            FinishedBy::Listening(heard.at.min(parse_dt(&now)))
         });
-        let ProgressStatements {
-            mut statements,
-            probe,
-            browse,
-        } = progress_statements(
+        // Before the finish, so listening that also finished the work leaves
+        // it on read.
+        let mut statements = match (work_id, heard) {
+            (Some(work_id), Some(heard)) => offline_reading(user_id, work_id, heard, &now),
+            _ => Vec::new(),
+        };
+        let shelving = statements.len();
+        let write = progress_statements(
             user_id,
             edition_id,
             work_id,
@@ -1465,6 +1508,8 @@ impl LibraryStore {
                 by,
             },
         );
+        let (probe, browse) = (shelving + write.probe, shelving + write.browse);
+        statements.extend(write.statements);
         statements.extend(person_change(
             user_id,
             PersonKind::Progress,
@@ -2014,21 +2059,16 @@ impl LibraryStore {
         })))
     }
 
-    /// Records that someone listened to a work in a session the library
-    /// did not see, such as one an app played offline: with
+    /// Records listening the library did not see whose position is not worth
+    /// keeping, because the person has listened elsewhere since: with
     /// [`READING_AFTER_MS`] heard, the work goes on their reading shelf as
     /// [`Self::sync_playback_session`] puts it there, unless its shelf
-    /// changed after the session: that choice is the newer one. Call it before the
-    /// session's position is stored, so one that also finished the work
-    /// leaves it on read.
+    /// changed after the session. Listening whose position is stored goes to
+    /// [`Self::store_playback_progress`], which does both in one batch.
     ///
-    /// # Arguments
+    /// # Returns
     ///
-    /// * `user_id` - The listener.
-    /// * `work_id` - The work.
-    /// * `listened` - Time heard in the session.
-    /// * `at` - When it was played; a time ahead of this server's clock
-    ///   counts as now.
+    /// True when the shelf moved.
     ///
     /// # Errors
     ///
@@ -2037,28 +2077,14 @@ impl LibraryStore {
         &self,
         user_id: i64,
         work_id: &str,
-        listened: PlaybackMs,
-        at: DateTime<Utc>,
-    ) -> Result<()> {
-        if listened < READING_AFTER {
-            return Ok(());
-        }
+        heard: OfflineListening,
+    ) -> Result<bool> {
         let now = now_str();
-        let at = at.min(parse_dt(&now));
-        let mut statements = work_reading(
-            user_id,
-            work_id,
-            &local_day(at),
-            &now,
-            "NOT EXISTS (SELECT 1 FROM user_title_state \
-             WHERE user_id = ? AND work_id = ? AND reading_status_changed_at > ?)",
-            &[
-                batch::int(user_id),
-                batch::text(work_id),
-                batch::text(&at.to_rfc3339()),
-            ],
-        )
-        .to_vec();
+        let mut statements = offline_reading(user_id, work_id, heard, &now);
+        let shelving = statements.len();
+        if shelving == 0 {
+            return Ok(false);
+        }
         statements.extend(person_change_if(
             user_id,
             PersonKind::TitleState,
@@ -2073,9 +2099,10 @@ impl LibraryStore {
             ],
         ));
         let operation_id = format!("playback-offline-{}", uuid::Uuid::new_v4());
-        self.execute_host_batch(batch::request(&operation_id, statements))
+        let reply = self
+            .execute_host_batch(batch::request(&operation_id, statements))
             .await?;
-        Ok(())
+        Ok((0..shelving).any(|index| batch::rows_affected(&reply, index) > 0))
     }
 
     /// Publishes a playback host event, after the write it describes.

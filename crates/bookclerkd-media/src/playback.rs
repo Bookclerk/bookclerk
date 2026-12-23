@@ -59,8 +59,8 @@ use bookclerk_control_plane::{
 };
 use bookclerk_library::{
     parse_progress_cursor, parse_track_path, progress_cursor_token, Bookmark, BookmarkEditBody,
-    EntityKind, LibraryError, LibraryStore, NewBookmarkBody, NewPlaybackSession, OpenSessionBody,
-    PlaybackChange, PlaybackEdition, PlaybackEvent, PlaybackMs, PlaybackProgress,
+    EntityKind, LibraryError, LibraryStore, NewBookmarkBody, NewPlaybackSession, OfflineListening,
+    OpenSessionBody, PlaybackChange, PlaybackEdition, PlaybackEvent, PlaybackMs, PlaybackProgress,
     PlaybackProgressEdit, PlaybackSession, PlaybackSyncBody, PlayedCopy, PositionCopy,
     ProgressEditBody, MAX_PLAYBACK_BODY_BYTES, MAX_PLAYBACK_SYNC_BYTES, MAX_PLAYBACK_TRACKS,
 };
@@ -247,8 +247,9 @@ pub fn playable_here<'a>(
 /// node would play them, whose timeline it is stored on; where it plays
 /// none, it stays on the timeline of the position it replaces, and when its
 /// destinations can't be read it is on a copy with an unknown cut.
-/// `heard_at` is when listening the library did not see ended at the
-/// position, which dates a finish; `None` for progress set outright.
+/// `heard` is the listening the library did not see that ended at the
+/// position, which dates a finish and moves the shelf; `None` for progress
+/// set outright.
 ///
 /// # Errors
 ///
@@ -260,7 +261,7 @@ pub(crate) async fn store_progress(
     edition_id: &str,
     work_id: Option<&str>,
     edit: &PlaybackProgressEdit,
-    heard_at: Option<chrono::DateTime<chrono::Utc>>,
+    heard: Option<OfflineListening>,
 ) -> Result<PlaybackChange, LibraryError> {
     let plan = match edit.position {
         Some(_) => plan_playback(library, user_id, edition_id).await?,
@@ -289,7 +290,7 @@ pub(crate) async fn store_progress(
         (_, Ok(_)) => PositionCopy::AsStored,
     };
     library
-        .store_playback_progress(user_id, edition_id, work_id, edit, copy, heard_at)
+        .store_playback_progress(user_id, edition_id, work_id, edit, copy, heard)
         .await
 }
 

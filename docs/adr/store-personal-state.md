@@ -196,9 +196,11 @@ Constraints:
     no shelf, *want to read* or *did not finish* on *reading* with the day
     the patron started; reaching the end puts it on *read* with the day they
     finished: for a session played offline, the day it was played, not the
-    day the app uploaded it. Only the report that passes the minute moves the shelf, so
-    one the patron picks while listening stays until the next session, and
-    one picked after an offline session stays when the app uploads it. A
+    day the app uploaded it. Only the report that reaches the minute moves the
+    shelf, so one the patron picks while listening stays until the next
+    session, and one picked after an offline session stays when the app
+    uploads it. An offline session older than the place the library holds
+    leaves that place alone but still counts for the shelf. A
     work on *read* stays there when it is played again, and a day already
     there is kept. Listening in a store's own app counts the same way: a
     position or finished mark that changed on the store since the last sync
@@ -206,7 +208,8 @@ Constraints:
     store keeps shelves or days itself. The first sync of an account puts
     nothing on *reading* and dates nothing, since it brings in every place
     the patron ever stopped at; a title's first place or finished mark after
-    that counts when it is at most 30 days old, and listening older than a shelf the patron
+    that counts when it is at most 30 days old (each of a work's titles is
+    judged by its own last sync), and listening older than a shelf the patron
     picked here does not undo it.
 11. **Stores matched by identifiers.** A reading tracker such as
     Hardcover keeps a patron's shelves without selling them, so its
