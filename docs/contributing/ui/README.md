@@ -212,9 +212,10 @@ While the computer is a branch, the app outlives its window
   `--background`, which keeps the window hidden. The app adds itself to the
   system's startup programs (`tauri-plugin-autostart`: an XDG autostart
   entry, a macOS launch agent, or the user's `Run` key on Windows) the first
-  time the computer is a branch. Once the person turns it off, in the tray
-  or in the system's own list, it stays off. `desktop.json` in the files
-  directory keeps that choice.
+  time the computer is a branch, and leaves `desktop.json` in the files
+  directory to say so. From then on the system's list decides: once the
+  person turns the entry off, in the tray or in that list, it stays off
+  until they turn it on again.
 - **At the end of the session** the system sends `SIGTERM` (Linux and
   macOS), which stops the host as cleanly as quitting does.
 - **Opening the app again** shows the window of the one already running
@@ -229,7 +230,8 @@ sign-in. A computer that stops being a branch loses all three.
 > A run with `BOOKCLERK_FILES_DIR` or `BOOKCLERK_CONFIG` set is not the
 > installed app: it runs beside one, and never adds itself to the startup
 > programs, which would start it without those variables. Neither does a
-> development build.
+> development build. Opening the app again doesn't reach such a run, so
+> where no tray shows, closing its window ends it without asking.
 
 #### Who the window is after setup
 

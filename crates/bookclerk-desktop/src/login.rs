@@ -5,8 +5,9 @@
 //! removes it when it stops being one. In between the choice is the
 //! person's: the tray's **Start at sign-in**, or the system's own list of
 //! startup programs, turns it off, and the app never turns it back on by
-//! itself. What was chosen is kept in [`CHOICE_FILE`] in the files
-//! directory, so a wiped install starts over.
+//! itself. The system's list says what was chosen; [`ADDED_FILE`] in the
+//! files directory only says that the app added its entry once, so a wiped
+//! install starts over.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -19,8 +20,13 @@ use tauri_plugin_autostart::ManagerExt as _;
 /// tray, without showing the window.
 pub const BACKGROUND_ARG: &str = "--background";
 
-/// The file in the files directory that keeps the choice.
-const CHOICE_FILE: &str = "desktop.json";
+/// The file in the files directory that says the entry was added once, and
+/// so is the person's to turn on and off.
+const ADDED_FILE: &str = "desktop.json";
+
+/// What [`ADDED_FILE`] holds, for a person who opens it: the app only looks
+/// whether the file is there.
+const ADDED: &str = "{\"startup_entry_added\":true}\n";
 
 /// The app's entry among the system's startup programs.
 pub trait StartupEntry {
@@ -88,34 +94,27 @@ fn switched_off(entry: &str) -> bool {
         })
 }
 
-/// What [`CHOICE_FILE`] holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct Choice {
-    /// Whether the app starts when the person signs in to the computer.
-    start_at_sign_in: bool,
-}
-
-/// Keeps the startup entry and the person's choice in step.
+/// Keeps the startup entry in step with what this install is.
 #[derive(Debug)]
 pub struct LoginStart {
-    /// Where the choice is kept.
+    /// Where [`ADDED_FILE`] is kept.
     file: PathBuf,
 }
 
 impl LoginStart {
-    /// Keeps the choice in `files_dir`.
+    /// Remembers in `files_dir` whether the entry was ever added.
     pub fn new(files_dir: &Path) -> Self {
         Self {
-            file: files_dir.join(CHOICE_FILE),
+            file: files_dir.join(ADDED_FILE),
         }
     }
 
     /// Applies what this install is.
     ///
-    /// A branch gets the entry unless the person turned it off, here or in
-    /// the system's own list; an entry still on is written again, since the
-    /// app may have moved. Anything else gets no entry, and the choice is
-    /// forgotten.
+    /// A new branch gets the entry. After that the system's list decides,
+    /// where both the tray and the person turn the entry on and off; one
+    /// that is on is written again, since the app may have moved. Anything
+    /// but a branch gets no entry, and starts over when it becomes one.
     ///
     /// # Arguments
     ///
@@ -128,29 +127,21 @@ impl LoginStart {
     ///
     /// # Errors
     ///
-    /// Returns an error when the choice or the system's list cannot be read
-    /// or written.
+    /// Returns an error when the file or the system's list cannot be read or
+    /// written.
     pub fn apply(&self, entry: &impl StartupEntry, branch: bool) -> anyhow::Result<bool> {
         if !branch {
-            // Whether or not a choice is kept: files wiped by hand take the
-            // choice with them and leave the entry behind.
+            // Whether or not the file is there: files wiped by hand take it
+            // with them and leave the entry behind.
             entry.remove()?;
             self.forget()?;
             return Ok(false);
         }
-        let on = match self.read()? {
-            None => true,
-            Some(Choice {
-                start_at_sign_in: true,
-            }) => entry.is_on()?,
-            Some(Choice {
-                start_at_sign_in: false,
-            }) => return Ok(false),
-        };
+        let on = !self.was_added()? || entry.is_on()?;
         if on {
             entry.add()?;
         }
-        self.write(on)?;
+        self.remember()?;
         Ok(on)
     }
 
@@ -158,40 +149,29 @@ impl LoginStart {
     ///
     /// # Errors
     ///
-    /// Returns an error when the choice or the system's list cannot be
-    /// written.
+    /// Returns an error when the file or the system's list cannot be written.
     pub fn set(&self, entry: &impl StartupEntry, on: bool) -> anyhow::Result<()> {
         if on {
             entry.add()?;
         } else {
             entry.remove()?;
         }
-        self.write(on)
+        self.remember()
     }
 
-    /// The kept choice, or `None` before the first one. A damaged file reads
-    /// as on, which leaves the answer to the system's own list.
-    fn read(&self) -> anyhow::Result<Option<Choice>> {
-        match std::fs::read(&self.file) {
-            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes).unwrap_or_else(|err| {
-                tracing::warn!(error = %err, file = %self.file.display(), "damaged choice");
-                Choice {
-                    start_at_sign_in: true,
-                }
-            }))),
-            Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
-            Err(err) => Err(err).with_context(|| format!("read {}", self.file.display())),
-        }
+    /// Whether the entry was added before.
+    fn was_added(&self) -> anyhow::Result<bool> {
+        self.file
+            .try_exists()
+            .with_context(|| format!("look for {}", self.file.display()))
     }
 
-    /// Keeps `start_at_sign_in` as the choice.
-    fn write(&self, start_at_sign_in: bool) -> anyhow::Result<()> {
-        let choice = Choice { start_at_sign_in };
-        std::fs::write(&self.file, serde_json::to_vec(&choice)?)
-            .with_context(|| format!("write {}", self.file.display()))
+    /// Remembers that the entry was added.
+    fn remember(&self) -> anyhow::Result<()> {
+        std::fs::write(&self.file, ADDED).with_context(|| format!("write {}", self.file.display()))
     }
 
-    /// Forgets the choice, if there is one.
+    /// Forgets that it was.
     fn forget(&self) -> anyhow::Result<()> {
         match std::fs::remove_file(&self.file) {
             Err(err) if err.kind() != ErrorKind::NotFound => {
@@ -260,6 +240,10 @@ mod tests {
         entry.on.set(false);
         assert!(!login.apply(&entry, true).unwrap());
         assert!(!entry.on.get());
+        // Turned on again there, the tray says so too.
+        entry.on.set(true);
+        assert!(login.apply(&entry, true).unwrap());
+        entry.on.set(false);
         // In the tray.
         login.set(&entry, true).unwrap();
         assert!(login.apply(&entry, true).unwrap());
@@ -273,23 +257,7 @@ mod tests {
         let files = tempfile::tempdir().unwrap();
         let (login, entry) = (LoginStart::new(files.path()), FakeEntry::default());
         login.apply(&entry, true).unwrap();
-        std::fs::remove_file(files.path().join(super::CHOICE_FILE)).unwrap();
-        assert!(!login.apply(&entry, false).unwrap());
-        assert!(!entry.on.get());
-    }
-
-    #[test]
-    fn a_damaged_choice_leaves_it_to_the_systems_list() {
-        let files = tempfile::tempdir().unwrap();
-        let (login, entry) = (LoginStart::new(files.path()), FakeEntry::default());
-        let damage = || std::fs::write(files.path().join(super::CHOICE_FILE), "{").unwrap();
-        damage();
-        assert!(!login.apply(&entry, true).unwrap());
-        assert_eq!(entry.added.get(), 0);
-        login.set(&entry, true).unwrap();
-        damage();
-        assert!(login.apply(&entry, true).unwrap());
-        damage();
+        std::fs::remove_file(files.path().join(super::ADDED_FILE)).unwrap();
         assert!(!login.apply(&entry, false).unwrap());
         assert!(!entry.on.get());
     }

@@ -338,7 +338,9 @@ pub fn run() -> anyhow::Result<()> {
     } else {
         None
     };
-    app.manage(Background::new(host.branch(), login));
+    // The Dock brings back a hidden window on macOS, whatever its files.
+    let reopens = own_files || cfg!(target_os = "macos");
+    app.manage(Background::new(host.branch(), login, reopens));
     {
         let _runtime = runtime.enter();
         bookclerk_config::task::spawn_service(

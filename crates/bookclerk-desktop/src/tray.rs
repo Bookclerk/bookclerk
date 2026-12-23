@@ -35,16 +35,16 @@ mod sni {
     /// The tray icon, while there is one.
     #[derive(Default)]
     pub struct Tray {
-        /// The running item.
+        /// The running item, once it is registered.
         item: Mutex<Option<Handle<Item>>>,
-        /// Whether a tray on this desktop shows it.
-        shown: Arc<AtomicBool>,
+        /// Whether this desktop has no tray to show it, for now.
+        offline: Arc<AtomicBool>,
     }
 
     impl Tray {
         /// Whether the desktop shows the icon.
         pub fn is_shown(&self) -> bool {
-            self.shown.load(Ordering::SeqCst)
+            self.lock().is_some() && !self.offline.load(Ordering::SeqCst)
         }
 
         /// Shows the icon; already there, it stays. A desktop without a
@@ -76,9 +76,9 @@ mod sni {
                     data,
                 },
                 at_sign_in,
-                shown: Arc::clone(&self.shown),
+                offline: Arc::clone(&self.offline),
             };
-            self.shown.store(true, Ordering::SeqCst);
+            self.offline.store(false, Ordering::SeqCst);
             // Its blocking calls must not run on a runtime worker.
             let spawned = bookclerk_config::task::spawn_blocking(move || {
                 item.assume_sni_available(true).spawn()
@@ -86,20 +86,13 @@ mod sni {
             .await;
             match spawned {
                 Ok(Ok(handle)) => *self.lock() = Some(handle),
-                Ok(Err(err)) => {
-                    self.shown.store(false, Ordering::SeqCst);
-                    tracing::warn!(error = %err, "no tray icon on this desktop");
-                }
-                Err(err) => {
-                    self.shown.store(false, Ordering::SeqCst);
-                    tracing::error!(error = %err, "the tray did not start");
-                }
+                Ok(Err(err)) => tracing::warn!(error = %err, "no tray icon on this desktop"),
+                Err(err) => tracing::error!(error = %err, "the tray did not start"),
             }
         }
 
         /// Removes the icon.
         pub async fn hide(&self, _app: &AppHandle) {
-            self.shown.store(false, Ordering::SeqCst);
             let item = self.lock().take();
             if let Some(item) = item {
                 let gone = bookclerk_config::task::spawn_blocking(move || item.shutdown().wait());
@@ -123,8 +116,8 @@ mod sni {
         icon: ksni::Icon,
         /// Whether the app starts at sign-in; `None` leaves the entry out.
         at_sign_in: Option<bool>,
-        /// Told whether a tray shows the item.
-        shown: Arc<AtomicBool>,
+        /// Told whether the desktop has no tray to show the item.
+        offline: Arc<AtomicBool>,
     }
 
     impl ksni::Tray for Item {
@@ -152,12 +145,12 @@ mod sni {
         }
 
         fn watcher_online(&self) {
-            self.shown.store(true, Ordering::SeqCst);
+            self.offline.store(false, Ordering::SeqCst);
         }
 
         fn watcher_offline(&self, reason: OfflineReason) -> bool {
             tracing::info!(?reason, "this desktop shows no tray icon for now");
-            self.shown.store(false, Ordering::SeqCst);
+            self.offline.store(true, Ordering::SeqCst);
             true
         }
 

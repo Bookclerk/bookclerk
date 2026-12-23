@@ -8,7 +8,9 @@
 //! startup entry ([`crate::login`]) to match.
 //!
 //! Some Linux desktops show no tray. There the window asks before it
-//! hides, and opening the app again brings it back.
+//! hides, and opening the app again brings it back. A run on other files
+//! than the installed app's can't be opened again, so without a tray
+//! closing its window ends it.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -40,11 +42,15 @@ impl OnClose {
     ///
     /// * `branch` - Whether this computer is a branch, once the host knows.
     /// * `tray` - Whether the system shows the app's tray icon.
-    pub fn of(branch: Option<bool>, tray: bool) -> Self {
-        match (branch, tray) {
-            (Some(false), _) => Self::Quit,
-            (Some(true), true) => Self::Hide,
-            (Some(true), false) | (None, _) => Self::Ask,
+    /// * `reopens` - Whether opening the app again brings a hidden window
+    ///   back.
+    pub fn of(branch: Option<bool>, tray: bool, reopens: bool) -> Self {
+        match (branch, tray, reopens) {
+            (Some(false), _, _) => Self::Quit,
+            (Some(true), true, _) => Self::Hide,
+            (Some(true) | None, _, true) => Self::Ask,
+            // Hidden, the window would be out of reach.
+            (Some(true) | None, _, false) => Self::Quit,
         }
     }
 }
@@ -64,6 +70,8 @@ pub struct Background {
     /// Starting at sign-in; `None` when this run is not the installed app
     /// on its own files, which a startup entry could not start again.
     login: Option<LoginStart>,
+    /// Whether opening the app again reaches this run.
+    reopens: bool,
     /// Whether the question of [`ask_on_close`] is on the screen.
     asking: AtomicBool,
 }
@@ -75,18 +83,25 @@ impl Background {
     ///
     /// * `branch` - What the host says this install is.
     /// * `login` - Starting at sign-in, where that is offered.
-    pub fn new(branch: watch::Receiver<Option<bool>>, login: Option<LoginStart>) -> Self {
+    /// * `reopens` - Whether opening the app again reaches this run and
+    ///   brings its window back.
+    pub fn new(
+        branch: watch::Receiver<Option<bool>>,
+        login: Option<LoginStart>,
+        reopens: bool,
+    ) -> Self {
         Self {
             branch,
             tray: Tray::default(),
             login,
+            reopens,
             asking: AtomicBool::new(false),
         }
     }
 
     /// What closing the window does now.
     pub fn on_close(&self) -> OnClose {
-        OnClose::of(*self.branch.borrow(), self.tray.is_shown())
+        OnClose::of(*self.branch.borrow(), self.tray.is_shown(), self.reopens)
     }
 
     /// Applies what this install is to the startup entry.
@@ -110,7 +125,8 @@ impl Background {
 ///
 /// # Returns
 ///
-/// Whether it is on now; a change that failed (logged) leaves it as it was.
+/// Whether it is on now. After a failure (logged) it is what the system's
+/// list says, since the entry may have changed before the failure.
 pub fn set_login_start(app: &AppHandle, on: bool) -> bool {
     let background = app.state::<Background>();
     let Some(login) = background.login.as_ref() else {
@@ -123,7 +139,7 @@ pub fn set_login_start(app: &AppHandle, on: bool) -> bool {
         }
         Err(err) => {
             tracing::warn!(error = %format!("{err:#}"), "could not change starting at sign-in");
-            !on
+            app.is_on().unwrap_or(!on)
         }
     }
 }
@@ -261,12 +277,17 @@ mod tests {
 
     #[test]
     fn only_a_branch_outlives_its_window() {
-        assert_eq!(OnClose::of(Some(false), false), OnClose::Quit);
-        assert_eq!(OnClose::of(Some(false), true), OnClose::Quit);
-        assert_eq!(OnClose::of(Some(true), true), OnClose::Hide);
-        assert_eq!(OnClose::of(Some(true), false), OnClose::Ask);
+        for reopens in [true, false] {
+            assert_eq!(OnClose::of(Some(false), false, reopens), OnClose::Quit);
+            assert_eq!(OnClose::of(Some(false), true, reopens), OnClose::Quit);
+            assert_eq!(OnClose::of(Some(true), true, reopens), OnClose::Hide);
+        }
+        assert_eq!(OnClose::of(Some(true), false, true), OnClose::Ask);
         // Not known yet: never end a branch by mistake.
-        assert_eq!(OnClose::of(None, false), OnClose::Ask);
+        assert_eq!(OnClose::of(None, false, true), OnClose::Ask);
+        // Never hide a window that nothing brings back.
+        assert_eq!(OnClose::of(Some(true), false, false), OnClose::Quit);
+        assert_eq!(OnClose::of(None, false, false), OnClose::Quit);
     }
 
     #[test]
