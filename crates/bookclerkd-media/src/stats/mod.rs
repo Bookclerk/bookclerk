@@ -90,11 +90,11 @@ impl Reader {
     ///
     /// # Errors
     ///
-    /// A 404 for the operator: listening belongs to a patron.
+    /// A 403 for the operator: listening belongs to a patron.
     fn patron(&self) -> Result<i64, WorksError> {
         self.user_id.ok_or_else(|| {
             (
-                StatusCode::NOT_FOUND,
+                StatusCode::FORBIDDEN,
                 Json(ErrorMessage::new(
                     "only a patron has listening of their own",
                 )),

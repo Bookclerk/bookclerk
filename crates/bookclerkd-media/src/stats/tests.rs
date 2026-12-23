@@ -223,26 +223,35 @@ fn the_shelves_add_up_by_month_decade_and_length() {
 }
 
 #[test]
-fn loved_books_are_held_and_rated_four_or_more() {
+fn loved_books_are_held_and_rated_four_or_more_by_three() {
     let works = [
         shelved("a", "2026-12-20T10:00:00+00:00", None, None),
         shelved("b", "2026-12-20T10:00:00+00:00", None, None),
         shelved("c", "2026-12-20T10:00:00+00:00", None, None),
+        shelved("few", "2026-12-20T10:00:00+00:00", None, None),
     ];
     let rated = |user_id, work: &str, rating| PatronRating {
         user_id,
         work_id: work.to_string(),
         rating,
-        rated_at: None,
     };
     let loved = loved(
         &works,
         &[
             rated(1, "a", 5.0),
             rated(2, "a", 4.0),
+            rated(3, "a", 4.0),
             rated(1, "b", 5.0),
+            rated(2, "b", 5.0),
+            rated(3, "b", 5.0),
             rated(1, "c", 3.5),
+            rated(2, "c", 3.5),
+            rated(3, "c", 4.5),
+            rated(1, "few", 5.0),
+            rated(2, "few", 5.0),
             rated(1, "gone", 5.0),
+            rated(2, "gone", 5.0),
+            rated(3, "gone", 5.0),
         ],
     );
     let ids: Vec<&str> = loved.iter().map(|loved| loved.work_id.as_str()).collect();

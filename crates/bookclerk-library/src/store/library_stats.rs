@@ -63,7 +63,8 @@ pub struct SeriesShelf {
     pub known: u64,
 }
 
-/// What one patron thinks of one work.
+/// The stars one patron gave one work. They are the patron's own: a reader
+/// is told a mean of several, never one.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PatronRating {
     /// The patron (`users.id`).
@@ -72,8 +73,6 @@ pub struct PatronRating {
     pub work_id: String,
     /// Their overall rating, more than 0 and at most 5.
     pub rating: f64,
-    /// RFC 3339 time they gave it, when recorded.
-    pub rated_at: Option<String>,
 }
 
 /// A session somebody is listening in.
@@ -469,7 +468,6 @@ impl LibraryStore {
                     rating: row.rating_overall.filter(|rating| *rating <= 5.0)?,
                     user_id: row.user_id,
                     work_id: row.work_id,
-                    rated_at: row.ratings_changed_at,
                 })
             }));
         }

@@ -457,7 +457,7 @@ async fn sitting_edition(
         (status = 200, description = "The caller's listening.", body = MyStats),
         (status = 400, description = "The period or the zone does not exist.", body = ErrorMessage, example = json!({"error": "a period is week, month, year or all"})),
         (status = 401, description = "The session ended since the request was admitted.", body = ErrorMessage, example = json!({"error": "sign in again"})),
-        (status = 404, description = "The caller is the operator, who has no listening.", body = ErrorMessage, example = json!({"error": "only a patron has listening of their own"})),
+        (status = 403, description = "The caller is the operator, who has no listening.", body = ErrorMessage, example = json!({"error": "only a patron has listening of their own"})),
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]

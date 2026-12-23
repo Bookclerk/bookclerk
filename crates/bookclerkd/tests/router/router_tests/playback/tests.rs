@@ -12,6 +12,9 @@ use tower::ServiceExt;
 
 use super::*;
 
+/// The stats routes, which read what these routes record.
+mod stats;
+
 /// The operator token of these tests' daemon.
 const TOKEN: &str = "op-token-playback";
 
@@ -1659,7 +1662,7 @@ async fn patrons_see_each_others_place_until_one_of_them_hides() {
     assert_eq!(bad.status, StatusCode::BAD_REQUEST);
     assert_eq!(
         get(&world, "/api/sharing", None).await.json(),
-        json!({"places": {"library": true, "me": null}})
+        json!({"places": {"library": true, "me": null}, "stats": {"library": true, "me": null}})
     );
 
     // Sam hides: neither sees the other.
@@ -1686,7 +1689,7 @@ async fn patrons_see_each_others_place_until_one_of_them_hides() {
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
     assert_eq!(
         answer.json(),
-        json!({"places": {"library": true, "me": false}})
+        json!({"places": {"library": true, "me": false}, "stats": {"library": true, "me": true}})
     );
     let body = get(&world, &uri, Some(riley)).await.json();
     assert_eq!(body["patrons"], json!([]));
@@ -1712,14 +1715,14 @@ async fn patrons_see_each_others_place_until_one_of_them_hides() {
     assert_eq!(answer.status, StatusCode::FORBIDDEN);
     let answer = patch("/api/sharing/library", None, off).await;
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
-    assert_eq!(answer.json(), json!({"places": false}));
+    assert_eq!(answer.json(), json!({"places": false, "stats": true}));
     let body = get(&world, &uri, Some(riley)).await.json();
     assert_eq!(body["enabled"], false);
     assert_eq!(body["you"], Value::Null);
     assert_eq!(body["patrons"], json!([]));
     assert_eq!(
         get(&world, "/api/sharing", Some(riley)).await.json(),
-        json!({"places": {"library": false, "me": true}})
+        json!({"places": {"library": false, "me": true}, "stats": {"library": true, "me": true}})
     );
     patch("/api/sharing/library", None, json!({"places": true})).await;
 

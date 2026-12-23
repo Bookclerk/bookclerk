@@ -68,7 +68,7 @@ pub struct SharedGoalJson {
         (status = 200, description = "The settings after the change.", body = StatsSettingsJson),
         (status = 400, description = "The zone does not exist, or the goal is out of range.", body = ErrorMessage, example = json!({"error": "a goal is from 1 to 8784"})),
         (status = 401, description = "The session ended since the request was admitted.", body = ErrorMessage, example = json!({"error": "sign in again"})),
-        (status = 404, description = "The caller is the operator, who has no listening.", body = ErrorMessage, example = json!({"error": "only a patron has listening of their own"})),
+        (status = 403, description = "The caller is the operator, who has no listening.", body = ErrorMessage, example = json!({"error": "only a patron has listening of their own"})),
         (status = 415, description = "The request did not declare a JSON body.", body = String, content_type = "text/plain", example = json!("Expected request with `Content-Type: application/json`")),
         (status = 422, description = "The JSON does not fit the body.", body = String, content_type = "text/plain", example = json!("Failed to deserialize the JSON body into the target type: goal.kind: unknown variant `pages`, expected `books` or `hours` at line 1 column 23")),
         (status = 500, description = "The library could not be read or written.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),

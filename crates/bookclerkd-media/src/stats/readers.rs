@@ -10,6 +10,11 @@ use super::shelves::{added_rank, first_by, LISTED};
 /// How many books that wait for a first listener the page may offer.
 const WAITING: usize = 12;
 
+/// How many patrons must have rated a book before their mean is told: the
+/// stars a patron gives are their own, and a mean of one or two says what
+/// each gave.
+const LOVED_BY: u32 = 3;
+
 /// The mean rating from which patrons love a book.
 const LOVED_FROM: f64 = 4.0;
 
@@ -37,7 +42,8 @@ pub struct ReadersJson {
     played: usize,
     /// Up to 12 books none of them has, the newest first.
     pub(super) waiting: Vec<String>,
-    /// The books they rated highest, from 4 up.
+    /// The books they rated highest, from 4 up, of those at least three of
+    /// them rated.
     pub(super) loved: Vec<LovedJson>,
 }
 
@@ -88,7 +94,8 @@ pub(super) async fn readers(
     })
 }
 
-/// The works `ratings` put highest, of those rated 4 or more on the whole.
+/// The works `ratings` put highest, of those [`LOVED_BY`] patrons or more
+/// rated 4 or more on the whole.
 pub(super) fn loved(works: &[ShelfWork], ratings: &[PatronRating]) -> Vec<LovedJson> {
     let held: BTreeSet<&str> = works.iter().map(|work| work.work_id.as_str()).collect();
     let mut of: BTreeMap<&str, (f64, u32)> = BTreeMap::new();
@@ -101,6 +108,7 @@ pub(super) fn loved(works: &[ShelfWork], ratings: &[PatronRating]) -> Vec<LovedJ
     }
     let mut loved: Vec<LovedJson> = of
         .into_iter()
+        .filter(|(_, (_, count))| *count >= LOVED_BY)
         .map(|(work, (sum, count))| LovedJson {
             work_id: work.to_string(),
             rating: sum / f64::from(count),

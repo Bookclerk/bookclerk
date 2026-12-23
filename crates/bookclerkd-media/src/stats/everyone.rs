@@ -18,8 +18,8 @@ use bookclerk_control_plane::{patron_sharing, shared_listening_goal, PatronShari
 use bookclerk_library::{
     current_run, longest_run, longest_sitting, parse_stats_query, slot_start, EditionListening,
     FinishedWork, LibraryError, LibraryStore, LibraryWorkRow, ListeningSettings, PatronFace,
-    PatronRating, PatronShare, PlaybackProgress, PlayingNow, QueueWisher, SlotListening, StatsAsk,
-    StatsPeriod, StatsZone, WorkFacet, LISTENED_DAY_MS,
+    PatronShare, PlaybackProgress, PlayingNow, QueueWisher, SlotListening, StatsAsk, StatsPeriod,
+    StatsZone, WorkFacet, LISTENED_DAY_MS,
 };
 use bookclerkd_auth::profile;
 use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
@@ -129,8 +129,6 @@ pub enum ListenKind {
     Halfway,
     /// They finished it.
     Finished,
-    /// They rated it.
-    Rated,
 }
 
 /// One of the latest listens.
@@ -148,9 +146,6 @@ pub struct ListenEvent {
     /// When, to the quarter hour, or to the day for a book finished where
     /// the library did not see it (RFC 3339).
     at: DateTime<Utc>,
-    /// The rating they gave, up to 5; absent unless they rated it.
-    #[schema(example = 4.5)]
-    rating: Option<f64>,
 }
 
 /// What an award is for.
@@ -337,8 +332,6 @@ struct Readings {
     year: Vec<EditionListening>,
     /// Where they are in the books they played in the last 30 days.
     places: Vec<PlaybackProgress>,
-    /// Their ratings.
-    ratings: Vec<PatronRating>,
     /// Who is playing.
     playing: Vec<PlayingNow>,
     /// The work of each edition any of these name.
@@ -414,13 +407,12 @@ impl Readings {
                 patron.lately.push(heard);
             }
         }
-        let (finished, period, lately, year, places, ratings, playing) = tokio::try_join!(
+        let (finished, period, lately, year, places, playing) = tokio::try_join!(
             library.finished_works(ids),
             library.listening_by_edition(ids, period),
             library.listening_by_edition(ids, lately),
             library.listening_by_edition(ids, year),
             library.places_since(ids, since),
-            library.ratings_by(ids),
             library.playing_now(ids, now - OPEN_FOR, now - PLAYING_FOR),
         )?;
         let work_of = library
@@ -438,8 +430,7 @@ impl Readings {
             work_of
                 .values()
                 .cloned()
-                .chain(finished.iter().map(|book| book.work_id.clone()))
-                .chain(ratings.iter().map(|rating| rating.work_id.clone())),
+                .chain(finished.iter().map(|book| book.work_id.clone())),
             reader.scope.as_ref(),
         )
         .await?;
@@ -451,7 +442,6 @@ impl Readings {
             lately,
             year,
             places,
-            ratings,
             playing,
             work_of,
             works,
@@ -554,7 +544,6 @@ impl Readings {
                     kind: ListenKind::Started,
                     work_id: (*work).to_string(),
                     at: slot_start(*first),
-                    rating: None,
                 });
             }
         }
@@ -578,7 +567,6 @@ impl Readings {
                 kind: ListenKind::Finished,
                 work_id: book.work_id.clone(),
                 at: slot_start(at),
-                rating: None,
             });
         }
         for place in &self.places {
@@ -603,22 +591,6 @@ impl Readings {
                     kind: ListenKind::Halfway,
                     work_id: work.work_id.clone(),
                     at: place.updated_at,
-                    rating: None,
-                });
-            }
-        }
-        for rating in &self.ratings {
-            let at = rating
-                .rated_at
-                .as_deref()
-                .and_then(|at| DateTime::parse_from_rfc3339(at).ok());
-            if let Some(at) = at.filter(|_| self.works.contains_key(&rating.work_id)) {
-                events.push(ListenEvent {
-                    user_id: rating.user_id,
-                    kind: ListenKind::Rated,
-                    work_id: rating.work_id.clone(),
-                    at: at.with_timezone(&Utc),
-                    rating: Some(rating.rating),
                 });
             }
         }
@@ -804,7 +776,7 @@ async fn by_work(
         (status = 200, description = "The patrons' listening, or why there is none to show.", body = PatronStats),
         (status = 400, description = "The period or the zone does not exist.", body = ErrorMessage, example = json!({"error": "a period is week, month, year or all"})),
         (status = 401, description = "The session ended since the request was admitted.", body = ErrorMessage, example = json!({"error": "sign in again"})),
-        (status = 404, description = "The caller is the operator, who has no listening.", body = ErrorMessage, example = json!({"error": "only a patron has listening of their own"})),
+        (status = 403, description = "The caller is the operator, who has no listening.", body = ErrorMessage, example = json!({"error": "only a patron has listening of their own"})),
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
