@@ -10,6 +10,7 @@ import {
   MAX_BODY_BYTES,
   REQUEST_GAP_MS,
   passages,
+  person,
   readCapped,
   type ClientOptions,
   type Fetch,
@@ -352,4 +353,73 @@ test("the default sleep waits between requests", async () => {
   const started = Date.now();
   assert.deepEqual(await passages(options, ASK), { passages: [] });
   assert.ok(Date.now() - started >= REQUEST_GAP_MS - 50);
+});
+
+/** A `person` request for a narrator known only by name. */
+const NARRATOR = {
+  name: "Scott Brick",
+  roles: ["narrator" as const],
+  ids: [],
+  workIdentifiers: [],
+  languages: ["en"],
+};
+
+/** Routes a person found by name with an article and a picture. */
+function knownPerson(url: URL): Response {
+  if (url.hostname === "query.wikidata.org") return json(fixture("person_query.json"));
+  if (url.hostname === "www.wikidata.org") return json(fixture("person_entities.json"));
+  if (url.hostname === "commons.wikimedia.org") return json(fixture("picture.json"));
+  return json(fixture("introduction_en.json"));
+}
+
+test("person reads the introduction and the picture's credit", async () => {
+  const { options, seen, waits } = scripted(knownPerson);
+  assert.deepEqual(await person(options, NARRATOR), {
+    biographies: [
+      {
+        language: "en",
+        text: "Scott Brick is an American actor and narrator.\n\nHe has recorded hundreds of audiobooks.",
+        sourceName: "Wikipedia",
+        sourceUrl: "https://en.wikipedia.org/w/index.php?title=Scott+Brick&oldid=1300000001",
+        revision: "1300000001",
+        licence: "CC-BY-SA-4.0",
+      },
+    ],
+    pictures: [
+      {
+        imageUrl:
+          "https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Scott_Brick.jpg/960px-Scott_Brick.jpg",
+        sourceName: "Wikimedia Commons",
+        sourceUrl: "https://commons.wikimedia.org/wiki/File:Scott_Brick.jpg",
+        credit: "Ann & Ben",
+        licence: "CC BY-SA 4.0",
+      },
+    ],
+  });
+  assert.equal(seen.length, 4);
+  assert.equal(waits.length, 3);
+  const picture = new URL(seen[3]?.url ?? "");
+  assert.equal(picture.searchParams.get("titles"), "File:Scott Brick.jpg");
+});
+
+test("a person nobody can be sure of costs one request, an unasked one none", async () => {
+  const nobody = { biographies: [], pictures: [] };
+  const { options, seen } = scripted(() => json(JSON.stringify({ results: { bindings: [] } })));
+  assert.deepEqual(await person(options, NARRATOR), nobody);
+  assert.equal(seen.length, 1);
+  assert.deepEqual(await person(options, { ...NARRATOR, roles: ["author"] }), nobody);
+  assert.equal(seen.length, 1);
+});
+
+test("a person with a missing item, article or picture keeps what is there", async () => {
+  const gone = scripted((url) =>
+    url.hostname === "www.wikidata.org" ? new Response("", { status: 404 }) : knownPerson(url),
+  );
+  assert.deepEqual(await person(gone.options, NARRATOR), { biographies: [], pictures: [] });
+  const bare = scripted((url) =>
+    url.hostname.endsWith("wikipedia.org") || url.hostname.startsWith("commons")
+      ? json(fixture("article_missing.json"))
+      : knownPerson(url),
+  );
+  assert.deepEqual(await person(bare.options, NARRATOR), { biographies: [], pictures: [] });
 });
