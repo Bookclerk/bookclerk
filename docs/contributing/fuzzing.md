@@ -1466,7 +1466,8 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   keys and `v` the integer 1, and is `books` with `after` (a
   cursor string: empty, or up to 64 letters, digits and `-`) and no
   listing field, `copy.grant` with a well-formed `store`, `product_id`
-  and optional `marketplace` and no `after`, or `person.push` (a
+  and optional `marketplace`, at most 16 well-formed `languages` and no
+  `after`, or `person.push` (a
   `clerk` id of 1 to 64 letters, digits, `-` and `_` and at most 500
   `records`) or `person.pull` (a `clerk` id and an integer `cursor`). A library frame is refused when it is not one
   object, repeats a key, has another `v` or an unknown `type`, or carries

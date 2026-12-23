@@ -169,6 +169,18 @@ pub fn copy_languages_problem(languages: &[String]) -> Option<&'static str> {
     None
 }
 
+/// The languages of `kept` a `copy.grant` can carry
+/// ([`copy_languages_problem`]), in order: a code the frame would be refused
+/// for is left out rather than losing the whole request.
+#[must_use]
+pub fn copy_grant_languages(kept: &[String]) -> Vec<String> {
+    kept.iter()
+        .filter(|language| crate::frames::is_probe_language(language))
+        .take(MAX_COPY_LANGUAGES)
+        .cloned()
+        .collect()
+}
+
 /// The fields of a [`crate::Body::CopyGranted`], borrowed for
 /// [`copy_granted_problem`].
 #[derive(Debug, Clone, Copy)]
@@ -1205,6 +1217,14 @@ mod tests {
                 "{bad:?}"
             );
         }
+        assert_eq!(
+            copy_grant_languages(&["es".into(), "e s".into(), String::new(), "spa".into()]),
+            ["es", "spa"]
+        );
+        assert_eq!(
+            copy_grant_languages(&vec!["en".to_string(); MAX_COPY_LANGUAGES + 1]).len(),
+            MAX_COPY_LANGUAGES
+        );
         assert_eq!(
             copy_languages_problem(&vec!["en".to_string(); MAX_COPY_LANGUAGES + 1]),
             Some("too_many_languages")

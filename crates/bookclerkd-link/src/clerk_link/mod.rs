@@ -714,6 +714,7 @@ impl ClerkReader {
                             store: ask.store.clone(),
                             marketplace: ask.marketplace.clone(),
                             product_id: ask.product_id.clone(),
+                            languages: ask.languages.clone(),
                         },
                     )
                     .await?;

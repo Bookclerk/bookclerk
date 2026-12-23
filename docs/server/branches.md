@@ -1248,8 +1248,8 @@ used. The job log line
 A clerk takes copies the same way, for the person its library card
 belongs to. Its own acquire asks each library it holds an active card
 for, after any library it joined as a branch, by sending `copy.grant` on
-that card's clerk socket; a library whose socket isn't connected is
-skipped. The same-store rule and the fall-back to the store apply, and a
+that card's clerk socket, with the languages it keeps as above; a library
+whose socket isn't connected is skipped. The same-store rule and the fall-back to the store apply, and a
 taken book is recorded for that library too. The grant's token is not
 sealed (a clerk has no box key; the socket is the card's own connection,
 TLS except on loopback), and each download checks that the card is still

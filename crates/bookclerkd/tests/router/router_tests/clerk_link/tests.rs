@@ -1329,6 +1329,10 @@ async fn a_callback_without_consent_or_code_is_refused_and_old_sign_ins_are_drop
     assert_eq!(status, StatusCode::GONE, "{expired}");
 }
 
+/// The languages the clerk keeps; the last is no code a frame can carry.
+static KEPT: std::sync::LazyLock<Vec<String>> =
+    std::sync::LazyLock::new(|| vec!["es".into(), "pt-BR".into(), "not a code".into()]);
+
 /// The listing an acquire on the clerk asks with for `product_id`.
 fn listing(product_id: &str) -> bookclerk_acquire::LibraryCopyListing<'_> {
     bookclerk_acquire::LibraryCopyListing {
@@ -1337,7 +1341,7 @@ fn listing(product_id: &str) -> bookclerk_acquire::LibraryCopyListing<'_> {
         account_id: "riley-acct",
         marketplace: "us",
         product_id,
-        languages: &[],
+        languages: &KEPT,
     }
 }
 
@@ -1361,10 +1365,16 @@ async fn a_grant_is_answered_in_order_and_a_copy_of_another_edition_ends_the_ses
             heard(&mut socket).await,
             Some(ClerkFrame::Books { .. })
         ));
-        let Some(ClerkFrame::CopyGrant { product_id, .. }) = heard(&mut socket).await else {
+        let Some(ClerkFrame::CopyGrant {
+            product_id,
+            languages,
+            ..
+        }) = heard(&mut socket).await
+        else {
             panic!("an acquire asks for a copy");
         };
         assert_eq!(product_id, "B0GRANT001");
+        assert_eq!(languages, ["es", "pt-BR"]);
         say(
             &mut socket,
             LibraryFrame::BooksPage {

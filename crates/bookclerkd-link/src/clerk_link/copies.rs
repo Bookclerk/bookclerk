@@ -64,6 +64,9 @@ pub struct GrantAsk {
     pub(super) marketplace: String,
     /// The listing's product id.
     pub(super) product_id: String,
+    /// The languages this install keeps, best first; empty for the copy as
+    /// the library plays it.
+    pub(super) languages: Vec<String>,
     /// Where the answer goes: the copy, or `None` when the library did not
     /// grant one.
     pub(super) reply: oneshot::Sender<Option<ClerkCopy>>,
@@ -201,6 +204,7 @@ pub async fn ask_grant(
         store: listing.store.to_string(),
         marketplace: listing.marketplace.to_string(),
         product_id: listing.product_id.to_string(),
+        languages: bookclerk_node_proto::copy_grant_languages(listing.languages),
         reply,
     };
     // A reader with a full queue is busy; the title comes from its store.
