@@ -1005,6 +1005,48 @@ async fn ledger_hit_skips_install_and_still_reaches_healthy() {
     assert_eq!(observation(&world).await.status, DeploymentStatus::Healthy);
 }
 
+/// A failure holds the next spawn back only in the process that saw it: a
+/// restarted daemon tries again at once.
+#[tokio::test]
+async fn an_error_from_an_earlier_process_does_not_delay_the_next_start() {
+    let _guard = TEST_LOCK.lock().await;
+    let world = open_world(false).await;
+    let packages = packages(&world);
+    let pass = |probe: Arc<Probe>| {
+        let (world, packages) = (&world, &packages);
+        async move {
+            reconcile_local_deployments(
+                &world.store,
+                &world.config,
+                &world.node_id,
+                packages,
+                &*probe,
+            )
+            .await
+            .expect("reconcile");
+        }
+    };
+    let failing = Arc::new(Probe::new(world.files.clone(), true));
+    pass(Arc::clone(&failing)).await;
+    let mut failed = observation(&world).await;
+    assert_eq!(failed.status, DeploymentStatus::Error);
+
+    let probe = Arc::new(Probe::new(world.files.clone(), false));
+    pass(Arc::clone(&probe)).await;
+    assert!(
+        probe.spawns.lock().expect("spawns").is_empty(),
+        "this process waits out its own failure"
+    );
+
+    failed.incarnation = "an-earlier-process".into();
+    bookclerk_control_plane::upsert_observation(&world.store, &failed)
+        .await
+        .unwrap();
+    pass(Arc::clone(&probe)).await;
+    assert_eq!(probe.spawns.lock().expect("spawns").len(), 1);
+    assert_eq!(observation(&world).await.status, DeploymentStatus::Healthy);
+}
+
 #[tokio::test]
 async fn newer_config_revision_respawns_with_the_new_value() {
     let _guard = crate::PROCESS_DEK_TEST_LOCK.lock().await;

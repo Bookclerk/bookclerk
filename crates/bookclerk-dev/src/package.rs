@@ -224,7 +224,7 @@ pub fn package_hosts(root: &Path, out_dir: &Path, version: &str) -> Result<()> {
     Ok(())
 }
 
-/// Packages platform-only guests (sqlite / local) into artifacts.
+/// Packages platform guests (sqlite, local, embedder, media_download, metadata_files) into artifacts.
 ///
 /// # Arguments
 ///
