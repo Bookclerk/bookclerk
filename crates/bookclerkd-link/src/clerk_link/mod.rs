@@ -48,6 +48,7 @@ pub mod linked_feed;
 pub mod patrons;
 pub mod person;
 pub mod requests;
+pub mod stores;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, LazyLock};

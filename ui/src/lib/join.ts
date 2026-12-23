@@ -344,7 +344,7 @@ export class JoinApiError extends ApiError {
  *
  * @param path - API path.
  * @param init - Method and optional JSON body.
- * @returns The parsed body.
+ * @returns The parsed body; `undefined` for an answer without one (204).
  */
 export async function request<T>(
   path: string,
@@ -359,7 +359,7 @@ export async function request<T>(
     body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
   });
   if (!res.ok) throw await joinError(res);
-  return res.json() as Promise<T>;
+  return (res.status === 204 ? undefined : await res.json()) as T;
 }
 
 /**

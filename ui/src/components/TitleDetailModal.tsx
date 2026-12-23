@@ -46,7 +46,7 @@ import {
 import { titleDetailFromCatalog, titleDetailFromWork, type TitleDetail } from "@/lib/titleDetail";
 import { formatDate, formatDuration } from "@/lib/libraryFilters";
 import { StoreLogo } from "@/components/StoreLogo";
-import { TasteRadar } from "@/components/TasteRadar";
+import { TasteRadar, type OpenWork } from "@/components/TasteRadar";
 import { WisherAvatars } from "@/components/WisherAvatars";
 import { WorkStateEditor } from "@/components/WorkStateEditor";
 import { decodeHtmlEntities, parseGuidedReviewBody, prepareDescriptionHtml } from "@/lib/safeHtml";
@@ -280,6 +280,22 @@ const GENRE_FACET_NAMES: Record<GenreFacet, string> = {
 };
 
 /**
+ * Labels with each one kept once, case aside, in the order first written.
+ *
+ * @param labels - Labels as a store's line names them.
+ * @returns The first spelling of each label.
+ */
+function uniqueLabels(labels: string[]): string[] {
+  const seen = new Set<string>();
+  return labels.filter((label) => {
+    const key = label.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+/**
  * The genres row: the library work's vocabulary concepts with each source's
  * own labels behind "What the stores say", or the raw labels when the title
  * has no concepts (a store title not in the library). The stores' labels
@@ -317,7 +333,11 @@ function GenreTagsRow({
             onSearch={onSearch}
           />
         ))
-      : rawLabels.map((genre) => <GenreChip key={genre} label={genre} onSearch={onSearch} />);
+      : // A store's ladders repeat their upper rungs ("Science Fiction &
+        // Fantasy > Science Fiction" on each): each label is one chip.
+        uniqueLabels(rawLabels).map((genre) => (
+          <GenreChip key={genre.toLowerCase()} label={genre} onSearch={onSearch} />
+        ));
   if (chips.length === 0 && said.length === 0) return null;
   return (
     <MetaRow
@@ -374,12 +394,17 @@ function coversFor(detail: TitleDetail): string[] {
  * Merges the library's own record of a title into `detail`. The library
  * leads where it keeps its own normalized data (genres, language, cover,
  * the patron's state and acquire state), so a book shows the same in every
- * dialog; the store record fills the rest.
+ * dialog; the store record fills the rest, and the library fills what the
+ * store record lacks (authors, its kind), so a book opened from
+ * the radar with only its title shows what the library knows.
  */
 function mergeLibraryWork(detail: TitleDetail, work: TitleDetail): TitleDetail {
   return {
     ...detail,
     subtitle: detail.subtitle ?? work.subtitle,
+    // A book opened from the radar starts from its title and cover only.
+    authors: detail.authors ?? work.authors,
+    content_kind: detail.content_kind ?? work.content_kind,
     series: detail.series ?? work.series,
     series_index: detail.series_index ?? work.series_index,
     description: pickBetterDescription(detail.description, work.description),
@@ -626,12 +651,95 @@ function DescriptionBlock({
   );
 }
 
+/** Props of {@link TitleDetailModal}. */
+type TitleDetailModalProps = Parameters<typeof TitleDetailDialog>[0];
+
+/** A book opened from the taste radar's nearest books, over the dialog it was opened from. */
+interface OpenedBook {
+  /** Its title detail: the library's whole record once loaded, else its title and cover. */
+  detail: TitleDetail;
+  /** The library's record of it, so the dialog can play and acquire it. */
+  work: WorkDetail | null;
+}
+
+/** The books opened over one dialog, and which dialog that is. */
+interface OpenedStack {
+  /** {@link detailIdentityKey} of the dialog they were opened over. */
+  over: string;
+  /** The books, the one shown last. */
+  books: OpenedBook[];
+}
+
 /**
  * Rich title detail dialog (covers, meta links, wishlist/acquire, reviews).
  *
+ * A book opened from the taste radar's "Nearest of yours" takes the
+ * dialog's place once the library's record of it has loaded, so its
+ * authors and identifiers are there before the public lookup asks for
+ * it; closing it goes back to the book it was opened from. Only the
+ * latest choice opens: a book still loading when another is chosen, or
+ * when a dialog is closed, is dropped. A new title given to the dialog
+ * closes them all.
+ *
  * @param props - Detail model, busy flag, close/wishlist/acquire/search handlers.
  */
-export function TitleDetailModal({
+export function TitleDetailModal(props: TitleDetailModalProps) {
+  const over = detailIdentityKey(props.detail);
+  const [stack, setStack] = useState<OpenedStack>({ over, books: [] });
+  const opened = stack.over === over ? stack.books : [];
+  // The latest navigation: a load that finishes after another book was
+  // chosen, or after a dialog was closed, is dropped.
+  const navigation = useRef(0);
+  const open: OpenWork = (book) => {
+    navigation.current += 1;
+    const ticket = navigation.current;
+    const push = (next: OpenedBook) => {
+      if (ticket !== navigation.current) return;
+      setStack((s) => ({ over, books: [...(s.over === over ? s.books : []), next] }));
+    };
+    void fetchWork(book.work_id)
+      .then((work) =>
+        push({
+          detail: { ...titleDetailFromWork(work, workAcquireStatus(work)), held_work_id: work.id },
+          work,
+        }),
+      )
+      .catch(() =>
+        // Only its title and cover: the dialog tries the library again.
+        push({
+          detail: {
+            title: book.title,
+            cover_path: book.cover_path ?? null,
+            held_work_id: book.work_id,
+            showCommerce: false,
+          },
+          work: null,
+        }),
+      );
+  };
+  const top = opened[opened.length - 1];
+  if (!top) return <TitleDetailDialog {...props} onOpenWork={open} />;
+  return (
+    <TitleDetailDialog
+      key={`${opened.length}:${top.detail.work_id ?? top.detail.held_work_id ?? ""}`}
+      detail={top.detail}
+      libraryWork={top.work}
+      library={props.library}
+      onClose={() => {
+        navigation.current += 1;
+        setStack((s) => ({ over, books: s.books.slice(0, -1) }));
+      }}
+      onOpenWork={open}
+    />
+  );
+}
+
+/**
+ * The dialog {@link TitleDetailModal} shows.
+ *
+ * @param props - Detail model, busy flag, close/wishlist/acquire/search handlers.
+ */
+function TitleDetailDialog({
   detail: initial,
   busy = false,
   onClose,
@@ -642,7 +750,9 @@ export function TitleDetailModal({
   onMetaSearch,
   showAcquire = false,
   library,
+  libraryWork: loadedWork = null,
   extra,
+  onOpenWork,
 }: {
   detail: TitleDetail;
   busy?: boolean;
@@ -663,9 +773,13 @@ export function TitleDetailModal({
   library?: LibraryActions;
   /** Shown under the details, such as the library tag editor. */
   extra?: ReactNode;
+  /** Opens a book from the taste radar's nearest books in this dialog's place. */
+  onOpenWork?: OpenWork;
+  /** The library's record of the title, when the caller has already loaded it. */
+  libraryWork?: WorkDetail | null;
 }) {
   const [detail, setDetail] = useState(initial);
-  const [libraryWork, setLibraryWork] = useState<WorkDetail | null>(null);
+  const [libraryWork, setLibraryWork] = useState<WorkDetail | null>(loadedWork);
   const [libraryBusy, setLibraryBusy] = useState(false);
   const [libraryNote, setLibraryNote] = useState<string | null>(null);
   const [hints, setHints] = useState<PurchaseHint[]>(initial.purchase_hints ?? []);
@@ -1341,12 +1455,13 @@ export function TitleDetailModal({
               </dl>
               <TasteRadar
                 workId={detail.work_id}
-                wishWorkId={detail.wish_work_id}
+                knownWorkId={detail.wish_work_id ?? detail.held_work_id ?? detail.catalog_work_id}
                 title={detail.title}
                 authors={detail.authors}
                 series={detail.series}
                 genres={detail.categories}
                 description={detail.description}
+                onOpenWork={onOpenWork}
               />
               {extra}
               <BranchRequestButtons through={detail.available_through} />

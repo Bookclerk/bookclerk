@@ -31,6 +31,20 @@ pub struct KeptProfile {
     pub profile: SemanticProfile,
     /// The title of each work on an axis that has a vector in `matrix`.
     pub titles: HashMap<String, String>,
+    /// Every genre path each of those works carries
+    /// ([`bookclerk_discover::genre_paths`]): what a radar matches the
+    /// book's genres against.
+    pub genres: HashMap<String, Vec<String>>,
+    /// The narrowest genre path of each ladder of each of those works
+    /// ([`bookclerk_discover::narrowest_genres`]): the genres a taste
+    /// work is shared out by, read from its ladders as a book's are.
+    pub narrowest: HashMap<String, Vec<String>>,
+    /// How much of the taste each interest holds, in the profile's axis
+    /// order, with each work shared out over the interests as a radar
+    /// shares a book out: by how well it fits each and the genres it
+    /// shares with each. Worked out by the first radar that reads the
+    /// profile, and kept with it.
+    pub taste_parts: std::sync::OnceLock<Vec<f64>>,
 }
 
 impl KeptProfile {
