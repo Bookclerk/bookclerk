@@ -64,6 +64,15 @@ const MIN_SCORE: f64 = 0.05;
 /// for them; it takes three to make a shape.
 const BROAD_LEAST: usize = 3;
 
+/// The least share of a taste's weight (numerator, denominator) a broad
+/// group holds: one in twenty. A group lighter than that joins the group
+/// its interests are most like. Without it, an interest or two far from
+/// everything else (a handful of politics books in a library of
+/// fiction) made the split that holds together best: the outliers each a
+/// group, and every other interest one group, so a radar could no longer
+/// tell science fiction from mystery.
+const BROAD_MIN_SHARE: (f64, f64) = (1.0, 20.0);
+
 /// How many times the median recency weight ([`recency`]) a work must
 /// weigh to be looked at as the start of a new interest.
 const NEWER: f64 = 1.5;
@@ -250,6 +259,60 @@ fn kmeans(points: &[Vec<f32>], centres: Vec<Vec<f32>>) -> Vec<usize> {
         }
     }
     compact(&assigned)
+}
+
+/// One interest's works split in two by meaning: spherical k-means
+/// ([`kmeans`]) started from its heaviest work and the work least like
+/// that one.
+///
+/// # Arguments
+///
+/// * `vectors` - The works' vectors, any length but all one.
+/// * `weights` - Their weights, in the same order.
+///
+/// # Returns
+///
+/// 0 or 1 per work, or `None` when the works do not part in two.
+pub(crate) fn split_in_two(vectors: &[&[f32]], weights: &[f64]) -> Option<Vec<usize>> {
+    let plain: Vec<Vec<f32>> = vectors
+        .iter()
+        .map(|vector| unit(vector))
+        .collect::<Option<Vec<_>>>()?;
+    // What the works all share is taken out, as the grouping does for the
+    // whole taste: within one interest it is most of every vector.
+    let dims = plain.first().map_or(0, Vec::len);
+    let mut mean = vec![0.0_f32; dims];
+    for point in &plain {
+        for (into, x) in mean.iter_mut().zip(point) {
+            *into += x;
+        }
+    }
+    let count = f32::from(u16::try_from(plain.len()).unwrap_or(u16::MAX));
+    let points: Vec<Vec<f32>> = plain
+        .iter()
+        .map(|point| {
+            let rest: Vec<f32> = point
+                .iter()
+                .zip(&mean)
+                .map(|(x, sum)| x - sum / count)
+                .collect();
+            unit(&rest)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let first = (0..points.len()).max_by(|a, b| {
+        weights
+            .get(*a)
+            .unwrap_or(&0.0)
+            .total_cmp(weights.get(*b).unwrap_or(&0.0))
+            .then_with(|| b.cmp(a))
+    })?;
+    let second = (0..points.len()).filter(|at| *at != first).min_by(|a, b| {
+        dot(&points[first], &points[*a])
+            .total_cmp(&dot(&points[first], &points[*b]))
+            .then_with(|| a.cmp(b))
+    })?;
+    let assigned = kmeans(&points, vec![points[first].clone(), points[second].clone()]);
+    (groups_in(&assigned) == 2).then_some(assigned)
 }
 
 /// How well a split holds together, from -1 to 1: for each work, how much
@@ -652,20 +715,87 @@ fn sprout(points: &[Vec<f32>], assigned: &[usize], fresh: &[f64]) -> Vec<usize> 
     compact(&assigned)
 }
 
+/// `split` with each group lighter than [`BROAD_MIN_SHARE`] of the
+/// summed `weights` joined to the group its interests are most like on
+/// average (`likeness`), lightest first, until every group has the share
+/// or one group is left. Weights that sum to nothing fold nothing.
+fn fold_light(likeness: &[Vec<f64>], weights: &[f64], split: &[usize]) -> Vec<usize> {
+    let mut assigned = compact(split);
+    let total: f64 = weights.iter().sum();
+    if total <= 0.0 {
+        return assigned;
+    }
+    let least = total * BROAD_MIN_SHARE.0 / BROAD_MIN_SHARE.1;
+    loop {
+        let groups = groups_in(&assigned);
+        if groups < 2 {
+            break;
+        }
+        let mut mass = vec![0.0_f64; groups];
+        for (at, group) in assigned.iter().enumerate() {
+            mass[*group] += weights.get(at).copied().unwrap_or(0.0);
+        }
+        let Some(light) = (0..groups)
+            .filter(|group| mass[*group] < least)
+            .min_by(|a, b| mass[*a].total_cmp(&mass[*b]).then(a.cmp(b)))
+        else {
+            break;
+        };
+        let members = |group: usize| {
+            assigned
+                .iter()
+                .enumerate()
+                .filter(move |(_, g)| **g == group)
+                .map(|(at, _)| at)
+        };
+        let Some(into) = (0..groups)
+            .filter(|group| *group != light)
+            .map(|group| {
+                let mut sum = 0.0_f64;
+                let mut pairs = 0_u32;
+                for a in members(light) {
+                    for b in members(group) {
+                        sum += likeness[a][b];
+                        pairs += 1;
+                    }
+                }
+                (group, sum / f64::from(pairs.max(1)))
+            })
+            .max_by(|(a, alike_a), (b, alike_b)| alike_a.total_cmp(alike_b).then(b.cmp(a)))
+            .map(|(group, _)| group)
+        else {
+            break;
+        };
+        assigned = compact(
+            &assigned
+                .iter()
+                .map(|group| if *group == light { into } else { *group })
+                .collect::<Vec<_>>(),
+        );
+    }
+    assigned
+}
+
 /// Joins fine interests into broad groups: the merge step on where they
-/// point, the split of `BROAD_LEAST` (3) to [`MAX_TASTE_AXES`] groups that
-/// holds together best (the silhouette, an interest alone counting 0). Three interests or fewer are each a group.
+/// point, then, of its splits into up to [`MAX_TASTE_AXES`] groups with
+/// each group lighter than one in twenty of the weight folded into
+/// the group it is most like, the one of at least `BROAD_LEAST` (3)
+/// groups that holds together best (the silhouette, an interest alone
+/// counting 0). When no split keeps three groups of that weight, the
+/// splits are taken unfolded. Three interests or fewer are each a group.
 ///
 /// # Arguments
 ///
 /// * `centres` - Where each fine interest points, any length.
+/// * `masses` - How much each interest weighs, in the order of
+///   `centres`; an interest without one weighs nothing.
 ///
 /// # Returns
 ///
 /// A group number per interest, consecutive from 0 in the order of the
 /// interests: the group of the first interest is 0.
 #[must_use]
-pub fn broad_split(centres: &[Vec<f32>]) -> Vec<usize> {
+pub fn broad_split(centres: &[Vec<f32>], masses: &[f64]) -> Vec<usize> {
     let n = centres.len();
     if n <= BROAD_LEAST {
         return (0..n).collect();
@@ -684,25 +814,46 @@ pub fn broad_split(centres: &[Vec<f32>]) -> Vec<usize> {
         .iter()
         .map(|a| vectors.iter().map(|b| f64::from(dot(a, b))).collect())
         .collect();
+    let weights: Vec<f64> = usable
+        .iter()
+        .map(|at| {
+            masses
+                .get(*at)
+                .copied()
+                .filter(|m| m.is_finite())
+                .unwrap_or(0.0)
+                .max(0.0)
+        })
+        .collect();
     let chosen: Vec<usize> = if usable.len() <= BROAD_LEAST {
         (0..usable.len()).collect()
     } else {
-        splits(&likeness, MAX_TASTE_AXES.min(usable.len()))
-            .into_iter()
-            .map(|split| {
-                // The full silhouette: an interest alone in its group
-                // counts 0, so lone interests do not look tight.
-                let split = compact(&split);
-                let held = cohesion(&likeness, &crate::taste_axes::groups_of(&split));
-                (split, held)
-            })
-            .filter(|(split, _)| groups_in(split) >= BROAD_LEAST)
-            .max_by(|(a, held_a), (b, held_b)| {
-                held_a
-                    .total_cmp(held_b)
-                    .then(groups_in(b).cmp(&groups_in(a)))
-            })
-            .map_or_else(|| (0..usable.len()).collect(), |(split, _)| split)
+        let candidates = splits(&likeness, MAX_TASTE_AXES.min(usable.len()));
+        let best = |fold: bool| {
+            candidates
+                .iter()
+                .map(|split| {
+                    let split = if fold {
+                        fold_light(&likeness, &weights, split)
+                    } else {
+                        compact(split)
+                    };
+                    // The full silhouette: an interest alone in its group
+                    // counts 0, so lone interests do not look tight.
+                    let held = cohesion(&likeness, &crate::taste_axes::groups_of(&split));
+                    (split, held)
+                })
+                .filter(|(split, _)| groups_in(split) >= BROAD_LEAST)
+                .max_by(|(a, held_a), (b, held_b)| {
+                    held_a
+                        .total_cmp(held_b)
+                        .then(groups_in(b).cmp(&groups_in(a)))
+                })
+                .map(|(split, _)| split)
+        };
+        best(true)
+            .or_else(|| best(false))
+            .unwrap_or_else(|| (0..usable.len()).collect())
     };
     let mut assigned = vec![usize::MAX; n];
     for (position, at) in usable.iter().enumerate() {
@@ -946,7 +1097,7 @@ mod tests {
         let centres: Vec<Vec<f32>> = (0..6)
             .map(|at| toward(8, at / 2, 3 + at % 2, 0.2))
             .collect();
-        let split = broad_split(&centres);
+        let split = broad_split(&centres, &[1.0; 6]);
         assert_eq!(split.len(), 6);
         assert_eq!(split[0], 0);
         assert_eq!(split[0], split[1]);
@@ -954,12 +1105,12 @@ mod tests {
         assert_eq!(split[4], split[5]);
         assert_eq!(groups_in(&split), 3);
         // Three or fewer are each a group.
-        assert_eq!(broad_split(&centres[..3]), vec![0, 1, 2]);
-        assert!(broad_split(&[]).is_empty());
+        assert_eq!(broad_split(&centres[..3], &[1.0; 3]), vec![0, 1, 2]);
+        assert!(broad_split(&[], &[]).is_empty());
         // One without a direction is a group of its own.
         let mut with_empty = centres.clone();
         with_empty.push(vec![0.0; 8]);
-        let split = broad_split(&with_empty);
+        let split = broad_split(&with_empty, &[1.0; 7]);
         assert_eq!(split.len(), 7);
         assert_eq!(
             split.iter().filter(|g| **g == split[6]).count(),
@@ -968,10 +1119,71 @@ mod tests {
         );
     }
 
+    /// Two light interests far from everything else no longer make two
+    /// of the three groups while the heavy interests share the third: they
+    /// join the group they are most like, and the heavy interests split
+    /// by kind.
+    #[test]
+    fn light_outlying_interests_do_not_take_a_group_each() {
+        // Three kinds of four heavy interests each, close within a kind,
+        // and two light interests pointing elsewhere.
+        let mut centres: Vec<Vec<f32>> = (0..12)
+            .map(|at| {
+                let mut vector = toward(20, 0, 1 + at / 4, 0.35);
+                vector[5 + at] += 0.25;
+                vector
+            })
+            .collect();
+        centres.push(toward(20, 18, 1, 0.1));
+        centres.push(toward(20, 19, 1, 0.1));
+        let mut masses = vec![30.0; 12];
+        masses.extend([3.0, 2.0]);
+        // Unweighted, the two outliers take two groups and every heavy
+        // interest shares the third.
+        let unweighted = broad_split(&centres, &[]);
+        assert_eq!(groups_in(&unweighted), 3, "{unweighted:?}");
+        assert!(unweighted[..12].iter().all(|g| *g == unweighted[0]));
+        let split = broad_split(&centres, &masses);
+        assert!(groups_in(&split) >= BROAD_LEAST, "{split:?}");
+        for kind in 0..3 {
+            let first = split[kind * 4];
+            assert!(
+                split[kind * 4..kind * 4 + 4].iter().all(|g| *g == first),
+                "{split:?}"
+            );
+        }
+        assert_ne!(split[0], split[4], "{split:?}");
+        assert_ne!(split[4], split[8], "{split:?}");
+        assert_ne!(split[0], split[8], "{split:?}");
+        // The outliers sit in heavy groups.
+        assert!(split[12] < 3 && split[13] < 3, "{split:?}");
+    }
+
+    #[test]
+    fn a_light_group_joins_the_group_it_is_most_like() {
+        let likeness = vec![
+            vec![1.0, 0.9, 0.1, 0.5],
+            vec![0.9, 1.0, 0.1, 0.5],
+            vec![0.1, 0.1, 1.0, 0.2],
+            vec![0.5, 0.5, 0.2, 1.0],
+        ];
+        // Groups {0,1}, {2}, {3}; group {3} is light and nearer {0,1}.
+        let folded = fold_light(&likeness, &[10.0, 10.0, 10.0, 0.5], &[0, 0, 1, 2]);
+        assert_eq!(folded, vec![0, 0, 1, 0]);
+        // No weight folds nothing.
+        assert_eq!(
+            fold_light(&likeness, &[0.0; 4], &[0, 0, 1, 2]),
+            vec![0, 0, 1, 2]
+        );
+        // Every group light still leaves one.
+        let all = fold_light(&likeness, &[1.0, 1.0, 1.0, 100.0], &[0, 1, 2, 3]);
+        assert_eq!(groups_in(&all), 1, "{all:?}");
+    }
+
     #[test]
     fn no_more_broad_groups_than_a_radar_draws() {
         let centres: Vec<Vec<f32>> = (0..12).map(|at| toward(16, at, 15, 0.0)).collect();
-        let split = broad_split(&centres);
+        let split = broad_split(&centres, &[1.0; 12]);
         assert!(groups_in(&split) >= BROAD_LEAST);
         assert!(groups_in(&split) <= MAX_TASTE_AXES);
     }

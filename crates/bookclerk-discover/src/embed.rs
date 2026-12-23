@@ -572,6 +572,83 @@ impl WishText {
     }
 }
 
+/// Whether `text` holds something other than white space.
+fn filled(text: Option<&str>) -> bool {
+    text.is_some_and(|text| !text.trim().is_empty())
+}
+
+/// Adds, for each of `works` with no synopsis of its own or from its wish,
+/// what its pooled store listings say: the first synopsis among them in
+/// listing id order, with their categories and series where neither the
+/// work nor its wish names any.
+///
+/// A work the catalog adds from a store's series or author shelf is kept
+/// with a title and credits only, while the listing it came from has the
+/// store's whole synopsis; without it such a work is embedded from its
+/// title and lands far from books of its kind. What names the taste's
+/// interests and reads their genres (`AxisBook::of_wished`) reads the
+/// same filled text, so such a work is placed and named as it is embedded.
+///
+/// # Arguments
+///
+/// * `library` - The library the listings are read from.
+/// * `works` - The works being embedded.
+/// * `wished` - What wishes know of them, by work id; filled in place.
+///
+/// # Errors
+///
+/// Returns the database error.
+pub async fn fill_from_listings(
+    library: &LibraryStore,
+    works: &[WorkRecord],
+    wished: &mut HashMap<String, WishText>,
+) -> bookclerk_library::Result<()> {
+    let missing: Vec<String> = works
+        .iter()
+        .filter(|work| {
+            !filled(work.description.as_deref())
+                && !filled(
+                    wished
+                        .get(&work.id)
+                        .and_then(|wish| wish.description.as_deref()),
+                )
+        })
+        .map(|work| work.id.clone())
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let of_works = library.pool_listings_of_works(&missing).await?;
+    let listing_ids: Vec<String> = of_works.values().flatten().cloned().collect();
+    if listing_ids.is_empty() {
+        return Ok(());
+    }
+    let listings: HashMap<String, bookclerk_library::CatalogListingRecord> = library
+        .catalog_listings(&listing_ids)
+        .await?
+        .into_iter()
+        .map(|listing| (listing.id.clone(), listing))
+        .collect();
+    for (work_id, ids) in of_works {
+        let Some(listing) = ids
+            .iter()
+            .filter_map(|id| listings.get(id))
+            .find(|listing| filled(listing.detail.description.as_deref()))
+        else {
+            continue;
+        };
+        let text = wished.entry(work_id).or_default();
+        text.description.clone_from(&listing.detail.description);
+        if !filled(text.genres.as_deref()) {
+            text.genres.clone_from(&listing.categories);
+        }
+        if !filled(text.series.as_deref()) {
+            text.series.clone_from(&listing.detail.series);
+        }
+    }
+    Ok(())
+}
+
 /// The text embedded for a work: the work's own fields and, for each the
 /// work lacks, what an open wish for it knows.
 ///
@@ -913,12 +990,15 @@ pub async fn embed_dirty_works_from(
         let ids: Vec<String> = works.iter().map(|work| work.id.clone()).collect();
         // Include what an open wish knows about these works without loading
         // wishes for other pages every time the job resumes.
-        let wished: HashMap<String, WishText> = library
+        let mut wished: HashMap<String, WishText> = library
             .request_queue_for_works(&ids)
             .await?
             .iter()
             .map(|entry| (entry.work_id.clone(), WishText::of(entry)))
             .collect();
+        // A work the catalog added from a store's shelf carries no synopsis
+        // of its own; its store listing's is read instead.
+        fill_from_listings(library, &works, &mut wished).await?;
         let stored = library
             .vector_text_hashes(VECTOR_KIND_WORK, &space, &ids)
             .await?;
@@ -1567,6 +1647,59 @@ mod tests {
             EMBED_TEXT_FORMAT - 1,
             text_hash(&text)
         )));
+    }
+
+    #[tokio::test]
+    async fn a_catalog_work_is_embedded_from_its_listing_synopsis() {
+        let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
+            .await
+            .unwrap();
+        let hit = bookclerk_source::CatalogHit {
+            product_id: "B0CASTLE01".into(),
+            title: "The Man in the High Castle".into(),
+            description: Some("The Axis powers won the Second World War.".into()),
+            categories: Some("Alternate History".into()),
+            work_kind: bookclerk_source::records::WorkKind::Book,
+            expression_kind: bookclerk_source::records::ExpressionKind::Narration,
+            media_kind: bookclerk_source::records::MediaKind::Audio,
+            ..bookclerk_source::CatalogHit::default()
+        };
+        let listing = crate::pool::catalog_listing("audible", "us", &hit, chrono::Utc::now());
+        let id = store
+            .record_catalog_listings(&[listing])
+            .await
+            .unwrap()
+            .ids
+            .remove(0)
+            .unwrap();
+        let work_id = store.work_of_listing(&id).await.unwrap().unwrap();
+        let work = store.get_work(&work_id).await.unwrap().unwrap();
+        assert!(!filled(work.description.as_deref()));
+        let mut embedder = HashEmbedder::new(64);
+        let space = embedder.space().clone();
+        embed_dirty_works(&store, &mut embedder, None)
+            .await
+            .unwrap();
+        let stamp = store
+            .vector_text_hashes(VECTOR_KIND_WORK, &space, std::slice::from_ref(&work_id))
+            .await
+            .unwrap()
+            .remove(&work_id)
+            .unwrap();
+        let mut wished = HashMap::new();
+        fill_from_listings(&store, std::slice::from_ref(&work), &mut wished)
+            .await
+            .unwrap();
+        let listed = wished.get(&work_id).unwrap();
+        assert_eq!(
+            listed.description.as_deref(),
+            Some("The Axis powers won the Second World War.")
+        );
+        // Embedded from the synopsis, not the title alone.
+        let text = text_for_wished_work(&work, Some(listed));
+        assert!(text.contains("The Axis powers won"), "{text}");
+        assert_eq!(stamp, work_text_stamp(&text));
+        assert_ne!(stamp, work_text_stamp(&text_for_work(&work)));
     }
 
     #[test]
