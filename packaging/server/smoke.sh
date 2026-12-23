@@ -62,6 +62,14 @@ bookclerk --bookclerk-files "$other" library accounts
 [[ -O "$other/library.db" ]] || fail "--bookclerk-files did not work as the caller"
 rm -rf "$other"
 
+# Naming the service's own library still works as its user, so root leaves no
+# file there that the service can't read.
+sudo sh -c "umask 077
+  BOOKCLERK_FILES_DIR=/var/lib/bookclerk bookclerk config set library.auto_acquire false
+  bookclerk --bookclerk-files /var/lib/bookclerk/ config set library.auto_acquire false"
+owner=$(sudo stat -c %U /var/lib/bookclerk/config.toml)
+[[ "$owner" == bookclerk ]] || fail "config.toml belongs to $owner"
+
 key=$(sudo sha256sum /var/lib/bookclerk/master.key)
 sudo apt-get install -y --reinstall "$package"
 healthy "reinstall"

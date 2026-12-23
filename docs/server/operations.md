@@ -467,7 +467,8 @@ The server answers on this computer only. To reach it from others, see
   `sudo BOOKCLERK_AUTH_PASSWORD_FILE=<file> bookclerk <command>`.
 - To work on another library with the same command, name it with
   `BOOKCLERK_FILES_DIR` or `--bookclerk-files`. The command then runs as you,
-  without `sudo`.
+  without `sudo`. Naming `/var/lib/bookclerk` itself still runs it as the
+  `bookclerk` user, so the service can read what it writes.
 - To change the service, use `sudo systemctl edit bookclerkd`. Your changes
   survive upgrades.
 

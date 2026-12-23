@@ -3,23 +3,44 @@
 # service's library, whose files belong to the `bookclerk` user, so root's
 # commands run as that user. A caller who names another library, with
 # BOOKCLERK_FILES_DIR, BOOKCLERK_CONFIG or the matching options, works on that
-# one instead, as themselves.
+# one instead, as themselves. Naming the service's own library changes nothing:
+# root's files in it would lock the service out.
 set -eu
 
 program=/usr/lib/bookclerk/bookclerk
+library=/var/lib/bookclerk
 credentials=/run/credentials/bookclerkd.service
 
-if [ -n "${BOOKCLERK_FILES_DIR:-}" ] || [ -n "${BOOKCLERK_CONFIG:-}" ]; then
-  exec "$program" "$@"
-fi
+# Which library the caller named: "" (none), "other" or "service". One path in
+# the service's library is enough for "service".
+named=
+
+# name <path>: notes a path the caller chose.
+name() {
+  case "$(realpath -m -- "$1" 2>/dev/null || printf '%s' "$1")" in
+    "$library" | "$library"/*) named=service ;;
+    *) [ "$named" = service ] || named=other ;;
+  esac
+}
+
+if [ -n "${BOOKCLERK_FILES_DIR:-}" ]; then name "$BOOKCLERK_FILES_DIR"; fi
+if [ -n "${BOOKCLERK_CONFIG:-}" ]; then name "$BOOKCLERK_CONFIG"; fi
+value_next=
 for argument in "$@"; do
+  if [ -n "$value_next" ]; then
+    name "$argument"
+    value_next=
+    continue
+  fi
   case "$argument" in
     --) break ;;
-    --bookclerk-files | --bookclerk-files=* | --bookclerkFiles | --bookclerkFiles=* | --config | --config=*)
-      exec "$program" "$@"
-      ;;
+    --bookclerk-files | --bookclerkFiles | --config) value_next=yes ;;
+    --bookclerk-files=* | --bookclerkFiles=* | --config=*) name "${argument#*=}" ;;
   esac
 done
+if [ "$named" = other ]; then
+  exec "$program" "$@"
+fi
 
 case $(id -un) in
   root | bookclerk) ;;
@@ -33,7 +54,7 @@ case $(id -un) in
     ;;
 esac
 
-export BOOKCLERK_FILES_DIR=/var/lib/bookclerk
+export BOOKCLERK_FILES_DIR="${BOOKCLERK_FILES_DIR:-$library}"
 # The unit's credentials, such as the auth password that opens the library's
 # key. systemd keeps them here while the service runs, for its user only.
 if [ -z "${CREDENTIALS_DIRECTORY:-}" ] && [ -d "$credentials" ]; then
@@ -42,5 +63,5 @@ fi
 if [ "$(id -un)" = bookclerk ]; then
   exec "$program" "$@"
 fi
-export HOME=/var/lib/bookclerk
+export HOME="$library"
 exec runuser -u bookclerk -- "$program" "$@"

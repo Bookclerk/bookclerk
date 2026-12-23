@@ -419,7 +419,7 @@ mod tests {
         let command = fs::read_to_string(root.join("packaging/server/bookclerk.sh")).unwrap();
         assert!(command.contains(&format!("program=/{INSTALL_DIR}/bookclerk\n")));
         assert!(unit.contains("Environment=BOOKCLERK_FILES_DIR=/var/lib/bookclerk\n"));
-        assert!(command.contains("export BOOKCLERK_FILES_DIR=/var/lib/bookclerk\n"));
+        assert!(command.contains("\nlibrary=/var/lib/bookclerk\n"));
     }
 
     #[test]
