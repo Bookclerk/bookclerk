@@ -1384,6 +1384,29 @@ class OsvRemediationWorkflowTest(unittest.TestCase):
         )
 
 
+class DependabotAutoMergeTest(unittest.TestCase):
+    """`dependabot-auto-merge.yml` arms every Dependabot PR, whatever its commit message holds."""
+
+    def setUp(self) -> None:
+        path = REPO / ".github" / "workflows" / "dependabot-auto-merge.yml"
+        self.job = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]["enable-auto-merge"]
+
+    def test_only_dependabots_own_pushes_are_armed(self) -> None:
+        self.assertIn("github.actor == 'dependabot[bot]'", self.job["if"])
+        self.assertIn("github.event.pull_request.user.login == 'dependabot[bot]'", self.job["if"])
+
+    def test_no_step_depends_on_the_commit_metadata(self) -> None:
+        # GitHub truncates a long commit message, and the metadata is at its end.
+        uses = [s["uses"].split("@")[0] for s in self.job["steps"] if "uses" in s]
+        self.assertEqual(uses, ["actions/create-github-app-token"])
+
+    def test_approval_and_auto_merge_name_the_commit(self) -> None:
+        step = self.job["steps"][-1]
+        self.assertEqual(step["if"], "steps.hold.outputs.held != 'true'")
+        self.assertIn('commit_id="$HEAD_SHA"', step["run"])
+        self.assertIn('--match-head-commit "$HEAD_SHA"', step["run"])
+
+
 class DependabotNotifierBundleTest(unittest.TestCase):
     """`dependabot-notifier-bundle.yml` keeps package code away from the App token."""
 

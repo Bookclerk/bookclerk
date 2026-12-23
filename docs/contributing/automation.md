@@ -9,11 +9,9 @@ planner, its jobs and `CI Gate` are in [Continuous integration](ci.md).
 
 ## Dependabot auto-merge
 
-`.github/workflows/dependabot-auto-merge.yml` runs
-[`fastify/github-action-merge-dependabot`](https://github.com/fastify/github-action-merge-dependabot)
-when a Dependabot pull request opens or updates. It approves the pull
-request and turns on GitHub auto-merge (squash) **for that pull request
-only**.
+`.github/workflows/dependabot-auto-merge.yml` runs when a Dependabot pull
+request opens or updates. It approves the pull request and turns on GitHub
+auto-merge (squash) **for that pull request only**.
 
 GitHub then merges it, or adds it to the merge queue when one is required,
 once `CI Gate` and `PR scan / osv-scan` pass. Failing pull requests stay
@@ -33,7 +31,7 @@ per-pull-request "Enable auto-merge" button and API available. It never
 merges a pull request on its own, so human pull requests merge exactly as
 before unless someone opts one in.
 
-The action must run while checks are still pending, because GitHub rejects
+The workflow must run while checks are still pending, because GitHub rejects
 enabling auto-merge on a pull request that is already mergeable. To retry a
 Dependabot pull request (for example, after adding the secrets), comment
 `@dependabot rebase`.
@@ -164,14 +162,14 @@ pull request, so the modules drift check passes and auto-merge can land it.
 - If the build fails, or changes more than `modules/index.js`, the workflow
   fails and commits nothing. Fix the update by hand on the pull request.
 
-### Policy knobs
+### Which updates merge
 
-The knobs live in the workflow's `with:` block:
-
-- **`target: any`** merges every update type. Tighten it to `minor` or
-  `patch` to leave larger bumps for manual review.
-- **`exclude: 'crate-a,crate-b'`** skips auto-merge for pull requests
-  touching those packages.
+Every update type merges, and the workflow never reads which packages a pull
+request updates. Dependabot puts that list at the end of its commit message,
+and GitHub cuts a commit message at 65,535 characters. A group that spans
+many directories can lose the list, and an action that depends on it then
+fails without turning auto-merge on (#2048). To leave an update for a
+person, use the `hold` label, or an `ignore` rule in `.github/dependabot.yml`.
 
 ### Setup
 
