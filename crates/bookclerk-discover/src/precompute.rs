@@ -7629,6 +7629,7 @@ mod tests {
                     &[],
                     "system",
                     bookclerk_library::TasteChart::Treemap,
+                    bookclerk_library::LibraryLayout::Shelves,
                 )
                 .await
                 .unwrap();

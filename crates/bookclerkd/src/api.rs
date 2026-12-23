@@ -8013,6 +8013,8 @@ struct PreferencesResponse {
     theme: String,
     /// The chart My Taste draws the taste as.
     taste_chart: bookclerk_library::TasteChart,
+    /// How the Library shows its titles.
+    library_layout: bookclerk_library::LibraryLayout,
 }
 
 use bookclerk_library::PatchPreferencesBody;
@@ -8125,6 +8127,7 @@ async fn patch_preferences(
         .map(bookclerk_library::normalize_theme)
         .unwrap_or_else(|| bookclerk_library::normalize_theme(&current.theme));
     let taste_chart = body.taste_chart.unwrap_or(current.taste_chart);
+    let library_layout = body.library_layout.unwrap_or(current.library_layout);
 
     let saved = timeout(
         PREFERENCES_TIMEOUT,
@@ -8139,6 +8142,7 @@ async fn patch_preferences(
             &discover_excluded_sources,
             &theme,
             taste_chart,
+            library_layout,
         ),
     )
     .await
@@ -8164,6 +8168,7 @@ fn preferences_response(prefs: &bookclerk_library::UserPreferences) -> Preferenc
         discover_excluded_sources: prefs.discover_excluded_sources.clone(),
         theme: bookclerk_library::normalize_theme(&prefs.theme),
         taste_chart: prefs.taste_chart,
+        library_layout: prefs.library_layout,
     }
 }
 

@@ -33,9 +33,9 @@ use crate::entities::{
 use crate::error::{LibraryError, Result};
 use crate::models::{
     user_prefs_key, AccountRecord, AcquireStatus, AcquireStatusCounts, GlobalQueueEntry,
-    ListeningProgressRecord, OidcClientRecord, PortalIdentity, QueueWisher, RequestStatus,
-    StoredPasskey, TasteChart, TitleRequestRecord, TitleRequestSourceRecord, UserPreferences,
-    UserRecord, UserRole, UserStatus,
+    LibraryLayout, ListeningProgressRecord, OidcClientRecord, PortalIdentity, QueueWisher,
+    RequestStatus, StoredPasskey, TasteChart, TitleRequestRecord, TitleRequestSourceRecord,
+    UserPreferences, UserRecord, UserRole, UserStatus,
 };
 use crate::store_support::{batch, Bump, LiveTopic};
 use crate::wishlist_merge::apply_merged_sources;
@@ -6780,6 +6780,7 @@ impl LibraryStore {
         discover_excluded_sources: &[String],
         theme: &str,
         taste_chart: TasteChart,
+        library_layout: LibraryLayout,
     ) -> Result<UserPreferences> {
         let now = now_str();
         let shelves_json =
@@ -6801,7 +6802,8 @@ impl LibraryStore {
             batch::exec(
                 "UPDATE user_preferences SET default_view = ?, disabled_shelves_json = ?, \
                  discover_sort = ?, discover_sort_dir = ?, discover_excluded_sources_json = ?, \
-                 theme = ?, taste_chart = ?, updated_at = ? WHERE subject_key = ?",
+                 theme = ?, taste_chart = ?, library_layout = ?, updated_at = ? \
+                 WHERE subject_key = ?",
                 vec![
                     batch::text(default_view),
                     batch::text(&shelves_json),
@@ -6810,6 +6812,7 @@ impl LibraryStore {
                     batch::text(&excluded_json),
                     batch::text(&appearance),
                     batch::text(taste_chart.as_str()),
+                    batch::text(library_layout.as_str()),
                     batch::text(&now),
                     batch::text(subject_key),
                 ],
@@ -7658,6 +7661,7 @@ fn map_user_preferences(m: user_preferences::Model) -> UserPreferences {
         discover_excluded_sources,
         theme: crate::normalize_theme(&m.theme),
         taste_chart: TasteChart::from_stored(&m.taste_chart),
+        library_layout: LibraryLayout::from_stored(&m.library_layout),
         updated_at: parse_dt(&m.updated_at),
     }
 }
@@ -8037,6 +8041,8 @@ test_visible_mod! {
     mod plugin_databases;
     mod plugin_kv;
     mod preferences_request;
+    mod work_row_extras;
+    mod works_filters_request;
     mod recording_tracks;
     mod recovery_codes;
     mod recovery_requests;
@@ -8155,6 +8161,11 @@ pub use vectors::{
 pub use work_passages::{
     passage_backoff, PassageWork, StoredPassage, WorkPassageOutcome, PASSAGE_BASE_BACKOFF,
     PASSAGE_MAX_BACKOFF, PASSAGE_REFRESH,
+};
+pub use work_row_extras::{WorkListening, WorkRowNames};
+pub use works_filters_request::{
+    parse_works_filters, ListeningStage, WorksFilters, MAX_WORKS_FILTER_VALUES,
+    MAX_WORKS_FILTER_VALUE_BYTES,
 };
 
 mod lock_retry;

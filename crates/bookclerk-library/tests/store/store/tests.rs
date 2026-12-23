@@ -1341,6 +1341,7 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
     assert_eq!(defaults.default_view, "discover");
     assert_eq!(defaults.theme, "system");
     assert_eq!(defaults.taste_chart, TasteChart::Treemap);
+    assert_eq!(defaults.library_layout, LibraryLayout::Shelves);
     assert!(defaults.disabled_shelves.is_empty());
     assert!(store
         .get_user_preferences(OPERATOR_PREFS_KEY)
@@ -1360,6 +1361,7 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
             &["chirp".into()],
             "dark",
             TasteChart::Sunburst,
+            LibraryLayout::List,
         )
         .await
         .unwrap();
@@ -1385,6 +1387,7 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
                 &["chirp".into()],
                 "dark",
                 TasteChart::Sunburst,
+                LibraryLayout::List,
             )
             .await
             .unwrap();
@@ -1393,6 +1396,7 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
     assert_eq!(saved.discover_excluded_sources, vec!["chirp"]);
     assert_eq!(saved.theme, "dark");
     assert_eq!(saved.taste_chart, TasteChart::Sunburst);
+    assert_eq!(saved.library_layout, LibraryLayout::List);
 
     let again = store
         .get_user_preferences(OPERATOR_PREFS_KEY)
@@ -1403,6 +1407,7 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
     assert_eq!(again.disabled_shelves.len(), 2);
     assert_eq!(again.discover_excluded_sources, vec!["chirp"]);
     assert_eq!(again.taste_chart, TasteChart::Sunburst);
+    assert_eq!(again.library_layout, LibraryLayout::List);
 
     let identity = store
         .upsert_portal_identity("audiobookshelf", "usr_prefs", Some("alice"))
@@ -1421,6 +1426,7 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
             &[],
             "system",
             TasteChart::Bubbles,
+            LibraryLayout::Covers,
         )
         .await
         .unwrap();
@@ -1429,6 +1435,7 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
     assert_eq!(portal.disabled_shelves, vec!["narrator"]);
     assert_eq!(portal.theme, "system");
     assert_eq!(portal.taste_chart, TasteChart::Bubbles);
+    assert_eq!(portal.library_layout, LibraryLayout::Covers);
     assert!(portal.discover_language.is_none());
     assert!(portal.discover_excluded_sources.is_empty());
 

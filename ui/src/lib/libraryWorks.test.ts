@@ -1,13 +1,21 @@
 import { describe, expect, it } from "vitest";
-import type { FacetValuesPage, WorkFacet, WorkSummary, WorksPage, WorksQuery } from "@/lib/api";
+import {
+  MAX_WORKS_FILTER_VALUES,
+  type FacetValuesPage,
+  type WorkFacet,
+  type WorkSummary,
+  type WorksPage,
+  type WorksQuery,
+} from "@/lib/api";
 import {
   MAX_WORKS_PAGE,
-  NO_SERIES,
-  facetOptionGroups,
-  facetQuery,
+  filterCount,
   genreMenu,
+  isPersonalFilter,
   metaSearchQuery,
   readFacetValues,
+  toggleFilter,
+  withFilter,
   readWorks,
   patchWorks,
 } from "@/lib/libraryWorks";
@@ -286,29 +294,62 @@ describe("readFacetValues", () => {
     }, "genre");
     expect(asked).toEqual([undefined, "c1"]);
     expect(values).toEqual([
-      { value: "Fantasy", label: "Fantasy (2)" },
-      { value: "Science Fiction", label: "Science Fiction (5)" },
+      { value: "Fantasy", label: "Fantasy", works: 2 },
+      { value: "Science Fiction", label: "Science Fiction", works: 5 },
+    ]);
+  });
+
+  it("lists every acquire state, counting the ones no work has as none", async () => {
+    const options = await readFacetValues(
+      async () => ({ values: [{ value: "acquired", works: 4 }], next_cursor: null }),
+      "status",
+    );
+    expect(options.map((o) => [o.value, o.works])).toEqual([
+      ["not_acquired", 0],
+      ["queued", 0],
+      ["downloading", 0],
+      ["acquired", 4],
+      ["error", 0],
     ]);
   });
 
   it("offers no series first and fixed progress choices", async () => {
     const empty = async () => ({ values: [], next_cursor: null });
-    expect(await readFacetValues(empty, "series")).toEqual([
-      { value: NO_SERIES, label: "No series" },
-    ]);
+    expect(await readFacetValues(empty, "series")).toEqual([{ value: "", label: "No series" }]);
     const progress = await readFacetValues(async () => {
       throw new Error("progress has no value list");
     }, "progress");
-    expect(progress.map((p) => p.value)).toEqual(["finished", "not_finished"]);
+    expect(progress.map((p) => p.value)).toEqual([
+      "listening",
+      "not_started",
+      "finished",
+      "not_finished",
+    ]);
   });
 });
 
-describe("facetQuery", () => {
-  it("sends a facet only once a value is chosen", () => {
-    expect(facetQuery("all", "x")).toEqual({});
-    expect(facetQuery("genre", null)).toEqual({});
-    expect(facetQuery("genre", "Fantasy")).toEqual({ facet: "genre", value: "Fantasy" });
-    expect(facetQuery("series", NO_SERIES)).toEqual({ facet: "series", value: "" });
+describe("filters", () => {
+  it("turns values on and off, dropping a facet with none left", () => {
+    const one = toggleFilter({}, "genre", "fantasy");
+    const two = toggleFilter(one, "genre", "horror");
+    expect(two).toEqual({ genre: ["fantasy", "horror"] });
+    expect(filterCount(toggleFilter(two, "status", "acquired"))).toBe(3);
+    expect(toggleFilter(one, "genre", "fantasy")).toEqual({});
+    expect(withFilter(two, "genre", [])).toEqual({});
+  });
+
+  it("stops at the most values a page takes", () => {
+    const full = {
+      author: Array.from({ length: MAX_WORKS_FILTER_VALUES }, (_, i) => `Author ${i}`),
+    };
+    expect(toggleFilter(full, "genre", "fantasy")).toBe(full);
+    expect(filterCount(toggleFilter(full, "author", "Author 0"))).toBe(MAX_WORKS_FILTER_VALUES - 1);
+  });
+
+  it("knows which filters are the person's own", () => {
+    expect(isPersonalFilter({ genre: ["fantasy"], status: ["acquired"] })).toBe(false);
+    expect(isPersonalFilter({ tag: ["reread"] })).toBe(true);
+    expect(isPersonalFilter({ progress: ["listening"] })).toBe(true);
   });
 });
 
@@ -322,17 +363,11 @@ describe("genreMenu", () => {
       { value: "Unmapped", works: 4 },
     ]);
     expect(menu).toEqual([
-      { value: "fantasy", label: "Fantasy (3)", group: "Genre" },
-      { value: "epic-fantasy", label: "   Epic Fantasy (2)", group: "Genre" },
-      { value: "teen", label: "Teen (1)", group: "Audience" },
-      { value: "cozy", label: "Cozy (1)", group: "Theme" },
-      { value: "Unmapped", label: "Unmapped (4)" },
-    ]);
-    expect(facetOptionGroups(menu).map((run) => [run.group, run.options.length])).toEqual([
-      ["Genre", 2],
-      ["Audience", 1],
-      ["Theme", 1],
-      [undefined, 1],
+      { value: "fantasy", label: "Fantasy", works: 3, group: "Genre", depth: 0 },
+      { value: "epic-fantasy", label: "Epic Fantasy", works: 2, group: "Genre", depth: 1 },
+      { value: "teen", label: "Teen", works: 1, group: "Audience", depth: 0 },
+      { value: "cozy", label: "Cozy", works: 1, group: "Theme", depth: 0 },
+      { value: "Unmapped", label: "Unmapped", works: 4 },
     ]);
   });
 });

@@ -26,10 +26,11 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use bookclerk_library::{
-    Abridgement, AcquireStatus, EditionDetail, EditionIdentifier, EditionListing, Entitlement,
-    ExpressionKind, FacetValuesOf, HoldingAccess, HoldingHolder, IdentifierScheme, LibraryWorkRow,
-    ListingHolding, MediaKind, UserTitleState, WorkCursor, WorkDetail, WorkFacet, WorkFilter,
-    WorkKind, WorkPageQuery, WorkScope, WorkSort,
+    parse_works_filters, Abridgement, AcquireStatus, EditionDetail, EditionIdentifier,
+    EditionListing, Entitlement, ExpressionKind, FacetValuesOf, HoldingAccess, HoldingHolder,
+    IdentifierScheme, LibraryWorkRow, ListeningStage, ListingHolding, MediaKind, UserTitleState,
+    WorkCursor, WorkDetail, WorkFacet, WorkFilter, WorkKind, WorkListening, WorkPageQuery,
+    WorkRowNames, WorkScope, WorkSort,
 };
 use bookclerk_search::{SearchError, WorkSearchIndex};
 use serde::{Deserialize, Serialize};
@@ -122,9 +123,16 @@ pub enum WorkFacetParam {
     LibraryTag,
     /// A collection: a named part of the library, by storage key prefix.
     Collection,
-    /// The caller's progress: `value` is `finished` or `not_finished`. Not
-    /// a value list.
+    /// The caller's progress: `value` is `listening`, `not_started`,
+    /// `finished` or `not_finished`. Not a value list.
     Progress,
+    /// The furthest acquire state of the work's editions, such as
+    /// `acquired`.
+    Status,
+    /// The carrier of any of the work's editions, such as `audio`.
+    MediaKind,
+    /// `book` or `podcast`.
+    Kind,
 }
 
 impl WorkFacetParam {
@@ -139,7 +147,7 @@ impl WorkFacetParam {
             Self::Source => Some(WorkFacet::Source),
             Self::LibraryTag => Some(WorkFacet::Tag),
             Self::Collection => Some(WorkFacet::Collection),
-            Self::Tag | Self::Progress => None,
+            Self::Tag | Self::Progress | Self::Status | Self::MediaKind | Self::Kind => None,
         }
     }
 }
@@ -154,8 +162,8 @@ impl WorkFacetParam {
 ///
 /// # Errors
 ///
-/// Returns a 400 answer for a progress value other than `finished` or
-/// `not_finished`, or an empty value for any facet but series.
+/// Returns a 400 answer for a value `progress`, `status`, `media_kind` or
+/// `kind` does not have, or an empty value for any facet but series.
 fn work_filter(
     facet: Option<WorkFacetParam>,
     value: Option<&str>,
@@ -175,18 +183,23 @@ fn work_filter(
         }));
     }
     Ok(Some(match facet {
-        WorkFacetParam::Progress => WorkFilter::Finished {
-            user_id,
-            finished: match value {
-                "finished" => true,
-                "not_finished" => false,
-                _ => {
-                    return Err(bad_request(
-                        "a progress `value` is `finished` or `not_finished`",
-                    ))
-                }
-            },
-        },
+        WorkFacetParam::Progress => ListeningStage::parse(value)
+            .ok_or_else(|| {
+                bad_request(
+                    "a progress `value` is `listening`, `not_started`, `finished` or `not_finished`",
+                )
+            })?
+            .filter(user_id),
+        WorkFacetParam::Status => WorkFilter::AnyStatus(vec![AcquireStatus::parse(value)
+            .ok_or_else(|| {
+                bad_request(
+                    "a status `value` is `not_acquired`, `queued`, `downloading`, `acquired` or `error`",
+                )
+            })?]),
+        WorkFacetParam::MediaKind => WorkFilter::AnyMedia(vec![MediaKind::parse(value)
+            .ok_or_else(|| bad_request("a media_kind `value` is `audio`, `ebook` or `print`"))?]),
+        WorkFacetParam::Kind => WorkFilter::AnyKind(vec![WorkKind::parse(value)
+            .ok_or_else(|| bad_request("a kind `value` is `book` or `podcast`"))?]),
         WorkFacetParam::Tag => WorkFilter::Tag {
             user_id,
             tag: value.to_string(),
@@ -395,8 +408,15 @@ pub struct WorksQuery {
     #[param(inline)]
     facet: Option<WorkFacetParam>,
     /// The value `facet` must have, as `GET /api/library/works/facets/{facet}`
-    /// lists it (or `finished` / `not_finished` for `progress`).
+    /// lists it (or a stage of `progress`).
     value: Option<String>,
+    /// Several filters at once: a JSON object from facet to values, as
+    /// `facet` and `value` take them. A work passes when it has any of the
+    /// values of every facet named; an empty list does not filter. At most
+    /// 40 values in all, beside the other filters; a `genre` listing
+    /// several labels (`Fiction, Fantasy`) counts once for each.
+    #[param(example = r#"{"genre":["fantasy","horror"],"status":["acquired"]}"#)]
+    filters: Option<String>,
     /// `next_cursor` of the previous page, under the same `sort` (or the
     /// same `q`).
     pub(crate) cursor: Option<String>,
@@ -458,6 +478,45 @@ pub(crate) struct WorkSummaryJson {
     /// audio edition beside a held ebook, or a second narration).
     #[schema(example = 1)]
     acquirable_editions: u64,
+    /// Narrators of the work's editions, by name.
+    #[schema(example = json!(["George Guidall"]))]
+    narrators: Vec<String>,
+    /// The stores the work is held through: the id of the deployed
+    /// storefront (what store names and icons are looked up by), or the
+    /// plugin key of one that is not deployed on this node.
+    #[schema(example = json!(["audible"]))]
+    stores: Vec<String>,
+    /// How far the caller is in the work; absent when they have not
+    /// started it, and for a caller with no listening of their own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    listening: Option<WorkListeningJson>,
+}
+
+/// How far the caller is in a listed work.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct WorkListeningJson {
+    /// Whether they marked the work finished.
+    #[schema(example = false)]
+    is_finished: bool,
+    /// Milliseconds from the start of the edition they last played to
+    /// where they are; absent once they reached its end.
+    #[schema(example = 5_400_000)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    position_ms: Option<u64>,
+    /// That edition's runtime in milliseconds, once a player reported it.
+    #[schema(example = 40_920_000)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    duration_ms: Option<u64>,
+}
+
+impl From<WorkListening> for WorkListeningJson {
+    fn from(value: WorkListening) -> Self {
+        Self {
+            is_finished: value.is_finished,
+            position_ms: value.position.map(|at| at.get()),
+            duration_ms: value.duration.map(|length| length.get()),
+        }
+    }
 }
 
 /// A page of `GET /api/library/works`.
@@ -478,6 +537,12 @@ pub struct WorksPage {
     /// Pass as `cursor` for the next page; absent on the last page.
     #[schema(example = "eyJzb3J0IjoidGl0bGUiLCJrZXkiOiJsZWZ0IGhhbmQiLCJ3b3JrX2lkIjoiMGI4ZiJ9")]
     pub(crate) next_cursor: Option<String>,
+    /// How many works pass the filters in all. Sent with the first page of
+    /// a browse and with a list of changes; a search (`q`) and a
+    /// continuation have none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = 312)]
+    pub(crate) total: Option<u64>,
 }
 
 /// Who holds a listing.
@@ -879,8 +944,25 @@ pub async fn caller_scope(
     headers: &HeaderMap,
     route: &str,
 ) -> Result<Option<WorkScope>, WorksError> {
+    let (_, scope) = caller_view(state, library, headers, route).await?;
+    Ok(scope)
+}
+
+/// Who the caller is (`users.id`, `None` for the operator or a session
+/// with no user) and the patron scope filter of [`caller_scope`], from one
+/// lookup of the session.
+///
+/// # Errors
+///
+/// As [`caller_scope`].
+pub(crate) async fn caller_view(
+    state: &AppState,
+    library: &bookclerk_library::LibraryStore,
+    headers: &HeaderMap,
+    route: &str,
+) -> Result<(Option<i64>, Option<WorkScope>), WorksError> {
     let user_id = match crate::auth::caller_subject(state, library, headers).await {
-        crate::auth::CallerSubject::Operator => return Ok(None),
+        crate::auth::CallerSubject::Operator => return Ok((None, None)),
         crate::auth::CallerSubject::Person(user_id) => user_id,
         crate::auth::CallerSubject::SignedOut => {
             return Err((
@@ -903,14 +985,12 @@ pub async fn caller_scope(
             .map_err(|err| read_failed(route, &err))?,
         None => None,
     };
-    match user {
-        Some(user) => bookclerk_control_plane::work_scope_for_user(library, &user)
-            .await
-            .map_err(|err| read_failed(route, &err)),
-        None => bookclerk_control_plane::default_work_scope(library)
-            .await
-            .map_err(|err| read_failed(route, &err)),
+    let scope = match user {
+        Some(user) => bookclerk_control_plane::work_scope_for_user(library, &user).await,
+        None => bookclerk_control_plane::default_work_scope(library).await,
     }
+    .map_err(|err| read_failed(route, &err))?;
+    Ok((user_id, scope))
 }
 
 /// Refuses a work outside the caller's scope with the same 404 an unknown
@@ -965,7 +1045,20 @@ impl WorkSummaryJson {
 }
 
 /// The wire form of one index row.
-fn summary(row: LibraryWorkRow, cover_path: Option<String>) -> WorkSummaryJson {
+fn summary(
+    row: LibraryWorkRow,
+    cover_path: Option<String>,
+    names: WorkRowNames,
+    listening: Option<WorkListening>,
+    store_ids: &StoreIds,
+) -> WorkSummaryJson {
+    let mut stores: Vec<String> = names
+        .sources
+        .into_iter()
+        .map(|key| store_ids.get(&key).cloned().unwrap_or(key))
+        .collect();
+    stores.sort_unstable();
+    stores.dedup();
     WorkSummaryJson {
         id: row.work_id,
         kind: row.kind.into(),
@@ -983,6 +1076,9 @@ fn summary(row: LibraryWorkRow, cover_path: Option<String>) -> WorkSummaryJson {
         length_minutes: row.length_minutes,
         purchased_at: row.purchased_at,
         acquirable_editions: row.acquirable_editions,
+        narrators: names.narrators,
+        stores,
+        listening: listening.map(Into::into),
     }
 }
 
@@ -1372,14 +1468,20 @@ pub(crate) async fn list_works(
     Query(query): Query<WorksQuery>,
 ) -> Result<Json<WorksPage>, WorksError> {
     let cursor = query.cursor.as_deref().filter(|c| !c.is_empty());
-    let user_id = match query.facet {
-        Some(WorkFacetParam::Tag | WorkFacetParam::Progress) => {
-            caller_user_id(&state, &headers).await?
-        }
-        _ => None,
-    };
-    let filter = work_filter(query.facet, query.value.as_deref(), user_id)?;
+    let several = query
+        .filters
+        .as_deref()
+        .filter(|text| !text.is_empty())
+        .map(parse_works_filters)
+        .transpose()
+        .map_err(|err| bad_request(filters_refusal(err)))?
+        .unwrap_or_default();
     let library = state.library_snapshot().await;
+    let (user_id, scope) =
+        caller_view(&state, &library, &headers, "GET /api/library/works").await?;
+    let mut every = several.page_filters(user_id);
+    every.extend(work_filter(query.facet, query.value.as_deref(), user_id)?);
+    let filter = (!every.is_empty()).then_some(WorkFilter::All(every));
     let mut filters = WorkPageQuery {
         sort: query.sort.unwrap_or_default().into(),
         media_kind: query.media_kind.map(Into::into),
@@ -1387,7 +1489,7 @@ pub(crate) async fn list_works(
         status: query.status,
         account: query.account.filter(|a| !a.is_empty()),
         filter,
-        scope: caller_scope(&state, &library, &headers, "GET /api/library/works").await?,
+        scope,
         owner_accounts: None,
         after: None,
         limit: query.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT),
@@ -1397,10 +1499,7 @@ pub(crate) async fn list_works(
     // of a page-index refresh. Always re-read those queries.
     let since = query.since.as_deref().filter(|_| {
         query.q.as_deref().unwrap_or("").trim().is_empty()
-            && !matches!(
-                query.facet,
-                Some(WorkFacetParam::Progress | WorkFacetParam::Tag)
-            )
+            && !filters.filter.as_ref().is_some_and(WorkFilter::is_personal)
     });
     let reusable = since.is_some()
         && library
@@ -1414,8 +1513,10 @@ pub(crate) async fn list_works(
         #[cfg(any(test, feature = "test-support"))]
         crate::test_support::after_browse_revision_read().await;
         let context = hex::encode(Sha256::digest(format!(
-            "{}|{:?}|{}|{:?}|{}",
+            "{}|{:?}|{:?}|{}|{:?}|{}",
             library.browse_epoch(),
+            // The rows carry this person's place in each work.
+            user_id,
             filters.sort,
             search_filter_key(&filters),
             filters.owner_accounts,
@@ -1434,6 +1535,7 @@ pub(crate) async fn list_works(
                     next_cursor: None,
                     revision: Some(token),
                     changed_ids: Some(Vec::new()),
+                    total: None,
                 }));
             }
             BrowseRevisionDecision::Changed(ids) => {
@@ -1447,9 +1549,16 @@ pub(crate) async fn list_works(
                     Err(err) => return Err(read_failed("GET /api/library/works", &err)),
                 };
                 if visible.len() == ids.len() {
-                    let (works, covers) =
-                        summaries_with_covers(&state, &library, visible, "GET /api/library/works")
-                            .await?;
+                    let ((works, covers), total) = tokio::try_join!(
+                        summaries_with_covers(
+                            &state,
+                            &library,
+                            user_id,
+                            visible,
+                            "GET /api/library/works",
+                        ),
+                        works_total(&library, &filters),
+                    )?;
                     if read_browse_revision(&library).await? == current {
                         crate::covers::prefetch(&state, covers);
                         return Ok(Json(WorksPage {
@@ -1457,6 +1566,7 @@ pub(crate) async fn list_works(
                             next_cursor: None,
                             revision: Some(token),
                             changed_ids: Some(ids),
+                            total: Some(total),
                         }));
                     }
                     // Another commit may have changed works outside this
@@ -1467,6 +1577,7 @@ pub(crate) async fn list_works(
         }
         revision = Some((current, token));
     }
+    let mut counted = false;
     let (rows, next_cursor) = match query.q.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
         Some(q) => {
             search_page(
@@ -1498,11 +1609,23 @@ pub(crate) async fn list_works(
                 bookclerk_library::LibraryError::Invalid(message) => bad_request(message),
                 other => read_failed("GET /api/library/works", &other),
             })?;
+            counted = cursor.is_none();
             (page.works, page.next.map(|c| c.encode()))
         }
     };
-    let (works, covers) =
-        summaries_with_covers(&state, &library, rows, "GET /api/library/works").await?;
+    // The page that holds every match counts itself.
+    let whole = (counted && next_cursor.is_none()).then_some(rows.len());
+    let total = async {
+        match whole {
+            Some(rows) => Ok(u64::try_from(rows).ok()),
+            None if counted => works_total(&library, &filters).await.map(Some),
+            None => Ok(None),
+        }
+    };
+    let ((works, covers), total) = tokio::try_join!(
+        summaries_with_covers(&state, &library, user_id, rows, "GET /api/library/works"),
+        total,
+    )?;
     // Warmed before the browser asks, as the Discover feed's are.
     crate::covers::prefetch(&state, covers);
     // The ordered rows, cursor and cover summaries can span several reads.
@@ -1516,7 +1639,31 @@ pub(crate) async fn list_works(
         next_cursor,
         revision,
         changed_ids: None,
+        total,
     }))
+}
+
+/// How many works pass `filters`.
+///
+/// # Errors
+///
+/// A 500 when they cannot be counted.
+async fn works_total(
+    library: &bookclerk_library::LibraryStore,
+    filters: &WorkPageQuery,
+) -> Result<u64, WorksError> {
+    library
+        .library_works_count(filters)
+        .await
+        .map_err(|err| read_failed("GET /api/library/works", &err))
+}
+
+/// What a refused `filters` says to the caller.
+fn filters_refusal(err: bookclerk_library::LibraryError) -> String {
+    match err {
+        bookclerk_library::LibraryError::Invalid(message) => message,
+        other => other.to_string(),
+    }
 }
 
 /// Reads the committed index revision before or after assembling a browse response.
@@ -1529,18 +1676,20 @@ async fn read_browse_revision(
         .map_err(|err| read_failed("GET /api/library/works", &err))
 }
 
-/// `rows` as the API lists works, each with the path of its cover.
+/// `rows` as the API lists works, each with the path of its cover, its
+/// narrators and stores, and how far `user_id` is in it.
 ///
 /// # Errors
 ///
-/// A 500 when the covers' addresses cannot be read.
+/// A 500 when any of those cannot be read.
 pub(crate) async fn summaries(
     state: &AppState,
     library: &bookclerk_library::LibraryStore,
+    user_id: Option<i64>,
     rows: Vec<LibraryWorkRow>,
     route: &str,
 ) -> Result<Vec<WorkSummaryJson>, WorksError> {
-    let (works, _) = summaries_with_covers(state, library, rows, route).await?;
+    let (works, _) = summaries_with_covers(state, library, user_id, rows, route).await?;
     Ok(works)
 }
 
@@ -1556,6 +1705,7 @@ pub(crate) async fn summaries(
 pub(crate) async fn summaries_with_covers(
     state: &AppState,
     library: &bookclerk_library::LibraryStore,
+    user_id: Option<i64>,
     rows: Vec<LibraryWorkRow>,
     route: &str,
 ) -> Result<(Vec<WorkSummaryJson>, Vec<String>), WorksError> {
@@ -1563,10 +1713,20 @@ pub(crate) async fn summaries_with_covers(
         .iter()
         .filter_map(|w| w.cover_edition_id.clone())
         .collect();
-    let urls = library
-        .edition_cover_urls(&cover_ids)
-        .await
-        .map_err(|err| read_failed(route, &err))?;
+    let work_ids: Vec<String> = rows.iter().map(|w| w.work_id.clone()).collect();
+    let listening = async {
+        match user_id {
+            Some(user_id) => library.work_listening(user_id, &work_ids).await,
+            None => Ok(std::collections::HashMap::new()),
+        }
+    };
+    let (urls, mut names, mut listening) = tokio::try_join!(
+        library.edition_cover_urls(&cover_ids),
+        library.work_row_names(&work_ids),
+        listening,
+    )
+    .map_err(|err| read_failed(route, &err))?;
+    let store_ids = store_ids(&*state.sources.read().await);
     let covers = cover_ids
         .iter()
         .filter_map(|id| urls.get(id).cloned())
@@ -1579,7 +1739,9 @@ pub(crate) async fn summaries_with_covers(
                 .as_ref()
                 .and_then(|id| urls.get(id))
                 .and_then(|url| state.covers.path_for(url));
-            summary(row, cover_path)
+            let names = names.remove(&row.work_id).unwrap_or_default();
+            let listening = listening.remove(&row.work_id);
+            summary(row, cover_path, names, listening, &store_ids)
         })
         .collect();
     Ok((works, covers))
@@ -2090,11 +2252,27 @@ pub(crate) async fn list_facet_values(
                 }))
             }
         },
-        None => {
-            return Err(bad_request(
-                "progress has no value list: its values are `finished` and `not_finished`",
-            ))
-        }
+        None => match facet {
+            WorkFacetParam::Status => FacetValuesOf::Status,
+            WorkFacetParam::MediaKind => FacetValuesOf::Media,
+            WorkFacetParam::Kind => FacetValuesOf::Kind,
+            // The rest are answered above.
+            WorkFacetParam::Progress
+            | WorkFacetParam::Tag
+            | WorkFacetParam::Author
+            | WorkFacetParam::Narrator
+            | WorkFacetParam::Series
+            | WorkFacetParam::Genre
+            | WorkFacetParam::Publisher
+            | WorkFacetParam::Source
+            | WorkFacetParam::LibraryTag
+            | WorkFacetParam::Collection => {
+                return Err(bad_request(
+                    "progress has no value list: its values are `listening`, `not_started`, \
+                     `finished` and `not_finished`",
+                ))
+            }
+        },
     };
     let library = state.library_snapshot().await;
     let scope = caller_scope(&state, &library, &headers, ROUTE).await?;

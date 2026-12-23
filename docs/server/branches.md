@@ -1657,7 +1657,7 @@ B keeps the placement from its last successful read.
   `title:` and `asin:` included), and so does the format filter (an
   ebook there is a PDF). The status and other filters leave them out,
   since B holds no state or filter values for them.
-- When B reads any other library, a **Library** filter shows **Every
+- When B reads any other library, **Library** in the filters shows **Every
   library** (the default), **This library**, **Other libraries**, **Yours
   in other libraries**, or one library when there are several.
 

@@ -187,7 +187,7 @@ pub use models::{
     EventStreamPage, EventStreamRead, EventStreamStart, EventSubscriber,
     EventSubscriberCatalogRecord, EventSubscriberNodeRecord, EventWakeGrant, GlobalQueueEntry,
     JobClaimCursor, JobClaimPage, JobFence, JobKind, JobPayload, JobRecord, JobResourceClass,
-    JobState, JobTempPath, JobTrigger, ListeningProgressRecord, OidcClientRecord,
+    JobState, JobTempPath, JobTrigger, LibraryLayout, ListeningProgressRecord, OidcClientRecord,
     OperatorSessionRecord, PendingWakeProgress, PortalIdentity, PortalSessionKind,
     PortalSessionRecord, PublishDomainEventOutcome, PublishDomainEventSpec, QueueWisher,
     ReadingShelf, RequestStatus, SecurityAuditEvent, StoredPasskey, StorefrontAllowance,
@@ -381,6 +381,10 @@ pub use store::{parse_preferences_patch, PatchPreferencesBody};
 pub use store::{
     parse_taste_axis_request, parse_taste_radar_request, parse_taste_settings_request,
     AxisChoiceBody, RadarBook, RadarRequest, TasteSettingsBody, MAX_RADAR_TITLE_BYTES,
+};
+pub use store::{
+    parse_works_filters, ListeningStage, WorkListening, WorkRowNames, WorksFilters,
+    MAX_WORKS_FILTER_VALUES, MAX_WORKS_FILTER_VALUE_BYTES,
 };
 pub use store::{
     passage_backoff, NewVector, PassageWork, SpaceCoverage, StampedVector, StoredPassage,

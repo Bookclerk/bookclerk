@@ -990,3 +990,205 @@ fn every_holding_access_has_its_wire_name() {
         assert_eq!(access.as_str(), wire);
     }
 }
+
+/// Turns sign-in on and gives `name` a member session of their own: their
+/// user id, and the headers their requests carry.
+async fn signed_in_member(
+    state: &Arc<AppState>,
+    library: &LibraryStore,
+    name: &str,
+) -> (i64, HeaderMap) {
+    *state.auth.write().await = Arc::new(crate::auth::OperatorAuthState::new(
+        "works-test-token".into(),
+        1,
+        true,
+        5,
+        30,
+    ));
+    let user = library
+        .create_user(bookclerk_library::UserRole::Member, Some(name), None)
+        .await
+        .expect("user");
+    let identity = library
+        .ensure_local_portal_identity(user.id, Some(name))
+        .await
+        .expect("identity");
+    let raw = uuid::Uuid::new_v4().to_string();
+    library
+        .insert_portal_session(
+            &bookclerk_library::hash_token(&raw),
+            identity.id,
+            chrono::Utc::now() + chrono::Duration::hours(1),
+        )
+        .await
+        .expect("session");
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        axum::http::header::COOKIE,
+        format!("{}={raw}", crate::auth::PORTAL_SESSION_COOKIE)
+            .parse()
+            .expect("cookie"),
+    );
+    (user.id, headers)
+}
+
+#[tokio::test]
+async fn several_filters_apply_together_and_the_first_page_counts_what_passes() {
+    let files = tempfile::tempdir().expect("tempdir");
+    let (state, _library, _ids) = library_with_three_works(&files).await;
+    let two = |cursor| WorksQuery {
+        filters: Some(
+            r#"{"author":["frank herbert","neal stephenson"],"status":["not_acquired"]}"#.into(),
+        ),
+        limit: Some(1),
+        cursor,
+        ..WorksQuery::default()
+    };
+    let first = list(&state, two(None)).await;
+    assert_eq!(first.works[0].title, "Anathem");
+    assert_eq!(first.total, Some(2));
+    let next = list(&state, two(first.next_cursor)).await;
+    assert_eq!(next.works[0].title, "Dune");
+    assert_eq!(next.total, None, "only the first page counts");
+
+    // `filters` narrows what the one-value filters leave, and the reverse.
+    let one = list(
+        &state,
+        WorksQuery {
+            facet: Some(WorkFacetParam::Kind),
+            value: Some("book".into()),
+            filters: Some(r#"{"author":["frank herbert"],"media_kind":["audio"]}"#.into()),
+            ..WorksQuery::default()
+        },
+    )
+    .await;
+    assert_eq!(one.total, Some(1));
+    assert_eq!(one.works[0].title, "Dune");
+    assert_eq!(one.works[0].stores, ["audible"]);
+    assert!(one.works[0].listening.is_none());
+
+    for (filters, says) in [
+        (r#"{"colour":["red"]}"#, "`filters`: unknown field `colour`"),
+        (
+            r#"{"status":["lost"]}"#,
+            "`filters`: `status` has no value `lost`",
+        ),
+    ] {
+        let (status, error) = refused(
+            &state,
+            WorksQuery {
+                filters: Some(filters.into()),
+                ..WorksQuery::default()
+            },
+        )
+        .await
+        .expect("refused");
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(error.starts_with(says), "{error}");
+    }
+    for facet in [
+        WorkFacetParam::Status,
+        WorkFacetParam::MediaKind,
+        WorkFacetParam::Kind,
+        WorkFacetParam::Progress,
+    ] {
+        assert!(
+            refused(
+                &state,
+                WorksQuery {
+                    facet: Some(facet),
+                    value: Some("nonsense".into()),
+                    ..WorksQuery::default()
+                },
+            )
+            .await
+            .is_some(),
+            "{facet:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn statuses_formats_and_kinds_list_how_many_works_have_each() {
+    let files = tempfile::tempdir().expect("tempdir");
+    let (state, _library, _ids) = library_with_three_works(&files).await;
+    for (facet, value) in [
+        (WorkFacetParam::Status, "not_acquired"),
+        (WorkFacetParam::MediaKind, "audio"),
+        (WorkFacetParam::Kind, "book"),
+    ] {
+        let page = facet_values(&state, facet, FacetValuesQuery::default())
+            .await
+            .expect("values");
+        let listed: Vec<(String, u64)> = page
+            .values
+            .into_iter()
+            .map(|v| (v.value, v.works))
+            .collect();
+        assert_eq!(listed, [(value.to_string(), 3)]);
+    }
+}
+
+#[tokio::test]
+async fn a_listed_work_says_how_far_the_caller_is_in_it() {
+    let files = tempfile::tempdir().expect("tempdir");
+    let (state, library, ids) = library_with_three_works(&files).await;
+    let (ana, headers) = signed_in_member(&state, &library, "Ana").await;
+    let (_, others) = signed_in_member(&state, &library, "Ben").await;
+    let edition = library
+        .library_work_detail(&ids[1])
+        .await
+        .expect("detail read")
+        .expect("detail")
+        .editions[0]
+        .id
+        .clone();
+    let ms = |value| bookclerk_library::PlaybackMs::new(value).expect("a length");
+    library
+        .set_playback_progress(
+            ana,
+            &edition,
+            Some(&ids[1]),
+            &bookclerk_library::PlaybackProgressEdit {
+                position: Some(ms(60_000)),
+                duration: Some(ms(600_000)),
+                finished: None,
+            },
+        )
+        .await
+        .expect("progress");
+    let page = async |headers: &HeaderMap, filters: Option<&str>| {
+        list_works(
+            State(state.clone()),
+            headers.clone(),
+            Query(WorksQuery {
+                filters: filters.map(Into::into),
+                since: Some(String::new()),
+                ..WorksQuery::default()
+            }),
+        )
+        .await
+        .map(|Json(page)| page)
+        .map_err(|(status, _)| status)
+        .expect("page")
+    };
+    let listening = page(&headers, Some(r#"{"progress":["listening"]}"#)).await;
+    assert_eq!(listening.total, Some(1));
+    assert!(
+        listening.revision.is_none(),
+        "a personal filter has no revision to resume from"
+    );
+    let at = listening.works[0].listening.as_ref().expect("a place");
+    assert_eq!(
+        (at.is_finished, at.position_ms, at.duration_ms),
+        (false, Some(60_000), Some(600_000))
+    );
+    let mine = page(&headers, None).await;
+    let theirs = page(&others, None).await;
+    assert!(mine.works.iter().any(|w| w.listening.is_some()));
+    assert!(theirs.works.iter().all(|w| w.listening.is_none()));
+    assert_ne!(
+        mine.revision, theirs.revision,
+        "one person's page is not another's"
+    );
+}

@@ -500,10 +500,23 @@ the old values and as many new values as fit share one atomic batch; the
 rest follow in further batches, each checking that the row still carries
 this refresh's stamp, so a later refresh's values are never mixed with an
 older one's. `facet` and `value` on `GET /api/library/works` filter by one
-value, and `GET /api/library/works/facets/{facet}` pages a facet's values
-with how many held works have each. Tags and progress are per person, so
-they are read from the caller's own `user_work_tags` and
-`user_title_state` rows instead.
+value. `filters` takes several at once, as a JSON object from facet to
+values (`{"genre":["fantasy","horror"],"status":["acquired"]}`): a work
+passes when it has any value of every facet named. The first page of a
+browse says how many works pass in all (`total`).
+`GET /api/library/works/facets/{facet}` pages a facet's values with how
+many held works have each; `status`, `media_kind` and `kind` are counted
+from the rows themselves.
+
+Tags and progress are per person, so they are read from the caller's own
+rows instead: `user_work_tags`, `user_title_state` (finished),
+`playback_progress` (positions in the web player and connected players) and
+`listening_progress` (what a listening sync reported). A work is
+`listening` when any of those holds an unfinished position in it and the
+person has not marked it finished, or has gone back to it since; it is
+`not_started` when they neither played nor finished it. Each listed work
+also carries its narrators, its stores and the caller's place in it
+(`listening`), read for the works of the page.
 
 ## Admission and backpressure
 

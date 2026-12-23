@@ -25,7 +25,7 @@ use crate::api::AppState;
 use crate::embedding::ModelEmbedder;
 use crate::http_error::ErrorMessage;
 use crate::library_works::{
-    caller_scope, read_failed, require_in_scope, summaries, WorkSummaryJson, WorksError,
+    caller_view, read_failed, require_in_scope, summaries, WorkSummaryJson, WorksError,
 };
 use crate::work_vectors::{RankError, WorkMatrix};
 
@@ -406,7 +406,7 @@ pub(crate) async fn list_similar_works(
     /// The route these errors are logged under.
     const ROUTE: &str = "GET /api/library/works/{id}/similar";
     let library = state.library_snapshot().await;
-    let scope = caller_scope(&state, &library, &headers, ROUTE).await?;
+    let (user_id, scope) = caller_view(&state, &library, &headers, ROUTE).await?;
     let filters = WorkPageQuery {
         scope,
         limit: 1,
@@ -446,7 +446,7 @@ pub(crate) async fn list_similar_works(
     rows.truncate(wanted);
     Ok(Json(SimilarWorks {
         state: MeaningState::Ready,
-        works: summaries(&state, &library, rows, ROUTE).await?,
+        works: summaries(&state, &library, user_id, rows, ROUTE).await?,
     }))
 }
 

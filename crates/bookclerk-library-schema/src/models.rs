@@ -1481,6 +1481,8 @@ pub struct UserPreferences {
     pub theme: String,
     /// The chart My Taste draws the taste as.
     pub taste_chart: TasteChart,
+    /// How the Library shows its titles.
+    pub library_layout: LibraryLayout,
     /// RFC 3339 timestamp when the row was last modified.
     pub updated_at: DateTime<Utc>,
 }
@@ -1501,6 +1503,7 @@ impl UserPreferences {
             discover_excluded_sources: Vec::new(),
             theme: String::from("system"),
             taste_chart: TasteChart::default(),
+            library_layout: LibraryLayout::default(),
             updated_at: Utc::now(),
         }
     }
@@ -1555,6 +1558,43 @@ impl TasteChart {
             "sunburst" => Self::Sunburst,
             "bubbles" => Self::Bubbles,
             _ => Self::Treemap,
+        }
+    }
+}
+
+/// How a person's Library shows its titles.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryLayout {
+    /// Rows of covers by theme (part way through, recently added), then
+    /// every title as covers.
+    #[default]
+    Shelves,
+    /// Every title as a grid of covers.
+    Covers,
+    /// Every title as a table row.
+    List,
+}
+
+impl LibraryLayout {
+    /// The stored and wire name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Shelves => "shelves",
+            Self::Covers => "covers",
+            Self::List => "list",
+        }
+    }
+
+    /// The layout a stored name names; an unknown name is the default
+    /// shelves.
+    #[must_use]
+    pub fn from_stored(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "covers" => Self::Covers,
+            "list" => Self::List,
+            _ => Self::Shelves,
         }
     }
 }

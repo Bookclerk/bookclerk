@@ -2230,3 +2230,325 @@ pub(crate) async fn verify_postgres_facet_continuation(old: LibraryStore, winner
         ["winner"]
     );
 }
+
+#[tokio::test]
+async fn several_filters_narrow_each_other_and_count_what_they_leave() {
+    for profile in Profile::ALL {
+        several_filters_narrow_each_other_and_count_what_they_leave_under(profile).await;
+    }
+}
+
+/// [`several_filters_narrow_each_other_and_count_what_they_leave`] under
+/// one profile.
+async fn several_filters_narrow_each_other_and_count_what_they_leave_under(profile: Profile) {
+    let store = store_under(profile).await;
+    let ids = faceted_library(&store).await;
+    let mut book = NewBook::minimal("B104", "acct-1", "us", "Piranesi");
+    book.authors = Some("Susanna Clarke".into());
+    let saved = store.upsert_book(&book).await.unwrap();
+    store
+        .set_acquire_status(
+            &saved.holding_id,
+            "acct-1",
+            AcquireStatus::Acquired,
+            Some("p.m4b"),
+            None,
+        )
+        .await
+        .unwrap();
+    store.refresh_library_works(&ids).await.unwrap();
+    let any = |facet, values: &[&str]| WorkFilter::AnyFacet {
+        facet,
+        values: values.iter().map(|value| (*value).to_string()).collect(),
+    };
+    let nothing: Vec<String> = Vec::new();
+    for (filter, titles) in [
+        // Values of one facet widen it, whichever way each is matched.
+        (
+            any(WorkFacet::Genre, &["classics", "Dreamlike Houses"]),
+            vec!["Dune Messiah", "Piranesi"],
+        ),
+        (
+            any(WorkFacet::Series, &["", "DUNE"]),
+            vec!["Children of Dune", "Dune", "Dune Messiah", "Piranesi"],
+        ),
+        (any(WorkFacet::Author, &[]), vec![]),
+        // Facets narrow each other.
+        (
+            WorkFilter::All(vec![
+                any(WorkFacet::Narrator, &["Scott Brick", "Chiwetel Ejiofor"]),
+                any(WorkFacet::Genre, &["classics", "fantasy"]),
+            ]),
+            vec!["Dune Messiah", "Piranesi"],
+        ),
+        (
+            WorkFilter::AnyStatus(vec![AcquireStatus::Acquired, AcquireStatus::Queued]),
+            vec!["Piranesi"],
+        ),
+        (
+            WorkFilter::All(vec![
+                WorkFilter::AnyMedia(vec![MediaKind::Audio, MediaKind::Ebook]),
+                WorkFilter::AnyKind(vec![WorkKind::Book]),
+                WorkFilter::Any(vec![
+                    any(WorkFacet::Publisher, &["Bloomsbury"]),
+                    any(WorkFacet::Genre, &["classics"]),
+                ]),
+            ]),
+            vec!["Dune Messiah", "Piranesi"],
+        ),
+        (WorkFilter::AnyMedia(vec![MediaKind::Print]), vec![]),
+        (WorkFilter::AnyKind(vec![WorkKind::Podcast]), vec![]),
+        (WorkFilter::Any(vec![]), vec![]),
+    ] {
+        assert_eq!(
+            filtered(&store, filter.clone()).await,
+            titles,
+            "{profile:?}: {filter:?}"
+        );
+        let count = store
+            .library_works_count(&WorkPageQuery {
+                filter: Some(filter.clone()),
+                limit: 1,
+                ..WorkPageQuery::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            usize::try_from(count).unwrap(),
+            titles.len(),
+            "{profile:?}: {filter:?}"
+        );
+    }
+    assert_eq!(
+        filtered(&store, WorkFilter::All(vec![])).await.len(),
+        4,
+        "{profile:?}: no filter lets everything through"
+    );
+
+    let counts = async |of: FacetValuesOf| -> Vec<(String, u64)> {
+        let mut listed = Vec::new();
+        let mut after: Option<String> = None;
+        loop {
+            let page = store
+                .library_facet_values(of, after.as_deref(), 1, None)
+                .await
+                .unwrap();
+            listed.extend(page.values.into_iter().map(|v| (v.key, v.works)));
+            match page.next {
+                Some(next) => after = Some(next),
+                None => return listed,
+            }
+        }
+    };
+    assert_eq!(
+        counts(FacetValuesOf::Status).await,
+        [("acquired".to_string(), 1), ("not_acquired".to_string(), 3)],
+        "{profile:?}"
+    );
+    assert_eq!(
+        counts(FacetValuesOf::Media).await,
+        [("audio".to_string(), 4)],
+        "{profile:?}"
+    );
+    assert_eq!(
+        counts(FacetValuesOf::Kind).await,
+        [("book".to_string(), 4)],
+        "{profile:?}"
+    );
+
+    let names = store.work_row_names(&ids).await.unwrap();
+    assert_eq!(
+        names[&ids[0]].narrators,
+        ["Katherine Kellgren", "Scott Brick"],
+        "{profile:?}"
+    );
+    assert_eq!(names[&ids[0]].sources, ["audible"], "{profile:?}");
+    assert_eq!(names[&ids[2]].narrators, nothing, "{profile:?}");
+    assert!(store.work_row_names(&[]).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_most_filter_values_a_request_may_name_fit_every_bind_budget() {
+    for profile in Profile::ALL {
+        let store = store_under(profile).await;
+        faceted_library(&store).await;
+        let words: Vec<String> = (0..36).map(|n| format!("\"No such label {n}\"")).collect();
+        let filters = crate::store::parse_works_filters(&format!(
+            r#"{{"genre":[{}],"series":["dune"],"tag":["a"],"progress":["listening","not_started"]}}"#,
+            words.join(",")
+        ))
+        .unwrap();
+        assert_eq!(filters.values(), crate::store::MAX_WORKS_FILTER_VALUES);
+        let user = store
+            .create_user(crate::models::UserRole::Owner, Some("Ana"), None)
+            .await
+            .unwrap();
+        let every = WorkFilter::All(filters.page_filters(Some(user.id)));
+        assert!(
+            filtered(&store, every.clone()).await.is_empty(),
+            "{profile:?}"
+        );
+        let query = WorkPageQuery {
+            filter: Some(every),
+            limit: 1,
+            ..WorkPageQuery::default()
+        };
+        assert_eq!(store.library_works_count(&query).await.unwrap(), 0);
+    }
+}
+
+#[tokio::test]
+async fn listening_filters_and_places_follow_every_player() {
+    for profile in Profile::ALL {
+        listening_filters_and_places_follow_every_player_under(profile).await;
+    }
+}
+
+/// [`listening_filters_and_places_follow_every_player`] under one profile.
+async fn listening_filters_and_places_follow_every_player_under(profile: Profile) {
+    use crate::models::UserRole;
+    use crate::store::{ListeningStage, NewListeningProgress, UserBookFields, WorkListening};
+    use bookclerk_library::{PlaybackMs, PlaybackProgressEdit};
+    let store = store_under(profile).await;
+    let ids = faceted_library(&store).await;
+    let [messiah, dune, children, piranesi] = <&[String; 4]>::try_from(ids.as_slice()).unwrap();
+    let user = async |role, name| {
+        let user = store.create_user(role, Some(name), None).await.unwrap();
+        store
+            .ensure_local_portal_identity(user.id, Some(name))
+            .await
+            .unwrap();
+        user.id
+    };
+    let ana = user(UserRole::Owner, "Ana").await;
+    let ben = user(UserRole::Member, "Ben").await;
+    let ms = |value| PlaybackMs::new(value).unwrap();
+    // Part way through one here, at the end of another.
+    for (work, position) in [(messiah, 60_000), (dune, 600_000)] {
+        let edition = store
+            .library_work_detail(work)
+            .await
+            .unwrap()
+            .unwrap()
+            .editions[0]
+            .id
+            .clone();
+        store
+            .set_playback_progress(
+                ana,
+                &edition,
+                Some(work),
+                &PlaybackProgressEdit {
+                    position: Some(ms(position)),
+                    duration: Some(ms(600_000)),
+                    finished: None,
+                },
+            )
+            .await
+            .unwrap();
+    }
+    // Part way through a third in another app, and only opened a fourth.
+    let identity = store
+        .ensure_local_portal_identity(ana, Some("Ana"))
+        .await
+        .unwrap();
+    for (work, at) in [(children, 120.0), (piranesi, 0.0)] {
+        store
+            .upsert_listening_progress(&NewListeningProgress {
+                identity_id: Some(identity.id),
+                provider: "audiobookshelf".into(),
+                external_user_id: "ana".into(),
+                work_id: work.clone(),
+                edition_id: None,
+                external_item_id: format!("item-{work}"),
+                progress: Some(at / 600.0),
+                current_time_seconds: Some(at),
+                duration_seconds: Some(600.0),
+                is_finished: false,
+                last_listened_at: Some(chrono::Utc::now()),
+            })
+            .await
+            .unwrap();
+    }
+
+    let at = |stage: ListeningStage, user| filtered_owned(&store, stage.filter(user));
+    assert_eq!(
+        at(ListeningStage::Listening, Some(ana)).await,
+        ["Children of Dune", "Dune Messiah"],
+        "{profile:?}"
+    );
+    assert_eq!(
+        at(ListeningStage::NotStarted, Some(ana)).await,
+        ["Piranesi"],
+        "{profile:?}: opening a title does not start it"
+    );
+    assert_eq!(
+        at(ListeningStage::Finished, Some(ana)).await,
+        ["Dune"],
+        "{profile:?}"
+    );
+    assert_eq!(
+        at(ListeningStage::NotFinished, Some(ana)).await.len(),
+        3,
+        "{profile:?}"
+    );
+    for nobody in [Some(ben), None] {
+        assert!(
+            at(ListeningStage::Listening, nobody).await.is_empty(),
+            "{profile:?}"
+        );
+        assert_eq!(
+            at(ListeningStage::NotStarted, nobody).await.len(),
+            4,
+            "{profile:?}"
+        );
+    }
+
+    let places = store.work_listening(ana, &ids).await.unwrap();
+    assert_eq!(
+        places[messiah],
+        WorkListening {
+            is_finished: false,
+            is_started: true,
+            position: Some(ms(60_000)),
+            duration: Some(ms(600_000)),
+        },
+        "{profile:?}"
+    );
+    assert_eq!(
+        places[dune],
+        WorkListening {
+            is_finished: true,
+            is_started: true,
+            position: None,
+            duration: Some(ms(600_000)),
+        },
+        "{profile:?}"
+    );
+    assert_eq!(places[children].position, Some(ms(120_000)), "{profile:?}");
+    assert!(!places.contains_key(piranesi), "{profile:?}");
+    assert!(store.work_listening(ben, &ids).await.unwrap().is_empty());
+
+    // Marking a title finished by hand ends it wherever it was played.
+    store
+        .set_user_title_state(
+            ana,
+            children,
+            &UserBookFields {
+                is_finished: Some(true),
+                ..UserBookFields::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        at(ListeningStage::Listening, Some(ana)).await,
+        ["Dune Messiah"],
+        "{profile:?}"
+    );
+}
+
+/// [`filtered`] over a filter the future owns.
+async fn filtered_owned(store: &LibraryStore, filter: WorkFilter) -> Vec<String> {
+    filtered(store, filter).await
+}
