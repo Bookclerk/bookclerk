@@ -226,8 +226,9 @@ While the computer is a branch, the app outlives its window
 - **Opening the app again** shows the window of the one already running.
   The second process ends before it opens the library's files. On Linux the
   running app owns a name on the session bus, and a second start sends it a
-  request without contents (`instance.rs`); Windows and macOS use
-  `tauri-plugin-single-instance`.
+  request without contents (`instance.rs`). Without a session bus a second
+  start can't reach the first, so where no tray shows either, closing the
+  window ends the app. Windows and macOS use `tauri-plugin-single-instance`.
 
 A clerk, or a computer nobody set up yet, has nothing to keep running:
 closing the window ends the app, there is no tray, and nothing starts at

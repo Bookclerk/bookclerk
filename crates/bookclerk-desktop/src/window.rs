@@ -357,7 +357,11 @@ pub fn run() -> anyhow::Result<()> {
         None
     };
     // The Dock brings back a hidden window on macOS, whatever its files.
+    #[cfg(any(windows, target_os = "macos"))]
     let reopens = own_files || cfg!(target_os = "macos");
+    // Only the name on the session bus lets a later start reach this one.
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let reopens = app.try_state::<Instance>().is_some();
     app.manage(Background::new(host.branch(), login, reopens));
     {
         let _runtime = runtime.enter();
