@@ -38,8 +38,9 @@ pub struct Model {
     /// PDF state; while the holding exists, only its writes change an
     /// acquired PDF. `None` before any PDF write.
     pub pdf_holding_id: Option<String>,
-    /// The id of the last `edition_acquire_changed` event published for
-    /// the edition (empty before the first), set in that event's batch
+    /// The id of the last acquire event but `book_acquired` (`book_queued`,
+    /// `book_download_started`, `book_acquire_failed` or
+    /// `book_acquire_reset`) published for the edition (empty before the first), set in that event's batch
     /// under the row's lock. Every `book_acquired` dedup key ends with it,
     /// so a holding's acquire is announced once per round (while that
     /// event is still in the outbox, which prunes delivered events) and

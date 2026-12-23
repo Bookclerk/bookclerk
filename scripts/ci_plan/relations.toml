@@ -327,6 +327,8 @@ paths = [
 [[test_input]]
 package = "bookclerk-control-plane"
 paths = [
+    "packages/plugin-sdk/src/tools/validate.ts",
+    "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/tools.py",
     "fuzz/corpus/plan_authz/**",
     "fuzz/oracles/plan_authz.rs",
     "fuzz/corpus/instance_config/**",

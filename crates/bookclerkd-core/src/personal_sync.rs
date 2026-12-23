@@ -1,19 +1,20 @@
 //! Store personal-state sync after a patron's change
 //! (`docs/adr/store-personal-state.md`).
 //!
-//! A scan of a store account syncs every title it holds. Between scans,
-//! a patron's change to a work (a rating, a review, a finish, a wish, where
-//! they stopped listening) syncs that work's titles on the accounts linked to
-//! them: a change waits [`EDIT_DELAY`] so a burst of edits or a listening
-//! session's position reports fold into one sync, a pause or close waits
-//! [`CLOSE_DELAY`], and opening a book to play pulls at once, so the
-//! player starts where the store says the patron stopped.
+//! A scan of a store account syncs every title it holds. Between scans, a
+//! patron's change to a work syncs that work's titles on the accounts
+//! linked to them. What a patron changes publishes an event, and
+//! [`crate::store_sync`] queues a job for it. This module covers the two
+//! moments no event reports: the position reports of a session that goes
+//! on, which fold into one sync per [`EDIT_DELAY`], and opening a book to
+//! play, which pulls at once so the player starts where the store says
+//! the patron stopped.
 //!
-//! The sync runs on this node only when it runs the account's
-//! storefront; otherwise the next scan of the account carries the change
-//! (its merge still sees it as changed since the baseline). Pending syncs
-//! live in memory and are lost on restart, which the next scan also
-//! covers.
+//! These syncs run only on a node that runs the account's storefront;
+//! otherwise the event at the end of the session, or the next scan of the
+//! account, carries the change (its merge still sees it as changed since
+//! the baseline). Pending syncs live in memory and are lost on restart,
+//! which the same two cover.
 //!
 //! An account whose sign-in a branch keeps cannot be refreshed here: a
 //! sync that finds it expired has that branch asked for a new one, and
@@ -61,43 +62,19 @@ struct Waiting {
 static WAITING: LazyLock<Mutex<HashMap<(i64, String), Waiting>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Why a sync is queued.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SyncReason {
-    /// The patron edited the work's state (rating, review, finished), or
-    /// wished for it or took the wish back.
-    Edit,
-    /// A listening session reported a position.
-    Listening,
-    /// A listening session paused or ended.
-    Close,
-}
-
-impl SyncReason {
-    /// How long the sync waits.
-    fn delay(self) -> Duration {
-        match self {
-            Self::Edit | Self::Listening => EDIT_DELAY,
-            Self::Close => CLOSE_DELAY,
-        }
-    }
-}
-
-/// Queues a sync of `work_id`'s titles for `user_id`. A sync already
-/// waiting for the same work is brought forward when this one is due
-/// sooner; a later one folds into it. Best effort and never blocks the
-/// caller.
+/// Queues a sync of `work_id`'s titles for `user_id` after a position
+/// report of a session that goes on. The reports of [`EDIT_DELAY`] fold
+/// into one sync. Best effort and never blocks the caller.
 ///
 /// # Arguments
 ///
 /// * `state` - The daemon state (its library and storefronts are read
 ///   when the sync runs, so a reload in between is honored).
 /// * `user_id` - The patron.
-/// * `work_id` - The work they changed or opened.
-/// * `reason` - What happened, which sets the delay.
-pub fn queue_personal_sync(state: &AppState, user_id: i64, work_id: &str, reason: SyncReason) {
+/// * `work_id` - The work they are playing.
+pub fn queue_listening_sync(state: &AppState, user_id: i64, work_id: &str) {
     let key = (user_id, work_id.to_owned());
-    let Some(moved) = reserve(&key, Instant::now() + reason.delay()) else {
+    let Some(moved) = reserve(&key, Instant::now() + EDIT_DELAY) else {
         return;
     };
     let library = Arc::clone(&state.library);
@@ -110,6 +87,21 @@ pub fn queue_personal_sync(state: &AppState, user_id: i64, work_id: &str, reason
             retry_until_refreshed(&key, || run_queued(&library, &sources, &key)).await;
         }
     });
+}
+
+/// Drops the waiting sync of a session that just ended: the job its
+/// progress event queues syncs the same titles sooner.
+///
+/// # Arguments
+///
+/// * `user_id` - The patron.
+/// * `work_id` - The work they played.
+pub fn drop_listening_sync(user_id: i64, work_id: &str) {
+    if let Ok(mut waiting) = WAITING.lock() {
+        if let Some(entry) = waiting.remove(&(user_id, work_id.to_owned())) {
+            entry.moved.notify_one();
+        }
+    }
 }
 
 /// Runs a queued sync with the library and storefronts as they are now, so
