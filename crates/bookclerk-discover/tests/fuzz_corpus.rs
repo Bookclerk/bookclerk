@@ -1,11 +1,12 @@
 //! Replays the checked-in `title_meta_fill`, `title_meta_cover`,
-//! `shelf_request` and `embed_text` fuzz
+//! `shelf_request`, `embed_text` and `genre_ladders` fuzz
 //! corpora in PR CI (no libFuzzer required) with each fuzz target's oracle:
 //! a title-meta query is served exactly when it has the documented shape,
 //! and the storefront lookups it plans follow the documented order and
 //! caps; a See all request is accepted exactly when its shelf id and query
 //! follow the documented rules; a book's embedded text holds its whole
-//! description in pieces (`docs/adr/untrusted-input-fuzzing.md`).
+//! description in pieces; a genre line splits into the documented ladders
+//! and paths (`docs/adr/untrusted-input-fuzzing.md`).
 //!
 //! The oracles live in `fuzz/oracles/` and are included here with
 //! `#[path]`, so these tests and the fuzz targets cannot drift apart.
@@ -33,6 +34,11 @@ mod shelf_request_oracle;
 /// holds its whole description in pieces, and no field can add a piece.
 #[path = "../../../fuzz/oracles/embed_text.rs"]
 mod embed_text_oracle;
+
+/// The `genre_ladders` oracle, shared with the fuzz target: a genre line
+/// splits into the documented ladders, paths and narrowest genres.
+#[path = "../../../fuzz/oracles/genre_ladders.rs"]
+mod genre_ladders_oracle;
 
 /// Regular files directly under `fuzz/corpus/<target>/`, canonicalized and
 /// confined to that directory.
@@ -122,4 +128,21 @@ fn fuzz_corpus_embed_text_replays() {
     // The seeds reach both sides.
     assert!(pieces > 0, "no embed_text seed was cut into pieces");
     assert!(whole > 0, "every embed_text seed was cut into pieces");
+}
+
+#[test]
+// A missing or unreadable seed is the test failing.
+#[allow(clippy::expect_used)]
+fn fuzz_corpus_genre_ladders_replays() {
+    let (mut named, mut none) = (0, 0);
+    for path in corpus_files("genre_ladders") {
+        if genre_ladders_oracle::check(&std::fs::read(&path).expect("read")) {
+            named += 1;
+        } else {
+            none += 1;
+        }
+    }
+    // The seeds reach both sides.
+    assert!(named > 0, "no genre_ladders seed named a genre");
+    assert!(none > 0, "every genre_ladders seed named a genre");
 }
