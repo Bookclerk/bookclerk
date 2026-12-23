@@ -2775,6 +2775,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "aws-lc-rs",
  "base64 0.23.1",
  "bookclerk-plugin-abi",
  "bookclerk-plugin-manifest",
@@ -2784,6 +2785,7 @@ dependencies = [
  "capnp",
  "capnp-rpc",
  "chrono",
+ "ed25519-dalek",
  "flate2",
  "futures",
  "hex",

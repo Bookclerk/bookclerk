@@ -357,6 +357,15 @@ MAX_SOCKET_AUTO_RESPONSES: int = 4
 MAX_SOCKET_AUTO_RESPONSE_BYTES: int = 256
 """Largest heartbeat request or response frame, in bytes."""
 
+MIN_SOCKET_HEARTBEAT_MS: int = 1000
+"""Shortest `SocketHeartbeat.intervalMs`, in milliseconds (one second)."""
+
+MAX_SOCKET_HEARTBEAT_MS: int = 3600000
+"""Longest `SocketHeartbeat.intervalMs`, in milliseconds (one hour)."""
+
+MAX_SOCKET_HEARTBEAT_MATCHES: int = 4
+"""Most matchers in `SocketHeartbeat.acks`, and separately in its `requests`."""
+
 MAX_SOCKET_TRUST_ANCHORS: int = 4
 """Most trust anchors one `tls://` `Sockets.connect` may supply."""
 
@@ -443,6 +452,14 @@ MAX_WEBHOOK_NAME_BYTES: int = 32
 
 MAX_WEBHOOK_HEADER_VALUE_BYTES: int = 8192
 """Longest kept request header value, in bytes."""
+
+MAX_WEBHOOK_RESPONSE_BYTES: int = 262144
+"""Largest `WebhookResponse.body`, in bytes."""
+
+MAX_WEBHOOK_RESPONSE_MS: int = 10000
+"""Longest a `[[webhooks]]` row may give its plugin to answer a request, in
+milliseconds.
+"""
 
 MAX_PROVISION_TOKEN_BYTES: int = 4096
 """Longest `ProvisionGrant.token`, in bytes."""
@@ -1018,6 +1035,9 @@ __all__ = [
     "MAX_ORIGIN_SOCKETS_PER_INSTANCE",
     "MAX_SOCKET_AUTO_RESPONSES",
     "MAX_SOCKET_AUTO_RESPONSE_BYTES",
+    "MIN_SOCKET_HEARTBEAT_MS",
+    "MAX_SOCKET_HEARTBEAT_MS",
+    "MAX_SOCKET_HEARTBEAT_MATCHES",
     "MAX_SOCKET_TRUST_ANCHORS",
     "MAX_SOCKET_TRUST_ANCHOR_BYTES",
     "MAX_SOCKET_SERVER_NAME_BYTES",
@@ -1041,6 +1061,8 @@ __all__ = [
     "MAX_WEBHOOK_HEADERS",
     "MAX_WEBHOOK_NAME_BYTES",
     "MAX_WEBHOOK_HEADER_VALUE_BYTES",
+    "MAX_WEBHOOK_RESPONSE_BYTES",
+    "MAX_WEBHOOK_RESPONSE_MS",
     "MAX_PROVISION_TOKEN_BYTES",
     "MAX_PROVISION_SECRET_BYTES",
     "MAX_PROVISION_SECRETS",

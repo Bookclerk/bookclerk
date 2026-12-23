@@ -2,7 +2,9 @@
 
 use super::*;
 use bookclerk_plugin_abi::sockets::SocketScheme;
-use bookclerk_plugin_abi::{PluginErrorCode, SocketAutoResponse, SocketHeader, SocketMessageOk};
+use bookclerk_plugin_abi::{
+    PluginErrorCode, SocketAutoResponse, SocketFrameMatch, SocketHeader, SocketMessageOk,
+};
 use bookclerk_plugin_manifest::NetworkMode;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -239,6 +241,148 @@ async fn heartbeats_stay_in_the_broker_and_messages_reach_the_host() {
                 header("user-agent"),
                 Some(loopback_policy().user_agent_for("127.0.0.1", Some("guest-agent")))
             );
+        })
+        .await;
+}
+
+/// [`request`] without a subprotocol, for servers that pick none.
+fn plain_request(port: u16) -> SocketConnectRequest {
+    SocketConnectRequest {
+        protocols: Vec::new(),
+        ..request(port)
+    }
+}
+
+/// A heartbeat every second with `frame`, acknowledged by a JSON message of
+/// type `pong` and asked for by one of type `beat`.
+fn timed_heartbeat(frame: &str) -> SocketHeartbeat {
+    SocketHeartbeat {
+        frame: SocketFrame::Text(frame.into()),
+        interval_ms: 1_000,
+        acks: vec![SocketFrameMatch::Json(r#"{"type":"pong"}"#.into())],
+        requests: vec![SocketFrameMatch::Json(r#"{"type":"beat"}"#.into())],
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_timed_heartbeat_is_sent_with_its_newest_frame_and_never_wakes_the_guest() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let (port, server) = serve_once(None, |mut socket| async move {
+                let mut log = ServerLog::default();
+                assert!(read_one(&mut socket, &mut log).await, "first timed beat");
+                for reply in [r#"{"type":"pong","at":1}"#, r#"{"type":"event"}"#] {
+                    socket.send(Message::text(reply)).await.expect("reply");
+                }
+                // The guest answers the event with a newer frame.
+                assert!(read_one(&mut socket, &mut log).await, "second timed beat");
+                for reply in [r#"{"type":"pong","at":2}"#, r#"{"type":"beat"}"#] {
+                    socket.send(Message::text(reply)).await.expect("reply");
+                }
+                assert!(read_one(&mut socket, &mut log).await, "requested beat");
+                let last = Message::text(r#"{"type":"event"}"#);
+                socket.send(last).await.expect("event");
+                while socket.next().await.is_some() {}
+                log
+            })
+            .await;
+            let (broker, seen) = new_broker(loopback_policy_on(port));
+            let info = broker.connect(plain_request(port)).await.expect("connect");
+            broker
+                .set_heartbeat(info.socket.clone(), timed_heartbeat("seq 1"))
+                .await
+                .expect("heartbeat");
+            let events = wait_for(&seen, 1).await;
+            assert_eq!(
+                events,
+                vec![r#"message Text("{\"type\":\"event\"}") cursor"#]
+            );
+            broker
+                .set_heartbeat(info.socket.clone(), timed_heartbeat("seq 2"))
+                .await
+                .expect("newer frame");
+            // Sent once the second beat and the requested one arrived.
+            wait_for(&seen, 2).await;
+            broker
+                .close(info.socket.clone(), 0, "bye".into())
+                .await
+                .expect("close");
+            let events = wait_for(&seen, 3).await;
+            assert_eq!(events[2], "closed 1000 bye true", "{events:?}");
+            let log = server.await.expect("server");
+            assert_eq!(log.received, ["seq 1", "seq 2", "seq 2"]);
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_heartbeat_the_server_ignores_drops_the_connection_without_a_close_frame() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let (port, server) = serve_once(None, |mut socket| async move {
+                let mut log = ServerLog::default();
+                while read_one(&mut socket, &mut log).await {}
+                log
+            })
+            .await;
+            let (broker, seen) = new_broker(loopback_policy_on(port));
+            let info = broker.connect(plain_request(port)).await.expect("connect");
+            broker
+                .set_heartbeat(info.socket.clone(), timed_heartbeat("seq 1"))
+                .await
+                .expect("heartbeat");
+            let events = wait_for(&seen, 1).await;
+            assert_eq!(events, ["closed 1006 heartbeat not acknowledged false"]);
+            assert!(broker.list().await.expect("list").is_empty());
+            let gone = broker
+                .set_heartbeat(info.socket, timed_heartbeat("seq 2"))
+                .await
+                .expect_err("the socket ended");
+            assert_eq!(gone.code, PluginErrorCode::NotFound);
+            let log = server.await.expect("server");
+            // One beat, or more on a machine that stalls: a beat taken late
+            // does not judge the one before it.
+            assert!(!log.received.is_empty());
+            assert!(log.received.iter().all(|frame| frame == "seq 1"));
+            assert_eq!(log.close, None, "no close frame");
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_acknowledgement_waiting_when_the_next_beat_is_due_counts() {
+    const BEATS: usize = 5;
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let (port, server) = serve_once(None, |mut socket| async move {
+                let mut log = ServerLog::default();
+                for _ in 0..BEATS {
+                    assert!(read_one(&mut socket, &mut log).await, "{log:?}");
+                    let ack = Message::text(r#"{"type":"pong"}"#);
+                    socket.send(ack).await.expect("ack");
+                    // Holds the only thread past the next beat, so the
+                    // broker finds the answer and its timer ready together.
+                    // Nothing waits on a timer before the answer goes out,
+                    // so a slow machine can't make it late.
+                    std::thread::sleep(Duration::from_millis(1_050));
+                }
+                socket.close(None).await.expect("close");
+                while read_one(&mut socket, &mut log).await {}
+                log
+            })
+            .await;
+            let (broker, seen) = new_broker(loopback_policy_on(port));
+            let info = broker.connect(plain_request(port)).await.expect("connect");
+            broker
+                .set_heartbeat(info.socket, timed_heartbeat("seq"))
+                .await
+                .expect("heartbeat");
+            let events = wait_for(&seen, 1).await;
+            assert!(events[0].starts_with("closed 1005"), "{events:?}");
+            assert!(server.await.expect("server").received.len() >= BEATS);
         })
         .await;
 }

@@ -55,6 +55,23 @@ pub const MAX_SOCKET_AUTO_RESPONSES: u32 = crate::plugin_capnp::MAX_SOCKET_AUTO_
 /// Largest heartbeat request or response frame, in bytes.
 pub const MAX_SOCKET_AUTO_RESPONSE_BYTES: u32 = crate::plugin_capnp::MAX_SOCKET_AUTO_RESPONSE_BYTES;
 
+/// Shortest [`crate::SocketHeartbeat::interval_ms`], in milliseconds.
+pub const MIN_SOCKET_HEARTBEAT_MS: u32 = crate::plugin_capnp::MIN_SOCKET_HEARTBEAT_MS;
+
+/// Longest [`crate::SocketHeartbeat::interval_ms`], in milliseconds.
+pub const MAX_SOCKET_HEARTBEAT_MS: u32 = crate::plugin_capnp::MAX_SOCKET_HEARTBEAT_MS;
+
+/// Most matchers in [`crate::SocketHeartbeat::acks`], and separately in
+/// [`crate::SocketHeartbeat::requests`].
+pub const MAX_SOCKET_HEARTBEAT_MATCHES: u32 = crate::plugin_capnp::MAX_SOCKET_HEARTBEAT_MATCHES;
+
+/// Largest [`crate::WebhookResponse::body`], in bytes.
+pub const MAX_WEBHOOK_RESPONSE_BYTES: u32 = crate::plugin_capnp::MAX_WEBHOOK_RESPONSE_BYTES;
+
+/// Longest a `[[webhooks]]` row may give its plugin to answer a request, in
+/// milliseconds.
+pub const MAX_WEBHOOK_RESPONSE_MS: u32 = crate::plugin_capnp::MAX_WEBHOOK_RESPONSE_MS;
+
 /// Most trust anchors one `tls://` `Sockets.connect` may supply.
 pub const MAX_SOCKET_TRUST_ANCHORS: u32 = crate::plugin_capnp::MAX_SOCKET_TRUST_ANCHORS;
 

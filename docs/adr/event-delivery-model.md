@@ -2,7 +2,8 @@
 
 - **Status:** Accepted (decisions 1 to 13); later phases proposed.
   Amended 2026-11-18: decision 7 covers every storage-only plugin, not
-  only `local` and `s3`
+  only `local` and `s3`. Amended 2026-12-22: decision 8 adds heartbeats
+  the host sends on a timer
 - **Date:** 2026-11-11
 
 ## Context
@@ -130,6 +131,11 @@ callers await a promise, and long work is a durable job.
    without a push channel move to a host-scheduled poll instead. The ABI
    shape and checks land first; the broker, the SDK WebSocket API and
    on-demand remote libraries woken by socket messages follow.
+   (Amended 2026-12-22: the host also sends a frame the plugin declares on
+   a timer, for servers that expect their client to speak first, and
+   recognizes the acknowledgements and requests the plugin describes. It
+   knows no service's protocol: the frame, the interval and the matchers
+   all come from the plugin.)
 9. **On-demand remote libraries and sign-in providers.** Every
    integration that is not Python sleeps behind the integration proxy,
    including plugins that export `remoteLibrary` or `oidc`. The proxy
@@ -238,7 +244,7 @@ updates to this record:
   structs, and `maxEventCursorBytes`. Decision 8 appends `Bindings.sockets`,
   `Entrypoints.socketHandler`, `PluginCapabilities.sockets`, the `Sockets`
   and `SocketHandler` interfaces, their structs and the `maxSocket*`
-  limits.
+  limits, and later `Sockets.setHeartbeat`.
 - Untrusted socket requests and deliveries are a new boundary with the
   `socket_request` fuzz target.
 - Decision 13 appends `ChangesPage.liveWatch`. A library whose `local`

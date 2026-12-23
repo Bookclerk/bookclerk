@@ -37,6 +37,7 @@ pub mod invoke;
 pub mod pin;
 pub mod python_snapshot;
 pub mod socket_broker;
+pub mod socket_heartbeat;
 pub mod socket_proxy;
 pub mod socket_table;
 pub mod state_sweep;

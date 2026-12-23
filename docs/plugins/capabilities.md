@@ -311,8 +311,8 @@ host and port; a `domains` entry doesn't cover it. The consent token is
 `[[webhooks]]` asks the host to take requests from outside services on
 the library's public address and keep them for the plugin (see
 [Inbound webhooks](abi.md#inbound-webhooks-webhooks)). It grants no
-network reach: the plugin only reads requests the host already checked
-and stored, for its own instance and rows. The consent token is
+network reach: the plugin only reads, or with `respond = true` answers,
+requests the host already checked, for its own instance and rows. The consent token is
 `webhooks`.
 
 ### Values from the host

@@ -91,10 +91,13 @@ pub use setting_network::{
 };
 pub use types::*;
 pub use webhooks::{
-    is_valid_webhook_name, validate_webhooks, HmacSignature, SignatureEncoding, WebhookManifest,
-    WebhookSignature, DEFAULT_WEBHOOK_MAX_BODY_BYTES, DEFAULT_WEBHOOK_RATE_PER_MINUTE,
-    DEFAULT_WEBHOOK_RETENTION_SECS, MAX_WEBHOOKS, MAX_WEBHOOK_BODY_BYTES, MAX_WEBHOOK_HEADERS,
-    MAX_WEBHOOK_RATE_PER_MINUTE, MAX_WEBHOOK_RETENTION_SECS, WEBHOOKS_BINDING,
+    is_valid_webhook_name, validate_webhooks, Ed25519Signature, HmacSignature, SignatureEncoding,
+    WebhookManifest, WebhookSignature, DEFAULT_WEBHOOK_MAX_BODY_BYTES,
+    DEFAULT_WEBHOOK_RATE_PER_MINUTE, DEFAULT_WEBHOOK_RESPONSE_MS, DEFAULT_WEBHOOK_RETENTION_SECS,
+    DEFAULT_WEBHOOK_TIMESTAMP_TOLERANCE_SECS, MAX_WEBHOOKS, MAX_WEBHOOK_BODY_BYTES,
+    MAX_WEBHOOK_HEADERS, MAX_WEBHOOK_RATE_PER_MINUTE, MAX_WEBHOOK_RESPONSE_MS,
+    MAX_WEBHOOK_RETENTION_SECS, MAX_WEBHOOK_TIMESTAMP_TOLERANCE_SECS, MIN_WEBHOOK_RESPONSE_MS,
+    WEBHOOKS_BINDING,
 };
 pub use workerd_contract::{
     apply_author_compatibility_date, module_load_key, validate_author_compatibility_date,

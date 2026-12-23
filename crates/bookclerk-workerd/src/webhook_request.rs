@@ -12,7 +12,8 @@
 //! 2. [`WebhookRateLimiter`]: at most the row's `rate_per_minute` requests
 //!    per instance and webhook, as a token bucket.
 //! 3. [`verify_webhook_request`]: the body fits, the signature rule holds
-//!    (HMAC-SHA256 compared in constant time), and the kept headers are
+//!    (HMAC-SHA256 compared in constant time, or a strictly verified
+//!    Ed25519 signature with a fresh timestamp), and the kept headers are
 //!    picked out and checked.
 
 use std::collections::HashMap;
@@ -21,8 +22,9 @@ use base64::Engine as _;
 use bookclerk_plugin_abi::webhooks::check_webhook_delivery;
 use bookclerk_plugin_abi::{WebhookDelivery, WebhookHeader, MAX_WEBHOOK_HEADER_VALUE_BYTES};
 use bookclerk_plugin_manifest::{
-    HmacSignature, SignatureEncoding, WebhookManifest, WebhookSignature,
+    Ed25519Signature, HmacSignature, SignatureEncoding, WebhookManifest, WebhookSignature,
 };
+use ed25519_dalek::{Signature, VerifyingKey, PUBLIC_KEY_LENGTH};
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
@@ -40,11 +42,15 @@ pub enum WebhookRefusal {
     PayloadTooLarge,
     /// A header is malformed or repeated where it must appear once (400).
     BadRequest,
-    /// The signature is missing or does not match (401).
+    /// The signature is missing or does not match, or the signed timestamp
+    /// is stale (401).
     BadSignature,
-    /// The webhook cannot take requests now: its signing secret is not set,
-    /// webhooks are turned off, or the instance's waiting cap is full (503).
+    /// The webhook cannot take requests now: its signing key is not set,
+    /// webhooks are turned off, the instance's waiting cap is full, or the
+    /// plugin that should answer failed or could not start (503).
     Unavailable,
+    /// The plugin did not answer a `respond` webhook in time (504).
+    TimedOut,
 }
 
 impl WebhookRefusal {
@@ -59,6 +65,7 @@ impl WebhookRefusal {
             Self::BadRequest => 400,
             Self::BadSignature => 401,
             Self::Unavailable => 503,
+            Self::TimedOut => 504,
         }
     }
 }
@@ -115,15 +122,16 @@ fn single_header<'a>(
     Ok(found)
 }
 
-/// Decodes the digest a signature header carries.
+/// Decodes the digest or signature a signature header carries after
+/// `prefix`.
 ///
 /// # Returns
 ///
-/// `None` when the prefix is missing or the digest does not decode.
-fn signature_digest(rule: &HmacSignature, value: &[u8]) -> Option<Vec<u8>> {
+/// `None` when the prefix is missing or the rest does not decode.
+fn signature_bytes(prefix: &str, encoding: SignatureEncoding, value: &[u8]) -> Option<Vec<u8>> {
     let text = std::str::from_utf8(value).ok()?.trim();
-    let digest = text.strip_prefix(rule.prefix.as_str())?;
-    match rule.encoding {
+    let digest = text.strip_prefix(prefix)?;
+    match encoding {
         SignatureEncoding::Hex => hex::decode(digest).ok(),
         SignatureEncoding::Base64 => base64::engine::general_purpose::STANDARD
             .decode(digest)
@@ -148,11 +156,93 @@ fn check_hmac(
         .filter(|secret| !secret.is_empty())
         .ok_or(WebhookRefusal::Unavailable)?;
     let value = single_header(headers, &rule.header)?.ok_or(WebhookRefusal::BadSignature)?;
-    let digest = signature_digest(rule, value).ok_or(WebhookRefusal::BadSignature)?;
+    let digest =
+        signature_bytes(&rule.prefix, rule.encoding, value).ok_or(WebhookRefusal::BadSignature)?;
     let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(secret)
         .map_err(|_| WebhookRefusal::Unavailable)?;
     mac.update(body);
     mac.verify_slice(&digest)
+        .map_err(|_| WebhookRefusal::BadSignature)
+}
+
+/// Parses the public key an operator entered: 64 hex digits, or standard
+/// base64 of the 32 bytes. Surrounding space is dropped.
+///
+/// # Returns
+///
+/// `None` when the text is neither, or names no key a signature may be
+/// checked under.
+fn ed25519_key(text: &[u8]) -> Option<VerifyingKey> {
+    let text = std::str::from_utf8(text).ok()?.trim();
+    let bytes = if text.len() == PUBLIC_KEY_LENGTH * 2 {
+        hex::decode(text).ok()?
+    } else {
+        base64::engine::general_purpose::STANDARD
+            .decode(text)
+            .ok()?
+    };
+    let key = VerifyingKey::from_bytes(&bytes.try_into().ok()?).ok()?;
+    // Every signature with a small-order point can hold under such a key.
+    (!key.is_weak()).then_some(key)
+}
+
+/// Most digits a signed timestamp may have: a Unix time in seconds until
+/// the year 33658.
+const MAX_TIMESTAMP_DIGITS: usize = 12;
+
+/// True when `value` is a plain decimal Unix time in seconds at most
+/// `tolerance_secs` from `now_ms`.
+fn timestamp_fresh(value: &[u8], tolerance_secs: u32, now_ms: i64) -> bool {
+    if value.is_empty()
+        || value.len() > MAX_TIMESTAMP_DIGITS
+        || !value.iter().all(u8::is_ascii_digit)
+    {
+        return false;
+    }
+    let seconds = value
+        .iter()
+        .fold(0_i64, |sum, digit| sum * 10 + i64::from(digit - b'0'));
+    now_ms.div_euclid(1_000).abs_diff(seconds) <= u64::from(tolerance_secs)
+}
+
+/// Checks one Ed25519 signature over the timestamp header's value, when the
+/// rule names one, followed by the body.
+///
+/// Verification is strict: small-order points and a signature whose scalar
+/// is out of range are refused. The timestamp must be fresh, which bounds
+/// how long a captured request can be sent again, and all digits, so no
+/// byte can move between it and a body without changing its value.
+///
+/// # Errors
+///
+/// [`WebhookRefusal::Unavailable`] when no usable key is set;
+/// [`WebhookRefusal::BadRequest`] when a header is repeated;
+/// [`WebhookRefusal::BadSignature`] when one is missing or malformed, the
+/// timestamp is stale, or the signature is wrong.
+fn check_ed25519(
+    rule: &Ed25519Signature,
+    key: Option<&[u8]>,
+    headers: &[(String, Vec<u8>)],
+    body: &[u8],
+    now_ms: i64,
+) -> Result<(), WebhookRefusal> {
+    let key = key
+        .and_then(ed25519_key)
+        .ok_or(WebhookRefusal::Unavailable)?;
+    let value = single_header(headers, &rule.header)?.ok_or(WebhookRefusal::BadSignature)?;
+    let signature = signature_bytes(&rule.prefix, rule.encoding, value)
+        .and_then(|bytes| Signature::from_slice(&bytes).ok())
+        .ok_or(WebhookRefusal::BadSignature)?;
+    let mut message = Vec::with_capacity(body.len() + MAX_TIMESTAMP_DIGITS);
+    if let Some(name) = &rule.timestamp_header {
+        let timestamp = single_header(headers, name)?.ok_or(WebhookRefusal::BadSignature)?;
+        if !timestamp_fresh(timestamp, rule.timestamp_tolerance_secs, now_ms) {
+            return Err(WebhookRefusal::BadSignature);
+        }
+        message.extend_from_slice(timestamp);
+    }
+    message.extend_from_slice(body);
+    key.verify_strict(&message, &signature)
         .map_err(|_| WebhookRefusal::BadSignature)
 }
 
@@ -175,10 +265,11 @@ fn kept_value(value: &[u8]) -> Result<String, WebhookRefusal> {
 /// # Arguments
 ///
 /// * `row` - The webhook's manifest row.
-/// * `secret` - The signing secret the row's rule names, when it has one
-///   and the operator set it.
+/// * `key` - The value of the setting the row's rule names (a shared secret
+///   or a public key), when it names one and the operator set it.
 /// * `headers` - Raw request headers as `(name, value)` pairs.
 /// * `body` - The request body.
+/// * `now_ms` - Current time in Unix milliseconds, for signed timestamps.
 ///
 /// # Returns
 ///
@@ -188,21 +279,23 @@ fn kept_value(value: &[u8]) -> Result<String, WebhookRefusal> {
 /// # Errors
 ///
 /// [`WebhookRefusal::PayloadTooLarge`] for a body over `max_body_bytes`;
-/// the `check_hmac` refusals for a signed row; and
+/// the `check_hmac` or `check_ed25519` refusals for a signed row; and
 /// [`WebhookRefusal::BadRequest`] for a kept header that repeats, is over
 /// the value cap or holds a control character.
 pub fn verify_webhook_request(
     row: &WebhookManifest,
-    secret: Option<&[u8]>,
+    key: Option<&[u8]>,
     headers: &[(String, Vec<u8>)],
     body: &[u8],
+    now_ms: i64,
 ) -> Result<Vec<WebhookHeader>, WebhookRefusal> {
     if body.len() > row.max_body_bytes as usize {
         return Err(WebhookRefusal::PayloadTooLarge);
     }
     match &row.signature {
         WebhookSignature::None => {}
-        WebhookSignature::HmacSha256(rule) => check_hmac(rule, secret, headers, body)?,
+        WebhookSignature::HmacSha256(rule) => check_hmac(rule, key, headers, body)?,
+        WebhookSignature::Ed25519(rule) => check_ed25519(rule, key, headers, body, now_ms)?,
     }
     let mut kept = Vec::with_capacity(row.headers.len() + 1);
     let names = std::iter::once("content-type").chain(

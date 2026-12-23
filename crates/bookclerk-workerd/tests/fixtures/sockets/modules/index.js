@@ -121,4 +121,14 @@ export default class SocketsPlugin extends BookclerkEntrypoint {
   async describe() {
     return { displayName: "Sockets gateway fixture" };
   }
+
+  /** Has the host beat for this socket, then echoes the message. */
+  async webSocketMessage(ws, message) {
+    await ws.setHeartbeat({
+      message: JSON.stringify({ type: "beat", seen: message }),
+      intervalMs: 30_000,
+      acks: [{ json: { type: "beat-ack" } }],
+    });
+    await ws.send(`echo ${message}`);
+  }
 }

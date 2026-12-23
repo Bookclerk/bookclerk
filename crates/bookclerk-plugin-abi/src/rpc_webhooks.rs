@@ -14,16 +14,18 @@ use super::sockets_glue::{read_unit, write_unit};
 use crate::generated::RoundTripFailure;
 use crate::generated::{
     read_webhook_ack_request, read_webhook_delivered, read_webhook_delivery,
-    read_webhook_pull_reply, read_webhook_pull_request, read_webhook_url_reply,
+    read_webhook_pull_reply, read_webhook_pull_request, read_webhook_request,
+    read_webhook_respond_reply, read_webhook_response, read_webhook_url_reply,
     write_webhook_ack_request, write_webhook_delivered, write_webhook_delivery,
-    write_webhook_pull_reply, write_webhook_pull_request, write_webhook_url_reply,
+    write_webhook_pull_reply, write_webhook_pull_request, write_webhook_request,
+    write_webhook_respond_reply, write_webhook_response, write_webhook_url_reply,
     WebhookAckRequest, WebhookDelivered, WebhookDelivery, WebhookPullPage, WebhookPullRequest,
-    WebhookUrl,
+    WebhookRequest, WebhookResponse, WebhookUrl,
 };
 use crate::plugin_capnp::{webhook_handler as webhook_handler_capnp, webhooks as webhooks_capnp};
 use crate::webhooks::{
     check_webhook_ack, check_webhook_delivered, check_webhook_name, check_webhook_page,
-    check_webhook_pull,
+    check_webhook_pull, check_webhook_request, check_webhook_response,
 };
 use crate::{Result, WebhookHandler, Webhooks};
 
@@ -146,6 +148,22 @@ impl webhook_handler_capnp::Server for WebhookHandlerServer {
         write_unit(results.get().init_result(), outcome);
         Ok(())
     }
+
+    async fn respond(
+        self: Rc<Self>,
+        params: webhook_handler_capnp::RespondParams,
+        mut results: webhook_handler_capnp::RespondResults,
+    ) -> capnp::Result<()> {
+        let request = read_webhook_request(params.get()?.get_request()?)?;
+        let outcome = match check_webhook_request(&request) {
+            Ok(()) => self.inner.respond(request).await.and_then(|response| {
+                check_webhook_response(&response)?;
+                Ok(response)
+            }),
+            Err(err) => Err(err),
+        };
+        write_webhook_respond_reply(results.get().init_result(), &outcome)
+    }
 }
 
 /// Host-side client for a guest's [`WebhookHandler`].
@@ -172,6 +190,16 @@ impl WebhookHandler for WebhookHandlerClient {
         let reply = req.send().promise.await.map_err(from_capnp)?;
         read_unit(reply_result!(reply))
     }
+
+    async fn respond(&self, request: WebhookRequest) -> Result<WebhookResponse> {
+        check_webhook_request(&request)?;
+        let mut req = self.client.respond_request();
+        write_webhook_request(req.get().init_request(), &request).map_err(from_capnp)?;
+        let reply = req.send().promise.await.map_err(from_capnp)?;
+        let response = read_webhook_respond_reply(reply_result!(reply)).map_err(from_capnp)??;
+        check_webhook_response(&response)?;
+        Ok(response)
+    }
 }
 
 /// Which webhook Cap'n Proto struct [`roundtrip_webhook_message`] decodes.
@@ -183,6 +211,10 @@ pub enum WebhookCodec {
     AckRequest,
     /// `WebhookDelivery`, which a guest decodes from the host.
     Delivery,
+    /// `WebhookRequest`, which a guest decodes from the host.
+    Request,
+    /// `WebhookResponse`, which the host decodes from a guest.
+    Response,
 }
 
 /// A value [`roundtrip_webhook_message`] decoded.
@@ -194,6 +226,10 @@ pub enum WebhookWireMessage {
     AckRequest(WebhookAckRequest),
     /// A decoded `WebhookDelivery`.
     Delivery(WebhookDelivery),
+    /// A decoded `WebhookRequest`.
+    Request(WebhookRequest),
+    /// A decoded `WebhookResponse`.
+    Response(WebhookResponse),
 }
 
 /// Decodes the root of `$reader` with `$read`, writes it back with
@@ -269,6 +305,18 @@ pub fn roundtrip_webhook_message(
             "WebhookDelivery",
             read_webhook_delivery,
             write_webhook_delivery
+        )),
+        WebhookCodec::Request => WebhookWireMessage::Request(roundtrip!(
+            reader,
+            "WebhookRequest",
+            read_webhook_request,
+            write_webhook_request
+        )),
+        WebhookCodec::Response => WebhookWireMessage::Response(roundtrip!(
+            reader,
+            "WebhookResponse",
+            read_webhook_response,
+            write_webhook_response
         )),
     })
 }

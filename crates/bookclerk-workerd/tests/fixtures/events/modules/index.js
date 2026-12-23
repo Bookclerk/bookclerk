@@ -10,6 +10,16 @@ export default class EventPlugin extends BookclerkEntrypoint {
     return { displayName: "Event contract fixture" };
   }
 
+  async webhookRequest(request) {
+    const text = new TextDecoder().decode(request.body);
+    if (text === "fail") throw new Error("the handler's own detail");
+    if (text === "redirect") return Response.redirect("https://example.com/", 302);
+    return Response.json(
+      { name: request.name, id: request.headers["x-id"], echo: text },
+      { status: 202, headers: { "x-dropped": "1" } },
+    );
+  }
+
   async event(batch) {
     for (const msg of batch.messages) {
       switch (msg.type) {
