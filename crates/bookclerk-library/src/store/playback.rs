@@ -234,7 +234,7 @@ pub struct PlaybackProgress {
 /// The furthest place one person has heard in one language of an edition.
 ///
 /// It only rises: going back, or starting a finished edition over, leaves
-/// it. Skipping ahead raises it once [`HEARD_AFTER_SKIP_MS`] of the
+/// it. Skipping ahead raises it once `HEARD_AFTER_SKIP_MS` of the
 /// recording has been heard on from there, so what lies before it is what
 /// the person knows of the book, or was content to skip.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -2405,7 +2405,7 @@ impl LibraryStore {
 
     /// Records listening the library did not see whose position is not worth
     /// keeping, because the person has listened elsewhere since: with
-    /// [`READING_AFTER_MS`] heard, the work goes on their reading shelf as
+    /// `READING_AFTER_MS` heard, the work goes on their reading shelf as
     /// [`Self::sync_playback_session`] puts it there, unless its shelf
     /// changed after the session. Listening whose position is stored goes to
     /// [`Self::store_playback_progress`], which does both in one batch.
