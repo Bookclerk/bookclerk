@@ -3,6 +3,7 @@
 use super::*;
 use crate::embedding::tests::FakeModel;
 use crate::taste_radar::tests::{embed, library, radar, store_taste, work};
+use crate::taste_radar::RadarPick;
 
 /// The caller's taste.
 async fn get(state: &Arc<AppState>) -> MyTaste {
@@ -193,7 +194,11 @@ async fn a_patron_renames_weights_and_leaves_out() {
         .await
         .unwrap();
     assert!(placed.axes.iter().any(|a| a.name == "Dragons, mostly"));
-    assert!(placed.axes.iter().all(|a| a.strength > 0.0));
+    assert!(placed
+        .axes
+        .iter()
+        .filter(|a| a.picked != RadarPick::Genre)
+        .all(|a| a.strength > 0.0));
 
     for (id, body, status) in [
         (

@@ -251,11 +251,21 @@ pushed, then the architectures are joined into one index:
 - The production image boots twice through `packaging/docker/smoke.sh`.
 - The Dev Container's tools run as the dev user.
 
-The production and demo builds first give the runner 16 GiB of swap
-(`.github/actions/image-build`). The fat-LTO links of the release binaries
-run several at once and outgrow an arm64 runner's memory, which has no swap
-of its own. Without it the runner is stopped mid-link, the nightly publish
-is cancelled, and the demo keeps running an older commit.
+A fat-LTO release build links `bookclerkd` last, on its own
+(`links_daemon_last` in `crates/bookclerk-dev/src/plugins.rs`). That link
+peaks near 11 GiB and the CLI's near 5 GiB. Run side by side with the
+helpers' links, they outgrow the 16 GiB runner, and the job can end with "The
+hosted runner lost communication with the server". `bookclerk-dev` therefore
+builds every library and every other binary first, then runs the same build
+again, which only has `bookclerkd` left to link. Builds with thin LTO, such as the
+demo's, stay one step. A platform build on your own computer gets the same
+order.
+
+The production build also gives an arm64 runner 16 GiB of swap first
+(`.github/actions/image-build`), because those runners have none of their
+own. A build that still overflows memory then finishes slower instead of being
+stopped mid-link, which would cancel the nightly publish and leave the demo on
+an older commit. The amd64 runners keep their own 4 GiB of swap.
 
 ### Tags
 

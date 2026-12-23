@@ -295,6 +295,16 @@ class LoginRequestDefaultTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx.exception.code, "unsupported")
 
 
+class SignInFinishedTests(unittest.TestCase):
+    def test_the_last_answer_says_so_on_the_wire(self) -> None:
+        from bookclerk_plugin_sdk import _wire
+
+        for finished in (False, True):
+            answer = {"status": 200, "headers": [], "body": b"done", "finished": finished}
+            sent = _wire._encode_message(_wire._sign_in_response_codec, answer)
+            self.assertEqual(_wire._decode_message(_wire._sign_in_response_codec, sent), answer)
+
+
 class EntityListingDefaultTests(unittest.IsolatedAsyncioTestCase):
     async def test_listed_and_unsupported_by_default(self) -> None:
         self.assertIn("listSeries", workerd_module.STOREFRONT_METHODS)
@@ -1627,6 +1637,120 @@ class QueueDispatchTests(unittest.IsolatedAsyncioTestCase):
             ("pull", {"name": "events", "batchSize": 5, "visibilityTimeoutMs": 0}), stub.calls
         )
         self.assertIn(("ack", {"name": "events", "acks": ["l1"], "retries": []}), stub.calls)
+
+    async def test_webhook_requests_are_answered_by_the_plugin(self) -> None:
+        from bookclerk_plugin_sdk.workerd import IncomingWebhookRequest, WebhookAnswer
+
+        answers: dict[bytes, object] = {
+            b"json": WebhookAnswer(body={"ok": True}),
+            b"text": WebhookAnswer(status=404, body="no"),
+            b"bytes": WebhookAnswer(body=b"<a/>", content_type="application/xml"),
+            b"none": WebhookAnswer(status=204),
+            b"tuple": (200, "x"),
+            b"nan": WebhookAnswer(body=[float("nan")]),
+            b"big": WebhookAnswer(body="x" * 262_145),
+        }
+        seen: list[IncomingWebhookRequest] = []
+
+        class Answers(BookclerkEntrypoint):
+            async def webhook_request(self, request: IncomingWebhookRequest) -> object:
+                seen.append(request)
+                return answers[request.body]
+
+        async def ask(body: bytes) -> object:
+            return await Answers().bookclerkWebhookRequest(
+                {},
+                {
+                    "name": "inbound",
+                    "receivedAtUnixMs": 1_000,
+                    "deadlineUnixMs": 3_500,
+                    "headers": [{"name": "x-id", "value": "7"}],
+                    "body": body,
+                },
+            )
+
+        self.assertEqual(
+            await ask(b"json"),
+            {"status": 200, "body": b'{"ok":true}', "contentType": "application/json"},
+        )
+        self.assertEqual(
+            await ask(b"text"),
+            {"status": 404, "body": b"no", "contentType": "text/plain; charset=utf-8"},
+        )
+        self.assertEqual(
+            await ask(b"bytes"),
+            {"status": 200, "body": b"<a/>", "contentType": "application/xml"},
+        )
+        self.assertEqual(await ask(b"none"), {"status": 204, "body": b""})
+        self.assertEqual((seen[0].name, seen[0].headers), ("inbound", {"x-id": "7"}))
+        self.assertEqual(seen[0].timestamp.timestamp(), 1.0)
+        self.assertEqual(seen[0].deadline.timestamp(), 3.5)
+        for body, code in (
+            (b"tuple", "invalid_params"),
+            (b"nan", "invalid_params"),
+            (b"big", "payload_too_large"),
+        ):
+            with self.assertRaises(PluginError) as caught:
+                await ask(body)
+            self.assertEqual(caught.exception.code, code)
+        with self.assertRaises(PluginError) as caught:
+            await BookclerkEntrypoint().bookclerkWebhookRequest({}, {})
+        self.assertEqual(caught.exception.code, "unsupported")
+
+    async def test_a_socket_heartbeat_reaches_the_host(self) -> None:
+        from bookclerk_plugin_sdk.workerd import HostWebSocket, SocketHeartbeat
+
+        class _Stub:
+            def __init__(self) -> None:
+                self.calls: list[tuple[str, dict[str, object]]] = []
+
+            async def call(self, op: str, body: dict[str, object]) -> dict[str, object]:
+                self.calls.append((op, body))
+                return {"ok": {}}
+
+        stub = _Stub()
+
+        class Beats(BookclerkEntrypoint):
+            async def web_socket_message(self, ws: HostWebSocket, message: object) -> None:
+                await ws.set_heartbeat(
+                    SocketHeartbeat(
+                        '{"type":"ping","seq":4}', 30_000, acks=[{"type": "pong"}, b"\x01"]
+                    )
+                )
+                await ws.set_heartbeat(None)
+                for bad in (
+                    SocketHeartbeat("x", 0),
+                    SocketHeartbeat("x", True),
+                    SocketHeartbeat("x", 1000, requests=[{"a": float("nan")}]),
+                    SocketHeartbeat("x", 1000, requests=[7]),  # type: ignore[list-item]
+                ):
+                    try:
+                        await ws.set_heartbeat(bad)
+                    except PluginError as err:
+                        codes.append(err.code)
+
+        codes: list[str] = []
+        await Beats().bookclerkSocketMessage(
+            {"sockets": [{"name": "SOCKETS", "sockets": stub}]},
+            {"socket": "g1_a", "frame": {"kind": "text", "value": "x"}},
+        )
+        self.assertEqual(codes, ["invalid_params"] * 4)
+        self.assertEqual(
+            stub.calls,
+            [
+                (
+                    "heartbeat",
+                    {
+                        "socket": "g1_a",
+                        "intervalMs": 30_000,
+                        "frame": {"text": '{"type":"ping","seq":4}'},
+                        "acks": [{"json": '{"type":"pong"}'}, {"exact": {"binary": "AQ=="}}],
+                        "requests": [],
+                    },
+                ),
+                ("heartbeat", {"socket": "g1_a", "intervalMs": 0}),
+            ],
+        )
 
     async def test_socket_handlers_receive_host_web_sockets(self) -> None:
         from bookclerk_plugin_sdk.workerd import HostWebSocket, SocketsBinding

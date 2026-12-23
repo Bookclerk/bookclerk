@@ -787,6 +787,8 @@ pub fn merge_candidate_metadata(into: &mut StorefrontCandidate, from: &Storefron
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
     };
+    // One store's label is enough: the two list the same recording.
+    into.is_dramatised |= from.is_dramatised;
     if into.is_abridged.is_none() {
         into.is_abridged = from.is_abridged;
     }
@@ -889,6 +891,8 @@ pub fn merge_recommendation(into: &mut Recommendation, mut from: Recommendation)
         into.starter_genre = from.starter_genre.clone();
     }
     into.off_taste &= from.off_taste;
+    into.passed_over &= from.passed_over;
+    into.yields &= from.yields;
     if into.length_minutes.is_none() {
         into.length_minutes = from.length_minutes;
     }
@@ -1135,6 +1139,7 @@ mod tests {
             rating_overall: rating,
             rating_count: count,
             is_abridged: None,
+            is_dramatised: false,
             is_explicit: None,
             store_rank: None,
             work_id: None,

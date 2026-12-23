@@ -2957,7 +2957,8 @@ class Sockets(Protocol):
     the guest sleeps, in the manner of hibernatable Workers WebSockets. Each
     incoming message wakes the guest and arrives on
     `Entrypoints.socketHandler`. Heartbeat pairs declared at connect are
-    answered by the broker without waking the guest.
+    answered by the broker without waking the guest, and a heartbeat set with
+    `setHeartbeat` is sent by the broker on its own timer.
     """
 
     async def connect(self, request: SocketConnectRequest) -> SocketConnectReply:
@@ -3013,6 +3014,20 @@ class Sockets(Protocol):
 
         Returns:
             ``SocketListReply``
+        """
+        ...
+
+    async def set_heartbeat(self, socket: str, heartbeat: SocketHeartbeat) -> EmptyReply:
+        """Set, replace or stop the heartbeat the broker sends on a socket while the
+        guest sleeps. A WebSocket only: a `tls://` stream and a socket into the
+        library (`Origin.connect`) refuse it.
+
+        Args:
+            socket: Socket id.
+            heartbeat: What to send, how often, and what answers it.
+
+        Returns:
+            ``EmptyReply``
         """
         ...
 
@@ -3316,6 +3331,20 @@ class WebhookHandler(Protocol):
 
         Returns:
             ``EmptyReply``
+        """
+        ...
+
+    async def respond(self, request: WebhookRequest) -> WebhookRespondReply:
+        """Answer one request to a webhook whose row sets `respond`. The host has
+        checked the request's size, rate and signature, holds the caller's
+        connection open and sends back what the guest returns; it does not store
+        the request, so nothing is offered again when this fails.
+
+        Args:
+            request: The request, and when the host stops waiting.
+
+        Returns:
+            ``WebhookRespondReply``
         """
         ...
 
@@ -4635,11 +4664,17 @@ class SignInResponse(TypedDict):
             control`, and sets its own security headers: the page runs in a sandbox with
             no access to the library's origin, and sets no cookies.
         body: Response body, at most `maxSignInResponseBodyBytes`.
+        finished: True when this answer ends the browser's part: the guest holds what
+            `loginComplete` needs. The host then serves its own finish page in place of
+            `headers` and `body`, so a person who came from a Bookclerk app finds the
+            way back to it. A guest still sends its "you can close this tab" page, for
+            hosts that do not know this field.
     """
 
     status: int
     headers: list[OriginHeader]
     body: bytes
+    finished: bool
 
 
 class SignInResponseReplyOk(TypedDict):
@@ -8353,6 +8388,77 @@ class SocketAutoResponse(TypedDict):
     response: SocketFrame
 
 
+class SocketFrameMatchExact(TypedDict):
+    """``SocketFrameMatch`` member ``exact``.
+
+    The same frame, byte for byte.
+
+    Attributes:
+        kind: Always ``"exact"``.
+        value: The same frame, byte for byte.
+    """
+
+    kind: Literal["exact"]
+    value: SocketFrame
+
+
+class SocketFrameMatchJson(TypedDict):
+    """``SocketFrameMatch`` member ``json``.
+
+    A JSON object, as text. A text frame matches when it is a JSON object
+    whose top-level members include every member given here with an equal
+    value, whatever else it holds: `{"type":"pong"}` matches
+    `{"type":"pong","at":1700000000}`.
+
+    Attributes:
+        kind: Always ``"json"``.
+        value: A JSON object, as text. A text frame matches when it is a JSON object
+            whose top-level members include every member given here with an equal value,
+            whatever else it holds: `{"type":"pong"}` matches
+            `{"type":"pong","at":1700000000}`.
+    """
+
+    kind: Literal["json"]
+    value: str
+
+
+SocketFrameMatch = Union[
+    SocketFrameMatchExact,
+    SocketFrameMatchJson,
+]
+"""How the broker recognizes one incoming frame of at most
+`maxSocketAutoResponseBytes`; a longer frame never matches.
+"""
+
+
+class SocketHeartbeat(TypedDict):
+    """A heartbeat the broker sends on a timer (`Sockets.setHeartbeat`).
+
+    The first beat goes out after a random part of the interval, then one every
+    interval. Setting a heartbeat again with the same interval replaces what is
+    sent and keeps the timer, so a guest may update a sequence number after
+    each message; a different interval starts the timer again.
+
+    Attributes:
+        frame: Frame to send, 1 to `maxSocketAutoResponseBytes` bytes. Ignored when
+            `intervalMs` is zero.
+        intervalMs: Time between beats, `minSocketHeartbeatMs` to
+            `maxSocketHeartbeatMs`; zero stops the heartbeat.
+        acks: Frames that acknowledge a beat, at most `maxSocketHeartbeatMatches`. The
+            broker keeps them from the guest. With any here, a beat still unacknowledged
+            when the next one is due ends the socket: the broker drops the connection
+            and `closed` reports 1006. Empty checks nothing.
+        requests: Frames by which the server asks for a beat at once, at most
+            `maxSocketHeartbeatMatches`. The broker answers with `frame`, keeps them
+            from the guest and leaves the timer alone.
+    """
+
+    frame: SocketFrame
+    intervalMs: int
+    acks: list[SocketFrameMatch]
+    requests: list[SocketFrameMatch]
+
+
 class SocketConnectRequest(TypedDict):
     """Arguments of `Sockets.connect`.
 
@@ -8958,6 +9064,80 @@ class WebhookDelivered(TypedDict):
 
     name: str
     waiting: int
+
+
+class WebhookRequest(TypedDict):
+    """Argument of `WebhookHandler.respond`.
+
+    Attributes:
+        name: `[[webhooks]]` name.
+        receivedAtUnixMs: When the host received the request, in Unix milliseconds.
+        deadlineUnixMs: When the host stops waiting for the answer, in Unix
+            milliseconds.
+        headers: Kept request headers, in the order the row names them.
+        body: Request body as received, at most the row's `max_body_bytes`.
+    """
+
+    name: str
+    receivedAtUnixMs: int
+    deadlineUnixMs: int
+    headers: list[WebhookHeader]
+    body: bytes
+
+
+class WebhookResponse(TypedDict):
+    """What the host sends back to a webhook's caller. The host adds headers that
+    keep a browser from running or sniffing it, since the route shares the
+    library's origin.
+
+    Attributes:
+        status: HTTP status, 200 to 299 or 400 to 599.
+        contentType: `application/json`, `text/plain`, `application/xml` or `text/xml`,
+            with at most a `charset=utf-8` parameter. Empty only without a body. Omitted
+            when absent (wire zero value).
+        body: Response body, at most `maxWebhookResponseBytes`; empty for status 204.
+    """
+
+    status: int
+    contentType: NotRequired[str]
+    body: bytes
+
+
+class WebhookRespondReplyOk(TypedDict):
+    """``WebhookRespondReply`` member ``ok``.
+
+    Success: the response to send.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: Success: the response to send.
+    """
+
+    kind: Literal["ok"]
+    value: WebhookResponse
+
+
+class WebhookRespondReplyErr(TypedDict):
+    """``WebhookRespondReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string. The caller
+    gets status 503 and none of the message.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string. The caller gets
+            status 503 and none of the message.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+WebhookRespondReply = Union[
+    WebhookRespondReplyOk,
+    WebhookRespondReplyErr,
+]
+"""Result union of `WebhookHandler.respond`."""
 
 
 class ProvisionGrant(TypedDict):
@@ -12420,6 +12600,10 @@ __all__ = [
     "SocketFrame",
     "SocketHeader",
     "SocketAutoResponse",
+    "SocketFrameMatchExact",
+    "SocketFrameMatchJson",
+    "SocketFrameMatch",
+    "SocketHeartbeat",
     "SocketConnectRequest",
     "SocketInfo",
     "SocketConnectReplyOk",
@@ -12465,6 +12649,11 @@ __all__ = [
     "IngressHealthReply",
     "WebhookAckRequest",
     "WebhookDelivered",
+    "WebhookRequest",
+    "WebhookResponse",
+    "WebhookRespondReplyOk",
+    "WebhookRespondReplyErr",
+    "WebhookRespondReply",
     "ProvisionGrant",
     "ProvisionRequest",
     "ProvisionedSecret",

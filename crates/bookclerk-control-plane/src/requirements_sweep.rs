@@ -52,7 +52,8 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 
 use super::job_routing::{
-    deployed_on_trusted_node, desired_requirements, no_common_node_message, requirements_routable,
+    deployed_on_database_node, deployed_on_trusted_node, desired_requirements,
+    no_common_node_message, requirements_routable,
 };
 use super::node_status::load_node_status;
 use crate::error::Result;
@@ -207,7 +208,7 @@ async fn sweep_one(
 ) -> Result<()> {
     let current = &job.payload.requires;
     let cache_key = (job.kind.as_str(), job.payload.plugin_instance_id.clone());
-    let (desired, routable, orphaned_fire) = if let Some(hit) = resolved.get(&cache_key) {
+    let (desired, routable, orphaned) = if let Some(hit) = resolved.get(&cache_key) {
         hit.clone()
     } else {
         let desired = desired_requirements(store, job.kind, &job.payload, keys).await?;
@@ -216,18 +217,23 @@ async fn sweep_one(
         // node trusted with every job may claim it. Once no such node runs
         // the instance (it is deployed nowhere, or only on Hosts owned by
         // members), any other node would only fail it: it is unroutable.
-        let orphaned_fire = match (job.kind, job.payload.plugin_instance_id.as_deref()) {
+        let orphaned = match (job.kind, job.payload.plugin_instance_id.as_deref()) {
             (JobKind::PluginScheduled, Some(pinned)) => {
                 !desired.iter().any(|id| id == pinned)
                     || !deployed_on_trusted_node(store, pinned).await?
             }
+            // A store sync reads and writes the library database, so a
+            // branch with its own never claims it.
+            (JobKind::PersonalSync, Some(pinned)) => {
+                !deployed_on_database_node(store, pinned).await?
+            }
             _ => false,
         };
-        let entry = (desired, routable, orphaned_fire);
+        let entry = (desired, routable, orphaned);
         resolved.insert(cache_key, entry.clone());
         entry
     };
-    let routable = routable && !orphaned_fire;
+    let routable = routable && !orphaned;
     let drops = current.iter().any(|id| !desired.contains(id));
     let since = job.payload.requires_unsettled_since_ms;
 
@@ -288,9 +294,9 @@ async fn sweep_one(
         }
         return Ok(());
     }
-    let reason = if orphaned_fire {
+    let reason = if orphaned {
         format!(
-            "plugin instance {} has been deployed on no node trusted with its jobs for over {} minutes",
+            "plugin instance {} has been deployed on no node that may run its jobs for over {} minutes",
             job.payload
                 .plugin_instance_id
                 .as_deref()

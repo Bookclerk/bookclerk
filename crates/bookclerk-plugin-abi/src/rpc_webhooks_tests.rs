@@ -181,6 +181,69 @@ impl WebhookHandler for RecordingHandler {
         self.seen.borrow_mut().push((event.name, event.waiting));
         Ok(())
     }
+
+    async fn respond(&self, request: WebhookRequest) -> Result<WebhookResponse> {
+        self.seen.borrow_mut().push((request.name, 0));
+        // The request's body names the content type to answer with.
+        Ok(WebhookResponse {
+            status: 200,
+            content_type: Some(String::from_utf8_lossy(&request.body).into_owned()),
+            body: b"{}".to_vec(),
+        })
+    }
+}
+
+/// A request to answer, whose body the handler echoes as a content type.
+fn request(name: &str, content_type: &str) -> WebhookRequest {
+    WebhookRequest {
+        name: name.into(),
+        received_at_unix_ms: 1_000,
+        deadline_unix_ms: 3_500,
+        headers: Vec::new(),
+        body: content_type.as_bytes().to_vec(),
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_guest_answers_a_request_and_unsafe_answers_are_refused() {
+    let guest = Arc::new(RecordingHandler::default());
+    let client = WebhookHandlerClient::new(capnp_rpc::new_client(WebhookHandlerServer {
+        inner: Arc::clone(&guest) as Arc<dyn WebhookHandler>,
+    }));
+    let response = client
+        .respond(request("orders", "application/json"))
+        .await
+        .expect("answered");
+    assert_eq!(response.status, 200);
+    assert_eq!(response.body, b"{}");
+    let err = client
+        .respond(request("orders", "text/html"))
+        .await
+        .expect_err("a page on the library's origin");
+    assert_eq!(err.code, PluginErrorCode::InvalidParams);
+    assert!(client
+        .respond(request("Bad Name", "text/plain"))
+        .await
+        .is_err());
+    assert_eq!(guest.seen.borrow().len(), 2);
+}
+
+/// A handler that only takes deliveries, as before `respond` existed.
+struct DeliveriesOnly;
+
+#[async_trait::async_trait(?Send)]
+impl WebhookHandler for DeliveriesOnly {}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_guest_without_respond_answers_unsupported() {
+    let client = WebhookHandlerClient::new(capnp_rpc::new_client(WebhookHandlerServer {
+        inner: Arc::new(DeliveriesOnly),
+    }));
+    let err = client
+        .respond(request("orders", "text/plain"))
+        .await
+        .expect_err("not implemented");
+    assert_eq!(err.code, PluginErrorCode::Unsupported);
 }
 
 #[tokio::test(flavor = "current_thread")]

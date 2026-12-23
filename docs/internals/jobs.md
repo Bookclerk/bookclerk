@@ -229,6 +229,7 @@ stateDiagram-v2
 | `branch_request` | `branch_request:node={id}:work={id}` | `network` | none: the branch it is pinned to takes it over the node socket (`requests.claim` / `requests.finish`) |
 | `notify_send` | `notify_send:delivery={id}`, `notify_send:account_mail={id}`, or `notify_send:password_reset={address}` for the job that answers a reset request | `network` | `run_notify_send` on a node running the notifier instance (requires it); parks itself between retries with `defer_job`; a reset request only looks the address up and queues the reset mail |
 | `ingest_batch` | `ingest_batch:batch={id}` | `network` | `run_ingest_batch` on the node that holds the upload's bytes (pinned by `payload.node_id`; never handed to a branch) |
+| `personal_sync` | `personal_sync:work={id}:store={plugin key}:account={id}` | `network` | `run_personal_sync` on a node that runs the account's storefront: syncs one patron's place, ratings, review, shelf and wish of one work with the store (see [Store sync](../server/stores.md#store-sync)); parks itself with `defer_job` while the store asks to be left alone or a branch refreshes the account's sign-in |
 | `file_probe` | `file_probe:node={id}` | `network` | `run_file_probe` on the node it is pinned to (no network; probes the audio files on its destinations that have no probe, see [What a stored file's row says](../server/media.md#what-a-stored-files-row-says)) |
 | `chapter_align` | `chapter_align:edition={id}` | `network` | `run_chapter_align` on a node that holds the library database; the edition is `payload.title` (see [Aligning chapters to a copy](../server/playback.md#aligning-chapters-to-a-copy)) |
 
@@ -246,11 +247,16 @@ past the requirements sweep's grace period, the sweep fails the fire as
 on branch nodes owned by members. See
 [Scheduled triggers](../plugins/abi.md#scheduled-triggers).
 
+A `personal_sync` job reads and writes the library database, so a branch
+with its own database never claims one. None is queued while the storefront
+is deployed only on such branches, and the sweep fails one whose storefront
+moved there as `unroutable`.
+
 The two Discover kinds carry a subject key (`operator`, `user:{id}` or
 `portal:{id}`) and build that person's stored shelves. Reads, the daily
 scheduler and Discover's host event consumer (`host:discover`, which
-consumes `wishlist_changed`, `listening_synced`, `book_acquired`,
-`holding_added`, `holding_removed` and `follow_changed` and admits jobs with a 30 s `run_after`, or 2 s for the person whose own follow changed) queue them. See
+consumes the taste events and admits jobs with a 30 s `run_after`, or 2 s
+for the person whose own wish or follow changed) queue them. See
 [Precomputed shelves](discovery.md#precomputed-shelves) and
 [Taste events](discovery.md#taste-events).
 
@@ -392,11 +398,11 @@ library database, so the whole library shares one index:
 
 - **From events.** Every daemon registers the same consumer,
   `host:library-index`, for `edition_linked`, `edition_updated`,
-  `edition_acquire_changed`, `holding_added`, `holding_removed`,
-  `holding_access_changed` and `book_acquired`. The catalog folds the registrations into one
-  subscriber, so each event is handled once in the library. An edition
+  the four holding events and the five acquire events (see
+  [Host events](../plugins/abi.md#host-events)). The catalog folds the
+  registrations into one subscriber, so each event is handled once in the library. An edition
   event refreshes its edition's work, a holding event the work of its
-  listing, and `book_acquired` the work of its edition. A refresh reads the work as it is
+  listing, and an acquire event the work of its edition. A refresh reads the work as it is
   now and writes its whole row. A link writes a title's credits and
   series in batches after the link itself, so the last of those batches
   publishes an `edition_updated` for the listing's edition while some

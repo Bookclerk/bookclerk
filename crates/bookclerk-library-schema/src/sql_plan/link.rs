@@ -23,9 +23,7 @@ use bookclerk_plugin_abi::{DbType, DbValue};
 use super::named::{j_i64, j_opt_i64, j_opt_str, j_str, sql, SqlStmt};
 use crate::atomic_ops::atomic_status;
 use crate::library_link::{CreditBatchParams, LinkWorkRow, ListingLinkParams};
-
-/// Event type of a new holding; see [`plan_link_listing`].
-const HOLDING_ADDED: &str = "holding_added";
+use crate::HOLDING_ADDED;
 
 /// Real bind, or a typed REAL null.
 fn j_opt_f64(n: Option<f64>) -> DbValue {

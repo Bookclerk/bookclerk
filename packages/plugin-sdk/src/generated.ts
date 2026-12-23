@@ -1730,7 +1730,8 @@ export interface NamedKv {
  * the guest sleeps, in the manner of hibernatable Workers WebSockets. Each
  * incoming message wakes the guest and arrives on
  * `Entrypoints.socketHandler`. Heartbeat pairs declared at connect are
- * answered by the broker without waking the guest.
+ * answered by the broker without waking the guest, and a heartbeat set with
+ * `setHeartbeat` is sent by the broker on its own timer.
  */
 export interface Sockets {
   /**
@@ -1771,6 +1772,16 @@ export interface Sockets {
    * @returns {@link SocketListReply}
    */
   list(): Promise<SocketListReply>;
+  /**
+   * Set, replace or stop the heartbeat the broker sends on a socket while the
+   * guest sleeps. A WebSocket only: a `tls://` stream and a socket into the
+   * library (`Origin.connect`) refuse it.
+   *
+   * @param socket - Socket id.
+   * @param heartbeat - What to send, how often, and what answers it.
+   * @returns {@link EmptyReply}
+   */
+  setHeartbeat(socket: string, heartbeat: SocketHeartbeat): Promise<EmptyReply>;
 }
 
 /** Guest handler for host-brokered sockets (`Entrypoints.socketHandler`). */
@@ -2003,6 +2014,16 @@ export interface WebhookHandler {
    * @returns {@link EmptyReply}
    */
   delivered(event: WebhookDelivered): Promise<EmptyReply>;
+  /**
+   * Answer one request to a webhook whose row sets `respond`. The host has
+   * checked the request's size, rate and signature, holds the caller's
+   * connection open and sends back what the guest returns; it does not store
+   * the request, so nothing is offered again when this fails.
+   *
+   * @param request - The request, and when the host stops waiting.
+   * @returns {@link WebhookRespondReply}
+   */
+  respond(request: WebhookRequest): Promise<WebhookRespondReply>;
 }
 
 /**
@@ -3081,6 +3102,14 @@ export interface SignInResponse {
   headers: OriginHeader[];
   /** Response body, at most `maxSignInResponseBodyBytes`. */
   body: Uint8Array;
+  /**
+   * True when this answer ends the browser's part: the guest holds what
+   * `loginComplete` needs. The host then serves its own finish page in place
+   * of `headers` and `body`, so a person who came from a Bookclerk app finds
+   * the way back to it. A guest still sends its "you can close this tab"
+   * page, for hosts that do not know this field.
+   */
+  finished: boolean;
 }
 
 /** Result union of `ContentSource.loginRequest`. */
@@ -5691,6 +5720,48 @@ export interface SocketAutoResponse {
   response: SocketFrame;
 }
 
+/**
+ * How the broker recognizes one incoming frame of at most
+ * `maxSocketAutoResponseBytes`; a longer frame never matches.
+ */
+export type SocketFrameMatch =
+  | { kind: "exact"; value: SocketFrame } // The same frame, byte for byte.
+  | { kind: "json"; value: string }; // A JSON object, as text. A text frame matches when it is a JSON object whose top-level members include every member given here with an equal value, whatever else it holds: `{"type":"pong"}` matches `{"type":"pong","at":1700000000}`.
+
+/**
+ * A heartbeat the broker sends on a timer (`Sockets.setHeartbeat`).
+ *
+ * The first beat goes out after a random part of the interval, then one every
+ * interval. Setting a heartbeat again with the same interval replaces what is
+ * sent and keeps the timer, so a guest may update a sequence number after
+ * each message; a different interval starts the timer again.
+ */
+export interface SocketHeartbeat {
+  /**
+   * Frame to send, 1 to `maxSocketAutoResponseBytes` bytes. Ignored when
+   * `intervalMs` is zero.
+   */
+  frame: SocketFrame;
+  /**
+   * Time between beats, `minSocketHeartbeatMs` to `maxSocketHeartbeatMs`;
+   * zero stops the heartbeat.
+   */
+  intervalMs: number;
+  /**
+   * Frames that acknowledge a beat, at most `maxSocketHeartbeatMatches`. The
+   * broker keeps them from the guest. With any here, a beat still
+   * unacknowledged when the next one is due ends the socket: the broker drops
+   * the connection and `closed` reports 1006. Empty checks nothing.
+   */
+  acks: SocketFrameMatch[];
+  /**
+   * Frames by which the server asks for a beat at once, at most
+   * `maxSocketHeartbeatMatches`. The broker answers with `frame`, keeps them
+   * from the guest and leaves the timer alone.
+   */
+  requests: SocketFrameMatch[];
+}
+
 /** Arguments of `Sockets.connect`. */
 export interface SocketConnectRequest {
   /**
@@ -5989,6 +6060,43 @@ export interface WebhookDelivered {
   /** Deliveries waiting for this webhook when the host called. */
   waiting: number;
 }
+
+/** Argument of `WebhookHandler.respond`. */
+export interface WebhookRequest {
+  /** `[[webhooks]]` name. */
+  name: string;
+  /** When the host received the request, in Unix milliseconds. */
+  receivedAtUnixMs: number;
+  /** When the host stops waiting for the answer, in Unix milliseconds. */
+  deadlineUnixMs: number;
+  /** Kept request headers, in the order the row names them. */
+  headers: WebhookHeader[];
+  /** Request body as received, at most the row's `max_body_bytes`. */
+  body: Uint8Array;
+}
+
+/**
+ * What the host sends back to a webhook's caller. The host adds headers that
+ * keep a browser from running or sniffing it, since the route shares the
+ * library's origin.
+ */
+export interface WebhookResponse {
+  /** HTTP status, 200 to 299 or 400 to 599. */
+  status: number;
+  /**
+   * `application/json`, `text/plain`, `application/xml` or `text/xml`, with
+   * at most a `charset=utf-8` parameter. Empty only without a body.
+   * Omitted when absent (wire zero value).
+   */
+  contentType?: string;
+  /** Response body, at most `maxWebhookResponseBytes`; empty for status 204. */
+  body: Uint8Array;
+}
+
+/** Result union of `WebhookHandler.respond`. */
+export type WebhookRespondReply =
+  | { kind: "ok"; value: WebhookResponse } // Success: the response to send.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string. The caller gets status 503 and none of the message.
 
 /**
  * A short-lived credential for one guided setup run. The host never stores

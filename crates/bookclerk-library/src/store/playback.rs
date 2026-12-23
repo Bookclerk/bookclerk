@@ -1,5 +1,5 @@
 //! Listening state for the built-in player (`docs/adr/playback.md`):
-//! per-person progress (`playback_progress`), play sessions
+//! per-person progress (`edition_progress`), play sessions
 //! (`playback_sessions`) and bookmarks (`bookmarks`).
 //!
 //! Progress is keyed `(user_id, edition_id)`: a position is a place on one
@@ -27,10 +27,11 @@ use chrono::{DateTime, Utc};
 use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder};
 
 use super::person_records::{person_change, person_change_if};
+use super::personal_events::ChangeOrigin;
 use super::personal_merge::CopyTimelineCut;
 use super::user_title_state::local_day;
 use super::{now_str, parse_dt, parse_dt_opt, LibraryStore};
-use crate::entities::{bookmarks, editions, expressions, playback_progress, playback_sessions};
+use crate::entities::{bookmarks, editions, expressions, edition_progress, playback_sessions};
 use crate::error::{LibraryError, Result};
 use crate::models::ReadingShelf;
 use crate::store_support::{batch, bump, bump_if_any, read_paged, LiveTopic};
@@ -154,38 +155,38 @@ impl PlayerKind {
     }
 }
 
-/// A host event about someone's listening, published after the write it
-/// describes ([`LibraryStore::publish_playback_event`]).
+/// A host event about how far a patron got in an edition, published after
+/// the write it describes ([`LibraryStore::publish_progress_event`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlaybackEvent {
-    /// A play session opened (`playback_started`).
+pub enum ProgressEvent {
+    /// A session opened (`progress_started`).
     Started,
-    /// A play session closed, or progress was set outright
-    /// (`playback_progress`). The position syncs of a playing session
-    /// publish nothing.
-    Progress,
-    /// The listener reached the end of an edition (`playback_finished`).
+    /// A session closed, or progress was set outright
+    /// (`progress_updated`). The position reports of a session that goes
+    /// on publish nothing.
+    Updated,
+    /// The patron reached the end of an edition (`progress_finished`).
     Finished,
 }
 
-impl PlaybackEvent {
-    /// Every event, in the order of a listen.
-    pub const ALL: [Self; 3] = [Self::Started, Self::Progress, Self::Finished];
+impl ProgressEvent {
+    /// Every event, in the order of a read.
+    pub const ALL: [Self; 3] = [Self::Started, Self::Updated, Self::Finished];
 
     /// The event type plugins subscribe to.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Started => "playback_started",
-            Self::Progress => "playback_progress",
-            Self::Finished => "playback_finished",
+            Self::Started => crate::PROGRESS_STARTED,
+            Self::Updated => crate::PROGRESS_UPDATED,
+            Self::Finished => crate::PROGRESS_FINISHED,
         }
     }
 }
 
 /// How far one person has listened to one edition.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlaybackProgress {
+pub struct EditionProgress {
     /// The listener (`users.id`).
     pub user_id: i64,
     /// The edition.
@@ -355,15 +356,15 @@ pub struct PlaybackSync {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaybackChange {
     /// The person's progress after the write.
-    pub progress: PlaybackProgress,
+    pub progress: EditionProgress,
     /// True when this write is the one that reached the edition's end.
     pub became_finished: bool,
 }
 
-/// Progress to set outright ([`LibraryStore::set_playback_progress`]): a
+/// Progress to set outright ([`LibraryStore::set_edition_progress`]): a
 /// seek from a page with no session, Mark finished, or Start over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PlaybackProgressEdit {
+pub struct EditionProgressEdit {
     /// The position to store; `None` keeps it.
     pub position: Option<PlaybackMs>,
     /// The runtime to store; `None` keeps it.
@@ -374,7 +375,7 @@ pub struct PlaybackProgressEdit {
     pub finished: Option<bool>,
 }
 
-/// A page position of [`LibraryStore::list_playback_progress`]: the last
+/// A page position of [`LibraryStore::list_edition_progress`]: the last
 /// row of the page before.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgressCursor {
@@ -385,8 +386,8 @@ pub struct ProgressCursor {
 }
 
 /// Maps a stored progress row.
-fn map_progress(m: playback_progress::Model) -> PlaybackProgress {
-    PlaybackProgress {
+fn map_progress(m: edition_progress::Model) -> EditionProgress {
+    EditionProgress {
         user_id: m.user_id,
         edition_id: m.edition_id,
         position: PlaybackMs::from_stored(m.position_ms),
@@ -513,7 +514,7 @@ pub(crate) struct ProgressWrite<'a> {
 }
 
 /// Which copy of the edition a position given to
-/// [`LibraryStore::store_playback_progress`] was measured on.
+/// [`LibraryStore::store_edition_progress`] was measured on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PositionCopy<'a> {
     /// The copy the stored position was measured on.
@@ -596,7 +597,7 @@ pub(crate) fn rebase_progress(
             // Every column is read as it was before the statement. The
             // branches: the start (also of a position inside the intro this
             // copy cuts), past this copy's end, and the plain move.
-            "UPDATE playback_progress SET position_ms = CASE \
+            "UPDATE edition_progress SET position_ms = CASE \
              WHEN position_ms = 0 OR position_ms + lead_in_cut_ms <= ? THEN 0 \
              WHEN duration_ms IS NOT NULL \
              AND position_ms + ? > duration_ms + COALESCE(tail_cut_ms, 0) \
@@ -619,13 +620,13 @@ pub(crate) fn rebase_probe(
 ) -> TypedDbStatement {
     let (condition, binds) = other_cut_condition(edition_id, whose, cut);
     batch::query(
-        &format!("SELECT 1 FROM playback_progress WHERE {condition}"),
+        &format!("SELECT 1 FROM edition_progress WHERE {condition}"),
         binds,
         1,
     )
 }
 
-/// The `playback_progress` condition for the rows [`rebase_progress`]
+/// The `edition_progress` condition for the rows [`rebase_progress`]
 /// moves, with its binds.
 fn other_cut_condition(
     edition_id: &str,
@@ -655,13 +656,13 @@ fn other_cut_condition(
             sql.push_str(
                 " AND EXISTS (SELECT 1 FROM edition_copies c WHERE c.edition_id = ? \
                  AND c.destination = ? AND c.copy_format = ? AND c.copy_quality = ? \
-                 AND c.copy_language = ? AND c.lead_in_cut_ms = playback_progress.lead_in_cut_ms \
-                 AND c.tail_cut_ms = playback_progress.tail_cut_ms) \
+                 AND c.copy_language = ? AND c.lead_in_cut_ms = edition_progress.lead_in_cut_ms \
+                 AND c.tail_cut_ms = edition_progress.tail_cut_ms) \
                  AND NOT EXISTS (SELECT 1 FROM edition_copies o WHERE o.edition_id = ? \
                  AND NOT (o.destination = ? AND o.copy_format = ? AND o.copy_quality = ? \
                  AND o.copy_language = ?) AND o.state = 'stored' \
-                 AND o.lead_in_cut_ms = playback_progress.lead_in_cut_ms \
-                 AND o.tail_cut_ms = playback_progress.tail_cut_ms)",
+                 AND o.lead_in_cut_ms = edition_progress.lead_in_cut_ms \
+                 AND o.tail_cut_ms = edition_progress.tail_cut_ms)",
             );
             let copy = super::edition_copies::copy_row_binds(edition_id, destination, label);
             binds.extend(copy.iter().cloned());
@@ -703,7 +704,7 @@ pub(crate) fn progress_statements(
     user_id: i64,
     edition_id: &str,
     work_id: Option<&str>,
-    edit: &PlaybackProgressEdit,
+    edit: &EditionProgressEdit,
     write: ProgressWrite<'_>,
 ) -> ProgressStatements {
     let ProgressWrite {
@@ -784,7 +785,7 @@ pub(crate) fn progress_statements(
     ]);
     let mut statements = vec![
         batch::exec(
-            "INSERT OR IGNORE INTO playback_progress \
+            "INSERT OR IGNORE INTO edition_progress \
              (user_id, edition_id, position_ms, is_finished, started_at, updated_at) \
              VALUES (?, ?, 0, 0, ?, ?)",
             vec![
@@ -799,7 +800,7 @@ pub(crate) fn progress_statements(
             // statement, so `finished_at` is stamped exactly on the
             // unfinished-to-finished transition.
             &format!(
-                "UPDATE playback_progress SET position_ms = COALESCE(?, position_ms), \
+                "UPDATE edition_progress SET position_ms = COALESCE(?, position_ms), \
                  duration_ms = {duration_sql}, \
                  is_finished = {finished_sql}, \
                  finished_at = CASE WHEN is_finished = 0 AND {finished_sql} = 1 \
@@ -847,7 +848,7 @@ pub(crate) fn progress_language_statement(
     language: Option<&str>,
 ) -> TypedDbStatement {
     batch::exec(
-        "UPDATE playback_progress SET language = ? WHERE user_id = ? AND edition_id = ?",
+        "UPDATE edition_progress SET language = ? WHERE user_id = ? AND edition_id = ?",
         vec![
             batch::text(language.unwrap_or_default()),
             batch::int(user_id),
@@ -862,7 +863,7 @@ pub(crate) fn progress_language_statement(
 pub(crate) fn progress_delete_statements(user_id: i64, edition_id: &str) -> Vec<TypedDbStatement> {
     vec![
         batch::exec(
-            "DELETE FROM playback_progress WHERE user_id = ? AND edition_id = ?",
+            "DELETE FROM edition_progress WHERE user_id = ? AND edition_id = ?",
             vec![batch::int(user_id), batch::text(edition_id)],
         ),
         bump(LiveTopic::Playback),
@@ -1116,14 +1117,14 @@ fn finish_is_taste_evidence(user_id: i64, edition_id: &str, now: &str) -> [Typed
 /// batch whose timestamp is bound: binds `user_id`, `edition_id`, the
 /// timestamp. Only the statement that finishes a row sets `finished_at`,
 /// and only on the unfinished-to-finished transition.
-const FINISHED_HERE: &str = "EXISTS (SELECT 1 FROM playback_progress \
+const FINISHED_HERE: &str = "EXISTS (SELECT 1 FROM edition_progress \
      WHERE user_id = ? AND edition_id = ? AND is_finished = 1 AND finished_at = ?)";
 
 /// A query statement that answers one row when the batch finished the
 /// edition ([`FINISHED_HERE`]), read back for [`PlaybackChange`].
 fn finished_here_probe(user_id: i64, edition_id: &str, now: &str) -> TypedDbStatement {
     batch::query(
-        "SELECT user_id FROM playback_progress \
+        "SELECT user_id FROM edition_progress \
          WHERE user_id = ? AND edition_id = ? AND is_finished = 1 AND finished_at = ?",
         vec![
             batch::int(user_id),
@@ -1167,7 +1168,7 @@ impl SqlOperand {
     }
 }
 
-/// The `playback_progress` condition, with its binds, that a row was
+/// The `edition_progress` condition, with its binds, that a row was
 /// measured on a copy with `cut`: the same known cut, or unknown for both.
 fn on_cut_sql(cut: Option<CopyTimelineCut>) -> (String, Vec<DbValue>) {
     if cut.is_none() {
@@ -1257,13 +1258,13 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns the read error.
-    pub async fn playback_progress(
+    pub async fn edition_progress(
         &self,
         user_id: i64,
         edition_id: &str,
-    ) -> Result<Option<PlaybackProgress>> {
+    ) -> Result<Option<EditionProgress>> {
         Ok(
-            playback_progress::Entity::find_by_id((user_id, edition_id.to_string()))
+            edition_progress::Entity::find_by_id((user_id, edition_id.to_string()))
                 .one(&self.db)
                 .await
                 .map_err(LibraryError::Orm)?
@@ -1284,14 +1285,14 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns the read error.
-    pub async fn playback_progress_on(
+    pub async fn edition_progress_on(
         &self,
         user_id: i64,
         edition_id: &str,
         played: PlayedCopy<'_>,
-    ) -> Result<Option<PlaybackProgress>> {
+    ) -> Result<Option<EditionProgress>> {
         let Some(row) =
-            playback_progress::Entity::find_by_id((user_id, edition_id.to_string()))
+            edition_progress::Entity::find_by_id((user_id, edition_id.to_string()))
                 .one(&self.db)
                 .await
                 .map_err(LibraryError::Orm)?
@@ -1330,15 +1331,15 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns the read error.
-    pub async fn list_playback_progress(
+    pub async fn list_edition_progress(
         &self,
         user_id: i64,
         include_finished: bool,
         after: Option<&ProgressCursor>,
         limit: u64,
-    ) -> Result<(Vec<PlaybackProgress>, Option<ProgressCursor>)> {
-        use playback_progress::Column as P;
-        let mut select = playback_progress::Entity::find().filter(P::UserId.eq(user_id));
+    ) -> Result<(Vec<EditionProgress>, Option<ProgressCursor>)> {
+        use edition_progress::Column as P;
+        let mut select = edition_progress::Entity::find().filter(P::UserId.eq(user_id));
         if !include_finished {
             select = select.filter(P::IsFinished.eq(0));
         }
@@ -1382,7 +1383,7 @@ impl LibraryStore {
     /// session: a seek from the book's page, Mark finished or Start over.
     ///
     /// The position is one on the copy the row's was measured on; give one
-    /// read on a known copy to [`Self::set_playback_progress_on`].
+    /// read on a known copy to [`Self::set_edition_progress_on`].
     ///
     /// The row is created when the person has none. Finishing also sets
     /// the work's finished flag when `work_id` is given. One atomic batch;
@@ -1399,38 +1400,38 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns the database error.
-    pub async fn set_playback_progress(
+    pub async fn set_edition_progress(
         &self,
         user_id: i64,
         edition_id: &str,
         work_id: Option<&str>,
-        edit: &PlaybackProgressEdit,
+        edit: &EditionProgressEdit,
     ) -> Result<PlaybackChange> {
         let copy = PositionCopy::AsStored;
-        self.store_playback_progress(user_id, edition_id, work_id, edit, copy, None)
+        self.store_edition_progress(user_id, edition_id, work_id, edit, copy, None)
             .await
     }
 
-    /// [`Self::set_playback_progress`] with a position measured on the copy
+    /// [`Self::set_edition_progress`] with a position measured on the copy
     /// `played`, the one a player here plays.
     ///
     /// # Errors
     ///
     /// Returns the database error.
-    pub async fn set_playback_progress_on(
+    pub async fn set_edition_progress_on(
         &self,
         user_id: i64,
         edition_id: &str,
         work_id: Option<&str>,
-        edit: &PlaybackProgressEdit,
+        edit: &EditionProgressEdit,
         played: PlayedCopy<'_>,
     ) -> Result<PlaybackChange> {
         let copy = PositionCopy::On(played);
-        self.store_playback_progress(user_id, edition_id, work_id, edit, copy, None)
+        self.store_edition_progress(user_id, edition_id, work_id, edit, copy, None)
             .await
     }
 
-    /// [`Self::set_playback_progress`] with a position measured on a copy
+    /// [`Self::set_edition_progress`] with a position measured on a copy
     /// nobody can name, such as one played here while the destinations
     /// could not be read. A position other than the row's own is then on a
     /// copy whose cut is unknown.
@@ -1438,19 +1439,19 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns the database error.
-    pub async fn set_playback_progress_on_unknown_copy(
+    pub async fn set_edition_progress_on_unknown_copy(
         &self,
         user_id: i64,
         edition_id: &str,
         work_id: Option<&str>,
-        edit: &PlaybackProgressEdit,
+        edit: &EditionProgressEdit,
     ) -> Result<PlaybackChange> {
         let copy = PositionCopy::Unknown;
-        self.store_playback_progress(user_id, edition_id, work_id, edit, copy, None)
+        self.store_edition_progress(user_id, edition_id, work_id, edit, copy, None)
             .await
     }
 
-    /// The batch behind [`Self::set_playback_progress`], for a position
+    /// The batch behind [`Self::set_edition_progress`], for a position
     /// measured on `copy`, which someone may have listened up to in a
     /// session the library did not see.
     ///
@@ -1468,12 +1469,12 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns the database error.
-    pub async fn store_playback_progress(
+    pub async fn store_edition_progress(
         &self,
         user_id: i64,
         edition_id: &str,
         work_id: Option<&str>,
-        edit: &PlaybackProgressEdit,
+        edit: &EditionProgressEdit,
         copy: PositionCopy<'_>,
         heard: Option<OfflineListening>,
     ) -> Result<PlaybackChange> {
@@ -1525,7 +1526,7 @@ impl LibraryStore {
                 &now,
             ));
         }
-        let operation_id = format!("playback-progress-{}", uuid::Uuid::new_v4());
+        let operation_id = format!("edition-progress-{}", uuid::Uuid::new_v4());
         let reply = self
             .execute_host_batch(batch::request(&operation_id, statements))
             .await?;
@@ -1534,15 +1535,21 @@ impl LibraryStore {
         }
         let became_finished = !batch::rows(&reply, probe).is_empty();
         let progress = self
-            .playback_progress(user_id, edition_id)
+            .edition_progress(user_id, edition_id)
             .await?
             .ok_or_else(|| {
                 LibraryError::Other(anyhow::anyhow!("playback progress was not stored"))
             })?;
-        Ok(PlaybackChange {
+        let change = PlaybackChange {
             progress,
             became_finished,
-        })
+        };
+        self.publish_progress_change(&change, work_id, None, true)
+            .await;
+        if became_finished || heard.is_some() {
+            self.publish_shelf_moved(user_id, work_id, &now).await;
+        }
+        Ok(change)
     }
 
     /// Forgets one person's progress in one edition. The work's finished
@@ -1555,7 +1562,7 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns the database error.
-    pub async fn delete_playback_progress(&self, user_id: i64, edition_id: &str) -> Result<bool> {
+    pub async fn delete_edition_progress(&self, user_id: i64, edition_id: &str) -> Result<bool> {
         let mut statements = progress_delete_statements(user_id, edition_id);
         statements.extend(person_change(
             user_id,
@@ -1563,7 +1570,7 @@ impl LibraryStore {
             edition_id,
             &now_str(),
         ));
-        let operation_id = format!("playback-progress-delete-{}", uuid::Uuid::new_v4());
+        let operation_id = format!("edition-progress-delete-{}", uuid::Uuid::new_v4());
         let reply = self
             .execute_host_batch(batch::request(&operation_id, statements))
             .await?;
@@ -1597,7 +1604,7 @@ impl LibraryStore {
         let client_name = truncated(new.client_name.trim(), MAX_PLAYER_NAME_BYTES);
         let mut statements = vec![
             batch::exec(
-                "INSERT OR IGNORE INTO playback_progress \
+                "INSERT OR IGNORE INTO edition_progress \
                  (user_id, edition_id, position_ms, is_finished, started_at, updated_at) \
                  VALUES (?, ?, 0, 0, ?, ?)",
                 vec![
@@ -1622,7 +1629,7 @@ impl LibraryStore {
         // records none and goes on matching an unlabelled place.
         if let (Some(_), Some(default)) = (new.language, new.default_language) {
             statements.push(batch::exec(
-                "UPDATE playback_progress SET language = ? \
+                "UPDATE edition_progress SET language = ? \
                  WHERE user_id = ? AND edition_id = ? AND COALESCE(language, '') = ''",
                 vec![
                     batch::text(default),
@@ -1638,7 +1645,7 @@ impl LibraryStore {
             // edition starts over, any other goes on from its position.
             match new.start {
                 None => batch::exec(
-                    "UPDATE playback_progress SET \
+                    "UPDATE edition_progress SET \
                      position_ms = CASE WHEN is_finished = 1 THEN 0 ELSE position_ms END, \
                      position_changed_at = CASE WHEN is_finished = 1 AND position_ms <> 0 \
                      THEN ? ELSE position_changed_at END, \
@@ -1654,7 +1661,7 @@ impl LibraryStore {
                 // A start from another timeline: the stored position is
                 // that timeline's until the session's first report.
                 Some(_) => batch::exec(
-                    "UPDATE playback_progress SET is_finished = 0, updated_at = ? \
+                    "UPDATE edition_progress SET is_finished = 0, updated_at = ? \
                      WHERE user_id = ? AND edition_id = ?",
                     vec![
                         batch::text(&now),
@@ -1670,7 +1677,7 @@ impl LibraryStore {
                       client_kind, client_name, start_position_ms, position_ms, listened_ms, \
                       started_at, updated_at, language, lead_in_cut_ms, tail_cut_ms) \
                      SELECT ?, ?, ?, ?, ?, ?, ?, ?, {start}, {start}, 0, ?, ?, ?, ?, ? \
-                     FROM playback_progress WHERE user_id = ? AND edition_id = ?",
+                     FROM edition_progress WHERE user_id = ? AND edition_id = ?",
                     // A position a report measured in another language
                     // since the caller chose this one is not this
                     // timeline's: the session starts at the beginning.
@@ -1881,7 +1888,7 @@ impl LibraryStore {
             // session played: the next report starts the row again, as
             // long as the session is still open.
             batch::exec(
-                "INSERT OR IGNORE INTO playback_progress \
+                "INSERT OR IGNORE INTO edition_progress \
                  (user_id, edition_id, position_ms, is_finished, started_at, updated_at) \
                  SELECT ?, ?, 0, 0, ?, ? WHERE EXISTS (SELECT 1 FROM playback_sessions \
                  WHERE id = ? AND user_id = ? AND closed_at IS NULL)",
@@ -1921,7 +1928,7 @@ impl LibraryStore {
             // session moved in this batch.
             batch::exec(
                 &format!(
-                    "UPDATE playback_progress SET position_ms = ?, language = ?, \
+                    "UPDATE edition_progress SET position_ms = ?, language = ?, \
                      duration_ms = {duration_sql}, \
                      is_finished = CASE WHEN {finishes} THEN 1 ELSE is_finished END, \
                      finished_at = CASE WHEN {finishes} THEN ? ELSE finished_at END, \
@@ -2023,15 +2030,22 @@ impl LibraryStore {
         }
         let became_finished = !batch::rows(&reply, probe).is_empty();
         let progress = self
-            .playback_progress(session.user_id, &session.edition_id)
+            .edition_progress(session.user_id, &session.edition_id)
             .await?
             .ok_or_else(|| {
                 LibraryError::Other(anyhow::anyhow!("playback progress was not stored"))
             })?;
-        Ok(Some(PlaybackChange {
+        let change = PlaybackChange {
             progress,
             became_finished,
-        }))
+        };
+        self.publish_progress_change(&change, work_id, Some(&session.id), sync.close)
+            .await;
+        if became_finished || may_start {
+            self.publish_shelf_moved(session.user_id, work_id, &now)
+                .await;
+        }
+        Ok(Some(change))
     }
 
     /// The day the person started listening to the edition `session` plays:
@@ -2064,7 +2078,7 @@ impl LibraryStore {
     /// [`READING_AFTER_MS`] heard, the work goes on their reading shelf as
     /// [`Self::sync_playback_session`] puts it there, unless its shelf
     /// changed after the session. Listening whose position is stored goes to
-    /// [`Self::store_playback_progress`], which does both in one batch.
+    /// [`Self::store_edition_progress`], which does both in one batch.
     ///
     /// # Returns
     ///
@@ -2102,58 +2116,48 @@ impl LibraryStore {
         let reply = self
             .execute_host_batch(batch::request(&operation_id, statements))
             .await?;
-        Ok((0..shelving).any(|index| batch::rows_affected(&reply, index) > 0))
+        let moved = (0..shelving).any(|index| batch::rows_affected(&reply, index) > 0);
+        if moved {
+            self.publish_shelf_moved(user_id, Some(work_id), &now).await;
+        }
+        Ok(moved)
     }
 
-    /// Publishes a playback host event, after the write it describes.
-    ///
-    /// Best effort: the listening state is already committed, so a failed
-    /// publish is logged rather than undoing it.
-    ///
-    /// Payload: `userId`, `editionId`, `workId` (or null), `sessionId` (or
-    /// null when progress was set outright), `positionMs` and `durationMs`
-    /// (or null while no player has reported the runtime).
-    ///
-    /// # Arguments
-    ///
-    /// * `event` - Which event.
-    /// * `progress` - The listener's progress after the write.
-    /// * `work_id` - The edition's work.
-    /// * `session_id` - The play session, when the write came from one.
-    pub async fn publish_playback_event(
+    /// Publishes what a write of a patron's own progress changed:
+    /// `progress_updated` when `updated`, and `progress_finished` when it
+    /// finished the edition.
+    async fn publish_progress_change(
         &self,
-        event: PlaybackEvent,
-        progress: &PlaybackProgress,
+        change: &PlaybackChange,
         work_id: Option<&str>,
         session_id: Option<&str>,
+        updated: bool,
     ) {
-        let payload = serde_json::json!({
-            "userId": progress.user_id,
-            "editionId": progress.edition_id,
-            "workId": work_id,
-            "sessionId": session_id,
-            "positionMs": progress.position.get(),
-            "durationMs": progress.duration.map(PlaybackMs::get),
-        });
-        let key = format!("{}:{}", progress.user_id, progress.edition_id);
-        let spec = crate::PublishDomainEventSpec {
-            event_type: event.as_str().into(),
-            schema_version: 1,
-            correlation_id: session_id.unwrap_or(&progress.edition_id).to_string(),
-            // Each write is its own change: an edition can be started,
-            // stopped and finished many times.
-            dedup_key: format!("{}:{key}:{}", event.as_str(), uuid::Uuid::new_v4()),
-            payload: payload.to_string(),
-            ordering_key: key,
-            ..crate::PublishDomainEventSpec::default()
-        };
-        if let Err(err) = self.publish_domain_event(spec).await {
-            tracing::warn!(
-                event = event.as_str(),
-                edition = %progress.edition_id,
-                error = %err,
-                "could not publish a playback event"
-            );
+        let progress = &change.progress;
+        let mut events = Vec::new();
+        if updated {
+            events.push(ProgressEvent::Updated);
+        }
+        if change.became_finished {
+            events.push(ProgressEvent::Finished);
+        }
+        for event in events {
+            self.publish_progress_event(
+                event,
+                progress,
+                work_id,
+                session_id,
+                ChangeOrigin::Patron,
+            )
+            .await;
+        }
+    }
+
+    /// Publishes the shelf the write stamped `now` moved the work to, if it
+    /// moved it: listening puts a book on *reading*, a finish on *read*.
+    async fn publish_shelf_moved(&self, user_id: i64, work_id: Option<&str>, now: &str) {
+        if let Some(work_id) = work_id {
+            self.publish_shelf_moved_at(user_id, work_id, now).await;
         }
     }
 

@@ -74,9 +74,26 @@ const enc = new TextEncoder();
 
 // --- Author isolate stand-ins --------------------------------------------
 
-const calls = { event: 0, queue: 0, queueSends: [], storefront: [], scheduled: [], sockets: [] };
+const calls = {
+  event: 0,
+  queue: 0,
+  queueSends: [],
+  storefront: [],
+  scheduled: [],
+  sockets: [],
+  webhooks: [],
+};
 
 class Plugin extends BookclerkEntrypoint {
+  async webhookRequest(request) {
+    calls.webhooks.push(request);
+    const text = new TextDecoder().decode(request.body);
+    if (text === "boom") throw new Error("handler failed");
+    if (text === "plain") return "not a Response";
+    if (text === "big") return new Response(new Uint8Array(262_145));
+    return Response.json({ echo: text }, { status: 201, headers: { "x-dropped": "1" } });
+  }
+
   async webSocketMessage(ws, message) {
     const seen = ws.deserializeAttachment();
     calls.sockets.push({ kind: "message", id: ws.id, message, seen });
@@ -258,6 +275,7 @@ class Storefront extends StorefrontEntrypoint {
       status: 302,
       headers: [{ name: "location", value: `${params.target}next` }],
       body: new TextEncoder().encode(""),
+      finished: params.method === "POST",
     };
   }
   async refreshCredentials(params) {
@@ -1598,6 +1616,21 @@ function decodeReply(reply, resultsCodec, caps) {
   assert.deepEqual(answered.value.headers, [
     { name: "location", value: "/api/portal/sign-in/t/next" },
   ]);
+  assert.equal(answered.value.finished, false);
+  const last = decodeReply(
+    await invoke("ContentSource", "loginRequest", W.ContentSourceLoginRequestParamsCodec, {
+      params: {
+        sessionId: "s1",
+        method: "POST",
+        target: "/api/portal/sign-in/t/done",
+        headers: [],
+        body: new Uint8Array(0),
+      },
+    }),
+    W.ContentSourceLoginRequestResultsCodec,
+  );
+  assert.equal(last.kind, "ok");
+  assert.equal(last.value.finished, true);
 }
 
 {
@@ -2187,6 +2220,47 @@ function decodeReply(reply, resultsCodec, caps) {
       seen: { count: 4 },
     },
   ]);
+}
+
+// --- WebhookHandler.respond: the author's Response is the wire answer --------
+
+{
+  const ask = async (text) =>
+    decodeReply(
+      await invoke("WebhookHandler", "respond", W.WebhookHandlerRespondParamsCodec, {
+        request: {
+          name: "inbound",
+          receivedAtUnixMs: 1_000,
+          deadlineUnixMs: 3_500,
+          headers: [{ name: "content-type", value: "application/json" }],
+          body: enc.encode(text),
+        },
+      }),
+      W.WebhookHandlerRespondResultsCodec,
+    );
+  const answered = await ask("hi");
+  assert.equal(answered.kind, "ok", JSON.stringify(answered));
+  assert.equal(answered.value.status, 201);
+  assert.equal(answered.value.contentType, "application/json");
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(answered.value.body)), { echo: "hi" });
+  const [request] = calls.webhooks;
+  assert.equal(request.name, "inbound");
+  assert.equal(request.timestamp.getTime(), 1_000);
+  assert.equal(request.deadline.getTime(), 3_500);
+  assert.deepEqual({ ...request.headers }, { "content-type": "application/json" });
+  for (const [text, message] of [
+    ["boom", /handler failed/],
+    ["plain", /must return a Response/],
+    ["big", /exceeds 262144/],
+  ]) {
+    const failed = await ask(text);
+    assert.equal(failed.kind, "err", text);
+    assert.match(String(failed.value.message), message);
+  }
+  await assert.rejects(
+    () => new BookclerkEntrypoint({}, {}).bookclerkWebhookRequest({}, {}),
+    /unsupported|webhookRequest/,
+  );
 }
 
 // --- QueueConsumer: one author call per batch; env.<QUEUE> sends via GRANTED --

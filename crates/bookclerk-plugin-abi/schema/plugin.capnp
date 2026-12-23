@@ -263,6 +263,12 @@ const maxOriginSocketsPerInstance :UInt32 = 256;
 const maxSocketAutoResponses :UInt32 = 4;
 # Largest heartbeat request or response frame, in bytes.
 const maxSocketAutoResponseBytes :UInt32 = 256;
+# Shortest `SocketHeartbeat.intervalMs`, in milliseconds (one second).
+const minSocketHeartbeatMs :UInt32 = 1000;
+# Longest `SocketHeartbeat.intervalMs`, in milliseconds (one hour).
+const maxSocketHeartbeatMs :UInt32 = 3600000;
+# Most matchers in `SocketHeartbeat.acks`, and separately in its `requests`.
+const maxSocketHeartbeatMatches :UInt32 = 4;
 # Most trust anchors one `tls://` `Sockets.connect` may supply.
 const maxSocketTrustAnchors :UInt32 = 4;
 # Largest DER certificate in `SocketConnectRequest.trustAnchors`, in bytes.
@@ -318,6 +324,11 @@ const maxWebhookHeaders :UInt32 = 16;
 const maxWebhookNameBytes :UInt32 = 32;
 # Longest kept request header value, in bytes.
 const maxWebhookHeaderValueBytes :UInt32 = 8192;
+# Largest `WebhookResponse.body`, in bytes.
+const maxWebhookResponseBytes :UInt32 = 262144;
+# Longest a `[[webhooks]]` row may give its plugin to answer a request, in
+# milliseconds.
+const maxWebhookResponseMs :UInt32 = 10000;
 # Longest `ProvisionGrant.token`, in bytes.
 const maxProvisionTokenBytes :UInt32 = 4096;
 # Longest `ProvisionedSecret.value`, in bytes.
@@ -1838,7 +1849,8 @@ struct NamedKv {
 # the guest sleeps, in the manner of hibernatable Workers WebSockets. Each
 # incoming message wakes the guest and arrives on
 # `Entrypoints.socketHandler`. Heartbeat pairs declared at connect are
-# answered by the broker without waking the guest.
+# answered by the broker without waking the guest, and a heartbeat set with
+# `setHeartbeat` is sent by the broker on its own timer.
 interface Sockets {
   # Open a socket; it is owned by the plugin instance, not this invocation.
   connect @0 (
@@ -1862,6 +1874,13 @@ interface Sockets {
   ) -> (result :EmptyReply);
   # The instance's open sockets, for a guest that just woke.
   list @4 () -> (result :SocketListReply);
+  # Set, replace or stop the heartbeat the broker sends on a socket while the
+  # guest sleeps. A WebSocket only: a `tls://` stream and a socket into the
+  # library (`Origin.connect`) refuse it.
+  setHeartbeat @5 (
+      socket :Text,  # Socket id.
+      heartbeat :SocketHeartbeat  # What to send, how often, and what answers it.
+  ) -> (result :EmptyReply);
 }
 
 # Guest handler for host-brokered sockets (`Entrypoints.socketHandler`).
@@ -2017,6 +2036,13 @@ interface WebhookHandler {
   delivered @0 (
       event :WebhookDelivered  # Webhook and how many wait.
   ) -> (result :EmptyReply);
+  # Answer one request to a webhook whose row sets `respond`. The host has
+  # checked the request's size, rate and signature, holds the caller's
+  # connection open and sends back what the guest returns; it does not store
+  # the request, so nothing is offered again when this fails.
+  respond @1 (
+      request :WebhookRequest  # The request, and when the host stops waiting.
+  ) -> (result :WebhookRespondReply);
 }
 
 # Storefront content source (not byte Source). Every method takes and
@@ -2942,6 +2968,12 @@ struct SignInResponse {
   headers @1 :List(OriginHeader);
   # Response body, at most `maxSignInResponseBodyBytes`.
   body @2 :Data;
+  # True when this answer ends the browser's part: the guest holds what
+  # `loginComplete` needs. The host then serves its own finish page in place
+  # of `headers` and `body`, so a person who came from a Bookclerk app finds
+  # the way back to it. A guest still sends its "you can close this tab"
+  # page, for hosts that do not know this field.
+  finished @3 :Bool;
 }
 
 # Result union of `ContentSource.loginRequest`.
@@ -5478,6 +5510,44 @@ struct SocketAutoResponse {
   response @1 :SocketFrame;
 }
 
+# How the broker recognizes one incoming frame of at most
+# `maxSocketAutoResponseBytes`; a longer frame never matches.
+struct SocketFrameMatch {
+  union {
+    # The same frame, byte for byte.
+    exact @0 :SocketFrame;
+    # A JSON object, as text. A text frame matches when it is a JSON object
+    # whose top-level members include every member given here with an equal
+    # value, whatever else it holds: `{"type":"pong"}` matches
+    # `{"type":"pong","at":1700000000}`.
+    json @1 :Text;
+  }
+}
+
+# A heartbeat the broker sends on a timer (`Sockets.setHeartbeat`).
+#
+# The first beat goes out after a random part of the interval, then one every
+# interval. Setting a heartbeat again with the same interval replaces what is
+# sent and keeps the timer, so a guest may update a sequence number after
+# each message; a different interval starts the timer again.
+struct SocketHeartbeat {
+  # Frame to send, 1 to `maxSocketAutoResponseBytes` bytes. Ignored when
+  # `intervalMs` is zero.
+  frame @0 :SocketFrame;
+  # Time between beats, `minSocketHeartbeatMs` to `maxSocketHeartbeatMs`;
+  # zero stops the heartbeat.
+  intervalMs @1 :UInt32;
+  # Frames that acknowledge a beat, at most `maxSocketHeartbeatMatches`. The
+  # broker keeps them from the guest. With any here, a beat still
+  # unacknowledged when the next one is due ends the socket: the broker drops
+  # the connection and `closed` reports 1006. Empty checks nothing.
+  acks @2 :List(SocketFrameMatch);
+  # Frames by which the server asks for a beat at once, at most
+  # `maxSocketHeartbeatMatches`. The broker answers with `frame`, keeps them
+  # from the guest and leaves the timer alone.
+  requests @3 :List(SocketFrameMatch);
+}
+
 # Arguments of `Sockets.connect`.
 struct SocketConnectRequest {
   # `wss://` or `ws://` URL, at most `maxSocketUrlBytes`, or
@@ -5778,6 +5848,44 @@ struct WebhookDelivered {
   name @0 :Text;
   # Deliveries waiting for this webhook when the host called.
   waiting @1 :UInt32;
+}
+
+# Argument of `WebhookHandler.respond`.
+struct WebhookRequest {
+  # `[[webhooks]]` name.
+  name @0 :Text;
+  # When the host received the request, in Unix milliseconds.
+  receivedAtUnixMs @1 :UInt64;
+  # When the host stops waiting for the answer, in Unix milliseconds.
+  deadlineUnixMs @2 :UInt64;
+  # Kept request headers, in the order the row names them.
+  headers @3 :List(WebhookHeader);
+  # Request body as received, at most the row's `max_body_bytes`.
+  body @4 :Data;
+}
+
+# What the host sends back to a webhook's caller. The host adds headers that
+# keep a browser from running or sniffing it, since the route shares the
+# library's origin.
+struct WebhookResponse {
+  # HTTP status, 200 to 299 or 400 to 599.
+  status @0 :UInt16;
+  # `application/json`, `text/plain`, `application/xml` or `text/xml`, with
+  # at most a `charset=utf-8` parameter. Empty only without a body.
+  contentType @1 :Text $optional;
+  # Response body, at most `maxWebhookResponseBytes`; empty for status 204.
+  body @2 :Data;
+}
+
+# Result union of `WebhookHandler.respond`.
+struct WebhookRespondReply {
+  union {
+    # Success: the response to send.
+    ok @0 :WebhookResponse;
+    # Typed failure; `code` is a `PluginErrorCode` wire string. The caller
+    # gets status 503 and none of the message.
+    err @1 :PluginError;
+  }
 }
 
 # What kind of grant the operator gave a guided setup (`ProvisionGrant`).

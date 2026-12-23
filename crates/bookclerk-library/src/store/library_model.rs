@@ -17,6 +17,7 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use super::listing_ids::ListingIds;
 use super::listing_reads::{
     edition_identifier_key, work_identifier_key, ListingPage, ListingPool, SnapshotReader,
 };
@@ -529,8 +530,20 @@ fn holder_account(holder: &resolve::Holder) -> String {
 }
 
 /// The outbox row for one resolver event; `holding_id` is the id a new
-/// holding is inserted with.
-fn link_event(listing: &resolve::Listing, event: &resolve::Event, holding_id: &str) -> LinkEvent {
+/// holding is inserted with, and `edition_id` the edition the listing is
+/// linked to.
+fn link_event(
+    listing: &resolve::Listing,
+    event: &resolve::Event,
+    holding_id: &str,
+    edition_id: &str,
+) -> LinkEvent {
+    let holding = |mut fields: serde_json::Value| {
+        if let Some(fields) = fields.as_object_mut() {
+            ListingIds::of_listing(listing, edition_id).add_to(fields);
+        }
+        fields
+    };
     let id = Uuid::new_v4().to_string();
     let (account_id, dedup_key, payload, ordering_key) = match event {
         resolve::Event::EditionLinked {
@@ -552,11 +565,11 @@ fn link_event(listing: &resolve::Listing, event: &resolve::Event, holding_id: &s
         resolve::Event::HoldingAdded { listing_id, holder } => (
             holder_account(holder),
             format!("holding_added:{holding_id}"),
-            serde_json::json!({
+            holding(serde_json::json!({
                 "listingId": listing_id,
                 "holder": holder.stored(),
                 "holdingId": holding_id,
-            }),
+            })),
             listing_id.clone(),
         ),
         // The holding is already stored, under an id this plan does not
@@ -564,15 +577,14 @@ fn link_event(listing: &resolve::Listing, event: &resolve::Event, holding_id: &s
         resolve::Event::HoldingAccessChanged {
             listing_id,
             holder,
-            access,
+            access: _,
         } => (
             holder_account(holder),
-            format!("holding_access_changed:{id}"),
-            serde_json::json!({
+            format!("{}:{id}", event.event_type()),
+            holding(serde_json::json!({
                 "listingId": listing_id,
                 "holder": holder.stored(),
-                "access": access.as_str(),
-            }),
+            })),
             listing_id.clone(),
         ),
     };
@@ -781,7 +793,7 @@ pub fn link_params(
         events: plan
             .events
             .iter()
-            .map(|e| link_event(listing, e, &holding_id))
+            .map(|e| link_event(listing, e, &holding_id, &plan.listing.edition_id))
             .collect(),
         taste_mark: None,
     }
@@ -1362,6 +1374,8 @@ pub(crate) struct EditionPlacement {
     pub(crate) expression_id: String,
     /// `works.id` of that expression.
     pub(crate) work_id: String,
+    /// What the expression is; `None` for a kind a newer release wrote.
+    pub(crate) kind: Option<resolve::ExpressionKind>,
 }
 
 /// A title someone asks about (a wish, a catalog card): what the resolver
@@ -3173,17 +3187,19 @@ impl LibraryStore {
         })
         .await?
         {
-            work_of_expression.insert(x.id, x.work_id);
+            let kind = resolve::ExpressionKind::parse(&x.kind);
+            work_of_expression.insert(x.id, (x.work_id, kind));
         }
         Ok(expression_of
             .into_iter()
             .filter_map(|(edition, expression_id)| {
-                let work_id = work_of_expression.get(&expression_id)?.clone();
+                let (work_id, kind) = work_of_expression.get(&expression_id)?.clone();
                 Some((
                     edition,
                     EditionPlacement {
                         expression_id,
                         work_id,
+                        kind,
                     },
                 ))
             })

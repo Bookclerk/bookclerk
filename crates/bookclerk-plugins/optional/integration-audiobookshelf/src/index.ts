@@ -2,7 +2,7 @@
  * Audiobookshelf integration (workerd guest).
  *
  * Exports the `remoteLibrary`, `oidc` and `metadataFiles` entrypoints
- * `plugin.toml` declares, plus the default entrypoint's `book_acquired` consumer, the
+ * `plugin.toml` declares, plus the default entrypoint's event consumer, the
  * `[sockets]` handler and the database migrations. The work happens in
  * `guest.ts`; this module reads the bindings and turns typed failures into
  * `PluginError`s. The sidecar formats (`metadata.json`, `.nfo`,
@@ -250,7 +250,7 @@ export class MetadataFiles extends MetadataFilesEntrypoint<Env> {
   }
 }
 
-/** Default entrypoint: identity, the `book_acquired` consumer, the socket handler and migrations. */
+/** Default entrypoint: identity, the acquire event consumer, the socket handler and migrations. */
 export default class AudiobookshelfPlugin extends BookclerkEntrypoint<Env> {
   /**
    * Describes the plugin.
@@ -262,7 +262,7 @@ export default class AudiobookshelfPlugin extends BookclerkEntrypoint<Env> {
   }
 
   /**
-   * Asks Audiobookshelf to rescan after each `book_acquired`.
+   * Asks Audiobookshelf to rescan after each `book_acquired` and `book_acquire_reset`.
    *
    * @param batch - Delivered events.
    */

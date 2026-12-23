@@ -27,6 +27,7 @@ use chrono::Utc;
 
 use crate::consent::PluginGrantStore;
 use crate::instance_bindings::binding_grant_flags;
+use crate::webhook_request::WebhookRefusal;
 use crate::Result;
 
 /// Local archive the reconciler may install when the ledger has no row.
@@ -1229,7 +1230,8 @@ impl LiveDeploymentRuntime {
     }
 
     /// The `[[webhooks]]` row `name` of the instance this node runs, with
-    /// the row's signing secret when it names one and the operator set it.
+    /// the value of the setting its signature rule names (a shared secret or
+    /// a public key) when it names one and the operator set it.
     ///
     /// # Returns
     ///
@@ -1247,18 +1249,24 @@ impl LiveDeploymentRuntime {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let guest = guests.get(plugin_instance_id)?;
         let row = guest.webhooks.iter().find(|row| row.name == name)?.clone();
-        let secret = match &row.signature {
+        let setting = |document: &ExtensibleConfig, key: &str| {
+            document.json_value().ok().and_then(|values| {
+                values
+                    .get(key)
+                    .and_then(serde_json::Value::as_str)
+                    .map(|value| zeroize::Zeroizing::new(value.as_bytes().to_vec()))
+            })
+        };
+        let key = match &row.signature {
             bookclerk_plugin_manifest::WebhookSignature::None => None,
             bookclerk_plugin_manifest::WebhookSignature::HmacSha256(rule) => {
-                guest.secrets.json_value().ok().and_then(|secrets| {
-                    secrets
-                        .get(&rule.secret_setting)
-                        .and_then(serde_json::Value::as_str)
-                        .map(|value| zeroize::Zeroizing::new(value.as_bytes().to_vec()))
-                })
+                setting(&guest.secrets, &rule.secret_setting)
+            }
+            bookclerk_plugin_manifest::WebhookSignature::Ed25519(rule) => {
+                setting(&guest.config, &rule.public_key_setting)
             }
         };
-        Some(crate::webhook_binding::WebhookEndpoint { row, secret })
+        Some(crate::webhook_binding::WebhookEndpoint { row, key })
     }
 
     /// Tells the instance's resident guest that requests wait for webhook
@@ -1294,6 +1302,79 @@ impl LiveDeploymentRuntime {
                 );
             }
         });
+    }
+
+    /// Has the instance's guest answer one verified request for a
+    /// `respond = true` webhook, starting the guest when it sleeps.
+    ///
+    /// A guest that starts too slowly for this request still finishes
+    /// starting, so the sender's next try finds it running.
+    ///
+    /// # Arguments
+    ///
+    /// * `plugin_instance_id` - The instance the webhook belongs to.
+    /// * `request` - The verified request.
+    /// * `timeout` - Longest the sender waits, the start included.
+    ///
+    /// # Errors
+    ///
+    /// [`WebhookRefusal::Unavailable`] when this node runs no such guest, it
+    /// cannot start, or its handler is missing or fails;
+    /// [`WebhookRefusal::TimedOut`] when no answer came in `timeout`.
+    pub async fn respond_webhook(
+        &self,
+        plugin_instance_id: &str,
+        request: bookclerk_plugin_abi::WebhookRequest,
+        timeout: std::time::Duration,
+    ) -> std::result::Result<bookclerk_plugin_abi::WebhookResponse, WebhookRefusal> {
+        /// The guest to ask, taken out of the map so no lock is held while
+        /// it answers.
+        enum Answerer {
+            /// A running session.
+            Session(Arc<crate::PluginSession>),
+            /// A proxy that starts the guest.
+            Proxy(Arc<dyn crate::OnDemandStatus>),
+        }
+        let answerer = match &self
+            .guests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(plugin_instance_id)
+            .ok_or(WebhookRefusal::Unavailable)?
+            .process
+        {
+            GuestProcess::Resident(session) => Answerer::Session(Arc::clone(session)),
+            GuestProcess::OnDemand(proxy) => Answerer::Proxy(Arc::clone(proxy)),
+        };
+        let webhook = request.name.clone();
+        let answer = tokio::time::timeout(timeout, async {
+            match answerer {
+                Answerer::Session(session) => session.respond_webhook(request).await,
+                Answerer::Proxy(proxy) => proxy.respond_webhook(request).await,
+            }
+        })
+        .await;
+        match answer {
+            Ok(Ok(response)) => Ok(response),
+            Ok(Err(err)) => {
+                tracing::warn!(
+                    plugin_instance_id,
+                    webhook,
+                    error = %err,
+                    "plugin did not answer a webhook"
+                );
+                Err(WebhookRefusal::Unavailable)
+            }
+            Err(_) => {
+                tracing::warn!(
+                    plugin_instance_id,
+                    webhook,
+                    timeout_ms = timeout.as_millis(),
+                    "plugin did not answer a webhook in time"
+                );
+                Err(WebhookRefusal::TimedOut)
+            }
+        }
     }
 
     /// Replaces the tracked session for one instance and retires the one it
@@ -2556,5 +2637,118 @@ mode = "deny"
         let files = tempfile::tempdir().expect("files dir");
         let err = open_installed_plugin(pkg.path(), files.path()).expect_err("refused");
         assert!(err.contains("staged guest is missing"), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod webhook_answer_tests {
+    //! The public webhook route's view of a tracked guest.
+
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use bookclerk_plugin_abi::{WebhookRequest, WebhookResponse};
+
+    use super::{ExtensibleConfig, GuestProcess, LiveDeploymentRuntime, TrackedGuest};
+    use crate::webhook_request::WebhookRefusal;
+
+    /// An on-demand guest that echoes a body, fails on `fail` and never
+    /// answers `hang`.
+    struct Echo;
+
+    #[async_trait::async_trait]
+    impl crate::OnDemandStatus for Echo {
+        fn is_retired(&self) -> bool {
+            false
+        }
+
+        async fn retire(&self) {}
+
+        fn is_awake(&self) -> bool {
+            false
+        }
+
+        fn guest_pid(&self) -> Option<u32> {
+            None
+        }
+
+        fn wakes(&self) -> u64 {
+            0
+        }
+
+        fn idle_timeout(&self) -> Duration {
+            Duration::ZERO
+        }
+
+        async fn respond_webhook(&self, request: WebhookRequest) -> crate::Result<WebhookResponse> {
+            match request.body.as_slice() {
+                b"fail" => Err(crate::PluginError::message("the handler's own detail")),
+                b"hang" => std::future::pending().await,
+                _ => Ok(WebhookResponse {
+                    status: 200,
+                    body: request.body,
+                    ..WebhookResponse::default()
+                }),
+            }
+        }
+    }
+
+    /// Asks `runtime`'s instance `echo` to answer `body`.
+    async fn ask(
+        runtime: &LiveDeploymentRuntime,
+        body: &str,
+    ) -> Result<WebhookResponse, WebhookRefusal> {
+        let request = WebhookRequest {
+            name: "commands".into(),
+            body: body.as_bytes().to_vec(),
+            ..WebhookRequest::default()
+        };
+        let wait = Duration::from_millis(200);
+        runtime.respond_webhook("echo", request, wait).await
+    }
+
+    /// `CONFIG` or `SECRETS` holding `json`.
+    fn document(json: &str) -> ExtensibleConfig {
+        ExtensibleConfig {
+            payload: json.as_bytes().to_vec(),
+            ..ExtensibleConfig::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tracked_guest_answers_and_its_failures_are_told_apart() {
+        let files = tempfile::tempdir().expect("tempdir");
+        let runtime = crate::ingress::tests::runtime(&files).await;
+        assert_eq!(ask(&runtime, "hi").await, Err(WebhookRefusal::Unavailable));
+        assert!(runtime.webhook_endpoint("echo", "commands").is_none());
+
+        let rows = serde_json::json!([
+            { "name": "commands", "respond": true, "signature": {
+                "scheme": "ed25519", "header": "x-signature",
+                "public_key_setting": "sender_key" } },
+            { "name": "notes", "signature": {
+                "scheme": "hmac-sha256", "header": "x-signature",
+                "secret_setting": "sender_key" } },
+        ]);
+        let guest = TrackedGuest {
+            process: GuestProcess::OnDemand(Arc::new(Echo)),
+            root: None,
+            config: document(r#"{"sender_key":"public"}"#),
+            secrets: document(r#"{"sender_key":"shared"}"#),
+            webhooks: Arc::new(serde_json::from_value(rows).expect("rows")),
+        };
+        runtime.remember("echo", guest).await;
+
+        // A public key is an ordinary setting and a shared secret a sealed
+        // one; neither is looked up in the other's document.
+        for (name, key) in [("commands", "public"), ("notes", "shared")] {
+            let endpoint = runtime.webhook_endpoint("echo", name).expect("the row");
+            assert_eq!(endpoint.key.expect("key").as_slice(), key.as_bytes());
+        }
+        assert!(runtime.webhook_endpoint("echo", "other").is_none());
+        assert_eq!(ask(&runtime, "hi").await.expect("answer").body, b"hi");
+        let failed = ask(&runtime, "fail").await;
+        assert_eq!(failed, Err(WebhookRefusal::Unavailable));
+        assert_eq!(ask(&runtime, "hang").await, Err(WebhookRefusal::TimedOut));
     }
 }

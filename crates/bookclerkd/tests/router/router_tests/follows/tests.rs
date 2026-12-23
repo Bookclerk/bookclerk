@@ -188,7 +188,12 @@ async fn a_series_is_followed_wished_for_and_unfollowed() {
     // A wish dropped since stays dropped when the follow changes without
     // changing its track.
     library
-        .update_title_request_status(&wishes[0].uuid, RequestStatus::Cancelled, None)
+        .update_title_request_status(
+            &wishes[0].uuid,
+            RequestStatus::Cancelled,
+            None,
+            bookclerk_library::ChangeOrigin::Patron,
+        )
         .await
         .expect("cancel");
     let (status, follow) = call(
@@ -671,7 +676,12 @@ async fn an_interrupted_follow_finishes_its_wishes_on_a_retry_or_a_check() {
         let first = library.list_wishlist(None).await.expect("wishes");
         assert_eq!(first.len(), 1);
         library
-            .update_title_request_status(&first[0].uuid, RequestStatus::Cancelled, None)
+            .update_title_request_status(
+                &first[0].uuid,
+                RequestStatus::Cancelled,
+                None,
+                bookclerk_library::ChangeOrigin::Patron,
+            )
             .await
             .expect("cancel");
 
@@ -690,7 +700,12 @@ async fn an_interrupted_follow_finishes_its_wishes_on_a_retry_or_a_check() {
 
         // Done: neither a change nor a check wishes for them again.
         library
-            .update_title_request_status(&wishes[0].uuid, RequestStatus::Cancelled, None)
+            .update_title_request_status(
+                &wishes[0].uuid,
+                RequestStatus::Cancelled,
+                None,
+                bookclerk_library::ChangeOrigin::Patron,
+            )
             .await
             .expect("cancel");
         let (status, _) = follow().await;

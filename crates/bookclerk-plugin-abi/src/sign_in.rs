@@ -222,6 +222,9 @@ pub struct ServedSignIn {
     pub headers: Vec<OriginHeader>,
     /// The body, at most `maxSignInResponseBodyBytes`.
     pub body: Vec<u8>,
+    /// Whether the browser's part is over; the host then serves its own
+    /// finish page rather than `headers` and `body`.
+    pub finished: bool,
 }
 
 /// Checks a guest's answer to one sign-in request and keeps what the host
@@ -234,7 +237,7 @@ pub struct ServedSignIn {
 ///
 /// # Returns
 ///
-/// The status, the kept headers and the body.
+/// The status, the kept headers, the body and whether the sign-in is over.
 ///
 /// # Errors
 ///
@@ -298,6 +301,7 @@ pub fn check_sign_in_response(response: SignInResponse, path: &str) -> Result<Se
         status: response.status,
         headers: kept,
         body: response.body,
+        finished: response.finished,
     })
 }
 
@@ -395,10 +399,12 @@ mod tests {
                     header("Content-Security-Policy", "default-src *"),
                 ],
                 body: b"<p>hi</p>".to_vec(),
+                finished: true,
             },
             PATH,
         )
         .expect("served");
+        assert!(served.finished);
         assert_eq!(
             served.headers,
             vec![
@@ -414,6 +420,7 @@ mod tests {
             status,
             headers,
             body: vec![b'x'; body],
+            finished: false,
         };
         check_sign_in_response(answer(101, vec![], 0), PATH).expect_err("101");
         check_sign_in_response(answer(600, vec![], 0), PATH).expect_err("600");

@@ -1,0 +1,1 @@
+{"may_connect": true, "stores": [{"id": "audible", "name": "Audible", "auth": {"browser": null}, "signing_in": false}], "accounts": [{"store": "audible", "account_id": "amzn1.account.AE", "label": "Riley", "active": true}]}

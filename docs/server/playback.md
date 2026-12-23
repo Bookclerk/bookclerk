@@ -15,7 +15,7 @@ calls and the rules behind them. The decisions are in the
 
 | Table               | One row per          | Holds                                                                                    |
 | ------------------- | -------------------- | ---------------------------------------------------------------------------------------- |
-| `playback_progress` | Person and edition   | Position, the language it was measured in, the runtime the player reported, finished flag and times |
+| `edition_progress`  | Person and edition   | Position, the language it was measured in, the runtime the player reported, finished flag and times |
 | `playback_sessions` | Stretch of listening | The edition, the language it plays, the player's kind and name, where it started and stopped, and time listened |
 | `bookmarks`         | Marked place         | Position and a note                                                                      |
 
@@ -346,9 +346,10 @@ nothing recorded.
 ## Events and live updates
 
 Plugins can consume three host events (see
-[Plugin ABI](../plugins/abi.md)): `playback_started`,
-`playback_progress` and `playback_finished`. Periodic sync reports
-publish nothing.
+[Reading events](../plugins/abi.md#reading-events)): `progress_started`
+when a session opens, `progress_updated` when one closes or progress is
+set outright, and `progress_finished` when an edition is finished.
+Periodic sync reports publish nothing.
 
 The web app's live socket has a `playback` topic. It moves when a session
 opens or closes, an edition is finished, progress is set outright or a

@@ -1,6 +1,6 @@
 /**
  * Stories for {@link TasteRadarChart}: six, four and three axes, each with
- * the book's fit filled and the taste's weights dashed.
+ * the book's share in teal, the taste's in brick and their overlap deeper.
  */
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import type { TasteAxisProvenance, TasteRadarAxis } from "@/lib/api";
@@ -9,7 +9,8 @@ import { TasteAxisRows, TasteRadarChart } from "./TasteRadar";
 /**
  * An axis named `name` with `score`, made by `books` books and wishes: the
  * viewer's own unless `provenance` says the library's. Its strength grows
- * with its books unless `strength` is given.
+ * with its books unless `strength` is given. A score of 0 has the
+ * position `below` (where the book sits before clamping), else the score.
  */
 function axis(
   name: string,
@@ -18,6 +19,7 @@ function axis(
   examples: string[],
   provenance: TasteAxisProvenance = "own",
   strength: number = Math.min(1, Math.sqrt(books / 14)),
+  below: number = -0.4,
 ): TasteRadarAxis {
   return {
     id: `ax_${name}`,
@@ -25,16 +27,21 @@ function axis(
     interest_name: name,
     interests: 1,
     name,
-    score,
+    score: Math.max(score, 0),
+    position: score > 0 ? score : below,
     importance_factor: 1,
     contribution: score * (0.5 + 0.5 * strength),
     strength,
+    share: strength,
+    book_share: Math.max(score, 0) * 1.2,
+    picked: "taste",
     confidence: books / (books + 2),
     books,
     provenance,
     examples: examples.map((title, i) => ({
       work_id: `${name}-${i}`,
       title,
+      held: provenance !== "library",
       evidence: provenance === "library" ? ["household"] : ["held"],
     })),
   };
@@ -82,6 +89,28 @@ export const ThreeAxesFarFromAll: Story = {
       axis("Cooking", 0.08, 3, ["Salt, Fat, Acid, Heat", "Bread at Home"]),
       axis("Travel", 0.0, 2, ["In Patagonia"]),
       axis("Poetry", 0.15, 2, []),
+    ],
+  },
+};
+
+/**
+ * Three axes, with a book that fits one in full and the others not at
+ * all: its positions still lean towards the nearer of the two.
+ */
+export const ThreeAxesFitsOne: Story = {
+  args: {
+    axes: [
+      axis("Science Fiction & Fantasy", 0.92, 11, ["Ender's Game", "Dune", "Hyperion"]),
+      axis("Like Atomic Habits", 0, 4, ["Atomic Habits", "Deep Work"], "own", undefined, -0.9),
+      axis(
+        "Like And Then There Were None",
+        0,
+        3,
+        ["And Then There Were None"],
+        "own",
+        undefined,
+        -0.35,
+      ),
     ],
   },
 };
