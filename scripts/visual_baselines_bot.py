@@ -773,8 +773,13 @@ def propose_for(
         + vb.render_changes(changes),
         env["BASELINES_TOKEN"],
     )
+    widths = {
+        (column, path): vb.image_width(data)
+        for column, shots in (("Approved", approved), ("Proposed", proposed))
+        for path, data in shots.items()
+    }
     review, *pages = vb.render_comments(
-        head, commit, lock, changes, raw_base, bot_login
+        head, commit, lock, changes, raw_base, bot_login, widths
     )
     post_or_update(write, repository, number, open_id, review)
     sync_continuations(send, write, repository, number, bot_login, replaces, pages)

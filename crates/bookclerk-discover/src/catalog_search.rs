@@ -591,6 +591,12 @@ pub async fn catalog_search_page(
                     let hit = hit.decode_html_entities();
                     // The store's declared rank; 0 is "unranked" on the wire.
                     let store_rank = hit.rank_hint.filter(|rank| *rank > 0);
+                    let is_dramatised = crate::candidates::is_dramatisation(
+                        bookclerk_source::listing::expression_kind(hit.expression_kind),
+                        &hit.title,
+                        hit.subtitle.as_deref(),
+                        hit.narrators().as_deref(),
+                    );
                     round.push(StorefrontCandidate {
                         source: id.clone(),
                         product_id: hit.product_id.clone(),
@@ -620,6 +626,7 @@ pub async fn catalog_search_page(
                         rating_overall: hit.rating_overall,
                         rating_count: hit.rating_count,
                         is_abridged: hit.is_abridged,
+                        is_dramatised,
                         is_explicit: hit.is_explicit,
                         store_rank,
                         work_id: None,
@@ -1467,6 +1474,7 @@ pub(crate) mod tests {
             rating_overall: None,
             rating_count: None,
             is_abridged: None,
+            is_dramatised: false,
             is_explicit: None,
             store_rank: Some(0),
             work_id: None,
@@ -1726,6 +1734,7 @@ pub(crate) mod tests {
                     rating_overall: None,
                     rating_count: None,
                     is_abridged: None,
+                    is_dramatised: false,
                     is_explicit: None,
                     store_rank: None,
                     work_id: None,

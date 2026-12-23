@@ -555,6 +555,7 @@ var MAX_WEBHOOK_PULL_BATCH = 100;
 var MAX_WEBHOOK_LEASE_ID_BYTES = 128;
 var MAX_WEBHOOK_VISIBILITY_MS = 432e5;
 var MAX_WEBHOOK_NAME_BYTES = 32;
+var MAX_WEBHOOK_RESPONSE_BYTES = 262144;
 var MAX_KV_METADATA_BYTES = 1024;
 var MAX_PLUGIN_MIGRATION_OPS = 256;
 var MAX_PLUGIN_MIGRATION_TOTAL_OPS = 2048;
@@ -8177,6 +8178,22 @@ var IngressStartReplyCodec = {
     }
   }
 };
+var WebhookHeaderCodec = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.name ?? "");
+    s.setText(1, v.value ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      name: s.getText(0),
+      value: s.getText(1)
+    };
+  }
+};
 var IngressHealthCodec = {
   dataWords: 1,
   pointerCount: 1,
@@ -8246,6 +8263,89 @@ var WebhookDeliveredCodec = {
       name: s.getText(0),
       waiting: s.getUint32(0)
     };
+  }
+};
+var WebhookRequestCodec = {
+  dataWords: 2,
+  pointerCount: 3,
+  write(s, v, caps) {
+    s.setText(0, v.name ?? "");
+    s.setUint64(0, BigInt(v.receivedAtUnixMs ?? 0));
+    s.setUint64(1, BigInt(v.deadlineUnixMs ?? 0));
+    {
+      const list = v.headers ?? [];
+      const items = s.initStructList(1, list.length, 0, 2);
+      for (let i = 0; i < items.length; i++) {
+        WebhookHeaderCodec.write(items[i], list[i], caps);
+      }
+    }
+    s.setData(2, v.body ?? EMPTY_BYTES);
+  },
+  read(s, caps) {
+    return {
+      name: s.getText(0),
+      receivedAtUnixMs: Number(s.getUint64(0)),
+      deadlineUnixMs: Number(s.getUint64(1)),
+      headers: s.getStructList(1, 0, 2).map((item) => WebhookHeaderCodec.read(item, caps)),
+      body: s.getData(2)
+    };
+  }
+};
+var WebhookResponseCodec = {
+  dataWords: 1,
+  pointerCount: 2,
+  write(s, v, caps) {
+    void caps;
+    s.setUint16(0, v.status ?? 0);
+    if (v.contentType !== void 0) {
+      s.setText(0, v.contentType ?? "");
+    }
+    s.setData(1, v.body ?? EMPTY_BYTES);
+  },
+  read(s, caps) {
+    void caps;
+    const out = {
+      status: s.getUint16(0),
+      body: s.getData(1)
+    };
+    const contentTypeValue = s.getText(0);
+    if (!(contentTypeValue === "")) {
+      out.contentType = contentTypeValue;
+    }
+    return out;
+  }
+};
+var WebhookRespondReplyCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          WebhookResponseCodec.write(s.initStruct(0, 1, 2), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("WebhookRespondReply", v.kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: WebhookResponseCodec.read(s.getStruct(0, 1, 2), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("WebhookRespondReply", disc);
+    }
   }
 };
 var ProvisionGrantCodec = {
@@ -11837,6 +11937,34 @@ var WebhookHandlerDeliveredResultsCodec = {
   read(s, caps) {
     return {
       result: EmptyReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var WebhookHandlerRespondParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.request != null) {
+      WebhookRequestCodec.write(s.initStruct(0, 2, 3), v.request, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      request: WebhookRequestCodec.read(s.getStruct(0, 2, 3), caps)
+    };
+  }
+};
+var WebhookHandlerRespondResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      WebhookRespondReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: WebhookRespondReplyCodec.read(s.getStruct(0, 1, 1), caps)
     };
   }
 };
@@ -17195,6 +17323,13 @@ var METHODS = {
       stub: "author",
       call: (s, p, cx) => s.bookclerkWebhookDelivered(cx.host.bindContext(cx.ctx), p.event ?? {}),
       ok: okEmpty
+    }),
+    respond: spec({
+      params: WebhookHandlerRespondParamsCodec,
+      results: WebhookHandlerRespondResultsCodec,
+      stub: "author",
+      call: (s, p, cx) => s.bookclerkWebhookRequest(cx.host.bindContext(cx.ctx), p.request ?? {}),
+      ok: (value) => okValue(value)
     })
   },
   JobRunner: {
@@ -17635,6 +17770,30 @@ function socketMessageData(frame2) {
   }
   return frame2 && typeof frame2.value === "string" ? frame2.value : "";
 }
+function routeMatch(match) {
+  if (typeof match === "string" || match instanceof ArrayBuffer || ArrayBuffer.isView(match)) {
+    return { exact: routeFrame(match) };
+  }
+  const members = match?.json;
+  if (typeof members !== "object" || members === null || Array.isArray(members)) {
+    throw PluginError.fromWire("invalid_params", "a heartbeat matcher is a message or { json: { ... } }");
+  }
+  return { json: JSON.stringify(members) };
+}
+function heartbeatBody(heartbeat) {
+  if (heartbeat === null || heartbeat === void 0)
+    return { intervalMs: 0 };
+  const intervalMs = Number(heartbeat.intervalMs);
+  if (!Number.isInteger(intervalMs) || intervalMs <= 0) {
+    throw PluginError.fromWire("invalid_params", "a heartbeat interval is a whole number of milliseconds");
+  }
+  return {
+    intervalMs,
+    frame: routeFrame(heartbeat.message),
+    acks: (heartbeat.acks ?? []).map(routeMatch),
+    requests: (heartbeat.requests ?? []).map(routeMatch)
+  };
+}
 function encodeAttachment(value) {
   if (value === null || value === void 0)
     return new Uint8Array();
@@ -17704,6 +17863,9 @@ var HostSocket = class {
     const bytes = encodeAttachment(value);
     await call(this.#transport, "attachment", { socket: this.id, attachment: toBase64(bytes) });
     this.#attachment = bytes;
+  }
+  async setHeartbeat(heartbeat) {
+    await call(this.#transport, "heartbeat", { socket: this.id, ...heartbeatBody(heartbeat) });
   }
   deserializeAttachment() {
     return decodeAttachment(this.#attachment);
@@ -18064,20 +18226,43 @@ async function call2(transport, op, body) {
   }
   return reply.ok ?? {};
 }
-function messageOf2(wire) {
+function headersOf(wire) {
   const headers = {};
-  if (Array.isArray(wire.headers)) {
-    for (const header of wire.headers) {
+  if (Array.isArray(wire)) {
+    for (const header of wire) {
       if (header && typeof header.name === "string") {
         headers[header.name] = String(header.value ?? "");
       }
     }
   }
+  return Object.freeze(headers);
+}
+function incomingWebhookRequest(wire) {
+  return Object.freeze({
+    name: String(wire?.name ?? ""),
+    timestamp: new Date(Number(wire?.receivedAtUnixMs ?? 0) || 0),
+    deadline: new Date(Number(wire?.deadlineUnixMs ?? 0) || 0),
+    headers: headersOf(wire?.headers),
+    body: wire?.body instanceof Uint8Array ? wire.body : new Uint8Array()
+  });
+}
+async function webhookResponseOf(response) {
+  if (!(response instanceof Response)) {
+    throw PluginError.fromWire("invalid_params", "webhookRequest must return a Response");
+  }
+  const body = new Uint8Array(await response.arrayBuffer());
+  if (body.byteLength > MAX_WEBHOOK_RESPONSE_BYTES) {
+    throw PluginError.fromWire("payload_too_large", `webhook response of ${body.byteLength} bytes exceeds ${MAX_WEBHOOK_RESPONSE_BYTES}`);
+  }
+  const contentType = response.headers.get("content-type");
+  return { status: response.status, ...contentType ? { contentType } : {}, body };
+}
+function messageOf2(wire) {
   return Object.freeze({
     leaseId: String(wire.leaseId ?? ""),
     timestamp: new Date(Number(wire.receivedAtUnixMs ?? 0) || 0),
     attempts: Number(wire.attempt ?? 0) || 0,
-    headers: Object.freeze(headers),
+    headers: headersOf(wire.headers),
     body: fromBase642(wire.body)
   });
 }
@@ -19415,6 +19600,21 @@ var BookclerkEntrypoint = class extends WorkerEntrypoint {
       name: String(wire?.name ?? ""),
       waiting: Number(wire?.waiting ?? 0) || 0
     }));
+  }
+  /**
+   * Adapter dispatch for `WebhookHandler.respond`.
+   *
+   * @param context - Granted bindings for this invocation.
+   * @param wire - Wire `WebhookRequest`.
+   * @returns Wire `WebhookResponse`.
+   * @throws PluginError `unsupported` without a `webhookRequest` handler.
+   * @internal
+   */
+  async bookclerkWebhookRequest(context, wire) {
+    if (typeof this.webhookRequest !== "function")
+      throw unsupported("webhookRequest");
+    applyInvocationEnv(this, context);
+    return await webhookResponseOf(await this.webhookRequest(incomingWebhookRequest(wire)));
   }
   /**
    * Adapter dispatch for the `job(controller)` trigger.
@@ -20793,6 +20993,7 @@ var AUTHOR_DISPATCH_METHODS = Object.freeze([
   "bookclerkSocketMessage",
   "bookclerkSocketClosed",
   "bookclerkWebhookDelivered",
+  "bookclerkWebhookRequest",
   "bookclerkJob",
   "bookclerkDatabaseMigrations",
   "bookclerkShutdown"

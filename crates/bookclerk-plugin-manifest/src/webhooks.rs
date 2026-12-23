@@ -1,15 +1,19 @@
 //! `[[webhooks]]`: inbound HTTP endpoints the host serves for a plugin.
 //!
 //! The host serves each declared webhook at a secret per-instance URL under
-//! the library's public origin, outside operator auth. Before anything is
-//! stored it enforces the row's body cap, rate limit and signature rule; a
+//! the library's public origin, outside operator auth. Before anything else
+//! happens it enforces the row's body cap, rate limit and signature rule. A
 //! verified request is stored and answered at once, and the plugin reads
 //! stored deliveries through its `WEBHOOKS` binding (see
-//! `docs/adr/storage-destinations.md`, decision 6).
+//! `docs/adr/storage-destinations.md`, decision 6). A row with
+//! `respond = true` is for senders that read the answer: the host stores
+//! nothing, starts the plugin when it sleeps, and returns what its
+//! `webhookHandler` answers.
 //!
 //! Every limit has a hard ceiling here, and the signature rule is required:
 //! a plugin that takes unsigned requests says `scheme = "none"`.
 
+use bookclerk_plugin_abi::SettingKind;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
@@ -41,6 +45,24 @@ pub const DEFAULT_WEBHOOK_RETENTION_SECS: u32 = 86_400;
 
 /// Longest time a stored delivery may wait, in seconds (7 days).
 pub const MAX_WEBHOOK_RETENTION_SECS: u32 = 7 * 86_400;
+
+/// Default time a `respond` row gives its plugin to answer, in milliseconds,
+/// counting the start of a sleeping plugin.
+pub const DEFAULT_WEBHOOK_RESPONSE_MS: u32 = 2_500;
+
+/// Shortest time a `respond` row may give its plugin, in milliseconds.
+pub const MIN_WEBHOOK_RESPONSE_MS: u32 = 100;
+
+/// Longest time a `respond` row may give its plugin, in milliseconds.
+pub const MAX_WEBHOOK_RESPONSE_MS: u32 = bookclerk_plugin_abi::MAX_WEBHOOK_RESPONSE_MS;
+
+/// Default distance a signed timestamp may be from the host's clock, in
+/// seconds (5 minutes).
+pub const DEFAULT_WEBHOOK_TIMESTAMP_TOLERANCE_SECS: u32 = 300;
+
+/// Largest distance a rule may allow a signed timestamp, in seconds (1
+/// hour).
+pub const MAX_WEBHOOK_TIMESTAMP_TOLERANCE_SECS: u32 = 3_600;
 
 /// Most request headers a row may keep with each delivery.
 pub const MAX_WEBHOOK_HEADERS: usize = bookclerk_plugin_abi::MAX_WEBHOOK_HEADERS as usize;
@@ -106,7 +128,22 @@ pub struct WebhookManifest {
     /// refused.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub headers: Vec<String>,
-    /// The check the host runs before storing a request.
+    /// Whether the sender gets the plugin's own answer: the host stores
+    /// nothing, starts the plugin when it sleeps, and returns what
+    /// `webhookHandler.respond` answers. Needs a signature rule, so only
+    /// verified requests start the plugin.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub respond: bool,
+    /// Milliseconds a `respond` row's plugin has to answer, its start
+    /// included, before the sender gets 504 (default
+    /// [`DEFAULT_WEBHOOK_RESPONSE_MS`], from [`MIN_WEBHOOK_RESPONSE_MS`] to
+    /// [`MAX_WEBHOOK_RESPONSE_MS`]).
+    #[serde(
+        default = "default_response_timeout_ms",
+        skip_serializing_if = "is_default_response_timeout_ms"
+    )]
+    pub response_timeout_ms: u32,
+    /// The check the host runs before storing or answering a request.
     pub signature: WebhookSignature,
 }
 
@@ -120,6 +157,9 @@ pub enum WebhookSignature {
     /// HMAC-SHA256 of the raw body under a sealed plugin setting, carried in
     /// one header as `<prefix><digest>`.
     HmacSha256(HmacSignature),
+    /// Ed25519 signature of the raw body, or of a timestamp header followed
+    /// by the raw body, under a public key kept in a plugin setting.
+    Ed25519(Ed25519Signature),
 }
 
 /// An HMAC-SHA256 signature rule.
@@ -138,6 +178,40 @@ pub struct HmacSignature {
     /// Key of a `type = "secret"` `[[settings]]` entry holding the shared
     /// key. The host reads it; the plugin never needs it.
     pub secret_setting: String,
+}
+
+/// An Ed25519 signature rule.
+///
+/// The signed message is the value of `timestamp_header`, when the rule
+/// names one, followed directly by the raw body.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Ed25519Signature {
+    /// Lowercase header that carries the signature.
+    pub header: String,
+    /// Text before the signature in the header value; empty when the value
+    /// is the signature alone.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prefix: String,
+    /// How the signature is written.
+    #[serde(default)]
+    pub encoding: SignatureEncoding,
+    /// Lowercase header whose value, a decimal Unix time in seconds, is
+    /// signed ahead of the body. Without one only the body is signed and a
+    /// captured request can be sent again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp_header: Option<String>,
+    /// Seconds the signed timestamp may be from the host's clock, either
+    /// way (default [`DEFAULT_WEBHOOK_TIMESTAMP_TOLERANCE_SECS`], at most
+    /// [`MAX_WEBHOOK_TIMESTAMP_TOLERANCE_SECS`]).
+    #[serde(
+        default = "default_timestamp_tolerance_secs",
+        skip_serializing_if = "is_default_timestamp_tolerance_secs"
+    )]
+    pub timestamp_tolerance_secs: u32,
+    /// Key of a `type = "string"` `[[settings]]` entry holding the sender's
+    /// 32-byte public key, as 64 hex digits or standard base64.
+    pub public_key_setting: String,
 }
 
 /// How a signature digest is written in its header.
@@ -184,6 +258,28 @@ fn is_default_retention_secs(value: &u32) -> bool {
     *value == DEFAULT_WEBHOOK_RETENTION_SECS
 }
 
+/// Serde default for [`WebhookManifest::response_timeout_ms`].
+fn default_response_timeout_ms() -> u32 {
+    DEFAULT_WEBHOOK_RESPONSE_MS
+}
+
+/// Serde skip check for [`WebhookManifest::response_timeout_ms`].
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference.
+fn is_default_response_timeout_ms(value: &u32) -> bool {
+    *value == DEFAULT_WEBHOOK_RESPONSE_MS
+}
+
+/// Serde default for [`Ed25519Signature::timestamp_tolerance_secs`].
+fn default_timestamp_tolerance_secs() -> u32 {
+    DEFAULT_WEBHOOK_TIMESTAMP_TOLERANCE_SECS
+}
+
+/// Serde skip check for [`Ed25519Signature::timestamp_tolerance_secs`].
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference.
+fn is_default_timestamp_tolerance_secs(value: &u32) -> bool {
+    *value == DEFAULT_WEBHOOK_TIMESTAMP_TOLERANCE_SECS
+}
+
 pub use bookclerk_plugin_abi::webhooks::{
     is_valid_webhook_header_name as is_valid_header_name, is_valid_webhook_name,
 };
@@ -193,16 +289,17 @@ pub use bookclerk_plugin_abi::webhooks::{
 /// # Arguments
 ///
 /// * `rows` - the declared webhooks.
-/// * `is_secret_setting` - whether a `[[settings]]` key names a
-///   `type = "secret"` entry.
+/// * `setting_kind` - the type of the `[[settings]]` entry with a key, or
+///   `None` when there is none.
 ///
 /// # Errors
 ///
 /// Names the first row with a bad name, an out-of-range limit, a header the
-/// host cannot keep, or a signature rule that does not resolve.
+/// host cannot keep, a `respond` row without a signature rule, or a
+/// signature rule that does not resolve.
 pub fn validate_webhooks(
     rows: &[WebhookManifest],
-    is_secret_setting: impl Fn(&str) -> bool,
+    setting_kind: impl Fn(&str) -> Option<SettingKind>,
 ) -> Result<()> {
     if rows.len() > MAX_WEBHOOKS {
         return Err(Error::message(format!(
@@ -240,33 +337,123 @@ pub fn validate_webhooks(
             )));
         }
         validate_headers(i, &row.headers)?;
+        validate_response(i, row)?;
         match &row.signature {
             WebhookSignature::None => {}
             WebhookSignature::HmacSha256(rule) => {
-                if !is_valid_header_name(&rule.header)
-                    || FORBIDDEN_HEADERS.contains(&rule.header.as_str())
-                {
-                    return Err(Error::message(format!(
-                        "plugin.toml: webhooks[{i}].signature.header must be a lowercase \
-                         header name the host may read"
-                    )));
-                }
-                if rule.prefix.len() > MAX_WEBHOOK_SIGNATURE_PREFIX_LEN
-                    || !rule.prefix.bytes().all(|b| b.is_ascii_graphic())
-                {
-                    return Err(Error::message(format!(
-                        "plugin.toml: webhooks[{i}].signature.prefix must be at most \
-                         {MAX_WEBHOOK_SIGNATURE_PREFIX_LEN} visible ASCII characters"
-                    )));
-                }
-                if !is_secret_setting(&rule.secret_setting) {
+                validate_signature_header(i, &rule.header, &rule.prefix)?;
+                if setting_kind(&rule.secret_setting) != Some(SettingKind::Secret) {
                     return Err(Error::message(format!(
                         "plugin.toml: webhooks[{i}].signature.secret_setting must name a \
                          `type = \"secret\"` entry in [[settings]]"
                     )));
                 }
             }
+            WebhookSignature::Ed25519(rule) => {
+                validate_ed25519(i, rule)?;
+                if setting_kind(&rule.public_key_setting) != Some(SettingKind::String) {
+                    return Err(Error::message(format!(
+                        "plugin.toml: webhooks[{i}].signature.public_key_setting must name a \
+                         `type = \"string\"` entry in [[settings]]"
+                    )));
+                }
+            }
         }
+    }
+    Ok(())
+}
+
+/// Checks one row's `respond` fields.
+///
+/// # Errors
+///
+/// Names the row when its response time is out of range or set without
+/// `respond`, or when a `respond` row takes unsigned requests or sets a
+/// retention nothing is stored for.
+fn validate_response(row: usize, webhook: &WebhookManifest) -> Result<()> {
+    if !(MIN_WEBHOOK_RESPONSE_MS..=MAX_WEBHOOK_RESPONSE_MS).contains(&webhook.response_timeout_ms) {
+        return Err(Error::message(format!(
+            "plugin.toml: webhooks[{row}].response_timeout_ms must be \
+             {MIN_WEBHOOK_RESPONSE_MS}..={MAX_WEBHOOK_RESPONSE_MS}"
+        )));
+    }
+    if !webhook.respond {
+        if webhook.response_timeout_ms != DEFAULT_WEBHOOK_RESPONSE_MS {
+            return Err(Error::message(format!(
+                "plugin.toml: webhooks[{row}].response_timeout_ms needs `respond = true`"
+            )));
+        }
+        return Ok(());
+    }
+    if webhook.signature == WebhookSignature::None {
+        return Err(Error::message(format!(
+            "plugin.toml: webhooks[{row}].respond needs a signature scheme other than `none`"
+        )));
+    }
+    if webhook.retention_secs != DEFAULT_WEBHOOK_RETENTION_SECS {
+        return Err(Error::message(format!(
+            "plugin.toml: webhooks[{row}].retention_secs has no effect with `respond = true`"
+        )));
+    }
+    Ok(())
+}
+
+/// Checks the header a signature arrives in and the text before it.
+///
+/// # Errors
+///
+/// Names the row when the host may not read the header or the prefix is too
+/// long or not visible ASCII.
+fn validate_signature_header(row: usize, header: &str, prefix: &str) -> Result<()> {
+    if !is_valid_header_name(header) || FORBIDDEN_HEADERS.contains(&header) {
+        return Err(Error::message(format!(
+            "plugin.toml: webhooks[{row}].signature.header must be a lowercase header name \
+             the host may read"
+        )));
+    }
+    if prefix.len() > MAX_WEBHOOK_SIGNATURE_PREFIX_LEN
+        || !prefix.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return Err(Error::message(format!(
+            "plugin.toml: webhooks[{row}].signature.prefix must be at most \
+             {MAX_WEBHOOK_SIGNATURE_PREFIX_LEN} visible ASCII characters"
+        )));
+    }
+    Ok(())
+}
+
+/// Checks an Ed25519 rule apart from the setting it names.
+///
+/// # Errors
+///
+/// Names the row when a header is one the host may not read, the timestamp
+/// header is the signature header, or the tolerance is out of range or set
+/// without a timestamp header.
+fn validate_ed25519(row: usize, rule: &Ed25519Signature) -> Result<()> {
+    validate_signature_header(row, &rule.header, &rule.prefix)?;
+    if let Some(header) = &rule.timestamp_header {
+        if !is_valid_header_name(header)
+            || FORBIDDEN_HEADERS.contains(&header.as_str())
+            || *header == rule.header
+        {
+            return Err(Error::message(format!(
+                "plugin.toml: webhooks[{row}].signature.timestamp_header must be another \
+                 lowercase header name the host may read"
+            )));
+        }
+    }
+    let tolerance = rule.timestamp_tolerance_secs;
+    if tolerance == 0 || tolerance > MAX_WEBHOOK_TIMESTAMP_TOLERANCE_SECS {
+        return Err(Error::message(format!(
+            "plugin.toml: webhooks[{row}].signature.timestamp_tolerance_secs must be \
+             1..={MAX_WEBHOOK_TIMESTAMP_TOLERANCE_SECS}"
+        )));
+    }
+    if rule.timestamp_header.is_none() && tolerance != DEFAULT_WEBHOOK_TIMESTAMP_TOLERANCE_SECS {
+        return Err(Error::message(format!(
+            "plugin.toml: webhooks[{row}].signature.timestamp_tolerance_secs needs a \
+             `timestamp_header`"
+        )));
     }
     Ok(())
 }
@@ -319,8 +506,77 @@ mod tests {
             .map_err(|e| e.to_string())
     }
 
-    fn secret(key: &str) -> bool {
-        key == "webhook_secret"
+    fn secret(key: &str) -> Option<SettingKind> {
+        match key {
+            "webhook_secret" => Some(SettingKind::Secret),
+            "public_key" => Some(SettingKind::String),
+            _ => None,
+        }
+    }
+
+    const ANSWERED: &str = r#"
+[[webhooks]]
+name = "calls"
+respond = true
+response_timeout_ms = 2000
+[webhooks.signature]
+scheme = "ed25519"
+header = "x-signature"
+timestamp_header = "x-timestamp"
+public_key_setting = "public_key"
+"#;
+
+    #[test]
+    fn an_answered_ed25519_row_parses_and_round_trips() {
+        let rows = parse(ANSWERED).expect("parse");
+        validate_webhooks(&rows, secret).expect("valid");
+        assert!(rows[0].respond);
+        assert_eq!(rows[0].response_timeout_ms, 2_000);
+        let WebhookSignature::Ed25519(rule) = &rows[0].signature else {
+            panic!("ed25519 rule");
+        };
+        assert_eq!(rule.encoding, SignatureEncoding::Hex);
+        assert_eq!(rule.timestamp_header.as_deref(), Some("x-timestamp"));
+        assert_eq!(
+            rule.timestamp_tolerance_secs,
+            DEFAULT_WEBHOOK_TIMESTAMP_TOLERANCE_SECS
+        );
+        let json = serde_json::to_string(&rows[0]).expect("json");
+        assert_eq!(
+            serde_json::from_str::<WebhookManifest>(&json).expect("back"),
+            rows[0]
+        );
+    }
+
+    #[test]
+    fn answered_and_ed25519_rows_are_checked() {
+        let bad = |from: &str, to: &str| {
+            assert!(ANSWERED.contains(from), "{from}");
+            let rows = parse(&ANSWERED.replace(from, to)).expect("parse");
+            validate_webhooks(&rows, secret).expect_err(to).to_string()
+        };
+        let time = "response_timeout_ms = 2000";
+        assert!(bad(time, "response_timeout_ms = 99").contains("100..=10000"));
+        assert!(bad(time, "response_timeout_ms = 10001").contains("100..=10000"));
+        assert!(bad(time, "retention_secs = 60").contains("retention_secs has no effect"));
+        assert!(bad("respond = true\n", "").contains("needs `respond = true`"));
+        let stamp = "timestamp_header = \"x-timestamp\"";
+        assert!(bad(stamp, "timestamp_header = \"x-signature\"").contains("timestamp_header"));
+        assert!(bad(stamp, "timestamp_header = \"cookie\"").contains("timestamp_header"));
+        assert!(bad(stamp, "timestamp_tolerance_secs = 60").contains("needs a"));
+        let with = |secs: u32| format!("{stamp}\ntimestamp_tolerance_secs = {secs}");
+        assert!(bad(stamp, &with(0)).contains("1..=3600"));
+        assert!(bad(stamp, &with(3601)).contains("1..=3600"));
+        assert!(bad("\"public_key\"", "\"webhook_secret\"").contains("public_key_setting"));
+        assert!(bad("\"public_key\"", "\"absent\"").contains("public_key_setting"));
+        let rows = parse(
+            "[[webhooks]]\nname = \"a\"\nrespond = true\nsignature = { scheme = \"none\" }\n",
+        )
+        .expect("parse");
+        assert!(validate_webhooks(&rows, secret)
+            .expect_err("unsigned")
+            .to_string()
+            .contains("respond needs a signature"));
     }
 
     const B2: &str = r#"
@@ -397,7 +653,7 @@ secret_setting = "webhook_secret"
     #[test]
     fn the_signature_must_resolve() {
         let rows = parse(B2).expect("parse");
-        assert!(validate_webhooks(&rows, |_| false).is_err());
+        assert!(validate_webhooks(&rows, |_| None).is_err());
         let text = B2.replace(
             "header = \"x-bz-event-notification-signature\"",
             "header = \"cookie\"",

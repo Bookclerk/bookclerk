@@ -542,6 +542,40 @@ function wireQueueMessage(overrides = {}) {
     () => byId.send("x"),
     (err) => err instanceof PluginError && err.wireCode === "not_found",
   );
+  // A heartbeat sends exact frames and JSON members; null stops it.
+  asked.length = 0;
+  await byId.setHeartbeat({
+    message: '{"type":"ping","seq":4}',
+    intervalMs: 30_000,
+    acks: [{ json: { type: "pong" } }, new Uint8Array([1])],
+    requests: ["now"],
+  });
+  await byId.setHeartbeat(null);
+  assert.deepEqual(asked, [
+    {
+      op: "heartbeat",
+      body: {
+        socket: "o7",
+        intervalMs: 30_000,
+        frame: { text: '{"type":"ping","seq":4}' },
+        acks: [{ json: '{"type":"pong"}' }, { exact: { binary: "AQ==" } }],
+        requests: [{ exact: { text: "now" } }],
+      },
+    },
+    { op: "heartbeat", body: { socket: "o7", intervalMs: 0 } },
+  ]);
+  for (const bad of [
+    { message: "x", intervalMs: 0 },
+    { message: "x", intervalMs: 1.5 },
+    { message: "x", intervalMs: 1000, acks: [{ json: ["pong"] }] },
+    { message: "x", intervalMs: 1000, requests: [{}] },
+  ]) {
+    await assert.rejects(
+      () => byId.setHeartbeat(bad),
+      (err) => err instanceof PluginError && err.wireCode === "invalid_params",
+    );
+  }
+  assert.equal(asked.length, 2, "a refused heartbeat never reaches the host");
   // A tls:// connect sends trust anchors as base64 DER, from bytes or PEM.
   const connects = [];
   const tlsBinding = sockets.socketsBinding({

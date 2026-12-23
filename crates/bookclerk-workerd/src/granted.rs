@@ -1241,6 +1241,10 @@ async fn dispatch_sockets(
             SocketReply::Done
         }
         SocketCall::List => SocketReply::Listed(sockets.list().await?),
+        SocketCall::SetHeartbeat { socket, heartbeat } => {
+            sockets.set_heartbeat(socket, heartbeat).await?;
+            SocketReply::Done
+        }
     })
 }
 
@@ -5349,6 +5353,16 @@ Transfer-Encoding: chunked\r\n\
             self.calls.borrow_mut().push("list".into());
             Ok(Vec::new())
         }
+        async fn set_heartbeat(
+            &self,
+            socket: String,
+            heartbeat: bookclerk_plugin_abi::SocketHeartbeat,
+        ) -> bookclerk_plugin_abi::Result<()> {
+            self.calls
+                .borrow_mut()
+                .push(format!("heartbeat {socket} {}", heartbeat.interval_ms));
+            Ok(())
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -5379,6 +5393,10 @@ Transfer-Encoding: chunked\r\n\
                 attachment: Vec::new(),
             },
             SocketCall::List,
+            SocketCall::SetHeartbeat {
+                socket: "g1_a".into(),
+                heartbeat: bookclerk_plugin_abi::SocketHeartbeat::default(),
+            },
         ];
         for call in calls {
             dispatch_sockets(&table, "sock".into(), call).await.unwrap();
@@ -5390,7 +5408,8 @@ Transfer-Encoding: chunked\r\n\
                 "send g1_a",
                 "close g1_a 1000",
                 "attachment g1_a",
-                "list"
+                "list",
+                "heartbeat g1_a 0"
             ]
         );
 

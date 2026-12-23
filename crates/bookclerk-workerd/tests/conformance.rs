@@ -42,7 +42,9 @@ use bookclerk_plugin_abi::{
     JobInvocation, JobOutcome, ListOptions, ListPage, LoginParams, ObjectMetadata, PluginCli,
     PluginClient, PluginError, PluginErrorCode, PluginEvent, ProgressSink, PublishOk,
     PurchaseHintParams, PutResult, ReadResult, ResolvedStatement, RevokeAccountParams,
-    SearchCatalogParams, Source, StatementResult, TypedDbStatement, WriteOptions,
+    SearchCatalogParams, SocketClosed, SocketConnectRequest, SocketFrame, SocketFrameMatch,
+    SocketHandler, SocketHeartbeat, SocketInfo, SocketMessage, Sockets, Source, StatementResult,
+    TypedDbStatement, WebhookHandler, WebhookHeader, WebhookRequest, WriteOptions,
     MAX_EVENT_PAYLOAD_BYTES, MAX_SCALAR_BYTES, PRODUCT_API_VERSION,
 };
 use bookclerk_workerd::pin::binary_name;
@@ -776,17 +778,33 @@ async fn workerd_author_storefront_vectors_on_an_old_compatibility_date() {
 ///
 /// The temporary plugin root holding `plugin.toml` and `modules/`.
 fn old_compatibility_date_copy(name: &str) -> tempfile::TempDir {
+    fixture_copy(name, |manifest| {
+        manifest.replace(
+            "compatibility_date = \"2026-08-01\"",
+            "compatibility_date = \"2025-01-01\"",
+        )
+    })
+}
+
+/// Copies a workerd fixture with its `plugin.toml` changed by `edit`.
+///
+/// # Arguments
+///
+/// * `name` - Fixture directory under `tests/fixtures`.
+/// * `edit` - Returns the changed manifest text.
+///
+/// # Returns
+///
+/// The temporary plugin root holding `plugin.toml` and `modules/`.
+fn fixture_copy(name: &str, edit: impl FnOnce(&str) -> String) -> tempfile::TempDir {
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
         .join(name);
     let copy = tempfile::tempdir().expect("fixture copy");
     let manifest = std::fs::read_to_string(source.join("plugin.toml")).expect("plugin.toml");
-    let old = manifest.replace(
-        "compatibility_date = \"2026-08-01\"",
-        "compatibility_date = \"2025-01-01\"",
-    );
-    assert_ne!(old, manifest, "fixture pins the date this test rewrites");
-    std::fs::write(copy.path().join("plugin.toml"), old).expect("write plugin.toml");
+    let edited = edit(&manifest);
+    assert_ne!(edited, manifest, "the fixture holds what this test changes");
+    std::fs::write(copy.path().join("plugin.toml"), edited).expect("write plugin.toml");
     let modules = copy.path().join("modules");
     std::fs::create_dir(&modules).expect("modules dir");
     for entry in std::fs::read_dir(source.join("modules")).expect("fixture modules") {
@@ -794,6 +812,47 @@ fn old_compatibility_date_copy(name: &str) -> tempfile::TempDir {
         std::fs::copy(entry.path(), modules.join(entry.file_name())).expect("copy module");
     }
     copy
+}
+
+/// A guest answers a webhook request with its own `Response`: status, type
+/// and body arrive, and a failure or a disallowed status is an error.
+async fn webhook_answer_vectors(client: &PluginClient) {
+    let handler = client
+        .open(
+            &Invocation {
+                id: "webhook".into(),
+                ..Default::default()
+            },
+            HostBindings::default(),
+        )
+        .await
+        .expect("open")
+        .webhook_handler
+        .expect("guest exports a webhook handler");
+    let request = |body: &str| WebhookRequest {
+        name: "commands".into(),
+        received_at_unix_ms: 1_000,
+        deadline_unix_ms: 3_500,
+        headers: vec![WebhookHeader {
+            name: "x-id".into(),
+            value: "7".into(),
+        }],
+        body: body.as_bytes().to_vec(),
+    };
+    let answer = handler.respond(request("hello")).await.expect("answered");
+    assert_eq!(answer.status, 202);
+    assert_eq!(answer.content_type.as_deref(), Some("application/json"));
+    let body: serde_json::Value = serde_json::from_slice(&answer.body).expect("JSON body");
+    assert_eq!(
+        body,
+        serde_json::json!({ "name": "commands", "id": "7", "echo": "hello" })
+    );
+    for bad in ["fail", "redirect"] {
+        handler
+            .respond(request(bad))
+            .await
+            .expect_err("a failed handler and a redirect are refused");
+    }
 }
 
 /// Spawns the events fixture at `fixture` behind `bookclerk-workerd` and
@@ -838,6 +897,7 @@ async fn run_events_fixture(fixture: &Path, all: bool) {
                 event_result_vectors(&client).await;
             }
             events_binding_vectors(&client).await;
+            webhook_answer_vectors(&client).await;
             if all {
                 databases_binding_vectors(&client).await;
             }
@@ -2362,6 +2422,119 @@ async fn job_vectors(client: &PluginClient) {
         progress.reports.lock().expect("reports")[0],
         (0, "waiting for cancel".to_string())
     );
+}
+
+/// Host half of `env.SOCKETS` that records what the guest asks for.
+#[derive(Default)]
+struct RecordingSockets {
+    calls: Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait(?Send)]
+impl Sockets for RecordingSockets {
+    async fn connect(
+        &self,
+        _request: SocketConnectRequest,
+    ) -> bookclerk_plugin_abi::Result<SocketInfo> {
+        Err(PluginError::unsupported("connect"))
+    }
+
+    async fn send(&self, socket: String, frame: SocketFrame) -> bookclerk_plugin_abi::Result<()> {
+        let call = format!("send {socket} {frame:?}");
+        self.calls.lock().expect("calls").push(call);
+        Ok(())
+    }
+
+    async fn close(
+        &self,
+        _socket: String,
+        _code: u16,
+        _reason: String,
+    ) -> bookclerk_plugin_abi::Result<()> {
+        Ok(())
+    }
+
+    async fn set_attachment(
+        &self,
+        _socket: String,
+        _attachment: Vec<u8>,
+    ) -> bookclerk_plugin_abi::Result<()> {
+        Ok(())
+    }
+
+    async fn list(&self) -> bookclerk_plugin_abi::Result<Vec<SocketInfo>> {
+        Ok(Vec::new())
+    }
+
+    async fn set_heartbeat(
+        &self,
+        socket: String,
+        heartbeat: SocketHeartbeat,
+    ) -> bookclerk_plugin_abi::Result<()> {
+        let call = format!(
+            "beat {socket} {} {:?} {:?} {:?}",
+            heartbeat.interval_ms, heartbeat.frame, heartbeat.acks, heartbeat.requests
+        );
+        self.calls.lock().expect("calls").push(call);
+        Ok(())
+    }
+}
+
+/// A message on a pushed socket wakes the author's `webSocketMessage`, and
+/// the heartbeat it sets there reaches the host.
+#[tokio::test(flavor = "current_thread")]
+async fn workerd_author_socket_message_vectors() {
+    let workerd = require_workerd();
+    let copy = fixture_copy("sockets", |manifest| format!("{manifest}\n[sockets]\n"));
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let (mut child, client) =
+                spawn_author(&workerd, copy.path(), tmp.path(), "sockets_fixture").await;
+            let host = Arc::new(RecordingSockets::default());
+            let opened = client
+                .open(
+                    &Invocation {
+                        id: "socket".into(),
+                        ..Default::default()
+                    },
+                    HostBindings {
+                        sockets: Some(Arc::clone(&host) as Arc<dyn Sockets>),
+                        ..HostBindings::default()
+                    },
+                )
+                .await
+                .expect("open");
+            let handler = opened.socket_handler.expect("socket handler");
+            handler
+                .message(SocketMessage {
+                    socket: "g1_a".into(),
+                    frame: SocketFrame::Text("7".into()),
+                    attachment: Vec::new(),
+                })
+                .await
+                .expect("message");
+            handler
+                .closed(SocketClosed {
+                    socket: "g1_a".into(),
+                    ..Default::default()
+                })
+                .await
+                .expect("closed");
+            let beat = SocketFrame::Text(r#"{"type":"beat","seen":"7"}"#.into());
+            let ack = SocketFrameMatch::Json(r#"{"type":"beat-ack"}"#.into());
+            let calls = host.calls.lock().expect("calls").clone();
+            assert_eq!(
+                calls,
+                vec![
+                    format!("beat g1_a 30000 {beat:?} [{ack:?}] []"),
+                    format!("send g1_a {:?}", SocketFrame::Text("echo 7".into())),
+                ]
+            );
+            let _ = child.kill().await;
+        })
+        .await;
 }
 
 /// One `EventConsumer.event` call with a batch keeps one result per event in

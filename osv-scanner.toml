@@ -46,6 +46,37 @@ rsa 0.10.
 """
 
 [[IgnoredVulns]]
+id = "RUSTSEC-2026-0370"
+ignoreUntil = 2027-02-23
+reason = """
+INFO / unmaintained: `zvariant` was folded into zbus 6 (`zbus::wire`). No
+vulnerability and no patched release. In Cargo.lock only; no build of ours
+contains it. The one path to zbus 5 (verified `cargo tree -i zbus@5.19.0
+--target all`) is bookclerk-desktop -> tauri-plugin-single-instance 2.5.5
+(latest), whose Linux half needs zbus ^5. We depend on the plugin for Windows
+and macOS only, where it uses no D-Bus; Linux goes over zbus 6
+(crates/bookclerk-desktop/src/instance.rs). Remove when the plugin ships on
+zbus 6.
+"""
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0371"
+ignoreUntil = 2027-02-23
+reason = """
+INFO / unmaintained: `zbus_names` was folded into zbus 6 (`zbus::names`). Same
+dependency path, lockfile only, and same exit as RUSTSEC-2026-0370.
+"""
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0372"
+ignoreUntil = 2027-02-23
+reason = """
+INFO / unmaintained: `zvariant_derive` (a compile-time proc-macro) was folded
+into zbus 6. Same dependency path, lockfile only, and same exit as
+RUSTSEC-2026-0370.
+"""
+
+[[IgnoredVulns]]
 id = "RUSTSEC-2026-0543"
 ignoreUntil = 2027-02-23
 reason = """

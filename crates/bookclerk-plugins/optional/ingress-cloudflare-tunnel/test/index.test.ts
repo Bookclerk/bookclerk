@@ -279,6 +279,7 @@ function world(partial: Partial<Behaviour> = {}, refuse: string | null = null): 
         return Promise.resolve();
       },
       serializeAttachment: () => Promise.resolve(),
+      setHeartbeat: () => Promise.resolve(),
       deserializeAttachment: () => attachment,
     };
     return ws;
@@ -310,6 +311,7 @@ function world(partial: Partial<Behaviour> = {}, refuse: string | null = null): 
         return Promise.resolve();
       },
       serializeAttachment: () => Promise.resolve(),
+      setHeartbeat: () => Promise.resolve(),
       deserializeAttachment: () => attachment,
     };
     return ws;
