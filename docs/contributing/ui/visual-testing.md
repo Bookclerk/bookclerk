@@ -121,7 +121,12 @@ everything, checks the grown page with axe-core again and records it as
 with anything pinned to the bottom of the screen below it. A page that fits
 the screen has no full-page screenshot.
 
-Two more tests in the same file cover the window sizes without a
+The main pages, and one page of each kind of layout, are also shot at
+3440 × 1440 and on a phone held sideways (844 × 390), in light only so the
+check stays quick. `SIZED_PAGES` names them. Their screenshots are in the
+`desktop` folder with `--wide` or `--sideways` in the name.
+
+Two more tests in the same file check window sizes without a
 screenshot. They check that the main pages use the whole window with the
 right menu at 3440 × 1440, 844 × 390, 667 × 375 and 320 × 640, and that text and covers
 grow in a very wide window.

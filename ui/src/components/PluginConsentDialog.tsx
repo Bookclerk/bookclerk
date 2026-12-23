@@ -802,7 +802,7 @@ export function PluginConsentDialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-scrim px-4 py-8 sm:items-center sm:py-10"
+      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-scrim px-4 py-8 sm:py-10 short:py-3"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !busy) onCancel();
       }}
@@ -812,7 +812,7 @@ export function PluginConsentDialog({
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
-        className="consent-dialog-enter w-full max-w-md overflow-hidden rounded-xl border border-ink/10 bg-paper shadow-xl outline-none"
+        className="consent-dialog-enter w-full sm:my-auto max-w-md overflow-hidden rounded-xl border border-ink/10 bg-paper shadow-xl outline-none"
       >
         <div className="h-1 bg-teal" style={accentStyle} />
 
