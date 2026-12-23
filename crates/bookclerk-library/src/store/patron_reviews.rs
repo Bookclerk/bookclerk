@@ -3,7 +3,11 @@
 //!
 //! Only written reviews are shared. A patron who only gave stars, set a
 //! shelf or tagged the work told nobody but Bookclerk, so none of that is
-//! read here; the stars of a review's own writer go with it.
+//! read here; the stars of a review's own writer go with it. A patron may
+//! also hide what they wrote (`patron_sharing.reviews`), which hides the
+//! others' reviews from them too. The library-wide switch
+//! (`bookclerk_control_plane::patron_sharing`) and the reader's patron scope
+//! are the caller's to check first.
 
 use std::collections::HashMap;
 
@@ -11,6 +15,7 @@ use chrono::{DateTime, Utc};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 
 use super::library_model::{find_chunked_by, find_chunked_paged};
+use super::patron_places::PatronShare;
 use super::personal_merge::Review;
 use super::{parse_dt, LibraryStore};
 use crate::entities::{portal_identities, user_reviews, user_title_state};
@@ -20,8 +25,8 @@ use crate::models::{QueueWisher, UserStatus};
 /// One patron's written review of a work, with the stars they gave it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PatronReview {
-    /// Who wrote it: the name and picture other patrons already see on a
-    /// wish.
+    /// Who wrote it: their display name, when they set one, and picture. A
+    /// sign-in name is not told.
     pub author: QueueWisher,
     /// The headline and text.
     pub review: Review,
@@ -36,15 +41,18 @@ pub struct PatronReview {
 }
 
 impl LibraryStore {
-    /// Every active patron's written review of `work_id`, the newest first.
+    /// The written reviews of `work_id` a reader may see, the newest first:
+    /// those of the active patrons who do not hide theirs.
     ///
-    /// Reads no scope: the caller checks that whoever asks may see the work.
+    /// Reads no scope and not the library-wide switch: the caller checks
+    /// both.
     ///
     /// # Arguments
     ///
     /// * `work_id` - The work (`works.id`).
-    /// * `except` - A patron (`users.id`) whose review is left out: the one
-    ///   asking, who sees their own elsewhere.
+    /// * `reader` - The patron (`users.id`) who asks, whose own review is
+    ///   left out: they see it elsewhere. One who hides their reviews is
+    ///   answered none. An operator has no user.
     ///
     /// # Returns
     ///
@@ -57,7 +65,7 @@ impl LibraryStore {
     pub async fn patron_reviews(
         &self,
         work_id: &str,
-        except: Option<i64>,
+        reader: Option<i64>,
     ) -> Result<Vec<PatronReview>> {
         let rows = find_chunked_paged::<user_reviews::Entity, _>(
             self,
@@ -72,9 +80,14 @@ impl LibraryStore {
         let writers: Vec<i64> = rows
             .iter()
             .map(|r| r.user_id)
-            .filter(|id| Some(*id) != except)
+            .filter(|id| Some(*id) != reader)
             .collect();
         if writers.is_empty() {
+            return Ok(Vec::new());
+        }
+        let asked: Vec<i64> = writers.iter().copied().chain(reader).collect();
+        let hiding = self.hiding(PatronShare::Reviews, &asked).await?;
+        if reader.is_some_and(|id| hiding.contains(&id)) {
             return Ok(Vec::new());
         }
         let users = self.users_by_ids(&writers).await?;
@@ -105,7 +118,7 @@ impl LibraryStore {
         let mut out: Vec<PatronReview> = rows
             .into_iter()
             .filter_map(|row| {
-                if Some(row.user_id) == except {
+                if Some(row.user_id) == reader || hiding.contains(&row.user_id) {
                     return None;
                 }
                 let user = users
@@ -121,7 +134,6 @@ impl LibraryStore {
                             .display_name
                             .clone()
                             .filter(|name| !name.trim().is_empty()),
-                        login_name: user.login_name.clone(),
                         avatar_source: user.avatar_source.clone(),
                         gravatar_hash: user
                             .email

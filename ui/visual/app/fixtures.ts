@@ -2445,13 +2445,16 @@ function bookPageAnswer(pathname: string): Answer | undefined {
     const written = reviews[1] === "w-hound" ? PATRON_REVIEWS : [];
     return {
       json: {
+        enabled: true,
+        sharing: true,
         reviews: written,
         total: written.length,
         rating: {
-          overall: written.length > 0 ? 4.5 : null,
-          performance: written.length > 0 ? 5 : null,
-          story: written.length > 0 ? 4.5 : null,
-          rating_count: written.length,
+          // Three patrons' stars at least make a mean.
+          overall: null,
+          performance: null,
+          story: null,
+          rating_count: 0,
         },
         page: 1,
         has_more: false,

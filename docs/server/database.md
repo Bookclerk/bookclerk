@@ -1530,7 +1530,8 @@ library holds as works, expressions and editions:
 - `user_reviews`: one user's review of a work (headline and text),
   keyed `(user_id, work_id)`, with whether the user asked to post it on
   their store (`post_to_store`). Other patrons who can see the work read it
-  through `GET /api/works/{work_id}/reviews`. Written with
+  through `GET /api/works/{work_id}/reviews`, unless its writer or the
+  library hides reviews (`patron_sharing`). Written with
   `PUT /api/library/works/{id}/state` and by store sync. Removed with its
   user or work.
 - `store_personal_sync`: per store account (`plugin_key`, `account_id`),
@@ -1586,10 +1587,11 @@ language, reported runtime and finished flag),
 `playback_sessions` (one row per stretch of listening, with the language
 it plays and where its unbroken listening began, kept as history after
 it closes), `bookmarks` (places a user marked) and `patron_sharing`
-(whether a user shows the others their place in a book; a user with no row
-does). The library-wide switch for that is the `core.patron_sharing`
-configuration document (see
-[Other patrons' places](playback.md#other-patrons-places)). A position and a session also hold the timeline cut of the
+(whether a user shows the others their place in a book, `places`, and the
+reviews they wrote, `reviews`; a user with no row does). The library-wide
+switches for both are in the `core.patron_sharing` configuration document
+(see [Other patrons' places](playback.md#other-patrons-places) and
+[Sharing reviews](playback.md#sharing-reviews)). A position and a session also hold the timeline cut of the
 copy they were measured on (`lead_in_cut_ms`, `tail_cut_ms`), which
 [store sync](stores.md#store-sync) shifts positions by. A new position
 that arrives from a linked library names no cut, so its cut is empty.

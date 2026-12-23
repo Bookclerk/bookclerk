@@ -13,6 +13,7 @@ import {
   countsLine,
   formatCount,
   PATRONS,
+  reviewReaders,
   type CombinedRating,
   type Rater,
 } from "@/lib/bookRatings";
@@ -93,7 +94,7 @@ function RaterChip({
         <span className="text-sm tabular-nums text-ink/70">
           {formatCount(rater.overall === null ? (rater.reviews ?? 0) : rater.ratings)}
           <span className="sr-only">
-            {rater.overall === null ? " reviews without stars" : " ratings"}
+            {rater.overall === null ? " reviews" : " ratings"}
           </span>
         </span>
       ) : null}
@@ -160,7 +161,7 @@ export function BookRatings({ raters, patrons, audible, own, store }: BookRating
           ))}
         </div>
       ) : null}
-      {own ? <BookOwnReview own={own} store={store} /> : null}
+      {own ? <BookOwnReview own={own} store={store} readers={reviewReaders(patrons.read)} /> : null}
       {showPatrons && written.length > 0 ? (
         <div className="space-y-3">
           <h3 className="font-display text-lg font-semibold">From patrons of this library</h3>

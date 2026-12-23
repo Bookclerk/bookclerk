@@ -124,11 +124,13 @@ reviews to see it alone.
 
 Your own rating comes first. Give the book stars for the whole of it, its
 story and its narration, and write a review if you like. Other patrons'
-reviews follow, then the stores'.
+reviews follow, then the stores'. **Patrons** gets a score of its own once
+three of them gave stars with a review.
 
 > [!IMPORTANT]
 > A review you write is shown, with your name and its stars, to the other
-> patrons who can see the book. Stars without a review stay yours alone, as do
+> patrons who can see the book, unless you or the library turned that off
+> (see [Sharing reviews](../server/playback.md#sharing-reviews)). Stars without a review stay yours alone, as do
 > your shelves, dates and tags.
 
 Tick **Also post on** the store to send the review to your store account too

@@ -249,6 +249,10 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["GET", "/api/series/{id}", "allow"],
   ["GET", "/api/contributors/{id}", "allow"],
   ["GET", "/api/works/{work_id}/entities", "allow"],
+  // A book's own page: how the stores list it, and patrons' reviews.
+  ["GET", "/api/works/{work_id}/card", "allow"],
+  ["GET", "/api/works/{work_id}/reviews", "allow"],
+  ["GET", "/api/store-books/{store}/{product_id}", "allow"],
   // Follows and a series wish: the visitor's own follows and wishes, as
   // the wishlist is (a follow queues the same capped catalog fill).
   ["GET", "/api/follows", "allow"],
@@ -269,6 +273,7 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   // A read: places one book on the visitor's taste radar.
   ["POST", "/api/discover/taste/radar", "allow"],
   ["POST", "/api/discover/title-meta", "allow"],
+  ["POST", "/api/discover/title-ratings", "allow"],
   ["POST", "/api/discover/title-meta/batch", "allow"],
   // A store's public sample for a title: answers a signed same-origin path.
   ["POST", "/api/discover/title-sample", "allow"],

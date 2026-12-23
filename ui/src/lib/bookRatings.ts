@@ -4,7 +4,7 @@
  *
  * @module
  */
-import type { PatronRating, SourceRating } from "@/lib/bookPage";
+import type { PatronRating, PatronReviewsPage, SourceRating } from "@/lib/bookPage";
 import { storeLabel } from "@/lib/catalogTitle";
 
 /** The filter's name for the library's own patrons, which no plugin can have. */
@@ -16,7 +16,7 @@ export interface Rater {
   id: string;
   /** The name shown. */
   name: string;
-  /** Mean overall rating; null when it only has unstarred reviews. */
+  /** Mean overall rating; null when it has too few stars to average. */
   overall: number | null;
   /** Mean narration rating, when split. */
   performance: number | null;
@@ -141,4 +141,23 @@ export function countsLine(rating: CombinedRating): string {
   ]
     .filter(Boolean)
     .join(" · ");
+}
+
+/**
+ * Who else reads a review the patron writes, as its form says it.
+ *
+ * @param page - The answer that says who shares; null until it is read.
+ * @returns The sentences, or null while it is not known.
+ */
+export function reviewReaders(
+  page: Pick<PatronReviewsPage, "enabled" | "sharing"> | null,
+): string | null {
+  if (!page) return null;
+  if (!page.enabled) {
+    return "Only you can read what you write: this library does not show patrons each other's reviews.";
+  }
+  if (!page.sharing) {
+    return "Only you can read what you write: you chose not to share your reviews.";
+  }
+  return "Patrons of this library can read what you write, with your name and your stars. They do not see stars without words.";
 }

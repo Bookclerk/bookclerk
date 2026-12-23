@@ -18,7 +18,7 @@ calls and the rules behind them. The decisions are in the
 | `playback_progress` | Person and edition   | Position, the furthest place heard, the languages they were measured in, the runtime the player reported, finished flag and times |
 | `playback_sessions` | Stretch of listening | The edition, the language it plays, the player's kind and name, where it started and stopped, and time listened |
 | `bookmarks`         | Marked place         | Position and a note                                                                      |
-| `patron_sharing`    | Person who chose     | Whether they show the other patrons their place in a book                                |
+| `patron_sharing`    | Person who chose     | Whether they show the other patrons their place in a book, and the reviews they wrote |
 
 All four belong to one library user and are removed with the user.
 Finishing an edition also marks its work finished for that person, and
@@ -40,7 +40,7 @@ book may listen to it.
 | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
 | `GET /api/library/editions/{id}/playback`           | Whether this server can play the edition for the caller, its tracks and chapters, and the caller's progress and bookmarks |
 | `GET /api/library/editions/{id}/patrons`            | How far the caller and the other patrons are in the book (see [Other patrons' places](#other-patrons-places)) |
-| `GET /api/sharing`, `PATCH /api/sharing/me`         | Whether places are shown, and the caller's own choice                                                         |
+| `GET /api/sharing`, `PATCH /api/sharing/me`         | Whether places and written reviews are shown, and the caller's own choices                                                         |
 | `POST /api/playback/sessions`                       | Open a play session: tracks with stream paths, and where to start                                            |
 | `POST /api/playback/sessions/{id}/sync`             | Report the position while playing                                                                            |
 | `POST /api/playback/sessions/{id}/close`            | Send the last report and end the session                                                                     |
@@ -240,6 +240,22 @@ not line up with a full reading, nor do two different abridged ones. Such
 a patron is listed with `comparable` false and no chapter, and does not
 count toward `safe_chapters`. Someone who finished any edition has
 finished the book.
+
+## Sharing reviews
+
+A patron's written review, with the stars they gave, is shown to the other
+patrons on the book's page (`GET /api/works/{work_id}/reviews`). It is
+shared the way places are:
+
+- the library's switch, `PATCH /api/sharing/library` with
+  `{"reviews": false}`, hides everybody's;
+- a patron's own choice, `PATCH /api/sharing/me` with `{"reviews": false}`,
+  hides theirs from the others and the others' from them.
+
+Both start on, so reviews written earlier are shown too. The server leaves
+the reviews out itself, and the page says who can read what you write. The
+two choices are independent of places: a patron can hide one and show the
+other. Stars without a review are never shared.
 
 ## The desktop window
 

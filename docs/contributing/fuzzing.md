@@ -1555,9 +1555,9 @@ close` or `upgrade`, none of the stripped proxy and hop-by-hop headers,
   replayed from `bookclerk-control-plane`.
 - **`patron_sharing_request`**: the oracle reads the input as the list of
   a JSON object's entries, in the order written. The body is accepted
-  exactly when it is one object that is empty or holds the one key
-  `places`, once, with a boolean or `null`; `null` and an empty object
-  change nothing. The parser then returns exactly that, and otherwise
+  exactly when it is one object with at most the keys `places` and
+  `reviews`, each once, with a boolean or `null`; `null` and an empty
+  object change nothing. The parser then returns exactly that, and otherwise
   refuses the body as `Invalid`. The shared oracle is
   `fuzz/oracles/patron_sharing_request.rs`, replayed from
   `bookclerk-control-plane`.

@@ -20,10 +20,10 @@ use std::sync::Arc;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use bookclerk_control_plane::{patron_sharing, PatchPatronSharing, PatronSharing};
+use bookclerk_control_plane::{patron_sharing, PatchPatronSharing};
 use bookclerk_library::{
-    ChapterSpan, LibraryStore, PatronFace, PatronPlace, PlaybackEdition, PlaybackMs, QueueWisher,
-    WorkPlaces,
+    ChapterSpan, LibraryStore, PatronFace, PatronPlace, PatronShare, PlaybackEdition, PlaybackMs,
+    QueueWisher, WorkPlaces,
 };
 use bookclerkd_auth::profile;
 use serde::{Deserialize, Serialize};
@@ -116,11 +116,11 @@ pub struct EditionPatronsJson {
     patrons: Vec<PatronPlaceJson>,
 }
 
-/// Whether places in a book are shown.
+/// Whether one thing patrons may show each other is shown.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 #[doc(hidden)]
-pub struct SharedPlacesJson {
-    /// Whether the library lets patrons see each other's place.
+pub struct SharedKindJson {
+    /// Whether the library lets patrons see each other's.
     #[schema(example = true)]
     library: bool,
     /// Whether the caller shows theirs; null for an operator, who has
@@ -134,7 +134,9 @@ pub struct SharedPlacesJson {
 #[doc(hidden)]
 pub struct SharingJson {
     /// Each other's place in a book.
-    places: SharedPlacesJson,
+    places: SharedKindJson,
+    /// The reviews they wrote.
+    reviews: SharedKindJson,
 }
 
 /// How far a place on a timeline is, in its chapters.
@@ -377,7 +379,7 @@ pub(crate) async fn get_edition_patrons(
         .map_err(|err| failed(&err))?
         .places;
     let sharing = library
-        .shares_places(user_id)
+        .shares(user_id, PatronShare::Places)
         .await
         .map_err(|err| failed(&err))?;
     let mut answer = EditionPatronsJson {
@@ -424,24 +426,46 @@ pub(crate) async fn get_edition_patrons(
     Ok(Json(answer))
 }
 
-/// The library's switch and the caller's choice, as the sharing routes
+/// The library's switches and the caller's choices, as the sharing routes
 /// answer them.
-fn sharing_json(library: PatronSharing, me: Option<bool>) -> Json<SharingJson> {
-    Json(SharingJson {
-        places: SharedPlacesJson {
-            library: library.places,
-            me,
+///
+/// # Arguments
+///
+/// * `library` - The library database.
+/// * `user_id` - The caller; an operator has no user, and no choices.
+///
+/// # Errors
+///
+/// Returns the read error.
+async fn sharing_json(
+    library: &LibraryStore,
+    user_id: Option<i64>,
+) -> Result<Json<SharingJson>, bookclerk_library::LibraryError> {
+    let switches = patron_sharing(library).await?;
+    let (mut places, mut reviews) = (None, None);
+    if let Some(user_id) = user_id {
+        places = Some(library.shares(user_id, PatronShare::Places).await?);
+        reviews = Some(library.shares(user_id, PatronShare::Reviews).await?);
+    }
+    Ok(Json(SharingJson {
+        places: SharedKindJson {
+            library: switches.places,
+            me: places,
         },
-    })
+        reviews: SharedKindJson {
+            library: switches.reviews,
+            me: reviews,
+        },
+    }))
 }
 
-/// Reads what patrons see of each other: the library's switch, and the
-/// caller's own choice.
+/// Reads what patrons see of each other: the library's switches, and the
+/// caller's own choices.
 #[utoipa::path(
     get,
     path = "/api/sharing",
     responses(
-        (status = 200, description = "The library's switch and the caller's choice.", body = SharingJson),
+        (status = 200, description = "The library's switches and the caller's choices.", body = SharingJson),
         (status = 401, description = "The session ended.", body = ErrorMessage, example = json!({"error": "sign in again"})),
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
@@ -453,31 +477,26 @@ pub(crate) async fn get_sharing(
     const ROUTE: &str = "GET /api/sharing";
     let library = state.library_snapshot().await;
     let me = match listener(&state, &headers).await {
-        Ok(user_id) => Some(
-            library
-                .shares_places(user_id)
-                .await
-                .map_err(|err| read_failed(ROUTE, &err))?,
-        ),
+        Ok(user_id) => Some(user_id),
         Err((StatusCode::FORBIDDEN, _)) => None,
         Err(refusal) => return Err(refusal),
     };
-    let switches = patron_sharing(&library)
+    sharing_json(&library, me)
         .await
-        .map_err(|err| read_failed(ROUTE, &err))?;
-    Ok(sharing_json(switches, me))
+        .map_err(|err| read_failed(ROUTE, &err))
 }
 
 /// Changes what the caller lets the other patrons see of them. Hiding is
 /// mutual: with `places` false the others do not see where the caller is
-/// in a book, and the caller does not see where they are. A choice left
-/// out keeps its value.
+/// in a book, and the caller does not see where they are; with `reviews`
+/// false the same goes for written reviews. A choice left out keeps its
+/// value.
 #[utoipa::path(
     patch,
     path = "/api/sharing/me",
     request_body = PatchPatronSharing,
     responses(
-        (status = 200, description = "The library's switch and the caller's choice after the change.", body = SharingJson),
+        (status = 200, description = "The library's switches and the caller's choices after the change.", body = SharingJson),
         (status = 401, description = "The session ended.", body = ErrorMessage, example = json!({"error": "sign in again"})),
         (status = 403, description = "The session has no library user.", body = ErrorMessage, example = json!({"error": "this session has no library user to keep listening state for"})),
         (status = 500, description = "The choice could not be written.", body = ErrorMessage, example = json!({"error": "the listening state could not be written"})),
@@ -491,20 +510,20 @@ pub(crate) async fn patch_my_sharing(
     const ROUTE: &str = "PATCH /api/sharing/me";
     let user_id = listener(&state, &headers).await?;
     let library = state.library_snapshot().await;
-    if let Some(places) = body.places {
-        library
-            .set_shares_places(user_id, places)
-            .await
-            .map_err(|err| write_failed(ROUTE, &err))?;
-    }
-    let me = library
-        .shares_places(user_id)
+    let choices: Vec<(PatronShare, bool)> = [
+        (PatronShare::Places, body.places),
+        (PatronShare::Reviews, body.reviews),
+    ]
+    .into_iter()
+    .filter_map(|(share, choice)| Some((share, choice?)))
+    .collect();
+    library
+        .set_shares(user_id, &choices)
         .await
-        .map_err(|err| read_failed(ROUTE, &err))?;
-    let switches = patron_sharing(&library)
+        .map_err(|err| write_failed(ROUTE, &err))?;
+    sharing_json(&library, Some(user_id))
         .await
-        .map_err(|err| read_failed(ROUTE, &err))?;
-    Ok(sharing_json(switches, Some(me)))
+        .map_err(|err| read_failed(ROUTE, &err))
 }
 
 #[cfg(test)]

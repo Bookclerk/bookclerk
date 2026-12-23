@@ -10,7 +10,6 @@ import {
   prepareDescriptionHtml,
   type GuidedReviewSection,
 } from "@/lib/safeHtml";
-import { userDisplayLabel } from "@/lib/userLabel";
 import { cn, proseClass } from "@/lib/utils";
 
 /**
@@ -141,9 +140,8 @@ export function StoreReviewCard({ review, store }: { review: TitleReview; store:
  */
 export function PatronReviewCard({ review }: { review: PatronReview }) {
   const { author } = review;
-  const name = author.operator
-    ? "Operator"
-    : userDisplayLabel({ display_name: author.display_name, login_name: author.login_name });
+  // The server tells no sign-in name, so a patron may have none to show.
+  const name = author.display_name?.trim() || "A patron";
   const picture = author.picture_path;
   return (
     <article className={CARD}>

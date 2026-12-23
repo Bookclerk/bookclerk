@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { combineRatings, countsLine, PATRONS, ratersOf } from "@/lib/bookRatings";
+import { combineRatings, countsLine, PATRONS, ratersOf, reviewReaders } from "@/lib/bookRatings";
 
 const audible = {
   source: "audible",
@@ -48,4 +48,11 @@ it("writes the counts", () => {
     "12,840 ratings · 2 reviews",
   );
   expect(countsLine({ ...combineRatings([]), ratings: 1 })).toBe("1 rating");
+});
+
+it("says who else reads a review", () => {
+  expect(reviewReaders(null)).toBeNull();
+  expect(reviewReaders({ enabled: true, sharing: true })).toMatch(/^Patrons of this library can/);
+  expect(reviewReaders({ enabled: true, sharing: false })).toMatch(/you chose not to share/);
+  expect(reviewReaders({ enabled: false, sharing: true })).toMatch(/this library does not show/);
 });

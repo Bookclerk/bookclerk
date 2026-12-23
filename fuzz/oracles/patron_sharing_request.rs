@@ -8,8 +8,9 @@
 //!
 //! The invariant, checked against this file's own reading of the bytes as
 //! a list of the object's entries in the order written rather than the
-//! typed body: the body is one JSON object that is empty or holds the one
-//! key `places` once, with a boolean (the new value) or `null` (no change).
+//! typed body: the body is one JSON object with at most the keys `places`
+//! and `reviews`, each once, with a boolean (the new value) or `null` (no
+//! change).
 //! An accepted body yields exactly that; a refused one is `Invalid`, never
 //! another error.
 
@@ -18,7 +19,7 @@ use bookclerk_library::LibraryError;
 use serde::de::{Deserializer as _, MapAccess, Visitor};
 use serde_json::Value;
 
-/// Largest input worth checking: the one entry with room for whitespace.
+/// Largest input worth checking: the two entries with room for whitespace.
 pub const MAX_INPUT_BYTES: usize = 1024;
 
 /// Runs the oracle on one input.
@@ -38,7 +39,7 @@ pub fn check(data: &[u8]) -> bool {
     if data.len() > MAX_INPUT_BYTES {
         return false;
     }
-    let got = parse_patron_sharing_patch(data).map(|body| body.places);
+    let got = parse_patron_sharing_patch(data).map(|body| (body.places, body.reviews));
     match expected(data) {
         None => {
             assert!(
@@ -48,27 +49,36 @@ pub fn check(data: &[u8]) -> bool {
             );
             false
         }
-        Some(places) => {
+        Some(change) => {
             let got = got.unwrap_or_else(|err| {
                 panic!("{:?} refused: {err:?}", String::from_utf8_lossy(data))
             });
-            assert_eq!(got, places, "{:?}", String::from_utf8_lossy(data));
+            assert_eq!(got, change, "{:?}", String::from_utf8_lossy(data));
             true
         }
     }
 }
 
-/// The change a body asks for, or `None` when it is refused.
-fn expected(data: &[u8]) -> Option<Option<bool>> {
-    match entries(data)?.as_slice() {
-        [] => Some(None),
-        [(key, value)] if key == "places" => match value {
-            Value::Bool(places) => Some(Some(*places)),
-            Value::Null => Some(None),
-            _ => None,
-        },
-        _ => None,
+/// The change a body asks for, as the places and reviews it sets, or `None`
+/// when it is refused.
+fn expected(data: &[u8]) -> Option<(Option<bool>, Option<bool>)> {
+    let (mut places, mut reviews) = (None, None);
+    for (key, value) in entries(data)? {
+        let slot = match key.as_str() {
+            "places" => &mut places,
+            "reviews" => &mut reviews,
+            _ => return None,
+        };
+        if slot.is_some() {
+            return None;
+        }
+        *slot = Some(match value {
+            Value::Bool(shown) => Some(shown),
+            Value::Null => None,
+            _ => return None,
+        });
     }
+    Some((places.flatten(), reviews.flatten()))
 }
 
 /// The entries of `data` when it is one JSON object and nothing else, in

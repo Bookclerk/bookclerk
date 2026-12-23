@@ -2736,8 +2736,12 @@ Library current in the navigation.
   people rated, because the page weighs each by that number. An answer is
   cached six hours, or one minute when a source failed.
 - **Patrons' reviews.** `GET /api/works/{work_id}/reviews` lists what other
-  patrons wrote, the newest first, with the stars they gave and the mean of
-  all of them. A rating without a written review, and shelves, dates and
+  patrons wrote, the newest first, with the stars they gave, and the mean
+  of a score at least three of them gave. The library's `reviews` switch
+  and each patron's own choice are checked first: the answer is empty when
+  the library shows none (`enabled`) or the caller hides theirs
+  (`sharing`), and leaves out who hides theirs (see [Sharing
+  reviews](../server/playback.md#sharing-reviews)). A rating without a written review, and shelves, dates and
   tags, are never shared. A work outside the caller's scope reads as one
   nobody reviewed.
 

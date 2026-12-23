@@ -24,10 +24,12 @@ const RATINGS = [
 function ReviewForm({
   own,
   store,
+  readers,
   onClose,
 }: {
   own: OwnState;
   store: string | null;
+  readers: string | null;
   onClose: () => void;
 }) {
   const { stored } = own;
@@ -122,10 +124,7 @@ function ReviewForm({
             disabled={own.saving}
             className="w-full rounded-md border border-ink/15 bg-card-strong px-3 py-2 text-sm text-ink shadow-sm placeholder:text-ink/70 focus:border-teal focus:outline-none focus:ring-2 focus:ring-teal/30 disabled:opacity-50"
           />
-          <p className="text-sm text-ink/70">
-            Patrons of this library can read what you write, with your name and your stars. They do
-            not see stars without words.
-          </p>
+          {readers ? <p className="text-sm text-ink/70">{readers}</p> : null}
         </div>
       </div>
       {limit || headlineAlone ? (
@@ -158,16 +157,31 @@ function ReviewForm({
  * "Edit".
  *
  * @param props - The patron's state, and the one store a ticked review is
- *   also posted on, when the book is held on one.
+ *   also posted on, when the book is held on one, and who else reads what
+ *   is written, when known.
  */
-export function BookOwnReview({ own, store }: { own: OwnState; store: string | null }) {
+export function BookOwnReview({
+  own,
+  store,
+  readers,
+}: {
+  own: OwnState;
+  store: string | null;
+  readers: string | null;
+}) {
   const [open, setOpen] = useState(false);
   const { stored } = own;
   const given = RATINGS.filter(([field]) => stored[field] != null);
   const review = stored.review ?? null;
+  const note = [
+    readers,
+    review?.post_to_store ? `Also posted on ${store ?? "your store account"}.` : null,
+  ]
+    .filter(Boolean)
+    .join(" ");
   let body;
   if (open) {
-    body = <ReviewForm own={own} store={store} onClose={() => setOpen(false)} />;
+    body = <ReviewForm own={own} store={store} readers={readers} onClose={() => setOpen(false)} />;
   } else if (given.length === 0 && !review) {
     body = (
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
@@ -202,10 +216,7 @@ export function BookOwnReview({ own, store }: { own: OwnState; store: string | n
           <>
             {review.title ? <p className="font-display font-semibold">{review.title}</p> : null}
             <p className="whitespace-pre-line leading-relaxed">{review.text}</p>
-            <p className="text-sm text-ink/70">
-              Patrons of this library can read this.
-              {review.post_to_store ? ` Also posted on ${store ?? "your store account"}.` : null}
-            </p>
+            {note ? <p className="text-sm text-ink/70">{note}</p> : null}
           </>
         ) : null}
       </div>

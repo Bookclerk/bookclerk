@@ -206,6 +206,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         r"CREATE TABLE IF NOT EXISTS patron_sharing (
         user_id INTEGER PRIMARY KEY,
         places INTEGER NOT NULL DEFAULT 1 CHECK (places IN (0, 1)),
+        reviews INTEGER NOT NULL DEFAULT 1 CHECK (reviews IN (0, 1)),
         updated_at TEXT NOT NULL,
         FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
     )",

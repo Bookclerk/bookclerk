@@ -23,7 +23,7 @@ use crate::entities::{
     editions, expressions, patron_sharing, playback_progress, portal_identities, user_title_state,
     users,
 };
-use crate::error::{LibraryError, Result};
+use crate::error::Result;
 use crate::models::UserStatus;
 use crate::store_support::{batch, bump, read_paged, LiveTopic};
 
@@ -70,6 +70,8 @@ pub struct EditionPlace {
 pub enum PatronShare {
     /// Where they are in a book.
     Places,
+    /// The reviews they wrote.
+    Reviews,
 }
 
 impl PatronShare {
@@ -77,6 +79,20 @@ impl PatronShare {
     fn column(self) -> patron_sharing::Column {
         match self {
             Self::Places => patron_sharing::Column::Places,
+            Self::Reviews => patron_sharing::Column::Reviews,
+        }
+    }
+
+    /// The statement that stores a choice: its value, the time and the
+    /// patron.
+    fn update(self) -> &'static str {
+        match self {
+            Self::Places => {
+                "UPDATE patron_sharing SET places = ?, updated_at = ? WHERE user_id = ?"
+            }
+            Self::Reviews => {
+                "UPDATE patron_sharing SET reviews = ?, updated_at = ? WHERE user_id = ?"
+            }
         }
     }
 }
@@ -120,60 +136,81 @@ pub struct WorkPlaces {
 }
 
 impl LibraryStore {
-    /// Whether a patron shows their place in a book to the patrons who play
-    /// it too, and so sees theirs. A patron who never chose does.
+    /// Whether a patron shows one thing to the other patrons, and so sees
+    /// theirs. A patron who never chose does.
     ///
     /// # Errors
     ///
     /// Returns the read error; callers show nobody then.
-    pub async fn shares_places(&self, user_id: i64) -> Result<bool> {
-        Ok(patron_sharing::Entity::find_by_id(user_id)
-            .one(&self.db)
-            .await
-            .map_err(LibraryError::Orm)?
-            .is_none_or(|row| row.places != 0))
+    pub async fn shares(&self, user_id: i64, share: PatronShare) -> Result<bool> {
+        Ok(!self.hiding(share, &[user_id]).await?.contains(&user_id))
     }
 
-    /// Stores whether a patron shows their place in a book, and tells open
-    /// players to read again.
+    /// Stores what a patron shows the others, all of it or none, and tells
+    /// open players to read again.
     ///
     /// # Arguments
     ///
     /// * `user_id` - The patron.
-    /// * `shares` - False hides them from the others, and the others from
-    ///   them.
+    /// * `choices` - Each thing chosen about; false hides it from the
+    ///   others, and theirs from the patron. One left out keeps its choice.
     ///
     /// # Errors
     ///
     /// Returns the database error.
-    pub async fn set_shares_places(&self, user_id: i64, shares: bool) -> Result<()> {
+    pub async fn set_shares(&self, user_id: i64, choices: &[(PatronShare, bool)]) -> Result<()> {
+        if choices.is_empty() {
+            return Ok(());
+        }
         let now = now_str();
-        let places = i64::from(shares);
-        let statements = vec![
+        // The columns left out start on.
+        let mut statements = vec![batch::exec(
+            "INSERT OR IGNORE INTO patron_sharing (user_id, updated_at) \
+             SELECT ?, ? WHERE EXISTS (SELECT 1 FROM users WHERE id = ?)",
+            vec![
+                batch::int(user_id),
+                batch::text(&now),
+                batch::int(user_id),
+            ],
+        )];
+        statements.extend(choices.iter().map(|(share, shares)| {
             batch::exec(
-                "INSERT OR IGNORE INTO patron_sharing (user_id, places, updated_at) \
-                 SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM users WHERE id = ?)",
+                share.update(),
                 vec![
-                    batch::int(user_id),
-                    batch::int(places),
+                    batch::int(i64::from(*shares)),
                     batch::text(&now),
                     batch::int(user_id),
                 ],
-            ),
-            batch::exec(
-                "UPDATE patron_sharing SET places = ?, updated_at = ? WHERE user_id = ?",
-                vec![
-                    batch::int(places),
-                    batch::text(&now),
-                    batch::int(user_id),
-                ],
-            ),
-            bump(LiveTopic::Playback),
-        ];
+            )
+        }));
+        statements.push(bump(LiveTopic::Playback));
         let operation_id = format!("patron-sharing-{}", uuid::Uuid::new_v4());
         self.execute_host_batch(batch::request(&operation_id, statements))
             .await?;
         Ok(())
+    }
+
+    /// Which of `among` hide one thing from the other patrons.
+    ///
+    /// # Errors
+    ///
+    /// Returns the read error.
+    pub(super) async fn hiding(
+        &self,
+        share: PatronShare,
+        among: &[i64],
+    ) -> Result<BTreeSet<i64>> {
+        Ok(
+            find_chunked_by::<_, patron_sharing::Entity, _>(self, among, 1, |part| {
+                patron_sharing::Entity::find()
+                    .filter(patron_sharing::Column::UserId.is_in(part.iter().copied()))
+                    .filter(share.column().eq(0))
+            })
+            .await?
+            .into_iter()
+            .map(|row| row.user_id)
+            .collect(),
+        )
     }
 
     /// Every patron who has started a work and shows their place, the reader
@@ -193,7 +230,7 @@ impl LibraryStore {
     ///
     /// Returns the read error.
     pub async fn patron_places(&self, reader: i64, work_id: &str) -> Result<WorkPlaces> {
-        if !self.shares_places(reader).await? {
+        if !self.shares(reader, PatronShare::Places).await? {
             return Ok(WorkPlaces::default());
         }
         let tellings = self.tellings_of_work(work_id).await?;
@@ -286,16 +323,7 @@ impl LibraryStore {
         asked.push(reader);
         asked.sort_unstable();
         asked.dedup();
-        let hidden: BTreeSet<i64> =
-            find_chunked_by::<_, patron_sharing::Entity, _>(self, &asked, 1, |part| {
-                patron_sharing::Entity::find()
-                    .filter(patron_sharing::Column::UserId.is_in(part.iter().copied()))
-                    .filter(share.column().eq(0))
-            })
-            .await?
-            .into_iter()
-            .map(|row| row.user_id)
-            .collect();
+        let hidden = self.hiding(share, &asked).await?;
         if hidden.contains(&reader) {
             return Ok(Vec::new());
         }

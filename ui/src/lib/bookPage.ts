@@ -56,20 +56,24 @@ export interface PatronReview {
   written_at: string;
 }
 
-/** The mean of the stars the patrons' reviews gave. */
+/** The mean of the stars the patrons' reviews gave, each once three gave one. */
 export interface PatronRating {
-  /** Mean overall rating; null when no writer gave stars. */
+  /** Mean overall rating; null when fewer than three writers gave one. */
   overall: number | null;
   /** Mean narration rating. */
   performance: number | null;
   /** Mean story rating. */
   story: number | null;
-  /** How many writers gave an overall rating. */
+  /** How many writers `overall` averages; 0 while it is null. */
   rating_count: number;
 }
 
 /** One page of a book's patron reviews. */
 export interface PatronReviewsPage {
+  /** Whether the library shows patrons each other's reviews. */
+  enabled: boolean;
+  /** Whether the reader shows the others theirs, and so reads theirs. */
+  sharing: boolean;
   /** This page's reviews, the newest first. */
   reviews: PatronReview[];
   /** All of the book's patron reviews but the caller's own. */

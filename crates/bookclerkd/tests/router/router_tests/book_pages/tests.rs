@@ -2,10 +2,13 @@
 //! for patrons' reviews, with the operator and with a scoped patron.
 
 use axum::http::{header, StatusCode};
-use bookclerk_control_plane::{set_patron_scope, PatronScope, RuleEffect, ScopeField, ScopeRule};
+use bookclerk_control_plane::{
+    change_patron_sharing, set_patron_scope, ConfigActor, PatchPatronSharing, PatronScope,
+    RuleEffect, ScopeField, ScopeRule,
+};
 use bookclerk_library::{
     CatalogListing, FieldEdit, LibraryStore, ListingDetail, ListingOffer, NewBook, OfferAudience,
-    Review, UserStateEdit,
+    PatronShare, Review, UserStateEdit,
 };
 use bookclerk_resolve as resolve;
 
@@ -173,9 +176,53 @@ async fn a_books_page_reads_its_card_and_reviews_within_the_scope() {
     assert_eq!(page["total"], 1);
     assert_eq!(page["reviews"][0]["text"], "administrator-ext liked it");
     assert_eq!(page["reviews"][0]["author"]["user_id"], patrons[1].1);
-    assert_eq!(page["rating"]["overall"], 4.0);
+    assert_eq!(page["reviews"][0]["rating_overall"], 4.0);
+    assert!(page["rating"]["overall"].is_null(), "one patron's stars");
     let (_, page) = ask(&app, None, &reviews, None).await;
     assert_eq!(page["total"], 2, "the operator reads both: {page}");
+
+    // One who hides their reviews reads nobody's and is read by nobody; the
+    // operator reads what is shared.
+    let hide = |shares| [(PatronShare::Reviews, shares)];
+    library
+        .set_shares(patrons[0].1, &hide(false))
+        .await
+        .expect("hide");
+    for (who, sharing, total) in [
+        (Some(&patrons[0].0), false, 0),
+        (Some(&patrons[1].0), true, 0),
+        (None, true, 1),
+    ] {
+        let (_, page) = ask(&app, who.map(String::as_str), &reviews, None).await;
+        assert_eq!(page["enabled"], true, "{page}");
+        assert_eq!(page["sharing"], sharing, "{page}");
+        assert_eq!(page["total"], total, "{page}");
+    }
+    library
+        .set_shares(patrons[0].1, &hide(true))
+        .await
+        .expect("show");
+    // The library's switch hides everybody's, whatever each patron chose.
+    let switch = |reviews| PatchPatronSharing {
+        places: None,
+        reviews: Some(reviews),
+    };
+    let actor = ConfigActor::Operator {
+        id: "operator".into(),
+    };
+    change_patron_sharing(&library, &actor, switch(false))
+        .await
+        .expect("off");
+    for who in [Some(patrons[0].0.as_str()), None] {
+        let (_, page) = ask(&app, who, &reviews, None).await;
+        assert_eq!(
+            (&page["enabled"], &page["total"]),
+            (&false.into(), &0.into())
+        );
+    }
+    change_patron_sharing(&library, &actor, switch(true))
+        .await
+        .expect("on");
 
     // A patron who may see neither author finds no card and no review.
     let rule = |name: &str| ScopeRule {

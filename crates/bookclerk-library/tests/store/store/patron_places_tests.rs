@@ -275,14 +275,23 @@ async fn only_active_patrons_who_started_and_show_their_place_are_seen_under_eve
 
         // Sam hides: nobody sees them, and they see nobody.
         let before = live_revisions(&store).await.unwrap();
-        assert!(store.shares_places(sam).await.unwrap(), "{name}: the start");
-        store.set_shares_places(sam, false).await.unwrap();
+        assert!(
+            store.shares(sam, PatronShare::Places).await.unwrap(),
+            "{name}: the start"
+        );
+        store
+            .set_shares(sam, &[(PatronShare::Places, false)])
+            .await
+            .unwrap();
         assert_eq!(
             changed_topics(&before, &live_revisions(&store).await.unwrap()),
             vec![LiveTopic::Playback],
             "{name}"
         );
-        assert!(!store.shares_places(sam).await.unwrap(), "{name}");
+        assert!(
+            !store.shares(sam, PatronShare::Places).await.unwrap(),
+            "{name}"
+        );
         let names = |seen: Vec<(String, bool, Vec<u64>)>| {
             seen.into_iter()
                 .map(|(name, _, _)| name)
@@ -302,7 +311,10 @@ async fn only_active_patrons_who_started_and_show_their_place_are_seen_under_eve
         assert_eq!(direct.len(), 1, "{name}");
         assert_eq!(direct[0].user_id, kim, "{name}");
 
-        store.set_shares_places(sam, true).await.unwrap();
+        store
+            .set_shares(sam, &[(PatronShare::Places, true)])
+            .await
+            .unwrap();
         store
             .set_user_status(kim, UserStatus::Disabled)
             .await
@@ -314,12 +326,21 @@ async fn only_active_patrons_who_started_and_show_their_place_are_seen_under_eve
         );
 
         // A deleted patron leaves no choice behind.
-        store.set_shares_places(sam, false).await.unwrap();
+        store
+            .set_shares(sam, &[(PatronShare::Places, false)])
+            .await
+            .unwrap();
         store.delete_user(sam).await.unwrap();
         assert_eq!(names(shown(&store, riley, &work).await), ["Riley"]);
         // Nobody is stored for a user who does not exist.
-        store.set_shares_places(sam, false).await.unwrap();
-        assert!(store.shares_places(sam).await.unwrap(), "{name}");
+        store
+            .set_shares(sam, &[(PatronShare::Places, false)])
+            .await
+            .unwrap();
+        assert!(
+            store.shares(sam, PatronShare::Places).await.unwrap(),
+            "{name}"
+        );
     }
 }
 

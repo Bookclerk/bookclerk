@@ -1,7 +1,7 @@
 use crate::models::{UserRole, UserStatus};
 use crate::store::personal_merge::Review;
 use crate::test_support::{sqlite, Profile};
-use crate::{FieldEdit, UserStateEdit};
+use crate::{FieldEdit, PatronShare, UserStateEdit};
 
 #[tokio::test]
 async fn other_active_patrons_written_reviews_are_listed_with_their_stars() {
@@ -102,6 +102,21 @@ async fn other_active_patrons_written_reviews_are_listed_with_their_stars() {
         assert_eq!(ben_review.review, review(&format!("By {ben}")), "{name}");
         assert_eq!(ben_review.rating_overall, Some(4.5), "{name}");
         assert_eq!(ben_review.rating_story, None, "{name}");
+
+        // Hiding goes both ways, and hiding a place hides no review.
+        store
+            .set_shares(ana, &[(PatronShare::Places, false)])
+            .await
+            .unwrap();
+        assert!(store.shares(ana, PatronShare::Reviews).await.unwrap());
+        store
+            .set_shares(ana, &[(PatronShare::Reviews, false)])
+            .await
+            .unwrap();
+        for (reader, sees) in [(Some(ana), 0), (Some(ben), 0), (Some(dev), 1), (None, 1)] {
+            let seen = store.patron_reviews(&works[0], reader).await.unwrap();
+            assert_eq!(seen.len(), sees, "{name}: {reader:?}");
+        }
 
         let none = store.patron_reviews("no-such-work", None).await.unwrap();
         assert!(none.is_empty(), "{name}");
