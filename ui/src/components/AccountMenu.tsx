@@ -66,6 +66,8 @@ export function AccountMenu({
   const panelId = useId();
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  /** The last appearance save, so that the next one waits for it. */
+  const saving = useRef(Promise.resolve());
   const { user } = nav;
   const name = user
     ? user.display_name?.trim() || user.login_name?.trim() || `User ${user.id}`
@@ -103,15 +105,21 @@ export function AccountMenu({
     action();
   }
 
-  /** Applies an appearance at once and keeps it for the person's other devices. */
-  async function changeTheme(next: ThemePreference) {
-    setThemeFailed(false);
+  /**
+   * Applies an appearance at once and keeps it for the person's other
+   * devices. Saves go one at a time in the order chosen, so the last choice
+   * is the one kept.
+   */
+  function changeTheme(next: ThemePreference) {
     setPreference(next);
-    try {
-      await patchPreferences({ theme: next });
-    } catch {
-      setThemeFailed(true);
-    }
+    saving.current = saving.current.then(async () => {
+      try {
+        await patchPreferences({ theme: next });
+        setThemeFailed(false);
+      } catch {
+        setThemeFailed(true);
+      }
+    });
   }
 
   return (
@@ -188,11 +196,7 @@ export function AccountMenu({
             ) : null}
           </div>
           <div className="px-3 py-2.5">
-            <ThemePreferenceControl
-              compact
-              value={preference}
-              onChange={(next) => void changeTheme(next)}
-            />
+            <ThemePreferenceControl compact value={preference} onChange={changeTheme} />
             {themeFailed ? (
               <p className="px-2 pt-1.5 text-xs text-brick-text" role="alert">
                 Changed on this device only. It could not be saved to your account.

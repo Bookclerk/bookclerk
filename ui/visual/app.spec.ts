@@ -1917,6 +1917,32 @@ test("an appearance picked in the account menu is saved, and says so when it is 
   await expect(page.getByRole("alert")).toContainText("could not be saved");
 });
 
+test("a second appearance waits for the first to be saved", async ({ page }) => {
+  await serveSamples(page, "owner");
+  const saved: unknown[] = [];
+  let answerFirst = (): void => {};
+  const held = new Promise<void>((resolve) => (answerFirst = resolve));
+  await page.route("**/api/preferences", async (route) => {
+    if (route.request().method() !== "PATCH") return route.fallback();
+    saved.push(route.request().postDataJSON());
+    if (saved.length === 1) await held;
+    const sample = answer("owner", "GET", "/api/preferences", null)!.json as object;
+    return route.fulfill({ json: { ...sample, ...(route.request().postDataJSON() as object) } });
+  });
+  await page.goto(APP_ORIGIN + "/wishlist");
+  await openAccountMenu(page);
+  await page.getByRole("radio", { name: "Dark" }).click();
+  await expect.poll(() => saved).toEqual([{ theme: "dark" }]);
+  await page.getByRole("radio", { name: "Light" }).click();
+  await expect(page.locator("html")).not.toHaveClass(/dark/);
+  // The page's own requests have settled, and the second save has not gone.
+  await page.waitForTimeout(SETTLE_MS);
+  expect(saved).toEqual([{ theme: "dark" }]);
+  answerFirst();
+  await expect.poll(() => saved).toEqual([{ theme: "dark" }, { theme: "light" }]);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
 for (const path of ["/join/approve", "/clerk/approve", "/apps/approve"]) {
   test(`${path} says so when the library did not confirm a sign-out`, async ({ page }) => {
     await serveSamples(page, "owner");
