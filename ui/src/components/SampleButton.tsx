@@ -110,6 +110,7 @@ export function SampleButton({
   return (
     <Button
       variant="secondary"
+      className="min-h-11"
       onClick={onClick}
       disabled={status === "loading"}
       aria-pressed={status === "playing"}

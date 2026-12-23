@@ -174,6 +174,21 @@ export function entityHomeView(search: string = window.location.search): AppView
   return new URLSearchParams(search).get("from") === "library" ? "library" : "discover";
 }
 
+/** The views a book's page can be opened from and go back to. */
+const BOOK_HOMES: readonly AppView[] = ["library", "wishlist", "taste"];
+
+/**
+ * The view a book's page shows as current in the navigation: the one it
+ * was opened from (`?from=wishlist`), else Discover.
+ *
+ * @param search - Document query string.
+ * @returns The view.
+ */
+export function bookHomeView(search: string = window.location.search): AppView {
+  const from = new URLSearchParams(search).get("from");
+  return BOOK_HOMES.find((view) => view === from) ?? "discover";
+}
+
 /**
  * Strips a trailing slash (except for `/`).
  *
@@ -334,6 +349,7 @@ export function dropTicketUnlessInvitePath(): void {
  *
  * Drops `ticket` and `sso_error` so a claimed invite URL is not kept on
  * `/discover?ticket=…` (a refresh of that path would skip the 410 invite page),
+ * `from`, which only a book's or a person's page has,
  * and `trace` on any page but Observability, so an opened trace stays with its
  * own history entry instead of reopening from the next Observability link.
  *
@@ -345,6 +361,7 @@ export function syncUrlToView(view: AppView, mode: "push" | "replace" = "push") 
   const params = new URLSearchParams(window.location.search);
   params.delete("ticket");
   params.delete("sso_error");
+  params.delete("from");
   if (view !== "observability") params.delete("trace");
   if (view !== "library") for (const name of LIBRARY_PARAMS) params.delete(name);
   const search = params.toString();

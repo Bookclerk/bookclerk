@@ -579,7 +579,7 @@ fn merge_title_meta(base: Option<TitleMeta>, fill: TitleMeta) -> TitleMeta {
 }
 
 /// True for compact ISBN-10 (digits plus optional trailing X) or ISBN-13 digit strings.
-fn isbn_like(raw: &str) -> bool {
+pub(crate) fn isbn_like(raw: &str) -> bool {
     let compact: String = raw.chars().filter(|c| *c != '-').collect();
     let b = compact.as_bytes();
     match b.len() {
@@ -680,7 +680,7 @@ pub fn check_title_meta_query(
 
 /// The ISBN the store fill looks a title up by: its ISBN, or an ASIN
 /// shaped like one (Audible lists some print-matched titles that way).
-fn fill_isbn(query: &TitleMetaQuery) -> Option<&str> {
+pub(crate) fn fill_isbn(query: &TitleMetaQuery) -> Option<&str> {
     query
         .isbn
         .as_deref()
@@ -849,7 +849,7 @@ pub fn plan_title_meta_fill<S>(
 
 /// The title-meta fill plan over the registry's stores (see
 /// [`plan_title_meta_fill`]).
-fn store_fill_plan(
+pub(crate) fn store_fill_plan(
     query: &TitleMetaQuery,
     sources: &SourceRegistry,
 ) -> Vec<(Arc<dyn ContentSource>, FillLookup)> {
@@ -1180,7 +1180,7 @@ pub async fn resolve_title_meta_answer(
 }
 
 /// The marketplace a title-meta query asks in (`us` when it names none).
-fn title_meta_region(query: &TitleMetaQuery) -> &str {
+pub(crate) fn title_meta_region(query: &TitleMetaQuery) -> &str {
     let region = query.region.trim();
     if region.is_empty() {
         "us"

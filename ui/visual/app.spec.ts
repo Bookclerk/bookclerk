@@ -115,36 +115,20 @@ const PAGES: AppPage[] = [
       await page.getByRole("button", { name: "List", exact: true }).click();
     },
   },
+  { name: "book-page", viewer: "owner", path: "/books/w-hound?from=library" },
   {
-    name: "book-details",
+    name: "book-page-tools",
     viewer: "owner",
-    path: "/library",
+    path: "/books/w-moby?from=library",
     prepare: async (page) => {
-      await page
-        .getByRole("button", { name: /Moby-Dick/ })
-        .first()
-        .click();
-      await expect(page.getByRole("dialog")).toBeVisible();
-    },
-  },
-  {
-    name: "book-details-store-genres",
-    viewer: "owner",
-    path: "/library",
-    prepare: async (page) => {
-      await page
-        .getByRole("button", { name: /Moby-Dick/ })
-        .first()
-        .click();
-      const dialog = page.getByRole("dialog");
-      // Open it in place: a click scrolls the dialog by a varying amount.
-      await dialog.locator("details").evaluate((details) => {
-        (details as HTMLDetailsElement).open = true;
-      });
-      await expect(dialog.locator("details[open]")).toContainText("Sea Stories");
-      await dialog.evaluate((root) => {
-        for (const el of [root, ...root.querySelectorAll("*")]) el.scrollTop = 0;
-      });
+      const main = page.getByRole("main", { name: "Moby-Dick" });
+      await main.getByRole("button", { name: "Add to shelf" }).click();
+      await main.getByRole("button", { name: /Write a review|Edit/i }).click();
+      await main.getByText("What the stores say").click();
+      await expect(main.locator("details[open]")).toContainText("Sea Stories");
+      await main.getByText("Look after this book").click();
+      await expect(main.getByRole("region", { name: "Library tags" })).toBeVisible();
+      await main.evaluate((el) => el.parentElement?.scrollTo({ top: 0 }));
     },
   },
   { name: "library-series", viewer: "owner", path: "/library?browse=series" },
@@ -338,7 +322,7 @@ const PAGES: AppPage[] = [
     },
   },
   {
-    name: "discover-details",
+    name: "store-book-page",
     viewer: "owner",
     path: "/discover",
     prepare: async (page) => {
@@ -346,7 +330,8 @@ const PAGES: AppPage[] = [
         .getByRole("button", { name: /^Middlemarch/ })
         .first()
         .click();
-      await expect(page.getByRole("dialog")).toBeVisible();
+      await expect(page).toHaveURL(/\/books\/echo\/p-s0$/);
+      await expect(page.getByRole("heading", { name: "Middlemarch", level: 1 })).toBeVisible();
     },
   },
   {
@@ -1928,8 +1913,11 @@ for (const p of PAGES) {
           }
           await Promise.all(
             [...document.images].map((img) =>
-              // A lazy cover past the edge of a sideways shelf never loads.
-              img.complete || img.getBoundingClientRect().left >= innerWidth
+              // A lazy cover past the edge of a sideways shelf, or far under
+              // the screen, never loads.
+              img.complete ||
+              img.getBoundingClientRect().left >= innerWidth ||
+              img.getBoundingClientRect().top >= innerHeight
                 ? null
                 : img.decode().catch(() => null),
             ),
@@ -2257,7 +2245,7 @@ test("a tap on a cover's corner opens the book where there is no pointer", async
   await expect(play).toBeHidden();
   const box = (await cover.boundingBox())!;
   await page.touchscreen.tap(box.x + box.width - 24, box.y + box.height - 24);
-  await expect(page.getByRole("dialog")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Dracula", level: 1 })).toBeVisible();
 });
 
 for (const change of ["a sign-out", "an ended elevation"] as const) {
@@ -2891,4 +2879,166 @@ test("visible attachment failures retry without replacing linked pages", async (
   expect(reads).toBe(3);
   expect(pages).toEqual([null, "next"]);
   await expect(page.getByText("Second linked page", { exact: true })).toBeVisible();
+});
+
+test("Back from a book finds the Library as it was", async ({ page }) => {
+  await serveSamples(page, "owner");
+  await page.goto(APP_ORIGIN + "/library?progress=not_finished&show=all");
+  const opener = page.getByRole("button", { name: "Open details for Treasure Island" }).first();
+  await opener.scrollIntoViewIfNeeded();
+  const place = await opener.evaluate((el) => el.getBoundingClientRect().y);
+  await opener.focus();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/books\/w-treasure\?from=library$/);
+  await expect(page.getByRole("heading", { name: "Treasure Island", level: 1 })).toBeVisible();
+  // The keyboard and a screen reader start at the book, not behind it.
+  await expect(page.getByRole("main", { name: "Treasure Island" })).toBeFocused();
+  await expect(opener).toBeHidden();
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(page).toHaveURL(/\/library\?progress=not_finished&show=all$/);
+  await expect(opener).toBeFocused();
+  expect(await opener.evaluate((el) => el.getBoundingClientRect().y)).toBeCloseTo(place, 0);
+});
+
+test("a book's address opens it, and its links go on from there", async ({ page }) => {
+  await serveSamples(page, "owner");
+  await page.goto(APP_ORIGIN + "/books/w-hound?from=library");
+  await expect(page.getByRole("heading", { name: /Baskervilles/, level: 1 })).toBeVisible();
+  // Another book, opened from this one, goes back to it.
+  await page
+    .getByRole("button", { name: /^Dracula/ })
+    .last()
+    .click();
+  await expect(page).toHaveURL(/\/books\/w-dracula\?from=library$/);
+  await expect(page.getByRole("heading", { name: "Dracula", level: 1 })).toBeVisible();
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(page.getByRole("heading", { name: /Baskervilles/, level: 1 })).toBeVisible();
+  // A genre lists the Library's books in it.
+  await page.getByRole("button", { name: "Classics", exact: true }).click();
+  await expect(page).toHaveURL(/\/library\?genre=classics$/);
+  await expect(page.getByRole("heading", { name: /Baskervilles/, level: 1 })).toHaveCount(0);
+  await page.goBack();
+  // A name opens the person's page.
+  await page.getByRole("link", { name: "Theo Marsh" }).first().click();
+  await expect(page).toHaveURL(/\/narrators\/ctb-theo-marsh\?from=library$/);
+  // Opened at its own address, Back leads to the view it names.
+  await page.goto(APP_ORIGIN + "/books/w-hound?from=library");
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(page).toHaveURL(/\/library$/);
+});
+
+test("a wish made on a book's page shows on the page behind it", async ({ page }) => {
+  await serveSamples(page, "owner");
+  const mine = answer("owner", "GET", "/api/wishlist")!.json as object[];
+  const wish = {
+    ...mine[0],
+    uuid: "00000000-0000-4000-8000-000000000199",
+    title: "Middlemarch",
+    work_key: "s0",
+    work_id: "w-s0",
+    store_editions: [{ source: "echo", product_id: "p-s0" }],
+  };
+  let wished = false;
+  await page.route("**/api/wishlist", (route) => {
+    if (route.request().method() === "POST") {
+      expect(route.request().postDataJSON()).toMatchObject({
+        title: "Middlemarch",
+        store_editions: [{ source: "echo", product_id: "p-s0" }],
+      });
+      wished = true;
+      return route.fulfill({ json: wish });
+    }
+    return route.fulfill({ json: wished ? [...mine, wish] : mine });
+  });
+  await page.route(`**/api/wishlist/${wish.uuid}`, (route) => {
+    wished = false;
+    return route.fulfill({ json: { ...wish, status: "cancelled" } });
+  });
+  await page.goto(APP_ORIGIN + "/discover");
+  await page
+    .getByRole("button", { name: /^Middlemarch/ })
+    .first()
+    .click();
+  const main = page.getByRole("main", { name: "Middlemarch" });
+  await main.getByRole("button", { name: "Wishlist", exact: true }).click();
+  await expect(main.getByText("On your wishlist")).toBeVisible();
+  await main.getByRole("button", { name: "Remove from wishlist" }).click();
+  await expect(main.getByRole("button", { name: "Wishlist", exact: true })).toBeVisible();
+  await main.getByRole("button", { name: "Wishlist", exact: true }).click();
+  await expect(main.getByText("On your wishlist")).toBeVisible();
+  await main.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(page).toHaveURL(/\/discover$/);
+  await expect(page.getByRole("button", { name: "Wishlisted Middlemarch" }).first()).toBeVisible();
+});
+
+test("a patron's stars, shelf and tags are saved from a book's page", async ({ page }) => {
+  await serveSamples(page, "owner");
+  let state: Record<string, unknown> = {
+    is_finished: false,
+    rating_overall: null,
+    rating_performance: null,
+    rating_story: null,
+    tags: null,
+  };
+  const edits: object[] = [];
+  const book = answer("owner", "GET", "/api/library/works/w-hound")!.json as object;
+  await page.route("**/api/library/works/w-hound", (route) =>
+    route.fulfill({ json: { ...book, state } }),
+  );
+  await page.route("**/api/library/works/w-hound/state", (route) => {
+    const edit = route.request().postDataJSON() as Record<string, unknown>;
+    edits.push(edit);
+    state = { ...state, ...edit };
+    return route.fulfill({ json: state });
+  });
+  await page.goto(APP_ORIGIN + "/books/w-hound");
+  const main = page.getByRole("main", { name: /Baskervilles/ });
+  await main.getByRole("button", { name: "Mark finished" }).click();
+  await expect(main.getByRole("button", { name: "Finished", pressed: true })).toBeVisible();
+  await main.getByRole("button", { name: "Add to shelf" }).click();
+  await main.getByRole("button", { name: "Want to read" }).click();
+  await expect(main.getByRole("button", { name: "On your shelf: Want to read" })).toBeVisible();
+  await main.getByRole("textbox", { name: "Add a tag" }).fill("moor");
+  await page.keyboard.press("Enter");
+  await expect(main.getByRole("button", { name: "Remove moor" })).toBeVisible();
+  await main.getByRole("button", { name: /^(Rate|Write|Edit)/ }).click();
+  await main.getByRole("textbox", { name: "Your review", exact: true }).fill("Cold and bright.");
+  await main.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(main.getByText("Cold and bright.")).toBeVisible();
+  expect(edits.slice(0, 3)).toEqual([
+    { is_finished: true },
+    { reading_status: "want_to_read" },
+    { tags: "moor" },
+  ]);
+  expect(edits[3]).toMatchObject({ review: { text: "Cold and bright.", title: null } });
+});
+
+test("the ratings can be narrowed to one site", async ({ page }) => {
+  await serveSamples(page, "owner");
+  await page.goto(APP_ORIGIN + "/books/w-hound");
+  const ratings = page.getByRole("region", { name: "Ratings and reviews" });
+  await expect(ratings.getByText("16,107 ratings · 934 reviews")).toBeVisible();
+  await ratings.getByRole("button", { name: /^Libro\.fm/ }).click();
+  await expect(ratings.getByText("214 ratings", { exact: true }).first()).toBeVisible();
+  await expect(ratings.getByText("From Audible listeners")).toHaveCount(0);
+  await expect(ratings.getByText(/shares its ratings here/)).toBeVisible();
+  await ratings.getByRole("button", { name: /^Patrons/ }).click();
+  await expect(ratings.getByText("Best heard after dark")).toBeVisible();
+  await ratings.getByRole("button", { name: "Everyone" }).click();
+  await expect(ratings.getByText("From Audible listeners")).toBeVisible();
+});
+
+test("a book nobody knows, and one that did not load, say so", async ({ page }) => {
+  await serveSamples(page, "owner");
+  await page.goto(APP_ORIGIN + "/books/w-nobody");
+  await expect(page.getByRole("heading", { name: "No such book" })).toBeVisible();
+  let broken = true;
+  await page.route("**/api/library/works/w-hound", (route) =>
+    broken ? route.fulfill({ status: 500, json: { error: "boom" } }) : route.fallback(),
+  );
+  await page.goto(APP_ORIGIN + "/books/w-hound");
+  await expect(page.getByRole("heading", { name: "Couldn't load this book" })).toBeVisible();
+  broken = false;
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByRole("heading", { name: /Baskervilles/, level: 1 })).toBeVisible();
 });

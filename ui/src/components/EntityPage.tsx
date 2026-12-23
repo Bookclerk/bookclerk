@@ -3,16 +3,10 @@ import { ArrowLeft, Bell, BellOff, Check, ExternalLink, Plus } from "lucide-reac
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
 import { CoverThumb } from "@/components/CoverThumb";
-import {
-  CatalogTitleDetailModal,
-  TitleDetailModal,
-  type LibraryActions,
-} from "@/components/TitleDetailModal";
 import { WaveformThrobber } from "@/components/WaveformThrobber";
 import { Button } from "@/components/ui/button";
 import {
   ApiError,
-  createWishlistItem,
   fetchPersonPage,
   fetchSeriesPage,
   removeFollow,
@@ -29,12 +23,13 @@ import {
   type SeriesPage,
   type WorkSummary,
 } from "@/lib/api";
-import { catalogTitleFromRec, storeLabel, type CatalogTitle } from "@/lib/catalogTitle";
+import { catalogTitleFromRec, storeLabel } from "@/lib/catalogTitle";
+import { titleFromWork, useBookChanges, useOpenBook } from "@/lib/bookNav";
+import { bookRouteFor } from "@/lib/bookRoute";
 import { useOpenEntity } from "@/lib/entityNav";
 import { useLiveRefresh } from "@/lib/live";
 import { recordingLabel } from "@/lib/recording";
 import { pathForEntity, type EntityRoute } from "@/lib/routes";
-import type { TitleDetail } from "@/lib/titleDetail";
 import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
 import { useLoad } from "@/lib/hooks";
 
@@ -283,19 +278,14 @@ export function EntityPage({
   route,
   nav,
   onLogout,
-  library,
 }: {
   route: EntityRoute;
   nav: AppNavProps;
   onLogout: () => void;
-  library: LibraryActions;
 }) {
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [state, setState] = useState<LoadState>("loading");
-  const [heldOpen, setHeldOpen] = useState<WorkSummary | null>(null);
-  const [cardOpen, setCardOpen] = useState<CatalogTitle | null>(null);
-  // Whether the open card is already on the patron's wishlist.
-  const [cardWished, setCardWished] = useState(false);
+  const openBook = useOpenBook();
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   // A confirmation after a follow or series wish.
@@ -329,7 +319,7 @@ export function EntityPage({
   }, [route.kind, route.id, track]);
 
   // The newest `load`, for work that finishes after the patron may have
-  // picked another track (a wish still saving when its dialog closed).
+  // picked another track (a change still saving).
   const latestLoad = useRef(load);
   useEffect(() => {
     latestLoad.current = load;
@@ -349,39 +339,7 @@ export function EntityPage({
     enabled: filling,
   });
 
-  async function onWishlist(detail: TitleDetail) {
-    if (detail.wishlist_uuid) return;
-    setBusy(true);
-    setNote(null);
-    try {
-      await createWishlistItem({
-        title: detail.title,
-        authors: detail.authors ?? undefined,
-        asin: detail.asin ?? undefined,
-        isbn: detail.isbn ?? undefined,
-        store_editions: detail.store_editions ?? undefined,
-        purchase_hints: detail.purchase_hints ?? undefined,
-        cover_url: detail.cover_url ?? undefined,
-        description: detail.description ?? undefined,
-        subtitle: detail.subtitle ?? undefined,
-        narrators: detail.narrators ?? undefined,
-        series: detail.series ?? undefined,
-        series_index: detail.series_index ?? undefined,
-        publisher: detail.publisher ?? undefined,
-        length_minutes: detail.length_minutes ?? undefined,
-        published_at: detail.published_at ?? undefined,
-        genres: detail.categories ?? undefined,
-        language: detail.language ?? undefined,
-        notes: `Wishlisted from a ${NOUN[route.kind].toLowerCase()} page`,
-      });
-      setCardOpen(null);
-      await latestLoad.current();
-    } catch {
-      setNote("Couldn't add that title to your wishlist.");
-    } finally {
-      setBusy(false);
-    }
-  }
+  useBookChanges(() => void latestLoad.current());
 
   /**
    * Runs a follow change, then reads the page again.
@@ -440,9 +398,10 @@ export function EntityPage({
     onLogout();
   }
 
-  const openCard = (card: Recommendation, wished = false) => {
-    setCardWished(wished);
-    setCardOpen(catalogTitleFromRec(card, null));
+  const openCard = (card: Recommendation) => {
+    const title = catalogTitleFromRec(card, null);
+    const book = bookRouteFor(title);
+    if (book) openBook(book, { title });
   };
   const heldTile = (work: WorkSummary, caption?: string | null) => (
     <BookTile
@@ -451,7 +410,7 @@ export function EntityPage({
       coverPath={work.cover_path}
       caption={caption}
       badge="In your library"
-      onOpen={() => setHeldOpen(work)}
+      onOpen={() => openBook({ work: work.id }, { title: titleFromWork(work) })}
     />
   );
   const cardTile = (card: Recommendation, caption?: string | null, wished = false) => (
@@ -461,7 +420,7 @@ export function EntityPage({
       coverPath={card.cover_path}
       caption={caption ?? priceOf(card)}
       badge={wished ? "On your wishlist" : null}
-      onOpen={() => openCard(card, wished)}
+      onOpen={() => openCard(card)}
     />
   );
 
@@ -741,31 +700,6 @@ export function EntityPage({
       <div className="min-h-0 flex-1 overflow-auto">
         <main className={cn("w-full", pageWidthClass)}>{body}</main>
       </div>
-      {heldOpen ? (
-        <TitleDetailModal
-          key={heldOpen.id}
-          detail={{
-            title: heldOpen.title,
-            authors: heldOpen.authors,
-            series: heldOpen.series,
-            series_index: heldOpen.series_position,
-            cover_path: heldOpen.cover_path,
-            held_work_id: heldOpen.id,
-            showCommerce: false,
-          }}
-          library={library}
-          onClose={() => setHeldOpen(null)}
-        />
-      ) : null}
-      {cardOpen ? (
-        <CatalogTitleDetailModal
-          title={cardOpen}
-          busy={busy}
-          library={library}
-          onClose={() => setCardOpen(null)}
-          onWishlist={cardWished ? undefined : (detail) => void onWishlist(detail)}
-        />
-      ) : null}
     </div>
   );
 }

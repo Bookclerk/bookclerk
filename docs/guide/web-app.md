@@ -84,19 +84,55 @@ shelves**.
 
 ### Open a book
 
-A book's page has:
+Every book has a page of its own, for the books in your library and the ones
+the stores sell. Open one from the Library, Discover, the wishlist or a series
+page. The page has its own address, so you can keep a link to it, and your
+browser's **Back** returns you to where you were.
 
-- its details and genres; **What the stores say** under the genres lists
-  each store's own words;
-- **More like this** from the library, and
-  [how it fits your taste](discover.md#how-a-book-fits-your-taste);
+The top of the page has the cover, who wrote it and who reads it, and what you
+can do with the book:
+
 - **Play**, when its audio is here (see
-  [Listen in the web app](listening.md));
-- **Your copy**, to mark it finished, rate it (overall, story and
-  narration), write a review and give it your own tags. These are yours
-  alone, even when you share a store account. Tick **Also post on** the
-  store to send the review to your store account too (see
-  [Keep your place in step with the store](stores.md#keep-your-place-in-step-with-the-store)).
+  [Listen in the web app](listening.md)), or **Sample** for a short preview;
+- **Add to shelf**, for its shelf and the days you started and finished it;
+- **Mark finished**;
+- **Acquire**, for people allowed to download books;
+- **Wishlist**, for a book the library doesn't have.
+
+Below that, the page has:
+
+- what it is about, its genres and its details; **What the stores say** lists
+  each store's own words;
+- a button for each store that sells it, which opens the store in a new tab,
+  and its prices when you came from Discover or the wishlist;
+- **Included in series**, with how many of the series you have;
+- [how it fits your taste](discover.md#how-a-book-fits-your-taste);
+- **Your tags**, which only you see;
+- its chapters;
+- [ratings and reviews](#ratings-and-reviews);
+- **More like this** from the library.
+
+People who look after the library also see **Look after this book**, with the
+library's own tags, converting its files and lining up its chapters.
+
+### Ratings and reviews
+
+The big score puts every rating Bookclerk can find together: the stores', the
+book sites' and those of the patrons who wrote a review here. A site with more
+ratings counts for more. Choose one store, site or **Patrons** above the
+reviews to see it alone.
+
+Your own rating comes first. Give the book stars for the whole of it, its
+story and its narration, and write a review if you like. Other patrons'
+reviews follow, then the stores'.
+
+> [!IMPORTANT]
+> A review you write is shown, with your name and its stars, to the other
+> patrons who can see the book. Stars without a review stay yours alone, as do
+> your shelves, dates and tags.
+
+Tick **Also post on** the store to send the review to your store account too
+(see [Keep your place in step with the store](stores.md#keep-your-place-in-step-with-the-store)).
 
 ### Bring in and download books
 

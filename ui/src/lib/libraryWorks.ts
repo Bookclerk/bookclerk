@@ -10,7 +10,7 @@ import {
   type WorksQuery,
 } from "@/lib/api";
 
-/** The detail dialog's clickable metadata kinds (see `TitleDetailModal`). */
+/** The kinds of names and genres a book page links (see `BookFacts`). */
 export type MetaSearchKind = "authors" | "narrators" | "series" | "genres";
 
 /**

@@ -22,6 +22,7 @@
     clippy::expect_used
 )]
 
+pub mod book_pages;
 pub mod catalog_fill;
 pub mod collections;
 pub mod discover_events;

@@ -3,7 +3,7 @@ import { CoverThumb } from "@/components/CoverThumb";
 import { editionCoverUrl, fetchSimilarWorks, type WorkSummary } from "@/lib/api";
 
 /** Most works the row shows. */
-const SHOWN = 8;
+const SHOWN = 16;
 
 /** Props of {@link SimilarWorks}. */
 export interface SimilarWorksProps {
@@ -29,7 +29,7 @@ export function SimilarWorks({ workId, onOpen }: SimilarWorksProps) {
         if (current) setRead({ workId, works: res.state === "ready" ? res.works : [] });
       })
       .catch(() => {
-        // An extra of the dialog: without it the dialog is complete.
+        // An extra of the page: without it the page is complete.
         if (current) setRead({ workId, works: [] });
       });
     return () => {
@@ -40,14 +40,16 @@ export function SimilarWorks({ workId, onOpen }: SimilarWorksProps) {
   const works = read?.workId === workId ? read.works : [];
   if (works.length === 0) return null;
   return (
-    <section className="space-y-2 border-t border-ink/10 pt-3" aria-label="More like this">
-      <h3 className="font-display text-sm font-semibold text-ink">More like this</h3>
-      <ul className="flex gap-3 overflow-x-auto pb-1">
+    <section className="space-y-4 border-t border-ink/15 pt-6" aria-labelledby="similar-works">
+      <h2 id="similar-works" className="font-display text-2xl font-semibold">
+        More like this
+      </h2>
+      <ul className="-mx-1 flex gap-4 overflow-x-auto px-1 pb-2 pt-1">
         {works.map((work) => (
-          <li key={work.id} className="w-24 shrink-0">
+          <li key={work.id} className="w-32 shrink-0 sm:w-40">
             <button
               type="button"
-              className="group flex w-full flex-col gap-1 rounded-md text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-teal/50"
+              className="group flex w-full flex-col gap-1.5 rounded-md text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-teal/50"
               onClick={() => onOpen(work)}
             >
               <CoverThumb
@@ -58,9 +60,10 @@ export function SimilarWorks({ workId, onOpen }: SimilarWorksProps) {
                     : []
                 }
                 sourcesLast
-                className="h-24 w-24"
+                size={360}
+                className="aspect-square h-auto w-full rounded-md shadow-sm"
               />
-              <span className="line-clamp-2 text-xs font-medium leading-snug text-ink group-hover:underline">
+              <span className="line-clamp-2 text-sm font-medium leading-snug text-ink group-hover:underline">
                 {work.title}
               </span>
               {work.authors ? (

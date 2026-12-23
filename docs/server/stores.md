@@ -456,7 +456,7 @@ media worker and keeps its audio files in order.
 Catalog search and Discover read GraphicAudio's public store, which needs no
 account. Search and series pages only list a title, a link and a cover. The
 plugin's title-details call reads the product page instead: catalog search
-uses it to fill the GraphicAudio rows on a results page, and title dialogs
+uses it to fill the GraphicAudio rows on a results page, and book pages
 use it for a title GraphicAudio listed. A product page gives the author,
 the cast (shown as narrators), the synopsis, the ISBN, the release date,
 the running time, the genre, the review score and the price.

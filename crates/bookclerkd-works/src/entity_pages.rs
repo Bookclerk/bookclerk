@@ -1252,7 +1252,7 @@ pub(crate) async fn get_work_entities(
 
 /// The storefront id each registered storefront's PluginKey answers to, so
 /// a pooled listing's card links and prices as Discover's do.
-async fn storefront_ids(state: &AppState) -> HashMap<String, String> {
+pub(crate) async fn storefront_ids(state: &AppState) -> HashMap<String, String> {
     state
         .sources
         .read()
@@ -1271,7 +1271,8 @@ async fn storefront_ids(state: &AppState) -> HashMap<String, String> {
 /// # Errors
 ///
 /// Returns the 500 answer when the library or the pool cannot be read.
-async fn work_visible(
+#[doc(hidden)]
+pub async fn work_visible(
     state: &AppState,
     library: &LibraryStore,
     one: &[String; 1],

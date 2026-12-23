@@ -3600,6 +3600,10 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         PRIMARY KEY (user_id, work_id)
     )",
     ),
+    // A book page lists every patron's review of its work.
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_user_reviews_work ON user_reviews(work_id)",
+    ),
     // Store personal-state sync of one store account: whether it runs,
     // the patron it last synced for (a new patron starts over), the store's
     // opaque sync token, and when the last pull and push ran.

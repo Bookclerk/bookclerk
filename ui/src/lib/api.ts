@@ -815,7 +815,14 @@ function normalizeRole(raw: string | undefined): AuthRole | undefined {
   return undefined;
 }
 
-async function parseJson<T>(res: Response): Promise<T> {
+/**
+ * Reads a JSON answer, or throws what the daemon said.
+ *
+ * @param res - The response.
+ * @returns The decoded body.
+ * @throws ApiError with the status and the daemon's message.
+ */
+export async function parseJson<T>(res: Response): Promise<T> {
   if (!res.ok) {
     const text = await res.text().catch(() => "");
     let message = text || `${res.status} ${res.statusText}`;

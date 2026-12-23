@@ -1778,6 +1778,7 @@ dependencies = [
  "bookclerk-resolve",
  "bookclerk-source",
  "chrono",
+ "futures",
  "hex",
  "reqwest",
  "sea-orm",

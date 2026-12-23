@@ -49,6 +49,7 @@ mod taste_eval;
 mod taste_interests;
 mod taste_profile;
 mod title_meta;
+mod title_ratings;
 mod ttl_cache;
 mod wish_pool;
 
@@ -80,7 +81,9 @@ pub use embed::{
     EMBED_TEXT_FORMAT, LOCAL_HASH_DIMENSIONS, MODEL_LOCAL_HASH_V1, NARRATIVE_WEIGHT,
     OLD_SPACE_MAX_AGE, TEXT_VECTOR_MAX_AGE,
 };
-pub use entity_pages::{listing_cards, missing_price, work_cards, MissingPrice};
+pub use entity_pages::{
+    listing_cards, missing_price, recording_card, store_product_card, work_cards, MissingPrice,
+};
 pub use error::DiscoverError;
 pub use genre_concepts::{genre_concepts_json, genre_concepts_of_text, GenreConcept, GenreFacet};
 pub use identity::{
@@ -147,6 +150,7 @@ pub use title_meta::{
     TitleReviewsPage, TitleReviewsQuery, TITLE_META_BATCH_DEADLINE, TITLE_META_MAX_STORE_EDITIONS,
     TITLE_META_RETRY_TTL,
 };
+pub use title_ratings::{plan_title_ratings, resolve_title_ratings, SourceRating, TitleRatings};
 pub use wish_pool::{
     pool_wish_editions, record_wish_member_offers, PooledEdition, MAX_WISH_EDITIONS,
 };

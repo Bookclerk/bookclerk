@@ -294,6 +294,7 @@ pub use store::{
     other_language_files,
     overrides::{ConflictCursor, PinOutcome, ResolutionConflict, MAX_CONFLICT_PAGE},
     pacing::{AccountPaceState, DownloadId, DownloadStarter},
+    patron_reviews::PatronReview,
     personal_merge::{
         plan_title, plan_title_on, plan_work_titles, Agreed, CopyTimelineCut, LocalPersonal,
         Observed, PersonalBaseline, PersonalPull, PulledTimes, Ratings, ReadingDates,
