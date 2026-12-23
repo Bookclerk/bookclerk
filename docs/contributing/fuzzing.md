@@ -4274,6 +4274,19 @@ The build config lives in `.clusterfuzzlite/` (`Dockerfile`, `build.sh`,
 `project.yaml`). `build.sh` packages every target `cargo fuzz list`
 reports.
 
+### Build memory use
+
+The address sanitizer makes large crates expensive to compile: DataFusion's
+physical plan takes over 5 GiB, `bookclerk-library-schema` over 4 GiB and
+`bookclerk-library` nearly 4 GiB. A default build starts one job per CPU, and
+on four CPUs those crates overlap about halfway through. The build alone then
+used 12 GiB of a 16 GiB machine. A GitHub-hosted runner that runs out of memory
+is lost without a log and fails 45 minutes later.
+
+So `build.sh` allows one job per 5 GiB of memory, which is three on a
+GitHub-hosted runner. The same build then peaked under 10 GiB. It prints the
+number it chose at the start of the build.
+
 ### Build disk use
 
 Every fuzz job builds all targets, and each sanitized binary carries debug
