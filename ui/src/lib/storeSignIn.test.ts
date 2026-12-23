@@ -29,7 +29,6 @@ function started(before: PortalConnection[]): StoreSignIn {
   return {
     sourceId: "audible",
     name: "Audible",
-    url: "/api/portal/sign-in/abc",
     before: activeConnections(before, "audible"),
     startedAt: 3,
   };

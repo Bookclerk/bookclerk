@@ -613,6 +613,52 @@ and the library from the list. The answer's `library_signed_out` says
 whether the library ended its session too; when it is `false`, the
 person can revoke the session from their session list there.
 
+#### Connecting stores from a clerk
+
+A clerk runs no store itself, so its **Accounts** page connects accounts on
+the library, for the card's person. The clerk's daemon asks the library
+with the card, and the library applies the same rules as on its own
+**Accounts** page (including whether the person may connect accounts):
+
+| On the clerk (operator or Owner) | On the library (library card) | Does |
+| --- | --- | --- |
+| `GET /api/config/clerk/stores?library_id=` | `GET /api/clerk/v1/stores` | Lists the library's stores, whether the person may connect accounts, and the person's accounts |
+| `POST /api/config/clerk/stores/sign-in` `{ library_id, store, app }` | `POST /api/clerk/v1/stores/sign-in` `{ store, app }` | Starts a browser sign-in and answers the page to open |
+| `POST /api/config/clerk/stores/password` `{ library_id, store, email, password }` | `POST /api/clerk/v1/stores/password` `{ store, email, password }` | Signs in to a store that takes a password; answers `204` |
+
+A browser sign-in opens in the system browser:
+
+1. The library answers a path under `/api/portal/sign-in/` that works once,
+   within two minutes. The clerk joins it to the library's address and opens
+   it. The first visit spends the path and leads on to the sign-in.
+2. The person signs in on the store's page.
+3. The library shows its own last page. When the sign-in started in the
+   desktop app (`app` is `true`), that page has **Back to Bookclerk**, a
+   `bookclerk://open` link that brings the app forward and carries nothing
+   else.
+4. The clerk asks the library every few seconds while the sign-in is open,
+   so the account shows up on its **Accounts** page by itself. The library
+   queues a [scan of it](stores.md#the-first-scan).
+
+The clerk never holds a store's credentials: a password passes through its
+daemon once and is not stored or logged. Its routes answer these errors:
+
+| Answer | Means |
+| --- | --- |
+| 400 `invalid_request` | The store id or a field is malformed. |
+| 400 `store_refused` | The store, or the library, did not accept the sign-in. |
+| 403 `not_allowed` | The library's administrator does not let the person connect accounts. |
+| 404 `not_found` | This install holds no active card for that library. |
+| 409 `disconnected` | The account was disconnected while the sign-in finished. |
+| 502 `card_refused` | The library no longer accepts the card; sign in again. |
+| 502 `unreachable` or `library_error` | The library couldn't be reached, or answered with another error, such as an older library without these routes. |
+| 503 `library_busy` | The library couldn't check the card just now. |
+
+See the [ADR](../adr/store-sign-in-from-apps.md) for why the sign-in goes
+through the browser.
+
+#### Card or branch
+
 An install that is already an active branch of a library reads
 that library's books through its link, so a card for it is refused
 (409 `already_joined`). These routes are for the operator or an Owner.
@@ -669,8 +715,8 @@ A branch in Settings → Library has **Use a library card instead**. See
 | Second-factor policy | `GET`/`PUT /api/auth/mfa-policy` `{ require_second_factor }` (Owner or operator reads, operator changes) |
 | Preferences | `GET`/`PATCH /api/preferences`: `default_view`, `disabled_shelves`, `theme`, `taste_chart` (subject `user:{id}`, `portal:{identity_id}` or `operator`) |
 | Portal | `/api/portal/*` (Accounts, invite claims) |
-| Library cards | `GET`/`POST /api/auth/clerk-consent` (the consent page, any signed-in user), `POST /api/clerk/v1/token` (the clerk redeems its code), `GET /api/clerk/v1/connect` (the clerk socket), `POST /api/clerk/v1/sign-out` (ends the card or patron link sent) |
-| Library cards (clerk side) | `GET /api/config/clerk`, `POST /api/config/clerk/inspect`, `/start`, `/callback`, `/sign-out` (operator or Owner) |
+| Library cards | `GET`/`POST /api/auth/clerk-consent` (the consent page, any signed-in user), `POST /api/clerk/v1/token` (the clerk redeems its code), `GET /api/clerk/v1/connect` (the clerk socket), `GET /api/clerk/v1/stores`, `POST /api/clerk/v1/stores/sign-in`, `/stores/password` (connect the person's store accounts), `POST /api/clerk/v1/sign-out` (ends the card or patron link sent) |
+| Library cards (clerk side) | `GET /api/config/clerk`, `POST /api/config/clerk/inspect`, `/start`, `/callback`, `/sign-out`, `GET /api/config/clerk/stores`, `POST /api/config/clerk/stores/sign-in`, `/stores/password` (operator or Owner) |
 | Patron links (branch side) | `GET /api/me/linked-libraries`, `POST /api/me/linked-libraries/start`, `/callback`, `/unlink` (the signed-in patron; see [Patron links](#patron-links)) |
 
 `GET /api/auth/me` returns
@@ -833,6 +879,11 @@ seconds until the sign-in ends, in case an update is missed.
 
 Linking an account also [queues one scan of
 it](stores.md#the-first-scan).
+
+For the operator or an Owner of an install that holds library cards, the
+page also has a **Stores on** *library* section for each library (see
+[Connecting stores from a clerk](#connecting-stores-from-a-clerk)). An
+install that is only a clerk shows just those.
 
 ### Settings → Account (everyone)
 

@@ -22,7 +22,7 @@ serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 url.workspace = true
-zeroize.workspace = true
+zeroize = { workspace = true, features = ["serde"] }
 utoipa.workspace = true
 
 [dev-dependencies]

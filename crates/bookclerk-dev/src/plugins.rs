@@ -1042,6 +1042,9 @@ fn copy_dir_all(src: &Path, dest: &Path) -> Result<()> {
 
 /// Runs `cargo build [-p …]` for the selected packages; inherits stdio and fails on non-zero exit.
 ///
+/// A fat-LTO release build of both hosts runs in two steps, so that
+/// `bookclerkd`, the largest link, runs on its own.
+///
 /// # Arguments
 ///
 /// * `root` - Cargo workspace root directory.
@@ -1053,13 +1056,9 @@ fn copy_dir_all(src: &Path, dest: &Path) -> Result<()> {
 /// Returns an error when `cargo` cannot be spawned or exits non-zero.
 pub fn build_packages(root: &Path, release: bool, packages: &[String]) -> Result<()> {
     let format = std::env::var_os(MESSAGE_FORMAT_ENV);
-    let mut cmd = build_command(root, release, packages, format);
-    cmd.stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit());
-    let status = cmd.status().context("cargo build")?;
-    if !status.success() {
-        bail!("cargo build exited with {status}");
+    let lto = std::env::var(RELEASE_LTO_ENV).ok();
+    for step in build_steps(root, release, packages, format, lto.as_deref()) {
+        run_build(step)?;
     }
     eprintln!(
         "built {} package(s) ({})",
@@ -1067,6 +1066,89 @@ pub fn build_packages(root: &Path, release: bool, packages: &[String]) -> Result
         profile_dir(release)
     );
     Ok(())
+}
+
+/// The `cargo build` commands [`build_packages`] runs, in order.
+///
+/// # Arguments
+///
+/// * `root` - Cargo workspace root directory.
+/// * `release` - Build with `--release` when true.
+/// * `packages` - Cargo package names passed as `-p`.
+/// * `message_format` - Value of [`MESSAGE_FORMAT_ENV`], when set.
+/// * `lto` - Value of [`RELEASE_LTO_ENV`], when set.
+///
+/// # Returns
+///
+/// The whole build, preceded by everything but `bookclerkd` when
+/// [`links_daemon_last`] says so.
+fn build_steps(
+    root: &Path,
+    release: bool,
+    packages: &[String],
+    message_format: Option<OsString>,
+    lto: Option<&str>,
+) -> Vec<Command> {
+    let mut steps = Vec::new();
+    if links_daemon_last(release, packages, lto) {
+        let mut first = build_command(root, release, packages, message_format.clone());
+        first.args(BEFORE_DAEMON_TARGETS);
+        steps.push(first);
+    }
+    steps.push(build_command(root, release, packages, message_format));
+    steps
+}
+
+/// Runs one `cargo build` with inherited stdio.
+///
+/// # Errors
+///
+/// Returns an error when `cargo` cannot be spawned or exits non-zero.
+fn run_build(mut cmd: Command) -> Result<()> {
+    cmd.stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    let status = cmd.status().context("cargo build")?;
+    if !status.success() {
+        bail!("cargo build exited with {status}");
+    }
+    Ok(())
+}
+
+/// Environment variable that overrides the release profile's `lto` setting
+/// (Cargo's own name for it). Unset, `Cargo.toml`'s fat LTO applies.
+const RELEASE_LTO_ENV: &str = "CARGO_PROFILE_RELEASE_LTO";
+
+/// Target selection for the first step of a two-step build: every library,
+/// the CLI (`bookclerk`), and the helpers and guests (`bookclerk-*`), which
+/// leaves out only `bookclerkd`. A binary these patterns miss is linked
+/// beside `bookclerkd` in the second step.
+const BEFORE_DAEMON_TARGETS: [&str; 5] = ["--lib", "--bin", "bookclerk", "--bin", "bookclerk-*"];
+
+/// Whether to link `bookclerkd` in a second `cargo build`, after everything
+/// else.
+///
+/// With fat LTO and one codegen unit its link alone peaks near 11 GiB and
+/// the CLI's near 5 GiB. Cargo starts both together with the helpers' links,
+/// which outgrows a 16 GiB machine: it swaps until a CI runner stops
+/// answering (docs/contributing/packaging.md#container-images). Both steps
+/// name the same packages, so features resolve the same way and the second
+/// step only links. Thin or no LTO needs far less memory and stays one step,
+/// and so does a selection without the media worker: Cargo refuses a
+/// [`BEFORE_DAEMON_TARGETS`] pattern that matches no binary.
+///
+/// # Arguments
+///
+/// * `release` - Whether this is a `--release` build.
+/// * `packages` - Cargo package names being built.
+/// * `lto` - Value of [`RELEASE_LTO_ENV`], when set.
+fn links_daemon_last(release: bool, packages: &[String], lto: Option<&str>) -> bool {
+    let builds = |name: &str| packages.iter().any(|p| p == name);
+    release
+        && matches!(lto, None | Some("true" | "fat"))
+        && builds("bookclerkd")
+        && builds("bookclerk-cli")
+        && builds("bookclerk-media-worker")
 }
 
 /// Cargo features a release build of `packages` turns on: the media
@@ -1514,6 +1596,58 @@ mode = "deny"
         assert_eq!(release_features(true, &worker), want);
         assert_eq!(release_features(false, &worker), None);
         assert_eq!(release_features(true, &["bookclerkd".to_string()]), None);
+    }
+
+    #[test]
+    fn only_fat_lto_builds_of_the_platform_link_the_daemon_last() {
+        let platform = ["bookclerk-cli", "bookclerkd", "bookclerk-media-worker"].map(String::from);
+        assert!(links_daemon_last(true, &platform, None));
+        assert!(links_daemon_last(true, &platform, Some("true")));
+        assert!(links_daemon_last(true, &platform, Some("fat")));
+        for lto in ["thin", "false", "off"] {
+            assert!(!links_daemon_last(true, &platform, Some(lto)), "{lto}");
+        }
+        assert!(!links_daemon_last(false, &platform, None));
+        for left_out in 0..platform.len() {
+            let mut fewer = platform.to_vec();
+            let name = fewer.remove(left_out);
+            assert!(!links_daemon_last(true, &fewer, None), "without {name}");
+        }
+    }
+
+    #[test]
+    fn the_first_step_builds_the_same_packages_without_the_daemon_binary() {
+        let platform = ["bookclerk-cli", "bookclerkd", "bookclerk-media-worker"].map(String::from);
+        let steps = |lto: Option<&str>| -> Vec<Vec<String>> {
+            build_steps(Path::new("/work"), true, &platform, None, lto)
+                .iter()
+                .map(|step| {
+                    step.get_args()
+                        .map(|arg| arg.to_string_lossy().into_owned())
+                        .collect()
+                })
+                .collect()
+        };
+        let whole: Vec<String> = build_command(Path::new("/work"), true, &platform, None)
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let mut first = whole.clone();
+        first.extend(["--lib", "--bin", "bookclerk", "--bin", "bookclerk-*"].map(String::from));
+        assert_eq!(steps(None), [first, whole.clone()]);
+        assert_eq!(steps(Some("thin")), [whole]);
+    }
+
+    #[test]
+    fn a_build_step_that_exits_non_zero_is_an_error() {
+        let root = workspace_root();
+        let mut works = cargo(&root);
+        works.arg("--version");
+        run_build(works).expect("cargo --version succeeds");
+        let mut fails = cargo(&root);
+        fails.arg("--no-such-flag");
+        let error = run_build(fails).expect_err("cargo rejects the flag");
+        assert!(error.to_string().contains("cargo build exited with"));
     }
 
     #[test]

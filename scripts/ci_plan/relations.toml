@@ -693,6 +693,22 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-node-proto"
+# The store sign-in answer oracle is shared with the replay test through `#[path]`.
+paths = [
+  "fuzz/corpus/clerk_stores_answer/**",
+  "fuzz/oracles/clerk_stores_answer.rs",
+]
+
+[[test_input]]
+package = "bookclerk-node-proto"
+# The store sign-in request oracle is shared with the replay test through `#[path]`.
+paths = [
+  "fuzz/corpus/clerk_store_request/**",
+  "fuzz/oracles/clerk_store_request.rs",
+]
+
+[[test_input]]
+package = "bookclerk-node-proto"
 # The copy download Range oracle is shared with the replay test through `#[path]`.
 paths = [
   "fuzz/corpus/copy_range/**",

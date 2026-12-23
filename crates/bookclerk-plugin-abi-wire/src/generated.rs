@@ -3336,6 +3336,13 @@ pub struct SignInResponse {
     /// Response body, at most `maxSignInResponseBodyBytes`.
     #[serde(default, with = "crate::json_bytes::b64")]
     pub body: Vec<u8>,
+    /// True when this answer ends the browser's part: the guest holds what
+    /// `loginComplete` needs. The host then serves its own finish page in place
+    /// of `headers` and `body`, so a person who came from a Bookclerk app finds
+    /// the way back to it. A guest still sends its "you can close this tab"
+    /// page, for hosts that do not know this field.
+    #[serde(default)]
+    pub finished: bool,
 }
 
 /// Result of `ContentSource.login` / `loginComplete`: account metadata plus
@@ -8028,6 +8035,7 @@ pub fn write_sign_in_response(
         }
     }
     b.set_body(&v.body);
+    b.set_finished(v.finished);
     Ok(())
 }
 
@@ -8047,6 +8055,7 @@ pub fn read_sign_in_response(
             .map(|item| read_origin_header(item))
             .collect::<capnp::Result<Vec<_>>>()?,
         body: r.get_body()?.to_vec(),
+        finished: r.get_finished(),
     })
 }
 
