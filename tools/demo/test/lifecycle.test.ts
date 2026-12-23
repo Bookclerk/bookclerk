@@ -429,7 +429,11 @@ describe("enableDemoPlugins", () => {
   const instances = () =>
     Response.json({
       node_id: "node-1",
-      instances: STOREFRONTS.map((id) => ({ plugin_instance_id: `i-${id}`, alias: id, is_default: true })),
+      instances: STOREFRONTS.map((id) => ({
+        plugin_instance_id: `i-${id}`,
+        alias: id,
+        is_default: true,
+      })),
     });
   const routes = (ids: string[]) => {
     const r: Record<string, (init: RequestInit) => Response> = {
