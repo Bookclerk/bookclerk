@@ -43,7 +43,7 @@ screen, open the book for them. Each row has its reason, for example:
 
 Each row shows up to 20 books. When a row has more, **See all** at its
 end (and beside its heading) opens every book on it, up to 200, with their
-customer ratings. They start in the order that suits you best (**For you**),
+customer ratings, series and lengths. They start in the order that suits you best (**For you**),
 or in the store's order for a store list, and you can sort them by newest,
 lowest price, shortest or longest instead. The page's address keeps the row
 and its order.

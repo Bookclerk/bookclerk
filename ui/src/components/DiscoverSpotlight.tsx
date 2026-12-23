@@ -1,6 +1,6 @@
 import { Bookmark, Check } from "lucide-react";
 import { SampleWideButton } from "@/components/TitleActions";
-import { Availability, PriceLine, type ResultHandlers } from "@/components/TitleCard";
+import { Availability, CoverButton, PriceLine, type ResultHandlers } from "@/components/TitleCard";
 import { useShelfTitle } from "@/components/shelfTitle";
 import { Button } from "@/components/ui/button";
 import { coverSrc, type TitleRequest } from "@/lib/api";
@@ -12,9 +12,10 @@ import { wishlistUuidForRec } from "@/lib/wishMatch";
 
 /**
  * The book Discover puts in front, across the whole page: why it is
- * suggested, what it is, its best price, and a sample. Its cover stands at
- * the right and fades into a blurred copy of itself; on an upright phone it
- * stands on top.
+ * suggested, what it is, its best price, and a sample. Its whole cover
+ * stands on an enlarged, blurred copy of itself that fades into the page:
+ * at the right, or on top on an upright phone. Covers carry their title,
+ * so the sharp one is never cropped or faded.
  *
  * @param props - The book with its shelf, the viewer's wishes, and what
  *   pressing its parts does.
@@ -32,7 +33,6 @@ export function DiscoverSpotlight({
 }) {
   const { shelf, rec } = pick;
   const [title, prices] = useShelfTitle(rec, wishlistUuidForRec(wishlist, rec), true);
-  const cover = coverSrc(title.cover_path, "full");
   const backdrop = coverSrc(title.cover_path, 128);
   const about = descriptionPlainText(title.description);
   const wished = Boolean(title.wishlist_uuid);
@@ -46,29 +46,21 @@ export function DiscoverSpotlight({
   return (
     <section
       aria-labelledby="spotlight-title"
-      className="relative isolate -mx-3 -mt-5 flex items-end overflow-hidden sm:-mx-5 md:min-h-(--spotlight-height)"
+      className="relative isolate -mx-3 -mt-5 flex min-h-(--spotlight-height) items-center justify-between gap-8 px-3 py-9 sm:-mx-5 sm:px-5 max-md:portrait:min-h-0 max-md:portrait:flex-col max-md:portrait:items-stretch max-md:portrait:gap-5 max-md:portrait:py-5 [@media(height<32.5rem)]:min-h-0 [@media(height<32.5rem)]:py-5"
     >
-      <div
-        className="absolute inset-x-0 top-0 -z-10 h-68 overflow-hidden md:h-full landscape:h-full"
-        aria-hidden="true"
-      >
-        {backdrop ? (
+      {backdrop ? (
+        <div
+          className="absolute inset-y-0 right-0 -z-10 w-3/4 overflow-hidden mask-b-from-60% max-md:portrait:bottom-auto max-md:portrait:h-68 max-md:portrait:w-full max-md:portrait:mask-b-from-40% md:mask-l-from-10% md:mask-l-to-70% landscape:mask-l-from-10% landscape:mask-l-to-70%"
+          aria-hidden="true"
+        >
           <img
             src={backdrop}
             alt=""
-            className="absolute inset-0 h-full w-full scale-125 object-cover opacity-70 blur-3xl"
+            className="h-full w-full scale-125 object-cover blur-[clamp(30px,5vw,130px)] saturate-125"
           />
-        ) : null}
-        {cover ? (
-          <img
-            src={cover}
-            alt=""
-            className="absolute inset-0 h-full w-full object-cover md:left-auto md:aspect-square md:w-auto md:mask-l-from-60% landscape:left-auto landscape:aspect-square landscape:w-auto landscape:mask-l-from-60%"
-          />
-        ) : null}
-        <div className="absolute inset-0 bg-linear-to-t from-paper to-transparent to-60% md:bg-linear-to-r md:from-35% md:to-75% landscape:bg-linear-to-r landscape:from-35% landscape:to-75%" />
-      </div>
-      <div className="flex w-full max-w-160 flex-col gap-2.5 px-3 pt-52 pb-5 sm:px-5 md:max-w-[min(40rem,60%)] md:py-9 landscape:max-w-[min(40rem,60%)] landscape:pt-5 lg:landscape:py-9">
+        </div>
+      ) : null}
+      <div className="flex min-w-0 max-w-[min(40rem,58%)] flex-col gap-2.5 max-md:portrait:max-w-none [@media(height<32.5rem)]:gap-1.5">
         <p className="font-semibold text-teal-text">{shelf.title}</p>
         <h2
           id="spotlight-title"
@@ -78,10 +70,12 @@ export function DiscoverSpotlight({
         </h2>
         <p className="text-lg text-ink">{title.authors ?? "Unknown author"}</p>
         {about ? (
-          <p className="line-clamp-4 text-pretty text-ink max-lg:landscape:line-clamp-2">{about}</p>
+          <p className="line-clamp-4 text-pretty text-ink [@media(height<32.5rem)]:line-clamp-2">
+            {about}
+          </p>
         ) : null}
         {facts.length > 0 ? (
-          <p className="flex flex-wrap gap-x-4 gap-y-1 text-ink/70 max-lg:landscape:hidden">
+          <p className="flex flex-wrap gap-x-4 gap-y-1 text-ink/70 [@media(height<32.5rem)]:hidden">
             {facts.map((fact) => (
               <span key={fact}>{fact}</span>
             ))}
@@ -112,6 +106,14 @@ export function DiscoverSpotlight({
           </Button>
         </div>
       </div>
+      {title.cover_path ? (
+        <CoverButton
+          title={title}
+          onOpen={() => onOpen(title)}
+          size="full"
+          className="aspect-square w-(--spotlight-cover) rounded-xl shadow-2xl max-md:portrait:order-first max-md:portrait:w-49 max-md:portrait:self-center [@media(height<32.5rem)]:w-47"
+        />
+      ) : null}
     </section>
   );
 }

@@ -170,9 +170,10 @@ html.dark {
 
 :root {
   /* The book in front of Discover: how tall its part of the page is at
-     least, and its title. Both grow with the window, and the title gives
+     least, its cover and its title. They grow with the window, and the title gives
      way on a window with little height, such as a phone on its side. */
   --spotlight-height: min(clamp(26rem, 23.5rem + 6vw, 40rem), 100dvh - 11rem);
+  --spotlight-cover: min(33vw, 16.2rem + 7vw, 31.25rem);
   --spotlight-title: max(1.75rem, min(clamp(2.25rem, 1.6rem + 2.6vw, 4.125rem), 8.5dvh));
 }
 

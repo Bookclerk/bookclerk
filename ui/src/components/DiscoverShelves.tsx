@@ -13,7 +13,7 @@ import {
   type ShelfSort,
   type TitleRequest,
 } from "@/lib/api";
-import { preferCatalogLanguageOrder } from "@/lib/catalogTitle";
+import { formatSeriesLabel, preferCatalogLanguageOrder } from "@/lib/catalogTitle";
 import {
   appendShelfPage,
   orderRowKeepingFirstScreen,
@@ -21,6 +21,7 @@ import {
   shelfSorts,
 } from "@/lib/discoverShelves";
 import { useKeyChanged, useLoadOn } from "@/lib/hooks";
+import { formatDuration } from "@/lib/libraryFilters";
 import { CoversNearScreen, watchNearScreen } from "@/lib/nearScreen";
 import { descriptionPlainText } from "@/lib/safeHtml";
 import { cn } from "@/lib/utils";
@@ -386,7 +387,7 @@ export function ShelfSeeAll({
                 wishlistUuid={wishlistUuidForRec(wishlist, rec)}
                 active
                 level={2}
-                rating
+                roomy
                 {...handlers}
               />
             </li>
@@ -418,7 +419,7 @@ function ShelfCard({
   wishlistUuid,
   active,
   level,
-  rating,
+  roomy,
   className,
   ...handlers
 }: ResultHandlers & {
@@ -428,16 +429,23 @@ function ShelfCard({
   active: boolean;
   /** The level of the card's heading. */
   level: 2 | 3;
-  /** Whether to show the stores' customer rating. */
-  rating?: boolean;
+  /** Whether there is room for its rating, series and length. */
+  roomy?: boolean;
   className?: string;
 }) {
   const [title, prices] = useShelfTitle(rec, wishlistUuid, active);
   const why = title.cover_path ? null : descriptionPlainText(title.description) || rec.reasons[0];
   const wishers = title.wishers ?? [];
+  const facts = roomy
+    ? [
+        formatSeriesLabel(title.series, title.series_index),
+        title.length_minutes ? formatDuration(title.length_minutes) : null,
+      ].filter((fact) => fact !== null)
+    : [];
   return (
     <article className={cn("min-w-0", className)}>
-      <TitleCard title={title} prices={prices} level={level} rating={rating} {...handlers}>
+      <TitleCard title={title} prices={prices} level={level} rating={roomy} {...handlers}>
+        {facts.length > 0 ? <p className="line-clamp-2 text-ink/70">{facts.join(" · ")}</p> : null}
         {why ? <p className="line-clamp-2 text-ink/70">{why}</p> : null}
         {wishers.length > 0 ? (
           <div className="mt-1">

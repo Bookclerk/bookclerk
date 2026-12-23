@@ -167,7 +167,7 @@ export function CoverButton({
 }: {
   title: CatalogTitle;
   onOpen: () => void;
-  size: 128 | 360;
+  size: 128 | 360 | "full";
   className: string;
 }) {
   return (
