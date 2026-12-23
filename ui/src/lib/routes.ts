@@ -340,6 +340,29 @@ export function dropTicketUnlessInvitePath(): void {
 }
 
 /**
+ * This library's page for the invitation in `pasted`, a link someone was sent.
+ *
+ * Only the ticket is taken from the link, never its host: the same library can
+ * be reached under another address, and a pasted link must not lead the browser
+ * to another site.
+ *
+ * @param pasted - What was pasted, spaces around it allowed.
+ * @returns A path on this origin, or null when `pasted` is not an invitation link.
+ */
+export function invitationAddress(pasted: string): string | null {
+  let link: URL;
+  try {
+    link = new URL(pasted.trim());
+  } catch {
+    return null;
+  }
+  if (link.protocol !== "https:" && link.protocol !== "http:") return null;
+  if (!isInvitePath(link.pathname)) return null;
+  const ticket = link.searchParams.get("ticket")?.trim();
+  return ticket ? `/invite?${new URLSearchParams({ ticket })}` : null;
+}
+
+/**
  * Updates the URL bar without a full reload.
  *
  * Drops `ticket` and `sso_error` so a claimed invite URL is not kept on

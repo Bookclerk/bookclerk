@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  invitationAddress,
   entityFromPath,
   entityHomeView,
   isAppPath,
@@ -124,5 +125,30 @@ describe("keepsAddressAcrossSignIn", () => {
     expect(keepsAddressAcrossSignIn("callback")).toBe(false);
     expect(keepsAddressAcrossSignIn("clerk-callback")).toBe(false);
     expect(keepsAddressAcrossSignIn(null)).toBe(false);
+  });
+});
+
+describe("invitationAddress", () => {
+  it("takes the ticket of an invitation link, and stays on this origin", () => {
+    expect(invitationAddress(" https://books.example.com/invite?ticket=7Qf3 \n")).toBe(
+      "/invite?ticket=7Qf3",
+    );
+    expect(invitationAddress("http://10.0.0.4:8787/invite/?ticket=a%26b")).toBe(
+      "/invite?ticket=a%26b",
+    );
+  });
+
+  it("refuses anything else", () => {
+    for (const pasted of [
+      "",
+      "7Qf3",
+      "/invite?ticket=7Qf3",
+      "https://books.example.com/invite",
+      "https://books.example.com/invite?ticket=",
+      "https://books.example.com/discover?ticket=7Qf3",
+      "javascript:alert(1)//invite?ticket=7Qf3",
+    ]) {
+      expect(invitationAddress(pasted)).toBeNull();
+    }
   });
 });

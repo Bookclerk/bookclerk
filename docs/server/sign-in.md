@@ -790,6 +790,8 @@ The web app keeps the address bar in step with the screen:
 
 - Only `/invite?ticket=` claims an invite. On any other path, including
   `/discover`, the `ticket` is ignored and dropped from the address.
+- **I have an invitation** on the sign-in page takes a pasted link. It uses
+  only the link's `ticket`, on this library, whatever address the link names.
 - A missing, invalid, expired or used ticket gets a branded **400** or
   **410** page instead of the form.
 - The invite page is sent with `Cache-Control: no-store`.

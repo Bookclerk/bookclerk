@@ -17,11 +17,11 @@ import {
   type AuthSession,
   type OidcProvider,
 } from "@/lib/api";
-import { BookclerkLogo } from "@/components/BookclerkLogo";
+import { KeyRound } from "lucide-react";
 import { SsoSignInButton } from "@/components/SsoProviderMark";
 import { ThemePreferenceControl } from "@/components/ThemeProvider";
 import { useTheme } from "@/components/useTheme";
-import { dropTicketUnlessInvitePath, isInvitePath } from "@/lib/routes";
+import { dropTicketUnlessInvitePath, invitationAddress, isInvitePath } from "@/lib/routes";
 import { announceOnReturn } from "@/lib/sessionSync";
 import { assertPasskey, passkeysSupported } from "@/lib/webauthn";
 
@@ -61,7 +61,8 @@ function loginFailureMessage(err: unknown, fallback: string): string {
 }
 
 /**
- * Unauthenticated entry — password by default, SSO/integration buttons, claim via magic link.
+ * Unauthenticated entry: passkey or password, single sign-on and integration
+ * buttons, and invitations (by their link, or the link pasted here).
  *
  * Operator-token paste is offered only before an Owner exists. Tray handoff
  * still signs the operator in without this form.
@@ -104,6 +105,10 @@ export function LoginPage({
   const [forgotOpen, setForgotOpen] = useState(false);
   const [forgotEmail, setForgotEmail] = useState("");
   const [forgotSent, setForgotSent] = useState(false);
+  // "I have an invitation": the pasted link, or null while closed.
+  const [invitation, setInvitation] = useState<string | null>(null);
+  // Pressing the passkey button before typing a username asks for one.
+  const [needsUsername, setNeedsUsername] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -213,7 +218,22 @@ export function LoginPage({
     }
   }
 
+  function onInvitationSubmit(e: FormEvent) {
+    e.preventDefault();
+    const address = invitationAddress(invitation ?? "");
+    if (!address) {
+      setError("That is not an invitation link. Paste the whole link you were sent.");
+      return;
+    }
+    window.location.assign(address);
+  }
+
   async function onPasskeySubmit() {
+    if (!username.trim()) {
+      setNeedsUsername(true);
+      document.getElementById("local-login")?.focus();
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -274,34 +294,37 @@ export function LoginPage({
   const { preference: themePref, setPreference: setThemePreference } = useTheme();
 
   return (
-    <div className="flex min-h-full items-center justify-center px-4 py-10">
-      <div className="w-full max-w-md animate-[fadeUp_420ms_ease-out]">
-        <BookclerkLogo className="mb-8 h-12 w-auto" />
-        <h1 className="font-display text-3xl font-bold tracking-tight text-ink">
-          {claimMode ? "Accept invite" : "Sign in"}
+    <div className="grid min-h-full place-content-center justify-items-center gap-6 px-4 py-8 grid-cols-[minmax(0,28rem)] short:grid-cols-[14rem_minmax(0,28rem)] short:grid-rows-[auto_1fr] short:gap-x-10 short:py-5">
+      <header className="max-w-sm text-center short:pt-4">
+        <img src="/bookclerk-mark.svg" alt="" className="mx-auto h-20 w-20 short:h-14 short:w-14" />
+        <p className="mt-2 font-display text-lg font-semibold text-ink/70">Bookclerk</p>
+        <h1 className="mt-1 font-display text-3xl font-bold tracking-tight text-ink short:text-2xl">
+          {claimMode ? "Accept your invitation" : "Welcome to the library"}
         </h1>
-        <p className="mt-2 text-sm text-ink/70">
-          {claimMode
-            ? "Set a password if this account does not have one yet, then continue."
-            : operatorToken
-              ? "This server has no Owner yet. Paste the operator token to finish setup, or sign in if you already have an account."
-              : "Sign in with your Bookclerk username and password."}
-        </p>
+        {claimMode || operatorToken ? (
+          <p className="mt-2 text-sm text-ink/70">
+            {claimMode
+              ? "Set a password if this account does not have one yet, then continue."
+              : "This server has no Owner yet. Paste the operator token to finish setup, or sign in if you already have an account."}
+          </p>
+        ) : null}
+      </header>
 
+      <main className="w-full short:row-span-2 rounded-2xl bg-card px-5 py-6 shadow-sm ring-1 ring-ink/10 sm:px-7">
         {notice ? (
-          <p className="mt-4 text-sm font-medium" role="status">
+          <p className="mb-4 text-sm font-medium" role="status">
             {notice}
           </p>
         ) : null}
 
         {error ? (
-          <p className="mt-4 text-sm font-medium text-brick-text" role="alert">
+          <p className="mb-4 text-sm font-medium text-brick-text" role="alert">
             {error}
           </p>
         ) : null}
 
         {claimMode ? (
-          <form onSubmit={onClaimSubmit} className="mt-6">
+          <form onSubmit={onClaimSubmit}>
             <label className="block text-sm font-semibold" htmlFor="claim-password">
               Password <span className="font-normal text-ink/70">(optional)</span>
             </label>
@@ -331,7 +354,7 @@ export function LoginPage({
         ) : (
           <>
             {operatorToken ? (
-              <form onSubmit={onOperatorSubmit} className="mt-6">
+              <form onSubmit={onOperatorSubmit}>
                 <label className="block text-sm font-semibold" htmlFor="token">
                   Operator token
                 </label>
@@ -351,7 +374,10 @@ export function LoginPage({
               </form>
             ) : null}
 
-            <form onSubmit={onPasswordSubmit} className={operatorToken ? "mt-8" : "mt-6"}>
+            <form
+              onSubmit={onPasswordSubmit}
+              className={operatorToken ? "mt-7 border-t border-ink/10 pt-5" : undefined}
+            >
               {operatorToken ? (
                 <p className="mb-4 text-xs font-semibold uppercase tracking-wide text-ink/70">
                   Already have an account
@@ -364,11 +390,35 @@ export function LoginPage({
                 id="local-login"
                 autoComplete="username"
                 value={username}
-                onChange={(e) => setUsername(e.target.value)}
+                onChange={(e) => {
+                  setUsername(e.target.value);
+                  setNeedsUsername(false);
+                }}
                 className="mt-1.5"
+                aria-describedby={needsUsername ? "local-login-hint" : undefined}
                 required
               />
-              <label className="mt-4 block text-sm font-semibold" htmlFor="local-password">
+              <p id="local-login-hint" className="text-sm text-ink/70" aria-live="polite">
+                {needsUsername ? "Enter your username first, then use your passkey." : ""}
+              </p>
+              <Button
+                type="button"
+                className="mt-4 w-full"
+                disabled={busy || !canUsePasskeys}
+                title={
+                  canUsePasskeys
+                    ? undefined
+                    : "This browser does not support passkeys: use a password instead"
+                }
+                onClick={() => void onPasskeySubmit()}
+              >
+                <KeyRound className="h-4 w-4" aria-hidden />
+                Use a passkey
+              </Button>
+              <p className="my-4 flex items-center gap-3 text-sm text-ink/70 before:h-px before:flex-1 before:bg-ink/10 after:h-px after:flex-1 after:bg-ink/10">
+                or
+              </p>
+              <label className="block text-sm font-semibold" htmlFor="local-password">
                 Password
               </label>
               <Input
@@ -401,6 +451,7 @@ export function LoginPage({
               ) : null}
               <Button
                 type="submit"
+                variant={totpChallengeId ? "primary" : "secondary"}
                 className="mt-5 w-full"
                 disabled={
                   busy || (totpChallengeId ? totpCode.trim().length < 6 : !username || !password)
@@ -414,24 +465,10 @@ export function LoginPage({
                     ? "Continue"
                     : "Sign in"}
               </Button>
-              <Button
-                type="button"
-                variant="secondary"
-                className="mt-2 w-full"
-                disabled={busy || !username.trim() || !canUsePasskeys}
-                title={
-                  canUsePasskeys
-                    ? undefined
-                    : "This browser does not support passkeys — use a password instead"
-                }
-                onClick={() => void onPasskeySubmit()}
-              >
-                {busy ? "Waiting for passkey…" : "Sign in with passkey"}
-              </Button>
             </form>
 
             {resetAvailable ? (
-              <div className="mt-4">
+              <div className="mt-2">
                 {forgotOpen ? (
                   forgotSent ? (
                     <p
@@ -487,10 +524,7 @@ export function LoginPage({
             ) : null}
 
             {otherMethods ? (
-              <div className="mt-8">
-                <p className="mb-3 text-center text-xs font-semibold uppercase tracking-wide text-ink/70">
-                  Or continue with
-                </p>
+              <div className="mt-4 border-t border-ink/10 pt-4">
                 <div className="flex flex-col gap-2">
                   {oidc.map((p) => (
                     <SsoSignInButton
@@ -561,21 +595,52 @@ export function LoginPage({
                 ) : null}
               </div>
             ) : null}
+
+            <div className={otherMethods ? "mt-2" : "mt-4 border-t border-ink/10 pt-3"}>
+              {invitation === null ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="w-full"
+                  onClick={() => {
+                    setError(null);
+                    setInvitation("");
+                  }}
+                >
+                  I have an invitation
+                </Button>
+              ) : (
+                <form
+                  onSubmit={onInvitationSubmit}
+                  className="space-y-3 rounded-md border border-ink/10 bg-card-mid p-3"
+                >
+                  <label className="block text-sm font-semibold" htmlFor="invitation-link">
+                    Invitation link
+                  </label>
+                  <Input
+                    id="invitation-link"
+                    autoComplete="off"
+                    autoFocus
+                    value={invitation}
+                    onChange={(e) => setInvitation(e.target.value)}
+                    aria-describedby="invitation-hint"
+                    required
+                  />
+                  <p id="invitation-hint" className="text-sm text-ink/70">
+                    Opening the link you were sent does the same.
+                  </p>
+                  <Button type="submit" className="w-full" disabled={busy || !invitation.trim()}>
+                    Continue
+                  </Button>
+                </form>
+              )}
+            </div>
           </>
         )}
-        <div className="mt-8 border-t border-ink/10 pt-4">
-          <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-ink/70">
-            Appearance
-          </p>
-          <ThemePreferenceControl compact value={themePref} onChange={setThemePreference} />
-        </div>
-      </div>
-      <style>{`
-        @keyframes fadeUp {
-          from { opacity: 0; transform: translateY(10px); }
-          to { opacity: 1; transform: translateY(0); }
-        }
-      `}</style>
+      </main>
+      <footer>
+        <ThemePreferenceControl compact value={themePref} onChange={setThemePreference} />
+      </footer>
     </div>
   );
 }

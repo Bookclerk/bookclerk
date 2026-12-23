@@ -204,7 +204,11 @@ Depending on how your library is set up, you can sign in with:
   if your Owner turned one on;
 - your Audiobookshelf account, if your library is connected to one.
 
-New people join with an invite link; see
+Type your username first, then choose **Use a passkey** or enter your
+password.
+
+New people join with an invite link: open it, or choose **I have an
+invitation** on the sign-in page and paste it there. See
 [Sharing with your household](sharing.md).
 
 > [!TIP]

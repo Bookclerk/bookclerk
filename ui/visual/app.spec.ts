@@ -3294,6 +3294,31 @@ test("My taste leaves a book out from under its part, and asks before a reset", 
   expect(problems).toEqual([]);
 });
 
+test("signing in asks for a username before a passkey, and opens a pasted invitation here", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "the same at every size; runs once");
+  const { problems } = await serveSamples(page, "signed-out");
+  // The daemon checks the ticket, then answers this address with the app.
+  await page.route("**/invite?ticket=*", async (route) =>
+    route.fulfill({ response: await route.fetch({ url: APP_ORIGIN + "/" }) }),
+  );
+  await page.goto(APP_ORIGIN + "/");
+  await page.getByRole("button", { name: "Use a passkey" }).click();
+  await expect(page.getByLabel("Username")).toBeFocused();
+  await expect(page.getByText("Enter your username first, then use your passkey.")).toBeVisible();
+
+  await page.getByRole("button", { name: "I have an invitation" }).click();
+  await page.getByLabel("Invitation link").fill("https://elsewhere.example/discover?ticket=a1");
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("not an invitation link");
+  await page.getByLabel("Invitation link").fill("https://elsewhere.example/invite?ticket=a1");
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Accept your invitation" })).toBeVisible();
+  expect(page.url()).toBe(APP_ORIGIN + "/invite?ticket=a1");
+  expect(problems).toEqual([]);
+});
+
 /** Window sizes checked for the layout's edges, and the menu each one shows. */
 const OTHER_SIZES = [
   { name: "very wide", width: 3440, height: 1440, tabBar: false },
