@@ -1016,6 +1016,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "genre_ladders"
+path = "fuzz_targets/genre_ladders.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "notify_address_body"
 path = "fuzz_targets/notify_address_body.rs"
 test = false
