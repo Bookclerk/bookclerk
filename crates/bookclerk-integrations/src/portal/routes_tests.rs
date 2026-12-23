@@ -1510,6 +1510,7 @@ async fn a_clerk_connects_a_password_store_under_the_accounts_rules() {
     }
     let (state, library, cookie, ends) = harness_state(sources).await;
     let identity = portal_identity(&library, &cookie).await;
+    let app = portal_spa_router(state.clone());
     let bare = crate::portal::clerk_store_router(state);
     let clerk = bare
         .clone()
@@ -1521,15 +1522,26 @@ async fn a_clerk_connects_a_password_store_under_the_accounts_rules() {
         body
     };
 
-    let (status, _, body) = call(
-        &clerk,
+    // The password is scrubbed from logs from here on; one too long to be a
+    // password reaches no store.
+    let mut first = password("libro");
+    let typed = ["shelf", "ladder", "lamp"].join("-");
+    first["password"] = json!(typed);
+    assert!(!bookclerk_config::contains_registered_secret(&typed));
+    let (status, _, body) = call(&clerk, "POST", "/stores/password", None, Some(first)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert!(bookclerk_config::contains_registered_secret(&typed));
+    let mut long = credentials();
+    long["password"] = json!("x".repeat(1025));
+    let (status, _, _) = call(
+        &app,
         "POST",
-        "/stores/password",
-        None,
-        Some(password("libro")),
+        "/sources/libro/login",
+        Some(&cookie),
+        Some(long),
     )
     .await;
-    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(ends.lock().unwrap().len(), 1);
     let (_, _, body) = call(&clerk, "GET", "/stores", None, None).await;
     assert_eq!(

@@ -389,6 +389,8 @@ pub async fn post_clerk_store_password(
             "a store, an email and a password are needed",
         );
     }
+    // Before anything that could quote it in a log or an error.
+    bookclerk_config::register_secret(request.password.as_str());
     let library = match carded_library(&state, &body.library_id).await {
         Ok(library) => library,
         Err(refused) => return refused,

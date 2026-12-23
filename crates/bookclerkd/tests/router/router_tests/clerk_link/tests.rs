@@ -2742,6 +2742,13 @@ async fn a_card_connects_store_accounts_on_its_library() {
     let none = Some(json!({ "library_id": "lib-unknown", "store": "webstore", "app": true }));
     let (status, _, refused) = call(&clerk, "POST", sign_in_path, none.clone()).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{refused}");
+    // A password is scrubbed from the clerk's logs before it goes anywhere.
+    let typed = ["attic", "window", "quilt"].join("-");
+    let nowhere =
+        json!({ "library_id": "lib-unknown", "store": "pwstore", "email": "r", "password": typed });
+    let (status, _, _) = call(&clerk, "POST", password_path, Some(nowhere)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(bookclerk_config::contains_registered_secret(&typed));
     let stranger = clerk_routes(&clerk_state, UserCaller::User { user_id: 9999 });
     let (status, _, _) = call(&stranger, "POST", sign_in_path, none).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
