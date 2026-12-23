@@ -46,9 +46,11 @@ while read -r address; do
 done <<<"$listening"
 
 bookclerk version
-if bookclerk library accounts >/dev/null 2>&1; then
+if refusal=$(bookclerk library accounts smoke-secret 2>&1); then
   fail "the command opened the service's library without sudo"
 fi
+[[ "$refusal" == *sudo* && "$refusal" != *smoke-secret* ]] \
+  || fail "the refusal doesn't say to use sudo, or repeats the arguments"
 sudo bookclerk library accounts
 # A link to finish the setup with, checked but not printed: it signs in.
 sudo bookclerk login 2>/dev/null | grep -q "http://localhost:8787/" \

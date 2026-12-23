@@ -63,7 +63,8 @@ case $(id -un) in
       # These say something about the command, not about the library.
       "" | help | -h | --help | -V | --version | version) exec "$program" "$@" ;;
     esac
-    echo "bookclerk: this computer's library belongs to the bookclerk service; run: sudo bookclerk $*" >&2
+    # The arguments may hold a secret, so the hint doesn't repeat them.
+    echo "bookclerk: this computer's library belongs to the bookclerk service; run the command again with sudo" >&2
     exit 1
     ;;
 esac
