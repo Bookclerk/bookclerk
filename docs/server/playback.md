@@ -253,6 +253,10 @@ a patron is listed with `comparable` false and no chapter, and does not
 count toward `safe_chapters`. Someone who finished any edition has
 finished the book.
 
+A place heard in another language is matched by chapter in the same way.
+It is not comparable when the library has no chapters for that language,
+or does not know which language the edition's own chapters are in.
+
 ## The desktop window
 
 The desktop window's custom scheme carries no `Range` requests, so its

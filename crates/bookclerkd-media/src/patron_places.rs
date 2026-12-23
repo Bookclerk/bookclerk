@@ -283,9 +283,24 @@ impl Comparison<'_> {
         let mut position = place.furthest.position;
         if edition_id == self.edition.edition_id {
             position = place.furthest.on_copy(self.here.cut);
-            // A place with no language was measured on the default stream.
-            language = language.or_else(|| self.here.languages.default_language());
-            if self.here.language.is_none() || language == self.here.language.as_deref() {
+            let (ours, languages) = (self.here.language.as_deref(), &self.here.languages);
+            // A place with no language was measured on the default stream,
+            // which is what plays when there is no choice.
+            if ours.is_some() {
+                language = language.or_else(|| languages.default_language());
+            }
+            if language == ours {
+                return Ok(Some(position));
+            }
+            // Nothing says which language the edition's own chapters are in,
+            // so nothing says whether the place is on them.
+            if self.edition.language.is_none() && languages.default_language().is_none() {
+                return Ok(None);
+            }
+            // The copy here offers no choice, or nothing plays here: the
+            // place may still be in the language of the timeline shown.
+            let timeline_in = |language| languages.chapter_language(language, self.edition);
+            if timeline_in(language) == timeline_in(ours) {
                 return Ok(Some(position));
             }
         } else {
@@ -310,7 +325,7 @@ impl Comparison<'_> {
 
     /// The chapters an edition plays in a language: those of the copy that
     /// plays for the edition itself, else as the library resolved them;
-    /// empty when it has none.
+    /// empty when it has none, or none known to be in that language.
     ///
     /// # Errors
     ///
@@ -336,6 +351,10 @@ impl Comparison<'_> {
         let Some(edition) = self.library.playback_edition(edition_id).await? else {
             return Ok(Vec::new());
         };
+        // As in `position_here`: its chapters may be in another language.
+        if language.is_some() && edition.language.is_none() {
+            return Ok(Vec::new());
+        }
         let languages = CopyLanguages::default();
         Ok(
             timeline(self.library, &edition, None, &languages, language, None)
