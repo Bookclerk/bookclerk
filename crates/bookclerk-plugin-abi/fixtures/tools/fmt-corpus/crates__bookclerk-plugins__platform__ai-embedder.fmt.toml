@@ -1,6 +1,7 @@
 api_version = 3
 id = "embedder"
 name = "Text embeddings"
+description = "Compares books by meaning on this computer, for Discover suggestions and search."
 version = "0.1.0"
 logo = "assets/logo.svg"
 runtime = "native"

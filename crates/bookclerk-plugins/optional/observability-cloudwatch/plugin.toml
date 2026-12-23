@@ -1,6 +1,7 @@
 api_version = 3
 id = "cloudwatch"
 name = "Amazon CloudWatch"
+description = "Sends the library's logs, traces and metrics to Amazon CloudWatch and X-Ray."
 version = "0.1.0"
 logo = "https://www.google.com/s2/favicons?domain=aws.amazon.com&sz=128"
 runtime = "workerd"

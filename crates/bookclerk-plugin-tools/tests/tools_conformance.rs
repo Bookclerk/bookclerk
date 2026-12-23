@@ -444,6 +444,9 @@ fn compatibility_dates_match_shared_cases() {
 /// Every manifest in `manifest-cases.json` is accepted, or refused with the
 /// exact message the case names. The Python and TypeScript checkers read the
 /// same file, so the three agree on the rules and their wording.
+///
+/// `decode_cases` hold a value of the wrong type. The TOML decoder refuses
+/// those here with a message of its own, so only the refusal is shared.
 #[test]
 fn validate_manifest_matches_shared_cases() {
     let doc = shared_cases("manifest-cases.json");
@@ -455,14 +458,20 @@ fn validate_manifest_matches_shared_cases() {
             .to_owned()
     };
     let prelude = doc["prelude"].as_str().expect("prelude");
-    for case in doc["cases"].as_array().expect("an array of cases") {
-        let text = format!(
+    let text = |case: &serde_json::Value| {
+        format!(
             "{prelude}{}\n{}\n{}",
             part(case, "top"),
             part(case, "base_tables"),
             case["tables"].as_str().unwrap_or_default()
-        );
-        let got = match bookclerk_plugin_tools::load_manifest(&text) {
+        )
+    };
+    for case in doc["decode_cases"].as_array().expect("an array of cases") {
+        let loaded = bookclerk_plugin_tools::load_manifest(&text(case));
+        assert!(loaded.is_err(), "{}", case["name"]);
+    }
+    for case in doc["cases"].as_array().expect("an array of cases") {
+        let got = match bookclerk_plugin_tools::load_manifest(&text(case)) {
             Ok(_) => serde_json::Value::Null,
             Err(err) => err.to_string().into(),
         };

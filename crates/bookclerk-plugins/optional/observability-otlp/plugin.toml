@@ -1,6 +1,7 @@
 api_version = 3
 id = "otlp"
 name = "OTLP"
+description = "Sends the library's logs, traces and metrics to any OpenTelemetry (OTLP) receiver."
 version = "0.1.0"
 runtime = "workerd"
 entrypoints = ["observabilityDestination"]

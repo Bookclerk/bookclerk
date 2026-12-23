@@ -1,6 +1,7 @@
 api_version = 3
 id = "audnexus"
 name = "Audnexus"
+description = "Looks up audiobook details and chapter lists on Audnexus, which needs no account."
 version = "0.1.0"
 runtime = "workerd"
 entrypoints = ["metadata"]

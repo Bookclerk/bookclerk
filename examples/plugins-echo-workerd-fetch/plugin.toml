@@ -1,6 +1,7 @@
 api_version = 3
 id = "echo_workerd_fetch"
 name = "Echo Fetch (workerd)"
+description = "Example plugin that fetches a page from example.com."
 version = "1.0.0"
 runtime = "workerd"
 logo = "assets/logo.svg"

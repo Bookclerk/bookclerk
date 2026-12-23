@@ -611,7 +611,7 @@ pub struct LocalPlatformInstall {
 /// the key is a Bookclerk platform key, this host's own install of that key
 /// (`local`, from this host's provenance check) is platform-bundled with
 /// the same payload digest as the owner's artifact, the request stays
-/// inside the platform envelope (deny network, only `config` / `work_fs`),
+/// inside the platform envelope ([`crate::consent::is_platform_envelope`]),
 /// and it asks for no larger budget (memory, disk, CPU, processes, workerd
 /// CPU time and subrequests) than this host gives its own install. A
 /// request with a larger budget waits for this host's operator.
@@ -1457,6 +1457,26 @@ mod tests {
             &networked,
             "abc",
             Some(&local("abc"))
+        ));
+        // The media downloader may reach public websites, so an owner's
+        // request for it needs no operator where the same build is bundled.
+        let mut media = networked.clone();
+        media.plugin_key = "platform:bookclerk/bookclerk-plugin-media-download".into();
+        media.plugin_id = "media_download".into();
+        media.domains = ["*".to_string()].into();
+        let media_here = |payload: &str| LocalPlatformInstall {
+            payload_root_sha256: payload.into(),
+            request: media.clone(),
+        };
+        assert!(remote_platform_auto_approval(
+            &media,
+            "abc",
+            Some(&media_here("abc"))
+        ));
+        assert!(!remote_platform_auto_approval(
+            &media,
+            "abc",
+            Some(&media_here("def"))
         ));
         let store = requested();
         assert!(!remote_platform_auto_approval(

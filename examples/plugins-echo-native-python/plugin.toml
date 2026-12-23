@@ -1,6 +1,7 @@
 api_version = 3
 id = "echo_native_python"
 name = "Echo Integration (native Python)"
+description = "Example plugin that answers with what it is sent."
 version = "0.1.0"
 runtime = "workerd"
 entrypoints = ["cli"]
