@@ -4,9 +4,29 @@
 # writes it. Entries stay sorted and apart, so pull requests that change
 # different screenshots merge without conflicts.
 
+desktop/accounts-librarystores--connected--dark.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
+
+desktop/accounts-librarystores--connected--light.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
+
+desktop/accounts-librarystores--not-allowed--dark.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
+
+desktop/accounts-librarystores--not-allowed--light.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
+
+desktop/accounts-librarystores--signing-in--dark.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
+
+desktop/accounts-librarystores--signing-in--light.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
+
+desktop/accounts-librarystores--unreachable--dark.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
+
+desktop/accounts-librarystores--unreachable--light.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
+
 desktop/app--accounts--dark.png a12e1ba53e5b66f86debfb097546a7a79d5cc749
 
 desktop/app--accounts--light.png a12e1ba53e5b66f86debfb097546a7a79d5cc749
+
+desktop/app--accounts-clerk--dark.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
+
+desktop/app--accounts-clerk--light.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
 
 desktop/app--add-branch--dark.png 41bfddffbe6cbf7dbd23e52a10df0bcdc293510c
 
@@ -692,9 +712,29 @@ desktop/website--security--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 desktop/website--security--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
+phone/accounts-librarystores--connected--dark.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
+
+phone/accounts-librarystores--connected--light.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
+
+phone/accounts-librarystores--not-allowed--dark.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
+
+phone/accounts-librarystores--not-allowed--light.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
+
+phone/accounts-librarystores--signing-in--dark.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
+
+phone/accounts-librarystores--signing-in--light.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
+
+phone/accounts-librarystores--unreachable--dark.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
+
+phone/accounts-librarystores--unreachable--light.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
+
 phone/app--accounts--dark.png a12e1ba53e5b66f86debfb097546a7a79d5cc749
 
 phone/app--accounts--light.png a12e1ba53e5b66f86debfb097546a7a79d5cc749
+
+phone/app--accounts-clerk--dark.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
+
+phone/app--accounts-clerk--light.png 8604f6a57f2681b06d757cb5f9cec22814c338f2
 
 phone/app--add-branch--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
 
