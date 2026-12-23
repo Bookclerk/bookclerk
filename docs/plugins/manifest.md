@@ -647,7 +647,9 @@ The isolate runs at that applied date.
 
 Each row is one webhook URL per plugin instance. A service such as a
 storage provider's event notifications calls it; the host checks and
-stores the request, and the plugin reads it through `env.WEBHOOKS`.
+stores the request, and the plugin reads it through `env.WEBHOOKS`, or
+with `respond = true` the plugin answers it (see
+[Answering a webhook](abi.md#answering-a-webhook)).
 
 ```toml
 [[webhooks]]
@@ -662,6 +664,17 @@ header = "x-bz-event-notification-signature"
 prefix = "v1="                        # stripped before decoding, optional
 encoding = "hex"                      # or "base64"; default hex
 secret_setting = "webhook_secret"     # a type = "secret" [[settings]] key
+
+[[webhooks]]
+name = "commands"
+respond = true                        # the plugin answers; nothing is stored
+response_timeout_ms = 2500            # default 2500, 100 to 10000
+[webhooks.signature]
+scheme = "ed25519"
+header = "x-signature"                # prefix and encoding as above
+public_key_setting = "sender_public_key"  # a type = "string" [[settings]] key
+timestamp_header = "x-timestamp"      # signed ahead of the body, optional
+timestamp_tolerance_secs = 300        # default 300, 1 to 3600
 ```
 
 - A plugin declares at most 8 rows, with unique names.
@@ -669,6 +682,14 @@ secret_setting = "webhook_secret"     # a type = "secret" [[settings]] key
   `signature = { scheme = "none" }`. An `hmac-sha256` rule names the
   header carrying the signature and the secret setting holding the key;
   until the operator sets that secret, the route answers 503.
+- An `ed25519` rule names the setting holding the sender's public key, 32
+  bytes as hex or base64. The key isn't a secret, so the setting is a
+  `string`. With a `timestamp_header`, the signature covers that header's
+  text followed by the body, and the header holds Unix seconds within
+  `timestamp_tolerance_secs` of the host's clock.
+- `respond = true` needs a signature scheme other than `none`, since each
+  accepted request may start the plugin. `response_timeout_ms` only
+  applies with it, and `retention_secs` only without it.
 - `headers` lists up to 16 lowercase header names the stored request
   keeps; `content-type` is always kept. Credential and hop-by-hop headers
   (`authorization`, `cookie`, `host`, `transfer-encoding` and the like)

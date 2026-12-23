@@ -1083,6 +1083,7 @@ dependencies = [
 name = "bookclerk-fuzz"
 version = "0.0.0"
 dependencies = [
+ "aws-lc-rs",
  "base64 0.23.1",
  "bookclerk-archive",
  "bookclerk-audible-catalog",
@@ -1709,6 +1710,7 @@ dependencies = [
  "bookclerk-tls",
  "capnp",
  "capnp-rpc",
+ "ed25519-dalek",
  "flate2",
  "futures",
  "hex",

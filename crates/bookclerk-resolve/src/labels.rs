@@ -27,6 +27,32 @@ const SERIES_WORDS: &[&str] = &["series"];
 /// removed (`The Series` stays as it is).
 const ARTICLES: &[&str] = &["the", "a", "an"];
 
+/// Words that name a dramatisation wherever they stand in a title or
+/// subtitle, lowercased.
+const DRAMATISED_WORDS: &[&str] = &[
+    "dramatized",
+    "dramatised",
+    "dramatization",
+    "dramatisation",
+    "dramatizations",
+    "dramatisations",
+];
+
+/// Word pairs that name a dramatisation, lowercased.
+const DRAMATISED_PAIRS: &[(&str, &str)] = &[
+    ("audio", "drama"),
+    ("audio", "dramas"),
+    ("radio", "drama"),
+    ("radio", "dramas"),
+    ("radio", "play"),
+    ("radio", "plays"),
+    ("cast", "drama"),
+    ("multicast", "drama"),
+    ("original", "drama"),
+    ("original", "dramas"),
+    ("full", "cast"),
+];
+
 /// Whether `text` is one of the [`EDITION_MARKERS`], ignoring case and
 /// surrounding space.
 fn is_edition_marker(text: &str) -> bool {
@@ -134,6 +160,92 @@ pub fn series_key(name: &str) -> String {
     crate::normalize::clean_title(&cleaned, true)
 }
 
+/// Whether a title or subtitle says its recording is a dramatisation,
+/// which covers every full-cast production.
+///
+/// Stores that sell full-cast productions beside narrations often type
+/// both as narrations and tell them apart only in the title: Audible sells
+/// `The Final Empire (1 of 3) [Dramatized Adaptation]`. The words
+/// `dramatized` and `dramatization` (either spelling) count anywhere, and
+/// so do pairs such as `audio drama`, `radio play` and `full cast`.
+/// `Drama` alone does not: it is a genre. A store may also say it in the
+/// narrator line only ([`credits_full_cast`]).
+///
+/// # Arguments
+///
+/// * `text` - A title or subtitle as the store prints it.
+///
+/// # Returns
+///
+/// `true` when the text names a dramatisation; `false` says nothing about
+/// the recording.
+#[must_use]
+pub fn names_dramatisation(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    words.iter().any(|w| DRAMATISED_WORDS.contains(w))
+        || words
+            .windows(2)
+            .any(|pair| matches!(pair, [a, b] if DRAMATISED_PAIRS.contains(&(*a, *b))))
+}
+
+/// A title without the bracketed note that says its recording is a
+/// dramatisation.
+///
+/// `The Final Empire (1 of 3) [Dramatized Adaptation]` reads `The Final
+/// Empire (1 of 3)`, whose match key is that of the book it adapts. A note
+/// in parentheses needs no removing, since match keys leave those out.
+///
+/// # Arguments
+///
+/// * `title` - A display title.
+///
+/// # Returns
+///
+/// The title before the note, or `None` when it ends in no such note or
+/// is nothing else.
+#[must_use]
+pub fn strip_dramatisation_note(title: &str) -> Option<&str> {
+    let (before, note) = title.trim().strip_suffix(']')?.rsplit_once('[')?;
+    let before = before.trim_end();
+    (names_dramatisation(note) && !before.is_empty()).then_some(before)
+}
+
+/// Whether one narrator credit is `Full Cast`, which stores print in place
+/// of a cast's names and which names nobody.
+///
+/// # Arguments
+///
+/// * `credit` - One narrator, as a store credits it.
+#[must_use]
+pub fn is_full_cast_credit(credit: &str) -> bool {
+    let words: Vec<String> = credit
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    matches!(
+        words.as_slice(),
+        ["full", "cast"] | [_, "full", "cast"] | ["full", "cast", "ensemble"]
+    )
+}
+
+/// Whether a narrator line credits a full cast ([`is_full_cast_credit`]),
+/// alone or beside named performers: a full-cast production.
+///
+/// # Arguments
+///
+/// * `narrators` - The narrators as the store prints them, separated by
+///   commas or semicolons.
+#[must_use]
+pub fn credits_full_cast(narrators: &str) -> bool {
+    narrators.split([',', ';']).any(is_full_cast_credit)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,6 +271,62 @@ mod tests {
             strip_edition_marker("The Abridged Life"),
             "The Abridged Life"
         );
+    }
+
+    #[test]
+    fn a_dramatisation_is_told_by_its_title_words() {
+        for title in [
+            "The Final Empire (3 of 3) [Dramatized Adaptation]",
+            "Tress of the Emerald Sea: A Cosmere Novel (Dramatized Adaptation)",
+            "The Sunlit Man (Dramatised)",
+            "A BBC Radio 4 Full-Cast Dramatisation",
+            "The Infirmary: A DCI Ryan Mystery (Multicast Drama)",
+            "Neverwhere: A Full-Cast Drama",
+            "Alien: Out of the Shadows: An Audible Original Drama",
+            "World War Z: Full Cast Edition",
+        ] {
+            assert!(names_dramatisation(title), "{title}");
+        }
+        for title in [
+            "The Final Empire",
+            "The Drama of the Gifted Child",
+            "The Cast of Shadows",
+            "Radio Silence",
+            "",
+        ] {
+            assert!(!names_dramatisation(title), "{title}");
+        }
+    }
+
+    #[test]
+    fn a_dramatisation_note_is_taken_off_its_title() {
+        for (title, book) in [
+            (
+                "The Final Empire (1 of 3) [Dramatized Adaptation]",
+                Some("The Final Empire (1 of 3)"),
+            ),
+            ("Dune [Dramatised] ", Some("Dune")),
+            ("Dune [Unabridged]", None),
+            ("Dune", None),
+            ("[Dramatized Adaptation]", None),
+            ("]", None),
+        ] {
+            assert_eq!(strip_dramatisation_note(title), book, "{title}");
+        }
+    }
+
+    #[test]
+    fn a_full_cast_is_told_by_its_credit() {
+        for narrators in [
+            "full cast",
+            "A Full Cast, Terence Aselford, Colleen Delany",
+            "Rutger Hauer; Full-Cast",
+        ] {
+            assert!(credits_full_cast(narrators), "{narrators}");
+        }
+        for narrators in ["Kristin Cast", "Michael Kramer, Kate Reading", ""] {
+            assert!(!credits_full_cast(narrators), "{narrators}");
+        }
     }
 
     #[test]

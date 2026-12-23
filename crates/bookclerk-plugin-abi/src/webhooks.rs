@@ -7,12 +7,12 @@
 
 use crate::generated::{
     WebhookAckRequest, WebhookDelivered, WebhookDelivery, WebhookHeader, WebhookPullPage,
-    WebhookPullRequest,
+    WebhookPullRequest, WebhookRequest, WebhookResponse,
 };
 use crate::limits::{
     MAX_WEBHOOK_BODY_BYTES, MAX_WEBHOOK_HEADERS, MAX_WEBHOOK_HEADER_VALUE_BYTES,
     MAX_WEBHOOK_LEASE_ID_BYTES, MAX_WEBHOOK_NAME_BYTES, MAX_WEBHOOK_PULL_BATCH,
-    MAX_WEBHOOK_VISIBILITY_MS,
+    MAX_WEBHOOK_RESPONSE_BYTES, MAX_WEBHOOK_VISIBILITY_MS,
 };
 use crate::{PluginError, Result};
 
@@ -212,22 +212,112 @@ fn check_webhook_header(header: &WebhookHeader) -> Result<()> {
 /// `maxWebhookBodyBytes`.
 pub fn check_webhook_delivery(delivery: &WebhookDelivery) -> Result<()> {
     check_webhook_lease_id(&delivery.lease_id)?;
+    check_webhook_content(&delivery.headers, &delivery.body)
+}
+
+/// Checks the kept headers and body of one webhook request.
+///
+/// # Errors
+///
+/// Returns `invalid_params` for a malformed header or more than
+/// `maxWebhookHeaders + 1` of them; `payload_too_large` for a body over
+/// `maxWebhookBodyBytes`.
+fn check_webhook_content(headers: &[WebhookHeader], body: &[u8]) -> Result<()> {
     let header_cap = MAX_WEBHOOK_HEADERS as usize + 1;
-    if delivery.headers.len() > header_cap {
+    if headers.len() > header_cap {
         return Err(PluginError::invalid_params(format!(
             "a webhook delivery carries at most {header_cap} headers"
         )));
     }
-    for header in &delivery.headers {
+    for header in headers {
         check_webhook_header(header)?;
     }
-    if delivery.body.len() > MAX_WEBHOOK_BODY_BYTES as usize {
+    if body.len() > MAX_WEBHOOK_BODY_BYTES as usize {
         return Err(PluginError::payload_too_large(format!(
             "webhook body of {} bytes exceeds {MAX_WEBHOOK_BODY_BYTES}",
-            delivery.body.len()
+            body.len()
         )));
     }
     Ok(())
+}
+
+/// Checks a request the host is about to hand a guest to answer (or a guest
+/// received).
+///
+/// # Errors
+///
+/// Returns `invalid_params` for a malformed name or header, or more than
+/// `maxWebhookHeaders + 1` headers; `payload_too_large` for a body over
+/// `maxWebhookBodyBytes`.
+pub fn check_webhook_request(request: &WebhookRequest) -> Result<()> {
+    check_webhook_name(&request.name)?;
+    check_webhook_content(&request.headers, &request.body)
+}
+
+/// Media types a [`WebhookResponse`] may carry. HTML and SVG are left out
+/// because the webhook route shares the library's origin. XML can still name
+/// scripts, so the route must also send a policy that lets none run.
+pub const WEBHOOK_RESPONSE_TYPES: [&str; 4] = [
+    "application/json",
+    "text/plain",
+    "application/xml",
+    "text/xml",
+];
+
+/// True when `value` is one of [`WEBHOOK_RESPONSE_TYPES`], alone or with a
+/// `charset=utf-8` parameter; case does not matter.
+fn is_webhook_response_type(value: &str) -> bool {
+    let (essence, parameter) = match value.split_once(';') {
+        Some((essence, parameter)) => (essence, Some(parameter)),
+        None => (value, None),
+    };
+    WEBHOOK_RESPONSE_TYPES
+        .iter()
+        .any(|allowed| essence.eq_ignore_ascii_case(allowed))
+        && parameter.is_none_or(|p| {
+            p.trim_start_matches(' ')
+                .eq_ignore_ascii_case("charset=utf-8")
+        })
+}
+
+/// Checks the response a guest answers a webhook request with.
+///
+/// # Errors
+///
+/// Returns `invalid_params` for a status outside 200 to 299 and 400 to 599,
+/// a body on status 204 or 205, a body without a content type, or a content
+/// type outside [`WEBHOOK_RESPONSE_TYPES`]; `payload_too_large` for a body
+/// over `maxWebhookResponseBytes`.
+pub fn check_webhook_response(response: &WebhookResponse) -> Result<()> {
+    if !matches!(response.status, 200..=299 | 400..=599) {
+        return Err(PluginError::invalid_params(format!(
+            "webhook response status {} is not 200 to 299 or 400 to 599",
+            response.status
+        )));
+    }
+    if response.body.len() > MAX_WEBHOOK_RESPONSE_BYTES as usize {
+        return Err(PluginError::payload_too_large(format!(
+            "webhook response of {} bytes exceeds {MAX_WEBHOOK_RESPONSE_BYTES}",
+            response.body.len()
+        )));
+    }
+    if matches!(response.status, 204 | 205) && !response.body.is_empty() {
+        return Err(PluginError::invalid_params(format!(
+            "webhook response status {} takes no body",
+            response.status
+        )));
+    }
+    match response.content_type.as_deref().filter(|t| !t.is_empty()) {
+        None if response.body.is_empty() => Ok(()),
+        None => Err(PluginError::invalid_params(
+            "a webhook response body needs a content type",
+        )),
+        Some(value) if is_webhook_response_type(value) => Ok(()),
+        Some(_) => Err(PluginError::invalid_params(format!(
+            "a webhook response must be one of {}",
+            WEBHOOK_RESPONSE_TYPES.join(", ")
+        ))),
+    }
 }
 
 /// Checks a pull page against the request it answers.
@@ -349,5 +439,42 @@ mod tests {
         };
         assert!(check_webhook_page(&page, 1).is_err());
         assert!(check_webhook_page(&page, 2).is_ok());
+    }
+
+    #[test]
+    fn responses_cannot_redirect_or_carry_active_content() {
+        let response = |status: u16, content_type: Option<&str>, body: &[u8]| WebhookResponse {
+            status,
+            content_type: content_type.map(str::to_string),
+            body: body.to_vec(),
+        };
+        for ok in [
+            response(200, Some("application/json"), b"{}"),
+            response(401, Some("text/plain; charset=utf-8"), b"no"),
+            response(202, None, b""),
+            response(204, Some(""), b""),
+            response(599, Some("Application/XML;charset=UTF-8"), b"<a/>"),
+        ] {
+            assert!(check_webhook_response(&ok).is_ok(), "{ok:?}");
+        }
+        for bad in [
+            response(101, None, b""),
+            response(302, None, b""),
+            response(600, None, b""),
+            response(204, Some("text/plain"), b"x"),
+            response(200, None, b"x"),
+            response(200, Some("text/html"), b"x"),
+            response(200, Some("image/svg+xml"), b"x"),
+            response(200, Some("text/plain; charset=utf-7"), b"x"),
+            response(200, Some("text/plain\r\nset-cookie: a=b"), b"x"),
+        ] {
+            assert!(check_webhook_response(&bad).is_err(), "{bad:?}");
+        }
+        let big = response(
+            200,
+            Some("text/plain"),
+            &vec![0; MAX_WEBHOOK_RESPONSE_BYTES as usize + 1],
+        );
+        assert!(check_webhook_response(&big).is_err());
     }
 }

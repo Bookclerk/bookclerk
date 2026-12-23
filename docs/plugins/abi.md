@@ -776,9 +776,9 @@ are UTF-8 JSON, so any SDK reads what another stored. See the
 [Rust](sdk/rust/README.md#pushed-sockets) guides.
 
 - **Binding.** `Sockets.connect` takes a `ws://` or `wss://` URL, the
-  subprotocols to offer, extra request headers, up to 4 heartbeat pairs
+  subprotocols to offer, extra request headers, up to 4 automatic replies
   and an attachment, and returns the socket's id. `send`, `close`,
-  `setAttachment` and `list` act on the plugin's own sockets only. An
+  `setAttachment`, `setHeartbeat` and `list` act on the plugin's own sockets only. An
   instance holds at most 8 sockets it dialed (`maxSocketsPerInstance`),
   and apart from those at most 256 sockets to the library that
   `Origin.connect` opened (`maxOriginSocketsPerInstance`).
@@ -818,10 +818,30 @@ are UTF-8 JSON, so any SDK reads what another stored. See the
   library sets it when a message announces a new user, so the user gets
   a claim ticket within seconds. The host ignores it for a plugin whose
   host schedules no poll.
-- **Heartbeats.** Each pair names a request frame and its reply. When an
+- **Automatic replies.** Each pair names a request frame and its reply. When an
   incoming frame equals a request exactly (same kind and bytes), the host
   sends the reply and doesn't wake the plugin, so a Socket.io ping `2`
   answered with `3` costs no start. Frames are 1 to 256 bytes.
+- **Timed heartbeats.** Some servers expect the client to speak first at
+  an interval, often one they name in their first message. `setHeartbeat`
+  gives the host a frame of 1 to 256 bytes and an interval of 1 second to
+  1 hour (`minSocketHeartbeatMs` to `maxSocketHeartbeatMs`), and the host
+  sends it on that timer while the plugin sleeps. The first beat goes out
+  at a random point of the first interval, so many sockets don't beat
+  together. Calling it again replaces the frame, and keeps the timer when
+  the interval is the same: a protocol that puts a sequence number in its
+  heartbeat updates the frame each time it handles a message. An interval
+  of zero stops it, and a `tls://` stream takes no heartbeat.
+- **Heartbeat replies.** A heartbeat may name up to 4 frames that
+  acknowledge a beat (`acks`) and up to 4 by which the server asks for one
+  at once (`requests`). Each is an exact frame, or a JSON object: a text
+  frame of at most 256 bytes matches when it is a JSON object holding
+  every member given, each with an equal value, so `{"type":"pong"}`
+  matches `{"type":"pong","at":1700000000}`. The host keeps matching
+  frames from the plugin. With any `acks`, a beat that is still
+  unacknowledged when the next one is due means the connection is dead:
+  the host drops it without a close message, and `closed` reports 1006 so
+  the plugin can connect again and resume.
 - **Attachment.** Up to 2 KiB of plugin bytes stored with the socket and
   handed back with every message, as `serializeAttachment` is for
   Durable Objects. A plugin keeps what it needs to handle a message there
@@ -880,6 +900,8 @@ notifications, for example). A plugin can't listen for them itself: it
 sleeps, has no address, and may run on any node. So the host takes the
 request on the library's public address, checks it, stores it, and the
 plugin reads it later through `env.WEBHOOKS`, like a pulled Workers Queue.
+When the caller needs the plugin's own answer, a row can have the host
+[wake the plugin for it](#answering-a-webhook) instead.
 The manifest rows are in [`[[webhooks]]`](manifest.md#webhooks-inbound-webhooks).
 
 ```ts
@@ -902,16 +924,23 @@ await env.WEBHOOKS.ack("b2-events", { acks: messages.map((m) => m.leaseId) });
   token is the credential. The route answers 404 for an unknown token or
   name, 405 for another method, 429 over the row's `rate_per_minute` (a
   token bucket per instance and webhook), 413 for a body over
-  `max_body_bytes`, 401 for a missing or wrong signature, 400 for a kept
+  `max_body_bytes`, 401 for a missing or wrong signature or a stale
+  timestamp, 400 for a kept
   header that repeats or holds a control character, and 503 while
-  webhooks are off, the signing secret is unset, this node runs no guest
+  webhooks are off, the signing secret or public key is unset, this node runs no guest
   for the instance, or the instance already holds 10,000 waiting requests.
   A stored request gets 204. The body of a refusal says no more than its
   status.
 - **Signature.** An `hmac-sha256` row computes HMAC-SHA256 of the raw body
   under the secret setting it names and compares it in constant time with
   the signature header (after its prefix, decoded as hex or base64). The
-  header must appear exactly once.
+  header must appear exactly once. An `ed25519` row checks an Ed25519
+  signature under the public key in the setting it names (32 bytes as hex
+  or base64). With a `timestamp_header`, the signed message is that
+  header's text followed by the raw body, and the time, in decimal Unix
+  seconds, must be within the row's tolerance of the host's clock.
+- **Answered requests.** See [Answering a webhook](#answering-a-webhook)
+  for rows with `respond = true`, which store nothing.
 - **Stored request.** The host keeps the body as sent, `content-type` and
   the row's `headers` (lowercase), and when it arrived, for the row's
   `retention_secs`. Requests are stored in the library database in chunks
@@ -935,7 +964,66 @@ await env.WEBHOOKS.ack("b2-events", { acks: messages.map((m) => m.leaseId) });
   a stored request brings forward.
 - **Consent.** Declaring any row adds the `webhooks` token to the grant.
   The binding is handed only to a deployed instance whose grant has it,
-  and only for the rows its manifest declares.
+  and only for the rows its manifest declares. Without the token a
+  `respond = true` row answers 503 and the plugin is not called, even when
+  a URL from an earlier grant still exists.
+
+### Answering a webhook
+
+Some services expect the answer to their request to carry a result, or to
+prove that the endpoint handles their requests, within a few seconds. A
+row with `respond = true` is for those. The host checks the request as
+above, starts the plugin if it sleeps, hands it the request and sends its
+answer back. Nothing is stored.
+
+```toml
+[vars]
+
+[[settings]]
+key = "sender_public_key"
+type = "string"
+
+[[webhooks]]
+name = "commands"
+respond = true
+[webhooks.signature]
+scheme = "ed25519"
+header = "x-signature"
+timestamp_header = "x-timestamp"
+public_key_setting = "sender_public_key"
+```
+
+```ts
+async webhookRequest(request: IncomingWebhookRequest): Promise<Response> {
+  const command = JSON.parse(new TextDecoder().decode(request.body));
+  if (command.type === "check") return Response.json({ type: "ready" });
+  await this.env.WORK.send(command); // longer work goes to a queue
+  return Response.json({ type: "accepted" });
+}
+```
+
+- **Request.** `WebhookHandler.respond` gets the row's `name`, the kept
+  `headers`, the raw `body`, when the request arrived and the `deadline`
+  by which the host stops waiting. It is only called after the signature
+  passed, so a request with a bad one never starts a plugin. The host
+  knows nothing about what the body means: a sender's handshake or test
+  request reaches the plugin like any other.
+- **Answer.** A status of 200 to 299 or 400 to 599, a body of at most
+  256 KiB (`maxWebhookResponseBytes`), and a content type of JSON, plain
+  text or XML. The host sets every other header, including `no-store`,
+  `nosniff` and a policy that lets a browser run nothing from it.
+- **Time.** `response_timeout_ms` (2.5 seconds by default, at most 10)
+  covers starting the plugin and its handler. Past it the sender gets 504.
+  A plugin that is still starting then keeps starting, so the sender's
+  next try finds it awake.
+- **Failure.** A handler that fails, isn't there, or gives an answer
+  outside these rules gets the sender a bare 503, and the reason goes to
+  the log.
+- **Repeats.** The host doesn't remember these requests. A sender that
+  retries reaches the plugin again. So does anyone replaying a captured
+  request: within the tolerance for a rule with a `timestamp_header`, at
+  any time for one without. A plugin whose work must happen once keeps the
+  sender's request id in `KV` or its database.
 
 > [!NOTE]
 > The route takes requests on a node that runs the instance. In a library

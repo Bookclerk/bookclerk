@@ -1,7 +1,7 @@
-//! The decoder selector at the front of an `abi_decode` input, shared by the
-//! fuzz target and the `bookclerk-plugin-abi` corpus replay test.
+//! The selector at the front of an `abi_decode` or `abi_roundtrip` input,
+//! shared by the fuzz targets and the `bookclerk-plugin-abi` corpus replay test.
 //!
-//! The target drives more decoders than one byte can name. A first byte
+//! `abi_decode` drives more decoders than one byte can name. A first byte
 //! below [`EXTENDED`] is the selector itself; [`EXTENDED`] adds the byte
 //! after it, so selectors run from 0 to 510 and every input whose first byte
 //! is below [`EXTENDED`] keeps the meaning it had with a one-byte selector.

@@ -4,23 +4,26 @@
 //! "outbound"`) receives [`Sockets`] on [`Bindings::sockets`](crate::Bindings)
 //! and exports a [`SocketHandler`] on
 //! [`Entrypoints::socket_handler`](crate::Entrypoints). The host's broker holds
-//! each connection, answers declared heartbeats itself and wakes the handler
-//! once per message, so the plugin process may sleep between messages: the
-//! model of hibernatable Workers WebSockets.
+//! each connection, answers declared requests itself, sends a declared
+//! heartbeat on a timer and wakes the handler once per other message, so the
+//! plugin process may sleep between messages: the model of hibernatable
+//! Workers WebSockets.
 //!
 //! [`HostWebSocket`] wraps one socket id with the same surface the
 //! TypeScript and Python SDKs give their handlers (`send`, `close`,
-//! `serialize_attachment`, `deserialize_attachment`). Attachments are stored
+//! `set_heartbeat`, `serialize_attachment`, `deserialize_attachment`). Attachments are stored
 //! as UTF-8 JSON so a socket opened by one SDK reads the same in another.
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 pub use bookclerk_plugin_abi::{
-    SocketAutoResponse, SocketClosed, SocketConnectRequest, SocketFrame, SocketHandler,
-    SocketHeader, SocketInfo, SocketMessage, SocketMessageOk, Sockets, MAX_SOCKETS_PER_INSTANCE,
-    MAX_SOCKET_ATTACHMENT_BYTES, MAX_SOCKET_AUTO_RESPONSES, MAX_SOCKET_AUTO_RESPONSE_BYTES,
-    MAX_SOCKET_FRAME_BYTES, MAX_SOCKET_HEADERS, MAX_SOCKET_URL_BYTES,
+    SocketAutoResponse, SocketClosed, SocketConnectRequest, SocketFrame, SocketFrameMatch,
+    SocketHandler, SocketHeader, SocketHeartbeat, SocketInfo, SocketMessage, SocketMessageOk,
+    Sockets, MAX_SOCKETS_PER_INSTANCE, MAX_SOCKET_ATTACHMENT_BYTES, MAX_SOCKET_AUTO_RESPONSES,
+    MAX_SOCKET_AUTO_RESPONSE_BYTES, MAX_SOCKET_FRAME_BYTES, MAX_SOCKET_HEADERS,
+    MAX_SOCKET_HEARTBEAT_MATCHES, MAX_SOCKET_HEARTBEAT_MS, MAX_SOCKET_URL_BYTES,
+    MIN_SOCKET_HEARTBEAT_MS,
 };
 
 use crate::PluginError;
@@ -44,6 +47,22 @@ pub fn text_heartbeat(
         request: SocketFrame::Text(request.into()),
         response: SocketFrame::Text(response.into()),
     }
+}
+
+/// Matches a text message that is a JSON object with these members, whatever
+/// other members it has, for [`SocketHeartbeat::acks`] and
+/// [`SocketHeartbeat::requests`].
+///
+/// # Arguments
+///
+/// * `members` - Members the message must have, each with an equal value.
+///
+/// # Returns
+///
+/// The matcher.
+#[must_use]
+pub fn json_match(members: &serde_json::Map<String, serde_json::Value>) -> SocketFrameMatch {
+    SocketFrameMatch::Json(serde_json::Value::Object(members.clone()).to_string())
 }
 
 /// Encodes an attachment value as the host stores it: UTF-8 JSON.
@@ -222,6 +241,30 @@ impl<'a> HostWebSocket<'a> {
             .await
     }
 
+    /// Has the host send a message on a timer while the plugin sleeps, for a
+    /// server that expects heartbeats from its client.
+    ///
+    /// Calling it again replaces the message; a heartbeat whose interval stays
+    /// the same keeps its timer, so a plugin can update a sequence number in
+    /// the message each time it handles one.
+    ///
+    /// # Arguments
+    ///
+    /// * `heartbeat` - What to send and when, or `None` to stop.
+    ///
+    /// # Errors
+    ///
+    /// Returns `not_found` when the socket is closed and `invalid_params` for
+    /// a `tls://` stream or a value out of range.
+    pub async fn set_heartbeat(
+        &self,
+        heartbeat: Option<SocketHeartbeat>,
+    ) -> Result<(), PluginError> {
+        self.sockets
+            .set_heartbeat(self.id.clone(), heartbeat.unwrap_or_default())
+            .await
+    }
+
     /// Stores a JSON value with the socket; every later message carries it.
     ///
     /// # Errors
@@ -304,6 +347,17 @@ mod tests {
                 .push(format!("attachment {socket} {text}"));
             Ok(())
         }
+        async fn set_heartbeat(
+            &self,
+            socket: String,
+            heartbeat: SocketHeartbeat,
+        ) -> Result<(), PluginError> {
+            self.calls.borrow_mut().push(format!(
+                "heartbeat {socket} {} {:?}",
+                heartbeat.interval_ms, heartbeat.acks
+            ));
+            Ok(())
+        }
         async fn list(&self) -> Result<Vec<SocketInfo>, PluginError> {
             Ok(Vec::new())
         }
@@ -326,6 +380,16 @@ mod tests {
         ws.send_text("40").await.unwrap();
         ws.serialize_attachment(&7_u32).await.unwrap();
         assert_eq!(ws.deserialize_attachment::<u32>().unwrap(), Some(7));
+        let pong = serde_json::json!({ "type": "pong" });
+        ws.set_heartbeat(Some(SocketHeartbeat {
+            frame: SocketFrame::Text(r#"{"type":"ping"}"#.into()),
+            interval_ms: 30_000,
+            acks: vec![json_match(pong.as_object().unwrap())],
+            requests: Vec::new(),
+        }))
+        .await
+        .unwrap();
+        ws.set_heartbeat(None).await.unwrap();
         ws.close(1000, "bye").await.unwrap();
         assert_eq!(
             *sockets.calls.borrow(),
@@ -333,6 +397,8 @@ mod tests {
                 "connect wss://abs.example/socket.io/".to_string(),
                 "send g1_a Text(\"40\")".into(),
                 "attachment g1_a 7".into(),
+                r#"heartbeat g1_a 30000 [Json("{\"type\":\"pong\"}")]"#.into(),
+                "heartbeat g1_a 0 []".into(),
                 "close g1_a 1000 bye".into(),
             ]
         );

@@ -8,29 +8,29 @@ desktop/app--account-menu--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
 desktop/app--account-menu--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
-desktop/app--account-menu-operator--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/app--account-menu-operator--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-desktop/app--account-menu-operator--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/app--account-menu-operator--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
 desktop/app--accounts--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
 desktop/app--accounts--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
-desktop/app--add-branch--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/app--add-branch--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-desktop/app--add-branch--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/app--add-branch--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
 desktop/app--author-page--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
 desktop/app--author-page--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
-desktop/app--book-details--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/app--book-details--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-desktop/app--book-details--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/app--book-details--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-desktop/app--book-details-store-genres--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/app--book-details-store-genres--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-desktop/app--book-details-store-genres--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/app--book-details-store-genres--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
 desktop/app--cancel-recovery--dark.png 98ba8b5dd2b8269cc10f285971cb8010fa37e01a
 
@@ -76,21 +76,29 @@ desktop/app--join-callback--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 desktop/app--join-callback--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
-desktop/app--library--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/app--library--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-desktop/app--library--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/app--library--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-desktop/app--library-narrators--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/app--library-covers-filters--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-desktop/app--library-narrators--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/app--library-covers-filters--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-desktop/app--library-other-libraries--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/app--library-list--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-desktop/app--library-other-libraries--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/app--library-list--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-desktop/app--library-series--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/app--library-narrators--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-desktop/app--library-series--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/app--library-narrators--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
+
+desktop/app--library-other-libraries--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
+
+desktop/app--library-other-libraries--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
+
+desktop/app--library-series--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
+
+desktop/app--library-series--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
 desktop/app--link-callback--dark.png 8ffd6fdf9c048b2aba4d888cba42a4bbcd8ce2da
 
@@ -104,9 +112,9 @@ desktop/app--narrator-page--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
 desktop/app--narrator-page--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
-desktop/app--now-playing--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/app--now-playing--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-desktop/app--now-playing--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/app--now-playing--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
 desktop/app--observability--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
@@ -128,9 +136,9 @@ desktop/app--patron-link-approve--dark.png 8ffd6fdf9c048b2aba4d888cba42a4bbcd8ce
 
 desktop/app--patron-link-approve--light.png 8ffd6fdf9c048b2aba4d888cba42a4bbcd8ce2da
 
-desktop/app--player--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/app--player--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-desktop/app--player--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+desktop/app--player--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
 desktop/app--player-approve--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
@@ -604,6 +612,10 @@ desktop/setup-recoverycopysetupstep--needs-copy--dark.png 8d05420908dfd07e138cb0
 
 desktop/setup-recoverycopysetupstep--needs-copy--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
+desktop/setup-welcomescreen--clerk-or-branch--dark.png 99c7fb7404e419a34a2d7dd6a5db526c80f46d68
+
+desktop/setup-welcomescreen--clerk-or-branch--light.png 99c7fb7404e419a34a2d7dd6a5db526c80f46d68
+
 desktop/website--component--breadcrumbs--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 desktop/website--component--breadcrumbs--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
@@ -704,13 +716,13 @@ phone/app--account-menu--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
 phone/app--account-menu--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
-phone/app--account-menu-operator--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--account-menu-operator--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-phone/app--account-menu-operator--full--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--account-menu-operator--full--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-phone/app--account-menu-operator--full--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--account-menu-operator--full--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-phone/app--account-menu-operator--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--account-menu-operator--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
 phone/app--accounts--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
@@ -720,13 +732,13 @@ phone/app--accounts--full--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
 phone/app--accounts--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
-phone/app--add-branch--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--add-branch--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-phone/app--add-branch--full--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--add-branch--full--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-phone/app--add-branch--full--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--add-branch--full--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-phone/app--add-branch--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--add-branch--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
 phone/app--author-page--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
@@ -736,21 +748,21 @@ phone/app--author-page--full--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
 phone/app--author-page--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
-phone/app--book-details--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--book-details--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-phone/app--book-details--full--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--book-details--full--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-phone/app--book-details--full--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--book-details--full--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-phone/app--book-details--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--book-details--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-phone/app--book-details-store-genres--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--book-details-store-genres--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-phone/app--book-details-store-genres--full--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--book-details-store-genres--full--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-phone/app--book-details-store-genres--full--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--book-details-store-genres--full--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-phone/app--book-details-store-genres--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--book-details-store-genres--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
 phone/app--cancel-recovery--dark.png 98ba8b5dd2b8269cc10f285971cb8010fa37e01a
 
@@ -816,29 +828,49 @@ phone/app--join-callback--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 phone/app--join-callback--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
-phone/app--library--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--library--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-phone/app--library--full--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--library--full--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-phone/app--library--full--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--library--full--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-phone/app--library--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--library--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-phone/app--library-narrators--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--library-covers-filters--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-phone/app--library-narrators--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--library-covers-filters--full--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-phone/app--library-other-libraries--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--library-covers-filters--full--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-phone/app--library-other-libraries--full--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--library-covers-filters--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-phone/app--library-other-libraries--full--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--library-list--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-phone/app--library-other-libraries--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--library-list--full--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-phone/app--library-series--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--library-list--full--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-phone/app--library-series--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--library-list--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
+
+phone/app--library-narrators--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
+
+phone/app--library-narrators--full--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
+
+phone/app--library-narrators--full--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
+
+phone/app--library-narrators--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
+
+phone/app--library-other-libraries--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
+
+phone/app--library-other-libraries--full--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
+
+phone/app--library-other-libraries--full--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
+
+phone/app--library-other-libraries--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
+
+phone/app--library-series--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
+
+phone/app--library-series--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
 phone/app--link-callback--dark.png 8ffd6fdf9c048b2aba4d888cba42a4bbcd8ce2da
 
@@ -862,9 +894,9 @@ phone/app--narrator-page--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
 phone/app--now-playing--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
-phone/app--now-playing--full--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--now-playing--full--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-phone/app--now-playing--full--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--now-playing--full--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
 phone/app--now-playing--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
@@ -904,13 +936,13 @@ phone/app--patron-link-approve--dark.png 8ffd6fdf9c048b2aba4d888cba42a4bbcd8ce2d
 
 phone/app--patron-link-approve--light.png 8ffd6fdf9c048b2aba4d888cba42a4bbcd8ce2da
 
-phone/app--player--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--player--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-phone/app--player--full--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--player--full--dark.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-phone/app--player--full--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--player--full--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
-phone/app--player--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
+phone/app--player--light.png 7f663a982d8247ab9b085fa3c489acf274e52376
 
 phone/app--player-approve--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
@@ -1459,6 +1491,10 @@ phone/settings-modelpicker--switching--light.png 5684cc82b1014a654f90dab8e48896e
 phone/setup-recoverycopysetupstep--needs-copy--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
 
 phone/setup-recoverycopysetupstep--needs-copy--light.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+
+phone/setup-welcomescreen--clerk-or-branch--dark.png 99c7fb7404e419a34a2d7dd6a5db526c80f46d68
+
+phone/setup-welcomescreen--clerk-or-branch--light.png 99c7fb7404e419a34a2d7dd6a5db526c80f46d68
 
 phone/website--component--breadcrumbs--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 

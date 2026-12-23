@@ -13,14 +13,22 @@
 //! - ids are valid, unique, and never reused after a socket ends;
 //! - a frame from the server is answered by the broker exactly when it is
 //!   equal (same kind, same bytes) to a declared heartbeat, with that
-//!   pair's response, so heartbeats never wake the guest; it closes the
-//!   socket with 1009 exactly when it is over `MAX_SOCKET_FRAME_BYTES`;
+//!   pair's response, or to the matcher a guest's heartbeat asks for a beat
+//!   with, with that heartbeat's current frame, so heartbeats never wake the
+//!   guest; one equal to the heartbeat's acknowledgement counts as one even
+//!   when a declared heartbeat answers it, and is otherwise swallowed; it
+//!   closes the socket with 1009 exactly when it is over `MAX_SOCKET_FRAME_BYTES`;
 //!   otherwise it is delivered with the socket's current attachment;
+//! - a heartbeat is accepted exactly on an open WebSocket and sends its
+//!   newest frame when a beat is due, once however late; the socket is
+//!   called lost exactly when a beat is due, the last one had no
+//!   acknowledgement, the acknowledgements it expects did not change since,
+//!   and the broker was reading throughout;
 //! - nothing reaches the guest for a pending or ended socket, and a socket
 //!   is reported closed exactly once, with its last attachment;
 //! - the listing is the open sockets, oldest first, as the model has them.
 //!
-//! Script encoding (each op starts with one byte, taken modulo 8; reads
+//! Script encoding (each op starts with one byte, taken modulo 11; reads
 //! past the end yield zero):
 //!
 //! - `0` reserve: URL choice, pair count (mod 5), each pair as request
@@ -33,15 +41,27 @@
 //! - `4` set attachment: slot, length (u16 LE, mod 4097), fill byte;
 //! - `5` closed: slot, code (u16 LE), reason length byte;
 //! - `6` outbound: slot, frame (kind byte, length byte, bytes);
-//! - `7` close request: slot, code (u16 LE), reason length byte.
+//! - `7` close request: slot, code (u16 LE), reason length byte;
+//! - `8` set heartbeat: slot, interval choice (mod 4: stop, 1 s, 2 s, below
+//!   the floor), draw (u16 LE), frame byte, flag (bit 0 checks
+//!   acknowledgements);
+//! - `9` advance the clock by a u16 LE of milliseconds and take the beat:
+//!   slot, step, flag (odd means the broker is reading);
+//! - `10` the broker missed reading: slot.
+//!
+//! An acknowledgement is the text `ack` and a request the text `ask`; op 3
+//! sends them for kind bytes 254 and 252 with length zero.
 //!
 //! A slot picks one of the ids issued so far, or one never issued.
 
+use std::time::Duration;
+
 use bookclerk_plugin_abi::sockets::{check_socket_id, validate_socket_connect};
 use bookclerk_plugin_abi::{
-    SocketAutoResponse, SocketConnectRequest, SocketFrame, MAX_SOCKETS_PER_INSTANCE,
-    MAX_SOCKET_ATTACHMENT_BYTES, MAX_SOCKET_FRAME_BYTES,
+    SocketAutoResponse, SocketConnectRequest, SocketFrame, SocketFrameMatch, SocketHeartbeat,
+    MAX_SOCKETS_PER_INSTANCE, MAX_SOCKET_ATTACHMENT_BYTES, MAX_SOCKET_FRAME_BYTES,
 };
+use bookclerk_workerd::socket_heartbeat::Beat;
 use bookclerk_workerd::socket_table::{Inbound, SocketTable, CLOSE_TOO_BIG};
 
 /// Largest script worth running; scripts past this are skipped.
@@ -130,6 +150,24 @@ struct Model {
     attachment: Vec<u8>,
     /// Declared heartbeat pairs.
     pairs: Vec<SocketAutoResponse>,
+    /// The heartbeat the broker sends, if any.
+    beat: Option<ModelBeat>,
+}
+
+/// The model's view of a heartbeat, in whole milliseconds.
+#[derive(Debug, Clone)]
+struct ModelBeat {
+    /// Newest frame.
+    frame: SocketFrame,
+    /// Time between beats.
+    interval: u64,
+    /// Whether acknowledgements are checked.
+    checked: bool,
+    /// When the next beat is due.
+    due: u64,
+    /// Whether the last timed beat still waits for its acknowledgement and
+    /// the broker has been reading since.
+    judged: bool,
 }
 
 /// The model and the table under test.
@@ -140,6 +178,8 @@ struct Run {
     live: Vec<Model>,
     /// Every id ever issued, in order.
     issued: Vec<String>,
+    /// The clock, in milliseconds.
+    now: u64,
 }
 
 impl Run {
@@ -194,6 +234,7 @@ impl Run {
                     protocol: None,
                     attachment: request.attachment,
                     pairs: request.auto_responses,
+                    beat: None,
                 });
             }
             Err(_) => assert!(
@@ -246,7 +287,13 @@ impl Run {
         } else {
             script.take(len)
         };
-        let frame = make_frame(kind, bytes);
+        let frame = match (kind, bytes.is_empty()) {
+            (254, true) => SocketFrame::Text("ack".into()),
+            (252, true) => SocketFrame::Text("ask".into()),
+            _ => make_frame(kind, bytes),
+        };
+        let is = |text: &str| frame == SocketFrame::Text(text.into());
+        let (acks, asks) = (is("ack"), is("ask"));
         let frame_len = match &frame {
             SocketFrame::Text(text) => text.len(),
             SocketFrame::Binary(bytes) => bytes.len(),
@@ -257,12 +304,23 @@ impl Run {
                     "too big".to_string()
                 } else if let Some(pair) = model.pairs.iter().find(|p| p.request == frame) {
                     format!("reply {:?}", pair.response)
+                } else if let Some(beat) = model.beat.as_ref().filter(|_| asks) {
+                    format!("reply {:?}", beat.frame)
+                } else if model.beat.as_ref().is_some_and(|b| acks && b.checked) {
+                    "acknowledged".to_string()
                 } else {
                     format!("deliver {:?}", model.attachment)
                 }
             }
             _ => "ignore".to_string(),
         };
+        // An acknowledgement counts whatever else the frame is, a declared
+        // heartbeat included.
+        if acks {
+            if let Some(beat) = self.beat_mut(&id).filter(|beat| beat.checked) {
+                beat.judged = false;
+            }
+        }
         let actual = match self.table.inbound(&id, frame.clone()) {
             Inbound::Reply(reply) => format!("reply {reply:?}"),
             Inbound::Deliver(message) => {
@@ -270,6 +328,7 @@ impl Run {
                 assert_eq!(message.frame, frame, "delivered frame changed");
                 format!("deliver {:?}", message.attachment)
             }
+            Inbound::Acknowledged => "acknowledged".to_string(),
             Inbound::TooBig => "too big".to_string(),
             Inbound::Ignore => "ignore".to_string(),
         };
@@ -352,6 +411,113 @@ impl Run {
         }
     }
 
+    /// The model heartbeat of the open socket `id`.
+    fn beat_mut(&mut self, id: &str) -> Option<&mut ModelBeat> {
+        self.live
+            .iter_mut()
+            .find(|m| m.id == id && !m.pending)?
+            .beat
+            .as_mut()
+    }
+
+    /// Op 8.
+    fn set_heartbeat(&mut self, script: &mut Script<'_>) {
+        let id = self.slot(script.byte());
+        let interval_ms = [0, 1_000, 2_000, 999][usize::from(script.byte()) % 4];
+        let draw = script.u16();
+        let frame = SocketFrame::Text(format!("beat {}", script.byte()));
+        let checked = !script.byte().is_multiple_of(2);
+        let exact = |text: &str| SocketFrameMatch::Exact(SocketFrame::Text(text.into()));
+        let heartbeat = SocketHeartbeat {
+            frame: frame.clone(),
+            interval_ms,
+            acks: if checked {
+                vec![exact("ack")]
+            } else {
+                Vec::new()
+            },
+            requests: vec![exact("ask")],
+        };
+        let ok = self.open(&id) && interval_ms != 999;
+        let now = Duration::from_millis(self.now);
+        assert_eq!(
+            self.table
+                .set_heartbeat(&id, heartbeat, now, u32::from(draw))
+                .is_ok(),
+            ok,
+            "set_heartbeat {id:?} every {interval_ms}"
+        );
+        if !ok {
+            return;
+        }
+        let interval = u64::from(interval_ms);
+        let started = self.now;
+        let Some(model) = self.live.iter_mut().find(|m| m.id == id) else {
+            return;
+        };
+        match &mut model.beat {
+            _ if interval == 0 => model.beat = None,
+            Some(beat) if beat.interval == interval => {
+                beat.frame = frame;
+                // The beat already sent went out under the old matchers.
+                beat.judged &= beat.checked == checked;
+                beat.checked = checked;
+            }
+            other => {
+                *other = Some(ModelBeat {
+                    frame,
+                    interval,
+                    checked,
+                    due: started + u64::from(draw) % interval,
+                    judged: false,
+                });
+            }
+        }
+    }
+
+    /// Op 9.
+    fn advance(&mut self, script: &mut Script<'_>) {
+        let id = self.slot(script.byte());
+        self.now += u64::from(script.u16());
+        let reading = !script.byte().is_multiple_of(2);
+        let now = self.now;
+        let actual = self.table.beat(&id, Duration::from_millis(now), reading);
+        let expected = match self.beat_mut(&id) {
+            Some(beat) if now >= beat.due => {
+                if beat.checked && beat.judged && reading {
+                    Beat::Lost
+                } else {
+                    beat.judged = reading;
+                    // The cadence holds unless a whole interval was missed.
+                    let late = now - beat.due;
+                    beat.due = if late < beat.interval {
+                        beat.due + beat.interval
+                    } else {
+                        now + beat.interval
+                    };
+                    Beat::Send(beat.frame.clone())
+                }
+            }
+            _ => Beat::Wait,
+        };
+        assert_eq!(actual, expected, "beat on {id:?} at {now}");
+        if actual == Beat::Lost {
+            // The broker drops the connection and reports it.
+            let event = self.table.closed(&id, 1006, "heartbeat", false);
+            assert!(event.is_some_and(|e| e.code == 1006 && !e.clean));
+            self.live.retain(|m| m.id != id);
+        }
+    }
+
+    /// Op 10.
+    fn missed_reading(&mut self, script: &mut Script<'_>) {
+        let id = self.slot(script.byte());
+        self.table.missed_reading(&id);
+        if let Some(beat) = self.beat_mut(&id) {
+            beat.judged = false;
+        }
+    }
+
     /// Checks the table against the model after every op.
     fn check_state(&self) {
         assert!(self.table.len() <= MAX_SOCKETS_PER_INSTANCE as usize);
@@ -369,6 +535,15 @@ impl Run {
             .map(|m| (m.id.clone(), m.protocol.clone(), m.attachment.clone()))
             .collect();
         assert_eq!(listed, expected, "listing");
+        for model in &self.live {
+            let due = model.beat.as_ref().filter(|_| !model.pending);
+            assert_eq!(
+                self.table.next_beat(&model.id),
+                due.map(|b| Duration::from_millis(b.due)),
+                "next beat of {:?}",
+                model.id
+            );
+        }
     }
 }
 
@@ -386,12 +561,13 @@ pub fn check(data: &[u8]) {
         table: SocketTable::new("s-"),
         live: Vec::new(),
         issued: Vec::new(),
+        now: 0,
     };
     for _ in 0..MAX_OPS {
         if script.done() {
             break;
         }
-        match script.byte() % 8 {
+        match script.byte() % 11 {
             0 => run.reserve(&mut script),
             1 => run.establish(&mut script),
             2 => run.abandon(&mut script),
@@ -399,7 +575,10 @@ pub fn check(data: &[u8]) {
             4 => run.set_attachment(&mut script),
             5 => run.closed(&mut script),
             6 => run.outbound(&mut script),
-            _ => run.close_request(&mut script),
+            7 => run.close_request(&mut script),
+            8 => run.set_heartbeat(&mut script),
+            9 => run.advance(&mut script),
+            _ => run.missed_reading(&mut script),
         }
         run.check_state();
     }

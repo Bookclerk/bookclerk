@@ -64223,8 +64223,8 @@
         "tags": [
           "Webhooks"
         ],
-        "summary": "Stores one inbound webhook request for a plugin instance.",
-        "description": "The token is the credential; a row with a signing rule also needs a\nvalid signature. The reply body never says more than the status.",
+        "summary": "Takes one inbound webhook request for a plugin instance.",
+        "description": "The token is the credential; a row with a signing rule also needs a\nvalid signature. The request is stored for the plugin, or, for a row\nwith `respond = true`, answered by the plugin itself. A refusal's body\nnever says more than its status.",
         "operationId": "post_hook",
         "parameters": [
           {
@@ -64258,6 +64258,16 @@
           "required": true
         },
         "responses": {
+          "200": {
+            "description": "The plugin's own answer, for a row with `respond = true`. The plugin picks any status from 200 to 299 or 400 to 599; its body is JSON, plain text or XML.",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/BinaryBody"
+                }
+              }
+            }
+          },
           "204": {
             "description": "Stored; the plugin reads it on its next pull."
           },
@@ -64277,7 +64287,7 @@
             }
           },
           "401": {
-            "description": "The signature is missing or does not match.",
+            "description": "The signature is missing or does not match, or its timestamp is stale.",
             "content": {
               "application/json": {
                 "schema": {
@@ -64337,7 +64347,7 @@
             }
           },
           "503": {
-            "description": "The webhook cannot take requests now: webhooks are off, the signing secret is not set, this node does not run the instance, the library is unavailable, or the instance already holds its cap of waiting requests. Retry later.",
+            "description": "The webhook cannot take requests now: webhooks are off, the signing key is not set, this node does not run the instance, the library is unavailable, the instance already holds its cap of waiting requests, or the plugin that should answer failed. Retry later.",
             "content": {
               "application/json": {
                 "schema": {
@@ -64347,6 +64357,21 @@
                   "error": "service_unavailable",
                   "message": "The Bookclerk daemon is not ready to handle this request.",
                   "status": 503
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The plugin did not answer within the row's `response_timeout_ms`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "gateway_timeout",
+                  "message": "The upstream request timed out.",
+                  "status": 504
                 }
               }
             }
@@ -81921,6 +81946,17 @@
               null
             ],
             "nullable": true
+          },
+          "store_search_layout": {
+            "description": "Replacement store search layout when set.",
+            "type": "string",
+            "enum": [
+              "covers",
+              "list",
+              "prices",
+              null
+            ],
+            "nullable": true
           }
         }
       },
@@ -86785,7 +86821,8 @@
           "discover_excluded_sources",
           "theme",
           "taste_chart",
-          "library_layout"
+          "library_layout",
+          "store_search_layout"
         ],
         "properties": {
           "default_view": {
@@ -86850,6 +86887,14 @@
               }
             ],
             "description": "How the Library shows its titles."
+          },
+          "store_search_layout": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StoreSearchLayout"
+              }
+            ],
+            "description": "How store search shows its results."
           }
         }
       },
@@ -92374,6 +92419,15 @@
             ]
           }
         }
+      },
+      "StoreSearchLayout": {
+        "type": "string",
+        "description": "How a person's store search shows its results.",
+        "enum": [
+          "covers",
+          "list",
+          "prices"
+        ]
       },
       "StoreTextJson": {
         "type": "object",

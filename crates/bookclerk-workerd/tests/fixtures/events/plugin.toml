@@ -57,3 +57,18 @@ schema_versions = [1]
 
 [[events.producers]]
 type = "fixture_pinged"
+
+[[settings]]
+key = "sender_public_key"
+type = "string"
+
+[[webhooks]]
+name = "commands"
+respond = true
+headers = ["x-id"]
+
+[webhooks.signature]
+scheme = "ed25519"
+header = "x-signature"
+timestamp_header = "x-timestamp"
+public_key_setting = "sender_public_key"

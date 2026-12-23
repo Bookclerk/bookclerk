@@ -9,12 +9,20 @@ use zbus::connection::Builder;
 use zbus::OwnedObjectPath;
 
 use super::*;
+use crate::menu::{Entry, TrayAction};
 
 /// An icon as a panel reads it: width, height and ARGB bytes.
 type Pixmap = (i32, i32, Vec<u8>);
 
 /// A menu node as a panel reads it.
 type ReadNode = (i32, HashMap<String, OwnedVariant>, Vec<OwnedVariant>);
+
+/// What `ItemsPropertiesUpdated` carries: the entries with new values, and
+/// the ones with properties back at their default.
+type Updated = (
+    Vec<(i32, HashMap<String, OwnedVariant>)>,
+    Vec<(i32, Vec<String>)>,
+);
 
 /// A stand-in for the panel's watcher.
 struct FakeWatcher {
@@ -38,14 +46,21 @@ impl FakeWatcher {
     }
 }
 
+/// The bus's own name for the panel's connection.
+const PANEL: &str = ":1.1";
+
 /// A stand-in for the bus itself.
 struct FakeBus;
 
 #[zbus::interface(name = "org.freedesktop.DBus")]
 impl FakeBus {
-    /// The bus is the only owner anyone asks for, and it owns its own name.
+    /// The bus owns its own name, and the panel ([`PANEL`]) the watcher's.
     fn get_name_owner(&self, name: &str) -> String {
-        name.to_string()
+        if name == WATCHER {
+            PANEL.to_string()
+        } else {
+            name.to_string()
+        }
     }
 }
 
@@ -86,14 +101,27 @@ pub(crate) async fn panel(
     (panel, registered)
 }
 
+/// How the daemon's icon looks.
+fn look() -> Look<TrayAction> {
+    Look {
+        id: "bookclerk",
+        icon: crate::icon::tray_icon(),
+        description: "",
+        activate: TrayAction::Open,
+    }
+}
+
 /// Serves the tray at one end of a socket pair and a panel at the other.
 async fn connect(has_host: bool) -> Pair {
     let (ours, theirs) = UnixStream::pair().unwrap();
     let (actions, clicks) = mpsc::channel();
     let tray = serve(
         Builder::unix_stream(ours).p2p(),
-        crate::icon::tray_icon(),
-        actions,
+        look(),
+        menu::daemon_menu(),
+        Arc::new(move |action| {
+            let _ = actions.send(action);
+        }),
     );
     let (tray, (panel, registered)) = tokio::join!(tray, panel(theirs, has_host));
     Pair {
@@ -367,52 +395,158 @@ async fn ids_that_name_nothing_are_refused() {
 
 #[tokio::test]
 async fn the_item_registers_with_a_panel_that_shows_it() {
-    let pair = connect(true).await;
-    register(&pair.tray, "org.kde.StatusNotifierItem-1-1")
+    for has_host in [true, false] {
+        let pair = connect(has_host).await;
+        let shown = register(&pair.tray, "org.kde.StatusNotifierItem-1-1")
+            .await
+            .unwrap();
+        assert_eq!(shown, has_host);
+        assert_eq!(
+            *pair.registered.lock().unwrap(),
+            ["org.kde.StatusNotifierItem-1-1"]
+        );
+    }
+}
+
+/// Waits until `done`, and fails with `what` when that takes too long.
+async fn until(what: &str, done: impl Fn() -> bool) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !done() {
+        assert!(tokio::time::Instant::now() < deadline, "{what}");
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+}
+
+/// Sends the signal that the watcher's name went from `old` to `new`.
+async fn owner_changed(panel: &zbus::Connection, old: &str, new: &str) {
+    let change = zbus::Message::signal(
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "NameOwnerChanged",
+    )
+    .sender("org.freedesktop.DBus")
+    .build(&(WATCHER, old, new))
+    .unwrap();
+    panel.send(&change).await.unwrap();
+}
+
+/// Changes whether anything shows the watcher's items, and sends its
+/// `signal` that says so.
+async fn host_changed(panel: &zbus::Connection, has_host: bool, signal: &str) {
+    panel
+        .object_server()
+        .interface::<_, FakeWatcher>("/StatusNotifierWatcher")
         .await
+        .unwrap()
+        .get_mut()
+        .await
+        .has_host = has_host;
+    let change = zbus::Message::signal("/StatusNotifierWatcher", WATCHER, signal)
+        .sender(PANEL)
+        .build(&())
         .unwrap();
-    assert_eq!(
-        *pair.registered.lock().unwrap(),
-        ["org.kde.StatusNotifierItem-1-1"]
+    panel.send(&change).await.unwrap();
+}
+
+/// The desktop app's tray at one end of a socket pair and a panel at the
+/// other: an item with a check mark for `true` and a button for `false`.
+async fn marked_item(
+    has_host: bool,
+) -> (
+    PanelItem<bool>,
+    zbus::Connection,
+    Arc<Mutex<Vec<String>>>,
+    Receiver<bool>,
+) {
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let (actions, clicks) = mpsc::channel();
+    let menu = menu::Menu::new(vec![
+        Entry::Button {
+            label: "Open",
+            icon_name: "",
+            action: false,
+        },
+        Entry::Check {
+            label: "Marked",
+            checked: false,
+            action: true,
+        },
+    ]);
+    let look = Look {
+        id: "marked",
+        icon: crate::icon::tray_icon(),
+        description: "",
+        activate: false,
+    };
+    let on_click = Arc::new(move |action| {
+        let _ = actions.send(action);
+    });
+    let builder = Builder::unix_stream(ours).p2p();
+    let (item, (panel, registered)) = tokio::join!(
+        PanelItem::on(builder, look, menu, on_click),
+        panel(theirs, has_host)
     );
-    let pair = connect(false).await;
-    let err = register(&pair.tray, "org.kde.StatusNotifierItem-1-1")
-        .await
-        .unwrap_err();
-    assert!(err.to_string().contains("nothing on this desktop"));
+    (item.unwrap(), panel, registered, clicks)
 }
 
 #[tokio::test]
 async fn a_new_panel_gets_the_item_again() {
-    let name = "org.kde.StatusNotifierItem-1-1";
-    let pair = connect(true).await;
-    let changes = watcher_changes(&pair.tray).await.unwrap();
-    register(&pair.tray, name).await.unwrap();
-    // The panel restarts before anything follows the changes: the bus says
-    // that its name goes away and comes back.
-    for (old, new) in [(":1.1", ""), ("", ":1.2")] {
-        let change = zbus::Message::signal(
-            "/org/freedesktop/DBus",
-            "org.freedesktop.DBus",
-            "NameOwnerChanged",
-        )
-        .sender("org.freedesktop.DBus")
-        .build(&(WATCHER, old, new))
+    let (item, panel, registered, _clicks) = marked_item(true).await;
+    assert!(item.is_shown());
+    owner_changed(&panel, ":1.1", "").await;
+    until("still shown without a panel", || !item.is_shown()).await;
+    owner_changed(&panel, "", ":1.2").await;
+    until("never shown again", || item.is_shown()).await;
+    assert_eq!(*registered.lock().unwrap(), [item_name(), item_name()]);
+    item.remove().await.unwrap();
+    // Nothing answers for the item any more.
+    tokio::time::timeout(std::time::Duration::from_secs(20), panel.closed())
+        .await
         .unwrap();
-        pair.panel.send(&change).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_item_waits_for_something_to_show_it() {
+    let (item, panel, registered, _clicks) = marked_item(false).await;
+    assert!(!item.is_shown());
+    // The part of the desktop that shows icons starts after the watcher.
+    host_changed(&panel, true, "StatusNotifierHostRegistered").await;
+    until("never shown", || item.is_shown()).await;
+    host_changed(&panel, false, "StatusNotifierHostUnregistered").await;
+    until("still shown", || !item.is_shown()).await;
+    // The watcher kept the item all along.
+    assert_eq!(*registered.lock().unwrap(), [item_name()]);
+}
+
+#[tokio::test]
+async fn a_check_mark_changes_only_when_the_app_says_so() {
+    let (item, panel, _registered, clicks) = marked_item(true).await;
+    let menu = proxy(&panel, MENU_PATH, "com.canonical.dbusmenu").await;
+    let state = || async {
+        let state: OwnedVariant = menu
+            .call("GetProperty", &(2, "toggle-state"))
+            .await
+            .unwrap();
+        i32::try_from(state).unwrap()
+    };
+    let mut updates = menu.receive_signal("ItemsPropertiesUpdated").await.unwrap();
+    menu.call::<_, _, ()>("Event", &(2, "clicked", Variant::from(0_i32), 0_u32))
+        .await
+        .unwrap();
+    assert!(clicks.recv().unwrap());
+    assert_eq!(state().await, 0);
+    for on in [true, true, false] {
+        item.set_checked(true, on).await.unwrap();
+        let update = updates.next().await.unwrap();
+        let (changed, removed): Updated = update.body().deserialize().unwrap();
+        assert!(removed.is_empty());
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0].0, 2);
+        let told = i32::try_from(changed[0].1["toggle-state"].clone()).unwrap();
+        assert_eq!(told, i32::from(on));
+        assert_eq!(state().await, i32::from(on));
     }
-    let tray = pair.tray.clone();
-    let follow = tokio::spawn(async move { follow_watcher(&tray, name, changes).await });
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
-    while pair.registered.lock().unwrap().len() < 2 {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "never registered again"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    }
-    // The connection's end ends the watch.
-    pair.panel.close().await.unwrap();
-    follow.await.unwrap();
-    assert_eq!(*pair.registered.lock().unwrap(), [name, name]);
+    // A line without a mark has none to set.
+    item.set_checked(false, true).await.unwrap();
+    assert_eq!(state().await, 0);
 }
