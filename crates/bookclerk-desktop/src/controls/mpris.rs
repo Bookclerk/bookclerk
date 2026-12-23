@@ -320,7 +320,7 @@ impl PlayerInterface for Player {
     }
 
     async fn set_loop_status(&self, _loop_status: LoopStatus) -> zbus::Result<()> {
-        Ok(())
+        Err(fdo::Error::NotSupported("books do not repeat".into()).into())
     }
 
     async fn rate(&self) -> fdo::Result<PlaybackRate> {
@@ -328,6 +328,8 @@ impl PlayerInterface for Player {
     }
 
     async fn set_rate(&self, _rate: PlaybackRate) -> zbus::Result<()> {
+        // The minimum and maximum say that 1.0 is the only rate, and the
+        // specification lets a player ignore any other.
         Ok(())
     }
 
@@ -336,7 +338,7 @@ impl PlayerInterface for Player {
     }
 
     async fn set_shuffle(&self, _shuffle: bool) -> zbus::Result<()> {
-        Ok(())
+        Err(fdo::Error::NotSupported("books play in order".into()).into())
     }
 
     async fn metadata(&self) -> fdo::Result<Metadata> {
@@ -348,7 +350,7 @@ impl PlayerInterface for Player {
     }
 
     async fn set_volume(&self, _volume: Volume) -> zbus::Result<()> {
-        Ok(())
+        Err(fdo::Error::NotSupported("the volume is set in the window".into()).into())
     }
 
     async fn position(&self) -> fdo::Result<Time> {
@@ -455,6 +457,22 @@ mod tests {
                 Button::SeekBy(Direction::Forward, Duration::from_secs(30)),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn settings_the_app_does_not_take_are_refused() {
+        let (player, heard) = player();
+        for refused in [
+            player.set_volume(0.0).await,
+            player.set_shuffle(true).await,
+            player.set_loop_status(LoopStatus::Track).await,
+        ] {
+            assert!(matches!(
+                refused,
+                Err(zbus::Error::FDO(err)) if matches!(*err, fdo::Error::NotSupported(_))
+            ));
+        }
+        assert!(heard.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

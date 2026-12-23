@@ -384,33 +384,35 @@ async fn the_item_registers_with_a_panel_that_shows_it() {
 
 #[tokio::test]
 async fn a_new_panel_gets_the_item_again() {
+    let name = "org.kde.StatusNotifierItem-1-1";
     let pair = connect(true).await;
-    let tray = pair.tray.clone();
-    let follow =
-        tokio::spawn(async move { follow_watcher(&tray, "org.kde.StatusNotifierItem-1-1").await });
-    // What the bus says when the panel's name goes away and comes back. The
-    // tray may not listen yet, so it is said until the tray registers.
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
-    while pair.registered.lock().unwrap().is_empty() {
-        assert!(tokio::time::Instant::now() < deadline, "never registered");
-        for (old, new) in [(":1.1", ""), ("", ":1.2")] {
-            let change = zbus::Message::signal(
-                "/org/freedesktop/DBus",
-                "org.freedesktop.DBus",
-                "NameOwnerChanged",
-            )
-            .sender("org.freedesktop.DBus")
-            .build(&(WATCHER, old, new))
-            .unwrap();
-            pair.panel.send(&change).await.unwrap();
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let changes = watcher_changes(&pair.tray).await.unwrap();
+    register(&pair.tray, name).await.unwrap();
+    // The panel restarts before anything follows the changes: the bus says
+    // that its name goes away and comes back.
+    for (old, new) in [(":1.1", ""), ("", ":1.2")] {
+        let change = zbus::Message::signal(
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "NameOwnerChanged",
+        )
+        .sender("org.freedesktop.DBus")
+        .build(&(WATCHER, old, new))
+        .unwrap();
+        pair.panel.send(&change).await.unwrap();
     }
-    assert_eq!(
-        pair.registered.lock().unwrap()[0],
-        "org.kde.StatusNotifierItem-1-1"
-    );
+    let tray = pair.tray.clone();
+    let follow = tokio::spawn(async move { follow_watcher(&tray, name, changes).await });
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    while pair.registered.lock().unwrap().len() < 2 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "never registered again"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
     // The connection's end ends the watch.
     pair.panel.close().await.unwrap();
-    follow.await.unwrap().unwrap();
+    follow.await.unwrap();
+    assert_eq!(*pair.registered.lock().unwrap(), [name, name]);
 }

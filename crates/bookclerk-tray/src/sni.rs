@@ -455,18 +455,31 @@ pub async fn register(conn: &zbus::Connection, name: &str) -> anyhow::Result<()>
     Ok(())
 }
 
-/// Registers the item served as `name` again each time a new panel takes
-/// the watcher's name, so that the icon survives a panel restart. Runs
-/// until the connection ends.
+/// Subscribes to changes of the watcher's owner. Subscribe before the first
+/// [`register`], so that a panel that restarts right after it is noticed.
+///
+/// # Returns
+///
+/// The changes from now on, for [`follow_watcher`].
 ///
 /// # Errors
 ///
 /// When the bus cannot be watched.
-pub async fn follow_watcher(conn: &zbus::Connection, name: &str) -> zbus::Result<()> {
-    let bus = fdo::DBusProxy::new(conn).await?;
-    let mut changes = bus
+pub async fn watcher_changes(conn: &zbus::Connection) -> zbus::Result<fdo::NameOwnerChangedStream> {
+    fdo::DBusProxy::new(conn)
+        .await?
         .receive_name_owner_changed_with_args(&[(0, WATCHER)])
-        .await?;
+        .await
+}
+
+/// Registers the item served as `name` again each time `changes` has a new
+/// panel take the watcher's name, so that the icon survives a panel restart.
+/// Runs until the connection ends.
+pub async fn follow_watcher(
+    conn: &zbus::Connection,
+    name: &str,
+    mut changes: fdo::NameOwnerChangedStream,
+) {
     while let Some(change) = changes.next().await {
         let has_owner = change.args().is_ok_and(|args| args.new_owner.is_some());
         if has_owner {
@@ -480,7 +493,6 @@ pub async fn follow_watcher(conn: &zbus::Connection, name: &str) -> zbus::Result
             .await;
         }
     }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -46,18 +46,22 @@ impl BookclerkTray {
             .build()?;
         let (actions, clicks) = mpsc::channel();
         let name = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
-        let conn = runtime.block_on(async {
+        let (conn, changes) = runtime.block_on(async {
             let conn = sni::serve(builder, icon::tray_icon(), actions).await?;
             conn.request_name(name.as_str()).await?;
+            let changes = sni::watcher_changes(&conn).await;
             sni::register(&conn, &name).await?;
-            anyhow::Ok(conn)
+            anyhow::Ok((conn, changes))
         })?;
         let entered = runtime.enter();
         bookclerk_config::task::spawn_service(sni::WATCH_SERVICE, async move {
-            if let Err(err) = sni::follow_watcher(&conn, &name).await {
-                tracing::debug!(%err, "the tray does not follow panel restarts");
-                // Keep serving the icon the panel has.
-                std::future::pending::<()>().await;
+            match changes {
+                Ok(changes) => sni::follow_watcher(&conn, &name, changes).await,
+                Err(err) => {
+                    tracing::debug!(%err, "the tray does not follow panel restarts");
+                    // Keep serving the icon the panel has.
+                    std::future::pending::<()>().await;
+                }
             }
         });
         drop(entered);
