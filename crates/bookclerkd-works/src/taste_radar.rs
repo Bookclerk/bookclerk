@@ -122,6 +122,7 @@ pub(crate) struct RadarExample {
     /// Whether the library holds the work where the caller may see it, so
     /// its details can be opened; a wish for a book the library does not
     /// have is not.
+    #[schema(example = true)]
     held: bool,
     /// Why the work is part of the caller's taste. `household` alone
     /// marks a work that is the library's and not the caller's own.

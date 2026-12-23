@@ -86140,7 +86140,8 @@
           },
           "held": {
             "type": "boolean",
-            "description": "Whether the library holds the work where the caller may see it, so\nits details can be opened; a wish for a book the library does not\nhave is not."
+            "description": "Whether the library holds the work where the caller may see it, so\nits details can be opened; a wish for a book the library does not\nhave is not.",
+            "example": true
           },
           "evidence": {
             "type": "array",
