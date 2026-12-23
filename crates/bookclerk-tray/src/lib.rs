@@ -22,6 +22,7 @@ mod linux_tray;
 mod native_tray;
 
 pub use client::{SharedTrayConfig, TrayConfig};
+pub use icon::{icon_rgba, IconRgba};
 
 /// Run the tray on the current thread until the user chooses Quit tray.
 ///

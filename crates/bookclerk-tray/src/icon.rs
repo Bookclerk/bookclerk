@@ -36,6 +36,28 @@ pub fn tray_icon_rgba() -> anyhow::Result<tray_icon::Icon> {
         .map_err(|err| anyhow::anyhow!("tray icon: {err}"))
 }
 
+/// The packaged tray icon as tightly packed RGBA pixels.
+#[derive(Debug, Clone)]
+pub struct IconRgba {
+    /// Pixels per row.
+    pub width: u32,
+    /// Number of rows.
+    pub height: u32,
+    /// Four bytes a pixel, row by row from the top left.
+    pub pixels: Vec<u8>,
+}
+
+/// Decodes the packaged tray icon, for a shell that shows a tray of its own.
+#[must_use]
+pub fn icon_rgba() -> IconRgba {
+    let (width, height, pixels) = decode_png_rgba(include_bytes!("../tray-icon.png"));
+    IconRgba {
+        width,
+        height,
+        pixels,
+    }
+}
+
 /// Decodes a packaged PNG into width, height, and tightly packed RGBA pixels.
 fn decode_png_rgba(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
     let decoder = png::Decoder::new(std::io::Cursor::new(bytes));

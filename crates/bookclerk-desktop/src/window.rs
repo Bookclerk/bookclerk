@@ -4,15 +4,23 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use bookclerkd::embedded::{
-    live_refusal, EmbeddedHost, EmbeddedOptions, LiveRefusal, Navigation, MAIN_WINDOW_LABEL,
+    live_refusal, restart_is_requested, restart_requested, EmbeddedHost, EmbeddedOptions,
+    LiveRefusal, Navigation, MAIN_WINDOW_LABEL,
 };
 use tauri::ipc::Channel;
-use tauri::{Manager as _, RunEvent, State, Url, Webview, WebviewUrl, WebviewWindowBuilder};
+use tauri::{
+    AppHandle, Manager as _, RunEvent, State, Url, Webview, WebviewUrl, WebviewWindowBuilder,
+    WindowEvent,
+};
 use tauri_plugin_dialog::{DialogExt as _, FilePath};
 use tokio::runtime::{Handle, Runtime};
 use tokio::task::AbortHandle;
 
 use crate::alert::Alert;
+use crate::background::{
+    ask_on_close, hide_window, keep_in_step, show_window, starts_in_background, Background, OnClose,
+};
+use crate::login::{LoginStart, BACKGROUND_ARG};
 use crate::player::{NativePlayer, PlayerCommand};
 
 /// The custom scheme the web app is served on.
@@ -241,13 +249,23 @@ async fn pick_host_path(webview: Webview, kind: HostPathKind) -> Result<Option<S
         .map_err(|_| "the chosen path is not valid UTF-8".into())
 }
 
-/// Starts the host, opens the window and runs until it closes.
+/// The environment variables that point a run at other files or another
+/// configuration than the installed app's.
+const ELSEWHERE: [&str; 2] = ["BOOKCLERK_FILES_DIR", "BOOKCLERK_CONFIG"];
+
+/// Starts the host, opens the window and runs until the app ends: when the
+/// window closes, or for a branch when the person quits from the tray.
+///
+/// With `--background` the window stays hidden. Another start on the same
+/// files hands over to the app already running and exits.
 ///
 /// # Errors
 ///
 /// Returns an error when the Tokio runtime cannot be built, the host does
 /// not start (see [`EmbeddedHost::start`]), or Tauri cannot build the app.
 pub fn run() -> anyhow::Result<()> {
+    let in_background =
+        starts_in_background(std::env::args_os().map(|arg| arg.to_string_lossy().into_owned()));
     // The host's jobs run on these workers; give them the daemon's stack,
     // which an unoptimized build's acquire job needs.
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -255,25 +273,29 @@ pub fn run() -> anyhow::Result<()> {
         .thread_name("bookclerk-host")
         .thread_stack_size(bookclerkd::DAEMON_STACK_BYTES)
         .build()?;
-    let host = Arc::new(on_worker(
-        &runtime,
-        EmbeddedHost::start(EmbeddedOptions::default(), LOG_IDENTIFIER),
-    )?);
-    let start = Url::parse(&format!("{APP_ORIGIN}/"))?;
+    let own_files = ELSEWHERE
+        .iter()
+        .all(|name| std::env::var_os(name).is_none());
 
-    let scheme_host = host.clone();
-    let navigation_host = host.clone();
     let spawner = runtime.handle().clone();
-    let player_host = host.clone();
-    let player_runtime = runtime.handle().clone();
-    let live_feed = LiveFeed {
-        host: host.clone(),
-        runtime: runtime.handle().clone(),
-        current: Mutex::new(None),
-    };
-    let app = tauri::Builder::default()
-        .manage(live_feed)
+    let mut builder = tauri::Builder::default();
+    if own_files {
+        // First of the plugins, so a second start ends in `build`, before
+        // it opens the files the running app has open.
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if !starts_in_background(args) {
+                show_window(app);
+            }
+        }));
+    }
+    let app = builder
         .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            // Called from Rust only: no capability lets the page call it.
+            tauri_plugin_autostart::Builder::new()
+                .arg(BACKGROUND_ARG)
+                .build(),
+        )
         .invoke_handler(tauri::generate_handler![
             live,
             notify,
@@ -281,46 +303,136 @@ pub fn run() -> anyhow::Result<()> {
             player,
             player_events
         ])
-        .register_asynchronous_uri_scheme_protocol(SCHEME, move |_ctx, request, responder| {
-            let host = scheme_host.clone();
+        .register_asynchronous_uri_scheme_protocol(SCHEME, move |ctx, request, responder| {
+            let host = Arc::clone(&ctx.app_handle().state::<Arc<EmbeddedHost>>());
             spawner.spawn(async move {
                 responder.respond(host.handle(request).await);
             });
         })
-        .setup(move |app| {
-            let handle = app.handle().clone();
-            app.manage(NativePlayer::new(
-                player_host,
-                player_runtime,
-                handle.clone(),
-            ));
-            WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::CustomProtocol(start))
-                .title("Bookclerk")
-                .inner_size(1280.0, 820.0)
-                .min_inner_size(480.0, 360.0)
-                .on_navigation(move |url| match navigation_host.navigation(url.as_str()) {
-                    Navigation::App | Navigation::SignIn => true,
-                    Navigation::SignInReturn(path_and_query) => {
-                        return_to_app(&handle, &path_and_query);
-                        false
-                    }
-                    Navigation::Refuse => {
-                        tracing::info!(url = %url, "window refused to navigate away from the app");
-                        false
-                    }
-                })
-                .build()?;
-            Ok(())
-        })
+        .setup(move |app| Ok(open_window(app.handle(), !in_background)?))
         .build(tauri::generate_context!())?;
 
-    app.run(move |_app, event| {
-        if let RunEvent::Exit = event {
+    // The window opens in `setup`, once `run` starts the event loop, so
+    // everything it needs is managed by then.
+    let host = Arc::new(on_worker(
+        &runtime,
+        EmbeddedHost::start(EmbeddedOptions::default(), LOG_IDENTIFIER),
+    )?);
+    app.manage(Arc::clone(&host));
+    app.manage(LiveFeed {
+        host: Arc::clone(&host),
+        runtime: runtime.handle().clone(),
+        current: Mutex::new(None),
+    });
+    app.manage(NativePlayer::new(
+        Arc::clone(&host),
+        runtime.handle().clone(),
+        app.handle().clone(),
+    ));
+    // A development build's path is no program to start with the computer.
+    let login = if own_files && !cfg!(debug_assertions) {
+        let host = Arc::clone(&host);
+        let files_dir = on_worker(&runtime, async move { host.files_dir().await });
+        Some(LoginStart::new(&files_dir))
+    } else {
+        None
+    };
+    app.manage(Background::new(login));
+    {
+        let _runtime = runtime.enter();
+        bookclerk_config::task::spawn_service(
+            "desktop.background",
+            keep_in_step(app.handle().clone(), host.branch(), in_background),
+        );
+        bookclerk_config::task::spawn_service(
+            "desktop.restart",
+            end_for_restart(app.handle().clone()),
+        );
+    }
+
+    app.run(move |app, event| match event {
+        RunEvent::WindowEvent {
+            event: WindowEvent::CloseRequested { api, .. },
+            ..
+        } => match app.state::<Background>().on_close() {
+            OnClose::Quit => {}
+            OnClose::Hide => {
+                api.prevent_close();
+                hide_window(app);
+            }
+            OnClose::Ask => {
+                api.prevent_close();
+                ask_on_close(app);
+            }
+        },
+        // The Dock icon of an app whose window is hidden.
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => show_window(app),
+        RunEvent::Exit => {
             let host = Arc::clone(&host);
             on_worker(&runtime, async move { host.shutdown().await });
+            if restart_is_requested() {
+                start_again(app);
+            }
         }
+        _ => {}
     });
     Ok(())
+}
+
+/// Opens the app's window.
+///
+/// # Arguments
+///
+/// * `app` - The running app, which manages the host.
+/// * `visible` - Whether to show it; a hidden one loads the page all the
+///   same, whose inbox alerts then work from the tray.
+///
+/// # Errors
+///
+/// Returns an error when the window cannot be built.
+fn open_window(app: &AppHandle, visible: bool) -> anyhow::Result<()> {
+    let start = Url::parse(&format!("{APP_ORIGIN}/"))?;
+    let host = Arc::clone(&app.state::<Arc<EmbeddedHost>>());
+    let handle = app.clone();
+    WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::CustomProtocol(start))
+        .title("Bookclerk")
+        .inner_size(1280.0, 820.0)
+        .min_inner_size(480.0, 360.0)
+        .visible(visible)
+        .on_navigation(move |url| match host.navigation(url.as_str()) {
+            Navigation::App | Navigation::SignIn => true,
+            Navigation::SignInReturn(path_and_query) => {
+                return_to_app(&handle, &path_and_query);
+                false
+            }
+            Navigation::Refuse => {
+                tracing::info!(url = %url, "window refused to navigate away from the app");
+                false
+            }
+        })
+        .build()?;
+    Ok(())
+}
+
+/// Ends the app once the host asks to start again on new bootstrap files
+/// (it joined a library as a shared branch); [`start_again`] follows.
+async fn end_for_restart(app: AppHandle) {
+    restart_requested().await;
+    app.exit(0);
+}
+
+/// Starts this app again as its host stops, with its window in view: the
+/// person was just using it to join a library.
+fn start_again(app: &AppHandle) {
+    // The new process must not take this one for the running app.
+    tauri_plugin_single_instance::destroy(app);
+    let started = tauri::process::current_binary(&app.env())
+        .and_then(|binary| std::process::Command::new(binary).spawn());
+    match started {
+        Ok(_) => tracing::info!("starting again on the library's files"),
+        Err(err) => tracing::error!(error = %err, "could not start again; open the app again"),
+    }
 }
 
 /// Runs `work` on one of `runtime`'s worker threads, in the caller's span,

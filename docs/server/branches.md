@@ -49,6 +49,12 @@ opens a welcome screen for its operator with two choices:
   The install keeps its own operator, its own database and its own
   consent screen, and needs no local users first.
 
+The desktop app asks one thing first: whether this computer is **a clerk**
+(it signs in to a library with a
+[library card](sign-in.md#signing-in-with-a-library-card), and keeps nothing
+of its own) or **a branch**, which gets the two choices above. A branch keeps
+running when its window closes and starts when you sign in to the computer.
+
 The welcome screen is operator-only, reached the way Settings is (loopback,
 the tray, or the operator token). Choosing "Start a new library" closes it
 in that browser. Later, **Settings → Library → Join a library** opens the

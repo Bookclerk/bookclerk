@@ -32,6 +32,10 @@ window = [
     "dep:tauri-build",
     "dep:notify-rust",
     "dep:tauri-plugin-dialog",
+    "dep:tauri-plugin-autostart",
+    "dep:tauri-plugin-single-instance",
+    "dep:bookclerk-tray",
+    "dep:ksni",
 ]
 
 [dependencies]
@@ -62,6 +66,27 @@ notify-rust = { version = "~4.18.0", optional = true }
 # point a plugin's requested host file somewhere else (GTK 3 on Linux, the
 # same toolkit the webview already brings).
 tauri-plugin-dialog = { version = "2.8.4", optional = true }
+
+# Starting a branch when the person signs in to the computer (an autostart
+# entry on Linux, a launch agent on macOS, the user's Run key on Windows).
+tauri-plugin-autostart = { version = "2.7", optional = true }
+# Opening the app again shows the one already running (D-Bus on Linux over
+# the zbus the media controls already bring).
+tauri-plugin-single-instance = { version = "2.5", optional = true }
+# The tray's icon.
+bookclerk-tray = { path = "../bookclerk-tray", optional = true }
+
+# The tray on Linux: StatusNotifierItem over D-Bus, as `bookclerk-tray` does
+# for bookclerkd. Tauri's own tray would bring libappindicator there.
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3", features = ["blocking"], optional = true }
+
+# Tauri's own tray, on its event loop.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tauri = { version = "2.12.5", default-features = false, features = ["tray-icon"], optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [build-dependencies]
 tauri-build = { version = "2.5", default-features = false, optional = true , features = [] }
