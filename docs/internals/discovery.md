@@ -2813,7 +2813,9 @@ are: on the 441 books of the [taste evaluation](taste-evaluation.md), a
 history writer stands at 0.43 from an epic fantasy one before it and at
 about 0 after it, while two fantasy writers stand at 0.53. Two are alike
 from 0.2 on (`LEAST_ALIKE`), or from 0.65 on in a library of fewer than 20
-books, where nothing is taken out.
+books, where nothing is taken out. A page with more than 200 books is
+measured, and known for its genres and themes, by 200 of them, the
+library's own first.
 
 1. **Who to measure.** The 16 whose books come nearest among the 300 books
    of the library nearest to the page's mean, and the 16 that come first

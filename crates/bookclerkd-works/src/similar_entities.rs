@@ -44,7 +44,8 @@ use crate::work_vectors::WorkMatrix;
 /// Most series or people listed.
 const MAX_SIMILAR: usize = 12;
 
-/// Most books of the series or person asked about that are read.
+/// Most books of the series or person asked about that it is measured by
+/// and known for; the library's own come first.
 const MAX_OWN_WORKS: usize = 200;
 
 /// Nearest library books whose series or people are looked at.
@@ -543,8 +544,37 @@ async fn shortlist(
         .collect())
 }
 
-/// Lists what is most like the page of `entity`, whose visible books are
-/// `own`.
+/// The page others are compared with.
+struct Page<'a> {
+    /// The series or person.
+    entity: &'a EntityRef,
+    /// Every book of it.
+    works: BTreeSet<String>,
+    /// The visible ones it is measured by ([`own_sample`]).
+    sample: &'a [String],
+    /// What the caller may see of its books.
+    seen: &'a ScopedWorks,
+    /// What it is known for.
+    known: &'a KnownFor,
+}
+
+/// The books a page is measured by and known for: at most
+/// [`MAX_OWN_WORKS`] of `visible`, in its order. When there are more, the
+/// ones the library holds go before those only stores have, so a narrator
+/// of hundreds of books is told by the ones on the shelf.
+fn own_sample(visible: Vec<String>, held: &BTreeSet<&str>) -> Vec<String> {
+    if visible.len() <= MAX_OWN_WORKS {
+        return visible;
+    }
+    let (mut sample, others): (Vec<String>, Vec<String>) = visible
+        .into_iter()
+        .partition(|id| held.contains(id.as_str()));
+    sample.extend(others);
+    sample.truncate(MAX_OWN_WORKS);
+    sample
+}
+
+/// Lists what is most like `page`.
 ///
 /// # Returns
 ///
@@ -557,20 +587,21 @@ async fn shortlist(
 async fn similar(
     asked: &Asked<'_>,
     measure: &Measure,
-    entity: &EntityRef,
-    own_ids: &[String],
-    own: &ScopedWorks,
-    known: &KnownFor,
+    page: &Page<'_>,
 ) -> Result<(Vec<SimilarEntityJson>, bool), WorksError> {
-    let (vectors, unread) = measure.store_vectors(asked, &own.cards).await;
-    let Some(target) = measure.centre(own_ids, &vectors) else {
+    let cards = page
+        .sample
+        .iter()
+        .filter_map(|id| Some((id.clone(), page.seen.cards.get(id)?.clone())))
+        .collect();
+    let (vectors, unread) = measure.store_vectors(asked, &cards).await;
+    let Some(target) = measure.centre(page.sample, &vectors) else {
         let texts = unread.into_values().take(MAX_EMBEDDED).collect();
         let pending = in_background(asked, measure, texts).await;
         return Ok((Vec::new(), pending));
     };
-    let own_set: BTreeSet<String> = own_ids.iter().cloned().collect();
-    let store = store_works(asked, own_ids, known).await;
-    let mut measured = shortlist(asked, measure, &target, entity, &own_set, &store).await?;
+    let store = store_works(asked, page.sample, page.known).await;
+    let mut measured = shortlist(asked, measure, &target, page.entity, &page.works, &store).await?;
     let read: BTreeSet<String> = measured
         .iter()
         .flat_map(|one| one.works.iter().take(MEASURED_WORKS))
@@ -590,7 +621,7 @@ async fn similar(
             .works
             .iter()
             .take(MEASURED_WORKS)
-            .filter(|id| visible.contains(id.as_str()) && !own_set.contains(*id))
+            .filter(|id| visible.contains(id.as_str()) && !page.works.contains(*id))
             .collect();
         one.alike = measure
             .centre(theirs.iter().copied(), &vectors)
@@ -613,7 +644,7 @@ async fn similar(
             .then_with(|| a.entity.id.cmp(&b.entity.id))
     });
     measured.truncate(MAX_SIMILAR);
-    let similar = present(asked, measured, known).await?;
+    let similar = present(asked, measured, page.known).await?;
     Ok((similar, pending))
 }
 
@@ -818,12 +849,12 @@ async fn answer(
     {
         return Err(not_found(what));
     }
-    let works = works.get(..MAX_OWN_WORKS).unwrap_or(works);
     let own = asked.visible(works).await?;
     if own.all_hidden() {
         return Err(not_found(what));
     }
-    let own_ids = own.ids_in(works);
+    let held: BTreeSet<&str> = own.held.iter().map(|row| row.work_id.as_str()).collect();
+    let own_ids = own_sample(own.ids_in(works), &held);
     let standing = Standing::read(asked.state, asked.library, asked.route).await?;
     let state = standing.similar();
     let measure = match state {
@@ -863,7 +894,16 @@ async fn answer(
         .collect();
     let known_for = bookclerk_discover::known_for(&own_books, &others, &names);
     let (similar, pending) = match &measure {
-        Some(measure) => similar(asked, measure, entity, &own_ids, &own, &known_for).await?,
+        Some(measure) => {
+            let page = Page {
+                entity,
+                works: works.iter().cloned().collect(),
+                sample: &own_ids,
+                seen: &own,
+                known: &known_for,
+            };
+            similar(asked, measure, &page).await?
+        }
         None => (Vec::new(), false),
     };
     Ok(SimilarEntitiesJson {

@@ -345,3 +345,24 @@ async fn hidden_books_are_neither_listed_nor_measured() {
     let none = ask(hides(WorkFacet::Genre, "Epic Fantasy")).await;
     assert_eq!(none.unwrap_err().0, axum::http::StatusCode::NOT_FOUND);
 }
+
+#[test]
+fn a_long_list_is_sampled_with_the_librarys_own_first() {
+    let visible: Vec<String> = (0..MAX_OWN_WORKS + 50)
+        .map(|n| format!("w{n:04}"))
+        .collect();
+    let last = visible.last().cloned().unwrap_or_default();
+    let held = BTreeSet::from([last.as_str()]);
+    let sample = own_sample(visible.clone(), &held);
+    assert_eq!(sample.len(), MAX_OWN_WORKS);
+    assert_eq!(sample.first(), Some(&last));
+    assert_eq!(sample.get(1), visible.first());
+
+    let few = visible.get(..3).unwrap_or_default().to_vec();
+    let held = BTreeSet::from(["w0002"]);
+    assert_eq!(
+        own_sample(few.clone(), &held),
+        few,
+        "a short list keeps its order"
+    );
+}
