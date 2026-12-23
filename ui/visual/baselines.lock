@@ -24,13 +24,13 @@ desktop/app--author-page--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
 desktop/app--author-page--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
-desktop/app--book-details--dark.png 84f150acdbf884232a4a358c6596c38abf7fe8b9
+desktop/app--book-details--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
-desktop/app--book-details--light.png 84f150acdbf884232a4a358c6596c38abf7fe8b9
+desktop/app--book-details--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
-desktop/app--book-details-store-genres--dark.png 84f150acdbf884232a4a358c6596c38abf7fe8b9
+desktop/app--book-details-store-genres--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
-desktop/app--book-details-store-genres--light.png 84f150acdbf884232a4a358c6596c38abf7fe8b9
+desktop/app--book-details-store-genres--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
 desktop/app--cancel-recovery--dark.png 98ba8b5dd2b8269cc10f285971cb8010fa37e01a
 
@@ -56,9 +56,9 @@ desktop/app--discover--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
 desktop/app--discover--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
-desktop/app--discover-details--dark.png c9ba9d3c24dd4c4baabe5dd70a2bd91b438eedaa
+desktop/app--discover-details--dark.png 4979b12439c033db62c5079877121c66f9f1306a
 
-desktop/app--discover-details--light.png 84f150acdbf884232a4a358c6596c38abf7fe8b9
+desktop/app--discover-details--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
 desktop/app--discover-search--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
@@ -96,9 +96,9 @@ desktop/app--link-callback--dark.png 8ffd6fdf9c048b2aba4d888cba42a4bbcd8ce2da
 
 desktop/app--link-callback--light.png 8ffd6fdf9c048b2aba4d888cba42a4bbcd8ce2da
 
-desktop/app--my-taste--dark.png 84f150acdbf884232a4a358c6596c38abf7fe8b9
+desktop/app--my-taste--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
-desktop/app--my-taste--light.png 84f150acdbf884232a4a358c6596c38abf7fe8b9
+desktop/app--my-taste--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
 desktop/app--narrator-page--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
@@ -420,25 +420,21 @@ desktop/discover-mytastechart--treemap--dark.png 353c542f5fa02d81522488dbf3d5dcf
 
 desktop/discover-mytastechart--treemap--light.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
 
-desktop/discover-tasteradar--four-axes--dark.png c9ba9d3c24dd4c4baabe5dd70a2bd91b438eedaa
+desktop/discover-tasteradar--four-axes--dark.png 4979b12439c033db62c5079877121c66f9f1306a
 
-desktop/discover-tasteradar--four-axes--light.png c9ba9d3c24dd4c4baabe5dd70a2bd91b438eedaa
+desktop/discover-tasteradar--four-axes--light.png 4979b12439c033db62c5079877121c66f9f1306a
 
-desktop/discover-tasteradar--six-axes--dark.png c9ba9d3c24dd4c4baabe5dd70a2bd91b438eedaa
+desktop/discover-tasteradar--six-axes--dark.png 4979b12439c033db62c5079877121c66f9f1306a
 
-desktop/discover-tasteradar--six-axes--light.png c9ba9d3c24dd4c4baabe5dd70a2bd91b438eedaa
+desktop/discover-tasteradar--six-axes--light.png 4979b12439c033db62c5079877121c66f9f1306a
 
-desktop/discover-tasteradar--three-axes-far-from-all--dark.png c9ba9d3c24dd4c4baabe5dd70a2bd91b438eedaa
+desktop/discover-tasteradar--three-axes-far-from-all--dark.png 4979b12439c033db62c5079877121c66f9f1306a
 
-desktop/discover-tasteradar--three-axes-far-from-all--light.png c9ba9d3c24dd4c4baabe5dd70a2bd91b438eedaa
+desktop/discover-tasteradar--three-axes-far-from-all--light.png 4979b12439c033db62c5079877121c66f9f1306a
 
-desktop/discover-tasteradar--three-axes-fits-one--dark.png c9ba9d3c24dd4c4baabe5dd70a2bd91b438eedaa
+desktop/discover-tasteradar--two-axes-as-rows--dark.png 4979b12439c033db62c5079877121c66f9f1306a
 
-desktop/discover-tasteradar--three-axes-fits-one--light.png c9ba9d3c24dd4c4baabe5dd70a2bd91b438eedaa
-
-desktop/discover-tasteradar--two-axes-as-rows--dark.png c9ba9d3c24dd4c4baabe5dd70a2bd91b438eedaa
-
-desktop/discover-tasteradar--two-axes-as-rows--light.png c9ba9d3c24dd4c4baabe5dd70a2bd91b438eedaa
+desktop/discover-tasteradar--two-axes-as-rows--light.png 4979b12439c033db62c5079877121c66f9f1306a
 
 desktop/library-starrating--fractional--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
@@ -746,17 +742,17 @@ phone/app--author-page--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
 phone/app--book-details--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
-phone/app--book-details--full--dark.png 84f150acdbf884232a4a358c6596c38abf7fe8b9
+phone/app--book-details--full--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
-phone/app--book-details--full--light.png 84f150acdbf884232a4a358c6596c38abf7fe8b9
+phone/app--book-details--full--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
 phone/app--book-details--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
 phone/app--book-details-store-genres--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
-phone/app--book-details-store-genres--full--dark.png 84f150acdbf884232a4a358c6596c38abf7fe8b9
+phone/app--book-details-store-genres--full--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
-phone/app--book-details-store-genres--full--light.png 84f150acdbf884232a4a358c6596c38abf7fe8b9
+phone/app--book-details-store-genres--full--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
 phone/app--book-details-store-genres--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
@@ -792,13 +788,13 @@ phone/app--discover--full--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
 phone/app--discover--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
-phone/app--discover-details--dark.png c9ba9d3c24dd4c4baabe5dd70a2bd91b438eedaa
+phone/app--discover-details--dark.png 4979b12439c033db62c5079877121c66f9f1306a
 
-phone/app--discover-details--full--dark.png c9ba9d3c24dd4c4baabe5dd70a2bd91b438eedaa
+phone/app--discover-details--full--dark.png 4979b12439c033db62c5079877121c66f9f1306a
 
-phone/app--discover-details--full--light.png 84f150acdbf884232a4a358c6596c38abf7fe8b9
+phone/app--discover-details--full--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
-phone/app--discover-details--light.png 84f150acdbf884232a4a358c6596c38abf7fe8b9
+phone/app--discover-details--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
 phone/app--discover-search--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
@@ -854,9 +850,9 @@ phone/app--link-callback--light.png 8ffd6fdf9c048b2aba4d888cba42a4bbcd8ce2da
 
 phone/app--my-taste--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
-phone/app--my-taste--full--dark.png 84f150acdbf884232a4a358c6596c38abf7fe8b9
+phone/app--my-taste--full--dark.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
-phone/app--my-taste--full--light.png 84f150acdbf884232a4a358c6596c38abf7fe8b9
+phone/app--my-taste--full--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
 phone/app--my-taste--light.png 2ef3c8bdc1f93759822d1aa68fd1a2c49ed009a8
 
@@ -1284,25 +1280,21 @@ phone/discover-mytastechart--treemap--dark.png 353c542f5fa02d81522488dbf3d5dcfdc
 
 phone/discover-mytastechart--treemap--light.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
 
-phone/discover-tasteradar--four-axes--dark.png c9ba9d3c24dd4c4baabe5dd70a2bd91b438eedaa
+phone/discover-tasteradar--four-axes--dark.png 4979b12439c033db62c5079877121c66f9f1306a
 
-phone/discover-tasteradar--four-axes--light.png c9ba9d3c24dd4c4baabe5dd70a2bd91b438eedaa
+phone/discover-tasteradar--four-axes--light.png 4979b12439c033db62c5079877121c66f9f1306a
 
-phone/discover-tasteradar--six-axes--dark.png c9ba9d3c24dd4c4baabe5dd70a2bd91b438eedaa
+phone/discover-tasteradar--six-axes--dark.png 4979b12439c033db62c5079877121c66f9f1306a
 
-phone/discover-tasteradar--six-axes--light.png c9ba9d3c24dd4c4baabe5dd70a2bd91b438eedaa
+phone/discover-tasteradar--six-axes--light.png 4979b12439c033db62c5079877121c66f9f1306a
 
-phone/discover-tasteradar--three-axes-far-from-all--dark.png c9ba9d3c24dd4c4baabe5dd70a2bd91b438eedaa
+phone/discover-tasteradar--three-axes-far-from-all--dark.png 4979b12439c033db62c5079877121c66f9f1306a
 
-phone/discover-tasteradar--three-axes-far-from-all--light.png c9ba9d3c24dd4c4baabe5dd70a2bd91b438eedaa
+phone/discover-tasteradar--three-axes-far-from-all--light.png 4979b12439c033db62c5079877121c66f9f1306a
 
-phone/discover-tasteradar--three-axes-fits-one--dark.png c9ba9d3c24dd4c4baabe5dd70a2bd91b438eedaa
+phone/discover-tasteradar--two-axes-as-rows--dark.png 4979b12439c033db62c5079877121c66f9f1306a
 
-phone/discover-tasteradar--three-axes-fits-one--light.png c9ba9d3c24dd4c4baabe5dd70a2bd91b438eedaa
-
-phone/discover-tasteradar--two-axes-as-rows--dark.png c9ba9d3c24dd4c4baabe5dd70a2bd91b438eedaa
-
-phone/discover-tasteradar--two-axes-as-rows--light.png c9ba9d3c24dd4c4baabe5dd70a2bd91b438eedaa
+phone/discover-tasteradar--two-axes-as-rows--light.png 4979b12439c033db62c5079877121c66f9f1306a
 
 phone/library-starrating--fractional--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
