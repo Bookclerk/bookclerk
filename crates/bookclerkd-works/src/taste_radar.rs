@@ -63,6 +63,12 @@ const AXIS_EXAMPLES: usize = 3;
 /// examples: the nearest of them the caller may see are named.
 const EXAMPLE_CANDIDATES: usize = 12;
 
+/// How many spokes of a radar show the caller's taste whatever the book:
+/// the parts that weigh most in it. The rest, up to
+/// [`bookclerk_discover::MAX_TASTE_AXES`], are the interests the book is
+/// nearest that those do not show.
+const TASTE_SPOKES: usize = 4;
+
 /// What an axis is called for a caller who may not see the work it is
 /// named after.
 pub(crate) const UNNAMED_AXIS: &str = "From the library's shelves";
@@ -79,7 +85,10 @@ pub(crate) enum RadarState {
     /// The library, or this work, is still being embedded with the model.
     Embedding,
     /// No taste is stored for the caller yet, or their books and wishes
-    /// make no axis: too few of them, or none that sit together.
+    /// make no axis: too few of them, or none that sit together. Also
+    /// when every interest is named after a work they have not finished
+    /// or rated and the book ranks by none of them and names no genre:
+    /// nothing is left to draw.
     NoTaste,
     /// A taste is stored, but its profile is not one this book can be
     /// measured against: it was built for another model, is being
@@ -95,12 +104,122 @@ pub(crate) struct RadarExample {
     /// The work.
     #[schema(example = "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f")]
     work_id: String,
-    /// Its display title.
+    /// Its title proper: the display title without the subtitle its
+    /// cover edition records ("Path of Daggers", not "Path of Daggers:
+    /// Book Eight of The Wheel of Time").
     #[schema(example = "The Dispossessed")]
     title: String,
+    /// The subtitle taken off `title`, when the work's display title
+    /// carried its cover edition's subtitle.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "An Ambiguous Utopia")]
+    subtitle: Option<String>,
+    /// Same-origin path of the work's cover, when the caller may see the
+    /// work in the library and it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGcifQ")]
+    cover_path: Option<String>,
+    /// Whether the library holds the work where the caller may see it, so
+    /// its details can be opened; a wish for a book the library does not
+    /// have is not.
+    #[schema(example = true)]
+    held: bool,
     /// Why the work is part of the caller's taste. `household` alone
     /// marks a work that is the library's and not the caller's own.
     evidence: Vec<Evidence>,
+}
+
+/// `title` without `subtitle` when it ends in it after a colon, as store
+/// titles print it ("Path of Daggers: Book Eight of The Wheel of Time").
+///
+/// # Arguments
+///
+/// * `title` - A work's display title.
+/// * `subtitle` - Its cover edition's subtitle.
+///
+/// # Returns
+///
+/// The title proper, or `None` when `title` does not end in `subtitle`
+/// (the title is then shown as it is).
+fn title_proper<'a>(title: &'a str, subtitle: &str) -> Option<&'a str> {
+    let title = title.trim();
+    let subtitle = subtitle.trim();
+    if subtitle.is_empty() || title.len() <= subtitle.len() {
+        return None;
+    }
+    let cut = title.len() - subtitle.len();
+    let (head, tail) = (title.get(..cut)?, title.get(cut..)?);
+    if !tail.eq_ignore_ascii_case(subtitle) {
+        return None;
+    }
+    let head = head.trim_end().strip_suffix(':')?.trim_end();
+    (!head.is_empty()).then_some(head)
+}
+
+/// Gives each axis's examples their title proper, cover and whether they
+/// are held, from what the library shows the caller of each work: a work
+/// their `scope` hides, or a wish for a book the library does not hold,
+/// keeps its title, has no cover and is not held.
+///
+/// # Arguments
+///
+/// * `state` - Where cover paths are made.
+/// * `library` - The library store.
+/// * `scope` - The works the caller may see.
+/// * `axes` - The radar's axes, their examples filled in place.
+///
+/// # Errors
+///
+/// A 500 when the library cannot be read.
+async fn decorate_examples(
+    state: &AppState,
+    library: &LibraryStore,
+    scope: Option<&WorkScope>,
+    axes: &mut [RadarAxis],
+) -> Result<(), Response> {
+    let ids: Vec<String> = axes
+        .iter()
+        .flat_map(|axis| axis.examples.iter().map(|example| example.work_id.clone()))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let rows = library
+        .held_works_among(&ids, scope)
+        .await
+        .map_err(|err| read_failed(ROUTE, &err).into_response())?;
+    let cover_editions: HashMap<String, String> = rows
+        .iter()
+        .filter_map(|row| Some((row.work_id.clone(), row.cover_edition_id.clone()?)))
+        .collect();
+    let editions: Vec<String> = cover_editions.values().cloned().collect();
+    let subtitles = library
+        .edition_subtitles(&editions)
+        .await
+        .map_err(|err| read_failed(ROUTE, &err).into_response())?;
+    let covers: HashMap<String, Option<String>> =
+        crate::library_works::summaries(state, library, rows, ROUTE)
+            .await
+            .map_err(IntoResponse::into_response)?
+            .into_iter()
+            .map(|summary| (summary.id.clone(), summary.cover_path().map(str::to_string)))
+            .collect();
+    for example in axes.iter_mut().flat_map(|axis| axis.examples.iter_mut()) {
+        example.held = covers.contains_key(&example.work_id);
+        example.cover_path = covers.get(&example.work_id).cloned().flatten();
+        let subtitle = cover_editions
+            .get(&example.work_id)
+            .and_then(|edition| subtitles.get(edition));
+        if let Some(subtitle) = subtitle {
+            if let Some(proper) = title_proper(&example.title, subtitle) {
+                example.title = proper.to_string();
+                example.subtitle = Some(subtitle.clone());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Whose works make an axis.
@@ -117,28 +236,44 @@ pub(crate) enum AxisProvenance {
     Mixed,
 }
 
-/// One axis of a radar, with the book placed on it: a broad group of the
-/// caller's fine interests ([`bookclerk_discover::ProfileGroup`]), or one
-/// interest when the taste has no more than a radar draws. The numbers
-/// are those of the group's interest the book adds most to (`interest`).
-#[derive(Debug, Serialize, utoipa::ToSchema)]
+/// Why a spoke is on a book's radar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RadarPick {
+    /// It is one of the parts that weigh most in the caller's taste,
+    /// shown on every book's radar.
+    Taste,
+    /// It is an interest shown for this book beside the taste's own
+    /// parts: the one the book ranks by, one that carries the book's
+    /// genres wherever the book sits on it (its `position` may be 0 or
+    /// below, a miss), or one the book sits above 0 on.
+    Book,
+    /// It is a genre of the book's that no spoke drawn stands for: not an
+    /// interest, so it has no examples and adds nothing
+    /// to a ranking. The book sits on it in full (`position` 1); `share`
+    /// is how much of the caller's taste carries the genre, often none.
+    Genre,
+}
+
+/// One spoke of a radar, with the book placed on it: one of the caller's
+/// fine interests, or one of the book's genres no spoke drawn stands
+/// for (`picked` `genre`).
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub(crate) struct RadarAxis {
-    /// What identifies the axis in the caller's profile, and across
-    /// revisions of it while the interest it is made of (for a broad
-    /// group, its heaviest interest) keeps its id: `gr_` and ten hex
-    /// digits for a broad group (any taste of more than six interests,
-    /// even a group of one), an interest's `ax_` id otherwise.
+    /// What identifies the spoke: the interest's `ax_` id, stable across
+    /// revisions of the caller's profile while the interest keeps it, or
+    /// for a genre spoke `genre:` and the genre's path in lower case.
     #[schema(example = "ax_3f9c1d2e4a")]
     id: String,
-    /// The id of the fine interest of the axis the book adds most to, as
-    /// My Taste lists it: the one whose numbers are given.
+    /// The same as `id`: the fine interest whose numbers are given.
     #[schema(example = "ax_3f9c1d2e4a")]
     interest: String,
-    /// What that interest is called, as My Taste names it.
+    /// What that interest is called, as My Taste names it: the same as
+    /// `name`.
     #[schema(example = "Cosy mysteries")]
     interest_name: String,
-    /// How many fine interests the axis joins, 1 or more.
-    #[schema(example = 3)]
+    /// How many fine interests the spoke is: 1, or 0 for a genre spoke.
+    #[schema(example = 1)]
     interests: usize,
     /// What the axis's works have in common and the caller's other works
     /// lack: a genre, a series, a phrase their descriptions share, or
@@ -154,6 +289,17 @@ pub(crate) struct RadarAxis {
     /// was found, not that the caller would dislike the book.
     #[schema(example = 0.72)]
     score: f32,
+    /// Where the book sits on the axis's scale before `score` clamps it
+    /// to 0 to 1: 0 where a fit starts, 1 as close as the axis's own
+    /// works, below 0 the further the book's closeness falls below where
+    /// a fit starts. What the radar draws the book's shape with, so
+    /// a book that fits one axis still shows which of the others it leans
+    /// towards; nothing is ranked by it. On a spoke it is lifted by half
+    /// the share of the interest's weight that carries the book's genres,
+    /// so a book filed with the interest's works moves out along it even
+    /// where its text reads unlike them. 1 on a genre spoke.
+    #[schema(example = -0.35)]
+    position: f32,
     /// What the caller asked of the axis, as the factor a ranking applies:
     /// 0.5 for less, 1 for usual, 1.5 for more.
     #[schema(example = 1.0)]
@@ -171,6 +317,35 @@ pub(crate) struct RadarAxis {
     /// measure of a match.
     #[schema(example = 0.82)]
     pub(crate) strength: f32,
+    /// How much of the caller's taste the spoke carries: the square root
+    /// of the interest's part of the taste over the heaviest interest's,
+    /// so the heaviest interest is 1. Each of the caller's works counts in
+    /// full in the interest it belongs to and is lent a little to the
+    /// others that carry its genres, and an interest's
+    /// part is the sum of those shares by the works' weights. It grows
+    /// with the spoke's books, where `strength` is how much each weighs
+    /// on average; the radar draws and words the taste's shape from it. A
+    /// property of the taste, not of the book, except on a genre spoke
+    /// (`picked` `genre`): there it is the weight of the caller's works
+    /// that carry the genre, leaving out the book itself, so the book
+    /// shown can change it; it may pass 1 where those works outweigh the
+    /// heaviest interest.
+    #[schema(example = 0.71)]
+    pub(crate) share: f32,
+    /// How much of the book the spoke carries, on the same scale as
+    /// `share` so the two compare directly: the book is shared out over
+    /// the caller's interests by how well it fits each (its position with
+    /// the genre lift, from 0 to 1, cubed) and over its genre spokes (1
+    /// each), and its part here goes through the transform the taste's
+    /// does (over the heaviest interest's part of the whole taste, square
+    /// root), then drawn with as much area as the taste's `share` over
+    /// the spokes drawn and times how near the book comes to the taste at
+    /// all (its highest lifted position, 0 to 1), so a book unlike the
+    /// taste draws small. A book that is all of one interest reaches past a taste
+    /// that is partly of it; one that fits nothing is 0 on every spoke.
+    /// At most 1, the rim.
+    #[schema(example = 0.9)]
+    pub(crate) book_share: f32,
     /// How far the axis can be trusted as a lasting interest, 0 to below
     /// 1: two equally weighted works give 0.5 and eight give 0.8. Told to
     /// the reader; it does not change the score.
@@ -185,6 +360,13 @@ pub(crate) struct RadarAxis {
     /// The works of `interest` nearest the book asked about that the
     /// caller may see, nearest first, without that book itself.
     examples: Vec<RadarExample>,
+    /// Why the spoke is on this radar: `taste` for the parts that weigh
+    /// most in the caller's taste, on every book's radar; `book` for an
+    /// interest shown for this book that those do not show (the one it
+    /// ranks by, one carrying its genres even where it misses, or one it
+    /// sits above 0 on); `genre` for a genre of the book's no spoke drawn
+    /// stands for.
+    pub(crate) picked: RadarPick,
 }
 
 /// Answer of `POST /api/discover/taste/radar`.
@@ -195,12 +377,25 @@ pub struct TasteRadar {
     pub(crate) state: RadarState,
     /// The revision of the caller's taste profile the book was measured
     /// against. A book's scores are the same wherever they are shown
-    /// while this stays; absent unless `state` is `ready`.
+    /// while this stays, for the same request: a work known by its title
+    /// alone may be measured by the listing text sent with it, so its id
+    /// sent alone can score otherwise. Absent unless `state` is `ready`.
     #[schema(example = "9f2c4e6a8b0d1f35")]
     profile_revision: Option<String>,
-    /// One to six axes, the one that weighs most in the caller's taste
-    /// first: the broad groups of a taste of more than six interests.
-    /// Empty unless `state` is `ready`.
+    /// One to six spokes, each one interest or one of the book's genres.
+    /// Four show the parts that weigh most in the caller's taste
+    /// (`picked` `taste`): its broad groups shared out by weight, each
+    /// group's spokes its interests that carry the book's genres first,
+    /// then its heaviest. Then what the book is that those leave out
+    /// (`picked` `book`): the interest it ranks by, interests that carry
+    /// its genres wherever the book sits on them; up to two of its genres
+    /// no spoke drawn stands for (`picked` `genre`); then interests where
+    /// its `position` is above 0. An
+    /// interest named after one work is a spoke only while the caller
+    /// finished or rated that work, or when it is the one the book ranks
+    /// by (`ranked_by` always names a spoke). Spokes of one broad group sit
+    /// together, the heaviest group's first, genre spokes last. Empty
+    /// unless `state` is `ready`.
     pub(crate) axes: Vec<RadarAxis>,
     /// The id of the axis the book ranks by on the caller's shelves: the
     /// one of the largest `contribution`, which need not be the one of
@@ -248,22 +443,77 @@ async fn kept_profile(
         .flat_map(|axis| axis.members.iter().map(|member| member.work_id.clone()))
         .filter(|id| matrix.vector_of(id).is_some())
         .collect();
-    let titles = library
+    let works = library
         .works_by_ids(&ids)
         .await
-        .map_err(|err| read_failed(ROUTE, &err).into_response())?
-        .into_iter()
-        .map(|(id, work)| (id, work.title))
-        .collect();
+        .map_err(|err| read_failed(ROUTE, &err).into_response())?;
+    let listed: Vec<bookclerk_library::WorkRecord> = works.values().cloned().collect();
+    let wished = wish_texts(library, &listed).await?;
+    let mut titles = HashMap::with_capacity(works.len());
+    let mut genres = HashMap::with_capacity(works.len());
+    let mut narrowest = HashMap::with_capacity(works.len());
+    for (id, work) in works {
+        // Read as the profile was named: a work only a wish names
+        // carries the wish's genres.
+        let line = bookclerk_discover::AxisBook::of_wished(&work, wished.get(&id), 1.0).genres;
+        let line = line.as_deref().unwrap_or_default();
+        let keys = bookclerk_discover::genre_paths(line);
+        if !keys.is_empty() {
+            genres.insert(id.clone(), keys);
+            narrowest.insert(
+                id.clone(),
+                bookclerk_discover::narrowest_genres(line)
+                    .iter()
+                    .map(bookclerk_discover::GenreRung::path)
+                    .collect(),
+            );
+        }
+        titles.insert(id, work.title);
+    }
     let kept = Arc::new(KeptProfile {
         subject: subject_key,
         weighing,
         matrix: Arc::clone(matrix),
         profile,
         titles,
+        genres,
+        narrowest,
+        taste_parts: std::sync::OnceLock::new(),
     });
     cache.put(Arc::clone(&kept)).await;
     Ok(kept)
+}
+
+/// What each open wish for one of `works` knows of its book, by work id,
+/// and for a work with no synopsis from either, what its store listings
+/// say ([`bookclerk_discover::fill_from_listings`]): what a profile is
+/// named and a work embedded from where the work has none of it. Only the
+/// wishes and listings of those works are read.
+///
+/// # Errors
+///
+/// A 500 when those wishes or listings cannot be read.
+async fn wish_texts(
+    library: &LibraryStore,
+    works: &[bookclerk_library::WorkRecord],
+) -> Result<HashMap<String, bookclerk_discover::WishText>, Response> {
+    let ids: Vec<String> = works.iter().map(|work| work.id.clone()).collect();
+    let mut wished: HashMap<String, bookclerk_discover::WishText> = library
+        .request_queue_for_works(&ids)
+        .await
+        .map_err(|err| read_failed(ROUTE, &err).into_response())?
+        .iter()
+        .map(|entry| {
+            (
+                entry.work_id.clone(),
+                bookclerk_discover::WishText::of(entry),
+            )
+        })
+        .collect();
+    bookclerk_discover::fill_from_listings(library, works, &mut wished)
+        .await
+        .map_err(|err| read_failed(ROUTE, &err).into_response())?;
+    Ok(wished)
 }
 
 /// The caller's taste profile, for a route that only orders by it.
@@ -498,10 +748,14 @@ pub(crate) fn provenance(axis: &ProfileAxis) -> AxisProvenance {
     provenance_of(&axis.members)
 }
 
-/// Whose works `members` are.
-fn provenance_of(members: &[ProfileMember]) -> AxisProvenance {
-    let own = members.iter().filter(|member| is_own(member)).count();
-    if own == members.len() {
+/// Whose works `members` are; none count as the caller's own.
+fn provenance_of<'a>(members: impl IntoIterator<Item = &'a ProfileMember>) -> AxisProvenance {
+    let (mut own, mut all) = (0_usize, 0_usize);
+    for member in members {
+        all += 1;
+        own += usize::from(is_own(member));
+    }
+    if own == all {
         AxisProvenance::Own
     } else if own == 0 {
         AxisProvenance::Library
@@ -694,82 +948,6 @@ pub(crate) fn group_name(
     }
 }
 
-/// The radar's axes: the profile's broad groups, each given the numbers
-/// of its interest the book adds most to.
-///
-/// # Arguments
-///
-/// * `profile` - The caller's profile.
-/// * `interests` - The book placed on each of its fine interests, in
-///   the order of [`SemanticProfile::axes`] ([`placed`]).
-/// * `hidden` - The works the caller may not see.
-/// * `names` - The caller's own names, by interest or group id.
-fn grouped(
-    profile: &SemanticProfile,
-    interests: Vec<RadarAxis>,
-    hidden: &HashSet<String>,
-    names: &HashMap<&str, &str>,
-) -> Vec<RadarAxis> {
-    let mut interests: Vec<Option<RadarAxis>> = interests.into_iter().map(Some).collect();
-    profile
-        .broad_groups()
-        .iter()
-        .filter_map(|group| {
-            // The interest the book adds most to; the heaviest of equals.
-            let lead = group.axes.iter().copied().max_by(|a, b| {
-                let of = |at: usize| {
-                    interests[at]
-                        .as_ref()
-                        .map_or(-1.0, |axis| axis.contribution)
-                };
-                of(*a).total_cmp(&of(*b)).then(b.cmp(a))
-            })?;
-            let members: Vec<ProfileMember> = group
-                .axes
-                .iter()
-                .filter_map(|at| profile.axes.get(*at))
-                .flat_map(|axis| axis.members.iter().cloned())
-                .collect();
-            let books = group
-                .axes
-                .iter()
-                .filter_map(|at| profile.axes.get(*at))
-                .map(ProfileAxis::support)
-                .sum();
-            let strength = group
-                .axes
-                .iter()
-                .filter_map(|at| profile.axes.get(*at))
-                .map(|axis| axis.strength)
-                .fold(0.0_f32, f32::max);
-            let confidence = group
-                .axes
-                .iter()
-                .filter_map(|at| profile.axes.get(*at))
-                .map(ProfileAxis::confidence)
-                .fold(0.0_f32, f32::max);
-            let mut axis = interests.get_mut(lead)?.take()?;
-            // A stored group keeps its own id and name, as My Taste lists
-            // it, even when it holds one interest.
-            if !profile.groups.is_empty() {
-                axis.interest = std::mem::take(&mut axis.id);
-                axis.interest_name = axis.name.clone();
-                axis.id.clone_from(&group.id);
-                axis.name = match names.get(group.id.as_str()) {
-                    Some(own) => (*own).to_string(),
-                    None => group_name(profile, group, hidden),
-                };
-                axis.interests = group.axes.len();
-                axis.books = books;
-                axis.strength = strength;
-                axis.confidence = confidence;
-                axis.provenance = provenance_of(&members);
-            }
-            Some(axis)
-        })
-        .collect()
-}
-
 /// The axes with a book placed on each.
 ///
 /// # Arguments
@@ -790,13 +968,15 @@ fn placed(
     weighed: &SemanticProfile,
 ) -> Vec<RadarAxis> {
     let may_see = |member: &ProfileMember| is_own_wish(member) || !hidden.contains(&member.work_id);
+    let shares = kept.profile.axis_shares();
     kept.profile
         .axes
         .iter()
         .zip(&fit.axes)
         .zip(candidates)
         .zip(&weighed.axes)
-        .map(|(((axis, fit), candidates), weighed)| {
+        .zip(shares)
+        .map(|((((axis, fit), candidates), weighed), share)| {
             // A name that carries one work's title is shown only to a
             // caller who may see that work.
             let named_after_hidden = axis.named_after.as_ref().is_some_and(|work| {
@@ -817,9 +997,12 @@ fn placed(
                 interests: 1,
                 name,
                 score: fit.fit,
+                position: axis.scale().position(fit.closeness),
                 importance_factor: weighed.importance,
                 contribution: fit.fit * weighed.pull(),
                 strength: axis.strength,
+                share,
+                book_share: 0.0,
                 confidence: axis.confidence(),
                 books: axis.support(),
                 provenance: provenance(axis),
@@ -831,12 +1014,706 @@ fn placed(
                         Some(RadarExample {
                             work_id: member.work_id.clone(),
                             title: kept.titles.get(&member.work_id)?.clone(),
+                            subtitle: None,
+                            cover_path: None,
+                            held: false,
                             evidence: member.evidence.clone(),
                         })
                     })
                     .collect(),
+                picked: RadarPick::Taste,
             }
         })
+        .collect()
+}
+
+/// How many of `slots` spokes each broad group gets, by its weight: each
+/// its whole share rounded down, then one each to the largest remainders
+/// (the heavier of equals), never more than it has interests.
+///
+/// # Arguments
+///
+/// * `masses` - Each group's weight, heaviest first.
+/// * `caps` - How many interests each group has.
+/// * `slots` - How many spokes to share out.
+///
+/// # Returns
+///
+/// The spokes of each group, in the order of `masses`.
+fn taste_slots(masses: &[f64], caps: &[usize], slots: usize) -> Vec<usize> {
+    /// A count as a float; counts here are a handful.
+    fn count(n: usize) -> f64 {
+        f64::from(u32::try_from(n).unwrap_or(u32::MAX))
+    }
+    let mut given = vec![0_usize; masses.len()];
+    let total: f64 = masses.iter().map(|mass| mass.max(0.0)).sum();
+    if total <= 0.0 {
+        return given;
+    }
+    let mut left = slots.min(caps.iter().sum());
+    let quota = |at: usize| masses[at].max(0.0) / total * count(slots);
+    for (at, given) in given.iter_mut().enumerate() {
+        let whole = (0..=slots)
+            .take_while(|k| count(*k) <= quota(at))
+            .last()
+            .unwrap_or(0);
+        *given = whole.min(caps[at]).min(left);
+        left -= *given;
+    }
+    while left > 0 {
+        let next = (0..masses.len())
+            .filter(|at| given[*at] < caps[*at])
+            .max_by(|a, b| {
+                let over = |at: usize| quota(at) - count(given[at]);
+                over(*a).total_cmp(&over(*b)).then(b.cmp(a))
+            });
+        let Some(next) = next else { break };
+        given[next] += 1;
+        left -= 1;
+    }
+    given
+}
+
+/// The least share of an interest's weight that must carry a genre for
+/// the interest to stand for it on a radar, as (numerator, denominator).
+const CARRIES_GENRE: (f64, f64) = (1.0, 3.0);
+
+/// How many times its share of the whole taste a genre's share of an
+/// interest must be for the interest to stand for it.
+const GENRE_LIFT: f64 = 2.0;
+
+/// Most spokes a radar gives to genres of the book that no interest of
+/// the caller's stands for.
+const GENRE_SPOKES: usize = 2;
+
+/// How far a shared genre moves the book out along an interest's spoke:
+/// this times the share of the interest's weight that carries the book's
+/// genre, added to where its text places it. An interest all of whose
+/// works carry the book's genre lifts it half the way from where a fit
+/// starts to the interest's own works, so a book filed with a reader's
+/// books but described unlike them does not sit at the centre.
+const GENRE_BLEND: f32 = 0.5;
+
+/// Where a book or work is drawn on an interest, from 0 to 1: its text's
+/// `position` there lifted by [`GENRE_BLEND`] times the share of the
+/// interest that carries its genres, inside the scale. A book's or a
+/// work's part of the interest is [`spread`] of this over its sum across them.
+fn blended(position: f32, carried: f64) -> f64 {
+    #[allow(clippy::cast_possible_truncation)] // A share is 0 to 1.
+    let lift = GENRE_BLEND * carried as f32;
+    f64::from((position + lift).clamp(0.0, 1.0))
+}
+
+/// How sharply a book (or a work of the taste) is shared out over the
+/// interests: each takes its [`blended`] position to this power, so the
+/// interests a book is nearest hold most of it and the many it is only
+/// somewhat like hold little, as a reader would file it.
+const SPREAD_POWER: i32 = 3;
+
+/// A [`blended`] position as the weight it shares a book out by
+/// ([`SPREAD_POWER`]).
+fn spread(blended: f64) -> f64 {
+    blended.clamp(0.0, 1.0).powi(SPREAD_POWER)
+}
+
+/// What a book's drawn shares are multiplied by so that, over the spokes
+/// drawn, its shape covers as much as the taste's (a radar's area grows
+/// with the square of its spokes): the square root of the taste's sum of
+/// squares over the book's, or 0 where the book has none. A book that is
+/// all of one interest then reaches past the taste there by the square
+/// root of how many spokes the taste spreads over, not by all of them.
+fn same_area(book: impl Iterator<Item = f32>, taste: impl Iterator<Item = f32>) -> f32 {
+    let book: f32 = book.map(|value| value * value).sum();
+    let taste: f32 = taste.map(|value| value * value).sum();
+    if book > 0.0 {
+        (taste / book).sqrt()
+    } else {
+        0.0
+    }
+}
+
+/// How near a book comes to the taste at all: its highest [`blended`]
+/// position among `positions`, between 0 and 1.
+fn closest(positions: &[f64]) -> f64 {
+    positions
+        .iter()
+        .copied()
+        .fold(0.0_f64, f64::max)
+        .clamp(0.0, 1.0)
+}
+
+/// The weight of works carrying each genre path: in each of a profile's
+/// interests and in the whole taste (each work once), with the totals,
+/// read once so a work's genre lift is a lookup.
+struct GenreWeights {
+    /// Each interest's weight carrying each path, in axis order.
+    axes: Vec<HashMap<String, f64>>,
+    /// Each interest's whole weight, in axis order.
+    axis_totals: Vec<f64>,
+    /// The whole taste's weight carrying each path.
+    taste: HashMap<String, f64>,
+    /// The whole taste's weight.
+    taste_total: f64,
+}
+
+impl GenreWeights {
+    /// Reads `profile`'s works' genre paths from `works`, leaving out
+    /// `skip` (the book being drawn, so it does not lift itself).
+    fn of(
+        profile: &SemanticProfile,
+        works: &HashMap<String, Vec<String>>,
+        skip: Option<&str>,
+    ) -> Self {
+        let mut axes = Vec::with_capacity(profile.axes.len());
+        let mut axis_totals = Vec::with_capacity(profile.axes.len());
+        let mut taste: HashMap<String, f64> = HashMap::new();
+        let mut taste_total = 0.0_f64;
+        let mut seen: HashSet<&str> = HashSet::new();
+        for axis in &profile.axes {
+            let mut carried: HashMap<String, f64> = HashMap::new();
+            let mut total = 0.0_f64;
+            for member in axis
+                .members
+                .iter()
+                .filter(|member| skip != Some(member.work_id.as_str()))
+            {
+                let weight = member.weight.max(0.0);
+                total += weight;
+                let paths = works.get(&member.work_id);
+                let first = seen.insert(member.work_id.as_str());
+                if first {
+                    taste_total += weight;
+                }
+                for path in paths.into_iter().flatten() {
+                    *carried.entry(path.clone()).or_default() += weight;
+                    if first {
+                        *taste.entry(path.clone()).or_default() += weight;
+                    }
+                }
+            }
+            axes.push(carried);
+            axis_totals.push(total);
+        }
+        Self {
+            axes,
+            axis_totals,
+            taste,
+            taste_total,
+        }
+    }
+
+    /// How much interest `at` stands for any of `paths`, as
+    /// [`SpokeGenres::stands_for`] reads it: the largest share of its
+    /// weight carrying one of them that is at least [`CARRIES_GENRE`] and
+    /// [`GENRE_LIFT`] times the path's share of the whole taste; 0 when
+    /// none is.
+    fn carried(&self, at: usize, paths: &[String]) -> f64 {
+        let (Some(carried), Some(total)) = (self.axes.get(at), self.axis_totals.get(at)) else {
+            return 0.0;
+        };
+        if *total <= 0.0 {
+            return 0.0;
+        }
+        paths
+            .iter()
+            .map(|path| {
+                let share = carried.get(path).copied().unwrap_or(0.0) / total;
+                let common = if self.taste_total > 0.0 {
+                    self.taste.get(path).copied().unwrap_or(0.0) / self.taste_total
+                } else {
+                    0.0
+                };
+                if share * CARRIES_GENRE.1 >= CARRIES_GENRE.0 && share >= common * GENRE_LIFT {
+                    share
+                } else {
+                    0.0
+                }
+            })
+            .fold(0.0, f64::max)
+    }
+}
+
+/// How much of a work of the taste is lent to another interest that
+/// carries its genres, per share of that interest carrying them: a tenth
+/// of what its own interest holds at most. Lent as a book is lifted
+/// ([`GENRE_BLEND`]), many small interests that share a broad genre with
+/// a heavy one each borrowed half of its works and the outline flattened
+/// (a five-book interest drawn level with a forty-five-book one).
+const TASTE_LEND: f64 = 0.1;
+
+/// How much of the caller's taste each interest holds: each work on the
+/// profile (once, by its weight) counts in full in the interest it
+/// belongs to, and is lent to each other interest by [`TASTE_LEND`]
+/// times the share of that interest that carries its narrowest genres,
+/// the whole shared out over those, and the parts summed. A work is not lent to interests by how
+/// alike their texts are: interests near a heavy one would borrow from
+/// every work of it, and a few works would outweigh many. Linear in the
+/// works: a lookup of each genre on each interest.
+///
+/// # Returns
+///
+/// One part per interest, in the profile's axis order.
+fn taste_parts(kept: &KeptProfile) -> Vec<f64> {
+    parts_of(&kept.profile, &kept.genres, &kept.narrowest)
+}
+
+/// [`taste_parts`] of `profile`, with every genre path of each work
+/// (`genres`) and the narrowest of each of its ladders (`narrowest`).
+fn parts_of(
+    profile: &SemanticProfile,
+    genres: &HashMap<String, Vec<String>>,
+    narrowest: &HashMap<String, Vec<String>>,
+) -> Vec<f64> {
+    let genres = GenreWeights::of(profile, genres, None);
+    let mut parts = vec![0.0_f64; profile.axes.len()];
+    let mut seen: HashSet<&str> = HashSet::new();
+    for (home, axis) in profile.axes.iter().enumerate() {
+        for member in &axis.members {
+            let id = member.work_id.as_str();
+            let weight = member.weight.max(0.0);
+            if !seen.insert(id) || weight <= 0.0 {
+                continue;
+            }
+            let paths: &[String] = narrowest.get(id).map_or(&[], Vec::as_slice);
+            let shares: Vec<f64> = (0..profile.axes.len())
+                .map(|at| {
+                    if at == home {
+                        1.0
+                    } else {
+                        TASTE_LEND * genres.carried(at, paths)
+                    }
+                })
+                .collect();
+            let whole: f64 = shares.iter().sum();
+            for (part, share) in parts.iter_mut().zip(&shares) {
+                *part += weight * share / whole;
+            }
+        }
+    }
+    parts
+}
+
+/// What a radar reads of the book and the caller's works to pick spokes.
+pub(crate) struct SpokeGenres<'a> {
+    /// The book's narrowest genres ([`bookclerk_discover::narrowest_genres`]).
+    pub(crate) book: Vec<bookclerk_discover::GenreRung>,
+    /// Every genre path of each of the caller's works, by work id
+    /// ([`bookclerk_discover::genre_paths`]).
+    pub(crate) works: &'a HashMap<String, Vec<String>>,
+    /// The book's own work, when it is a library work: not counted among
+    /// the caller's works that carry one of its genres.
+    pub(crate) own: Option<&'a str>,
+}
+
+impl SpokeGenres<'_> {
+    /// How much each of `profile`'s interests stands for each of the
+    /// book's own genres, by interest then by genre in [`Self::book`]'s
+    /// order: the share of its weight carrying the genre, where that
+    /// share is at least [`CARRIES_GENRE`] and [`GENRE_LIFT`] times the
+    /// genre's share of the whole taste; 0 otherwise. A genre most of the
+    /// taste carries ("Science Fiction" in a reader of science fiction)
+    /// says nothing of which of its interests the book belongs to. The
+    /// members are read once ([`GenreWeights`]), not once per genre, and
+    /// the book's own work ([`Self::own`]) not at all: a book of the taste
+    /// does not make its interest carry its genres.
+    fn stands_for(&self, profile: &SemanticProfile) -> Vec<Vec<f64>> {
+        let paths: Vec<String> = self
+            .book
+            .iter()
+            .map(bookclerk_discover::GenreRung::path)
+            .collect();
+        let weights = GenreWeights::of(profile, self.works, self.own);
+        (0..profile.axes.len())
+            .map(|at| {
+                paths
+                    .iter()
+                    .map(|path| weights.carried(at, std::slice::from_ref(path)))
+                    .collect()
+            })
+            .collect()
+    }
+}
+
+/// Whether an interest may be a spoke: one named after a single work
+/// ("Like *title*") only while that work is one the caller finished or
+/// rated, since its other works share no genre or words to say what the
+/// spoke is about.
+fn may_be_spoke(axis: &ProfileAxis) -> bool {
+    axis.named_after.as_ref().is_none_or(|work| {
+        axis.members.iter().any(|member| {
+            &member.work_id == work
+                && member
+                    .evidence
+                    .iter()
+                    .any(|kind| matches!(kind, Evidence::Finished | Evidence::Rated))
+        })
+    })
+}
+
+/// A book's spokes: the parts that weigh most in the caller's taste, as
+/// the interests in them nearest the book's genres, then what the book is
+/// that those do not show.
+///
+/// [`TASTE_SPOKES`] are shared out among the broad groups by weight
+/// ([`taste_slots`]; a taste of no more interests than a radar draws is
+/// one interest a group). Each group's spokes are its interests that
+/// carry the book's narrowest genres, matched by their place in the
+/// store's ladder ([`CARRIES_GENRE`], and [`GENRE_LIFT`] times as much as
+/// the whole taste does) and where the book's position is above 0, the closest
+/// match first, then its heaviest. A spoke is always one interest, never
+/// a whole group, and an interest named after one work only where
+/// [`may_be_spoke`] allows it (the interest the book ranks by is shown
+/// whatever it is). The rest, up to
+/// [`bookclerk_discover::MAX_TASTE_AXES`], go to the book: the interest
+/// it ranks by, other interests that carry its genres, up to
+/// [`GENRE_SPOKES`] of its genres no spoke drawn stands for (a spoke of the
+/// genre itself, where a mismatch shows), then interests where its
+/// position is above 0. Spokes of one group sit together, the heaviest
+/// group's first, and genre spokes last; no genre spoke repeats the name
+/// of an interest drawn. Each spoke's share is of the heaviest
+/// interest's part ([`taste_parts`]). An interest spoke's position is then lifted
+/// by the share of the interest that carries the book's genres
+/// ([`GENRE_BLEND`]).
+///
+/// # Arguments
+///
+/// * `profile` - The caller's profile.
+/// * `interests` - The book placed on each of its fine interests, in
+///   the order of [`SemanticProfile::axes`] ([`placed`]).
+/// * `genres` - The book's genres and those of the caller's works.
+fn spokes(
+    profile: &SemanticProfile,
+    interests: Vec<RadarAxis>,
+    genres: &SpokeGenres<'_>,
+    parts: &[f64],
+) -> Vec<RadarAxis> {
+    let groups = profile.broad_groups();
+    let mass = |at: usize| profile.axes.get(at).map_or(0.0, |axis| axis.mass);
+    let masses: Vec<f64> = groups
+        .iter()
+        .map(|group| group.axes.iter().map(|at| mass(*at)).sum())
+        .collect();
+    // What the spokes draw the taste by: each interest's part of it with
+    // its works shared out as a book is ([`taste_parts`]); its works'
+    // weight where no part was worked out.
+    let parted = parts.len() == profile.axes.len() && parts.iter().any(|part| *part > 0.0);
+    let part = |at: usize| {
+        if parted {
+            parts.get(at).copied().unwrap_or(0.0)
+        } else {
+            mass(at)
+        }
+    };
+    let whole_taste: f64 = (0..profile.axes.len()).map(part).sum();
+    let heaviest = (0..profile.axes.len()).map(part).fold(0.0_f64, f64::max);
+    // The whole of a fraction of the taste or of the book, as the rim
+    // reads it: over the heaviest interest's fraction of the taste, square
+    // root. Not capped: a book that is all of one interest reaches past
+    // the taste's part of it.
+    let scaled = |fraction: f64| -> f32 {
+        if heaviest > 0.0 && whole_taste > 0.0 {
+            #[allow(clippy::cast_possible_truncation)] // A share's square root.
+            let share = (fraction.max(0.0) * whole_taste / heaviest).sqrt() as f32;
+            share
+        } else {
+            0.0
+        }
+    };
+    let raw_whole: f64 = profile.axes.iter().map(|axis| axis.mass.max(0.0)).sum();
+    // An interest's part of the taste, or a genre's by the weight of the
+    // works that carry it (at most the whole taste).
+    let share = |weight: f64| {
+        if raw_whole > 0.0 {
+            scaled((weight / raw_whole).min(1.0))
+        } else {
+            0.0
+        }
+    };
+    let interest_share = |at: usize| {
+        if whole_taste > 0.0 {
+            scaled(part(at) / whole_taste)
+        } else {
+            0.0
+        }
+    };
+    let allowed = |at: &usize| profile.axes.get(*at).is_some_and(may_be_spoke);
+    // How much each interest stands for each of the book's genres, and
+    // for the one it stands for most.
+    let stands = genres.stands_for(profile);
+    let carries: Vec<f64> = stands
+        .iter()
+        .map(|row| row.iter().copied().fold(0.0, f64::max))
+        .collect();
+    // Choosing among a group's taste spokes, a genre counts only where the
+    // book is inside the interest's fit too: a taste spoke is the taste's,
+    // and a stray label should not pick it over the group's heaviest.
+    let matches: Vec<f64> = carries
+        .iter()
+        .zip(&interests)
+        .map(
+            |(carried, placed)| {
+                if placed.position > 0.0 {
+                    *carried
+                } else {
+                    0.0
+                }
+            },
+        )
+        .collect();
+    let caps: Vec<usize> = groups
+        .iter()
+        .map(|group| group.axes.iter().filter(|at| allowed(at)).count())
+        .collect();
+    let slots = taste_slots(
+        &masses,
+        &caps,
+        TASTE_SPOKES.min(bookclerk_discover::MAX_TASTE_AXES),
+    );
+    // Each spoke with its group and place in it, to order them.
+    let mut chosen: Vec<(usize, usize, RadarAxis)> = Vec::new();
+    let mut shown: HashSet<usize> = HashSet::new();
+    let place = |interest: usize| {
+        groups.iter().enumerate().find_map(|(at, group)| {
+            group
+                .axes
+                .iter()
+                .position(|axis| *axis == interest)
+                .map(|rank| (at, rank))
+        })
+    };
+    for (at, group) in groups.iter().enumerate() {
+        // The interests that carry the book's genres, the closest match
+        // first; then the heaviest (the order the group lists them in).
+        let mut order: Vec<usize> = group.axes.iter().copied().filter(allowed).collect();
+        order.sort_by(|a, b| matches[*b].total_cmp(&matches[*a]));
+        for interest in order.into_iter().take(slots[at]) {
+            if let (Some(axis), Some((_, rank))) = (interests.get(interest), place(interest)) {
+                let mut axis = axis.clone();
+                axis.share = interest_share(interest);
+                chosen.push((at, rank, axis));
+                shown.insert(interest);
+            }
+        }
+    }
+    let room = |chosen: &Vec<(usize, usize, RadarAxis)>, genre_spokes: usize| {
+        bookclerk_discover::MAX_TASTE_AXES.saturating_sub(chosen.len() + genre_spokes)
+    };
+    let mut add = |interest: usize, chosen: &mut Vec<(usize, usize, RadarAxis)>| {
+        if shown.contains(&interest) {
+            return;
+        }
+        let (Some(axis), Some((at, rank))) = (interests.get(interest), place(interest)) else {
+            return;
+        };
+        let mut axis = axis.clone();
+        axis.share = interest_share(interest);
+        axis.picked = RadarPick::Book;
+        chosen.push((at, rank, axis));
+        shown.insert(interest);
+    };
+    // The interest the book ranks by, even one named after a work the
+    // caller did not finish or rate: it is what places the book on their
+    // shelves, and `ranked_by` names it.
+    let ranks_by = (0..interests.len())
+        .filter(|at| interests[*at].contribution > 0.0)
+        .max_by(|a, b| {
+            interests[*a]
+                .contribution
+                .total_cmp(&interests[*b].contribution)
+                .then(b.cmp(a))
+        });
+    if let Some(interest) = ranks_by {
+        if room(&chosen, 0) > 0 {
+            add(interest, &mut chosen);
+        }
+    }
+    // Interests that carry the book's genres, the closest match first.
+    let mut carrying: Vec<usize> = (0..interests.len())
+        .filter(allowed)
+        .filter(|at| carries[*at] > 0.0)
+        .collect();
+    carrying.sort_by(|a, b| carries[*b].total_cmp(&carries[*a]).then(a.cmp(b)));
+    for interest in carrying {
+        if room(&chosen, 0) == 0 {
+            break;
+        }
+        add(interest, &mut chosen);
+    }
+    // The book's genres no interest carries: the spoke is the genre
+    // itself, the book on it in full, the taste as far as the caller's
+    // works carry it.
+    let mut genre_axes: Vec<RadarAxis> = Vec::new();
+    // The shelf each genre spoke drawn sits under.
+    let mut genre_shelves: Vec<Option<&String>> = Vec::new();
+    for (at_rung, rung) in genres.book.iter().enumerate() {
+        if genre_axes.len() == GENRE_SPOKES || room(&chosen, genre_axes.len()) == 0 {
+            break;
+        }
+        let path = rung.path();
+        // A genre a spoke already drawn stands for is shown by it (the
+        // step above adds those wherever the book sits).
+        let stood_for = stands.iter().zip(&interests).any(|(row, placed)| {
+            chosen.iter().any(|(_, _, drawn)| drawn.id == placed.id)
+                && row.get(at_rung).is_some_and(|share| *share > 0.0)
+        });
+        // Nor is a genre an interest drawn is named after or files it
+        // under ("Family Life" under a drawn "Children's Audiobooks"), nor
+        // one under the same shelf as a genre spoke already drawn: one
+        // spoke says it once.
+        let names_or_holds = |name: &str| {
+            let key = name.to_lowercase();
+            key == rung.key || rung.above.contains(&key)
+        };
+        let named = chosen
+            .iter()
+            .any(|(_, _, drawn)| names_or_holds(&drawn.name));
+        let sibling = genre_shelves
+            .iter()
+            .any(|shelf| shelf.is_some() && *shelf == rung.above.last());
+        // Nor one of the same name under another shelf ("Dramatizations"
+        // under Fantasy and under Science Fiction): the radar would show
+        // two spokes it cannot tell apart.
+        let same_name = genre_axes
+            .iter()
+            .any(|drawn| drawn.name.eq_ignore_ascii_case(&rung.label));
+        if stood_for || named || sibling || same_name {
+            continue;
+        }
+        let mut weight = 0.0_f64;
+        let mut whole = 0.0_f64;
+        let mut counted: Vec<&ProfileMember> = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
+        for member in profile.axes.iter().flat_map(|axis| axis.members.iter()) {
+            let own = genres.own == Some(member.work_id.as_str());
+            if own || !seen.insert(member.work_id.as_str()) {
+                continue;
+            }
+            whole += member.weight.max(0.0);
+            let carries = genres
+                .works
+                .get(&member.work_id)
+                .is_some_and(|keys| keys.contains(&path));
+            if carries {
+                weight += member.weight.max(0.0);
+                counted.push(member);
+            }
+        }
+        // A genre the taste as a whole carries ([`CARRIES_GENRE`] of it)
+        // is no gap in it, though no one interest carries it more than the
+        // rest: no spoke says the taste lacks it.
+        if whole > 0.0 && weight / whole * CARRIES_GENRE.1 >= CARRIES_GENRE.0 {
+            continue;
+        }
+        let books = counted.len();
+        // Whose works carry it, as for an interest: none counts as the
+        // caller's own.
+        let provenance = provenance_of(counted.iter().copied());
+        genre_shelves.push(rung.above.last());
+        genre_axes.push(RadarAxis {
+            id: format!("genre:{path}"),
+            interest: format!("genre:{path}"),
+            interest_name: rung.label.clone(),
+            interests: 0,
+            name: rung.label.clone(),
+            score: 1.0,
+            position: 1.0,
+            importance_factor: 1.0,
+            contribution: 0.0,
+            strength: 0.0,
+            share: share(weight),
+            book_share: 0.0,
+            confidence: 0.0,
+            books,
+            provenance,
+            examples: Vec::new(),
+            picked: RadarPick::Genre,
+        });
+    }
+    // Past those, an interest is added only where the book sits inside a
+    // fit: one it lies below says nothing a taste spoke does not.
+    let mut rest: Vec<usize> = (0..interests.len())
+        .filter(allowed)
+        .filter(|at| interests[*at].position > 0.0)
+        .collect();
+    rest.sort_by(|a, b| {
+        interests[*b]
+            .position
+            .total_cmp(&interests[*a].position)
+            .then(a.cmp(b))
+    });
+    for interest in rest {
+        if room(&chosen, genre_axes.len()) == 0 {
+            break;
+        }
+        add(interest, &mut chosen);
+    }
+    // Where the drawn spokes place the book: its text's position, lifted
+    // by how much of each interest carries its genres ([`GENRE_BLEND`]).
+    // Only the drawing moves; `score` and what a ranking adds keep the
+    // text's fit.
+    let carried = |at: usize| carries.get(at).copied().unwrap_or(0.0);
+    for (_, _, axis) in &mut chosen {
+        if let Some(at) = interests.iter().position(|placed| placed.id == axis.id) {
+            #[allow(clippy::cast_possible_truncation)] // A share is 0 to 1.
+            let lift = GENRE_BLEND * carried(at) as f32;
+            axis.position += lift;
+        }
+    }
+    // The book shared out as each of the taste's works is ([`spread`]),
+    // with each genre spoke's part in full, and scaled as the taste's
+    // parts are; the whole shape then drawn as far out as the book comes
+    // to the taste at its closest ([`closest`]), so a book unlike the
+    // taste draws small whatever its mix.
+    let positions: Vec<f64> = (0..interests.len())
+        .map(|at| blended(interests[at].position, carried(at)))
+        .collect();
+    let near = closest(&positions);
+    let fits: Vec<f64> = positions.iter().copied().map(spread).collect();
+    #[allow(clippy::cast_precision_loss)] // At most two genre spokes.
+    let whole_book = fits.iter().sum::<f64>() + genre_axes.len() as f64;
+    let book_share = |part: f64| -> f32 {
+        if whole_book > 0.0 {
+            scaled(part / whole_book)
+        } else {
+            0.0
+        }
+    };
+    for (_, _, axis) in &mut chosen {
+        if let Some(at) = interests.iter().position(|placed| placed.id == axis.id) {
+            axis.book_share = book_share(fits[at]);
+        }
+    }
+    for axis in &mut genre_axes {
+        axis.book_share = book_share(spread(1.0));
+    }
+    // One book leans further than a whole taste ever does, so its shape is
+    // drawn with as much area as the taste's outline over the spokes
+    // drawn ([`same_area`]), then as far out as it comes to the taste.
+    let drawn = || {
+        chosen
+            .iter()
+            .map(|(_, _, axis)| axis)
+            .chain(genre_axes.iter())
+    };
+    let factor = same_area(
+        drawn().map(|axis| axis.book_share),
+        drawn().map(|axis| axis.share),
+    );
+    #[allow(clippy::cast_possible_truncation)] // 0 to 1.
+    let factor = factor * near as f32;
+    // At most the rim (the heaviest interest): a book all of one small
+    // interest would otherwise reach many times past the chart.
+    for (_, _, axis) in &mut chosen {
+        axis.book_share = (axis.book_share * factor).min(1.0);
+    }
+    for axis in &mut genre_axes {
+        axis.book_share = (axis.book_share * factor).min(1.0);
+    }
+    chosen.sort_by_key(|(at, rank, _)| (*at, *rank));
+    chosen
+        .into_iter()
+        .map(|(_, _, axis)| axis)
+        .chain(genre_axes)
         .collect()
 }
 
@@ -867,7 +1744,7 @@ pub(crate) async fn taste_radar(
     Json(request): Json<RadarRequest>,
 ) -> Result<Json<TasteRadar>, Response> {
     // The same check the fuzz target drives (`parse_taste_radar_request`).
-    let work_id = match request.book().map_err(|err| {
+    let mut work_id = match request.book().map_err(|err| {
         (
             StatusCode::BAD_REQUEST,
             Json(ErrorMessage::new(err.to_string())),
@@ -890,9 +1767,14 @@ pub(crate) async fn taste_radar(
             limit: 1,
             ..WorkPageQuery::default()
         };
-        refused = require_visible_work(&library, &filters, id, ROUTE)
-            .await
-            .err();
+        refused = match require_visible_work(&library, &filters, id, ROUTE).await {
+            Ok(()) => None,
+            // Only a work the caller cannot see waits for the wish and
+            // title exceptions: a library that could not be read fails
+            // the request.
+            Err(err) if err.0 == StatusCode::NOT_FOUND => Some(err),
+            Err(err) => return Err(err.into_response()),
+        };
     }
     let (subject_key, _) = crate::auth::prefs_subject_for_caller(&state, &headers)
         .await
@@ -911,8 +1793,8 @@ pub(crate) async fn taste_radar(
         })?
     else {
         return match refused {
-            Some(err) => Err(err.into_response()),
-            None => Ok(TasteRadar::empty(RadarState::NoTaste)),
+            Some(err) if request.fallback_title().is_none() => Err(err.into_response()),
+            _ => Ok(TasteRadar::empty(RadarState::NoTaste)),
         };
     };
     if let (Some(id), Some(err)) = (work_id, refused) {
@@ -924,7 +1806,13 @@ pub(crate) async fn taste_radar(
                 .await
                 .map_err(|err| read_failed(ROUTE, &err).into_response())?;
         if !wished {
-            return Err(err.into_response());
+            // A store title sent as a work the caller may not see (the
+            // catalog's work for it, say) is measured by its text, as a
+            // title sent alone is: nothing of the work is shown.
+            if request.fallback_title().is_none() {
+                return Err(err.into_response());
+            }
+            work_id = None;
         }
     }
     let standing = Standing::read(&state, &library, ROUTE)
@@ -957,11 +1845,100 @@ pub(crate) async fn taste_radar(
         crate::my_taste::rebuild(&state, &subject).await;
         return Ok(TasteRadar::empty(RadarState::Rebuilding));
     }
+    // A profile grouped by an earlier release is still drawn, and built
+    // again by this one's grouping.
+    if !profile.is_current_grouping() {
+        crate::my_taste::rebuild(&state, &subject).await;
+    }
     let matrix = matrix(&state, &library, &standing.reading, ROUTE)
         .await
         .map_err(IntoResponse::into_response)?;
     let kept = kept_profile(&state, &library, subject_key, None, profile, &matrix).await?;
+    // What the library knows of the work: its genres steer the spokes,
+    // and a work it knows only the title of is measured by the store
+    // listing's text when one is sent, as its own vector says nothing.
+    let record = match work_id {
+        Some(id) => library
+            .works_by_ids(&[id.to_string()])
+            .await
+            .map_err(|err| read_failed(ROUTE, &err).into_response())?
+            .remove(id),
+        None => None,
+    };
+    // What the work was embedded from: its own fields, and what an open
+    // wish for it knows where it has none, its genres included (a work
+    // with a description but no genres takes its wish's, as the taste's
+    // naming and genre counts read it).
+    let known = match (&record, work_id) {
+        (Some(work), Some(id)) => {
+            let plain = bookclerk_discover::AxisBook::of(work);
+            let has_genres = plain
+                .genres
+                .as_deref()
+                .is_some_and(|genres| !genres.trim().is_empty());
+            if plain.says_something() && has_genres {
+                Some(plain)
+            } else {
+                let wished = wish_texts(&library, std::slice::from_ref(work)).await?;
+                Some(bookclerk_discover::AxisBook::of_wished(
+                    work,
+                    wished.get(id),
+                    1.0,
+                ))
+            }
+        }
+        _ => None,
+    };
+    let bare = known.as_ref().is_some_and(|book| !book.says_something());
+    let title_sent =
+        request.fallback_title().is_some() || matches!(request.book(), Ok(RadarBook::Title(_)));
+    let book_genres = known
+        .as_ref()
+        .and_then(|book| book.genres.as_deref())
+        // The request's own genres only within the size a title sent
+        // alone may have, whether it is sent alone or beside a work
+        // (`fallback_title`).
+        .or(title_sent.then_some(request.genres.as_deref()).flatten())
+        .filter(|text| !text.trim().is_empty())
+        .map(bookclerk_discover::narrowest_genres)
+        .unwrap_or_default();
     let (book, fit): (Arc<Vec<f32>>, _) = match work_id {
+        // Known by its title alone: the listing's text says more, where
+        // it says more than a title (a book opened from another's radar
+        // sends its title alone, and its stored vector says more).
+        // It is still found in the profile by its id and its own vector,
+        // so a member whose vector changed waits for the rebuild and its
+        // own share of its axis is taken out.
+        Some(id) if bare && request.fallback_says_something() => {
+            let own = matrix.vector_of(id).zip(matrix.stamp_of(id));
+            let listing =
+                title_vector(&state, &library, &standing, &standing.reading, &request).await;
+            match (listing, own) {
+                (Ok(Ok(vector)), own) => {
+                    let fit = match own {
+                        Some((built, stamp)) => kept.profile.fit_known_by_listing(
+                            &standing.reading,
+                            &vector,
+                            id,
+                            built,
+                            stamp,
+                        ),
+                        None => kept.profile.fit(&standing.reading, &vector),
+                    };
+                    (vector, fit)
+                }
+                // The listing's text cannot be read here (no model to
+                // embed it with on this node, or the model or store did
+                // not answer): the work's own vector still places it.
+                (_, Some((vector, stamp))) => (
+                    Arc::new(vector.to_vec()),
+                    kept.profile
+                        .fit_known_stamped(&standing.reading, vector, id, stamp),
+                ),
+                (Ok(Err(state)), None) => return Ok(TasteRadar::empty(state)),
+                (Err(response), None) => return Err(response),
+            }
+        }
         // A library work is measured by its own vector and found in the
         // profile by its id and that vector's stamp as stored, whatever
         // else the request says of it.
@@ -1052,11 +2029,45 @@ pub(crate) async fn taste_radar(
     // axis adds there; the scores stay the raw fit.
     let weighed = kept.profile.clone().weighing_choices(&choices);
     let interests = placed(&kept, &fit, &candidates, &hidden, &names, &weighed);
-    let axes = grouped(&kept.profile, interests, &hidden, &names);
+    // Chosen in the profile's order, as the shelves choose it, before the
+    // spokes are ordered for drawing; `spokes` always shows it.
+    let ranked = ranked_by(&interests);
+    // Worked out once a profile, off the request's thread: it reads every
+    // work of the taste against every interest.
+    let parts = match kept.taste_parts.get() {
+        Some(parts) => parts.clone(),
+        None => {
+            let reading = Arc::clone(&kept);
+            let parts = bookclerk_config::task::spawn_blocking(move || taste_parts(&reading))
+                .await
+                .unwrap_or_default();
+            if !parts.is_empty() {
+                let _ = kept.taste_parts.set(parts.clone());
+            }
+            parts
+        }
+    };
+    let mut axes = spokes(
+        &kept.profile,
+        interests,
+        &SpokeGenres {
+            book: book_genres,
+            works: &kept.genres,
+            own: work_id,
+        },
+        &parts,
+    );
+    // A taste whose every interest is named after a work the caller has
+    // not finished or rated, for a book that ranks by none and names no
+    // genre, has nothing to draw.
+    if axes.is_empty() {
+        return Ok(TasteRadar::empty(RadarState::NoTaste));
+    }
+    decorate_examples(&state, &library, scope.as_ref(), &mut axes).await?;
     Ok(Json(TasteRadar {
         state: RadarState::Ready,
         profile_revision: Some(kept.profile.revision.clone()),
-        ranked_by: ranked_by(&axes),
+        ranked_by: ranked,
         axes,
     }))
 }
@@ -1187,6 +2198,29 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn an_example_title_loses_the_subtitle_it_ends_in() {
+        assert_eq!(
+            title_proper(
+                "Path of Daggers: Book Eight of The Wheel of Time",
+                "Book Eight of The Wheel of Time"
+            ),
+            Some("Path of Daggers")
+        );
+        assert_eq!(
+            title_proper("1632: Ring of Fire, Book 1", "ring of fire, book 1"),
+            Some("1632")
+        );
+        // A title that does not end in its subtitle after a colon is kept.
+        assert_eq!(
+            title_proper("The Dispossessed", "An Ambiguous Utopia"),
+            None
+        );
+        assert_eq!(title_proper("Ring of Fire I", "Ring of Fire I"), None);
+        assert_eq!(title_proper("Dune Messiah", "Messiah"), None);
+        assert_eq!(title_proper(": Subtitle", "Subtitle"), None);
+    }
+
     /// The titles an axis names, sorted.
     fn examples(axis: &RadarAxis) -> Vec<&str> {
         let mut titles: Vec<&str> = axis.examples.iter().map(|e| e.title.as_str()).collect();
@@ -1256,7 +2290,12 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(answer.state, RadarState::Ready);
-        let mut names: Vec<&str> = answer.axes.iter().map(|a| a.name.as_str()).collect();
+        let mut names: Vec<&str> = answer
+            .axes
+            .iter()
+            .filter(|a| a.picked != RadarPick::Genre)
+            .map(|a| a.name.as_str())
+            .collect();
         names.sort_unstable();
         assert_eq!(
             names,
@@ -1264,6 +2303,12 @@ pub(crate) mod tests {
             "the books grouped by meaning, each group named by the genre \
              the others lack"
         );
+        // The song's own genre, which none of the caller's books carry,
+        // is a spoke of its own with the song on it in full.
+        let poetry = axis(&answer, "Poetry");
+        assert_eq!(poetry.picked, RadarPick::Genre);
+        assert_eq!(poetry.books, 0);
+        assert!((poetry.position - 1.0).abs() < f32::EPSILON);
         let revision = answer.profile_revision.clone().unwrap();
         assert_eq!(revision.len(), 16);
         // The song lands where the dragon books do, and no closer to the
@@ -1304,6 +2349,21 @@ pub(crate) mod tests {
             .iter()
             .filter(|axis| axis.name != "Cooking")
             .all(|axis| axis.score.abs() < 1e-3));
+        // Its positions keep what the scores clamp: no further fit than
+        // none, and the position of a fit inside the scale is the fit,
+        // on the axes that carry none of its genres. The cooking axis
+        // that does is drawn no nearer the centre than its fit.
+        assert!(axis(&bread, "Cooking").position >= 1.0 - 1e-3);
+        for axis in bread.axes.iter().filter(|axis| axis.name != "Cooking") {
+            assert!(axis.position <= axis.score + 1e-6, "{}", axis.name);
+            if axis.score > 1e-3 && axis.score < 1.0 - 1e-3 {
+                assert!((axis.position - axis.score).abs() < 1e-5, "{}", axis.name);
+            }
+        }
+        assert!(
+            bread.axes.iter().any(|axis| axis.position < 0.0),
+            "a cooking book sits below where a fit starts on another axis"
+        );
     }
 
     /// A library with no book has no taste: a taste stored with nothing
@@ -1491,76 +2551,389 @@ pub(crate) mod tests {
             interests: 1,
             name: format!("{id} books"),
             score: contribution,
+            position: contribution,
             importance_factor: 1.0,
             contribution,
             strength: 0.5,
+            share: 0.5,
+            book_share: 0.0,
             confidence: 0.5,
             books: 2,
             provenance: AxisProvenance::Own,
             examples: Vec::new(),
+            picked: RadarPick::Taste,
         }
     }
 
+    /// Taste spokes go to the heaviest groups and the interests in them
+    /// that carry the book's genres; then the interest it ranks by,
+    /// genre-carrying interests even where it misses, genre spokes for
+    /// what no drawn spoke stands for, and interests above 0, in order.
     #[test]
-    fn a_stored_group_of_one_interest_keeps_the_id_and_name_my_taste_lists() {
+    fn spokes_share_the_taste_out_by_weight_and_follow_the_books_genres() {
         let space = VectorSpace {
             model: "@embedder/test".into(),
             revision: "r0".into(),
             packs: String::new(),
         };
-        let mut profile = dragon_profile(&space, "Dragons", ["a", "b"]);
-        let mut spies = dragon_profile(&space, "Spies", ["c", "d"]).axes;
-        let mut heists = dragon_profile(&space, "Heists", ["e", "f"]).axes;
-        spies[0].id = "ax_spies".into();
-        heists[0].id = "ax_heists".into();
-        profile.axes[0].id = "ax_dragons".into();
-        profile.axes.append(&mut spies);
-        profile.axes.append(&mut heists);
+        let mut profile = dragon_profile(&space, "i0", ["w0", "x0"]);
+        for at in 1..7 {
+            let (w, x) = (format!("w{at}"), format!("x{at}"));
+            let mut more = dragon_profile(&space, &format!("i{at}"), [&w, &x]).axes;
+            profile.axes.append(&mut more);
+        }
+        for (at, (axis, mass)) in profile
+            .axes
+            .iter_mut()
+            .zip([4.0, 3.0, 2.0, 1.0, 3.0, 2.0, 0.5])
+            .enumerate()
+        {
+            axis.id = format!("ax_{at}");
+            axis.mass = mass;
+        }
+        let group = |id: &str, axes: Vec<usize>| ProfileGroup {
+            id: id.into(),
+            name: id.into(),
+            named_after: None,
+            axes,
+        };
         profile.groups = vec![
-            ProfileGroup {
-                id: "gr_crime".into(),
-                name: "Crime".into(),
-                named_after: None,
-                axes: vec![1, 2],
-            },
-            ProfileGroup {
-                id: "gr_dragons".into(),
-                name: "Fire and scales".into(),
-                named_after: None,
-                axes: vec![0],
-            },
+            group("gr_a", vec![0, 1, 2, 3]),
+            group("gr_b", vec![4, 5]),
+            group("gr_c", vec![6]),
         ];
-        let interests = vec![
-            placed_on("ax_dragons", 0.2),
-            placed_on("ax_spies", 0.1),
-            placed_on("ax_heists", 0.3),
-        ];
-
-        let axes = grouped(&profile, interests, &HashSet::new(), &HashMap::new());
-
-        let shown: Vec<(&str, &str, &str, usize)> = axes
-            .iter()
-            .map(|axis| {
+        // The lighter interest of the second group is the caller's
+        // technothrillers.
+        let works: HashMap<String, Vec<String>> = ["w5", "x5"]
+            .into_iter()
+            .map(|work| {
                 (
-                    axis.id.as_str(),
-                    axis.name.as_str(),
-                    axis.interest.as_str(),
-                    axis.interests,
+                    work.to_string(),
+                    bookclerk_discover::genre_paths(
+                        "Mystery, Thriller & Suspense > Thriller & Suspense > Technothrillers",
+                    ),
                 )
             })
             .collect();
+        let placed_all = || -> Vec<RadarAxis> {
+            let mut interests: Vec<RadarAxis> = (0..7)
+                .map(|at| placed_on(&format!("ax_{at}"), 0.1))
+                .collect();
+            // The book ranks by the light group's interest.
+            interests[6].contribution = 0.9;
+            interests[4].contribution = 0.3;
+            interests
+        };
+        let genres = SpokeGenres {
+            book: bookclerk_discover::narrowest_genres(
+                "Mystery, Thriller & Suspense > Thriller & Suspense > Technothrillers; \
+                 Science Fiction & Fantasy > Science Fiction > Cyberpunk",
+            ),
+            works: &works,
+            own: None,
+        };
+
+        let axes = spokes(&profile, placed_all(), &genres, &[]);
+
+        let shown: Vec<(&str, RadarPick)> = axes
+            .iter()
+            .map(|axis| (axis.id.as_str(), axis.picked))
+            .collect();
+        // Weights 10, 5 and 0.5 share four spokes 3, 1 and 0: the heavy
+        // group shows its three heaviest interests, the next the one that
+        // carries the book's genre over its heavier one. The book adds
+        // the interest it ranks by and its genre no interest carries.
         assert_eq!(
             shown,
             [
-                ("gr_crime", "Crime", "ax_heists", 2),
-                ("gr_dragons", "Fire and scales", "ax_dragons", 1),
+                ("ax_0", RadarPick::Taste),
+                ("ax_1", RadarPick::Taste),
+                ("ax_2", RadarPick::Taste),
+                ("ax_5", RadarPick::Taste),
+                ("ax_6", RadarPick::Book),
+                ("genre:science fiction > cyberpunk", RadarPick::Genre),
             ]
         );
-        assert_eq!(axes[1].interest_name, "ax_dragons books");
-        assert_eq!(
-            axes[0].books,
-            profile.axes[1].support() + profile.axes[2].support()
+        // Shares read on one scale: of the heaviest interest's weight.
+        assert!((axes[0].share - 1.0).abs() < 1e-6);
+        assert!((axes[3].share - (0.5_f32).sqrt()).abs() < 1e-6);
+        assert!((axes[4].share - (0.125_f32).sqrt()).abs() < 1e-6);
+        // The genre spoke has the book on it in full and none of the
+        // caller's books.
+        let genre = &axes[5];
+        assert_eq!(genre.name, "Cyberpunk");
+        assert!((genre.position - 1.0).abs() < f32::EPSILON);
+        assert_eq!((genre.books, genre.share), (0, 0.0));
+        assert!(genre.contribution.abs() < f32::EPSILON);
+        assert_eq!(ranked_by(&axes).as_deref(), Some("ax_6"));
+        // A genre the whole taste carries is no gap in it, though no one
+        // interest carries it more than the rest: no genre spoke says the
+        // taste lacks it.
+        let everywhere: HashMap<String, Vec<String>> = (0..7)
+            .flat_map(|at| [format!("w{at}"), format!("x{at}")])
+            .map(|work| {
+                (
+                    work,
+                    bookclerk_discover::genre_paths(
+                        "Science Fiction & Fantasy > Science Fiction > Cyberpunk",
+                    ),
+                )
+            })
+            .collect();
+        let common = SpokeGenres {
+            book: genres.book.clone(),
+            works: &everywhere,
+            own: None,
+        };
+        let axes = spokes(&profile, placed_all(), &common, &[]);
+        assert!(
+            axes.iter()
+                .all(|axis| axis.id != "genre:science fiction > cyberpunk"),
+            "{:?}",
+            axes.iter().map(|axis| &axis.id).collect::<Vec<_>>()
         );
+
+        // Two genres of one name under different shelves are one spoke.
+        let twins = SpokeGenres {
+            book: bookclerk_discover::narrowest_genres(
+                "Science Fiction & Fantasy > Fantasy > Dramatizations; \
+                 Science Fiction & Fantasy > Science Fiction > Dramatizations",
+            ),
+            works: &works,
+            own: None,
+        };
+        let axes = spokes(&profile, placed_all(), &twins, &[]);
+        let drawn = axes
+            .iter()
+            .filter(|axis| axis.picked == RadarPick::Genre)
+            .count();
+        assert_eq!(drawn, 1);
+
+        // An interest named after one work the caller did not finish or
+        // rate is no spoke; the next heaviest takes its place.
+        profile.axes[1].named_after = Some("w1".into());
+        let axes = spokes(&profile, placed_all(), &genres, &[]);
+        let taste: Vec<&str> = axes
+            .iter()
+            .filter(|axis| axis.picked == RadarPick::Taste)
+            .map(|axis| axis.id.as_str())
+            .collect();
+        assert_eq!(taste, ["ax_0", "ax_2", "ax_3", "ax_5"]);
+        // Once that work is finished, it is one again.
+        profile.axes[1].members[0].evidence = vec![Evidence::Finished];
+        let axes = spokes(&profile, placed_all(), &genres, &[]);
+        assert_eq!(axes[1].id, "ax_1");
+
+        // A book with no genres, below every left-out interest but the one
+        // it ranks by, gets that one alone.
+        let mut interests = placed_all();
+        for axis in &mut interests {
+            axis.position = -0.3;
+        }
+        let bare = SpokeGenres {
+            book: Vec::new(),
+            works: &works,
+            own: None,
+        };
+        let axes = spokes(&profile, interests, &bare, &[]);
+        let books: Vec<&str> = axes
+            .iter()
+            .filter(|axis| axis.picked != RadarPick::Taste)
+            .map(|axis| axis.id.as_str())
+            .collect();
+        assert_eq!(books, ["ax_6"]);
+        assert_eq!(axes.len(), 5);
+
+        // A book filed under the technothrillers' genre but far from them
+        // still shows that interest, as a miss, and no genre spoke for
+        // the genre it stands for.
+        let mut interests = placed_all();
+        interests[5].position = -0.8;
+        interests[4].position = 0.6;
+        let axes = spokes(&profile, interests, &genres, &[]);
+        let techno = axes.iter().find(|axis| axis.id == "ax_5");
+        assert!(techno.is_some_and(|axis| axis.position < 0.0));
+        // Its genre lifts it out along the spoke by half the share of the
+        // interest that carries it (all of it here), from where its text
+        // places it; the score is the text's.
+        assert!(techno.is_some_and(|axis| (axis.position - (-0.8 + GENRE_BLEND)).abs() < 1e-5));
+        // An interest that carries none of the book's genres is drawn
+        // where its text places it.
+        let heavy = axes.iter().find(|axis| axis.id == "ax_0");
+        assert!(heavy.is_some_and(|axis| (axis.position - 0.1).abs() < 1e-5));
+
+        // With the taste's parts worked out as a book's are, a spoke's
+        // share reads from them (of 10, the heaviest interest 4), and the
+        // book is shared out the same way on the same scale, cubed: 0.1
+        // on six interests, 0.6 on the technothrillers its genre lifts,
+        // and a full part on its genre spoke, 1.222 in all. The shape is
+        // drawn as far out as its closest, 0.6.
+        let parts = [2.0, 1.0, 1.0, 1.0, 4.0, 1.0, 0.0];
+        let axes = spokes(&profile, placed_all(), &genres, &parts);
+        let on = |id: &str| axes.iter().find(|axis| axis.id == id).unwrap();
+        assert!((on("ax_0").share - 0.5_f32.sqrt()).abs() < 1e-6);
+        assert!((on("ax_5").share - 0.5).abs() < 1e-6);
+        let raw = |part: f32| (part.powi(3) / 1.222 * 10.0 / 4.0).sqrt();
+        // Drawn with as much area as the taste over the spokes drawn.
+        let book_area: f32 = axes
+            .iter()
+            .map(|axis| {
+                if axis.picked == RadarPick::Genre {
+                    raw(1.0)
+                } else if axis.id == "ax_5" {
+                    raw(0.6)
+                } else {
+                    raw(0.1)
+                }
+            })
+            .map(|value| value * value)
+            .sum();
+        let taste_area: f32 = axes.iter().map(|axis| axis.share * axis.share).sum();
+        let book = |part: f32| (raw(part) * (taste_area / book_area).sqrt() * 0.6).min(1.0);
+        assert!((on("ax_0").book_share - book(0.1)).abs() < 1e-5);
+        assert!((on("ax_5").book_share - book(0.6)).abs() < 1e-5);
+        let genre = on("genre:science fiction > cyberpunk");
+        assert!((genre.book_share - book(1.0)).abs() < 1e-5);
+        let drawn: f32 = axes.iter().map(|axis| axis.book_share.powi(2)).sum();
+        // As much area as the taste's at most: less where the rim caps it.
+        assert!(drawn <= taste_area * 0.36 + 1e-4);
+        assert!(axes.iter().all(|axis| axis.book_share <= 1.0));
+        // A book that fits nothing and has no genre spoke has no part.
+        let mut far = placed_all();
+        for axis in &mut far {
+            axis.position = -0.5;
+        }
+        let axes = spokes(&profile, far, &bare, &parts);
+        assert!(axes.iter().all(|axis| axis.book_share == 0.0));
+        assert!(!axes.iter().any(|axis| axis.id.contains("technothrillers")));
+
+        // Genres of one shelf draw one spoke, and none where an interest
+        // drawn is that shelf.
+        let kids = SpokeGenres {
+            book: bookclerk_discover::narrowest_genres(
+                "Children's Audiobooks > Family Life; \
+                 Children's Audiobooks > Growing Up & Facts of Life",
+            ),
+            works: &works,
+            own: None,
+        };
+        let genre_spokes = |axes: &[RadarAxis]| -> Vec<String> {
+            axes.iter()
+                .filter(|axis| axis.picked == RadarPick::Genre)
+                .map(|axis| axis.name.clone())
+                .collect()
+        };
+        let axes = spokes(&profile, placed_all(), &kids, &parts);
+        assert_eq!(genre_spokes(&axes), ["Family Life"]);
+        let mut named = placed_all();
+        named[6].name = "Children's Audiobooks".into();
+        let axes = spokes(&profile, named, &kids, &parts);
+        assert!(axes.iter().any(|axis| axis.id == "ax_6"));
+        assert!(genre_spokes(&axes).is_empty(), "{:?}", genre_spokes(&axes));
+    }
+
+    #[test]
+    fn a_works_position_blends_spreads_and_comes_closest() {
+        assert!((blended(0.3, 1.0) - 0.8).abs() < 1e-6);
+        assert!((blended(0.9, 1.0) - 1.0).abs() < 1e-6);
+        assert!(blended(-0.8, 0.5).abs() < 1e-6);
+        assert!((spread(0.5) - 0.125).abs() < 1e-9);
+        assert!(spread(-0.2).abs() < 1e-9);
+        assert!((closest(&[0.2, 1.4, -0.3]) - 1.0).abs() < 1e-9);
+        assert!((closest(&[0.2, 0.4]) - 0.4).abs() < 1e-9);
+        assert!(closest(&[]).abs() < 1e-9);
+        assert!((same_area([3.0, 4.0].into_iter(), [1.0].into_iter()) - 0.2).abs() < 1e-6);
+        assert!(same_area(std::iter::empty(), [1.0].into_iter()).abs() < 1e-6);
+    }
+
+    /// A taste work counts in full in its own interest and is lent to
+    /// another only where that interest carries its genres.
+    #[test]
+    fn a_taste_work_counts_in_its_own_interest_and_lends_by_genre() {
+        let space = VectorSpace {
+            model: "@embedder/test".into(),
+            revision: "r0".into(),
+            packs: String::new(),
+        };
+        let mut profile = dragon_profile(&space, "i0", ["a", "b"]);
+        profile
+            .axes
+            .append(&mut dragon_profile(&space, "i1", ["c", "d"]).axes);
+        profile
+            .axes
+            .append(&mut dragon_profile(&space, "i2", ["e", "f"]).axes);
+        for axis in &mut profile.axes {
+            for member in &mut axis.members {
+                member.weight = 1.0;
+            }
+        }
+        let paths = |line: &str| bookclerk_discover::genre_paths(line);
+        let narrow = |line: &str| -> Vec<String> {
+            bookclerk_discover::narrowest_genres(line)
+                .iter()
+                .map(bookclerk_discover::GenreRung::path)
+                .collect()
+        };
+        let opera = "Science Fiction & Fantasy > Science Fiction > Space Opera";
+        let epic = "Science Fiction & Fantasy > Fantasy > Epic";
+        let mystery = "Mystery, Thriller & Suspense > Mystery > Traditional Detectives";
+        // Space opera, epic fantasy (one of whose works is space opera
+        // too) and mysteries.
+        let lines = [
+            ("a", opera),
+            ("b", opera),
+            ("c", epic),
+            ("d", opera),
+            ("e", mystery),
+            ("f", mystery),
+        ];
+        let genres: HashMap<String, Vec<String>> = lines
+            .iter()
+            .map(|(id, line)| ((*id).to_string(), paths(line)))
+            .collect();
+        let narrowest: HashMap<String, Vec<String>> = lines
+            .iter()
+            .map(|(id, line)| ((*id).to_string(), narrow(line)))
+            .collect();
+        let parts = parts_of(&profile, &genres, &narrowest);
+        // The space-opera interest carries d's genre (all of it, twice
+        // the taste's half), so d lends it TASTE_LEND of a part: 0.1 of
+        // 1.1. Space opera is no more of the epic interest than of the
+        // whole taste, so a and b lend it nothing, and the mysteries keep
+        // to themselves.
+        assert_eq!(parts.len(), 3);
+        assert!((parts.iter().sum::<f64>() - 6.0).abs() < 1e-9);
+        assert!((parts[0] - (2.0 + 0.1 / 1.1)).abs() < 1e-9, "{parts:?}");
+        assert!((parts[1] - (1.0 + 1.0 / 1.1)).abs() < 1e-9, "{parts:?}");
+        assert!((parts[2] - 2.0).abs() < 1e-9, "{parts:?}");
+        // The epic interest carries epic fantasy through c alone: c's own
+        // radar does not read c as its interest's reason to carry it.
+        let book = bookclerk_discover::narrowest_genres(epic);
+        let stands = |own: Option<&str>| {
+            SpokeGenres {
+                book: book.clone(),
+                works: &genres,
+                own,
+            }
+            .stands_for(&profile)
+        };
+        assert!((stands(None)[1][0] - 0.5).abs() < 1e-9);
+        assert!(stands(Some("c"))[1][0].abs() < 1e-9);
+    }
+
+    /// Taste slots are shared out among broad groups by weight (largest
+    /// remainders), never more to a group than it has interests that may
+    /// be spokes.
+    #[test]
+    fn taste_slots_go_by_weight_within_what_each_group_has() {
+        assert_eq!(taste_slots(&[10.0, 5.0, 0.5], &[4, 2, 1], 4), [3, 1, 0]);
+        // A group of one interest takes one spoke at most; the rest go
+        // to the next largest remainder.
+        assert_eq!(taste_slots(&[10.0, 1.0], &[1, 5], 4), [1, 3]);
+        assert_eq!(taste_slots(&[1.0, 1.0, 1.0], &[1, 1, 1], 4), [1, 1, 1]);
+        assert_eq!(taste_slots(&[1.0, 1.0], &[3, 3], 4), [2, 2]);
+        assert_eq!(taste_slots(&[0.0, 0.0], &[3, 3], 4), [0, 0]);
+        assert!(taste_slots(&[], &[], 4).is_empty());
     }
 
     #[tokio::test]
@@ -1665,6 +3038,10 @@ pub(crate) mod tests {
         assert_eq!(axes[0].books, 2, "the axis still counts its works");
         assert!((axes[0].score - fit.axes[0].fit).abs() < f32::EPSILON);
         assert!((axes[0].strength - kept.profile.axes[0].strength).abs() < f32::EPSILON);
+        assert_eq!(
+            axes.iter().map(|axis| axis.share).collect::<Vec<_>>(),
+            kept.profile.axis_shares()
+        );
         // A name the caller gave the axis is theirs to see.
         let own = HashMap::from([(kept.profile.axes[0].id.as_str(), "Dragons, mostly")]);
         let axes = placed(&kept, &fit, &candidates, &hidden, &own, &kept.profile);
@@ -1697,7 +3074,10 @@ pub(crate) mod tests {
             weighing: None,
             matrix: Arc::clone(&matrix),
             titles: kept.titles.clone(),
+            genres: kept.genres.clone(),
+            narrowest: kept.narrowest.clone(),
             profile: wished,
+            taste_parts: std::sync::OnceLock::new(),
         };
         let candidates = example_candidates(&kept, &book, Some(&song));
         let axes = placed(
@@ -1834,6 +3214,48 @@ pub(crate) mod tests {
             fantasy.score <= axis(&by_text, "Fantasy").score,
             "no closer than with itself in the axis"
         );
+        // A work the caller may not see sent with the store title's text
+        // is measured by that text, as the text alone is: the answer says
+        // nothing of the work.
+        let stranger = RadarRequest {
+            work_id: Some("0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b".into()),
+            ..text()
+        };
+        let by_stranger = radar(&state, stranger).await.unwrap();
+        assert_eq!(by_stranger.state, RadarState::Ready);
+        assert_eq!(
+            examples(axis(&by_stranger, "Fantasy")).len(),
+            examples(axis(&by_text, "Fantasy")).len()
+        );
+        assert!(
+            (axis(&by_stranger, "Fantasy").score - axis(&by_text, "Fantasy").score).abs()
+                < f32::EPSILON
+        );
+        // Its genres pick spokes the same whether the listing is sent
+        // alone or beside a work the caller may not see.
+        let listing = || RadarRequest {
+            genres: Some("Fantasy; Westerns > Frontier".into()),
+            ..text()
+        };
+        let ids = |answer: &TasteRadar| -> Vec<String> {
+            answer.axes.iter().map(|axis| axis.id.clone()).collect()
+        };
+        let alone = radar(&state, listing()).await.unwrap();
+        let beside = radar(
+            &state,
+            RadarRequest {
+                work_id: Some("0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b".into()),
+                ..listing()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            ids(&alone).iter().any(|id| id.ends_with("frontier")),
+            "{:?}",
+            ids(&alone)
+        );
+        assert_eq!(ids(&alone), ids(&beside));
         // A wish made since the profile was stored has no vector and is
         // not on it yet.
         let alice = library
@@ -1886,10 +3308,11 @@ pub(crate) mod tests {
                 .await
                 .unwrap()
         );
-        // A work the caller neither may see nor wished for is still refused.
+        // A work the caller neither may see nor wished for is still refused
+        // when it is all the request says.
         let stranger = RadarRequest {
             work_id: Some("0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b".into()),
-            ..text()
+            ..RadarRequest::default()
         };
         assert_eq!(
             radar(&state, stranger).await.unwrap_err(),
@@ -1918,6 +3341,9 @@ pub(crate) mod tests {
             matrix: Arc::clone(&kept.matrix),
             profile: dragon_profile(&space, "Fantasy", ["a", "b"]),
             titles: HashMap::new(),
+            genres: HashMap::new(),
+            narrowest: HashMap::new(),
+            taste_parts: std::sync::OnceLock::new(),
         });
         let near = dragons.fit(&space, &[1.0, 0.0, 0.5]).unwrap();
         assert!((near - 1.0).abs() < 1e-3, "{near}");
@@ -2024,6 +3450,7 @@ pub(crate) mod tests {
         let current: Vec<_> = before
             .axes
             .iter()
+            .filter(|axis| axis.picked != RadarPick::Genre)
             .map(|axis| bookclerk_library::TasteAxisId::parse(&axis.id).unwrap())
             .collect();
         library
