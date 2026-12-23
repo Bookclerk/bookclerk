@@ -596,6 +596,10 @@ desktop/setup-recoverycopysetupstep--needs-copy--dark.png 8d05420908dfd07e138cb0
 
 desktop/setup-recoverycopysetupstep--needs-copy--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
+desktop/setup-welcomescreen--clerk-or-branch--dark.png 99c7fb7404e419a34a2d7dd6a5db526c80f46d68
+
+desktop/setup-welcomescreen--clerk-or-branch--light.png 99c7fb7404e419a34a2d7dd6a5db526c80f46d68
+
 desktop/website--component--breadcrumbs--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
 desktop/website--component--breadcrumbs--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
@@ -1423,6 +1427,10 @@ phone/settings-modelpicker--switching--light.png 5684cc82b1014a654f90dab8e48896e
 phone/setup-recoverycopysetupstep--needs-copy--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
 
 phone/setup-recoverycopysetupstep--needs-copy--light.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+
+phone/setup-welcomescreen--clerk-or-branch--dark.png 99c7fb7404e419a34a2d7dd6a5db526c80f46d68
+
+phone/setup-welcomescreen--clerk-or-branch--light.png 99c7fb7404e419a34a2d7dd6a5db526c80f46d68
 
 phone/website--component--breadcrumbs--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
