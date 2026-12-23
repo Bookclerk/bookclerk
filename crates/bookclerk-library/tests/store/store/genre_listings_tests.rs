@@ -57,6 +57,7 @@ async fn a_genres_pooled_listings_come_most_rated_first() {
                 Some("Science Fiction & Fantasy > Science Fiction > Space Opera"),
                 Some(50),
             ),
+            title("libro", us, "narrower", Some("Space Opera"), Some(40)),
             title("libro", us, "unrated", Some("SCIENCE FICTION"), None),
             title(
                 "libro",
@@ -109,17 +110,21 @@ async fn a_genres_pooled_listings_come_most_rated_first() {
             .await
             .unwrap();
         let products: Vec<&str> = found.iter().map(|l| l.product_id.as_str()).collect();
-        assert_eq!(products[..2], ["most", "anywhere"], "{profile:?}");
-        assert!(products[2..11].iter().all(|p| p.starts_with("tied-")));
-        assert_eq!(products[11..], ["few", "unrated"], "{profile:?}");
+        assert_eq!(
+            products[..3],
+            ["most", "anywhere", "narrower"],
+            "{profile:?}"
+        );
+        assert!(products[3..12].iter().all(|p| p.starts_with("tied-")));
+        assert_eq!(products[12..], ["few", "unrated"], "{profile:?}");
         assert_eq!(found[0].subtitle.as_deref(), Some("Part most"));
         // The narrower genre holds only its own.
         let narrow = store
             .pooled_genre_listings("libro", "us", "space-opera", 100)
             .await
             .unwrap();
-        assert_eq!(narrow.len(), 1, "{profile:?}");
-        assert_eq!(narrow[0].product_id, "anywhere");
+        let narrow: Vec<&str> = narrow.iter().map(|l| l.product_id.as_str()).collect();
+        assert_eq!(narrow, ["anywhere", "narrower"], "{profile:?}");
         // The limit counts rows read, "social" among them.
         let few = store
             .pooled_genre_listings("libro", "us", "Science Fiction", 2)
@@ -153,8 +158,11 @@ fn a_genres_patterns_are_short_and_none_covers_another() {
     );
     assert_eq!(genre_patterns(&["comics"]), ["%comic%s%"]);
     for concept in bookclerk_genres::Vocabulary::bundled().concepts() {
-        let keys = bookclerk_genres::Vocabulary::bundled().label_keys(&concept.id);
-        for pattern in genre_patterns(&keys) {
+        let keys = genre_keys(bookclerk_genres::Vocabulary::bundled(), &concept.id);
+        let patterns = genre_patterns(&keys);
+        // Each is a bound value, with a few more in the statement.
+        assert!(patterns.len() <= 60, "{}", concept.id.as_str());
+        for pattern in patterns {
             assert!(pattern.len() <= 16, "{pattern}");
         }
     }

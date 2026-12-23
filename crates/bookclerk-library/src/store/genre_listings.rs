@@ -54,7 +54,7 @@ struct GenreRow {
 }
 
 /// The `LIKE` patterns a listing's lower-cased genre text must match one of
-/// to name a genre with one of `keys`.
+/// to name a genre with one of `keys` ([`genre_keys`]).
 ///
 /// A key has lost what its label had between words and any apostrophe, so a
 /// space matches anything, and a word's last `s` may follow an apostrophe. A key with "and" may have been written "&": its longer side
@@ -65,7 +65,7 @@ struct GenreRow {
 ///
 /// # Arguments
 ///
-/// * `keys` - The genre's keys ([`bookclerk_genres::Vocabulary::label_keys`]).
+/// * `keys` - The keys of the genre and of those below it.
 fn genre_patterns(keys: &[&str]) -> Vec<String> {
     let mut stems: Vec<String> = keys
         .iter()
@@ -107,6 +107,26 @@ fn names_genre(categories: &str, id: &bookclerk_genres::ConceptId) -> bool {
     })
 }
 
+/// The keys of the names of the concept `id` and of every concept below it:
+/// a store with flat labels may name only the narrower one ("Space Opera").
+fn genre_keys<'a>(
+    vocabulary: &'a bookclerk_genres::Vocabulary,
+    id: &bookclerk_genres::ConceptId,
+) -> Vec<&'a str> {
+    vocabulary
+        .concepts()
+        .iter()
+        .filter(|concept| {
+            concept.id == *id
+                || vocabulary
+                    .ancestors(&concept.id)
+                    .iter()
+                    .any(|above| above.id == *id)
+        })
+        .flat_map(|concept| vocabulary.label_keys(&concept.id))
+        .collect()
+}
+
 impl LibraryStore {
     /// The pooled audiobook listings a store sells in a genre, the most
     /// rated first; the pool holds print and ebook editions as well.
@@ -144,7 +164,7 @@ impl LibraryStore {
         let Some(id) = vocabulary.find(genre).map(|concept| concept.id.clone()) else {
             return Ok(Vec::new());
         };
-        let patterns = genre_patterns(&vocabulary.label_keys(&id));
+        let patterns = genre_patterns(&genre_keys(vocabulary, &id));
         if patterns.is_empty() {
             return Ok(Vec::new());
         }

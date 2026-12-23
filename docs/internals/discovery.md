@@ -421,7 +421,8 @@ The genres a taste leans to are filled from the pool too
 titles, most of which may not suit the person, while the pool holds every
 listing any earlier answer named. Each fetch reads the store's pooled
 audiobook listings of each of those genres, most rated first, at no store call: the
-database narrows them by the genre's names, and each listing's genre text
+database narrows them by the names of the genre and of the genres below
+it, and each listing's genre text
 is then resolved to the [genre vocabulary](#precomputed-shelves), so a
 narrower genre counts as well. A broad label of two genres ("Science
 Fiction & Fantasy") counts for the one the listing's other labels name.
