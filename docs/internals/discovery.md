@@ -2834,9 +2834,10 @@ library's own first.
    is read by its own vector, a store book by that of the text Discover
    embeds it from. A store book never embedded has none: when that leaves
    someone without a single vector, one of their books is embedded in the
-   background (24 at most for one answer), and a later read counts it.
+   background (24 at most for one answer), and a later read counts it
+   if the model made its vector.
    `pending` is true while the model works on them, and when it is too busy
-   to start, so that asking again starts it. It is false when nothing will
+   to start, so that asking again may start it. It is false when nothing will
    come: no model of this space is here, or it failed within the last
    minute, when it is left alone. The books then stay out of the list.
 
