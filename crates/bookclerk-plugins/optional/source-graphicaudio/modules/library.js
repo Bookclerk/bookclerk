@@ -383,7 +383,10 @@ export function productScanBook(product, accountId, marketplace) {
  */
 export function libraryScanBook(item, accountId, marketplace) {
     const title = item.title !== undefined && trim(item.title) !== "" ? item.title : undefined;
-    return baseRow(accountId, item.productId, title ?? `GraphicAudio ${item.productId}`, marketplace);
+    const row = baseRow(accountId, item.productId, title ?? `GraphicAudio ${item.productId}`, marketplace);
+    if (item.coverUrl !== undefined)
+        row.coverUrl = item.coverUrl;
+    return row;
 }
 /**
  * The whole library of an account as scan rows: the Access App's products

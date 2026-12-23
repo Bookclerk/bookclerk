@@ -4,7 +4,7 @@
  */
 import { PluginError, ScanDelta, abridgementFromFlag, creditsFromNames, identifier, resumableBody, scanPage, seriesEntries, } from "@bookclerk/plugin-sdk/workerd";
 import { LibroClient, isLibroHost, } from "./client.js";
-import { asObject, integerText, pointer, text, trim } from "./parse.js";
+import { absoluteUrl, asObject, integerText, pointer, text, trim, } from "./parse.js";
 /** The plugin's id, which every account it signs in names. */
 export const ID = "libro";
 /** Encodes credential JSON for the host. */
@@ -244,6 +244,9 @@ export function scanBook(book, accountId, marketplace) {
     const purchasedAt = typeof added === "string" ? libroDate(added) : undefined;
     if (purchasedAt !== undefined)
         out.purchasedAt = purchasedAt;
+    const cover = text(row["cover_url"]);
+    if (cover !== undefined)
+        out.coverUrl = absoluteUrl(cover);
     return out;
 }
 /**

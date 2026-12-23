@@ -199,15 +199,16 @@ fn rebuild_index(
             .open(build_dir.join("active.lock"))?;
         fs4::FileExt::lock(&inner)?;
         legacy_lock = Some(inner);
-        let generation = claim_generation(&generation_path(final_path))?;
+        let generation = claim_generation(final_path)?;
         wait_for_test_gate();
         let runs = spill_runs(root, storage_prefix, list_prefix, &build_dir)?;
         let building = build_dir.join("index.building");
         merge_runs(&runs, &building)?;
+        stamp_generation(&building, generation)?;
         for run in &runs {
             let _ = fs::remove_file(run);
         }
-        ensure_published(&index_root, &build_dir, final_path, &building, generation)
+        publish_unless_newer(final_path, &building, generation)
     })();
     // Scratch first, while the lock still marks the build live; then the lock.
     drop(legacy_lock);
@@ -312,7 +313,14 @@ fn generation_path(final_path: &Path) -> PathBuf {
     final_path.with_file_name(format!("{name}.gen"))
 }
 
-fn claim_generation(path: &Path) -> Result<u64> {
+/// Claims the next generation for a build of `final_path`: past every earlier
+/// claim, and past the published index in case the generation file was lost.
+///
+/// The number is written over the old one at a fixed width and the file is
+/// never emptied first, so a write that fails part way leaves either the old
+/// number or a larger one, never one an earlier build already holds.
+fn claim_generation(final_path: &Path) -> Result<u64> {
+    let path = generation_path(final_path);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -325,102 +333,51 @@ fn claim_generation(path: &Path) -> Result<u64> {
     fs4::FileExt::lock(&file)?;
     let mut text = String::new();
     file.read_to_string(&mut text)?;
-    let current = text.trim().parse::<u64>().unwrap_or(0);
-    let next = current.saturating_add(1);
-    file.set_len(0)?;
+    let claimed = text.trim().parse::<u64>().unwrap_or(0);
+    let next = claimed
+        .max(published_generation(final_path))
+        .saturating_add(1);
+    // 20 digits hold any `u64`.
+    let digits = format!("{next:020}");
     file.seek(SeekFrom::Start(0))?;
-    write!(file, "{next}")?;
+    file.write_all(digits.as_bytes())?;
+    // Drops the rest of a longer, unreadable file.
+    file.set_len(20)?;
     file.sync_all()?;
     fs4::FileExt::unlock(&file)?;
     Ok(next)
 }
 
-fn publish_if_current(final_path: &Path, building: &Path, generation: u64) -> Result<bool> {
-    let gen_path = generation_path(final_path);
-    let mut file = OpenOptions::new().read(true).write(true).open(&gen_path)?;
-    fs4::FileExt::lock(&file)?;
-    let current = read_generation(&mut file)?;
-    let published = if current == generation {
-        if let Some(parent) = final_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::rename(building, final_path)?;
-        true
+/// Moves the finished index `building` to `final_path`, unless a build that
+/// claimed its generation later has already published there.
+///
+/// Either way `final_path` then holds a scan that started no earlier than this
+/// build's claim, so a listing always includes every object stored before it
+/// was asked for. A newer build that is still running does not count: until it
+/// publishes, the file at `final_path` may be older than this build.
+///
+/// # Errors
+///
+/// Returns an error when the generation lock or the rename fails.
+fn publish_unless_newer(final_path: &Path, building: &Path, generation: u64) -> Result<()> {
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(generation_path(final_path))?;
+    fs4::FileExt::lock(&lock)?;
+    let placed = if published_generation(final_path) > generation {
+        Ok(())
     } else {
-        false
+        fs::rename(building, final_path)
     };
-    fs4::FileExt::unlock(&file)?;
-    Ok(published)
+    fs4::FileExt::unlock(&lock)?;
+    Ok(placed?)
 }
 
-fn read_generation(file: &mut File) -> Result<u64> {
-    file.seek(SeekFrom::Start(0))?;
-    let mut text = String::new();
-    file.read_to_string(&mut text)?;
-    Ok(text.trim().parse::<u64>().unwrap_or(0))
-}
-
-/// Publish `generation` when it is still current. Otherwise wait until a newer
-/// build publishes, or publish this complete build when no other build is alive
-/// and the index file is still missing.
-fn ensure_published(
-    index_root: &Path,
-    build_dir: &Path,
-    final_path: &Path,
-    building: &Path,
-    generation: u64,
-) -> Result<()> {
-    if publish_if_current(final_path, building, generation)? || final_path.is_file() {
-        return Ok(());
-    }
-    for _ in 0..100_000 {
-        if final_path.is_file() {
-            return Ok(());
-        }
-        if other_builds_active(index_root, build_dir)? {
-            std::thread::yield_now();
-            continue;
-        }
-        let gen_path = generation_path(final_path);
-        let file = OpenOptions::new().read(true).write(true).open(&gen_path)?;
-        fs4::FileExt::lock(&file)?;
-        if final_path.is_file() {
-            fs4::FileExt::unlock(&file)?;
-            return Ok(());
-        }
-        if other_builds_active(index_root, build_dir)? {
-            fs4::FileExt::unlock(&file)?;
-            std::thread::yield_now();
-            continue;
-        }
-        if let Some(parent) = final_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::rename(building, final_path)?;
-        fs4::FileExt::unlock(&file)?;
-        return Ok(());
-    }
-    Err(StorageError::Other(anyhow::anyhow!(
-        "list index publication did not finish"
-    )))
-}
-
-fn other_builds_active(index_root: &Path, ours: &Path) -> Result<bool> {
-    let builds = index_root.join("builds");
-    let Ok(entries) = fs::read_dir(&builds) else {
-        return Ok(false);
-    };
-    for entry in entries {
-        let entry = entry?;
-        let path = entry.path();
-        if path == ours || !path.is_dir() {
-            continue;
-        }
-        if build_is_live(&path) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+/// The generation of the index at `final_path`, from its header; 0 when there
+/// is none or it can't be read, so any finished build replaces it.
+fn published_generation(final_path: &Path) -> u64 {
+    IndexFile::open(final_path).map_or(0, |index| index.generation)
 }
 
 /// Removes build scratch directories and lock files no live build holds.
@@ -766,6 +723,16 @@ fn finish_offset_table(data: &mut File, count: u64, offsets_path: &Path) -> Resu
     Ok(())
 }
 
+/// Records `generation` in the header of the finished index at `path`.
+fn stamp_generation(path: &Path, generation: u64) -> Result<()> {
+    let mut file = OpenOptions::new().write(true).open(path)?;
+    file.seek(SeekFrom::Start(HEADER_LEN - 8))?;
+    file.write_all(&generation.to_le_bytes())?;
+    Ok(())
+}
+
+/// Writes the header; its last field, the generation, is stamped once the
+/// index is complete ([`stamp_generation`]).
 fn write_header(file: &mut File, count: u64, offsets_pos: u64) -> Result<()> {
     file.write_all(MAGIC)?;
     file.write_all(&VERSION.to_le_bytes())?;
@@ -779,6 +746,9 @@ struct IndexFile {
     file: File,
     count: u64,
     offsets_pos: u64,
+    /// The build generation that published this index; 0 for one written
+    /// before generations were recorded.
+    generation: u64,
 }
 
 impl IndexFile {
@@ -803,10 +773,13 @@ impl IndexFile {
         let count = u64::from_le_bytes(buf8);
         file.read_exact(&mut buf8)?;
         let offsets_pos = u64::from_le_bytes(buf8);
+        file.read_exact(&mut buf8)?;
+        let generation = u64::from_le_bytes(buf8);
         Ok(Self {
             file,
             count,
             offsets_pos,
+            generation,
         })
     }
 
@@ -973,6 +946,104 @@ mod tests {
             leftover, 0,
             "finished builds remove their scratch directories"
         );
+    }
+
+    /// A build publishes although a newer claim exists that has not published.
+    #[test]
+    fn a_listing_sees_an_earlier_put_while_a_newer_build_is_still_running() {
+        let root = tempfile::tempdir().unwrap();
+        write_keys(root.path(), &["a.txt"]);
+        let list = |root: &Path| {
+            list_page_indexed(root, "", "", None, 10, CursorSource::LiveObject).unwrap()
+        };
+        // An index from before the put.
+        assert_eq!(keys_of(&list(root.path())), ["a.txt"]);
+        write_keys(root.path(), &["b.txt"]);
+
+        let final_path = index_path(root.path(), "", "");
+        let gate = Arc::new(Barrier::new(2));
+        let (root_path, hold) = (root.path().to_path_buf(), Arc::clone(&gate));
+        let older = bookclerk_config::task::thread(move || {
+            REBUILD_GATE.with(|cell| cell.set(Some(hold)));
+            list_page_indexed(&root_path, "", "", None, 10, CursorSource::LiveObject).unwrap()
+        });
+        // Wait until that build has claimed, then claim a newer generation
+        // that has not published yet.
+        let claimed = || {
+            fs::read_to_string(generation_path(&final_path))
+                .unwrap_or_default()
+                .trim()
+                .parse::<u64>()
+                .unwrap_or(0)
+        };
+        while claimed() < 2 {
+            std::thread::yield_now();
+        }
+        let newer = claim_generation(&final_path).unwrap();
+        gate.wait();
+        assert_eq!(keys_of(&older.join().unwrap()), ["a.txt", "b.txt"]);
+        assert_eq!(published_generation(&final_path), newer - 1);
+    }
+
+    /// A build that finishes after a newer one leaves the newer index in place.
+    #[test]
+    fn a_slower_older_build_does_not_replace_a_newer_index() {
+        let root = tempfile::tempdir().unwrap();
+        write_keys(root.path(), &["a.txt"]);
+        let final_path = index_path(root.path(), "", "");
+        let index_root = prepare_index_root(root.path()).unwrap();
+        let older = claim_generation(&final_path).unwrap();
+        let building = index_root.join("older");
+        write_empty_index(&building).unwrap();
+        stamp_generation(&building, older).unwrap();
+        // A newer build publishes first.
+        list_page_indexed(root.path(), "", "", None, 10, CursorSource::LiveObject).unwrap();
+        publish_unless_newer(&final_path, &building, older).unwrap();
+        assert_eq!(published_generation(&final_path), older + 1);
+        assert_eq!(
+            keys_of(&read_page(&final_path, None, 10).unwrap()),
+            ["a.txt"]
+        );
+    }
+
+    /// Every prefix of a claim's write leaves a number no earlier build holds.
+    #[test]
+    fn a_partly_written_generation_is_never_reused() {
+        let root = tempfile::tempdir().unwrap();
+        let final_path = index_path(root.path(), "", "");
+        let path = generation_path(&final_path);
+        for held in [1, 9, 99, 1999] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, format!("{:020}", held - 1)).unwrap();
+            assert_eq!(claim_generation(&final_path).unwrap(), held);
+            let before = fs::read(&path).unwrap();
+            assert_eq!(claim_generation(&final_path).unwrap(), held + 1);
+            let after = fs::read(&path).unwrap();
+            assert_eq!(before.len(), after.len());
+            for written in 0..=after.len() {
+                let torn = [&after[..written], &before[written..]].concat();
+                fs::write(&path, torn).unwrap();
+                assert!(claim_generation(&final_path).unwrap() > held);
+            }
+        }
+        fs::write(&path, "not a number, and longer than any claim").unwrap();
+        assert_eq!(claim_generation(&final_path).unwrap(), 1);
+        assert_eq!(fs::read(&path).unwrap().len(), 20);
+    }
+
+    /// Claims go on from the published index when the generation file is gone.
+    #[test]
+    fn a_lost_generation_file_does_not_stop_later_builds_from_publishing() {
+        let root = tempfile::tempdir().unwrap();
+        write_keys(root.path(), &["a.txt"]);
+        let list = |root: &Path| {
+            list_page_indexed(root, "", "", None, 10, CursorSource::LiveObject).unwrap()
+        };
+        list(root.path());
+        list(root.path());
+        fs::remove_file(generation_path(&index_path(root.path(), "", ""))).unwrap();
+        write_keys(root.path(), &["b.txt"]);
+        assert_eq!(keys_of(&list(root.path())), ["a.txt", "b.txt"]);
     }
 
     #[test]

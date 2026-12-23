@@ -1401,7 +1401,7 @@ The digest is a SHA-256 over everything a build reads
 (`taste_inputs` in `precompute.rs`):
 
 - the ranking policy version (`RANKING_POLICY_VERSION`: how evidence
-  becomes seed weights), the scale version, the embedding text format and
+  becomes seed weights and what a candidate's genres add), the scale version, the embedding text format and
   the stored taste format;
 - the subject and whether the taste is their own or the library's;
 - every seed work with its weight and the evidence behind it, so a rating,
@@ -2079,8 +2079,15 @@ Candidates are **unowned** storefront hits (plus open wishlist items), scored by
    (`genre_match` in `bookclerk-discover`). The genres of the seed the
    store was asked about count only for a candidate whose store gave none,
    and then at a third of the weight: a store finds candidates from a seed,
-   but that does not make them the seed's genre. Each liked genre counts
-   once per candidate, however often the store's genre ladders repeat it.
+   but that does not make them the seed's genre. Each genre is worth up
+   to 3 points, saturating with how much the person likes it as a liked
+   author does, and the candidate gets the **mean** over all its genres,
+   each counted once however often the store's genre ladders repeat it. A
+   genre the person does not read counts as nothing, so a label nearly
+   every book carries ("Literature & Fiction") adds little to a book
+   whose other genres are strange to the taste. With a taste profile the
+   points follow the candidate's fit, as those of a liked author do: none
+   at a fit of 0.25 or less.
 5. Embedding similarity to finished / highly rated / recently listened works
    (see [Scoring similarity](#scoring-similarity))
 6. Wishlist boost (`wish_count × 40` on the shared queue / Discover merge)
@@ -2129,7 +2136,15 @@ shelf with fewer than six titles no earlier shelf opened with holds only
 those. A shelf needs **eight titles** (`MIN_ROW_ITEMS`) to be stored,
 except the wishlist, finish-series and keep-listening shelves, which need
 one, and the Top picks fallback, stored only when no other shelf is and
-then however short, so a small new library still sees its picks. The store shelves hold every title that is not wished, each under the
+then however short, so a small new library still sees its picks. A
+title that only a [browsed genre](#precomputed-shelves) brought in, with a measured fit of 0.25
+or less and no liked author, narrator, series or follow behind it, is
+**off taste** (`off_taste` in `recommend.rs`): it is on no "Popular in"
+or store shelf nor among the Top picks, and only a store feed that lists it shows it. A title
+whose fit is not known yet is never off taste, and neither is any title
+while the taste's interests hold fewer than five works, since the starter
+genres are there to widen such a taste. The store shelves hold every other
+title that is not wished, each under the
 store where it costs the person least (member price on stores they have an
 account with, list price elsewhere, its own store when no price is known
 on the card). A wished title shows on the wishlist shelf alone (every wish

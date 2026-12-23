@@ -439,8 +439,13 @@ function httpsUrl(value) {
         return undefined;
     try {
         const url = new URL(s);
-        return url.protocol === "https:" && url.username === "" && url.password === ""
-            ? url.toString()
+        const out = url.toString();
+        // Escaping can make the text longer than it came.
+        return url.protocol === "https:" &&
+            url.username === "" &&
+            url.password === "" &&
+            out.length <= 2048
+            ? out
             : undefined;
     }
     catch {
@@ -453,7 +458,7 @@ function httpsUrl(value) {
  * @param value - Untrusted JSON value.
  * @returns The URL, or `undefined`.
  */
-function imageUrl(value) {
+export function imageUrl(value) {
     return httpsUrl(object(value)?.url);
 }
 /**
@@ -513,7 +518,7 @@ export function creditRole(value) {
  * @param value - Untrusted contributors list.
  * @param roles - Roles to keep.
  */
-function addCredits(out, value, roles) {
+export function addCredits(out, value, roles) {
     if (!Array.isArray(value))
         return;
     for (const entry of value) {

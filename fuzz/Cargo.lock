@@ -1559,6 +1559,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "bookclerk-config",
+ "bookclerk-cover",
  "bookclerk-library",
  "bookclerk-plugin-abi",
  "bookclerk-resolve",

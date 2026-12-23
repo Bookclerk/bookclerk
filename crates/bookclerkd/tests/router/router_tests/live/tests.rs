@@ -246,7 +246,7 @@ async fn a_write_right_after_hello_is_reported() {
     }
 }
 
-/// A member hears only `library`, `nodes`, `discover` and `playback`: a jobs poke is
+/// A member hears only their own topics, never `jobs`: a jobs poke is
 /// filtered out, library and discover pokes come through; signing the member out closes the
 /// socket with 4401.
 #[tokio::test]
@@ -278,7 +278,8 @@ async fn a_member_hears_only_their_topics_until_signed_out() {
             "nodes".to_string(),
             "discover".to_string(),
             "playback".to_string(),
-            "notifications".to_string()
+            "notifications".to_string(),
+            "accounts".to_string()
         ]
     );
 

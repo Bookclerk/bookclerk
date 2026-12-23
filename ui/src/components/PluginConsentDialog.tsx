@@ -507,16 +507,19 @@ function BucketTargetFields({
  * Default view lists clear permission summaries. Each section expands for
  * advanced operator configuration. Host hard caps still apply.
  *
- * @param props - Consent payload, busy state, close handler, and approve callback.
+ * @param props - Consent payload, busy state, why the last approval was
+ * refused, close handler, and approve callback.
  */
 export function PluginConsentDialog({
   consent,
   busy,
+  error,
   onCancel,
   onApprove,
 }: {
   consent: PluginConsentResponse;
   busy: boolean;
+  error: string | null;
   onCancel: () => void;
   onApprove: (grant: PluginConsentGrantDraft) => void | Promise<void>;
 }) {
@@ -1424,7 +1427,19 @@ export function PluginConsentDialog({
           </p>
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-ink/10 bg-paper/60 px-6 py-4">
+        {error ? (
+          <p
+            className="border-t border-ink/10 bg-paper/60 px-6 pt-4 text-sm font-medium text-brick-text"
+            role="alert"
+          >
+            {error}
+          </p>
+        ) : null}
+        <div
+          className={`flex items-center justify-end gap-2 bg-paper/60 px-6 py-4${
+            error ? "" : " border-t border-ink/10"
+          }`}
+        >
           <Button type="button" variant="ghost" disabled={busy} onClick={onCancel}>
             Cancel
           </Button>

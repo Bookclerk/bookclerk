@@ -263,7 +263,8 @@ fn append_live_bump(
         LiveTopic::Config
         | LiveTopic::Libraries
         | LiveTopic::Playback
-        | LiveTopic::Notifications => bump(topic),
+        | LiveTopic::Notifications
+        | LiveTopic::Accounts => bump(topic),
     };
     plan.statements.push(SqlStmt {
         sql: bump.sql,

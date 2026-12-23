@@ -22,11 +22,11 @@
 //!
 //! **Topics.** The operator gets every [`LiveTopic`]. An Owner or
 //! Administrator gets `library`, `jobs`, `deliveries`, `nodes`, `users`,
-//! `discover` and `playback`; any other user gets `library`, `nodes`,
-//! `discover` and `playback` (the routes behind them are scoped to the
-//! caller; `discover` and `playback` say only that someone's stored
-//! shelves or listening progress changed, and each page re-reads its
-//! own). `config`, `consents` and `libraries` are operator only.
+//! `discover`, `playback`, `notifications` and `accounts`; any other user
+//! gets `library`, `nodes`, `discover`, `playback`, `notifications` and
+//! `accounts` (the routes behind them are scoped to the caller; the last
+//! four say only that someone's stored shelves, listening progress, inbox
+//! or store connections changed, and each page re-reads its own). `config`, `consents` and `libraries` are operator only.
 //!
 //! **Frames** (server to client, JSON text):
 //!
@@ -211,6 +211,7 @@ fn member_topics() -> BTreeSet<LiveTopic> {
         LiveTopic::Discover,
         LiveTopic::Playback,
         LiveTopic::Notifications,
+        LiveTopic::Accounts,
     ])
 }
 

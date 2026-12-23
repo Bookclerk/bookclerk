@@ -1,7 +1,7 @@
 /**
  * The desktop window: the same app, served to a Tauri window over the
  * `bookclerk` custom scheme by a host running inside the window's own
- * process (no listener).
+ * process. The window never uses a port, also while the host serves one.
  *
  * In the window, "Join a library" is the first choice: a person signs in to
  * a library they are a member of, and this computer joins it as a **window**

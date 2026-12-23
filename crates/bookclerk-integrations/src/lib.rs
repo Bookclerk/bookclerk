@@ -29,14 +29,14 @@ pub use factory::{from_config, register_builtins};
 pub use listening::upsert_listening_snapshots;
 pub use portal::{
     mint_for_external_user, portal_identity_from_headers, portal_spa_router, portal_spa_routes,
-    redeem_lose_next_responses, ImageSrc, PortalState, RawSignInTarget, SignInRoutes,
-    SIGN_IN_MOUNT,
+    redeem_lose_next_responses, ConnectedAccount, ImageSrc, PortalState, RawSignInTarget,
+    SignInEndHook, SignInRoutes, SIGN_IN_MOUNT,
 };
 pub use registry::{IntegrationRegistry, MAX_REGISTERED_INTEGRATIONS};
 pub use tickets::{
     generate_token, hash_token, identity_from_session, mint_claim_ticket, redeem_ticket_to_session,
-    redeem_ticket_to_session_with_client, session_for_identity, session_for_identity_with_client,
-    ticket_portal_url, MintedClaimTicket,
+    redeem_ticket_to_session_with_client, session_for_identity, session_for_identity_until,
+    session_for_identity_with_client, ticket_portal_url, MintedClaimTicket,
 };
 pub use traits::{
     EventSubscription, ExternalUserAccepted, Integration, IntegrationContext, OnExternalUser,

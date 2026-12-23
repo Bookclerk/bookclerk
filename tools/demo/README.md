@@ -157,7 +157,8 @@ every content signal to `no` (`use=immediate`).
      already lets that browser fetch it from `/_demo/enter`. The Durable
      Object follows the session bookclerkd sets on forwarded answers,
      because impersonating a user ends the Owner's session and stopping
-     sets a new one;
+     sets a new one. When the kept session has ended too (the elevation ran
+     out while impersonating), it signs the Owner in again first;
    - counts store sign-in starts against per-session and per-day limits;
    - serves store sign-in pages (`/api/portal/sign-in/<token>`, where
      bookclerkd serves a storefront's browser sign-in such as Audible's).

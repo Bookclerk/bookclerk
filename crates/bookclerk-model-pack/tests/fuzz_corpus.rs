@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use bookclerk_model_pack::{
     encode_rows, Element, GraphSpec, LanguageTag, PackFile, PackFileName, PackManifest, Pooling,
-    Rows, TableSpec, TokenizerSpec, PACK_FORMAT,
+    TableSpec, TokenizerSpec, PACK_FORMAT,
 };
 
 #[path = "../../../fuzz/oracles/model_pack.rs"]
@@ -182,7 +182,7 @@ fn fuzz_corpus_model_pack_holds_invariants() {
         if *kind == 0 {
             descriptions += usize::from(PackManifest::parse(rest).is_ok());
         } else {
-            packs += usize::from(Rows::parse(rest.to_vec(), usize::from(*kind)).is_ok());
+            packs += usize::from(oracle::index(rest, usize::from(*kind)).is_ok());
         }
     }
     // The whole files in the corpus exercise the success invariants.

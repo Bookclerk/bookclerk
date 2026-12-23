@@ -347,7 +347,7 @@ const MAX_TOPIC_ROWS: u32 = 64;
 ///
 /// The live socket reads this every two seconds while anyone has the app
 /// open; one statement instead of one per topic keeps that poll from
-/// taking eleven trips through the database plugin each time.
+/// taking a trip through the database plugin per topic each time.
 ///
 /// A topic without a counter row (a database the seed has not reached yet)
 /// reads as revision 0, and a row naming a topic this build does not know

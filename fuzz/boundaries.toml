@@ -1083,7 +1083,7 @@ artifacts = ["bookclerk"]
 
 [targets.personal_state_reply]
 crate = "bookclerk-plugin-abi"
-boundary = "A storefront's readPersonalState / writePersonalState reply: an account holder's position, finished flag, ratings, review and per-change outcomes"
+boundary = "A storefront's readPersonalState / writePersonalState / listWantedTitles reply: an account holder's position, finished flag, ratings, review, per-change outcomes and the titles they want to read"
 input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
