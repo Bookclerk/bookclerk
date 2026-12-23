@@ -3,10 +3,10 @@
  * `bookclerk` custom scheme by a host running inside the window's own
  * process. The window never uses a port, also while the host serves one.
  *
- * In the window, "Join a library" is the first choice: a person signs in to
- * a library they are a member of, and this computer joins it as a **window**
- * (it shows their books and downloads nothing until they turn downloads on,
- * which makes it a branch). Hosting a library here is the alternative.
+ * A fresh install asks in the window whether this computer is a **clerk**
+ * (it shows a library the person has an account on, and ends with its
+ * window) or a **branch** (it keeps a library here, and runs on behind the
+ * tray when the window closes). See `WelcomeScreen`.
  */
 
 /** The page origins the desktop window serves the app from. */

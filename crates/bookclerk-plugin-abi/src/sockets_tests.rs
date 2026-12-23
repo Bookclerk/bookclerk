@@ -347,3 +347,109 @@ fn a_server_name_is_for_tls_only_and_must_be_a_dns_name() {
     assert!(check_server_name("localhost").is_ok());
     assert!(check_server_name(&format!("{}com", "a.".repeat(124))).is_ok());
 }
+
+/// A heartbeat that carries a sequence number.
+fn sequence_heartbeat() -> SocketHeartbeat {
+    SocketHeartbeat {
+        frame: SocketFrame::Text(r#"{"type":"ping","seq":42}"#.into()),
+        interval_ms: 30_000,
+        acks: vec![SocketFrameMatch::Json(r#"{"type":"pong"}"#.into())],
+        requests: vec![SocketFrameMatch::Json(r#"{"type":"ping"}"#.into())],
+    }
+}
+
+#[test]
+fn heartbeats_are_bounded() {
+    assert!(check_socket_heartbeat(&sequence_heartbeat()).is_ok());
+    // Zero stops, whatever else it carries.
+    assert!(check_socket_heartbeat(&SocketHeartbeat {
+        interval_ms: 0,
+        frame: SocketFrame::Text(String::new()),
+        ..sequence_heartbeat()
+    })
+    .is_ok());
+    for interval_ms in [
+        1,
+        MIN_SOCKET_HEARTBEAT_MS - 1,
+        MAX_SOCKET_HEARTBEAT_MS + 1,
+        u32::MAX,
+    ] {
+        let heartbeat = SocketHeartbeat {
+            interval_ms,
+            ..sequence_heartbeat()
+        };
+        assert!(check_socket_heartbeat(&heartbeat).is_err(), "{interval_ms}");
+    }
+    for frame in [
+        SocketFrame::Text(String::new()),
+        SocketFrame::Binary(vec![0; 257]),
+    ] {
+        let heartbeat = SocketHeartbeat {
+            frame,
+            ..sequence_heartbeat()
+        };
+        assert!(check_socket_heartbeat(&heartbeat).is_err());
+    }
+    for matcher in [
+        SocketFrameMatch::Exact(SocketFrame::Text(String::new())),
+        SocketFrameMatch::Json(String::new()),
+        SocketFrameMatch::Json("{}".into()),
+        SocketFrameMatch::Json("[1]".into()),
+        SocketFrameMatch::Json("{\"type\":".into()),
+        SocketFrameMatch::Json(format!("{{\"type\":\"{}\"}}", "x".repeat(256))),
+    ] {
+        for heartbeat in [
+            SocketHeartbeat {
+                acks: vec![matcher.clone()],
+                ..sequence_heartbeat()
+            },
+            SocketHeartbeat {
+                requests: vec![matcher.clone()],
+                ..sequence_heartbeat()
+            },
+        ] {
+            assert!(check_socket_heartbeat(&heartbeat).is_err(), "{matcher:?}");
+        }
+    }
+    let crowded = SocketHeartbeat {
+        acks: vec![SocketFrameMatch::Json(r#"{"type":"pong"}"#.into()); 5],
+        ..sequence_heartbeat()
+    };
+    assert!(check_socket_heartbeat(&crowded).is_err());
+}
+
+#[test]
+fn json_matchers_compare_top_level_members() {
+    let acks = sequence_heartbeat().acks;
+    let text = |text: &str| SocketFrame::Text(text.into());
+    for hit in [
+        r#"{"type":"pong"}"#,
+        r#"{"at":null,"type":"pong","seq":42}"#,
+        " { \"type\" : \"pong\" } ",
+    ] {
+        assert!(matches_heartbeat_frame(&text(hit), &acks), "{hit}");
+    }
+    for miss in [
+        r#"{"type":"event","data":{"type":"pong"}}"#,
+        r#"{"type":["pong"]}"#,
+        r#"[{"type":"pong"}]"#,
+        r#"{"type":"pong""#,
+        "",
+    ] {
+        assert!(!matches_heartbeat_frame(&text(miss), &acks), "{miss}");
+    }
+    // Binary frames and frames past the cap are never parsed.
+    assert!(!matches_heartbeat_frame(
+        &SocketFrame::Binary(br#"{"type":"pong"}"#.to_vec()),
+        &acks
+    ));
+    let long = format!(r#"{{"type":"pong","data":"{}"}}"#, "x".repeat(256));
+    assert!(!matches_heartbeat_frame(&text(&long), &acks));
+    let exact = [SocketFrameMatch::Exact(SocketFrame::Binary(vec![9]))];
+    assert!(matches_heartbeat_frame(
+        &SocketFrame::Binary(vec![9]),
+        &exact
+    ));
+    assert!(!matches_heartbeat_frame(&text("\t"), &exact));
+    assert!(!matches_heartbeat_frame(&text("x"), &[]));
+}

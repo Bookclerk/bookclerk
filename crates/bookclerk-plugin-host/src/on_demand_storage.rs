@@ -81,6 +81,7 @@ pub(crate) struct StorageGuest {
     pub(crate) backend: Arc<dyn StorageBackend>,
 }
 
+#[async_trait]
 impl Guest for StorageGuest {
     fn guest_running(&self) -> bool {
         self.session.guest_running()
@@ -88,6 +89,13 @@ impl Guest for StorageGuest {
 
     fn guest_pid(&self) -> Option<u32> {
         self.session.guest_pid()
+    }
+
+    async fn respond_webhook(
+        &self,
+        request: bookclerk_plugin_abi::WebhookRequest,
+    ) -> crate::Result<bookclerk_plugin_abi::WebhookResponse> {
+        self.session.respond_webhook(request).await
     }
 }
 
@@ -285,6 +293,13 @@ impl OnDemandStatus for OnDemandStorage {
 
     fn idle_timeout(&self) -> Duration {
         self.activation.idle_timeout()
+    }
+
+    async fn respond_webhook(
+        &self,
+        request: bookclerk_plugin_abi::WebhookRequest,
+    ) -> crate::Result<bookclerk_plugin_abi::WebhookResponse> {
+        self.activation.respond_webhook(request).await
     }
 }
 

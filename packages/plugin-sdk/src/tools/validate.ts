@@ -9,6 +9,7 @@ import {
   MAX_WEBHOOK_BODY_BYTES,
   MAX_WEBHOOK_HEADERS,
   MAX_WEBHOOK_NAME_BYTES,
+  MAX_WEBHOOK_RESPONSE_MS,
 } from "../abi.js";
 import { isValidALabel } from "./idna.js";
 
@@ -295,9 +296,13 @@ export type WebhookToml = {
   retention_secs?: number;
   /** Lowercase request header names kept with each delivery. */
   headers?: string[];
-  /** How the host checks a delivery came from the sender. */
+  /** Whether the plugin answers the sender itself; nothing is stored. */
+  respond?: boolean;
+  /** Milliseconds a `respond` row's plugin has to answer (100 to 10000; default 2500). */
+  response_timeout_ms?: number;
+  /** How the host checks a request came from the sender. */
   signature: {
-    /** `none`, or `hmac-sha256` with the fields below. */
+    /** `none`, `hmac-sha256` or `ed25519`, with that scheme's fields below. */
     scheme: string;
     /** Header carrying the signature (lowercase). */
     header?: string;
@@ -305,8 +310,14 @@ export type WebhookToml = {
     prefix?: string;
     /** `hex` (default) or `base64`. */
     encoding?: string;
-    /** Key of the `type = "secret"` setting holding the shared secret. */
+    /** `hmac-sha256`: key of the `type = "secret"` setting holding the shared secret. */
     secret_setting?: string;
+    /** `ed25519`: header whose decimal Unix seconds are signed ahead of the body. */
+    timestamp_header?: string;
+    /** `ed25519`: seconds that time may be from the host's clock (1 to 3600; default 300). */
+    timestamp_tolerance_secs?: number;
+    /** `ed25519`: key of the `type = "string"` setting holding the public key. */
+    public_key_setting?: string;
   };
 };
 
@@ -3051,6 +3062,21 @@ const MAX_WEBHOOK_RATE_PER_MINUTE = 600;
 /** Longest time a stored delivery may wait, in seconds (7 days). */
 const MAX_WEBHOOK_RETENTION_SECS = 7 * 86_400;
 
+/** Default time a stored delivery waits, in seconds (1 day). */
+const DEFAULT_WEBHOOK_RETENTION_SECS = 86_400;
+
+/** Default time a `respond` row gives its plugin, in milliseconds. */
+const DEFAULT_WEBHOOK_RESPONSE_MS = 2_500;
+
+/** Shortest time a `respond` row may give its plugin, in milliseconds. */
+const MIN_WEBHOOK_RESPONSE_MS = 100;
+
+/** Default distance of a signed timestamp from the host's clock, in seconds. */
+const DEFAULT_WEBHOOK_TIMESTAMP_TOLERANCE_SECS = 300;
+
+/** Largest such distance a rule may allow, in seconds (1 hour). */
+const MAX_WEBHOOK_TIMESTAMP_TOLERANCE_SECS = 3_600;
+
 /** Longest header name a row may name, in bytes. */
 const MAX_WEBHOOK_HEADER_NAME_BYTES = 64;
 
@@ -3073,14 +3099,19 @@ const FORBIDDEN_WEBHOOK_HEADERS = [
   "x-real-ip",
 ];
 
-/** Keys an `hmac-sha256` signature table may carry; the host refuses any other. */
-const HMAC_SIGNATURE_FIELDS: readonly string[] = [
-  "scheme",
-  "header",
-  "prefix",
-  "encoding",
-  "secret_setting",
-];
+/** Keys each signed scheme's table may carry; the host refuses any other. */
+const SIGNATURE_FIELDS: Readonly<Record<"hmac-sha256" | "ed25519", readonly string[]>> = {
+  "hmac-sha256": ["scheme", "header", "prefix", "encoding", "secret_setting"],
+  ed25519: [
+    "scheme",
+    "header",
+    "prefix",
+    "encoding",
+    "timestamp_header",
+    "timestamp_tolerance_secs",
+    "public_key_setting",
+  ],
+};
 
 /**
  * Whether `name` is a lowercase HTTP header name (RFC 9110 token characters).
@@ -3098,17 +3129,94 @@ function isWebhookHeaderName(name: unknown): boolean {
 }
 
 /**
- * An integer field of a webhook row, or its default when absent.
+ * An integer field of a webhook row or its signature, or its default when
+ * absent.
  *
- * @param row - Webhook row.
+ * @param row - Webhook row or signature table.
  * @param field - Field name.
  * @param fallback - Default.
  * @returns The value (`NaN` when not an integer).
  */
-function webhookNumber(row: WebhookToml, field: keyof WebhookToml, fallback: number): number {
-  const value = row[field];
+function webhookNumber<T extends object>(row: T, field: keyof T, fallback: number): number {
+  const value: unknown = row[field];
   if (value === undefined) return fallback;
   return typeof value === "number" && Number.isInteger(value) ? value : Number.NaN;
+}
+
+/**
+ * Validates one row's `respond` and `response_timeout_ms`.
+ *
+ * @param i - Row index.
+ * @param row - Webhook row.
+ * @throws {Error} Naming the row.
+ */
+function validateWebhookResponse(i: number, row: WebhookToml): void {
+  const respond: unknown = row.respond ?? false;
+  if (typeof respond !== "boolean") {
+    throw new Error(`plugin.toml: webhooks[${i}].respond must be true or false`);
+  }
+  const timeout = webhookNumber(row, "response_timeout_ms", DEFAULT_WEBHOOK_RESPONSE_MS);
+  if (!(timeout >= MIN_WEBHOOK_RESPONSE_MS && timeout <= MAX_WEBHOOK_RESPONSE_MS)) {
+    throw new Error(
+      `plugin.toml: webhooks[${i}].response_timeout_ms must be ${MIN_WEBHOOK_RESPONSE_MS}..=${MAX_WEBHOOK_RESPONSE_MS}`,
+    );
+  }
+  if (!respond) {
+    if (timeout !== DEFAULT_WEBHOOK_RESPONSE_MS) {
+      throw new Error(`plugin.toml: webhooks[${i}].response_timeout_ms needs \`respond = true\``);
+    }
+    return;
+  }
+  if (row.signature?.scheme === "none") {
+    throw new Error(
+      `plugin.toml: webhooks[${i}].respond needs a signature scheme other than \`none\``,
+    );
+  }
+  if (
+    webhookNumber(row, "retention_secs", DEFAULT_WEBHOOK_RETENTION_SECS) !==
+    DEFAULT_WEBHOOK_RETENTION_SECS
+  ) {
+    throw new Error(
+      `plugin.toml: webhooks[${i}].retention_secs has no effect with \`respond = true\``,
+    );
+  }
+}
+
+/**
+ * Validates an `ed25519` rule's timestamp fields.
+ *
+ * @param i - Row index.
+ * @param signature - Signature table.
+ * @throws {Error} Naming the row.
+ */
+function validateWebhookTimestamp(i: number, signature: WebhookToml["signature"]): void {
+  const stamp: unknown = signature.timestamp_header;
+  if (
+    stamp !== undefined &&
+    (typeof stamp !== "string" ||
+      !isWebhookHeaderName(stamp) ||
+      FORBIDDEN_WEBHOOK_HEADERS.includes(stamp) ||
+      stamp === signature.header)
+  ) {
+    throw new Error(
+      `plugin.toml: webhooks[${i}].signature.timestamp_header must be another lowercase header name the host may read`,
+    );
+  }
+  const tolerance = webhookNumber(
+    signature,
+    "timestamp_tolerance_secs",
+    DEFAULT_WEBHOOK_TIMESTAMP_TOLERANCE_SECS,
+  );
+  if (!(tolerance >= 1 && tolerance <= MAX_WEBHOOK_TIMESTAMP_TOLERANCE_SECS)) {
+    throw new Error(
+      `plugin.toml: webhooks[${i}].signature.timestamp_tolerance_secs must be 1..=${MAX_WEBHOOK_TIMESTAMP_TOLERANCE_SECS}`,
+    );
+  }
+  if (stamp === undefined && tolerance !== DEFAULT_WEBHOOK_TIMESTAMP_TOLERANCE_SECS) {
+    throw new Error(
+      `plugin.toml: webhooks[${i}].signature.timestamp_tolerance_secs needs a \`timestamp_header\``,
+    );
+  }
 }
 
 /**
@@ -3150,7 +3258,7 @@ function validateWebhooks(m: Manifest): void {
         `plugin.toml: webhooks[${i}].rate_per_minute must be 1..=${MAX_WEBHOOK_RATE_PER_MINUTE}`,
       );
     }
-    const retention = webhookNumber(row, "retention_secs", 86_400);
+    const retention = webhookNumber(row, "retention_secs", DEFAULT_WEBHOOK_RETENTION_SECS);
     if (!(retention >= 60 && retention <= MAX_WEBHOOK_RETENTION_SECS)) {
       throw new Error(
         `plugin.toml: webhooks[${i}].retention_secs must be 60..=${MAX_WEBHOOK_RETENTION_SECS}`,
@@ -3181,6 +3289,7 @@ function validateWebhooks(m: Manifest): void {
       }
       kept.add(header);
     }
+    validateWebhookResponse(i, row);
     const signature = row.signature ?? { scheme: "" };
     if (signature.scheme === "none") {
       const extra = Object.keys(signature).find((k) => k !== "scheme");
@@ -3191,15 +3300,16 @@ function validateWebhooks(m: Manifest): void {
       }
       continue;
     }
-    if (signature.scheme !== "hmac-sha256") {
+    const { scheme } = signature;
+    if (scheme !== "hmac-sha256" && scheme !== "ed25519") {
       throw new Error(
-        `plugin.toml: webhooks[${i}].signature.scheme must be \`none\` or \`hmac-sha256\``,
+        `plugin.toml: webhooks[${i}].signature.scheme must be \`none\`, \`hmac-sha256\` or \`ed25519\``,
       );
     }
-    const unknown = Object.keys(signature).find((k) => !HMAC_SIGNATURE_FIELDS.includes(k));
+    const unknown = Object.keys(signature).find((k) => !SIGNATURE_FIELDS[scheme].includes(k));
     if (unknown !== undefined) {
       throw new Error(
-        `plugin.toml: webhooks[${i}].signature.${unknown} is not a field of \`scheme = "hmac-sha256"\``,
+        `plugin.toml: webhooks[${i}].signature.${unknown} is not a field of \`scheme = "${scheme}"\``,
       );
     }
     const header = signature.header ?? "";
@@ -3224,10 +3334,15 @@ function validateWebhooks(m: Manifest): void {
         `plugin.toml: webhooks[${i}].signature.encoding must be \`hex\` or \`base64\``,
       );
     }
-    const secret = signature.secret_setting ?? "";
-    if (!(m.settings ?? []).some((s) => s.key === secret && s.type === "secret")) {
+    if (scheme === "ed25519") validateWebhookTimestamp(i, signature);
+    const [field, type] =
+      scheme === "ed25519"
+        ? (["public_key_setting", "string"] as const)
+        : (["secret_setting", "secret"] as const);
+    const key = signature[field] ?? "";
+    if (!(m.settings ?? []).some((s) => s.key === key && s.type === type)) {
       throw new Error(
-        `plugin.toml: webhooks[${i}].signature.secret_setting must name a \`type = "secret"\` entry in [[settings]]`,
+        `plugin.toml: webhooks[${i}].signature.${field} must name a \`type = "${type}"\` entry in [[settings]]`,
       );
     }
   }

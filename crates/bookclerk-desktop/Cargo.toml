@@ -34,6 +34,10 @@ window = [
     "dep:tauri-build",
     "dep:notify-rust",
     "dep:tauri-plugin-dialog",
+    "dep:tauri-plugin-autostart",
+    "dep:tauri-plugin-single-instance",
+    "dep:bookclerk-tray",
+    "dep:zbus",
 ]
 
 [dependencies]
@@ -53,7 +57,7 @@ bookclerk-player-engine = { path = "../bookclerk-player-engine", optional = true
 cpal = { version = "0.18.2", optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
-tauri = { version = "2.12.5", default-features = false, features = ["wry", "common-controls-v6"], optional = true }
+tauri = { workspace = true, features = ["wry", "common-controls-v6"], optional = true }
 # The system notifications the page's `notify` command posts (the inbox's
 # alerts): D-Bus on Linux, the notification center on macOS, toasts on
 # Windows. On Linux it runs over zbus 6, like the media controls, so the
@@ -64,16 +68,40 @@ notify-rust = { version = "4.19", optional = true }
 # same toolkit the webview already brings).
 tauri-plugin-dialog = { version = "2.8.4", optional = true }
 
+# Starting a branch when the person signs in to the computer (an autostart
+# entry on Linux, a launch agent on macOS, the user's Run key on Windows).
+tauri-plugin-autostart = { version = "2.7", optional = true }
+# The tray's icon, and on Linux the tray itself.
+bookclerk-tray = { path = "../bookclerk-tray", optional = true }
+
 # The system's media controls: MPRIS on Linux, served over zbus...
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 mpris-server = { version = "0.11", features = ["tokio"], optional = true }
 # Which requests to the controls reach the player.
 bookclerk-window-policy = { workspace = true, optional = true }
+# Opening the app again shows the one already running, over the same zbus;
+# the plugin that Windows and macOS use for it is still on zbus 5 on Linux.
+zbus = { version = "6", default-features = false, features = ["proxy", "service", "tokio"], optional = true }
 
 # ...and the Windows media overlay and macOS's Now Playing. Without its
 # default features souvlaki brings no D-Bus code.
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 souvlaki = { version = "0.9.3", default-features = false, optional = true }
+# Opening the app again shows the one already running.
+tauri-plugin-single-instance = { version = "2.5", optional = true }
+# Tauri's own tray, on its event loop. On Linux it would bring
+# libappindicator. Inherited from the workspace: the Tauri CLI reads the
+# features of every `tauri` entry that is not, whatever its target, and would
+# make the Linux packages carry libappindicator.
+tauri = { workspace = true, features = ["tray-icon"], optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+# The tests stand in for the running app over a socket pair.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+zbus = { version = "6", default-features = false, features = ["p2p", "proxy", "service", "tokio"] }
 
 [build-dependencies]
 tauri-build = { version = "2.5", default-features = false, optional = true , features = [] }

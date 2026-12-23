@@ -17,15 +17,29 @@
 //! to the webview. The capability in `capabilities/main.json` allows them on the
 //! app's own pages only.
 //!
+//! While this computer is a branch the app outlives its window: closing it
+//! leaves the host running behind a tray icon (`background.rs`, `tray.rs`),
+//! and the app starts again, without a window, when the person signs in to
+//! the computer (`login.rs`). Otherwise closing the window ends the app.
+//! Opening the app while it runs shows the window it already has.
+//!
 //! The window needs the `window` feature, which needs the platform webview's
 //! development files to build; without it this binary only says so.
 
 #[cfg(feature = "window")]
 mod alert;
 #[cfg(feature = "window")]
+mod background;
+#[cfg(feature = "window")]
 mod controls;
+#[cfg(all(feature = "window", unix, not(target_os = "macos")))]
+mod instance;
+#[cfg(feature = "window")]
+mod login;
 #[cfg(feature = "window")]
 mod player;
+#[cfg(feature = "window")]
+mod tray;
 #[cfg(feature = "window")]
 mod window;
 

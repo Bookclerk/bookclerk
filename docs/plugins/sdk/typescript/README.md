@@ -230,6 +230,25 @@ dialed at one name that answers for another, pass `serverName`: it is sent
 as SNI and checked against the certificate, and it needs a `tcp` grant for
 the same port too. See [Pushed sockets](../../abi.md#pushed-sockets-sockets).
 
+For a server that expects its client to send heartbeats, describe one and
+the host sends it while the plugin sleeps:
+
+```ts
+async webSocketMessage(ws: HostWebSocket, message: SocketMessageData) {
+  const event = JSON.parse(String(message));
+  await ws.setHeartbeat({
+    message: JSON.stringify({ type: "ping", seen: event.seq }),
+    intervalMs: 30_000,
+    acks: [{ json: { type: "pong" } }], // none in time: closed with 1006
+  });
+}
+```
+
+Calling it again with the same interval replaces the message and keeps the
+timer, and `setHeartbeat(null)` stops it. See
+[Pushed sockets](../../abi.md#pushed-sockets-sockets) for the matching rules
+and limits.
+
 A remote library whose message announced a new user returns
 `{ pollEvents: true }` from `webSocketMessage`, and the host calls
 `pollEvents` right away instead of at its next scheduled poll.
@@ -267,6 +286,21 @@ export default class Plugin extends BookclerkEntrypoint<Env> {
 webhooks are off. Each message has `leaseId`, `timestamp` (a `Date`),
 `attempts`, `headers` (lowercase names) and `body` (`Uint8Array`); leases
 not acknowledged in time come back on a later pull.
+
+A row with `respond = true` asks the plugin for the answer instead (see
+[Answering a webhook](../../abi.md#answering-a-webhook)). The host starts a
+sleeping plugin for it, and only after checking the signature:
+
+```ts
+async webhookRequest(request: IncomingWebhookRequest): Promise<Response> {
+  const command = JSON.parse(new TextDecoder().decode(request.body));
+  return Response.json({ type: "accepted", id: command.id });
+}
+```
+
+`request` has `name`, `timestamp`, `deadline` (both a `Date`), `headers`
+and `body`. The response's status, body and `content-type` reach the
+sender; its other headers don't.
 
 ## Network grant
 

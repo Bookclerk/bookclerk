@@ -973,6 +973,7 @@ paths = [
 [desktop]
 paths = [
     "crates/bookclerk-desktop/**",
+    "crates/bookclerk-tray/**",
     "crates/bookclerk-window-policy/**",
     "crates/bookclerkd/src/embedded.rs",
     "crates/bookclerkd-core/src/embedded.rs",

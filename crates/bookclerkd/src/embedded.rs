@@ -94,6 +94,7 @@ use crate::api::AppState;
 pub mod track;
 #[cfg(not(feature = "test-support"))]
 pub(crate) mod track;
+pub use crate::restart::{is_requested as restart_is_requested, requested as restart_requested};
 use crate::{init_logging, start_host, HostMode, HostParts};
 pub use bookclerk_media::{PcmHeader, PcmStream};
 pub use track::TrackError;
@@ -259,6 +260,26 @@ impl EmbeddedHost {
         self.branch_server.get_or_init(|| {
             branch_server::BranchServer::start(Arc::clone(&self.state), self.app.clone())
         });
+    }
+
+    /// Whether this computer is a branch, for the shell: a branch outlives
+    /// its window.
+    ///
+    /// # Returns
+    ///
+    /// A receiver holding the last answer (`None` until the first look at
+    /// the install) that changes when the install becomes or stops being a
+    /// branch.
+    pub fn branch(&self) -> tokio::sync::watch::Receiver<Option<bool>> {
+        self.branch_server.get().map_or_else(
+            || tokio::sync::watch::channel(None).1,
+            branch_server::BranchServer::branch,
+        )
+    }
+
+    /// The files directory this host runs on.
+    pub async fn files_dir(&self) -> PathBuf {
+        self.state.config.read().await.paths().files_dir.clone()
     }
 
     /// Signs the window in as the patron whose session this branch keeps.

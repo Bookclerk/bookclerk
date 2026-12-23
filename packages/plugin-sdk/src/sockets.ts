@@ -15,7 +15,9 @@ import { MAX_SOCKET_ATTACHMENT_BYTES, MAX_SOCKET_FRAME_BYTES } from "./abi.js";
 import type {
   HostWebSocket,
   SocketConnectOptions,
+  SocketHeartbeatOptions,
   SocketMessageData,
+  SocketMessageMatch,
   SocketSendData,
   SocketsBinding,
 } from "./env.js";
@@ -23,7 +25,7 @@ import { PluginError } from "./errors.js";
 import type { SocketFrame } from "./generated.js";
 
 /** Operations of the `/sockets/<op>` route. */
-export type SocketOp = "connect" | "send" | "close" | "attachment" | "list";
+export type SocketOp = "connect" | "send" | "close" | "attachment" | "list" | "heartbeat";
 
 /** One transport answer: the route's JSON body, or a typed failure. */
 export type SocketTransportReply =
@@ -116,6 +118,52 @@ export function socketMessageData(frame: SocketFrame | null | undefined): Socket
     return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
   }
   return frame && typeof frame.value === "string" ? frame.value : "";
+}
+
+/**
+ * Route JSON form of one message matcher.
+ *
+ * @param match - Exact message, or `{ json }` naming members to compare.
+ * @returns `{ exact }` or `{ json }` (the members as JSON text).
+ * @throws PluginError `invalid_params` when `json` is not a JSON object.
+ */
+function routeMatch(
+  match: SocketMessageMatch,
+): { exact: { text: string } | { binary: string } } | { json: string } {
+  if (typeof match === "string" || match instanceof ArrayBuffer || ArrayBuffer.isView(match)) {
+    return { exact: routeFrame(match) };
+  }
+  const members: unknown = match?.json;
+  if (typeof members !== "object" || members === null || Array.isArray(members)) {
+    throw PluginError.fromWire(
+      "invalid_params",
+      "a heartbeat matcher is a message or { json: { ... } }",
+    );
+  }
+  return { json: JSON.stringify(members) };
+}
+
+/**
+ * Route JSON fields of one heartbeat; a zero interval stops it.
+ *
+ * @param heartbeat - Author options, or `null`.
+ * @returns `heartbeat` body without the socket id.
+ */
+function heartbeatBody(heartbeat: SocketHeartbeatOptions | null): Record<string, unknown> {
+  if (heartbeat === null || heartbeat === undefined) return { intervalMs: 0 };
+  const intervalMs = Number(heartbeat.intervalMs);
+  if (!Number.isInteger(intervalMs) || intervalMs <= 0) {
+    throw PluginError.fromWire(
+      "invalid_params",
+      "a heartbeat interval is a whole number of milliseconds",
+    );
+  }
+  return {
+    intervalMs,
+    frame: routeFrame(heartbeat.message),
+    acks: (heartbeat.acks ?? []).map(routeMatch),
+    requests: (heartbeat.requests ?? []).map(routeMatch),
+  };
 }
 
 /**
@@ -238,6 +286,10 @@ class HostSocket implements HostWebSocket {
     const bytes = encodeAttachment(value);
     await call(this.#transport, "attachment", { socket: this.id, attachment: toBase64(bytes) });
     this.#attachment = bytes;
+  }
+
+  async setHeartbeat(heartbeat: SocketHeartbeatOptions | null): Promise<void> {
+    await call(this.#transport, "heartbeat", { socket: this.id, ...heartbeatBody(heartbeat) });
   }
 
   deserializeAttachment(): unknown {

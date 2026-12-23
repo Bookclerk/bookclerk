@@ -21402,6 +21402,35 @@
         }
       ]
     },
+    "SocketFrameMatch": {
+      "name": "SocketFrameMatch",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 2,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "exact",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "struct",
+            "name": "SocketFrame"
+          },
+          "offset": 0
+        },
+        {
+          "name": "json",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "SocketHandler.closed$Params": {
       "name": "SocketHandler.closed$Params",
       "file": "plugin.capnp",
@@ -21507,6 +21536,61 @@
             "kind": "text"
           },
           "offset": 1
+        }
+      ]
+    },
+    "SocketHeartbeat": {
+      "name": "SocketHeartbeat",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 3,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "frame",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "SocketFrame"
+          },
+          "offset": 0
+        },
+        {
+          "name": "intervalMs",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 0
+        },
+        {
+          "name": "acks",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "SocketFrameMatch"
+            }
+          },
+          "offset": 1
+        },
+        {
+          "name": "requests",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "SocketFrameMatch"
+            }
+          },
+          "offset": 2
         }
       ]
     },
@@ -21901,6 +21985,55 @@
     },
     "Sockets.setAttachment$Results": {
       "name": "Sockets.setAttachment$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "EmptyReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "Sockets.setHeartbeat$Params": {
+      "name": "Sockets.setHeartbeat$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "socket",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "heartbeat",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "SocketHeartbeat"
+          },
+          "offset": 1
+        }
+      ]
+    },
+    "Sockets.setHeartbeat$Results": {
+      "name": "Sockets.setHeartbeat$Results",
       "file": "plugin.capnp",
       "dataWords": 0,
       "pointerCount": 1,
@@ -22780,6 +22913,46 @@
         }
       ]
     },
+    "WebhookHandler.respond$Params": {
+      "name": "WebhookHandler.respond$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "request",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "WebhookRequest"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "WebhookHandler.respond$Results": {
+      "name": "WebhookHandler.respond$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "WebhookRespondReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "WebhookHeader": {
       "name": "WebhookHeader",
       "file": "plugin.capnp",
@@ -22902,6 +23075,132 @@
           "discriminantValue": null,
           "type": {
             "kind": "uint32"
+          },
+          "offset": 1
+        }
+      ]
+    },
+    "WebhookRequest": {
+      "name": "WebhookRequest",
+      "file": "plugin.capnp",
+      "dataWords": 2,
+      "pointerCount": 3,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "name",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "receivedAtUnixMs",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 0
+        },
+        {
+          "name": "deadlineUnixMs",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 1
+        },
+        {
+          "name": "headers",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "WebhookHeader"
+            }
+          },
+          "offset": 1
+        },
+        {
+          "name": "body",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "data"
+          },
+          "offset": 2
+        }
+      ]
+    },
+    "WebhookRespondReply": {
+      "name": "WebhookRespondReply",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 2,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "ok",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "struct",
+            "name": "WebhookResponse"
+          },
+          "offset": 0
+        },
+        {
+          "name": "err",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "struct",
+            "name": "PluginError"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "WebhookResponse": {
+      "name": "WebhookResponse",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "status",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint16"
+          },
+          "offset": 0
+        },
+        {
+          "name": "contentType",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "body",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "data"
           },
           "offset": 1
         }
@@ -24943,6 +25242,12 @@
           "ordinal": 4,
           "params": "Sockets.list$Params",
           "results": "Sockets.list$Results"
+        },
+        {
+          "name": "setHeartbeat",
+          "ordinal": 5,
+          "params": "Sockets.setHeartbeat$Params",
+          "results": "Sockets.setHeartbeat$Results"
         }
       ]
     },
@@ -24967,6 +25272,12 @@
           "ordinal": 0,
           "params": "WebhookHandler.delivered$Params",
           "results": "WebhookHandler.delivered$Results"
+        },
+        {
+          "name": "respond",
+          "ordinal": 1,
+          "params": "WebhookHandler.respond$Params",
+          "results": "WebhookHandler.respond$Results"
         }
       ]
     },
@@ -25636,6 +25947,16 @@
       "file": "plugin.capnp",
       "value": 16
     },
+    "maxSocketHeartbeatMatches": {
+      "name": "maxSocketHeartbeatMatches",
+      "file": "plugin.capnp",
+      "value": 4
+    },
+    "maxSocketHeartbeatMs": {
+      "name": "maxSocketHeartbeatMs",
+      "file": "plugin.capnp",
+      "value": 3600000
+    },
     "maxSocketServerNameBytes": {
       "name": "maxSocketServerNameBytes",
       "file": "plugin.capnp",
@@ -25736,10 +26057,25 @@
       "file": "plugin.capnp",
       "value": 100
     },
+    "maxWebhookResponseBytes": {
+      "name": "maxWebhookResponseBytes",
+      "file": "plugin.capnp",
+      "value": 262144
+    },
+    "maxWebhookResponseMs": {
+      "name": "maxWebhookResponseMs",
+      "file": "plugin.capnp",
+      "value": 10000
+    },
     "maxWebhookVisibilityMs": {
       "name": "maxWebhookVisibilityMs",
       "file": "plugin.capnp",
       "value": 43200000
+    },
+    "minSocketHeartbeatMs": {
+      "name": "minSocketHeartbeatMs",
+      "file": "plugin.capnp",
+      "value": 1000
     },
     "observabilityCallDeadlineMs": {
       "name": "observabilityCallDeadlineMs",

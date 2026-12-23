@@ -259,6 +259,21 @@ const INTERFACES: &[InterfaceEntry] = &[
         methods: &["scheduled"],
     },
     InterfaceEntry {
+        id: <plugin_capnp::socket_handler::Client as HasTypeId>::TYPE_ID,
+        name: "SocketHandler",
+        methods: &["message", "closed"],
+    },
+    InterfaceEntry {
+        id: <plugin_capnp::webhook_handler::Client as HasTypeId>::TYPE_ID,
+        name: "WebhookHandler",
+        methods: &["delivered", "respond"],
+    },
+    InterfaceEntry {
+        id: <plugin_capnp::provisioning::Client as HasTypeId>::TYPE_ID,
+        name: "Provisioning",
+        methods: &["provision", "deprovision"],
+    },
+    InterfaceEntry {
         id: <plugin_capnp::queue_producer::Client as HasTypeId>::TYPE_ID,
         name: "QueueProducer",
         methods: &["send", "sendBatch"],
@@ -1187,6 +1202,43 @@ mod tests {
                     entry.name
                 );
             }
+        }
+    }
+
+    /// Interfaces the host serves to the guest, or that move over a channel of
+    /// their own; everything else a guest exports is called over `/invoke`.
+    const NOT_INVOKED: &[&str] = &[
+        "AiRunner",
+        "ByteSource",
+        "Cancellation",
+        "EventPublisher",
+        "GuestDatabase",
+        "HostAdapterDatabaseSession",
+        "KvNamespace",
+        "MetricsDataset",
+        "NotificationRaiser",
+        "Origin",
+        "ProgressSink",
+        "Sockets",
+        "Source",
+        "Webhooks",
+    ];
+
+    #[test]
+    fn every_schema_interface_is_routed_or_named_as_not_invoked() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../bookclerk-plugin-abi/schema/plugin.layout.json"
+        );
+        let raw = std::fs::read_to_string(path).expect("read plugin.layout.json");
+        let layout: serde_json::Value = serde_json::from_str(&raw).expect("parse layout");
+        for name in layout["interfaces"].as_object().expect("interfaces").keys() {
+            let routed = INTERFACES.iter().any(|entry| entry.name == name);
+            assert_ne!(
+                routed,
+                NOT_INVOKED.contains(&name.as_str()),
+                "{name}: add it to `INTERFACES`, or here when a guest never exports it"
+            );
         }
     }
 

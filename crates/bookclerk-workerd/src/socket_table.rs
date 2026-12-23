@@ -1,8 +1,8 @@
 //! The socket broker's bookkeeping, without I/O.
 //!
 //! [`SocketTable`] holds every socket one plugin instance has open through
-//! the broker: its id, URL, negotiated subprotocol, attachment and declared
-//! heartbeat pairs. The broker's network code (`socket_broker`) asks it what
+//! the broker: its id, URL, negotiated subprotocol, attachment, declared
+//! heartbeat pairs and the heartbeat the broker sends. The broker's network code (`socket_broker`) asks it what
 //! to do with each frame the remote side sends and each request the guest
 //! makes, so the decisions the fuzz target checks are the ones the broker
 //! acts on.
@@ -13,14 +13,19 @@
 //! [`MAX_SOCKETS_PER_INSTANCE`] but are invisible to the guest. Ids are never
 //! reused within one table.
 
+use std::time::Duration;
+
 use bookclerk_plugin_abi::sockets::{
     auto_response_for, check_socket_attachment, check_socket_close, check_socket_frame_for,
-    socket_frame_len, validate_socket_connect, SocketScheme, SocketTarget,
+    check_socket_heartbeat, socket_frame_len, validate_socket_connect, SocketScheme, SocketTarget,
 };
 use bookclerk_plugin_abi::{
     LimitExceeded, PluginError, Result, SocketAutoResponse, SocketClosed, SocketConnectRequest,
-    SocketFrame, SocketInfo, SocketMessage, MAX_SOCKETS_PER_INSTANCE, MAX_SOCKET_FRAME_BYTES,
+    SocketFrame, SocketHeartbeat, SocketInfo, SocketMessage, MAX_SOCKETS_PER_INSTANCE,
+    MAX_SOCKET_FRAME_BYTES,
 };
+
+use crate::socket_heartbeat::{Beat, BeatFrame, Heartbeat};
 
 /// WebSocket close code for a message larger than the broker accepts (RFC
 /// 6455 "Message Too Big").
@@ -56,6 +61,8 @@ struct Entry {
     attachment: Vec<u8>,
     /// Heartbeat pairs the broker answers itself.
     auto_responses: Vec<SocketAutoResponse>,
+    /// The heartbeat the broker sends, when the guest set one.
+    heartbeat: Option<Heartbeat>,
     /// Handshake state.
     phase: Phase,
 }
@@ -75,8 +82,11 @@ impl Entry {
 /// What the broker does with one data frame the remote side sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Inbound {
-    /// A declared heartbeat: send this frame back and do not wake the guest.
+    /// A declared heartbeat, or the server asking for a beat: send this
+    /// frame back and do not wake the guest.
     Reply(SocketFrame),
+    /// The frame acknowledged a beat the broker sent: do nothing.
+    Acknowledged,
     /// Wake the guest and hand it this message.
     Deliver(SocketMessage),
     /// The frame is over `MAX_SOCKET_FRAME_BYTES`: close the socket with
@@ -172,6 +182,7 @@ impl SocketTable {
             protocol: None,
             attachment: request.attachment.clone(),
             auto_responses: request.auto_responses.clone(),
+            heartbeat: None,
             phase: Phase::Pending,
         });
         Ok((id, target))
@@ -214,21 +225,31 @@ impl SocketTable {
         }
     }
 
-    /// Decides what to do with a data frame the remote side sent.
+    /// Decides what to do with a data frame the remote side sent, and
+    /// records it when it acknowledges a beat.
     #[must_use]
-    pub fn inbound(&self, socket: &str, frame: SocketFrame) -> Inbound {
-        let Some(entry) = self
-            .entries
-            .iter()
-            .find(|e| e.id == socket && e.phase == Phase::Open)
-        else {
+    pub fn inbound(&mut self, socket: &str, frame: SocketFrame) -> Inbound {
+        let Some(entry) = self.open_mut(socket) else {
             return Inbound::Ignore;
         };
         if socket_frame_len(&frame) > MAX_SOCKET_FRAME_BYTES as usize {
             return Inbound::TooBig;
         }
+        // The heartbeat reads every frame first: an automatic reply may
+        // answer the same frame that acknowledges a beat.
+        let beat = entry
+            .heartbeat
+            .as_mut()
+            .map(|heartbeat| heartbeat.inbound(&frame));
         if let Some(reply) = auto_response_for(&frame, &entry.auto_responses) {
             return Inbound::Reply(reply.clone());
+        }
+        if let Some(beat) = beat {
+            match beat {
+                BeatFrame::Requested(beat) => return Inbound::Reply(beat),
+                BeatFrame::Acknowledged => return Inbound::Acknowledged,
+                BeatFrame::Other => {}
+            }
         }
         Inbound::Deliver(SocketMessage {
             socket: entry.id.clone(),
@@ -288,6 +309,76 @@ impl SocketTable {
             .ok_or_else(|| PluginError::not_found(format!("socket `{socket}` is not open")))?;
         entry.attachment = attachment;
         Ok(())
+    }
+
+    /// Sets, replaces or stops the heartbeat the broker sends on an open
+    /// WebSocket.
+    ///
+    /// # Arguments
+    ///
+    /// * `socket` - The socket.
+    /// * `heartbeat` - What to send; a zero interval stops the heartbeat,
+    ///   and the interval already running keeps its timer.
+    /// * `now` - The current time, on the clock [`Self::beat`] gets.
+    /// * `draw` - Any random number, placing the first beat.
+    ///
+    /// # Errors
+    ///
+    /// The heartbeat check's refusal, `not_found` when the socket is not
+    /// open, or `invalid_params` for a `tls://` stream.
+    pub fn set_heartbeat(
+        &mut self,
+        socket: &str,
+        heartbeat: SocketHeartbeat,
+        now: Duration,
+        draw: u32,
+    ) -> Result<()> {
+        check_socket_heartbeat(&heartbeat)?;
+        let entry = self
+            .open_mut(socket)
+            .ok_or_else(|| PluginError::not_found(format!("socket `{socket}` is not open")))?;
+        if entry.scheme.is_stream() {
+            return Err(PluginError::invalid_params(
+                "a tls:// socket takes no heartbeats",
+            ));
+        }
+        if let Some(running) = &mut entry.heartbeat {
+            if running.replace(heartbeat.clone()) {
+                return Ok(());
+            }
+        }
+        entry.heartbeat = Heartbeat::start(heartbeat, now, draw);
+        Ok(())
+    }
+
+    /// When an open socket's next beat is due; `None` without a heartbeat.
+    #[must_use]
+    pub fn next_beat(&self, socket: &str) -> Option<Duration> {
+        self.entries
+            .iter()
+            .find(|e| e.id == socket && e.phase == Phase::Open)?
+            .heartbeat
+            .as_ref()
+            .map(Heartbeat::due)
+    }
+
+    /// Takes the beat due on an open socket at `now`; `reading` says
+    /// whether the broker is reading the socket (see [`Heartbeat::beat`]).
+    pub fn beat(&mut self, socket: &str, now: Duration, reading: bool) -> Beat {
+        self.open_mut(socket)
+            .and_then(|entry| entry.heartbeat.as_mut())
+            .map_or(Beat::Wait, |heartbeat| heartbeat.beat(now, reading))
+    }
+
+    /// Records that the broker stopped reading an open socket for a while,
+    /// so a missing acknowledgement is not held against it.
+    pub fn missed_reading(&mut self, socket: &str) {
+        if let Some(heartbeat) = self
+            .open_mut(socket)
+            .and_then(|entry| entry.heartbeat.as_mut())
+        {
+            heartbeat.missed_reading();
+        }
     }
 
     /// Records that an open socket ended and removes it.

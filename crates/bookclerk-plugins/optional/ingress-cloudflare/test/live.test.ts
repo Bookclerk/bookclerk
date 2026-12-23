@@ -134,6 +134,7 @@ function fakeLocal(id: string, protocol: string): FakeLocal {
       return Promise.resolve();
     },
     serializeAttachment: () => Promise.resolve(),
+    setHeartbeat: () => Promise.resolve(),
     deserializeAttachment: () => null,
   };
   return ws;

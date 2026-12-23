@@ -612,7 +612,8 @@ pub fn build_discover_feed(
 /// stores they have an account with, list price elsewhere, its own store
 /// when no price is known), but for one [`Recommendation::off_taste`],
 /// which only a feed shelf and the rows about a series or person the
-/// subject has show.
+/// subject has show, or [`Recommendation::passed_over`], which the genre
+/// shelves and the similar titles leave out too.
 ///
 /// Headings hold still: the authors, narrator, genres and wishes the last
 /// feed showed (`previous`, its shelf ids) keep their shelves while they
@@ -777,7 +778,7 @@ pub fn build_discover_feed_with(
             &id,
             &format!("Because you like {display}"),
             Some("Genre and subject overlap from titles you’ve finished"),
-            |r| !r.off_taste && category_overlap(r, &display),
+            |r| !r.off_taste && !r.passed_over && category_overlap(r, &display),
             SeriesRule::Cap,
         );
     }
@@ -797,7 +798,7 @@ pub fn build_discover_feed_with(
             &format!("Popular in {genre}"),
             Some("Popular in the stores, ranked for you"),
             |r| {
-                !r.off_taste
+                !kept_off(r)
                     && r.starter_genre
                         .as_deref()
                         .is_some_and(|g| g.eq_ignore_ascii_case(&genre))
@@ -811,14 +812,14 @@ pub fn build_discover_feed_with(
         builder.push_feed(feed);
     }
 
-    // Every title but the off-taste ones goes under the store where it costs the subject least;
+    // Every title not kept off goes under the store where it costs the subject least;
     // the stores already in the library come first. With a partitioned
     // layout only what no shelf took is left for them.
     let placed: HashMap<String, String> = recs
         .iter()
         .filter(|r| {
             let key = recommendation_map_key(r);
-            !r.off_taste && !builder.wished.contains(&key) && !builder.fills_up(&key)
+            !kept_off(r) && !builder.wished.contains(&key) && !builder.fills_up(&key)
         })
         .filter_map(|r| {
             best_store_for(r, &taste.linked_sources).map(|s| (recommendation_map_key(r), s))
@@ -867,7 +868,7 @@ pub fn build_discover_feed_with(
     // layout's minimum: a short row beats an empty page.
     let mut top: Vec<Recommendation> = if shelves.is_empty() {
         recs.iter()
-            .filter(|r| !wished(r) && !r.off_taste)
+            .filter(|r| !wished(r) && !kept_off(r))
             .cloned()
             .collect()
     } else {
@@ -899,6 +900,12 @@ pub fn build_discover_feed_with(
     }
 }
 
+/// Whether a card stays off the shelves that suggest at large: the genres
+/// the stores were browsed by, the store shelves and the Top picks.
+fn kept_off(r: &Recommendation) -> bool {
+    r.off_taste || r.passed_over
+}
+
 /// Adds the "Similar to your books and wishes" shelf, unless it is hidden.
 ///
 /// Ordered by how well a title fits the taste by meaning, not by its
@@ -913,7 +920,7 @@ fn push_similar(builder: &mut FeedBuilder<'_>, disabled_shelves: &[String]) {
         return;
     }
     let items = builder.take_by(
-        |r| has_category(r, "similar_taste"),
+        |r| !r.passed_over && has_category(r, "similar_taste"),
         SeriesRule::CapAuthors,
         |r| r.taste_points,
         Ties::Kept,
@@ -2324,6 +2331,43 @@ mod tests {
                 "{}",
                 shelf.id
             );
+        }
+    }
+
+    /// Someone who passes dramatisations over finds none under a genre they
+    /// like, a browsed genre or a store, but still the one that goes on
+    /// with a series they hold dramatised.
+    #[test]
+    fn a_passed_over_dramatisation_is_on_no_general_shelf() {
+        let found = |title: &str, passed_over: bool| Recommendation {
+            passed_over,
+            starter_genre: Some("Fantasy".into()),
+            seed_categories: Some("Fantasy".into()),
+            ..rec(
+                title,
+                2.0,
+                &["finish_series", "similar_taste", "genre", "from_store"],
+            )
+        };
+        let recs = vec![found("Drama", true), found("Narration", false)];
+        let taste = ShelfTaste {
+            categories: HashMap::from([("fantasy".into(), ("Fantasy".into(), 9.0))]),
+            ..ShelfTaste::default()
+        };
+        let page = ShelfLayout {
+            depth: 200,
+            first_screen: 0,
+            min_items: 1,
+        };
+        let feed = build_discover_feed_with(&recs, &taste, page, &[], &[], &[]);
+        assert_eq!(titles(&feed, "finish_series").len(), 2);
+        for id in [
+            "similar_taste",
+            "genre:fantasy",
+            "starter_genre:fantasy",
+            "from_audible",
+        ] {
+            assert_eq!(titles(&feed, id), ["Narration"], "{id}");
         }
     }
 
