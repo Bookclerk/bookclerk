@@ -72027,6 +72027,14 @@
           }
         }
       },
+      "DiscoverLayout": {
+        "type": "string",
+        "description": "How a person's Discover page shows its shelves.",
+        "enum": [
+          "spotlight",
+          "shelves"
+        ]
+      },
       "DiscoverShelf": {
         "type": "object",
         "description": "One horizontal Discover row (series to finish, more by author, …).",
@@ -90295,14 +90303,6 @@
             ]
           }
         }
-      },
-      "DiscoverLayout": {
-        "type": "string",
-        "description": "How a person's Discover page shows its shelves.",
-        "enum": [
-          "spotlight",
-          "shelves"
-        ]
       },
       "StoreSearchLayout": {
         "type": "string",
