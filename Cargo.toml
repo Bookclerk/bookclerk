@@ -293,7 +293,7 @@ chrono = { version = "0.4", features = ["serde"] }
 regex = "1"
 tempfile = "3"
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
-email_address = "0.2"
+email_address = "0.3"
 tantivy = "0.27"
 csv = "1"
 rust_xlsxwriter = "0.106"
