@@ -43,6 +43,9 @@ const RANKING_CACHE_BYTES: usize = 4 * 1024 * 1024;
 /// few kilobytes at most, so this stays within a few megabytes.
 const HIT_CACHE_ENTRIES: usize = 4096;
 
+/// Fewest works a library's mean vector is taken of ([`WorkMatrix::mean`]).
+const MEAN_LEAST_WORKS: usize = 20;
+
 /// How many standard deviations above the library's mean similarity a
 /// work must stand to be a match of a search by meaning. A model's
 /// cosines sit in a narrow band, so a fixed cosine would admit everything
@@ -220,6 +223,36 @@ impl WorkMatrix {
     /// How many works have a vector.
     pub(crate) fn len(&self) -> usize {
         self.ids.len()
+    }
+
+    /// The works that have a vector, in no particular order.
+    pub fn work_ids(&self) -> impl Iterator<Item = &str> {
+        self.ids.iter().map(String::as_str)
+    }
+
+    /// The mean of every vector here: what all of the library's books
+    /// share. With it taken out of two vectors, how alike they are says
+    /// what sets both apart, not that both are books.
+    ///
+    /// # Returns
+    ///
+    /// `None` with fewer than [`MEAN_LEAST_WORKS`] works, whose mean is
+    /// mostly the works compared themselves.
+    pub fn mean(&self) -> Option<Vec<f32>> {
+        if self.dims == 0 || self.ids.len() < MEAN_LEAST_WORKS {
+            return None;
+        }
+        let mut sum = vec![0.0_f64; self.dims];
+        let mut rows = 0.0_f64;
+        for row in self.data.chunks_exact(self.dims) {
+            rows += 1.0;
+            for (into, x) in sum.iter_mut().zip(row) {
+                *into += f64::from(*x);
+            }
+        }
+        // A mean of numbers within -1..=1.
+        #[allow(clippy::cast_possible_truncation)]
+        Some(sum.into_iter().map(|x| (x / rows) as f32).collect())
     }
 
     /// The vector of `work_id`, when it has one.

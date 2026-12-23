@@ -41050,6 +41050,170 @@
         "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
       }
     },
+    "/api/series/{id}/similar": {
+      "get": {
+        "tags": [
+          "Discover"
+        ],
+        "summary": "Lists the series most like one, and what it is known for.",
+        "description": "Two series are alike when their books are, taken together, as the\nlibrary's embedding model reads them. The library's own series and\nthose of store books are listed together, closest first, each with the\ngenres and themes both are known for. Only books inside the caller's\nscope count, and a series is never compared by name.\n\nSlower than the series' own page, so ask for it after the page is\nshown.",
+        "operationId": "get_similar_series",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The series' id; an id a merge retired reads the series it merged into.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What it is known for, and the similar series or why there are none.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimilarEntitiesJson"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The session ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in again"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such series, or the caller's scope hides it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "series not found"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
     "/api/follows": {
       "get": {
         "tags": [
@@ -41896,6 +42060,195 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PersonPageJson"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`role` is neither `author` nor `narrator`.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize query string: role: unknown variant `editor`, expected `author` or `narrator`"
+              }
+            }
+          },
+          "401": {
+            "description": "The session ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in again"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such person, or the caller's scope hides them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "person not found"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
+    "/api/contributors/{id}/similar": {
+      "get": {
+        "tags": [
+          "Discover"
+        ],
+        "summary": "Lists the authors or narrators most like one, and what their books are\nknown for.",
+        "description": "Two people are alike when the books they wrote (or read) are, taken\ntogether, as the library's embedding model reads them. Someone most of\nwhose books are also this person's is left out. Otherwise as\n`GET /api/series/{id}/similar`.",
+        "operationId": "get_similar_people",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The person's id; an id a merge retired reads the person it merged into.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "role",
+            "in": "query",
+            "description": "`author` (default) or `narrator`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "The role a person page lists.",
+              "enum": [
+                "author",
+                "narrator"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What their books are known for, and the similar people or why there are none.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimilarEntitiesJson"
                 }
               }
             }
@@ -75094,6 +75447,63 @@
           }
         }
       },
+      "KnownFor": {
+        "type": "object",
+        "description": "What the books of a series or person are known for, best first.",
+        "required": [
+          "genres",
+          "themes"
+        ],
+        "properties": {
+          "genres": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KnownLabel"
+            },
+            "description": "Genres, at most 4."
+          },
+          "themes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KnownLabel"
+            },
+            "description": "Themes, at most 6."
+          }
+        }
+      },
+      "KnownLabel": {
+        "type": "object",
+        "description": "A genre or theme the books of a series or person are known for.",
+        "required": [
+          "label",
+          "work_ids"
+        ],
+        "properties": {
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The genre concept's id, which `genre` of `GET /api/library/works`\ntakes; absent for a theme read from the books' descriptions.",
+            "example": "space-opera"
+          },
+          "label": {
+            "type": "string",
+            "description": "The name shown.",
+            "example": "Space Opera"
+          },
+          "work_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The works of the series or person that carry it.",
+            "example": [
+              "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"
+            ]
+          }
+        }
+      },
       "LameConfig": {
         "type": "object",
         "description": "LAME encoder tuning (classic `Lame*` settings).",
@@ -89454,6 +89864,134 @@
             ],
             "description": "Known social preset the client may style (`google`, `github`, …), when the provider matches one.",
             "example": "google"
+          }
+        }
+      },
+      "SimilarCoverJson": {
+        "type": "object",
+        "description": "A cover of a similar series' or person's books.",
+        "required": [
+          "work_id",
+          "title"
+        ],
+        "properties": {
+          "work_id": {
+            "type": "string",
+            "description": "The library's id of the work.",
+            "example": "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"
+          },
+          "title": {
+            "type": "string",
+            "description": "The book's title.",
+            "example": "Leviathan Wakes"
+          },
+          "cover_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Path of its cover on this server; absent when there is none."
+          }
+        }
+      },
+      "SimilarEntitiesJson": {
+        "type": "object",
+        "description": "What a series or person is known for, and the ones most like it.",
+        "required": [
+          "known_for",
+          "state",
+          "pending",
+          "similar"
+        ],
+        "properties": {
+          "known_for": {
+            "$ref": "#/components/schemas/KnownFor",
+            "description": "Genres and themes its books share, best first. Given whatever\n`state` is."
+          },
+          "state": {
+            "$ref": "#/components/schemas/MeaningState",
+            "description": "`ready` when `similar` was looked up; otherwise why it is empty."
+          },
+          "pending": {
+            "type": "boolean",
+            "description": "Whether store books are still being read by the model: asking again\nin a few seconds may list more.",
+            "example": false
+          },
+          "similar": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SimilarEntityJson"
+            },
+            "description": "The most alike in the library and at the stores, closest first, at\nmost 12."
+          }
+        }
+      },
+      "SimilarEntityJson": {
+        "type": "object",
+        "description": "A series or person like the one asked about.",
+        "required": [
+          "id",
+          "name",
+          "authors",
+          "books",
+          "held",
+          "covers",
+          "shared"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The id its page is opened with.",
+            "example": "ser_923b1b33f6d5e7adca185a308b05436c"
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name.",
+            "example": "Red Rising"
+          },
+          "authors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EntityLinkJson"
+            },
+            "description": "A series' authors, most books first; empty for a person."
+          },
+          "image_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Path of a person's picture on this server; absent for a series and\nwhen no store has one."
+          },
+          "books": {
+            "type": "integer",
+            "description": "Its books the caller may see, in the library and at the stores.",
+            "example": 6,
+            "minimum": 0
+          },
+          "held": {
+            "type": "integer",
+            "description": "How many of those the library holds.",
+            "example": 2,
+            "minimum": 0
+          },
+          "covers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SimilarCoverJson"
+            },
+            "description": "Up to five of its books for their covers: a series' in reading\norder, a person's with the library's own first."
+          },
+          "shared": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Genres and themes both are known for, at most three: why they are\nalike. Empty when they are only close in meaning.",
+            "example": [
+              "Space Opera",
+              "Military Science Fiction"
+            ]
           }
         }
       },
