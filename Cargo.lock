@@ -2983,6 +2983,7 @@ dependencies = [
  "http-body-util",
  "image",
  "rand 0.10.5",
+ "sea-orm",
  "serde",
  "serde_json",
  "sha2 0.11.3",

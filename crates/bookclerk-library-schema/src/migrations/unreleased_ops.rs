@@ -2294,8 +2294,8 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // holding's queued, downloading or failed attempt. An edition with no
     // row is not acquired. The `pdf_*` columns hold the edition's companion
     // PDF the same way, with `pdf_holding_id` the holding whose write set
-    // them. `announce_round` is the id of the last `edition_acquire_changed`
-    // event published for the edition, set under the row's lock; a
+    // them. `announce_round` is the id of the last acquire event
+    // but `book_acquired` published for the edition, set under the row's lock; a
     // `book_acquired` dedup key ends with it, so an acquire announces once
     // per round.
     MigrationOp::Schema(
@@ -2900,7 +2900,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // or none was chosen: a file with a stream per language has a
     // timeline per language.
     MigrationOp::Schema(
-        r"CREATE TABLE IF NOT EXISTS playback_progress (
+        r"CREATE TABLE IF NOT EXISTS edition_progress (
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         edition_id TEXT NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
         position_ms INTEGER NOT NULL DEFAULT 0,
@@ -2918,11 +2918,11 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     ),
     // Continue listening reads one person's rows, most recent first.
     MigrationOp::Schema(
-        r"CREATE INDEX IF NOT EXISTS idx_playback_progress_recent ON playback_progress(user_id, updated_at)",
+        r"CREATE INDEX IF NOT EXISTS idx_edition_progress_recent ON edition_progress(user_id, updated_at)",
     ),
     // The furthest place one person has heard in one edition, a row per
     // language since each has its own timeline (`''` as in
-    // `playback_progress`). Going back or starting over never lowers it.
+    // `edition_progress`). Going back or starting over never lowers it.
     // The cut is that of the copy `furthest_ms` was measured on, `NULL`
     // when unknown; it changes only together with the place.
     MigrationOp::Schema(

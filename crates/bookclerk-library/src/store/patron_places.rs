@@ -20,7 +20,7 @@ use super::library_model::{find_chunked_by, find_chunked_paged, find_chunked_pag
 use super::playback::{map_furthest, FurthestHeard, READING_AFTER_MS};
 use super::{now_str, LibraryStore};
 use crate::entities::{
-    editions, expressions, patron_sharing, playback_furthest, playback_progress, portal_identities,
+    edition_progress, editions, expressions, patron_sharing, playback_furthest, portal_identities,
     user_title_state, users,
 };
 use crate::error::{LibraryError, Result};
@@ -214,17 +214,17 @@ impl LibraryStore {
             },
         )
         .await?;
-        let completed = find_chunked_paged::<playback_progress::Entity, _>(
+        let completed = find_chunked_paged::<edition_progress::Entity, _>(
             self,
             &edition_ids,
             &[
-                playback_progress::Column::EditionId,
-                playback_progress::Column::UserId,
+                edition_progress::Column::EditionId,
+                edition_progress::Column::UserId,
             ],
             |part| {
-                playback_progress::Entity::find()
-                    .filter(playback_progress::Column::EditionId.is_in(part.iter().cloned()))
-                    .filter(playback_progress::Column::IsFinished.eq(1))
+                edition_progress::Entity::find()
+                    .filter(edition_progress::Column::EditionId.is_in(part.iter().cloned()))
+                    .filter(edition_progress::Column::IsFinished.eq(1))
             },
         )
         .await?;

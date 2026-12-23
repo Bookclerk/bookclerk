@@ -6,9 +6,9 @@ use crate::store::LibraryStore;
 use crate::store_support::{changed_topics, live_revisions, LiveTopic};
 use crate::test_support::{sqlite::memory, Profile};
 use crate::{
-    CopyTimelineCut, FurthestHeard, NewBook, NewPlaybackSession, OfflineListening, PatronShare,
-    PlaybackMs, PlaybackProgressEdit, PlaybackSession, PlaybackSync, PlayedCopy, PlayerKind,
-    PositionCopy, Telling, UserBookFields,
+    CopyTimelineCut, EditionProgressEdit, FurthestHeard, NewBook, NewPlaybackSession,
+    OfflineListening, PatronShare, PlaybackMs, PlaybackSession, PlaybackSync, PlayedCopy,
+    PlayerKind, PositionCopy, Telling, UserBookFields,
 };
 
 /// `ms` milliseconds on a timeline.
@@ -155,7 +155,7 @@ async fn the_furthest_place_rises_with_listening_and_never_falls_under_every_pro
             "{name}"
         );
         let stored = store
-            .playback_progress(user, &edition)
+            .edition_progress(user, &edition)
             .await
             .unwrap()
             .unwrap();
@@ -166,10 +166,7 @@ async fn the_furthest_place_rises_with_listening_and_never_falls_under_every_pro
             "{name}"
         );
         // Forgetting the place forgets how far they were.
-        store
-            .delete_playback_progress(user, &edition)
-            .await
-            .unwrap();
+        store.delete_edition_progress(user, &edition).await.unwrap();
         assert_eq!(furthest(&store, user, &edition, None).await, 0, "{name}");
     }
 }
@@ -214,11 +211,11 @@ async fn only_listening_that_could_lead_there_moves_the_furthest_place_under_eve
             (100_000, Some(60_000), 500_000),
         ] {
             store
-                .store_playback_progress(
+                .store_edition_progress(
                     user,
                     &edition,
                     Some(&work),
-                    &PlaybackProgressEdit {
+                    &EditionProgressEdit {
                         position: Some(ms(position)),
                         duration: Some(ms(36_000_000)),
                         finished: None,
@@ -266,7 +263,7 @@ async fn a_place_heard_offline_keeps_its_copys_cut_under_every_profile() {
             destination: "d",
             key: None,
         };
-        let edit = |position| PlaybackProgressEdit {
+        let edit = |position| EditionProgressEdit {
             position: Some(ms(position)),
             duration: None,
             finished: None,
@@ -286,7 +283,7 @@ async fn a_place_heard_offline_keeps_its_copys_cut_under_every_profile() {
             let user = member(store, "Riley").await;
             if let Some(before) = before {
                 store
-                    .store_playback_progress(user, &edition, None, &edit(90_000), before, None)
+                    .store_edition_progress(user, &edition, None, &edit(90_000), before, None)
                     .await
                     .unwrap();
             }
@@ -295,7 +292,7 @@ async fn a_place_heard_offline_keeps_its_copys_cut_under_every_profile() {
                 listened: ms(200_000),
             };
             store
-                .store_playback_progress(
+                .store_edition_progress(
                     user,
                     &edition,
                     Some(&work),
@@ -323,7 +320,7 @@ async fn a_place_heard_offline_keeps_its_copys_cut_under_every_profile() {
             (PositionCopy::Unknown, Some(heard)),
         ] {
             store
-                .store_playback_progress(user, &edition, None, &edit(200_000), copy, heard)
+                .store_edition_progress(user, &edition, None, &edit(200_000), copy, heard)
                 .await
                 .unwrap();
         }

@@ -47,7 +47,8 @@ use bookclerk_plugin_abi::{DbValue, TypedDbStatement};
 use sea_orm::{QueryResult, Value};
 use serde::{Deserialize, Serialize};
 
-use super::playback::{PlaybackMs, PlaybackProgressEdit, MAX_BOOKMARKS_PER_EDITION};
+use super::personal_events::{ChangeOrigin, PersonalState};
+use super::playback::{PlaybackMs, EditionProgressEdit, MAX_BOOKMARKS_PER_EDITION};
 use super::user_title_state::FieldEdit;
 use super::{now_str, DiscoverSubject, FollowKind, LibraryStore, TasteWorkId};
 use crate::error::{LibraryError, Result};
@@ -208,7 +209,7 @@ fn seed_changes(user_id: i64, now: &str) -> Vec<TypedDbStatement> {
         )
     };
     vec![
-        by_user(PersonKind::Progress, "edition_id", "playback_progress"),
+        by_user(PersonKind::Progress, "edition_id", "edition_progress"),
         by_user(PersonKind::Bookmark, "id", "bookmarks"),
         by_user(PersonKind::TitleState, "work_id", "user_title_state"),
         by_user(PersonKind::Review, "work_id", "user_reviews"),
@@ -933,7 +934,7 @@ impl LibraryStore {
     ) -> Result<Option<PersonState>> {
         let state = match kind {
             PersonKind::Progress => {
-                let progress = self.playback_progress(user_id, local_ref).await?;
+                let progress = self.edition_progress(user_id, local_ref).await?;
                 // A position the player saved without a duration is
                 // measured on the edition's runtime, so the receiver can
                 // check that it fits its own recording. The catalog states
@@ -1464,6 +1465,7 @@ impl LibraryStore {
                 continue;
             }
             let fence = apply_fence(user, kind, &record.record_key, &version, &target);
+            let before = self.reading_before(user, &record.state, &target).await?;
             let write = self
                 .imported_write(
                     user,
@@ -1511,7 +1513,8 @@ impl LibraryStore {
                 continue;
             }
             written += 1;
-            self.after_imported_write(user, &reply, write.after).await;
+            self.after_imported_write(user, &reply, write.after, before)
+                .await;
         }
         // Well under the smallest batch statement limit a profile allows.
         for chunk in waiting.chunks(50) {
@@ -1852,7 +1855,7 @@ impl LibraryStore {
                             work_id = None;
                         }
                     }
-                    let edit = PlaybackProgressEdit {
+                    let edit = EditionProgressEdit {
                         position: PlaybackMs::new(progress.position_ms),
                         duration: progress.duration_ms.and_then(PlaybackMs::new),
                         finished: Some(progress.finished),
@@ -2171,6 +2174,7 @@ impl LibraryStore {
                      AND kind = ? AND applied_target = ? AND applied_version > ?)",
                     params,
                 );
+                let before = self.reading_before(user, &state, target).await?;
                 let write = self
                     .imported_write(user, &tombstone_of(&state), None, target, None)
                     .await?;
@@ -2188,7 +2192,7 @@ impl LibraryStore {
                     fence.0,
                     &fence.1,
                 ));
-                undone = Some((statements.len() - 1, write.after));
+                undone = Some((statements.len() - 1, write.after, before));
             }
             if via == link_id {
                 dropped += 1;
@@ -2235,9 +2239,9 @@ impl LibraryStore {
             let reply = self
                 .execute_host_batch(batch::request(&operation_id, statements))
                 .await?;
-            if let Some((marker, after)) = undone {
+            if let Some((marker, after, before)) = undone {
                 if batch::rows_affected(&reply, marker) > 0 {
-                    self.after_imported_write(user, &reply, after).await;
+                    self.after_imported_write(user, &reply, after, before).await;
                 }
             }
         }
@@ -2482,13 +2486,60 @@ impl LibraryStore {
         Ok(rows.len())
     }
 
+    /// What the person has recorded about the work a record writes to, read
+    /// before the write so its events report what differs; `None` for a
+    /// record that changes none of it. Positions listened to elsewhere
+    /// publish nothing: the library they were reported to did.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    async fn reading_before(
+        &self,
+        user_id: i64,
+        state: &PersonState,
+        target: &str,
+    ) -> Result<Option<(String, PersonalState)>> {
+        let work_id = match state {
+            PersonState::TitleState { .. } | PersonState::Review { .. } => target.to_owned(),
+            PersonState::Progress {
+                state: Some(progress),
+                ..
+            } if progress.finished => {
+                let Some(work_id) = self
+                    .works_of_editions(BTreeSet::from([target.to_owned()]))
+                    .await?
+                    .remove(target)
+                else {
+                    return Ok(None);
+                };
+                work_id
+            }
+            PersonState::Progress { .. }
+            | PersonState::Bookmark { .. }
+            | PersonState::Follow { .. }
+            | PersonState::Exclusion { .. }
+            | PersonState::Wish { .. }
+            | PersonState::Held { .. }
+            | PersonState::Notified { .. } => return Ok(None),
+        };
+        let before = self.personal_state(user_id, &work_id).await?;
+        Ok(Some((work_id, before)))
+    }
+
     /// What follows a write that came over a link, once it landed.
+    /// `before` is what [`Self::reading_before`] read.
     async fn after_imported_write(
         &self,
         user_id: i64,
         reply: &bookclerk_plugin_abi::ExecuteReply,
         after: AfterWrite,
+        before: Option<(String, PersonalState)>,
     ) {
+        if let Some((work_id, before)) = before {
+            self.publish_personal_changes(user_id, &work_id, &before, ChangeOrigin::Library)
+                .await;
+        }
         match after {
             AfterWrite::Nothing => {}
             AfterWrite::Browse { index, work_id } => {
@@ -2500,8 +2551,16 @@ impl LibraryStore {
                 entity_id,
                 following,
             } => {
+                // `LibraryStore::imported_follow`: a stop is one delete; a
+                // follow updates the row there is, or inserts one.
+                let event = match (following, batch::rows_affected(reply, 0) > 0) {
+                    (true, true) => crate::FOLLOW_UPDATED,
+                    (true, false) => crate::FOLLOW_ADDED,
+                    (false, true) => crate::FOLLOW_REMOVED,
+                    (false, false) => return,
+                };
                 let subject = DiscoverSubject::User(user_id).key();
-                self.publish_follow_changed(&subject, kind, &entity_id, following)
+                self.publish_follow_event(event, &subject, kind, &entity_id)
                     .await;
             }
         }
