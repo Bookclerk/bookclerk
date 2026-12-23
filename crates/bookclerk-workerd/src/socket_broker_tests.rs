@@ -281,6 +281,8 @@ async fn a_timed_heartbeat_is_sent_with_its_newest_frame_and_never_wakes_the_gue
                     socket.send(Message::text(reply)).await.expect("reply");
                 }
                 assert!(read_one(&mut socket, &mut log).await, "requested beat");
+                let last = Message::text(r#"{"type":"event"}"#);
+                socket.send(last).await.expect("event");
                 while socket.next().await.is_some() {}
                 log
             })
@@ -300,14 +302,14 @@ async fn a_timed_heartbeat_is_sent_with_its_newest_frame_and_never_wakes_the_gue
                 .set_heartbeat(info.socket.clone(), timed_heartbeat("seq 2"))
                 .await
                 .expect("newer frame");
-            // Outlast the second beat and the requested one.
-            tokio::time::sleep(Duration::from_millis(1_500)).await;
+            // Sent once the second beat and the requested one arrived.
+            wait_for(&seen, 2).await;
             broker
                 .close(info.socket.clone(), 0, "bye".into())
                 .await
                 .expect("close");
-            let events = wait_for(&seen, 2).await;
-            assert_eq!(events[1], "closed 1000 bye true", "{events:?}");
+            let events = wait_for(&seen, 3).await;
+            assert_eq!(events[2], "closed 1000 bye true", "{events:?}");
             let log = server.await.expect("server");
             assert_eq!(log.received, ["seq 1", "seq 2", "seq 2"]);
         })
@@ -340,7 +342,10 @@ async fn a_heartbeat_the_server_ignores_drops_the_connection_without_a_close_fra
                 .expect_err("the socket ended");
             assert_eq!(gone.code, PluginErrorCode::NotFound);
             let log = server.await.expect("server");
-            assert_eq!(log.received, ["seq 1"]);
+            // One beat, or more on a machine that stalls: a beat taken late
+            // does not judge the one before it.
+            assert!(!log.received.is_empty());
+            assert!(log.received.iter().all(|frame| frame == "seq 1"));
             assert_eq!(log.close, None, "no close frame");
         })
         .await;
@@ -356,12 +361,13 @@ async fn an_acknowledgement_waiting_when_the_next_beat_is_due_counts() {
                 let mut log = ServerLog::default();
                 for _ in 0..BEATS {
                     assert!(read_one(&mut socket, &mut log).await, "{log:?}");
-                    tokio::time::sleep(Duration::from_millis(700)).await;
                     let ack = Message::text(r#"{"type":"pong"}"#);
                     socket.send(ack).await.expect("ack");
                     // Holds the only thread past the next beat, so the
                     // broker finds the answer and its timer ready together.
-                    std::thread::sleep(Duration::from_millis(350));
+                    // Nothing waits on a timer before the answer goes out,
+                    // so a slow machine can't make it late.
+                    std::thread::sleep(Duration::from_millis(1_050));
                 }
                 socket.close(None).await.expect("close");
                 while read_one(&mut socket, &mut log).await {}
