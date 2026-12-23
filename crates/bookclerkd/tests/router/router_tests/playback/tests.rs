@@ -1378,7 +1378,10 @@ async fn each_language_of_a_file_plays_on_its_own() {
             user_id: world.riley_id,
             edition_id: &id,
             serving_node_id: "node-before-languages",
-            destination: "local",
+            played: bookclerk_library::PlayedCopy {
+                destination: "local",
+                key: None,
+            },
             files_digest: "digest",
             client_kind: bookclerk_library::PlayerKind::Web,
             client_name: "Before languages",
@@ -1460,7 +1463,10 @@ async fn each_language_of_a_file_plays_on_its_own() {
             user_id: world.riley_id,
             edition_id: &id,
             serving_node_id: "node-before-languages",
-            destination: "local",
+            played: bookclerk_library::PlayedCopy {
+                destination: "local",
+                key: None,
+            },
             files_digest: "digest",
             client_kind: bookclerk_library::PlayerKind::Web,
             client_name: "Before languages",

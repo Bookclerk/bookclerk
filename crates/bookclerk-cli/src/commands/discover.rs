@@ -164,6 +164,7 @@ pub async fn run(cfg: &Config, format: OutputFormat, command: DiscoverCommand) -
                 storefront_max_remote_calls: cfg.discovery.storefront_max_remote_calls,
                 exclude_graphicaudio_series_sets: cfg.discovery.exclude_graphicaudio_series_sets,
                 disabled_shelves: operator_prefs.disabled_shelves,
+                discover_language: operator_prefs.discover_language,
                 embeddings_enabled: true,
             };
             let feed = bookclerk_discover::recommend_feed(&library, &registry, &opts).await?;

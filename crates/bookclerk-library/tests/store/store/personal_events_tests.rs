@@ -291,7 +291,10 @@ async fn a_session_reports_its_start_its_end_and_the_finish_under_every_profile(
                 user_id: user,
                 edition_id: &reader.edition,
                 serving_node_id: "node-1",
-                destination: "local",
+                played: crate::PlayedCopy {
+                    destination: "local",
+                    key: None,
+                },
                 files_digest: "digest",
                 client_kind: PlayerKind::Web,
                 client_name: "Firefox",

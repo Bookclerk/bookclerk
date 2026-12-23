@@ -24,6 +24,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use sea_orm::sea_query::{Expr, OnConflict};
 use sea_orm::{ActiveValue::Set, ColumnTrait, Condition, EntityTrait, PaginatorTrait, QueryFilter};
 
+use super::edition_copies::CopyLabel;
 use super::playback::{rebase_probe, rebase_progress, RebasedPositions};
 use super::LibraryStore;
 use crate::entities::{destination_feeds, destination_objects, edition_copies, edition_files};
@@ -731,7 +732,7 @@ impl LibraryStore {
     /// - [`MissingFileAction::Restore`]: the copy turns pending, due at
     ///   `now`, so the next copy retry writes it again.
     /// - [`MissingFileAction::MarkMissing`]: the copy turns missing and is
-    ///   left alone. When no destination holds a stored copy of the edition
+    ///   left alone. When no destination holds any stored copy of the edition
     ///   any more, the edition is no longer acquired (its title's acquire
     ///   status turns not acquired), so a member can ask for it again.
     ///
@@ -753,7 +754,7 @@ impl LibraryStore {
                     .filter(edition_copies::Column::Destination.eq(destination))
                     .filter(edition_copies::Column::State.eq(CopyState::Stored.as_str()))
                     .filter(edition_copies::Column::StorageKey.is_in(chunk.iter().cloned())),
-                &[edition_copies::Column::EditionId],
+                &crate::store::edition_copies::COPY_KEY,
             )
             .await?;
             for copy in copies {
@@ -765,11 +766,28 @@ impl LibraryStore {
                     destination: copy.destination.clone(),
                     write_id: copy.write_id.clone(),
                 };
-                let moved_to = self
-                    .present_audio_file(destination, &copy.edition_id, copy.storage_key.as_deref())
-                    .await?;
-                if let Some(file) = moved_to {
-                    self.follow_moved_copy(&edition, &read, &file, now).await?;
+                let label = CopyLabel::from_columns(
+                    &copy.copy_format,
+                    &copy.copy_quality,
+                    &copy.copy_language,
+                );
+                let moved_to = match &label {
+                    Some(label) => {
+                        self.present_audio_file(
+                            destination,
+                            &copy.edition_id,
+                            label,
+                            copy.storage_key.as_deref(),
+                        )
+                        .await?
+                        .map(|file| (label, file))
+                    }
+                    // A copy this build does not know is not followed.
+                    None => None,
+                };
+                if let Some((label, file)) = moved_to {
+                    self.follow_moved_copy(&edition, &read, label, &file, now)
+                        .await?;
                     continue;
                 }
                 let mut release_after = false;
@@ -832,8 +850,8 @@ impl LibraryStore {
         Ok(lost)
     }
 
-    /// Makes the copy `read` of `edition_id` name `file`, where its audio
-    /// was moved to: with what that file cuts from the store's timeline,
+    /// Makes the copy `read` (labelled `label`) of `edition_id` name `file`,
+    /// where its audio was moved to: with what that file cuts from the store's timeline,
     /// and the positions measured on the copy moved with it, in one batch.
     /// Nothing changes when the copy was written since it was read.
     ///
@@ -844,6 +862,7 @@ impl LibraryStore {
         &self,
         edition_id: &str,
         read: &crate::LosingCopy,
+        label: &CopyLabel,
         file: &edition_files::Model,
         now: DateTime<Utc>,
     ) -> Result<()> {
@@ -855,6 +874,7 @@ impl LibraryStore {
             // `Self::set_copy_stored`.
             let whose = RebasedPositions::MeasuredOn {
                 destination: &read.destination,
+                label,
                 write_id: Some(&read.write_id),
             };
             statements.push(bump_if_any(
@@ -903,7 +923,7 @@ impl LibraryStore {
             edition_copies::Entity::find()
                 .filter(edition_copies::Column::Destination.eq(destination))
                 .filter(edition_copies::Column::State.eq(CopyState::Missing.as_str())),
-            &[edition_copies::Column::EditionId],
+            &crate::store::edition_copies::COPY_KEY,
         )
         .await?
         .into_iter()
@@ -947,7 +967,7 @@ impl LibraryStore {
             copy.state == CopyState::Stored
                 && losing
                     .as_ref()
-                    .is_none_or(|losing| copy.destination != losing.destination)
+                    .is_none_or(|losing| copy.write_id != losing.write_id)
         }) {
             return Ok(false);
         }
@@ -1019,7 +1039,7 @@ impl LibraryStore {
             edition_copies::Entity::find()
                 .filter(edition_copies::Column::Destination.eq(destination))
                 .filter(edition_copies::Column::State.eq(CopyState::Stored.as_str())),
-            &[edition_copies::Column::EditionId],
+            &crate::store::edition_copies::COPY_KEY,
         )
         .await?
         .into_iter()
@@ -1047,15 +1067,25 @@ impl LibraryStore {
         Ok((missing, stored))
     }
 
-    /// Another audio file of `edition_id` recorded at `destination` (not
-    /// `gone`) that the destination still holds, by its last listing or
-    /// feed page; `None` when there is none.
+    /// Another audio file of `edition_id`'s copy `label` recorded at
+    /// `destination` (not `gone`) that the destination still holds, by its
+    /// last listing or feed page; `None` when there is none. A file another
+    /// of the edition's copies there is recorded at is that copy's, never
+    /// where this one was moved to.
     async fn present_audio_file(
         &self,
         destination: &str,
         edition_id: &str,
+        label: &CopyLabel,
         gone: Option<&str>,
     ) -> Result<Option<edition_files::Model>> {
+        let others: std::collections::HashSet<String> = self
+            .copies_of_editions(&[edition_id.to_owned()])
+            .await?
+            .into_iter()
+            .filter(|copy| copy.destination == destination && copy.label != *label)
+            .filter_map(|copy| copy.storage_key)
+            .collect();
         let files = crate::store::keyset::read_keyset(
             self,
             edition_files::Entity::find()
@@ -1067,7 +1097,10 @@ impl LibraryStore {
         )
         .await?;
         for file in files {
-            if Some(file.storage_key.as_str()) == gone {
+            if Some(file.storage_key.as_str()) == gone
+                || others.contains(&file.storage_key)
+                || !label.may_be(&CopyLabel::of_file(&file))
+            {
                 continue;
             }
             let present = destination_objects::Entity::find_by_id((

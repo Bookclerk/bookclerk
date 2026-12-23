@@ -310,9 +310,9 @@ pub use store::{
     },
     playback::{
         reaches_end, Bookmark, EditionProgress, EditionProgressEdit, NewPlaybackSession,
-        PlaybackChange, PlaybackEdition, PlaybackMs, PlaybackSession, PlaybackSync, PlayerKind,
-        ProgressCursor, ProgressEvent, MAX_BOOKMARKS_PER_EDITION, MAX_BOOKMARK_TITLE_BYTES,
-        MAX_PLAYBACK_MS, MAX_PLAYER_NAME_BYTES,
+        PlaybackChange, PlaybackEdition, PlaybackMs, PlaybackSession, PlaybackSync, PlayedCopy,
+        PlayerKind, ProgressCursor, ProgressEvent, MAX_BOOKMARKS_PER_EDITION,
+        MAX_BOOKMARK_TITLE_BYTES, MAX_PLAYBACK_MS, MAX_PLAYER_NAME_BYTES,
     },
     playback_request::{
         parse_bookmark_edit_request, parse_new_bookmark_request, parse_open_session_request,
@@ -355,7 +355,7 @@ pub use store::{
         MAX_SPLIT_EXPRESSIONS, MAX_SPLIT_EXPRESSION_ID_BYTES,
     },
     AcquireTitle, AcquireTitlePage, AcquireWriter, AcquiredTitleKey, AcquiredTitleKeyPage,
-    AudioStream, CandidateRef, CandidateStore, ChangedObject, CopyHolder, CopyState,
+    AudioStream, CandidateRef, CandidateStore, ChangedObject, CopyHolder, CopyLabel, CopyState,
     DestinationFeed, DiscoverSubject, EditionAcquisition, EditionAsin, EditionCopy,
     EditionEnrichment, EditionFile, EditionLanguage, EditionLookup, EditionLookupOutcome,
     EnrichAttemptOutcome, EnrichCandidate, EnrichCandidatePage, FeedGuard, FeedState, FeedWork,

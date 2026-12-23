@@ -2,7 +2,11 @@ import { createContext } from "react";
 
 import type { TasteChartState } from "@/components/tasteChartState";
 
-export type ShelvesListener = () => void;
+/**
+ * Told why the Discover shelves should be read again: `load` when only which
+ * rows show changed, `refresh` when the daemon ranks them again.
+ */
+export type ShelvesListener = (read: "load" | "refresh") => void;
 
 export type PreferencesContextValue = {
   openPreferences: () => void;

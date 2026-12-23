@@ -81869,7 +81869,7 @@
           },
           "discover_language": {
             "type": "string",
-            "description": "Present with a value sets the language; present as `null` clears\nit to the browser's; left out leaves it unchanged.",
+            "description": "Language of catalog search and the Discover shelves. Present with a\nvalue (a code, or `__all__` for every language) sets it; present as\n`null` clears it, so search uses the browser's and the shelves the\nlanguages the caller listens in (English when none is known); left\nout leaves it unchanged.",
             "example": "de",
             "nullable": true
           },
@@ -86794,7 +86794,7 @@
           },
           "discover_language": {
             "type": "string",
-            "description": "`null` = use browser language on the client.",
+            "description": "Language of catalog search and the Discover shelves (`en`), or\n`__all__` for every language. `null` = the browser's language in\nsearch, and the languages the caller listens in on the shelves\n(English when none is known).",
             "example": "en",
             "nullable": true
           },
