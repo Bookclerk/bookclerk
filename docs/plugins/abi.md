@@ -1534,7 +1534,7 @@ methods on [`ContentSource`](../../packages/plugin-sdk/src/plugin.ts) and
 | `readPersonalState` | `{ accountId, credential, productIds, syncToken, cursor, fields }` → `{ entries, nextCursor, syncToken, refreshedCredentials? }`: the account holder's own listening position, finished flag, ratings, review, reading status and reading dates per title (see [Personal state](#personal-state)). The host calls it only on a store that declares `catalog.personalReads` |
 | `writePersonalState` | `{ accountId, credential, changes }` → `{ outcomes, refreshedCredentials? }`: save the account holder's changes on the store, one outcome per change. The host calls it only for fields the store declares in `catalog.personalWrites` |
 | `listWantedTitles` | `{ accountId, credential, cursor }` → `{ titles, nextCursor, refreshedCredentials? }`: one page of the titles the account holder wants to read, which the host keeps in step with that patron's wishlist (see [Wanted titles](#wanted-titles)). The host calls it only on a store that declares `catalog.wantedTitles` |
-| `refreshCredentials` | `{ accountId, credentials, sourceConfig, refreshWithinMs }` → `{ refreshedCredentials?, validUntilUnixMs? }`: renew the sign-in now when its access token expires within `refreshWithinMs` (`0` only an expired one; the largest value always), and say when the token now held expires. The install that keeps a single-keeper account calls it ahead of expiry (see [Refreshed credentials](#refreshed-credentials)). It must not license or download. The default in every SDK fails with `unsupported`; fail with `unauthorized` when the store refuses the sign-in |
+| `refreshCredentials` | `{ accountId, credentials, sourceConfig, refreshWithinMs }` → `{ refreshedCredentials?, validUntilUnixMs? }`: renew the sign-in now when its access token expires within `refreshWithinMs` (`0` only an expired one; the largest value always), and say when the token now held expires. The host calls it ahead of expiry, before it uses an account it signs in itself, one call at a time per account (see [Refreshed credentials](#refreshed-credentials)). It must not license or download. The default in every SDK fails with `unsupported`; fail with `unauthorized` when the store refuses the sign-in |
 
 #### Browser sign-in
 
@@ -1787,8 +1787,29 @@ stored on the member's computer.
 The host registers the renewed values for log redaction as it receives
 them. A plugin should still never log them.
 
+Implement **`refreshCredentials`** when the store's sign-in expires, and
+above all when each renewal replaces the refresh token: two calls that
+renew with the same old token would sign the account out. The host calls it
+before a scan of the account, between a scan's pages, and before each
+download, quality check and personal-state or wanted-titles call, when the
+token expires within 30 minutes. Only one refresh of an account runs at a
+time across every server that shares the library. Later calls get its
+result, so they have nothing to renew, and a scan or a download never holds
+up another one's refresh.
+
+1. Renew the token when it expires within `refreshWithinMs`, and hand the
+   renewed credentials back in `refreshedCredentials` (the same rules as
+   above).
+2. Set `validUntilUnixMs` to the expiry of the token now held when the
+   store says it, so the host knows when to ask again. Without it the host
+   asks again after 15 minutes.
+
+A plugin that leaves the default (`unsupported`) is not asked again. It
+may still renew the sign-in inside a call and hand it back as above, but
+nothing then stops two calls from renewing at the same moment.
+
 A single-keeper storefront (see
-[`credentials`](manifest.md#credentials-storefronts)) has two more parts:
+[`credentials`](manifest.md#credentials-storefronts)) has two differences:
 
 1. **`refreshKeptElsewhere`.** `scan` (on its `credential`), `fetchTitle`
    and `qualityOffers` carry this flag when another install keeps the
@@ -1797,11 +1818,8 @@ A single-keeper storefront (see
    with `unauthorized` and `details.reason = "refresh_kept_elsewhere"`
    (`PluginError::refresh_kept_elsewhere` in Rust); the host then asks the
    keeper to refresh it, and the call fails with a sign-in error.
-2. **`refreshCredentials`.** The keeper calls it ahead of expiry. Renew the
-   token when it expires within `refreshWithinMs`, hand the renewed
-   credentials back in `refreshedCredentials` (the same rules as above),
-   and set `validUntilUnixMs` to the new token's expiry when the store says
-   it, so the keeper knows when to ask again.
+2. **`refreshCredentials`.** Only the keeper calls it, on a schedule of its
+   own as well as before its calls.
 
 #### Catalog search capabilities
 
@@ -2440,9 +2458,8 @@ it on a metadata call. `refreshKeptElsewhere` is always true on these
 calls: use the access token as it is. Before each call, when the stored
 sign-in expires within 30 minutes, the host calls the plugin's
 `refreshCredentials` and stores the answer, under the same per-account
-lock that a [single-keeper](#refreshed-credentials) refresh takes and a
-library lease shared by every node, so two refreshes never race on a
-rotating refresh token. The refresh finishes and stores its answer even
+lease as every other [refresh](#refreshed-credentials), so two refreshes
+never race on a rotating refresh token. The refresh finishes and stores its answer even
 when the call stops waiting for it. A call that fails with
 `unauthorized` makes the host check the account again before the next
 call.

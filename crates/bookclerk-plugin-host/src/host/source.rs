@@ -31,8 +31,8 @@ use bookclerk_control_plane::SourceScopeKeeper;
 use bookclerk_library::{RefreshKeeping, SourceScope};
 use bookclerk_plugin_sdk::{ExtensibleConfig, PRODUCT_API_VERSION};
 use bookclerk_source::abi::{
-    self as source_abi, credentials_from_bytes, credentials_to_bytes, expand_candidates_params,
-    scanned_title, DEFAULT_EXTERNAL_SORT_KEY, DEFAULT_LIST_DEALS_LIMIT,
+    self as source_abi, credentials_from_bytes, expand_candidates_params, scanned_title,
+    DEFAULT_EXTERNAL_SORT_KEY, DEFAULT_LIST_DEALS_LIMIT,
 };
 use bookclerk_source::{
     CatalogHit, CatalogSearchOpts, ContentSource, ExpandSeed, FetchOptions, LoginOptions,
@@ -45,6 +45,7 @@ use tracing::Instrument;
 
 use super::fetch_drain::FetchDrain;
 use super::scan_pass::{run_pass, PassIo};
+use super::sign_in_refresh::{ready_sign_in, stored_sign_in, ReadySignIn, SignIns, REFRESH_AHEAD};
 use super::store_download::StoreDownload;
 use crate::discover::DiscoveredPlugin;
 use crate::jail::plugin_data_dir;
@@ -409,6 +410,8 @@ pub struct ExternalSource {
     /// Held by a running title fetch, so fetches of this source run one at
     /// a time even when they do not hold the session's queue.
     fetching: Arc<tokio::sync::Mutex<()>>,
+    /// When each account's sign-in is next due a refresh.
+    sign_ins: Arc<SignIns>,
 }
 
 /// Receives the credentials a guest refreshed while it used credentials an
@@ -668,6 +671,95 @@ impl std::fmt::Debug for HandedCredentials {
     }
 }
 
+/// The guest's `refreshCredentials`, holding its parts for a task that
+/// outlives the call that made it.
+struct GuestRefresh {
+    /// The guest's session.
+    session: Arc<PluginSession>,
+    /// The plugin's id, for logs.
+    plugin: String,
+    /// The `sourceConfig` sent with the call.
+    source_config: ExtensibleConfig,
+    /// Where the renewed credentials go.
+    target: OwnedRefreshTarget,
+}
+
+impl GuestRefresh {
+    /// Asks the guest to renew `credentials`, the stored sign-in of
+    /// `account_id`, when its access token expires within `within`, and
+    /// stores what it hands back. The caller holds the account's
+    /// [`super::RefreshLease`].
+    ///
+    /// # Returns
+    ///
+    /// What the refresh did; `None` when the guest does not refresh on
+    /// request.
+    ///
+    /// # Errors
+    ///
+    /// As [`ContentSource::refresh_credentials`].
+    async fn refresh(
+        &self,
+        account_id: &str,
+        credentials: Vec<u8>,
+        within: std::time::Duration,
+    ) -> bookclerk_source::Result<Option<bookclerk_source::CredentialRefresh>> {
+        self.session.require_binding("secrets")?;
+        let sent = credentials.clone();
+        let params = bookclerk_plugin_sdk::RefreshCredentialsParams {
+            account_id: account_id.to_string(),
+            credentials,
+            source_config: self.source_config.clone(),
+            refresh_within_ms: u64::try_from(within.as_millis()).unwrap_or(u64::MAX),
+        };
+        let mut result = match self
+            .session
+            .storefront(move |src| async move { src.refresh_credentials(params).await })
+            .await
+        {
+            Ok(result) => result,
+            Err(crate::PluginError::Abi { code, .. }) if code == "unsupported" => return Ok(None),
+            Err(crate::PluginError::RateLimited { retry_after, .. }) => {
+                return Err(bookclerk_source::SourceError::RateLimited(retry_after));
+            }
+            Err(crate::PluginError::Abi { code, message, .. }) if code == "unauthorized" => {
+                return Err(bookclerk_source::SourceError::Auth(message));
+            }
+            Err(err) => return Err(bookclerk_source::SourceError::api(err.to_string())),
+        };
+        let refreshed = result
+            .refreshed_credentials
+            .take()
+            .filter(|bytes| !bytes.is_empty());
+        let kept = match refreshed {
+            Some(refreshed) => Some(
+                keep_refreshed_credentials(
+                    &self.plugin,
+                    self.target.borrowed(),
+                    account_id,
+                    &sent,
+                    refreshed,
+                )
+                .await?,
+            ),
+            None => None,
+        };
+        Ok(Some(match kept {
+            // The refresh was not kept (a newer sign-in replaced the one it
+            // renewed): its expiry says nothing about the stored sign-in, so
+            // the keeper checks again on its next pass.
+            Some(false) => bookclerk_source::CredentialRefresh {
+                refreshed: false,
+                valid_until_unix_ms: Some(0),
+            },
+            Some(true) | None => bookclerk_source::CredentialRefresh {
+                refreshed: kept.is_some(),
+                valid_until_unix_ms: result.valid_until_unix_ms,
+            },
+        }))
+    }
+}
+
 impl ExternalSource {
     /// Spawn with bindings already resolved for one plugin instance.
     ///
@@ -785,6 +877,7 @@ impl ExternalSource {
             single_keeper: plugin.manifest.credential_sharing() == CredentialSharing::SingleKeeper,
             serves_storage: plugin.manifest.has_entrypoint(crate::Entrypoint::Storage),
             fetching: Arc::default(),
+            sign_ins: Arc::default(),
         })
     }
 
@@ -1122,18 +1215,62 @@ impl ExternalSource {
             Some(handed) => self
                 .refreshed_since(account_id)
                 .or_else(|| handed.0.get(account_id).map(|handed| handed.value.to_vec())),
-            None => scope
-                .load_credentials_json(account_id)
-                .await
-                .map_err(|e| bookclerk_source::SourceError::Auth(e.to_string()))?
-                .as_ref()
-                .map(credentials_to_bytes)
-                .transpose()?,
+            None => stored_sign_in(scope, account_id).await?,
         };
         if credentials.is_some() {
             self.session.require_binding("secrets")?;
         }
         Ok(credentials)
+    }
+
+    /// The sign-in to send with the next call for `account_id`, renewed
+    /// first under the account's refresh lease when its access token is due
+    /// ([`ready_sign_in`]), so two calls never renew one sign-in at once.
+    ///
+    /// Credentials handed with a host job, and an account a branch keeps
+    /// for this library, are the owner's and the branch's to renew: they are
+    /// sent as they are.
+    ///
+    /// # Returns
+    ///
+    /// `None` when no credentials are stored for `account_id`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::account_credential_bytes`].
+    async fn call_sign_in(
+        &self,
+        scope: &SourceScope,
+        account_id: &str,
+    ) -> bookclerk_source::Result<Option<ReadySignIn>> {
+        if self.handed.is_some() || self.refresh_kept_elsewhere(scope, account_id).await? {
+            let stored = self.account_credential_bytes(scope, account_id).await?;
+            return Ok(stored.map(ReadySignIn::as_stored));
+        }
+        let guest = self.guest_refresh(scope);
+        let account = account_id.to_string();
+        let ready = ready_sign_in(
+            &self.sign_ins,
+            scope,
+            account_id,
+            move |stored| async move { guest.refresh(&account, stored, REFRESH_AHEAD).await },
+        )
+        .await?;
+        if ready.is_some() {
+            self.session.require_binding("secrets")?;
+        }
+        Ok(ready)
+    }
+
+    /// The guest's `refreshCredentials` for accounts of `scope`, in a form a
+    /// task may keep.
+    fn guest_refresh(&self, scope: &SourceScope) -> GuestRefresh {
+        GuestRefresh {
+            session: Arc::clone(&self.session),
+            plugin: self.id().to_string(),
+            source_config: ExtensibleConfig::json(&self.source_config),
+            target: self.refresh_target(Some(scope)),
+        }
     }
 
     /// True when the guest advertised OAuth connect (`loginStart` /
@@ -1477,7 +1614,8 @@ impl ContentSource for ExternalSource {
                 bookclerk_plugin_abi::MAX_PERSONAL_STATE_BATCH
             )));
         }
-        let Some(credentials) = self.account_credential_bytes(scope, account_id).await? else {
+        let Some(ReadySignIn { credentials, .. }) = self.call_sign_in(scope, account_id).await?
+        else {
             return Ok(None);
         };
         let sent_credentials = credentials.clone();
@@ -1545,7 +1683,8 @@ impl ContentSource for ExternalSource {
         if !self.personal_state.wanted_titles {
             return Ok(None);
         }
-        let Some(credentials) = self.account_credential_bytes(scope, account_id).await? else {
+        let Some(ReadySignIn { credentials, .. }) = self.call_sign_in(scope, account_id).await?
+        else {
             return Ok(None);
         };
         let sent_credentials = credentials.clone();
@@ -1627,7 +1766,8 @@ impl ContentSource for ExternalSource {
                 bookclerk_plugin_abi::MAX_PERSONAL_STATE_BATCH
             )));
         }
-        let Some(credentials) = self.account_credential_bytes(scope, account_id).await? else {
+        let Some(ReadySignIn { credentials, .. }) = self.call_sign_in(scope, account_id).await?
+        else {
             return Err(bookclerk_source::SourceError::Auth(format!(
                 "account `{account_id}` has no stored sign-in"
             )));
@@ -1710,7 +1850,10 @@ impl ContentSource for ExternalSource {
                 "quality offers ask about at most {page} titles at once"
             )));
         }
-        let credentials = self.account_credential_bytes(scope, account_id).await?;
+        let credentials = self
+            .call_sign_in(scope, account_id)
+            .await?
+            .map(|ready| ready.credentials);
         let sent_credentials = credentials.clone().unwrap_or_default();
         let params = bookclerk_plugin_sdk::QualityOffersParams {
             account_id: account_id.to_string(),
@@ -1763,52 +1906,9 @@ impl ContentSource for ExternalSource {
         let Some(credentials) = self.account_credential_bytes(scope, account_id).await? else {
             return Ok(None);
         };
-        let sent = credentials.clone();
-        let params = bookclerk_plugin_sdk::RefreshCredentialsParams {
-            account_id: account_id.to_string(),
-            credentials,
-            source_config: ExtensibleConfig::json(&self.source_config),
-            refresh_within_ms: u64::try_from(within.as_millis()).unwrap_or(u64::MAX),
-        };
-        let mut result = match self
-            .session
-            .storefront(move |src| async move { src.refresh_credentials(params).await })
+        self.guest_refresh(scope)
+            .refresh(account_id, credentials, within)
             .await
-        {
-            Ok(result) => result,
-            Err(crate::PluginError::Abi { code, .. }) if code == "unsupported" => return Ok(None),
-            Err(crate::PluginError::RateLimited { retry_after, .. }) => {
-                return Err(bookclerk_source::SourceError::RateLimited(retry_after));
-            }
-            Err(crate::PluginError::Abi { code, message, .. }) if code == "unauthorized" => {
-                return Err(bookclerk_source::SourceError::Auth(message));
-            }
-            Err(err) => return Err(bookclerk_source::SourceError::api(err.to_string())),
-        };
-        let refreshed = result
-            .refreshed_credentials
-            .take()
-            .filter(|bytes| !bytes.is_empty());
-        let kept = match refreshed {
-            Some(refreshed) => Some(
-                self.keep_refreshed(Some(scope), account_id, &sent, refreshed)
-                    .await?,
-            ),
-            None => None,
-        };
-        Ok(Some(match kept {
-            // The refresh was not kept (a newer sign-in replaced the one it
-            // renewed): its expiry says nothing about the stored sign-in, so
-            // the keeper checks again on its next pass.
-            Some(false) => bookclerk_source::CredentialRefresh {
-                refreshed: false,
-                valid_until_unix_ms: Some(0),
-            },
-            Some(true) | None => bookclerk_source::CredentialRefresh {
-                refreshed: kept.is_some(),
-                valid_until_unix_ms: result.valid_until_unix_ms,
-            },
-        }))
     }
 
     async fn login(
@@ -1890,9 +1990,9 @@ impl ContentSource for ExternalSource {
                 "a source opened for a host job scans with scan_handed",
             ));
         }
-        let (credentials, skipped_disabled) =
-            scan_credentials_for(scope, &opts.accounts, opts.account_match).await?;
-        if credentials.is_empty() {
+        let (accounts, skipped_disabled) =
+            scan_accounts_for(scope, &opts.accounts, opts.account_match).await?;
+        if accounts.is_empty() {
             return Err(bookclerk_source::SourceError::no_accounts(format!(
                 "no {} accounts with stored credentials to scan",
                 self.id()
@@ -1903,7 +2003,17 @@ impl ContentSource for ExternalSource {
             skipped_disabled,
             ..ScanSummary::default()
         };
-        for (account_id, credential) in credentials {
+        for account_id in accounts {
+            // Read at the account's turn: the scans before it may take
+            // longer than an access token lasts.
+            let Some(sign_in) = self.call_sign_in(scope, &account_id).await? else {
+                tracing::info!(
+                    plugin = %self.id(),
+                    account_id,
+                    "the account was disconnected before its scan started"
+                );
+                continue;
+            };
             let state = scope
                 .scan_state(&account_id)
                 .await
@@ -1920,7 +2030,7 @@ impl ContentSource for ExternalSource {
             let mut io = LibraryPass {
                 source: self,
                 opts: &opts,
-                credential,
+                sign_in,
                 refresh_kept_elsewhere,
                 ledger: PassLedger {
                     scope,
@@ -1951,7 +2061,13 @@ impl ContentSource for ExternalSource {
         title_id: &str,
         opts: &FetchOptions,
     ) -> bookclerk_source::Result<SourceFetch> {
-        let credentials = self.account_credential_bytes(scope, account_id).await?;
+        // One fetch at a time. The turn is taken before the sign-in is read:
+        // the fetch ahead may take longer than its access token lasts.
+        let one_fetch = Arc::clone(&self.fetching).lock_owned().await;
+        let credentials = self
+            .call_sign_in(scope, account_id)
+            .await?
+            .map(|ready| ready.credentials);
         let sent = credentials.clone().unwrap_or_default();
         let stop = FetchStop::new(
             opts,
@@ -1990,9 +2106,8 @@ impl ContentSource for ExternalSource {
         let store = self.plugin_key().to_string();
         let keep_account = account_id.to_string();
         let beside_queue = self.serves_storage;
-        let fetching = Arc::clone(&self.fetching);
         let task = bookclerk_config::task::spawn(async move {
-            let _one_fetch = fetching.lock_owned().await;
+            let _one_fetch = one_fetch;
             let fetch = move |src: Box<dyn bookclerk_plugin_sdk::ContentSource>| async move {
                 params.resume = drain.prepare().map_err(|err| {
                     bookclerk_plugin_sdk::PluginError::internal(format!(
@@ -2443,8 +2558,8 @@ struct LibraryPass<'a> {
     source: &'a ExternalSource,
     /// Scan options.
     opts: &'a ScanOptions,
-    /// Its credential blob.
-    credential: Vec<u8>,
+    /// Its sign-in, renewed between pages when it is due.
+    sign_in: ReadySignIn,
     /// A branch keeps the account's sign-in: the guest must not refresh it.
     /// Checked again before each page until it is true.
     refresh_kept_elsewhere: bool,
@@ -2601,7 +2716,7 @@ impl PassIo for LibraryPass<'_> {
             .keep_refreshed(
                 Some(self.ledger.scope),
                 &self.ledger.account_id,
-                &self.credential,
+                &self.sign_in.credentials,
                 credentials.clone(),
             )
             .await
@@ -2613,10 +2728,10 @@ impl PassIo for LibraryPass<'_> {
                 "could not keep the guest's refreshed credentials"
             );
         }
-        // The pass's later pages use the guest's current credentials, even
-        // when a newer sign-in won the store: one pass never switches
-        // sessions midway, and the next pass uses the newer sign-in.
-        self.credential = credentials;
+        // The pass's next pages use the guest's current credentials, even
+        // when a newer sign-in won the store: a pass switches to the stored
+        // one only once its own is due a refresh ([`Self::page`]).
+        self.sign_in = ReadySignIn::just_renewed(credentials);
         Ok(())
     }
 
@@ -2635,12 +2750,26 @@ impl PassIo for LibraryPass<'_> {
                 .await
                 .map_err(|err| bookclerk_plugin_sdk::PluginError::internal(err.to_string()))?;
         }
+        // A long pass outlives its access token. Renewing the token this
+        // pass started with could present a refresh token another call has
+        // used up, so the pass goes on with the stored sign-in, renewed
+        // under the account's lease. A disconnected account keeps its own.
+        if self.sign_in.is_due() {
+            let stored = self
+                .source
+                .call_sign_in(self.ledger.scope, &self.ledger.account_id)
+                .await
+                .map_err(|err| bookclerk_plugin_sdk::PluginError::internal(err.to_string()))?;
+            if let Some(stored) = stored {
+                self.sign_in = stored;
+            }
+        }
         let page = self
             .source
             .scan_page(
                 self.opts,
                 &self.ledger.account_id,
-                &self.credential,
+                &self.sign_in.credentials,
                 self.refresh_kept_elsewhere,
                 cursor,
                 sync_token,
@@ -2883,21 +3012,22 @@ impl PassIo for CollectPass<'_> {
     }
 }
 
-/// Load host-sealed credentials for the accounts a scan will cover.
+/// The accounts a scan will cover, in order of account id: those with stored
+/// credentials that `account_filter` picks.
 ///
 /// Empty `accounts` filter → all scoped accounts that have credentials.
 /// Explicit account needles match `account_id` or label (case-insensitive).
-async fn scan_credentials_for(
+async fn scan_accounts_for(
     scope: &SourceScope,
     account_filter: &[String],
     account_match: bookclerk_source::AccountMatch,
-) -> bookclerk_source::Result<(Vec<(String, Vec<u8>)>, usize)> {
+) -> bookclerk_source::Result<(Vec<String>, usize)> {
     let accounts = scope
         .list_accounts()
         .await
         .map_err(|e| bookclerk_source::SourceError::api(e.to_string()))?;
     let explicit = !account_filter.is_empty();
-    let mut out = std::collections::BTreeMap::new();
+    let mut out = std::collections::BTreeSet::new();
     let mut skipped_disabled = 0;
     for acct in accounts {
         if explicit {
@@ -2912,8 +3042,8 @@ async fn scan_credentials_for(
             continue;
         }
         match scope.load_credentials_json(&acct.account_id).await {
-            Ok(Some(creds)) => {
-                out.insert(acct.account_id, credentials_to_bytes(&creds)?);
+            Ok(Some(_)) => {
+                out.insert(acct.account_id);
             }
             Ok(None) => {}
             Err(e) => {
@@ -3561,7 +3691,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn scan_credentials_only_from_this_scope() {
+    async fn scan_accounts_only_from_this_scope() {
         let _guard = crate::PROCESS_DEK_TEST_LOCK.lock().await;
         shared_test_master_key();
         let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
@@ -3585,18 +3715,19 @@ mod tests {
             .await
             .unwrap();
 
-        let (creds, _) =
-            scan_credentials_for(&echo, &[], bookclerk_source::AccountMatch::IdOrLabel)
+        let (accounts, _) =
+            scan_accounts_for(&echo, &[], bookclerk_source::AccountMatch::IdOrLabel)
                 .await
                 .unwrap();
-        assert_eq!(creds.len(), 1);
-        assert_eq!(creds[0].0, "a1");
-        let json = credentials_from_bytes(&creds[0].1).unwrap();
+        assert_eq!(accounts, ["a1"]);
+        let stored = stored_sign_in(&echo, "a1").await.unwrap().unwrap();
+        let json = credentials_from_bytes(&stored).unwrap();
         assert_eq!(json["token"], "echo-secret");
+        assert!(stored_sign_in(&echo, "b1").await.unwrap().is_none());
     }
 
     #[tokio::test]
-    async fn scan_credentials_skips_scan_disabled_unless_explicit() {
+    async fn scan_accounts_skip_scan_disabled_unless_explicit() {
         let _guard = crate::PROCESS_DEK_TEST_LOCK.lock().await;
         shared_test_master_key();
         let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
@@ -3608,13 +3739,13 @@ mod tests {
             .await
             .unwrap();
 
-        let (creds, skipped) =
-            scan_credentials_for(&echo, &[], bookclerk_source::AccountMatch::IdOrLabel)
+        let (accounts, skipped) =
+            scan_accounts_for(&echo, &[], bookclerk_source::AccountMatch::IdOrLabel)
                 .await
                 .unwrap();
-        assert!(creds.is_empty());
+        assert!(accounts.is_empty());
         assert_eq!(skipped, 1, "the disabled account is counted");
-        let (explicit, skipped) = scan_credentials_for(
+        let (explicit, skipped) = scan_accounts_for(
             &echo,
             &["a1".into()],
             bookclerk_source::AccountMatch::IdOrLabel,

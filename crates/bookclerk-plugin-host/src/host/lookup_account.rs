@@ -28,9 +28,11 @@ use bookclerk_plugin_sdk::AccountCredential;
 use bookclerk_source::SourceRegistry;
 use tokio::sync::RwLock;
 
+use super::sign_in_refresh::{RefreshLease, REFRESH_AHEAD};
+
 /// How long before its access token expires a lookup account's sign-in is
 /// refreshed.
-pub const LOOKUP_REFRESH_AHEAD: Duration = Duration::from_secs(30 * 60);
+pub const LOOKUP_REFRESH_AHEAD: Duration = REFRESH_AHEAD;
 
 /// How long a sign-in whose expiry the storefront did not say is used
 /// before the host asks again.
@@ -40,23 +42,8 @@ const LOOKUP_REFRESH_RECHECK: Duration = Duration::from_secs(15 * 60);
 /// sign-in.
 const LOOKUP_REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How long a node holds an account's refresh lease: longer than any one
-/// refresh may run, so a node that dies mid-refresh frees it soon after.
-const LOOKUP_REFRESH_LEASE: Duration = Duration::from_secs(5 * 60);
-
 /// How soon a call checks again after another node held the refresh lease.
 const LOOKUP_REFRESH_BUSY_RECHECK: Duration = Duration::from_secs(60);
-
-/// The library lease one account's refresh runs under.
-fn refresh_lease_name(plugin_key: &str, account_id: &str) -> String {
-    format!("account.refresh.{plugin_key}.{account_id}")
-}
-
-/// This process's holder name for refresh leases.
-fn refresh_holder() -> &'static str {
-    static HOLDER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    HOLDER.get_or_init(|| format!("process:{}", uuid::Uuid::new_v4()))
-}
 
 /// The account one metadata provider instance looks up as, and its daily
 /// budget.
@@ -327,49 +314,38 @@ impl LookupAccount {
         };
         // Nodes of one library share the account: a library lease makes one
         // of them refresh at a time, since the lock above is per process.
-        let lease_name = refresh_lease_name(&self.plugin_key, &self.account_id);
-        let lease = match bookclerk_control_plane::acquire_lease(
-            store,
-            &lease_name,
-            refresh_holder(),
-            LOOKUP_REFRESH_LEASE,
-        )
-        .await
-        {
-            Ok(Some(lease)) => lease,
-            Ok(None) => {
-                tracing::debug!(
-                    plugin = %self.plugin_key,
-                    "lookup account refresh skipped: another node is refreshing"
-                );
-                self.recheck_in(LOOKUP_REFRESH_BUSY_RECHECK);
-                return;
-            }
-            Err(err) => {
-                tracing::warn!(
-                    plugin = %self.plugin_key,
-                    error = %err,
-                    "lookup account refresh skipped: the refresh lease is unavailable"
-                );
-                self.recheck_in(LOOKUP_REFRESH_BUSY_RECHECK);
-                return;
-            }
-        };
+        let lease =
+            match RefreshLease::try_take(store, &self.plugin_key, &self.account_id, held).await {
+                Ok(Some(lease)) => lease,
+                Ok(None) => {
+                    tracing::debug!(
+                        plugin = %self.plugin_key,
+                        "lookup account refresh skipped: another node is refreshing"
+                    );
+                    self.recheck_in(LOOKUP_REFRESH_BUSY_RECHECK);
+                    return;
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        plugin = %self.plugin_key,
+                        error = %err,
+                        "lookup account refresh skipped: the refresh lease is unavailable"
+                    );
+                    self.recheck_in(LOOKUP_REFRESH_BUSY_RECHECK);
+                    return;
+                }
+            };
         let scope = bookclerk_source::source_scope(store, source.as_ref());
         let account_id = self.account_id.clone();
-        let lease_store = store.clone();
         // The refresh runs on its own task, holding the account's lock and
         // lease: if this call stops waiting, the refresh still stores the
         // rotated token, since presenting the old one again can revoke the
         // chain.
         let refresh = bookclerk_config::task::spawn(async move {
-            let _held = held;
             let answer = source
                 .refresh_credentials(&scope, &account_id, LOOKUP_REFRESH_AHEAD)
                 .await;
-            if let Err(err) = bookclerk_control_plane::release_lease(&lease_store, &lease).await {
-                tracing::warn!(error = %err, "lookup account refresh lease not released");
-            }
+            lease.release().await;
             answer
         });
         let refreshed = match tokio::time::timeout(LOOKUP_REFRESH_TIMEOUT, refresh).await {
@@ -774,7 +750,7 @@ mode = "deny"
         let (_dek, store) = store().await;
         bookclerk_control_plane::acquire_lease(
             &store,
-            &super::refresh_lease_name(KEY, "reader"),
+            &crate::host::sign_in_refresh::refresh_lease_name(KEY, "reader"),
             "node-elsewhere",
             std::time::Duration::from_secs(300),
         )
