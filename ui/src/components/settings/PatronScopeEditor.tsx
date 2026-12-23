@@ -1,7 +1,16 @@
 import { useCallback, useState } from "react";
-import { Plus, X } from "lucide-react";
+import {
+  Actions,
+  Field,
+  Fields,
+  Group,
+  PageMessages,
+  PickField,
+  PickRow,
+  Row,
+  SwitchRow,
+} from "@/components/settings/rows";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import {
   getDefaultScope,
   getUserScope,
@@ -22,9 +31,6 @@ import {
   scopeSummary,
 } from "@/lib/patronScope";
 import { useKeyChanged, useLoad } from "@/lib/hooks";
-
-const selectClassName =
-  "h-9 rounded-md border border-ink/15 bg-card-strong px-2 text-sm text-ink outline-none focus:border-teal";
 
 /** Whose scope the editor changes. */
 export type PatronScopeTarget = { kind: "user"; userId: number } | { kind: "default" };
@@ -135,77 +141,64 @@ export function PatronScopeEditor({ target, disabled = false }: PatronScopeEdito
   const problem = scopeProblem(draft);
   const locked = disabled || saving || !loaded;
   const editable = own && !locked;
-  const heading = userId === null ? "Default patron scope" : "What this patron sees";
 
   return (
-    <section className="space-y-2" aria-label={heading}>
-      <p className="text-xs font-semibold uppercase tracking-wide text-ink/70">{heading}</p>
-      {userId !== null && !applies ? (
-        <p className="text-xs text-ink/70">
-          Owners and Administrators always see the whole library. A scope set here applies if their
-          role changes to Member.
-        </p>
-      ) : null}
-      {userId === null ? (
-        <p className="text-xs text-ink/70">
-          Members without their own scope see this. Books they hold through their own store accounts
-          are always visible.
-        </p>
-      ) : (
-        <div className="flex flex-col gap-1 text-sm text-ink">
-          <label className="flex items-center gap-2">
-            <input
-              type="radio"
-              name={`scope-source-${userId}`}
-              checked={!own}
-              disabled={locked}
-              onChange={() => void save(null)}
-            />
-            Follow the library&apos;s default
-          </label>
-          <label className="flex items-center gap-2">
-            <input
-              type="radio"
-              name={`scope-source-${userId}`}
-              checked={own}
-              disabled={locked}
-              onChange={() => {
-                setOwn(true);
-                setDirty(true);
-                setSaved(false);
-              }}
-            />
-            Own scope
-          </label>
+    <Group
+      title={userId === null ? "What members see" : "What they see"}
+      sub={
+        userId === null
+          ? "Members see this part of the library unless you give one their own. A member always sees the books from their own store accounts."
+          : applies
+            ? "A member always sees the books from their own store accounts."
+            : "Owners and Administrators always see the whole library. What you set here applies if their role changes to Member."
+      }
+    >
+      {error ? (
+        <div className="space-y-2 py-3">
+          <PageMessages error={error} />
+          {loaded ? null : (
+            <Button type="button" variant="secondary" onClick={() => void load()}>
+              Try again
+            </Button>
+          )}
         </div>
-      )}
-
-      {!loaded && !error ? <p className="text-sm text-ink/70">Loading…</p> : null}
-      {loaded && !own ? <p className="text-sm text-ink/70">{scopeSummary(draft)}</p> : null}
+      ) : null}
+      {!loaded && !error ? <p className="py-4 text-ink/70">Loading…</p> : null}
+      {loaded && userId !== null ? (
+        <PickRow
+          label="Books they see"
+          sub={own ? undefined : scopeSummary(draft)}
+          value={own ? "own" : "default"}
+          disabled={locked}
+          onChange={(e) => {
+            if (e.target.value === "default") {
+              void save(null);
+              return;
+            }
+            setOwn(true);
+            setDirty(true);
+            setSaved(false);
+          }}
+        >
+          <option value="default">Same as members</option>
+          <option value="own">Their own rules</option>
+        </PickRow>
+      ) : null}
       {loaded && own ? (
-        <div className="space-y-2">
-          <label className="flex items-center gap-2 text-sm text-ink">
-            <input
-              type="checkbox"
-              checked={draft.explicit === "hide"}
-              disabled={!editable}
-              onChange={(e) => edit(draft.rules, e.target.checked ? "hide" : "allow")}
-            />
-            Hide books marked explicit
-          </label>
-          {draft.rules.length === 0 ? (
-            <p className="text-sm text-ink/70">
-              {draft.explicit === "hide"
-                ? "No rules: every book not marked explicit is visible."
-                : "No rules: every book is visible."}
-            </p>
-          ) : (
-            <ul className="space-y-1.5">
-              {draft.rules.map((rule, index) => (
-                <li key={index} className="flex flex-wrap items-center gap-1.5">
-                  <select
-                    className={selectClassName}
-                    aria-label={`Rule ${index + 1} effect`}
+        <SwitchRow
+          label="Hide books marked explicit"
+          checked={draft.explicit === "hide"}
+          disabled={!editable}
+          onChange={(hide) => edit(draft.rules, hide ? "hide" : "allow")}
+        />
+      ) : null}
+      {loaded && own
+        ? draft.rules.map((rule, index) => (
+            <div key={index} className="flex flex-wrap items-end gap-x-2 gap-y-1.5 py-3">
+              <div className="min-w-0 flex-1 basis-72">
+                <Fields>
+                  <PickField
+                    label={`Rule ${index + 1}`}
                     value={rule.effect}
                     disabled={!editable}
                     onChange={(e) => setRule(index, { effect: e.target.value as RuleEffect })}
@@ -215,10 +208,9 @@ export function PatronScopeEditor({ target, disabled = false }: PatronScopeEdito
                         {effect.label}
                       </option>
                     ))}
-                  </select>
-                  <select
-                    className={selectClassName}
-                    aria-label={`Rule ${index + 1} field`}
+                  </PickField>
+                  <PickField
+                    label="Match"
                     value={rule.field}
                     disabled={!editable}
                     onChange={(e) => setRule(index, { field: e.target.value as ScopeField })}
@@ -228,64 +220,67 @@ export function PatronScopeEditor({ target, disabled = false }: PatronScopeEdito
                         {field.label}
                       </option>
                     ))}
-                  </select>
-                  <Input
-                    className="h-9 min-w-[10rem] flex-1"
-                    aria-label={`Rule ${index + 1} value`}
-                    placeholder="Value, such as Kids"
+                  </PickField>
+                  <Field
+                    label="Value"
+                    placeholder="Kids"
                     value={rule.value}
                     disabled={!editable}
                     onChange={(e) => setRule(index, { value: e.target.value })}
                   />
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    aria-label={`Remove rule ${index + 1}`}
-                    disabled={!editable}
-                    onClick={() => edit(draft.rules.filter((_, i) => i !== index))}
-                  >
-                    <X className="h-4 w-4" />
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          )}
-          <p className="text-xs text-ink/70">
-            With any &ldquo;Show only&rdquo; rule, a book needs to match one of them. A
-            &ldquo;Hide&rdquo; rule always wins. Values match without case.
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
+                </Fields>
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                className="min-h-10"
+                aria-label={`Remove rule ${index + 1}`}
+                disabled={!editable}
+                onClick={() => edit(draft.rules.filter((_, i) => i !== index))}
+              >
+                Remove
+              </Button>
+            </div>
+          ))
+        : null}
+      {loaded && own ? (
+        <Row
+          label={
+            draft.rules.length > 0
+              ? "How rules work together"
+              : draft.explicit === "hide"
+                ? "Every book not marked explicit shows"
+                : "Every book shows"
+          }
+          sub="With a “Show only” rule, a book needs to match one of them. “Hide” always wins. Capitals don't matter."
+        />
+      ) : null}
+      {loaded && own ? (
+        <div className="py-3">
+          <Actions>
             <Button
               type="button"
-              variant="secondary"
+              variant="ghost"
               disabled={!editable || draft.rules.length >= MAX_SCOPE_RULES}
               onClick={() => edit([...draft.rules, newRule()])}
             >
-              <Plus className="mr-1 inline h-4 w-4" />
-              Add rule
+              Add a rule
             </Button>
             <Button
               type="button"
+              variant="secondary"
               disabled={!editable || !dirty || problem !== null}
               onClick={() => void save(draft)}
             >
-              Save scope
+              Save what {userId === null ? "members" : "they"} see
             </Button>
-            {saved && !dirty ? <span className="text-xs text-ink/70">Saved</span> : null}
-          </div>
-          {dirty && problem ? <p className="text-xs text-brick-text">{problem}</p> : null}
+            <span className="text-ink/70" role="status">
+              {saved && !dirty ? "Saved" : dirty && !problem ? "Not saved yet" : ""}
+            </span>
+            {dirty && problem ? <span className="text-brick-text">{problem}</span> : null}
+          </Actions>
         </div>
       ) : null}
-      {error ? (
-        <p role="alert" className="text-xs text-brick-text">
-          {error}
-        </p>
-      ) : null}
-      {error && !loaded ? (
-        <Button type="button" variant="secondary" onClick={() => void load()}>
-          Try again
-        </Button>
-      ) : null}
-    </section>
+    </Group>
   );
 }

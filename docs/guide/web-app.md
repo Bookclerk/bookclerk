@@ -49,13 +49,35 @@ lists each store's own words. Open a book to mark it
 - **Status**: for Administrators, Owners, the operator, and Members who
   own a branch, the health of the server and of the branches they look
   after.
-- **Settings**: your profile, password, passkeys and sessions; and, for
-  the people who run the library, users, sign-in options, plugins and
-  server settings.
+- **Settings**: your account and the devices you are signed in on; and, for
+  the people who run the library, patrons, what they can do, signing in,
+  branches, plugins and the server. See [Settings](#settings).
 
 Bookclerk opens on Discover. To start somewhere else, open **Preferences** in
 the account menu. To switch between light and dark, use **System**, **Light**
 or **Dark** in the same menu; your choice follows you to your other devices.
+
+## Settings
+
+Settings is a list of pages in four groups. You see the ones you can use:
+
+| Group | Pages | For |
+| --- | --- | --- |
+| You | **Your account**, **Devices and apps**, **Other libraries** | Everyone |
+| Patrons | **All patrons**, **What patrons can do**, **Signing in** | Administrators, Owners and the operator |
+| Library | **Getting books**, **Files and names**, **Branches** | The operator; **Branches** also for Owners and people who own a branch |
+| Server | **Plugins**, **Address and safety**, **Problem reports** | The operator |
+
+- Not sure where something is? Type it in **Find a setting** at the top of
+  the list, such as `passkey` or `explicit`.
+- Every page, and every patron's own page, has an address you can bookmark
+  or send, and the browser's Back button returns to where you were.
+- On a phone, Settings opens on the list, and each page has a link back.
+- A red dot beside **All patrons** means someone is waiting to be let back
+  in.
+- An Owner turns on the operator's pages with **Operator access** in **Your
+  account**. It ends by itself after 15 minutes, or when you choose **End
+  now**.
 
 ## Roles
 
@@ -83,7 +105,7 @@ Depending on how your library is set up, you can sign in with:
 
 - a password, optionally with a code from an authenticator app;
 - a **passkey** (your phone, computer or security key), set up in
-  **Settings → Account**;
+  **Settings → Your account**;
 - a button for Google, GitHub, Apple, Discord or another sign-in provider,
   if your Owner turned one on;
 - your Audiobookshelf account, if your library is connected to one.

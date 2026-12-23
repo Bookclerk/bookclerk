@@ -10,10 +10,10 @@
  *   SPA only relays the `code` and `state` the library sends back.
  * - On the library, the consent page (`/join/approve`) asks the signed-in
  *   user "Let <branch> join <library> as yours?".
- * - Branch invites are minted in User management and shown once; they are
+ * - Branch invites are minted in Settings → All patrons (a patron's page) and shown once; they are
  *   never kept in any persisted state.
  * - Branches of branches: a branch shares its books with its library (two
- *   settings per library in Settings → Library, which the operator or an
+ *   settings per library in Settings → Branches, which the operator or an
  *   Owner of the branch may change); the library shows them
  *   read-only per branch in Settings → Branches, with a bulk remove for
  *   titles from a branch that stopped sharing or left.
@@ -467,7 +467,7 @@ export function leaveLibrary(
 }
 
 /**
- * True when `role` may change Settings → Library's two sharing settings:
+ * True when `role` may change Settings → Branches' two sharing settings:
  * the operator (not while impersonating) or an Owner. The daemon checks the
  * stored role again; anyone else is refused.
  *
@@ -480,7 +480,7 @@ export function canChangeBranchSharing(role: string | undefined, impersonating =
 }
 
 /**
- * Settings → Library for the operator or an Owner: the libraries this
+ * Settings → Branches for the operator or an Owner: the libraries this
  * server is a branch of, with their sharing and work settings.
  *
  * @returns The libraries.
@@ -490,7 +490,7 @@ export function fetchBranchSharing(): Promise<{ libraries: BranchLinkView[] }> {
 }
 
 /**
- * Settings → Library's work settings for one library this server is a
+ * Settings → Branches' work settings for one library this server is a
  * branch of; a setting left out keeps its stored value.
  */
 export interface BranchWorkSettings {
@@ -501,7 +501,7 @@ export interface BranchWorkSettings {
 }
 
 /**
- * Settings → Library: the sharing settings for one library this server is
+ * Settings → Branches: the sharing settings for one library this server is
  * a branch of (the operator or an Owner), and optionally its work
  * settings. The library hears the sharing settings at once; the work
  * settings apply to the next job this server asks for.
@@ -532,11 +532,11 @@ export function setBranchSharing(
   });
 }
 
-/** Highest job cap Settings → Library offers (the daemon accepts up to 16). */
+/** Highest job cap Settings → Branches offers (the daemon accepts up to 16). */
 export const MAX_OFFERED_JOB_CAP = 8;
 
 /**
- * Settings → Library: the most jobs this server runs for one library at
+ * Settings → Branches: the most jobs this server runs for one library at
  * once (the operator or an Owner). `null` gives the library an equal share
  * of the machine after this server's own work; 0 runs nothing for it.
  * Jobs already running finish.
@@ -571,7 +571,7 @@ export function jobShareSummary(maxJobs: number | null | undefined, jobShare?: n
 }
 
 /**
- * Settings → Library: "List my members' books" for one library this server
+ * Settings → Branches: "List my members' books" for one library this server
  * is a branch of (the operator or an Owner). The two book-sharing settings
  * are sent as they are, since the route takes them on every change.
  *
@@ -680,7 +680,7 @@ export function connectionsAddedLine(library: string, report: ConnectionsAdded):
 }
 
 /**
- * Settings → Library: "Keep copies on this computer" for one library this
+ * Settings → Branches: "Keep copies on this computer" for one library this
  * server is a branch of (the operator or an Owner). The two book-sharing
  * settings are sent as they are, since the route takes them on every
  * change; the others are left as they are.
@@ -1109,7 +1109,7 @@ export function beginSharedBranchStepUp(): Promise<{
   return request("/api/auth/branch-consent/step-up", { method: "POST", body: {} });
 }
 
-/** `GET /api/config/shared-branches`: the shared nodes for Settings → Shared branches. */
+/** `GET /api/config/shared-branches`: the shared nodes for Settings → Branches. */
 export interface SharedBranchesResponse {
   /** This server's node id. */
   node_id: string;
@@ -1118,7 +1118,7 @@ export interface SharedBranchesResponse {
 }
 
 /**
- * Lists the shared nodes (this server and its shared branches) for Settings → Shared branches:
+ * Lists the shared nodes (this server and its shared branches) for Settings → Branches:
  * every one for the operator or an Owner, who may remove any of them;
  * another user only the ones they own. Unlike `listConfigNodes`, an Owner
  * sees shared branches owned by nobody or by other Owners.
@@ -1130,7 +1130,7 @@ export function listSharedBranches(): Promise<SharedBranchesResponse> {
 }
 
 /**
- * Removes a shared node (a shared branch) that no longer runs; Settings → Shared branches
+ * Removes a shared node (a shared branch) that no longer runs; Settings → Branches
  * lists them from `listSharedBranches`.
  *
  * @param nodeId - The node to remove.

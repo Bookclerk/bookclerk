@@ -891,7 +891,7 @@ async fn ancestry_lists_this_library_then_every_parent_and_refuses_cycles() {
         .unwrap());
     let link = load_library_link(&store, "parent").await.unwrap().unwrap();
     assert!(!link.share_books && link.include_branches);
-    // Settings → Library writes every setting at once, keeping the ones it
+    // Settings → Branches writes every setting at once, keeping the ones it
     // leaves out.
     let settings = LibraryLinkSettings {
         share_books: true,

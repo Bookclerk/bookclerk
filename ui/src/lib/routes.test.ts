@@ -42,6 +42,28 @@ describe("syncUrlToView", () => {
   });
 });
 
+describe("syncUrlToView on Settings", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("pushes the page's own address", () => {
+    const pushState = vi.fn();
+    vi.stubGlobal("window", {
+      location: { pathname: "/library", search: "", hash: "" },
+      history: { pushState, replaceState: vi.fn() },
+    });
+    syncUrlToView("settings", "push", { page: "patrons", patronId: 3 });
+    expect(pushState.mock.calls[0]?.[2]).toBe("/settings/patrons/3");
+  });
+});
+
+describe("settings addresses", () => {
+  it("belong to the settings view", () => {
+    expect(viewFromPath("/settings/signin")).toBe("settings");
+    expect(viewFromPath("/settings/patrons/3")).toBe("settings");
+    expect(isAppPath("/settings/patrons/3")).toBe(true);
+  });
+});
+
 describe("routes", () => {
   it("maps My Taste to its own page", () => {
     expect(viewFromPath("/taste")).toBe("taste");

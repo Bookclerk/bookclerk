@@ -280,7 +280,7 @@ Without it, Bookclerk accepts only a **bound loopback** `Origin` or
 `Host` (matching the `daemon.listen` ports), and otherwise uses
 `http://localhost:<ui-port>`. Hostile host names, unbound ports and
 forwarded headers (`X-Forwarded-*`, `Forwarded`, `Via`) are never used as
-the issuer. **Settings → Sign-in** can set or clear the address without
+the issuer. **Settings → Signing in** can set or clear the address without
 editing TOML.
 
 ### Requests the proxy must allow
@@ -391,7 +391,7 @@ A Bookclerk install can join another library as a branch node, and run its
 scans and acquires. The web app calls this a **branch**. The full guide
 is [Libraries and branches](branches.md).
 
-In the web app, join from **Settings → Library → Join a library** (or the
+In the web app, join from **Settings → Branches → Join a library** (or the
 first-start welcome screen), with a sign-in on the library. The
 connection starts without a restart.
 

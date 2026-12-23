@@ -50,7 +50,7 @@ import { showObservabilityNav, showStatusNav } from "@/lib/nav";
 import { announceReturn, announceSessionChange, onSessionChange } from "@/lib/sessionSync";
 import { setPricesVisible } from "@/lib/pricesVisible";
 import { warmPageImages } from "@/lib/pageImageWarm";
-import type { SettingsTab } from "@/components/SettingsPage";
+import { settingsFromPath, type SettingsPageId, type SettingsRoute } from "@/lib/settingsPages";
 
 const AccountsPage = lazy(() =>
   import("@/components/AccountsPage").then((m) => ({ default: m.AccountsPage })),
@@ -142,6 +142,11 @@ function PageSuspense({ children }: { children: ReactNode }) {
   return <Suspense fallback={<AppLoading />}>{children}</Suspense>;
 }
 
+/** The Settings page the address names; the bare `/settings` for any other. */
+function openedSettings(): SettingsRoute {
+  return settingsFromPath(window.location.pathname) ?? { page: null };
+}
+
 /**
  * True when host policy requires a passkey or TOTP and this user has neither.
  */
@@ -183,7 +188,14 @@ export default function App() {
     return joinPage(window.location.pathname);
   });
   const [welcome, setWelcome] = useState<{ defaultBranchName: string } | null>(null);
-  const [settingsTab, setSettingsTab] = useState<SettingsTab | undefined>();
+  // Which Settings page, from the address.
+  const [settingsRoute, setSettingsRoute] = useState<SettingsRoute>(() => openedSettings());
+  // An operator sign-in through a provider came back for someone else. Read
+  // before the address drops the reason; the message goes once Settings has
+  // been left.
+  const [ssoMismatch, setSsoMismatch] = useState(
+    () => new URLSearchParams(window.location.search).get("sso_error") === "mismatch",
+  );
   // A series, author or narrator page, shown inside the view it was
   // opened from.
   const [entity, setEntity] = useState<EntityRoute | null>(() =>
@@ -350,6 +362,7 @@ export default function App() {
       }
       const pathView = viewFromPath(window.location.pathname);
       if (pathView) {
+        setSettingsRoute(openedSettings());
         setView(pathView);
         return;
       }
@@ -362,17 +375,12 @@ export default function App() {
     return () => window.removeEventListener("popstate", onPopState);
   }, [knownPath, auth, session?.default_view]);
 
-  // Back/forward and other view changes leave Settings on its default
-  // section next time.
-  if (view !== "settings" && settingsTab !== undefined) setSettingsTab(undefined);
-
-  function navigate(next: AppView, tab?: SettingsTab) {
-    // A requested Settings section applies only to the navigation that
-    // asked for it; Settings otherwise opens on its default section.
-    setSettingsTab(next === "settings" ? tab : undefined);
+  function navigate(next: AppView, settings: SettingsRoute = { page: null }) {
+    setSettingsRoute(settings);
+    setSsoMismatch(false);
     setEntity(null);
     setView(next);
-    syncUrlToView(next, "push");
+    syncUrlToView(next, "push", settings);
   }
 
   /** Opens a series, author or narrator page inside the current view. */
@@ -424,11 +432,11 @@ export default function App() {
     }
   }, [auth, join]);
 
-  /** Leaves a Join page or the welcome screen for a Settings section. */
-  function openSettings(tab: SettingsTab) {
+  /** Leaves a Join page or the welcome screen for a Settings page. */
+  function openSettings(page: SettingsPageId) {
     setJoin(null);
     setWelcome(null);
-    navigate("settings", tab);
+    navigate("settings", { page });
   }
 
   function onLoginSuccess(next: AuthSession) {
@@ -588,7 +596,7 @@ export default function App() {
   if (join === "callback") {
     return (
       <PageSuspense>
-        <JoinCallbackPage onOpenLibrary={() => openSettings("libraries")} />
+        <JoinCallbackPage onOpenLibrary={() => openSettings("branches")} />
       </PageSuspense>
     );
   }
@@ -596,7 +604,7 @@ export default function App() {
   if (join === "clerk-callback") {
     return (
       <PageSuspense>
-        <ClerkCallbackPage onOpenLibrary={() => openSettings("libraries")} />
+        <ClerkCallbackPage onOpenLibrary={() => openSettings("linked")} />
       </PageSuspense>
     );
   }
@@ -604,7 +612,7 @@ export default function App() {
   if (join === "link-callback") {
     return (
       <PageSuspense>
-        <LinkCallbackPage onOpenAccount={() => openSettings("account")} />
+        <LinkCallbackPage onOpenAccount={() => openSettings("linked")} />
       </PageSuspense>
     );
   }
@@ -616,9 +624,9 @@ export default function App() {
           defaultBranchName={welcome.defaultBranchName}
           onStartNew={() => {
             dismissWelcome();
-            openSettings("users");
+            openSettings("patrons");
           }}
-          onJoined={() => openSettings("libraries")}
+          onJoined={() => openSettings("branches")}
         />
       </PageSuspense>
     );
@@ -628,7 +636,7 @@ export default function App() {
   const role = session.role;
   const nav = {
     view,
-    onNavigate: navigate,
+    onNavigate: (next: AppView) => navigate(next),
     defaultView: session.default_view,
     role,
     administersNodes: session.administers_nodes,
@@ -654,8 +662,9 @@ export default function App() {
   } else if (view === "settings") {
     page = (
       <SettingsPage
-        key={settingsTab ?? "settings"}
-        initialTab={settingsTab}
+        route={ssoMismatch && settingsRoute.page === null ? { page: "account" } : settingsRoute}
+        ssoMismatch={ssoMismatch}
+        onOpen={(settings) => navigate("settings", settings)}
         onLogout={onLogout}
         onSessionExpired={onLogout}
         onSessionChange={refreshSession}
@@ -748,7 +757,7 @@ export default function App() {
         </div>
         {/* Below every screen, so a book keeps playing while moving between them. */}
         <PlayerBar />
-        <AppTabBar view={view} onNavigate={navigate} />
+        <AppTabBar view={view} onNavigate={(next) => navigate(next)} />
       </div>
     </PreferencesProvider>
   );

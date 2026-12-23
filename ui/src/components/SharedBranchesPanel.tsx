@@ -21,7 +21,7 @@ export interface SharedBranchesPanelProps {
 }
 
 /**
- * Settings → Shared branches on the library (operator or Owner): the servers that
+ * Settings → Branches on the library (operator or Owner): the servers that
  * share this library's database and keys (shared nodes), including this one.
  * A shared branch that no longer runs can be removed here by the operator (or an
  * elevated Owner); a running one is stopped on its own server first. Branches are
@@ -61,7 +61,7 @@ export function SharedBranchesPanel({ onSessionExpired, canRemove }: SharedBranc
         // it signs out only when the session itself has expired.
         await refresh();
         setError(
-          "Only the operator can remove a shared branch. Choose Elevate to Operator under Account, then try again.",
+          "Only the operator can remove a shared branch. Turn on operator access in Your account, then try again.",
         );
         return;
       }
@@ -84,7 +84,7 @@ export function SharedBranchesPanel({ onSessionExpired, canRemove }: SharedBranc
         {canRemove ? null : (
           <p className="text-sm text-ink/70">
             Only the operator can remove a shared branch, because removing one deletes its records.
-            To remove one, choose <strong>Elevate to Operator</strong> under Account.
+            To remove one, turn on <strong>Operator access</strong> in Your account.
           </p>
         )}
       </div>

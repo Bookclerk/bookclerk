@@ -16,9 +16,8 @@ import {
   type AdminOverrideChoice,
 } from "@/lib/adminControls";
 import { useKeyChanged, useLoad } from "@/lib/hooks";
-
-const selectClassName =
-  "h-8 rounded-md border border-ink/15 bg-card-strong px-2 text-sm text-ink outline-none focus:border-teal";
+import { ControlRows } from "@/components/settings/ControlRows";
+import { Group } from "@/components/settings/rows";
 
 /** Whose switches the editor changes. */
 export type AdminControlsTarget = { kind: "user"; userId: number } | { kind: "default" };
@@ -33,7 +32,7 @@ export interface AdminControlsEditorProps {
 
 /**
  * Edits what Administrators may do; only an Owner or the operator sees it.
- * For the library's default each switch is a checkbox; for one
+ * For the library's default each is a switch; for one
  * Administrator each switch follows the default or is set on or off for
  * them alone. Every change saves at once.
  */
@@ -96,57 +95,36 @@ export function AdminControlsEditor({ target, disabled = false }: AdminControlsE
   }
 
   const locked = disabled || saving || !loaded;
-  const heading = userId === null ? "Default Administrator switches" : "Administrator switches";
 
   return (
-    <section className="space-y-2" aria-label={heading}>
-      <p className="text-xs font-semibold uppercase tracking-wide text-ink/70">{heading}</p>
-      <p className="text-xs text-ink/70">
-        {userId === null
-          ? "Administrators follow these unless a switch is set for them alone. Only an Owner can change them."
-          : "Only an Owner can change these."}
-      </p>
-      <ul className="space-y-2">
-        {ADMIN_CONTROLS.map((info) => (
-          <li key={info.control} className="flex items-start justify-between gap-3 text-sm">
-            <span>
-              <span className="block text-ink">{info.label}</span>
-              <span className="block text-xs text-ink/70">{info.detail}</span>
-            </span>
-            {userId === null ? (
-              <input
-                type="checkbox"
-                className="mt-1"
-                aria-label={`${info.label} allowed by default`}
-                checked={defaults[info.control]}
-                disabled={locked}
-                onChange={(e) => void saveDefault(info.control, e.target.checked)}
-              />
-            ) : (
-              <select
-                className={selectClassName}
-                aria-label={`${info.label} for user ${userId}`}
-                value={adminOverrideChoice(overrides, info.control)}
-                disabled={locked}
-                onChange={(e) =>
-                  void saveOverride(userId, info.control, e.target.value as AdminOverrideChoice)
-                }
-              >
-                <option value="default">
-                  {`Default (${defaults[info.control] ? "allowed" : "off"})`}
-                </option>
-                <option value="on">Allowed</option>
-                <option value="off">Off</option>
-              </select>
-            )}
-          </li>
-        ))}
-      </ul>
+    <Group
+      title={userId === null ? "Administrators" : "What they can do as an administrator"}
+      sub={
+        userId === null
+          ? "Administrators follow these unless you change one of them alone. Only an Owner can change them."
+          : "Only an Owner can change these."
+      }
+    >
+      <ControlRows
+        controls={ADMIN_CONTROLS}
+        defaults={defaults}
+        disabled={locked}
+        patron={
+          userId === null
+            ? undefined
+            : {
+                choice: (control) => adminOverrideChoice(overrides, control),
+                followLabel: (allowed) => `Same as administrators: ${allowed ? "Yes" : "No"}`,
+                onChoose: (control, choice) => void saveOverride(userId, control, choice),
+              }
+        }
+        onDefault={(control, allowed) => void saveDefault(control, allowed)}
+      />
       {error ? (
-        <p role="alert" className="text-xs text-brick-text">
+        <p role="alert" className="py-3 font-semibold text-brick-text">
           {error}
         </p>
       ) : null}
-    </section>
+    </Group>
   );
 }

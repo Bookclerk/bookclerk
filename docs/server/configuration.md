@@ -435,7 +435,7 @@ Details: [Managing plugins](plugins.md#enabling-and-settings-database),
 
 Optional. These providers sign users in to Bookclerk, which stays the
 OIDC issuer for Audiobookshelf. Configure them in `config.toml` or in
-**Settings → Sign-in** (Owner or operator). Mapping a provider's role to
+**Settings → Signing in** (Owner or operator). Mapping a provider's role to
 `operator` is rejected.
 
 See [Integrations](integrations.md#single-sign-on-from-another-provider)
@@ -606,7 +606,7 @@ bookclerk config set output.replacement_characters '[{"find":":","replace":"-"}]
 - A request mixing `output.*` with `events.*` or file-backed keys is
   rejected before anything is written.
 
-The web app edits this document in **Settings → Output**. The fields
+The web app edits this document in **Settings → Files and names**. The fields
 lock while a save is in flight, then show the saved revision.
 
 ### What stays per host

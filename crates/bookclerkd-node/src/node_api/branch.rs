@@ -1762,7 +1762,7 @@ pub fn no_store(mut response: Response) -> Response {
     response
 }
 
-/// Settings → Branches (and Settings → Library's sharing settings), for the
+/// Settings → Branches (a library's branches and the sharing settings), for the
 /// operator or an Owner: a signed-in user's stored role and status are read
 /// ([`verify_library_owner`]); anyone else gets 403.
 #[doc(hidden)]
