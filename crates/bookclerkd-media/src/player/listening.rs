@@ -23,8 +23,8 @@ use bookclerk_control_plane::{
 use bookclerk_library::ChangeOrigin;
 use bookclerk_library::{
     Bookmark, ChapterSpan, EditionProgress, EditionProgressEdit, LibraryStore, NewPlaybackSession,
-    PlaybackMs, PlaybackSession as StoredSession, PlaybackSync, PlayedCopy, PlayerItem, PlayerKind,
-    ProgressEvent, WorkScope,
+    OfflineListening, PlaybackMs, PlaybackSession as StoredSession, PlaybackSync, PlayedCopy,
+    PlayerItem, PlayerKind, ProgressEvent, WorkScope,
 };
 use bookclerk_player_api::ids::{
     file_ino, is_entity_id, parse_file_ino, parse_file_language, WHOLE_LIBRARY_ID,
@@ -1109,7 +1109,8 @@ pub(crate) async fn post_session_close(
 }
 
 /// Applies one offline session: its position becomes the patron's
-/// progress when it is newer than what the library holds.
+/// progress when it is newer than what the library holds. Older or not, a
+/// minute heard in it puts the book on their reading shelf.
 ///
 /// # Errors
 ///
@@ -1131,7 +1132,20 @@ async fn apply_local(
         (None, _) | (Some(_), None) => true,
         (Some(current), Some(at)) => at > current.updated_at.timestamp_millis(),
     };
+    let heard = OfflineListening {
+        at: local
+            .updated_at_ms
+            .filter(|at| *at > 0)
+            .and_then(chrono::DateTime::from_timestamp_millis)
+            .unwrap_or_else(chrono::Utc::now),
+        listened: timeline(local.listened_ms)?,
+    };
     if !newer {
+        patron
+            .library
+            .record_offline_listening(patron.user_id(), &item.work_id, heard)
+            .await
+            .map_err(|err| PlayerError::failed(route, &err))?;
         return Ok(());
     }
     let edit = EditionProgressEdit {
@@ -1146,6 +1160,7 @@ async fn apply_local(
         &item.edition_id,
         Some(&item.work_id),
         &edit,
+        Some(heard),
     )
     .await
     .map_err(|err| PlayerError::failed(route, &err))?;
@@ -1288,6 +1303,7 @@ async fn apply_patch(
         &item.edition_id,
         Some(&item.work_id),
         &edit,
+        None,
     )
     .await
     .map_err(|err| PlayerError::failed(route, &err))?;

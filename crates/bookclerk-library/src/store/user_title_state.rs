@@ -269,6 +269,15 @@ fn real_opt(value: Option<f32>) -> DbValue {
     }
 }
 
+/// The calendar day of `at`, `YYYY-MM-DD`, in this server's time zone: the
+/// day a person listening here would call it, where UTC would date an
+/// evening's listening to the next day.
+pub(crate) fn local_day(at: chrono::DateTime<chrono::Utc>) -> String {
+    at.with_timezone(&chrono::Local)
+        .format("%Y-%m-%d")
+        .to_string()
+}
+
 /// One field of a [`UserStateEdit`].
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum FieldEdit<T> {

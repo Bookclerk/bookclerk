@@ -61,9 +61,9 @@ use bookclerk_library::ChangeOrigin;
 use bookclerk_library::{
     parse_progress_cursor, parse_track_path, progress_cursor_token, Bookmark, BookmarkEditBody,
     EditionProgress, EditionProgressEdit, EntityKind, LibraryError, LibraryStore, NewBookmarkBody,
-    NewPlaybackSession, OpenSessionBody, PlaybackChange, PlaybackEdition, PlaybackMs,
-    PlaybackSession, PlaybackSyncBody, PlayedCopy, ProgressEditBody, ProgressEvent,
-    MAX_PLAYBACK_BODY_BYTES, MAX_PLAYBACK_SYNC_BYTES, MAX_PLAYBACK_TRACKS,
+    NewPlaybackSession, OfflineListening, OpenSessionBody, PlaybackChange, PlaybackEdition,
+    PlaybackMs, PlaybackSession, PlaybackSyncBody, PlayedCopy, PositionCopy, ProgressEditBody,
+    ProgressEvent, MAX_PLAYBACK_BODY_BYTES, MAX_PLAYBACK_SYNC_BYTES, MAX_PLAYBACK_TRACKS,
 };
 use serde::{Deserialize, Serialize};
 
@@ -248,6 +248,9 @@ pub fn playable_here<'a>(
 /// node would play them, whose timeline it is stored on; where it plays
 /// none, it stays on the timeline of the position it replaces, and when its
 /// destinations can't be read it is on a copy with an unknown cut.
+/// `heard` is the listening the library did not see that ended at the
+/// position, which dates a finish and moves the shelf; `None` for progress
+/// set outright.
 ///
 /// # Errors
 ///
@@ -259,41 +262,36 @@ pub(crate) async fn store_progress(
     edition_id: &str,
     work_id: Option<&str>,
     edit: &EditionProgressEdit,
+    heard: Option<OfflineListening>,
 ) -> Result<PlaybackChange, LibraryError> {
     let plan = match edit.position {
         Some(_) => plan_playback(library, user_id, edition_id).await?,
         None => None,
     };
-    if let Some(plan) = plan {
-        match owner_destinations(state).await {
-            Ok(destinations) => {
-                if let Some((destination, tracks)) = playable_here(&plan, &destinations) {
-                    return library
-                        .set_edition_progress_on(
-                            user_id,
-                            edition_id,
-                            work_id,
-                            edit,
-                            PlayedCopy {
-                                destination: &destination.id,
-                                key: tracks.first().map(|track| track.key.as_str()),
-                            },
-                        )
-                        .await;
-                }
-            }
-            Err(err) => {
-                // The player had a copy, but which one can't be told now:
-                // the replaced position's cut may be another copy's.
-                tracing::warn!(error = %err, "no destination to time a position by");
-                return library
-                    .set_edition_progress_on_unknown_copy(user_id, edition_id, work_id, edit)
-                    .await;
-            }
+    let destinations = match plan {
+        Some(_) => owner_destinations(state).await.map(Some),
+        None => Ok(None),
+    };
+    let copy = match (&plan, &destinations) {
+        (Some(plan), Ok(Some(destinations))) => playable_here(plan, destinations).map_or(
+            PositionCopy::AsStored,
+            |(destination, tracks)| {
+                PositionCopy::On(PlayedCopy {
+                    destination: &destination.id,
+                    key: tracks.first().map(|track| track.key.as_str()),
+                })
+            },
+        ),
+        (_, Err(err)) => {
+            // The player had a copy, but which one can't be told now: the
+            // replaced position's cut may be another copy's.
+            tracing::warn!(error = %err, "no destination to time a position by");
+            PositionCopy::Unknown
         }
-    }
+        (_, Ok(_)) => PositionCopy::AsStored,
+    };
     library
-        .set_edition_progress(user_id, edition_id, work_id, edit)
+        .store_edition_progress(user_id, edition_id, work_id, edit, copy, heard)
         .await
 }
 
@@ -1409,6 +1407,7 @@ pub(crate) async fn put_progress(
         &edition.edition_id,
         edition.work_id.as_deref(),
         &edit,
+        None,
     )
     .await
     .map_err(|err| write_failed(ROUTE, &err))?;

@@ -83,6 +83,20 @@ impl Reader {
         }
     }
 
+    /// Checks that `reading_status_changed` was published since the last
+    /// call, for a move to *reading* the patron made, exactly when `moved`.
+    async fn expect_shelf_move(&mut self, moved: bool, name: &str) {
+        let shelves: Vec<_> = self
+            .events()
+            .await
+            .into_iter()
+            .filter(|(event_type, _)| event_type == crate::READING_STATUS_CHANGED)
+            .map(|(_, payload)| (payload["status"].clone(), payload["origin"].clone()))
+            .collect();
+        let expected = moved.then(|| ("reading".into(), "patron".into()));
+        assert_eq!(shelves, Vec::from_iter(expected), "{name}");
+    }
+
     /// The reading events published since the last call, sorted by type:
     /// each one's type and payload.
     async fn events(&mut self) -> Vec<(String, serde_json::Value)> {
@@ -387,6 +401,99 @@ async fn a_session_reports_its_start_its_end_and_the_finish_under_every_profile(
             .collect();
         assert_eq!(updated.len(), 1, "{name}: {events:?}");
         assert_eq!(updated[0].1["sessionId"], serde_json::Value::Null, "{name}");
+    }
+}
+
+/// Listening moves the shelf, and each move is published once: past a
+/// minute of a session, and for listening reported after the fact.
+#[tokio::test]
+async fn listening_publishes_the_shelf_it_moves_to_under_every_profile() {
+    for (profile, offline) in Profile::ALL
+        .into_iter()
+        .flat_map(|profile| [(profile, false), (profile, true)])
+    {
+        let name = format!("{} offline={offline}", profile.name());
+        let mut reader = Reader::new(profile, "B0EVENT006").await;
+        let (store, user, work) = (reader.store.clone(), reader.user, reader.work.clone());
+        if offline {
+            let heard = |listened| crate::OfflineListening {
+                at: chrono::Utc::now(),
+                listened: ms(listened),
+            };
+            for (listened, moves) in [(1_000, false), (90_000, true), (90_000, false)] {
+                store
+                    .store_edition_progress(
+                        user,
+                        &reader.edition,
+                        Some(&work),
+                        &EditionProgressEdit {
+                            position: Some(ms(120_000)),
+                            duration: Some(ms(3_600_000)),
+                            finished: None,
+                        },
+                        crate::PositionCopy::AsStored,
+                        Some(heard(listened)),
+                    )
+                    .await
+                    .unwrap();
+                reader.expect_shelf_move(moves, &name).await;
+            }
+        } else {
+            let session = store
+                .open_playback_session(NewPlaybackSession {
+                    user_id: user,
+                    edition_id: &reader.edition,
+                    serving_node_id: "node-1",
+                    played: crate::PlayedCopy {
+                        destination: "local",
+                        key: None,
+                    },
+                    files_digest: "digest",
+                    client_kind: PlayerKind::Web,
+                    client_name: "Firefox",
+                    language: None,
+                    default_language: None,
+                    start: None,
+                })
+                .await
+                .unwrap();
+            for (position, moves) in [(40_000, false), (80_000, true), (120_000, false)] {
+                store
+                    .sync_playback_session(
+                        &session,
+                        Some(&work),
+                        &PlaybackSync {
+                            position: ms(position),
+                            listened: ms(40_000),
+                            duration: Some(ms(3_600_000)),
+                            close: false,
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .unwrap();
+                reader.expect_shelf_move(moves, &name).await;
+            }
+        }
+    }
+}
+
+/// Listening whose place is not kept still publishes the shelf it moves to.
+#[tokio::test]
+async fn offline_listening_alone_publishes_the_shelf() {
+    let mut reader = Reader::new(Profile::ALL[0], "B0EVENT007").await;
+    let heard = crate::OfflineListening {
+        at: chrono::Utc::now(),
+        listened: ms(90_000),
+    };
+    for moves in [true, false] {
+        let moved = reader
+            .store
+            .record_offline_listening(reader.user, &reader.work, heard)
+            .await
+            .unwrap();
+        assert_eq!(moved, moves);
+        reader.expect_shelf_move(moves, "alone").await;
     }
 }
 

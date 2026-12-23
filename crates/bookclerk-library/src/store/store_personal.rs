@@ -20,9 +20,8 @@ use bookclerk_node_proto::PersonKind;
 
 use super::person_records::person_change;
 use super::personal_events::ChangeOrigin;
-use super::playback::{
-    progress_statements, reaches_end, EditionProgressEdit, PlaybackMs, PositionCut, ProgressEvent,
-    ProgressStatements,
+use super::playback::{FinishedBy, ProgressWrite, PositionCut, 
+    progress_statements, reaches_end, PlaybackMs, EditionProgressEdit, ProgressStatements, ProgressEvent,
 };
 use super::user_title_state::{
     title_state_edit_statements_at, FieldEdit, FieldTimes, UserStateEdit,
@@ -1147,9 +1146,12 @@ impl LibraryStore {
                     duration: None,
                     finished: (!at_end).then_some(false),
                 },
-                &now,
-                Some(&store_time(pull.changed_at.position, &now)),
-                PositionCut::Of(title.local.cut),
+                ProgressWrite {
+                    now: &now,
+                    position_at: Some(&store_time(pull.changed_at.position, &now)),
+                    cut: PositionCut::Of(title.local.cut),
+                    by: FinishedBy::Edit,
+                },
             );
             let mut statements = statements;
             statements.extend(person_change(

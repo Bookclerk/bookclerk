@@ -41,7 +41,10 @@ no Audiobookshelf server is involved. The decisions are in the
 - See a book's chapters and skip between them.
 - Save books for offline listening when the **Download** member control is
   on for you.
-- Listen offline and sync the progress when back online.
+- Listen offline and sync the progress when back online. An offline
+  session of a minute or more puts the book on your *Reading* shelf, on
+  the day you played it, even when you have listened further elsewhere
+  since.
 
 Collections, playlists, podcasts, ebooks and server administration are
 not offered to apps.

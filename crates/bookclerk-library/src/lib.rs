@@ -316,9 +316,10 @@ pub use store::{
     },
     playback::{
         reaches_end, Bookmark, EditionProgress, EditionProgressEdit, NewPlaybackSession,
-        PlaybackChange, PlaybackEdition, PlaybackMs, PlaybackSession, PlaybackSync, PlayedCopy,
-        PlayerKind, ProgressCursor, ProgressEvent, MAX_BOOKMARKS_PER_EDITION,
-        MAX_BOOKMARK_TITLE_BYTES, MAX_PLAYBACK_MS, MAX_PLAYER_NAME_BYTES,
+        OfflineListening, PlaybackChange, PlaybackEdition, PlaybackMs, PlaybackSession,
+        PlaybackSync, PlayedCopy, PlayerKind, PositionCopy, ProgressCursor, ProgressEvent,
+        MAX_BOOKMARKS_PER_EDITION, MAX_BOOKMARK_TITLE_BYTES, MAX_PLAYBACK_MS,
+        MAX_PLAYER_NAME_BYTES,
     },
     playback_request::{
         parse_bookmark_edit_request, parse_new_bookmark_request, parse_open_session_request,
