@@ -386,7 +386,8 @@ export function StoreSearchResults({
 }: StoreSearchResultsProps) {
   const hidden = useContext(PreferencesContext)?.tasteMatchShown === false;
   /** Whether any result shows a match: without one its column would be empty. */
-  const matched = !hidden && titles.some((title) => !heldEdition(title) && title.taste_match != null);
+  const matched =
+    !hidden && titles.some((title) => !heldEdition(title) && title.taste_match != null);
   const each = (Item: (props: ResultProps) => ReactNode) =>
     titles.map((title) => <Item key={title.work_key} title={title} {...handlers} />);
   switch (layout) {
