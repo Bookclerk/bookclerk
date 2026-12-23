@@ -1538,9 +1538,11 @@ pub fn plan_delete_user(user_id: i64) -> AtomicPlan {
         "patron_controls",
         "admin_controls",
         "patron_scopes",
+        "patron_sharing",
         "copy_grants",
         "holdings",
         "edition_progress",
+        "playback_furthest",
         "playback_sessions",
         "bookmarks",
     ] {

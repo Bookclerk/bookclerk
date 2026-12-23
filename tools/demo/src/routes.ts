@@ -338,6 +338,7 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   // Playback: a visitor's own listening state. The demo never acquires, so
   // no edition has audio to stream.
   ["GET", "/api/library/editions/{id}/playback", "allow"],
+  ["GET", "/api/library/editions/{id}/patrons", "allow"],
   // A few minutes cut from a held edition; records no listening.
   ["GET", "/api/library/editions/{id}/sample", "allow"],
   ["GET", "/api/library/editions/{id}/bookmarks", "allow"],
@@ -408,6 +409,9 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["DELETE", "/api/wishlist/{uuid}", "allow"],
   ["GET", "/api/preferences", "allow"],
   ["PATCH", "/api/preferences", "allow"],
+  ["GET", "/api/sharing", "allow"],
+  ["PATCH", "/api/sharing/me", "allow"],
+  ["PATCH", "/api/sharing/library", "deny"],
 
   // Uploads: readable, never started; the demo stores no files.
   ["GET", "/api/uploads", "allow"],

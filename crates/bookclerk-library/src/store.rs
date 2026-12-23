@@ -1458,6 +1458,11 @@ impl LibraryStore {
             .exec(txn)
             .await
             .map_err(LibraryError::Orm)?;
+        crate::entities::playback_furthest::Entity::delete_many()
+            .filter(crate::entities::playback_furthest::Column::UserId.eq(id))
+            .exec(txn)
+            .await
+            .map_err(LibraryError::Orm)?;
         crate::entities::edition_progress::Entity::delete_many()
             .filter(crate::entities::edition_progress::Column::UserId.eq(id))
             .exec(txn)
@@ -8024,6 +8029,7 @@ test_visible_mod! {
     mod notifications;
     mod overrides;
     mod pacing;
+    mod patron_places;
     mod person_records;
     mod personal_events;
     mod personal_merge;

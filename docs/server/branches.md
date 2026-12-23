@@ -491,9 +491,9 @@ drops, resuming any job it still holds.
 
 ### A person's state on every library
 
-A person's own activity follows them across the link. Listening progress,
-bookmarks, finished marks, reading status and dates, ratings, reviews,
-tags, followed series and people, and books left out of their taste, made
+A person's own activity follows them across the link. Listening progress
+(the current place and the furthest one heard), bookmarks, finished marks,
+reading status and dates, ratings, reviews, tags, followed series and people, and books left out of their taste, made
 on the branch, show on the library, and the other way round. Each
 library's Discover reads them from its own tables. The join page says so;
 joining is the consent, and there is no

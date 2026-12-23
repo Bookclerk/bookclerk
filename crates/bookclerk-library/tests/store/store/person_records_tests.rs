@@ -204,6 +204,72 @@ async fn progress_crosses_once_and_does_not_echo_under_every_profile() {
 }
 
 #[tokio::test]
+async fn the_furthest_place_heard_crosses_and_a_bare_position_is_not_one_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (branch, b_user, b_edition, _) = library(profile, "B0PERSON31").await;
+        let (lib, l_user, l_edition, _) = library(profile, "B0PERSON31").await;
+        branch
+            .bind_person_link("library:lib-l", b_user)
+            .await
+            .unwrap();
+        lib.bind_person_link("node:n1", l_user).await.unwrap();
+        let furthest = |lib: &LibraryStore| {
+            let (lib, edition) = (lib.clone(), l_edition.clone());
+            async move {
+                lib.furthest_heard(l_user, &edition)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|heard| heard.position.get())
+                    .collect::<Vec<_>>()
+            }
+        };
+
+        // A place set by hand crosses as a place, not as heard; two minutes
+        // listened to without a connection cross as both.
+        for (position, listened, expected) in [
+            (3_000_000, None, vec![]),
+            (200_000, Some(120_000), vec![200_000]),
+            (50_000, None, vec![200_000]),
+        ] {
+            branch
+                .store_edition_progress(
+                    b_user,
+                    &b_edition,
+                    None,
+                    &EditionProgressEdit {
+                        position: Some(ms(position)),
+                        duration: None,
+                        finished: None,
+                    },
+                    crate::PositionCopy::Unknown,
+                    listened.map(|listened| crate::OfflineListening {
+                        at: chrono::Utc::now(),
+                        listened: ms(listened),
+                    }),
+                )
+                .await
+                .unwrap();
+            let page = outgoing(&branch, "lib-b", "library:lib-l").await;
+            deliver(&lib, "lib-l", "node:n1", l_user, &page.records)
+                .await
+                .unwrap();
+            lib.apply_pending_person_records(None).await.unwrap();
+            let place = lib
+                .edition_progress(l_user, &l_edition)
+                .await
+                .unwrap()
+                .expect("progress applied");
+            assert_eq!(place.position.get(), position, "{name}");
+            assert_eq!(furthest(&lib).await, expected, "{name} {position}");
+        }
+        let echo = outgoing(&lib, "lib-l", "node:n1").await;
+        assert!(echo.records.is_empty(), "{name}: {echo:?}");
+    }
+}
+
+#[tokio::test]
 async fn bookmarks_follows_ratings_and_exclusions_cross_under_every_profile() {
     for profile in Profile::ALL {
         let name = profile.name();
@@ -517,6 +583,7 @@ async fn a_pass_pages_past_records_that_wait_for_their_book() {
                 duration_ms: Some(36_000_000),
                 finished: false,
                 language: None,
+                furthest_ms: None,
             }),
         },
     };
@@ -590,6 +657,7 @@ async fn an_unknown_book_waits_and_a_catalog_id_is_matched_first() {
                 duration_ms: Some(36_000_000),
                 finished: false,
                 language: None,
+                furthest_ms: None,
             }),
         },
     };
@@ -731,6 +799,7 @@ async fn a_local_write_and_a_received_record_settle_by_time() {
                 duration_ms: Some(36_000_000),
                 finished: false,
                 language: None,
+                furthest_ms: None,
             }),
         },
     };
