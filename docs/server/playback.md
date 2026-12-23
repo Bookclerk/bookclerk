@@ -15,12 +15,13 @@ calls and the rules behind them. The decisions are in the
 
 | Table               | One row per          | Holds                                                                                    |
 | ------------------- | -------------------- | ---------------------------------------------------------------------------------------- |
-| `playback_progress` | Person and edition   | Position, the furthest place heard, the languages they were measured in, the runtime the player reported, finished flag and times |
+| `playback_progress` | Person and edition   | Position, the language it was measured in, the runtime the player reported, finished flag and times |
+| `playback_furthest` | Person, edition and language | The furthest place heard, which only rises                                              |
 | `playback_sessions` | Stretch of listening | The edition, the language it plays, the player's kind and name, where it started and stopped, and time listened |
 | `bookmarks`         | Marked place         | Position and a note                                                                      |
 | `patron_sharing`    | Person who chose     | Whether they show the other patrons their place in a book                                |
 
-All four belong to one library user and are removed with the user.
+All five belong to one library user and are removed with the user.
 Finishing an edition also marks its work finished for that person, and
 listening moves the work through their shelves (see
 [Rules worth knowing](#rules-worth-knowing)).
@@ -206,11 +207,17 @@ heard**, not the current position:
 - It only rises. Going back, or starting a finished book again, leaves
   it.
 - Skipping ahead raises it once a minute has been heard from there.
+  Small skips while listening count as listening on, up to a minute in
+  all.
 - Setting progress by hand, or marking a book finished, does not move
-  it. A place that comes from a store account or a linked library does,
-  and so does a minute or more listened to offline.
-- When a book is heard in another language, that language's place takes
-  over after a minute.
+  it.
+- A minute or more listened to offline moves it, when that much
+  listening could have led there from the furthest place before.
+- A linked library sends its own furthest place beside the position. A
+  store account's place counts as heard, because the store does not say
+  how the patron got there.
+- Each language of an edition has its own, since each has its own
+  timeline. The answer takes the one that is furthest in the story.
 
 The answer lists the other patrons furthest first, with `you` for the
 caller. Each place has the number of the chapter, counted from 1,
@@ -218,7 +225,11 @@ caller. Each place has the number of the chapter, counted from 1,
 path (add `?language=es` for another language of it). `safe_chapters` is
 how many chapters the caller and everybody listed with a place have heard
 to the end. Chapters are only numbered, never named, because a name can
-give the story away.
+give the story away. When the length of a book is unknown, its last
+chapter counts as heard only by those who finished it.
+
+A patron is named by their display name. One without a display name is
+listed with a null name; their sign-in name is not told to others.
 
 **Who is listed.** Active patrons who have heard a minute of the book, in
 any edition of it, or have finished it. Nobody is listed when:

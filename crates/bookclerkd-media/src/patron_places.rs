@@ -22,8 +22,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use bookclerk_control_plane::{patron_sharing, PatchPatronSharing, PatronSharing};
 use bookclerk_library::{
-    ChapterSpan, LibraryStore, PatronFace, PatronPlace, PlaybackEdition, PlaybackMs, QueueWisher,
-    WorkPlaces,
+    ChapterSpan, EditionPlace, LibraryStore, PatronFace, PatronPlace, PlaybackEdition, PlaybackMs,
+    QueueWisher, WorkPlaces,
 };
 use bookclerkd_auth::profile;
 use serde::{Deserialize, Serialize};
@@ -143,9 +143,18 @@ pub struct SharingJson {
 ///
 /// * `chapters` - The timeline's chapters.
 /// * `position` - The furthest place heard.
+///
+/// # Returns
+///
+/// The place. The last chapter of a timeline whose length is unknown has
+/// no end to reach, so only finishing the book counts it as heard.
 fn place_at(chapters: &[ChapterSpan], position: PlaybackMs) -> PlaceJson {
     let at = position.get();
-    let heard = chapters
+    let ended = match chapters.split_last() {
+        Some((last, before)) if last.end_ms <= last.start_ms => before,
+        _ => chapters,
+    };
+    let heard = ended
         .iter()
         .take_while(|chapter| chapter.end_ms <= at.saturating_add(CHAPTER_END_SLACK_MS))
         .count();
@@ -248,13 +257,7 @@ impl Comparison<'_> {
         }
         let mut furthest: Option<PlaybackMs> = None;
         for place in &patron.places {
-            let at = self
-                .position_here(
-                    &place.edition_id,
-                    place.furthest.language.as_deref(),
-                    place.furthest.position,
-                )
-                .await?;
+            let at = self.position_here(place).await?;
             furthest = furthest.max(at);
         }
         Ok(furthest.map_or(NOWHERE, |at| place_at(&self.here.chapters, at)))
@@ -262,17 +265,27 @@ impl Comparison<'_> {
 
     /// Where a place in one edition of the work falls on the timeline that
     /// plays; `None` when the two do not line up.
+    ///
+    /// A place in the edition itself moves to the copy that plays when it
+    /// was heard on one cut differently. The chapters of another edition
+    /// may be a store's or a copy's, up to the few seconds a copy leaves
+    /// out apart, so a place there is matched as it is.
+    ///
+    /// # Errors
+    ///
+    /// Returns the read error.
     async fn position_here(
         &mut self,
-        edition_id: &str,
-        language: Option<&str>,
-        position: PlaybackMs,
+        place: &EditionPlace,
     ) -> bookclerk_library::Result<Option<PlaybackMs>> {
-        let own = edition_id == self.edition.edition_id;
-        if own {
+        let edition_id = place.edition_id.as_str();
+        let mut language = place.furthest.language.as_deref();
+        let mut position = place.furthest.position;
+        if edition_id == self.edition.edition_id {
+            position = place.furthest.on_copy(self.here.cut);
             // A place with no language was measured on the default stream.
-            let was = language.or_else(|| self.here.languages.default_language());
-            if self.here.language.is_none() || was == self.here.language.as_deref() {
+            language = language.or_else(|| self.here.languages.default_language());
+            if self.here.language.is_none() || language == self.here.language.as_deref() {
                 return Ok(Some(position));
             }
         } else {
@@ -295,13 +308,31 @@ impl Comparison<'_> {
             .and_then(|from| map_by_chapter(position, from, &self.here.chapters)))
     }
 
-    /// The chapters an edition plays in a language, as the library resolved
-    /// them; empty when it has none.
+    /// The chapters an edition plays in a language: those of the copy that
+    /// plays for the edition itself, else as the library resolved them;
+    /// empty when it has none.
+    ///
+    /// # Errors
+    ///
+    /// Returns the read error.
     async fn chapters_of(
         &self,
         edition_id: &str,
         language: Option<&str>,
     ) -> bookclerk_library::Result<Vec<ChapterSpan>> {
+        if edition_id == self.edition.edition_id {
+            let copy = self
+                .here
+                .copy
+                .as_ref()
+                .map(|(destination, keys)| (destination.as_str(), keys.as_slice()));
+            let languages = &self.here.languages;
+            return Ok(
+                timeline(self.library, self.edition, copy, languages, language, None)
+                    .await?
+                    .1,
+            );
+        }
         let Some(edition) = self.library.playback_edition(edition_id).await? else {
             return Ok(Vec::new());
         };

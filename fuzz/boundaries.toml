@@ -813,6 +813,13 @@ input_from = "Owner, Administrator or operator"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.patron_sharing_request]
+crate = "bookclerk-control-plane"
+boundary = "What patrons see of each other, from PATCH /api/sharing/library and PATCH /api/sharing/me"
+input_from = "signed-in user"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.patron_scope_request]
 crate = "bookclerk-library"
 boundary = "A patron scope an Owner or Administrator sets, from PUT /api/users/default-scope and PUT /api/users/{id}/scope"

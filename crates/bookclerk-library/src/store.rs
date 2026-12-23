@@ -1449,6 +1449,11 @@ impl LibraryStore {
             .exec(txn)
             .await
             .map_err(LibraryError::Orm)?;
+        crate::entities::playback_furthest::Entity::delete_many()
+            .filter(crate::entities::playback_furthest::Column::UserId.eq(id))
+            .exec(txn)
+            .await
+            .map_err(LibraryError::Orm)?;
         crate::entities::playback_progress::Entity::delete_many()
             .filter(crate::entities::playback_progress::Column::UserId.eq(id))
             .exec(txn)
