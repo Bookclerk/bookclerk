@@ -1,7 +1,6 @@
 /**
  * Stories for {@link TasteRadarChart}: six, four and three axes, each with
- * the book's fit filled teal and the taste's weights filled grey, deeper
- * where they overlap.
+ * the book's share in teal, the taste's in brick and their overlap deeper.
  */
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import type { TasteAxisProvenance, TasteRadarAxis } from "@/lib/api";
@@ -42,6 +41,7 @@ function axis(
     examples: examples.map((title, i) => ({
       work_id: `${name}-${i}`,
       title,
+      held: provenance !== "library",
       evidence: provenance === "library" ? ["household"] : ["held"],
     })),
   };

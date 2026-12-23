@@ -88121,6 +88121,7 @@
         "required": [
           "work_id",
           "title",
+          "held",
           "evidence"
         ],
         "properties": {
@@ -88131,8 +88132,24 @@
           },
           "title": {
             "type": "string",
-            "description": "Its display title.",
+            "description": "Its title proper: the display title without the subtitle its\ncover edition records (\"Path of Daggers\", not \"Path of Daggers:\nBook Eight of The Wheel of Time\").",
             "example": "The Dispossessed"
+          },
+          "subtitle": {
+            "type": "string",
+            "description": "The subtitle taken off `title`, when the work's display title\ncarried its cover edition's subtitle.",
+            "example": "An Ambiguous Utopia",
+            "nullable": true
+          },
+          "cover_path": {
+            "type": "string",
+            "description": "Same-origin path of the work's cover, when the caller may see the\nwork in the library and it has one.",
+            "example": "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGcifQ",
+            "nullable": true
+          },
+          "held": {
+            "type": "boolean",
+            "description": "Whether the library holds the work where the caller may see it, so\nits details can be opened; a wish for a book the library does not\nhave is not."
           },
           "evidence": {
             "type": "array",

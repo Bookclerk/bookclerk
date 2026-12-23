@@ -119,16 +119,18 @@ Open a book on Discover, the wishlist or the library and its details show
 taste. Bookclerk groups the books you finish, rate and own with the books
 you wish for by what they are about, and names each group by what its
 books share: a genre, a series, or a phrase from their descriptions. The
-teal shape shows how much of the book falls in each group, and the grey
-shape how much of your taste does, on the same scale; where they overlap
-the teal is deeper. Where the book reaches past the grey it is more of that group than your taste
+teal shape shows how much of the book falls in each group, and the brick
+shape with the dashed edge how much of your taste does, on the same scale. Where the two
+overlap the fill is deeper, so the match stands out. Where the book
+reaches past your taste's shape it is more of that group than your taste
 is. A book unlike all of your groups draws small, and one with nothing
 in common sits at the centre. The gap between the two shapes is not a
 score.
 
 Point at a spoke, or tap it, to see how close the book is and which of
-your books and wishes it is nearest to. With a keyboard, move between
-spokes with <kbd>Tab</kbd>.
+your books and wishes it is nearest to, each with its cover. Select one
+of your books there to open its details; close them to go back. With a
+keyboard, move between spokes with <kbd>Tab</kbd>.
 
 The chart appears when your library has an
 [embedding model](../server/configuration.md#model-downloads) and your

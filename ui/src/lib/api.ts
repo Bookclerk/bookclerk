@@ -4577,8 +4577,18 @@ export type TasteEvidence = "finished" | "rated" | "listened" | "held" | "wished
 export interface TasteRadarExample {
   /** The work. */
   work_id: string;
-  /** Its display title. */
+  /**
+   * Its title proper: the display title without the subtitle its cover
+   * edition records ("Path of Daggers", not "Path of Daggers: Book Eight
+   * of The Wheel of Time").
+   */
   title: string;
+  /** The subtitle taken off `title`, when there was one. */
+  subtitle?: string;
+  /** Same-origin path of the work's cover, when it has one. */
+  cover_path?: string;
+  /** Whether the library holds the work, so its details can be opened. */
+  held: boolean;
   /** Why the work is part of the viewer's taste. */
   evidence: TasteEvidence[];
 }

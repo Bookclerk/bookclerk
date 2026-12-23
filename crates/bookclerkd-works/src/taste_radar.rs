@@ -104,12 +104,121 @@ pub(crate) struct RadarExample {
     /// The work.
     #[schema(example = "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f")]
     work_id: String,
-    /// Its display title.
+    /// Its title proper: the display title without the subtitle its
+    /// cover edition records ("Path of Daggers", not "Path of Daggers:
+    /// Book Eight of The Wheel of Time").
     #[schema(example = "The Dispossessed")]
     title: String,
+    /// The subtitle taken off `title`, when the work's display title
+    /// carried its cover edition's subtitle.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "An Ambiguous Utopia")]
+    subtitle: Option<String>,
+    /// Same-origin path of the work's cover, when the caller may see the
+    /// work in the library and it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGcifQ")]
+    cover_path: Option<String>,
+    /// Whether the library holds the work where the caller may see it, so
+    /// its details can be opened; a wish for a book the library does not
+    /// have is not.
+    held: bool,
     /// Why the work is part of the caller's taste. `household` alone
     /// marks a work that is the library's and not the caller's own.
     evidence: Vec<Evidence>,
+}
+
+/// `title` without `subtitle` when it ends in it after a colon, as store
+/// titles print it ("Path of Daggers: Book Eight of The Wheel of Time").
+///
+/// # Arguments
+///
+/// * `title` - A work's display title.
+/// * `subtitle` - Its cover edition's subtitle.
+///
+/// # Returns
+///
+/// The title proper, or `None` when `title` does not end in `subtitle`
+/// (the title is then shown as it is).
+fn title_proper<'a>(title: &'a str, subtitle: &str) -> Option<&'a str> {
+    let title = title.trim();
+    let subtitle = subtitle.trim();
+    if subtitle.is_empty() || title.len() <= subtitle.len() {
+        return None;
+    }
+    let cut = title.len() - subtitle.len();
+    let (head, tail) = (title.get(..cut)?, title.get(cut..)?);
+    if !tail.eq_ignore_ascii_case(subtitle) {
+        return None;
+    }
+    let head = head.trim_end().strip_suffix(':')?.trim_end();
+    (!head.is_empty()).then_some(head)
+}
+
+/// Gives each axis's examples their title proper, cover and whether they
+/// are held, from what the library shows the caller of each work: a work
+/// their `scope` hides, or a wish for a book the library does not hold,
+/// keeps its title, has no cover and is not held.
+///
+/// # Arguments
+///
+/// * `state` - Where cover paths are made.
+/// * `library` - The library store.
+/// * `scope` - The works the caller may see.
+/// * `axes` - The radar's axes, their examples filled in place.
+///
+/// # Errors
+///
+/// A 500 when the library cannot be read.
+async fn decorate_examples(
+    state: &AppState,
+    library: &LibraryStore,
+    scope: Option<&WorkScope>,
+    axes: &mut [RadarAxis],
+) -> Result<(), Response> {
+    let ids: Vec<String> = axes
+        .iter()
+        .flat_map(|axis| axis.examples.iter().map(|example| example.work_id.clone()))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let rows = library
+        .held_works_among(&ids, scope)
+        .await
+        .map_err(|err| read_failed(ROUTE, &err).into_response())?;
+    let cover_editions: HashMap<String, String> = rows
+        .iter()
+        .filter_map(|row| Some((row.work_id.clone(), row.cover_edition_id.clone()?)))
+        .collect();
+    let editions: Vec<String> = cover_editions.values().cloned().collect();
+    let subtitles = library
+        .edition_subtitles(&editions)
+        .await
+        .map_err(|err| read_failed(ROUTE, &err).into_response())?;
+    let covers: HashMap<String, Option<String>> =
+        crate::library_works::summaries(state, library, rows, ROUTE)
+            .await
+            .map_err(IntoResponse::into_response)?
+            .into_iter()
+            .map(|summary| (summary.id.clone(), summary.cover_path().map(str::to_string)))
+            .collect();
+    for example in axes.iter_mut().flat_map(|axis| axis.examples.iter_mut()) {
+        example.held = covers.contains_key(&example.work_id);
+        example.cover_path = covers.get(&example.work_id).cloned().flatten();
+        let subtitle = cover_editions
+            .get(&example.work_id)
+            .and_then(|edition| subtitles.get(edition));
+        if let Some(subtitle) = subtitle {
+            if let Some(proper) = title_proper(&example.title, subtitle) {
+                example.title = proper.to_string();
+                example.subtitle = Some(subtitle.clone());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Whose works make an axis.
@@ -896,6 +1005,9 @@ fn placed(
                         Some(RadarExample {
                             work_id: member.work_id.clone(),
                             title: kept.titles.get(&member.work_id)?.clone(),
+                            subtitle: None,
+                            cover_path: None,
+                            held: false,
                             evidence: member.evidence.clone(),
                         })
                     })
@@ -1896,7 +2008,7 @@ pub(crate) async fn taste_radar(
             parts
         }
     };
-    let axes = spokes(
+    let mut axes = spokes(
         &kept.profile,
         interests,
         &SpokeGenres {
@@ -1912,6 +2024,7 @@ pub(crate) async fn taste_radar(
     if axes.is_empty() {
         return Ok(TasteRadar::empty(RadarState::NoTaste));
     }
+    decorate_examples(&state, &library, scope.as_ref(), &mut axes).await?;
     Ok(Json(TasteRadar {
         state: RadarState::Ready,
         profile_revision: Some(kept.profile.revision.clone()),
@@ -2044,6 +2157,29 @@ pub(crate) mod tests {
             work_id: Some(id),
             ..RadarRequest::default()
         }
+    }
+
+    #[test]
+    fn an_example_title_loses_the_subtitle_it_ends_in() {
+        assert_eq!(
+            title_proper(
+                "Path of Daggers: Book Eight of The Wheel of Time",
+                "Book Eight of The Wheel of Time"
+            ),
+            Some("Path of Daggers")
+        );
+        assert_eq!(
+            title_proper("1632: Ring of Fire, Book 1", "ring of fire, book 1"),
+            Some("1632")
+        );
+        // A title that does not end in its subtitle after a colon is kept.
+        assert_eq!(
+            title_proper("The Dispossessed", "An Ambiguous Utopia"),
+            None
+        );
+        assert_eq!(title_proper("Ring of Fire I", "Ring of Fire I"), None);
+        assert_eq!(title_proper("Dune Messiah", "Messiah"), None);
+        assert_eq!(title_proper(": Subtitle", "Subtitle"), None);
     }
 
     /// The titles an axis names, sorted.

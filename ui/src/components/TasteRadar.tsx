@@ -1,5 +1,11 @@
 import { useEffect, useId, useState } from "react";
-import { fetchTasteRadar, type TasteRadarAxis, type TasteRadarQuery } from "@/lib/api";
+import { CoverThumb } from "@/components/CoverThumb";
+import {
+  fetchTasteRadar,
+  type TasteRadarAxis,
+  type TasteRadarExample,
+  type TasteRadarQuery,
+} from "@/lib/api";
 import { labelLines } from "@/lib/tasteLabel";
 import { cn } from "@/lib/utils";
 
@@ -187,15 +193,20 @@ function spoken(axis: TasteRadarAxis): string {
 export interface TasteRadarChartProps {
   /** Three to six axes, each with the book placed on it; fewer draw nothing. */
   axes: TasteRadarAxis[];
+  /** Opens the details of one of the nearest books; without it they are not links. */
+  onOpenWork?: OpenWork;
 }
+
+/** Opens the details of a book the library holds, from an axis's nearest books. */
+export type OpenWork = (example: TasteRadarExample) => void;
 
 /**
  * The radar itself: one wedge for each axis of a person's taste (their
- * books and wishes, grouped by meaning). The grey shape is how much of
+ * books and wishes, grouped by meaning). The brick shape is how much of
  * the taste each axis holds and the teal shape how much of the book it
- * holds (deeper where the two overlap), measured the same way and drawn on one scale, so the two compare
- * directly: the book reaches past the grey where it is more of that
- * part than the taste is. A spoke that is a genre of the book no part of
+ * holds, measured the same way and drawn on one scale, so the two compare
+ * directly: where they overlap the fill is deeper, and the book reaches
+ * past the taste where it is more of that part than the taste is. A spoke that is a genre of the book no part of
  * the taste carries holds a full part of the book, so a mismatch shows.
  * Pointing at a wedge, focusing it or tapping it shows that axis's tile:
  * how close the book is and which of the person's own books are nearest.
@@ -203,11 +214,11 @@ export interface TasteRadarChartProps {
  * without a pointer. The tile sits beside the chart, or under it on a
  * phone.
  */
-export function TasteRadarChart({ axes }: TasteRadarChartProps) {
+export function TasteRadarChart({ axes, onOpenWork }: TasteRadarChartProps) {
   const [hovered, setHovered] = useState<number | null>(null);
   const [pinned, setPinned] = useState<number | null>(null);
   const tileId = useId();
-  const tasteClip = useId();
+  const tasteClipId = useId();
   if (axes.length < 3) return null;
   const strongest = axes.reduce((best, axis, i) => (axis.score > axes[best]!.score ? i : best), 0);
   const shownIndex = hovered ?? pinned ?? strongest;
@@ -215,7 +226,7 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
   const step = 1 / axes.length;
   // The book and the taste on one scale, out to the largest share either
   // reaches: a book that is more of a part than the taste is reaches past
-  // the taste's shape.
+  // its outline.
   const top = Math.max(1, ...axes.map((axis) => Math.max(axis.book_share, axis.share)));
   const shape = axes.map((axis, i) => point(i * step, reach(axis.book_share, top)));
   const weights = axes.map((axis, i) => point(i * step, reach(axis.share, top)));
@@ -250,23 +261,25 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
           );
         })}
         <defs>
-          <clipPath id={tasteClip}>
+          <clipPath id={tasteClipId}>
             <polygon points={polygon(weights)} />
           </clipPath>
         </defs>
         <polygon
           points={polygon(weights)}
-          className="fill-ink/15 stroke-ink/50"
+          className="fill-brick/45 stroke-brick"
           strokeWidth={1.5}
+          strokeDasharray="4 3"
           strokeLinejoin="round"
           aria-hidden="true"
         />
-        <polygon points={polygon(shape)} className="fill-teal/30" aria-hidden="true" />
-        {/* Where the book and the taste cover the same ground, a step deeper. */}
+        <polygon points={polygon(shape)} className="fill-teal/45" aria-hidden="true" />
+        {/* Where the book and the taste overlap, a step deeper, so the
+            match reads at a glance. */}
         <polygon
           points={polygon(shape)}
-          clipPath={`url(#${tasteClip})`}
-          className="fill-teal/45"
+          clipPath={`url(#${tasteClipId})`}
+          className="fill-teal/80"
           aria-hidden="true"
         />
         <polygon
@@ -352,7 +365,7 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
             const anchor =
               Math.abs(labelX - WIDTH / 2) < 1 ? "middle" : labelX > WIDTH / 2 ? "start" : "end";
             const lines = labelLines(axis.name);
-            // Two lines sit around the label's point, not under it.
+            // A label's lines sit around its point, not under it.
             const firstLineY = labelY - ((lines.length - 1) * LABEL_LINE_HEIGHT) / 2;
             return (
               <text
@@ -368,8 +381,9 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
               >
                 {lines.map((line, at) => (
                   <tspan key={at} x={labelX} dy={at === 0 ? 0 : LABEL_LINE_HEIGHT}>
-                    {/* The space keeps the label's text the name as it is read. */}
-                    {at + 1 < lines.length ? `${line} ` : line}
+                    {/* The space keeps the label's text the name as it is read;
+                        a hyphenated word runs on without one. */}
+                    {at + 1 < lines.length && !line.endsWith("-") ? `${line} ` : line}
                   </tspan>
                 ))}
               </text>
@@ -378,12 +392,24 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
         </g>
       </svg>
       <div className="w-full min-w-0 space-y-2 sm:mt-6 sm:flex-1">
+        {/* Every axis's summary shares one grid cell, so the tile is as
+            tall as the longest of them and the page under it stays put
+            as the shown axis changes; only the shown one is visible. */}
         <div
           id={tileId}
           aria-live="polite"
-          className="rounded-md bg-card-mid px-3 py-2 ring-1 ring-ink/5"
+          className="grid rounded-md bg-card-mid px-3 py-2 ring-1 ring-ink/5"
         >
-          <AxisSummary axis={shown} />
+          {axes.map((axis) => (
+            <div
+              key={axis.id}
+              className={cn("[grid-area:1/1] min-w-0", axis === shown ? null : "invisible")}
+              aria-hidden={axis === shown ? undefined : true}
+              inert={axis !== shown}
+            >
+              <AxisSummary axis={axis} onOpenWork={onOpenWork} />
+            </div>
+          ))}
         </div>
         <Legend />
       </div>
@@ -396,27 +422,34 @@ function clamp(value: number): number {
   return Math.min(Math.max(value, 0), 1);
 }
 
-/** What the two shapes of the radar stand for. */
+/** What the shapes of the radar and their overlap stand for. */
 function Legend() {
   return (
     <ul className="space-y-0.5 text-xs text-ink/70">
       <li className="flex items-center gap-2">
         <svg width="18" height="8" aria-hidden="true">
-          <rect x="1" y="1" width="16" height="6" className="fill-teal/30 stroke-teal" />
+          <rect x="1" y="1" width="16" height="6" className="fill-teal/45 stroke-teal" />
         </svg>
         How much of this book falls in each part
       </li>
       <li className="flex items-center gap-2">
         <svg width="18" height="8" aria-hidden="true">
-          <rect x="1" y="1" width="16" height="6" className="fill-ink/15 stroke-ink/50" />
+          <rect
+            x="1"
+            y="1"
+            width="16"
+            height="6"
+            className="fill-brick/45 stroke-brick"
+            strokeWidth={1.5}
+            strokeDasharray="3 2"
+          />
         </svg>
         How much of your taste falls in each part
       </li>
       <li className="flex items-center gap-2">
         <svg width="18" height="8" aria-hidden="true">
-          <rect x="1" y="1" width="16" height="6" className="fill-ink/15" />
-          <rect x="1" y="1" width="16" height="6" className="fill-teal/30" />
-          <rect x="1" y="1" width="16" height="6" className="fill-teal/45" />
+          <rect x="1" y="1" width="16" height="6" className="fill-brick/45" />
+          <rect x="1" y="1" width="16" height="6" className="fill-teal/80" />
         </svg>
         Where they overlap
       </li>
@@ -424,7 +457,6 @@ function Legend() {
   );
 }
 
-/** What the bar and the mark on a row of {@link TasteAxisRows} stand for. */
 function RowsLegend() {
   return (
     <ul className="space-y-0.5 text-xs text-ink/70">
@@ -445,7 +477,7 @@ function RowsLegend() {
 }
 
 /** What is said of one axis: its name, how close the book is, and the nearest of the person's own. */
-function AxisSummary({ axis }: { axis: TasteRadarAxis }) {
+function AxisSummary({ axis, onOpenWork }: { axis: TasteRadarAxis; onOpenWork?: OpenWork }) {
   if (axis.picked === "genre") {
     return (
       <>
@@ -472,10 +504,10 @@ function AxisSummary({ axis }: { axis: TasteRadarAxis }) {
           <p className="mt-2 text-xs font-semibold uppercase tracking-wide text-ink/70">
             {nearestHeading(axis)}
           </p>
-          <ul className="mt-0.5 space-y-0.5">
+          <ul className="mt-1 space-y-1">
             {axis.examples.map((example) => (
-              <li key={example.work_id} className="truncate text-sm text-ink">
-                {example.title}
+              <li key={example.work_id} className="min-w-0">
+                <NearestBook example={example} onOpenWork={onOpenWork} />
               </li>
             ))}
           </ul>
@@ -485,10 +517,45 @@ function AxisSummary({ axis }: { axis: TasteRadarAxis }) {
   );
 }
 
+/**
+ * One of an axis's nearest books: a small cover, then its title proper
+ * (its subtitle is left off). A book the library holds opens its details
+ * when `onOpenWork` is given; a wish for one it does not is plain text.
+ */
+function NearestBook({
+  example,
+  onOpenWork,
+}: {
+  example: TasteRadarExample;
+  onOpenWork?: OpenWork;
+}) {
+  const body = (
+    <>
+      <CoverThumb path={example.cover_path} className="h-8 w-8 shrink-0 rounded-sm" />
+      <span className="line-clamp-2 min-w-0">{example.title}</span>
+    </>
+  );
+  if (!example.held || !onOpenWork) {
+    return <span className="flex items-center gap-2 text-sm text-ink">{body}</span>;
+  }
+  return (
+    <button
+      type="button"
+      onClick={() => onOpenWork(example)}
+      title={example.subtitle ? `${example.title}: ${example.subtitle}` : example.title}
+      className="flex w-full min-w-0 items-center gap-2 rounded-sm text-left text-sm text-ink hover:text-teal-text hover:underline focus-visible:outline-2 focus-visible:outline-teal"
+    >
+      {body}
+    </button>
+  );
+}
+
 /** Props of {@link TasteAxisRows}. */
 export interface TasteAxisRowsProps {
   /** One or two axes, each with the book placed on it. */
   axes: TasteRadarAxis[];
+  /** Opens the details of one of the nearest books; without it they are not links. */
+  onOpenWork?: OpenWork;
 }
 
 /**
@@ -498,7 +565,7 @@ export interface TasteAxisRowsProps {
  * one scale as the radar draws them: the larger of 1 and the largest of
  * either at the full width.
  */
-export function TasteAxisRows({ axes }: TasteAxisRowsProps) {
+export function TasteAxisRows({ axes, onOpenWork }: TasteAxisRowsProps) {
   const top = Math.max(1, ...axes.map((axis) => Math.max(axis.book_share, axis.share)));
   const width = (value: number) => `${Math.round(clamp(value / top) * 100)}%`;
   return (
@@ -510,7 +577,7 @@ export function TasteAxisRows({ axes }: TasteAxisRowsProps) {
             aria-label={spoken(axis)}
             className="min-w-0 rounded-md bg-card-mid px-3 py-2 ring-1 ring-ink/5"
           >
-            <AxisSummary axis={axis} />
+            <AxisSummary axis={axis} onOpenWork={onOpenWork} />
             <div className="relative mt-2 h-1.5 rounded-full bg-ink/10" aria-hidden="true">
               <div
                 className="h-full rounded-full bg-teal"
@@ -551,6 +618,8 @@ export interface TasteRadarProps {
   genres?: string | null;
   /** Synopsis. */
   description?: string | null;
+  /** Opens the details of one of an axis's nearest books the library holds. */
+  onOpenWork?: OpenWork;
 }
 
 /**
@@ -570,6 +639,7 @@ export function TasteRadar({
   series,
   genres,
   description,
+  onOpenWork,
 }: TasteRadarProps) {
   // What to ask about: the work alone when there is one; a store title as
   // the work it is known to be, with its text for while that has no vector.
@@ -626,7 +696,11 @@ export function TasteRadar({
   return (
     <section className="space-y-2 border-t border-ink/10 pt-3" aria-label="How it fits your taste">
       <h3 className="font-display text-sm font-semibold text-ink">How it fits your taste</h3>
-      {axes.length < 3 ? <TasteAxisRows axes={axes} /> : <TasteRadarChart axes={axes} />}
+      {axes.length < 3 ? (
+        <TasteAxisRows axes={axes} onOpenWork={onOpenWork} />
+      ) : (
+        <TasteRadarChart axes={axes} onOpenWork={onOpenWork} />
+      )}
       {isFarFromAll(axes) ? <p className="text-xs text-ink/70">{FAR_FROM_ALL}</p> : null}
     </section>
   );

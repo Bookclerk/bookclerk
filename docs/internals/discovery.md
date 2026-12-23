@@ -1957,17 +1957,35 @@ and a line under it says that this is how alike the book is to their
 books and wishes, not a guess at whether they would enjoy it.
 
 **Drawing.** The book's teal shape is drawn by `book_share` and the
-taste's grey shape by `share`, on one scale from 0 at the centre to
-the larger of 1 and the largest of either at the rim, so where the book
-reaches past the grey it is more of that part than the taste is. Both
-are filled, and the book is filled a step deeper inside the taste's
-shape (clipped to it), so the ground they share stands out. A taste of one or two axes draws the same two values on the same
+taste's brick shape by `share` (with a dashed edge), both filled, on one scale from 0 at the
+centre to the larger of 1 and the largest of either at the rim. Their
+overlap (the book's shape clipped to the taste's) is filled a step deeper,
+so the match reads at a glance, and where the book reaches past the
+taste's shape it is more of that part than the taste is. A taste of one or two axes draws the same two values on the same
 scale as a bar and a mark on a row each.
 The overall closeness is said in words under the chart. Each axis answers a pointer, focus
 or tap over its whole wedge, out to the chart's edge, so an axis near
-the centre is as easy to reach as one at the rim. The axis names are drawn outside the
-wedges' buttons, since a long name is cut short on the chart; each
-button says the whole name.
+the centre is as easy to reach as one at the rim. An axis name takes up
+to three lines of 14 characters: it breaks between words, a word longer
+than a line is hyphenated (at its own hyphen, else at a syllable's end
+near its middle, as in "Techno-thrillers"), and only a name longer than
+three lines ends in an ellipsis. The names are drawn outside the wedges'
+buttons, since a very long one is cut short on the chart; each button
+says the whole name.
+
+**Nearest books.** Each axis names up to three of the viewer's works
+nearest it (`examples`). An example's `title` is the title proper: when
+the work's display title ends in its cover edition's subtitle after a
+colon, the subtitle is taken off and sent as `subtitle`, so "Path of
+Daggers: Book Eight of The Wheel of Time" is listed as "Path of
+Daggers". An example the library holds where the caller may see it is
+`held` and carries its `cover_path`; a wish for a book the library does
+not have is neither. The tile lists each with a small cover to the left
+of its title, and a held one opens that book's details in the dialog's
+place (closing them goes back to the book they were opened from). Every
+axis's tile is laid out in one cell with only the shown one visible, so
+the tile is as tall as the longest of them and nothing under the chart
+moves as the shown axis changes.
 
 **Names.** An axis the viewer renamed on their [My Taste](#my-taste)
 page carries their name.

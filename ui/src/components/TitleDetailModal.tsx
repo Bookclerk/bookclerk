@@ -46,7 +46,7 @@ import {
 import { titleDetailFromCatalog, titleDetailFromWork, type TitleDetail } from "@/lib/titleDetail";
 import { formatDate, formatDuration } from "@/lib/libraryFilters";
 import { StoreLogo } from "@/components/StoreLogo";
-import { TasteRadar } from "@/components/TasteRadar";
+import { TasteRadar, type OpenWork } from "@/components/TasteRadar";
 import { WisherAvatars } from "@/components/WisherAvatars";
 import { WorkStateEditor } from "@/components/WorkStateEditor";
 import { decodeHtmlEntities, parseGuidedReviewBody, prepareDescriptionHtml } from "@/lib/safeHtml";
@@ -646,12 +646,58 @@ function DescriptionBlock({
   );
 }
 
+/** Props of {@link TitleDetailModal}. */
+type TitleDetailModalProps = Parameters<typeof TitleDetailDialog>[0];
+
+/** A book opened from the taste radar's nearest books, over the dialog it was opened from. */
+interface OpenedBook {
+  /** Its library work. */
+  work_id: string;
+  /** Its title proper. */
+  title: string;
+  /** Its cover, when it has one. */
+  cover_path?: string;
+}
+
 /**
  * Rich title detail dialog (covers, meta links, wishlist/acquire, reviews).
  *
+ * A book opened from the taste radar's "Nearest of yours" takes the
+ * dialog's place; closing it goes back to the book it was opened from.
+ *
  * @param props - Detail model, busy flag, close/wishlist/acquire/search handlers.
  */
-export function TitleDetailModal({
+export function TitleDetailModal(props: TitleDetailModalProps) {
+  const [opened, setOpened] = useState<OpenedBook[]>([]);
+  const open = (book: OpenedBook) =>
+    setOpened((stack) => [
+      ...stack,
+      { work_id: book.work_id, title: book.title, cover_path: book.cover_path },
+    ]);
+  const top = opened[opened.length - 1];
+  if (!top) return <TitleDetailDialog {...props} onOpenWork={open} />;
+  return (
+    <TitleDetailDialog
+      key={`${opened.length}:${top.work_id}`}
+      detail={{
+        title: top.title,
+        cover_path: top.cover_path ?? null,
+        held_work_id: top.work_id,
+        showCommerce: false,
+      }}
+      library={props.library}
+      onClose={() => setOpened((stack) => stack.slice(0, -1))}
+      onOpenWork={open}
+    />
+  );
+}
+
+/**
+ * The dialog {@link TitleDetailModal} shows.
+ *
+ * @param props - Detail model, busy flag, close/wishlist/acquire/search handlers.
+ */
+function TitleDetailDialog({
   detail: initial,
   busy = false,
   onClose,
@@ -663,6 +709,7 @@ export function TitleDetailModal({
   showAcquire = false,
   library,
   extra,
+  onOpenWork,
 }: {
   detail: TitleDetail;
   busy?: boolean;
@@ -683,6 +730,8 @@ export function TitleDetailModal({
   library?: LibraryActions;
   /** Shown under the details, such as the library tag editor. */
   extra?: ReactNode;
+  /** Opens a book from the taste radar's nearest books in this dialog's place. */
+  onOpenWork?: OpenWork;
 }) {
   const [detail, setDetail] = useState(initial);
   const [libraryWork, setLibraryWork] = useState<WorkDetail | null>(null);
@@ -1367,6 +1416,7 @@ export function TitleDetailModal({
                 series={detail.series}
                 genres={detail.categories}
                 description={detail.description}
+                onOpenWork={onOpenWork}
               />
               {extra}
               <BranchRequestButtons through={detail.available_through} />
