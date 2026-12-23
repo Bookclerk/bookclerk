@@ -2,6 +2,28 @@
   "prelude": "api_version = 3\nid = \"shared_cases\"\nversion = \"0.1.0\"\n",
   "top": "runtime = \"workerd\"\nentrypoints = [\"cli\"]\n",
   "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"deny\"\n",
+  "decode_cases": [
+    {
+      "name": "description that is a number",
+      "top": "description = 123\nruntime = \"workerd\"\nentrypoints = [\"cli\"]\n",
+      "error": "plugin.toml: `description` must be a string"
+    },
+    {
+      "name": "description that is a boolean",
+      "top": "description = true\nruntime = \"workerd\"\nentrypoints = [\"cli\"]\n",
+      "error": "plugin.toml: `description` must be a string"
+    },
+    {
+      "name": "description that is a array",
+      "top": "description = [\"text\"]\nruntime = \"workerd\"\nentrypoints = [\"cli\"]\n",
+      "error": "plugin.toml: `description` must be a string"
+    },
+    {
+      "name": "description that is a date",
+      "top": "description = 1979-05-27\nruntime = \"workerd\"\nentrypoints = [\"cli\"]\n",
+      "error": "plugin.toml: `description` must be a string"
+    }
+  ],
   "cases": [
     {
       "name": "base manifest is valid",

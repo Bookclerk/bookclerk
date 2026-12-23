@@ -1995,6 +1995,10 @@ def validate_manifest(m: dict[str, Any]) -> None:
     credentials = m.get("credentials")
     if credentials is not None and credentials not in ("shareable", "single_keeper"):
         raise ValueError("plugin.toml: `credentials` must be `shareable` or `single_keeper`")
+    # So is a `description` of another type.
+    description = m.get("description")
+    if description is not None and not isinstance(description, str):
+        raise ValueError("plugin.toml: `description` must be a string")
     # Schedules decode with the rest of the manifest, so a bad one is
     # reported before any rule.
     _decode_crons((m.get("triggers") or {}).get("crons", []))
@@ -2017,8 +2021,8 @@ def validate_manifest(m: dict[str, Any]) -> None:
             )
     if m.get("logo") is not None:
         validate_logo(str(m["logo"]))
-    if m.get("description") is not None:
-        validate_description(str(m["description"]))
+    if description is not None:
+        validate_description(description)
     _validate_media(m)
     _validate_acquire(m)
     _validate_metadata(m)

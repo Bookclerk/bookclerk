@@ -1957,6 +1957,11 @@ export function validateManifest(m: Manifest): void {
   if (credentials != null && credentials !== "shareable" && credentials !== "single_keeper") {
     throw new Error("plugin.toml: `credentials` must be `shareable` or `single_keeper`");
   }
+  // So is a `description` of another type.
+  const description: unknown = m.description;
+  if (description != null && typeof description !== "string") {
+    throw new Error("plugin.toml: `description` must be a string");
+  }
   // Schedules decode with the rest of the manifest, so a bad one is reported
   // before any rule.
   decodeCrons(m.triggers?.crons ?? []);
@@ -1977,8 +1982,8 @@ export function validateManifest(m: Manifest): void {
   if (m.logo != null) {
     validateLogo(String(m.logo));
   }
-  if (m.description != null) {
-    validateDescription(String(m.description));
+  if (description != null) {
+    validateDescription(description);
   }
   validateMedia(m);
   validateAcquire(m);
