@@ -1,5 +1,5 @@
 //! The library by meaning: the half of `GET /api/library/works?q=…` that
-//! finds works whose description is about the query ([`about`]),
+//! finds works whose description is about the query (`about`),
 //! `GET /api/library/works/{id}/similar` lists the works most like one,
 //! and `GET /api/library/works/meaning` says whether each is ready.
 //!
