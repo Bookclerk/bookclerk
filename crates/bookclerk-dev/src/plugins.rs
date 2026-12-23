@@ -1133,7 +1133,9 @@ const BEFORE_DAEMON_TARGETS: [&str; 5] = ["--lib", "--bin", "bookclerk", "--bin"
 /// which outgrows a 16 GiB machine: it swaps until a CI runner stops
 /// answering (docs/contributing/packaging.md#container-images). Both steps
 /// name the same packages, so features resolve the same way and the second
-/// step only links. Thin or no LTO needs far less memory and stays one step.
+/// step only links. Thin or no LTO needs far less memory and stays one step,
+/// and so does a selection without the media worker: Cargo refuses a
+/// [`BEFORE_DAEMON_TARGETS`] pattern that matches no binary.
 ///
 /// # Arguments
 ///
@@ -1146,6 +1148,7 @@ fn links_daemon_last(release: bool, packages: &[String], lto: Option<&str>) -> b
         && matches!(lto, None | Some("true" | "fat"))
         && builds("bookclerkd")
         && builds("bookclerk-cli")
+        && builds("bookclerk-media-worker")
 }
 
 /// Cargo features a release build of `packages` turns on: the media
@@ -1596,25 +1599,27 @@ mode = "deny"
     }
 
     #[test]
-    fn only_fat_lto_builds_of_both_hosts_link_the_daemon_last() {
-        let hosts = ["bookclerk-cli".to_string(), "bookclerkd".to_string()];
-        assert!(links_daemon_last(true, &hosts, None));
-        assert!(links_daemon_last(true, &hosts, Some("true")));
-        assert!(links_daemon_last(true, &hosts, Some("fat")));
+    fn only_fat_lto_builds_of_the_platform_link_the_daemon_last() {
+        let platform = ["bookclerk-cli", "bookclerkd", "bookclerk-media-worker"].map(String::from);
+        assert!(links_daemon_last(true, &platform, None));
+        assert!(links_daemon_last(true, &platform, Some("true")));
+        assert!(links_daemon_last(true, &platform, Some("fat")));
         for lto in ["thin", "false", "off"] {
-            assert!(!links_daemon_last(true, &hosts, Some(lto)), "{lto}");
+            assert!(!links_daemon_last(true, &platform, Some(lto)), "{lto}");
         }
-        assert!(!links_daemon_last(false, &hosts, None));
-        for host in &hosts {
-            assert!(!links_daemon_last(true, std::slice::from_ref(host), None));
+        assert!(!links_daemon_last(false, &platform, None));
+        for left_out in 0..platform.len() {
+            let mut fewer = platform.to_vec();
+            let name = fewer.remove(left_out);
+            assert!(!links_daemon_last(true, &fewer, None), "without {name}");
         }
     }
 
     #[test]
     fn the_first_step_builds_the_same_packages_without_the_daemon_binary() {
-        let hosts = ["bookclerk-cli".to_string(), "bookclerkd".to_string()];
+        let platform = ["bookclerk-cli", "bookclerkd", "bookclerk-media-worker"].map(String::from);
         let steps = |lto: Option<&str>| -> Vec<Vec<String>> {
-            build_steps(Path::new("/work"), true, &hosts, None, lto)
+            build_steps(Path::new("/work"), true, &platform, None, lto)
                 .iter()
                 .map(|step| {
                     step.get_args()
@@ -1623,18 +1628,14 @@ mode = "deny"
                 })
                 .collect()
         };
-        let whole = [
-            "build",
-            "--release",
-            "-p",
-            "bookclerk-cli",
-            "-p",
-            "bookclerkd",
-        ];
-        let mut first = whole.to_vec();
-        first.extend(["--lib", "--bin", "bookclerk", "--bin", "bookclerk-*"]);
-        assert_eq!(steps(None), [first, whole.to_vec()]);
-        assert_eq!(steps(Some("thin")), [whole.to_vec()]);
+        let whole: Vec<String> = build_command(Path::new("/work"), true, &platform, None)
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let mut first = whole.clone();
+        first.extend(["--lib", "--bin", "bookclerk", "--bin", "bookclerk-*"].map(String::from));
+        assert_eq!(steps(None), [first, whole.clone()]);
+        assert_eq!(steps(Some("thin")), [whole]);
     }
 
     #[test]
