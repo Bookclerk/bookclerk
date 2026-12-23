@@ -648,6 +648,39 @@ impl LibraryStore {
         }))
     }
 
+    /// The subtitles of `edition_ids`, as their editions record them: the
+    /// part a store prints after the title proper ("Book Eight of The
+    /// Wheel of Time"), which a work's display title often carries too.
+    ///
+    /// # Arguments
+    ///
+    /// * `edition_ids` - The editions to read.
+    ///
+    /// # Returns
+    ///
+    /// Edition id to subtitle; editions with no subtitle, or a blank one,
+    /// are left out.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    pub async fn edition_subtitles(
+        &self,
+        edition_ids: &[String],
+    ) -> Result<HashMap<String, String>> {
+        let edition_rows = find_chunked::<editions::Entity, _>(self, edition_ids, |part| {
+            editions::Entity::find().filter(editions::Column::Id.is_in(part.iter().cloned()))
+        })
+        .await?;
+        Ok(edition_rows
+            .into_iter()
+            .filter_map(|edition| {
+                let subtitle = edition.subtitle?.trim().to_string();
+                (!subtitle.is_empty()).then_some((edition.id, subtitle))
+            })
+            .collect())
+    }
+
     /// The cover URLs of `edition_ids`, for a page of index rows (each
     /// names its cover edition), chosen as `edition_cover` says: the
     /// edition's own, else a listing's, else its work's (or show's).

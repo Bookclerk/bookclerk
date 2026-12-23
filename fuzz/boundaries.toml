@@ -771,6 +771,13 @@ input_from = "store"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.genre_ladders]
+crate = "bookclerk-discover"
+boundary = "A book's genre line as the taste radar reads it: the genres a radar request sends and those of the caller's works, split into ladders and rungs and matched by path"
+input_from = "store"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.shelf_request]
 crate = "bookclerk-discover"
 boundary = "What a patron sends a Discover shelf's See all route: the shelf id path part and the offset, limit and sort query parameters of GET /api/discover/shelves/{shelf_id}"
