@@ -416,6 +416,25 @@ const okPersonalOutcomes = <R>(value: unknown): R => {
   return okPass<R>(value);
 };
 /**
+ * Passes a storefront's `listWantedTitles` return through, refusing one
+ * without a `titles` list: a missing list would read as a patron who wants
+ * nothing any more.
+ *
+ * @param value - The author method's return value.
+ * @returns The `ok` arm carrying the titles.
+ * @throws {PluginError} `internal` when `value` has no `titles` list.
+ */
+const okWantedTitles = <R>(value: unknown): R => {
+  const v = (value ?? {}) as { titles?: unknown };
+  if (!Array.isArray(v.titles)) {
+    throw PluginError.fromWire(
+      "internal",
+      "listWantedTitles must return an object with a titles list",
+    );
+  }
+  return okPass<R>(value);
+};
+/**
  * Passes a metadata provider's `editions` return through as
  * `MetadataEditions`, refusing one without a `groups` list: a missing list
  * would read as a provider that knows none of the identifiers.
@@ -1246,6 +1265,13 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
       W.ContentSourceWritePersonalStateParamsCodec,
       W.ContentSourceWritePersonalStateResultsCodec,
       okPersonalOutcomes,
+    ),
+    listWantedTitles: withParams(
+      "storefront",
+      "listWantedTitles",
+      W.ContentSourceListWantedTitlesParamsCodec,
+      W.ContentSourceListWantedTitlesResultsCodec,
+      okWantedTitles,
     ),
   },
   Destination: {

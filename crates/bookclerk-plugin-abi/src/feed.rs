@@ -272,7 +272,7 @@ pub fn validate_feed_list(list: &FeedList) -> Result<(), FeedReplyError> {
 /// not accepted: a list's page has a name. So `https://:443`, `https://@example.com`, `https://a..b`,
 /// `https://[::1]`, `https://192.0.2.1` and `https://example.com:99999`
 /// are refused.
-fn attribution_url_ok(url: &str) -> bool {
+pub(crate) fn attribution_url_ok(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("https://") else {
         return false;
     };

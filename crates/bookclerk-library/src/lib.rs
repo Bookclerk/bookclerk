@@ -304,8 +304,8 @@ pub use store::{
     playback::{
         reaches_end, Bookmark, NewPlaybackSession, PlaybackChange, PlaybackEdition, PlaybackEvent,
         PlaybackMs, PlaybackProgress, PlaybackProgressEdit, PlaybackSession, PlaybackSync,
-        PlayerKind, ProgressCursor, MAX_BOOKMARKS_PER_EDITION, MAX_BOOKMARK_TITLE_BYTES,
-        MAX_PLAYBACK_MS, MAX_PLAYER_NAME_BYTES,
+        PlayedCopy, PlayerKind, ProgressCursor, MAX_BOOKMARKS_PER_EDITION,
+        MAX_BOOKMARK_TITLE_BYTES, MAX_PLAYBACK_MS, MAX_PLAYER_NAME_BYTES,
     },
     playback_request::{
         parse_bookmark_edit_request, parse_new_bookmark_request, parse_open_session_request,
@@ -341,13 +341,14 @@ pub use store::{
     },
     usage::{next_usage_day, usage_day},
     user_title_state::{FieldEdit, UserStateEdit},
+    wanted_titles::{LinkedWish, WantedLink, WantedTitleOutcome, WishToList},
     wish_satisfied,
     work_split::{
         parse_work_split_request, SplitOutcome, WorkSplitBody, WorkSplitRequest,
         MAX_SPLIT_EXPRESSIONS, MAX_SPLIT_EXPRESSION_ID_BYTES,
     },
     AcquireTitle, AcquireTitlePage, AcquireWriter, AcquiredTitleKey, AcquiredTitleKeyPage,
-    AudioStream, CandidateRef, CandidateStore, ChangedObject, CopyHolder, CopyState,
+    AudioStream, CandidateRef, CandidateStore, ChangedObject, CopyHolder, CopyLabel, CopyState,
     DestinationFeed, DiscoverSubject, EditionAcquisition, EditionAsin, EditionCopy,
     EditionEnrichment, EditionFile, EditionLanguage, EditionLookup, EditionLookupOutcome,
     EnrichAttemptOutcome, EnrichCandidate, EnrichCandidatePage, FeedGuard, FeedState, FeedWork,

@@ -276,6 +276,18 @@ pub struct PlaybackEdition {
     pub language: Option<String>,
 }
 
+/// The one of an edition's copies a player plays, whose timeline its
+/// positions are on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayedCopy<'a> {
+    /// The destination the files are read from.
+    pub destination: &'a str,
+    /// The key of the first file played, which tells the copies on one
+    /// destination apart; `None` when it isn't known, for the first copy
+    /// stored there.
+    pub key: Option<&'a str>,
+}
+
 /// A play session to open ([`LibraryStore::open_playback_session`]).
 #[derive(Debug, Clone, Copy)]
 pub struct NewPlaybackSession<'a> {
@@ -285,8 +297,8 @@ pub struct NewPlaybackSession<'a> {
     pub edition_id: &'a str,
     /// This node's id: it streams the files.
     pub serving_node_id: &'a str,
-    /// The destination the files will be read from.
-    pub destination: &'a str,
+    /// The copy whose files will be read.
+    pub played: PlayedCopy<'a>,
     /// Digest of the edition's file rows on that destination
     /// (`bookclerk_control_plane::PlaybackPlan::digest`).
     pub files_digest: &'a str,
@@ -446,12 +458,12 @@ pub(crate) struct ProgressStatements {
 
 /// Scalar SQL for one column (`lead_in_cut_ms` or `tail_cut_ms`) of the cut
 /// of an edition's stored copy, when some stored copy's is known: the first
-/// destination's by id. Binds the edition twice.
+/// one's, by destination id and then by copy. Binds the edition.
 fn edition_cut_sql(column: &str) -> String {
     format!(
-        "(SELECT {column} FROM edition_copies WHERE edition_id = ? AND destination = \
-         (SELECT MIN(destination) FROM edition_copies \
-         WHERE edition_id = ? AND state = 'stored' AND lead_in_cut_ms IS NOT NULL))"
+        "(SELECT {column} FROM edition_copies \
+         WHERE edition_id = ? AND state = 'stored' AND lead_in_cut_ms IS NOT NULL \
+         ORDER BY destination, copy_format, copy_quality, copy_language LIMIT 1)"
     )
 }
 
@@ -472,14 +484,16 @@ pub(crate) enum RebasedPositions<'a> {
     /// One listener's, whichever copy it was measured on: they play the
     /// copy it moves to.
     Listener(i64),
-    /// Every listener's with the cut the edition's copy on this destination
-    /// is recorded with, before a write changes it. A position does not name
-    /// its destination, so none moves while another stored copy has that cut
+    /// Every listener's with the cut this one of the edition's copies is
+    /// recorded with, before a write changes it. A position does not name
+    /// its copy, so none moves while another stored copy has that cut
     /// too: a listener on that one keeps their place, and one who plays the
     /// new copy moves then.
     MeasuredOn {
         /// The destination whose copy is about to change.
         destination: &'a str,
+        /// Which of the edition's copies there.
+        label: &'a super::edition_copies::CopyLabel,
         /// The version of that copy the write was planned from
         /// (`edition_copies.write_id`): nothing moves once another write
         /// replaced it. `None` for a write that applies to any version.
@@ -578,28 +592,30 @@ fn other_cut_condition(
         }
         RebasedPositions::MeasuredOn {
             destination,
+            label,
             write_id,
         } => {
             sql.push_str(
                 " AND EXISTS (SELECT 1 FROM edition_copies c WHERE c.edition_id = ? \
-                 AND c.destination = ? AND c.lead_in_cut_ms = playback_progress.lead_in_cut_ms \
+                 AND c.destination = ? AND c.copy_format = ? AND c.copy_quality = ? \
+                 AND c.copy_language = ? AND c.lead_in_cut_ms = playback_progress.lead_in_cut_ms \
                  AND c.tail_cut_ms = playback_progress.tail_cut_ms) \
                  AND NOT EXISTS (SELECT 1 FROM edition_copies o WHERE o.edition_id = ? \
-                 AND o.destination <> ? AND o.state = 'stored' \
+                 AND NOT (o.destination = ? AND o.copy_format = ? AND o.copy_quality = ? \
+                 AND o.copy_language = ?) AND o.state = 'stored' \
                  AND o.lead_in_cut_ms = playback_progress.lead_in_cut_ms \
                  AND o.tail_cut_ms = playback_progress.tail_cut_ms)",
             );
-            for _ in 0..2 {
-                binds.push(batch::text(edition_id));
-                binds.push(batch::text(destination));
-            }
+            let copy = super::edition_copies::copy_row_binds(edition_id, destination, label);
+            binds.extend(copy.iter().cloned());
+            binds.extend(copy.iter().cloned());
             if let Some(write_id) = write_id {
                 sql.push_str(
                     " AND EXISTS (SELECT 1 FROM edition_copies w WHERE w.edition_id = ? \
-                     AND w.destination = ? AND w.state = 'stored' AND w.write_id = ?)",
+                     AND w.destination = ? AND w.copy_format = ? AND w.copy_quality = ? \
+                     AND w.copy_language = ? AND w.state = 'stored' AND w.write_id = ?)",
                 );
-                binds.push(batch::text(edition_id));
-                binds.push(batch::text(destination));
+                binds.extend(copy);
                 binds.push(batch::text(write_id));
             }
         }
@@ -690,7 +706,7 @@ pub(crate) fn progress_statements(
                     format!("CASE WHEN position_ms = ? THEN {column} END")
                 }
                 PositionCut::AsStored => {
-                    update_binds.extend([batch::text(edition_id), batch::text(edition_id)]);
+                    update_binds.push(batch::text(edition_id));
                     format!(
                         "COALESCE({column}, CASE WHEN position_ms = 0 THEN {} END)",
                         edition_cut_sql(column)
@@ -1048,8 +1064,8 @@ impl LibraryStore {
         )
     }
 
-    /// One person's progress in one edition as its copy on `destination`
-    /// times it, which is where a session opened there goes on from
+    /// One person's progress in one edition as the copy `played` times it,
+    /// which is where a session opened there goes on from
     /// ([`Self::open_playback_session`] stores the same move).
     ///
     /// # Returns
@@ -1065,7 +1081,7 @@ impl LibraryStore {
         &self,
         user_id: i64,
         edition_id: &str,
-        destination: &str,
+        played: PlayedCopy<'_>,
     ) -> Result<Option<PlaybackProgress>> {
         let Some(row) =
             playback_progress::Entity::find_by_id((user_id, edition_id.to_string()))
@@ -1077,7 +1093,9 @@ impl LibraryStore {
         };
         let from = CopyTimelineCut::from_stored(row.lead_in_cut_ms, row.tail_cut_ms);
         let mut progress = map_progress(row);
-        let to = self.copy_cut(edition_id, destination).await?;
+        let to = self
+            .copy_cut(edition_id, played.destination, played.key)
+            .await?;
         if let (Some(from), Some(to)) = (from, to) {
             if from != to {
                 let runtime = progress.duration.take().map(PlaybackMs::get);
@@ -1185,8 +1203,8 @@ impl LibraryStore {
             .await
     }
 
-    /// [`Self::set_playback_progress`] with a position measured on the
-    /// edition's copy on `destination`, the one a player here plays.
+    /// [`Self::set_playback_progress`] with a position measured on the copy
+    /// `played`, the one a player here plays.
     ///
     /// # Errors
     ///
@@ -1197,9 +1215,12 @@ impl LibraryStore {
         edition_id: &str,
         work_id: Option<&str>,
         edit: &PlaybackProgressEdit,
-        destination: &str,
+        played: PlayedCopy<'_>,
     ) -> Result<PlaybackChange> {
-        let cut = PositionCut::Of(self.copy_cut(edition_id, destination).await?);
+        let cut = PositionCut::Of(
+            self.copy_cut(edition_id, played.destination, played.key)
+                .await?,
+        );
         self.write_playback_progress(user_id, edition_id, work_id, edit, cut)
             .await
     }
@@ -1319,7 +1340,9 @@ impl LibraryStore {
         // What the copy being played leaves out of the store's timeline: a
         // position measured on a copy that leaves out another part starts
         // at the same place in the recording.
-        let cut = self.copy_cut(new.edition_id, new.destination).await?;
+        let cut = self
+            .copy_cut(new.edition_id, new.played.destination, new.played.key)
+            .await?;
         let (lead_in_cut, tail_cut) = CopyTimelineCut::to_stored(cut);
         let client_name = truncated(new.client_name.trim(), MAX_PLAYER_NAME_BYTES);
         let mut statements = vec![
@@ -1415,7 +1438,7 @@ impl LibraryStore {
                         batch::int(new.user_id),
                         batch::text(new.edition_id),
                         batch::text(new.serving_node_id),
-                        batch::text(new.destination),
+                        batch::text(new.played.destination),
                         batch::text(new.files_digest),
                         batch::text(new.client_kind.as_str()),
                         batch::text(client_name),

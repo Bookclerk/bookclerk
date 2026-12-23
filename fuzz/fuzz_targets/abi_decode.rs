@@ -10,8 +10,8 @@
 //! answer, checked against the outcome oracle in
 //! `fuzz/oracles/commit_reply.rs`.
 //!
-//! The first input byte selects the decoder; the rest is the unpacked
-//! single-segment message. Each decoder runs with the traversal budget the
+//! The first input byte, or the first two (`fuzz/oracles/abi_decode_selector.rs`),
+//! select the decoder; the rest is the unpacked single-segment message. Each decoder runs with the traversal budget the
 //! host uses, so the oracle is "no panic and no unbounded allocation" on
 //! arbitrary bytes a plugin could return. A decoded `err` member also runs
 //! through the `limit_exceeded` parsers (`PluginError::limit`,
@@ -32,11 +32,14 @@ use bookclerk_plugin_abi::{
 use libfuzzer_sys::fuzz_target;
 
 /// Hand-written decoders ahead of the generated table.
-const HAND_WRITTEN: u8 = 6;
+const HAND_WRITTEN: u16 = 6;
 
 /// Hand-written decoders after the generated table (appended so existing
 /// seeds keep their selectors).
-const TRAILING: u8 = 5;
+const TRAILING: u16 = 5;
+
+#[path = "../oracles/abi_decode_selector.rs"]
+mod abi_decode_selector;
 
 #[path = "../oracles/commit_reply.rs"]
 mod commit_reply;
@@ -48,10 +51,10 @@ fuzz_target!(|data: &[u8]| {
     if data.len() > MAX_INPUT_BYTES {
         return;
     }
-    let Some((&selector, bytes)) = data.split_first() else {
+    let Some((selector, bytes)) = abi_decode_selector::split(data) else {
         return;
     };
-    let total = HAND_WRITTEN + READ_ANY_COUNT;
+    let total = HAND_WRITTEN + u16::from(READ_ANY_COUNT);
     match selector % (total + TRAILING) {
         0 => {
             let _ = decode_execute_request_bytes(bytes);
@@ -119,7 +122,8 @@ fuzz_target!(|data: &[u8]| {
         },
         trailing if trailing > total + 3 => commit_reply::check(bytes),
         generated => {
-            let _ = read_any_message(generated - HAND_WRITTEN, bytes);
+            let table = u8::try_from(generated - HAND_WRITTEN).expect("below READ_ANY_COUNT");
+            let _ = read_any_message(table, bytes);
         }
     }
 });
