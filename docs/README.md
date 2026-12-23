@@ -125,6 +125,7 @@ Build and agent conventions for this repository live in
 - [Cover fingerprints](adr/cover-fingerprints.md): a 64-bit perceptual hash of every processed cover, stored per image and found by band lookups
 - [Patron scopes and linked sign-in](adr/patron-scopes.md): which part of the library a Member sees, and how a linked server's permissions follow one authority
 - [Desktop window identity](adr/desktop-window-identity.md): the window is the person signed in to the computer, named by a per-account profile
+- [Store sign-in from apps](adr/store-sign-in-from-apps.md): a clerk or the desktop app opens a store's sign-in in the system browser, and a `bookclerk://` link only brings the app back
 - [Install setup](adr/install-setup.md): an install is a clerk or a branch, and a branch runs its server, in the desktop app too
 - [Playback](adr/playback.md): playback is a host feature with one core that the web player, the desktop window and app-compatible clients share
 - [Player API](adr/player-api.md): the host serves apps made for Audiobookshelf servers at `/player`, with player cards and no account password

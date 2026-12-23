@@ -4680,11 +4680,17 @@ class SignInResponse(TypedDict):
             control`, and sets its own security headers: the page runs in a sandbox with
             no access to the library's origin, and sets no cookies.
         body: Response body, at most `maxSignInResponseBodyBytes`.
+        finished: True when this answer ends the browser's part: the guest holds what
+            `loginComplete` needs. The host then serves its own finish page in place of
+            `headers` and `body`, so a person who came from a Bookclerk app finds the
+            way back to it. A guest still sends its "you can close this tab" page, for
+            hosts that do not know this field.
     """
 
     status: int
     headers: list[OriginHeader]
     body: bytes
+    finished: bool
 
 
 class SignInResponseReplyOk(TypedDict):

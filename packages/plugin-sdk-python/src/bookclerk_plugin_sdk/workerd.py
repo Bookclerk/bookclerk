@@ -3513,8 +3513,9 @@ class StorefrontEntrypoint(NamedEntrypoint):
         ``loginStart``'s ``LoginParams`` on the library's own origin and hands
         every request under it here. Answer with the page, a redirect under
         that path or to the provider's ``https://`` page, or the "you can
-        close this tab" page; the host keeps only ``content-type`` and
-        ``location`` and adds its own sandbox headers.
+        close this tab" page with ``finished`` set, which the host replaces
+        with its own; the host keeps only ``content-type`` and ``location``
+        and adds its own sandbox headers.
         """
         raise _unsupported("loginRequest")
 

@@ -91,7 +91,9 @@
 //! whose session token travels as `Authorization: Bookclerk-Clerk`
 //! ([`parse_clerk_authorization`]). With it the clerk holds the clerk
 //! socket at [`CLERK_CONNECT_PATH`] ([`ClerkFrame`], [`LibraryFrame`]):
-//! changed topics and pages of the library's books, never work.
+//! changed topics and pages of the library's books, never work. The card
+//! also lets the clerk start the person's store sign-ins on the library
+//! ([`CLERK_STORES_PATH`], [`ClerkStores`]).
 //!
 //! This crate is pure: no I/O, no clock, no randomness. The daemon (owner)
 //! and the host client share it so both sides sign and check the same
@@ -101,6 +103,7 @@ mod accounts;
 mod catalog;
 mod clerk;
 mod clerk_socket;
+mod clerk_stores;
 mod copies;
 mod frames;
 mod join;
@@ -148,6 +151,15 @@ pub use clerk_socket::{
     ClerkSocketError, ClerkTopic, CopyToken, LibraryFrame, CLERK_CONNECT_PATH,
     CLERK_SOCKET_VERSION, CLERK_SUBPROTOCOL, MAX_CLERK_FRAME_BYTES, MAX_CLERK_ID_BYTES,
     MAX_CLERK_PERSON_BYTES, MAX_CLERK_TOPICS, MAX_CLERK_TOPIC_BYTES,
+};
+pub use clerk_stores::{
+    is_clerk_store_text, is_sign_in_page_path, parse_clerk_sign_in_page,
+    parse_clerk_store_password, parse_clerk_store_sign_in, parse_clerk_stores, ClerkSignInPage,
+    ClerkStore, ClerkStoreAccount, ClerkStoreAuth, ClerkStorePassword, ClerkStoreSignIn,
+    ClerkStores, CLERK_STORES_PATH, CLERK_STORE_PASSWORD_PATH, CLERK_STORE_SIGN_IN_PATH,
+    MAX_CLERK_STORES, MAX_CLERK_STORES_BYTES, MAX_CLERK_STORE_ACCOUNTS,
+    MAX_CLERK_STORE_CREDENTIAL_BYTES, MAX_CLERK_STORE_REQUEST_BYTES, MAX_CLERK_STORE_TEXT_BYTES,
+    SIGN_IN_TOKEN_LEN, STORE_SIGN_IN_MOUNT,
 };
 pub use copies::{
     catalog_offer_problem, copy_answer_head_end, copy_grant_problem, copy_granted_problem,
