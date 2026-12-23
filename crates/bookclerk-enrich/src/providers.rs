@@ -266,6 +266,8 @@ pub trait MetadataProviders: Send + Sync {
     ///
     /// # Arguments
     ///
+    /// * `providers` - PluginKeys of the providers to ask; the others are
+    ///   left alone.
     /// * `params` - The person's name, roles, ids and works, and the
     ///   languages wanted.
     ///
@@ -273,7 +275,7 @@ pub trait MetadataProviders: Send + Sync {
     ///
     /// What each answering provider knows plus the providers that failed.
     /// The default answers nothing, for host views with no providers.
-    async fn person(&self, _params: &MetadataPersonParams) -> PersonAnswer {
+    async fn person(&self, _providers: &[String], _params: &MetadataPersonParams) -> PersonAnswer {
         PersonAnswer::default()
     }
 }

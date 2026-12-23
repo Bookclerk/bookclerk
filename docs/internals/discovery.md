@@ -2830,7 +2830,8 @@ The providers are asked in the background:
   on its own: when it was never asked about them, when its answer is 30
   days old, or when its last failure's backoff has passed (5 minutes,
   doubling per failure, up to a day). So a provider turned on later is
-  asked about everyone.
+  asked about everyone, and only the providers a person is due with are
+  asked.
 - **Where.** A job asks the providers of the node that admitted it, and
   runs there. Nodes with different providers each ask their own and leave
   what the others said alone.

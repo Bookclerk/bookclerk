@@ -294,9 +294,13 @@ impl MetadataProviders for IntegrationRegistry {
         answer
     }
 
-    async fn person(&self, params: &MetadataPersonParams) -> PersonAnswer {
+    async fn person(&self, providers: &[String], params: &MetadataPersonParams) -> PersonAnswer {
         let mut answer = PersonAnswer::default();
-        for integration in self.metadata_providers() {
+        let asked = self
+            .metadata_providers()
+            .into_iter()
+            .filter(|integration| providers.iter().any(|p| p == integration.plugin_key()));
+        for integration in asked {
             match ask(
                 integration.as_ref(),
                 integration.metadata_person(params.clone()),

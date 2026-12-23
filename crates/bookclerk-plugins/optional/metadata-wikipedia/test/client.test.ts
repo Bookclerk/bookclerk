@@ -417,7 +417,7 @@ test("a person with a missing item, article or picture keeps what is there", asy
   );
   assert.deepEqual(await person(gone.options, NARRATOR), { biographies: [], pictures: [] });
   const bare = scripted((url) =>
-    url.hostname.endsWith("wikipedia.org") || url.hostname.startsWith("commons")
+    url.hostname.endsWith(".wikipedia.org") || url.hostname === "commons.wikimedia.org"
       ? json(fixture("article_missing.json"))
       : knownPerson(url),
   );

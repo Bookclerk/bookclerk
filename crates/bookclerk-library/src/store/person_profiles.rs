@@ -68,6 +68,8 @@ pub struct PersonToLookUp {
     /// Lower-cased languages of those works' recordings, the most common
     /// first.
     pub languages: Vec<String>,
+    /// PluginKeys of the providers they are due with; never empty.
+    pub due_with: Vec<String>,
 }
 
 /// An id a store or catalog gave a person.
@@ -411,7 +413,8 @@ impl LibraryStore {
         }
         let mut out = Vec::with_capacity(due.ids.len());
         for id in due.ids {
-            if let Some(person) = self.person_to_look_up(id).await? {
+            let due_with = self.providers_due(&id, providers, now).await?;
+            if let Some(person) = self.person_to_look_up(id, due_with).await? {
                 out.push(person);
             }
         }
@@ -423,6 +426,7 @@ impl LibraryStore {
     async fn person_to_look_up(
         &self,
         contributor_id: String,
+        due_with: Vec<String>,
     ) -> Result<Option<PersonToLookUp>> {
         let Some(person) = contributors::Entity::find_by_id(contributor_id.clone())
             .one(&self.db)
@@ -543,6 +547,7 @@ impl LibraryStore {
             ids,
             work_identifiers,
             languages: languages.into_iter().map(|(language, _)| language).collect(),
+            due_with,
         }))
     }
 
@@ -620,6 +625,22 @@ impl LibraryStore {
         self.execute_host_batch(batch::request(&operation_id, statements))
             .await?;
         Ok(true)
+    }
+
+    /// The ones of `providers` that `contributor_id` is due with at `now`.
+    async fn providers_due(
+        &self,
+        contributor_id: &str,
+        providers: &[String],
+        now: DateTime<Utc>,
+    ) -> Result<Vec<String>> {
+        let at = stamp(now);
+        let rows = self.person_lookup_rows(contributor_id).await?;
+        Ok(providers
+            .iter()
+            .filter(|provider| rows.get(*provider).is_none_or(|row| row.retry_at <= at))
+            .cloned()
+            .collect())
     }
 
     /// The `person_lookups` rows of `contributor_id`, by provider.

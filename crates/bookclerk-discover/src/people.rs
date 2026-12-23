@@ -116,8 +116,7 @@ fn unknown_to(provider: &str) -> PersonProfile {
 /// # Returns
 ///
 /// `None` when no provider is deployed or nobody is due; otherwise what the
-/// batch did. When no deployed provider answers `person`, the batch is the
-/// one person it found that out with, marked failed.
+/// batch did.
 ///
 /// # Errors
 ///
@@ -143,32 +142,25 @@ pub async fn look_up_due_people(
         batch.asked += 1;
         if validate_metadata_person_params(&request).is_err() {
             // A name no provider can be asked by.
-            let nothing: Vec<PersonProfile> = keys.iter().map(|key| unknown_to(key)).collect();
+            let nothing: Vec<PersonProfile> =
+                person.due_with.iter().map(|p| unknown_to(p)).collect();
             library
                 .record_person_lookup(&person.contributor_id, &nothing, &[], now)
                 .await?;
             batch.none += 1;
             continue;
         }
-        let answer = providers.person(&request).await;
-        // Nobody answers the method: the person is asked about again after
-        // a backoff, so an open page stops waiting, and the rest are not
-        // asked about for nothing.
-        let unanswered = answer.people.is_empty() && answer.failures.is_empty();
+        let answer = providers.person(&person.due_with, &request).await;
         let pause = answer.failures.iter().filter_map(|f| f.retry_after).max();
-        let failed: Vec<String> = if unanswered {
-            keys.clone()
-        } else {
-            answer.failures.into_iter().map(|f| f.provider).collect()
-        };
+        let failed: Vec<String> = answer.failures.into_iter().map(|f| f.provider).collect();
         let mut profiles: Vec<PersonProfile> = answer
             .people
             .into_iter()
             .map(|p| profile(p, &languages))
             .collect();
-        // A provider without the method, beside one that has it, knows
-        // nobody; with no answer of its own it would stay due for everyone.
-        for key in &keys {
+        // A provider without the method knows nobody; with no answer of its
+        // own it would stay due for everyone.
+        for key in &person.due_with {
             if !failed.contains(key) && !profiles.iter().any(|p| p.provider == *key) {
                 profiles.push(unknown_to(key));
             }
@@ -187,7 +179,7 @@ pub async fn look_up_due_people(
             batch.none += 1;
         }
         batch.paused = pause;
-        if unanswered || pause.is_some() {
+        if pause.is_some() {
             break;
         }
     }
@@ -223,6 +215,8 @@ mod tests {
         answers: Mutex<VecDeque<PersonAnswer>>,
         /// Every request, in call order.
         asked: Mutex<Vec<MetadataPersonParams>>,
+        /// The providers each request went to, in call order.
+        called: Mutex<Vec<Vec<String>>>,
     }
 
     impl Scripted {
@@ -231,6 +225,7 @@ mod tests {
                 keys: vec!["wikipedia".into()],
                 answers: Mutex::new(answers.into_iter().collect()),
                 asked: Mutex::new(Vec::new()),
+                called: Mutex::new(Vec::new()),
             }
         }
     }
@@ -257,7 +252,12 @@ mod tests {
             PassagesAnswer::default()
         }
 
-        async fn person(&self, params: &MetadataPersonParams) -> PersonAnswer {
+        async fn person(
+            &self,
+            providers: &[String],
+            params: &MetadataPersonParams,
+        ) -> PersonAnswer {
+            self.called.lock().expect("lock").push(providers.to_vec());
             self.asked.lock().expect("lock").push(params.clone());
             self.answers
                 .lock()
@@ -433,10 +433,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_provider_without_people_beside_one_with_them_leaves_nobody_due() {
+    async fn a_provider_without_people_leaves_nobody_due() {
         let library = library().await;
-        let mut providers = Scripted::new([unknown(), unknown()]);
-        providers.keys.push("hardcover".into());
+        let providers = Scripted::new([]);
         let batch = look_up_due_people(&library, &providers, Utc::now())
             .await
             .expect("batch")
@@ -449,14 +448,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn without_a_provider_of_people_one_is_asked_and_the_rest_wait() {
+    async fn only_the_providers_a_person_is_due_with_are_asked() {
         let library = library().await;
-        let providers = Scripted::new([]);
-        let batch = look_up_due_people(&library, &providers, Utc::now())
+        let now = Utc::now();
+        let mut providers = Scripted::new([failing(None), failing(None)]);
+        providers.keys.insert(0, "audnexus".into());
+        look_up_due_people(&library, &providers, now)
             .await
             .expect("batch")
             .expect("people were due");
-        assert_eq!((batch.asked, batch.failed), (1, 1));
-        assert_eq!(providers.asked.lock().expect("lock").len(), 1);
+        // The one that failed is asked again on its own.
+        look_up_due_people(&library, &providers, now + chrono::Duration::minutes(6))
+            .await
+            .expect("batch")
+            .expect("the failures are due");
+        let both = vec!["audnexus".to_string(), "wikipedia".to_string()];
+        let failed = vec!["wikipedia".to_string()];
+        assert_eq!(
+            *providers.called.lock().expect("lock"),
+            [both.clone(), both, failed.clone(), failed]
+        );
     }
 }
