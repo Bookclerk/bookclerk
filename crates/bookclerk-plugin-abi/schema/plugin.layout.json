@@ -20120,7 +20120,7 @@
       "name": "ScanBook",
       "file": "plugin.capnp",
       "dataWords": 3,
-      "pointerCount": 15,
+      "pointerCount": 16,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -20353,6 +20353,15 @@
             "name": "HoldingAccess"
           },
           "offset": 10
+        },
+        {
+          "name": "coverUrl",
+          "codeOrder": 23,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 15
         }
       ]
     },

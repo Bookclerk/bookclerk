@@ -11,6 +11,7 @@ import {
   OPTIONAL_PLUGINS,
   STOREFRONTS,
   followPortalSession,
+  liveVisitorSession,
   signInVisitor,
   VISITOR_PASSWORD,
   signOutStores,
@@ -180,6 +181,43 @@ describe("followPortalSession", () => {
     assert.equal(followPortalSession(kept, ["bookclerk_operator_session=x; Path=/"]), null);
     assert.equal(followPortalSession(kept, set("")), null);
     assert.equal(followPortalSession(kept, set(kept.portalSession)), null);
+  });
+});
+
+describe("liveVisitorSession", () => {
+  const kept = "a".repeat(64);
+  const me = (status: number) => () => new Response("{}", { status });
+
+  it("keeps a session that works or could not be checked", async () => {
+    for (const status of [200, 503]) {
+      const { call, seen } = scripted({ "GET /api/auth/me": me(status) });
+      assert.equal(await liveVisitorSession(call, kept), kept);
+      assert.equal(seen.length, 1);
+      assert.equal(seen[0]!.init.headers.Cookie, `bookclerk_portal_session=${kept}`);
+    }
+  });
+
+  it("signs the Owner in again once the session has ended", async () => {
+    const { call, seen } = scripted({
+      "GET /api/auth/me": me(401),
+      "POST /api/auth/password": () =>
+        new Response("{}", {
+          headers: { "Set-Cookie": `bookclerk_portal_session=${"c".repeat(64)}; Path=/` },
+        }),
+    });
+    assert.equal(await liveVisitorSession(call, kept), "c".repeat(64));
+    assert.deepEqual(JSON.parse(seen[1]!.init.body), {
+      login: "demo",
+      password: VISITOR_PASSWORD,
+    });
+  });
+
+  it("keeps the old session when signing in is refused", async () => {
+    const { call } = scripted({
+      "GET /api/auth/me": me(401),
+      "POST /api/auth/password": me(429),
+    });
+    assert.equal(await liveVisitorSession(call, kept), kept);
   });
 });
 

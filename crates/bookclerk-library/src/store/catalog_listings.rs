@@ -192,6 +192,15 @@ impl ListingDetail {
         }
     }
 
+    /// True when writing these fields would change the cover `row` stores.
+    pub(crate) fn changes_cover(&self, row: &store_listings::Model) -> bool {
+        self.cover_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|cover| !cover.is_empty())
+            .is_some_and(|cover| row.cover_url.as_deref() != Some(cover))
+    }
+
     /// True when writing these fields would change `row`: a field set here
     /// (blank counts as unset) differs from the stored value.
     #[must_use]
@@ -216,7 +225,7 @@ impl ListingDetail {
             || text(self.publisher.as_ref(), row.publisher.as_ref())
             || text(self.published_at.as_ref(), row.published_at.as_ref())
             || text(self.language.as_ref(), row.language.as_ref())
-            || text(self.cover_url.as_ref(), row.cover_url.as_ref())
+            || self.changes_cover(row)
             || text(self.url.as_ref(), row.url.as_ref())
             || self
                 .length_minutes
@@ -1107,6 +1116,28 @@ impl LibraryStore {
         .await
     }
 
+    /// Whether writing `detail` gives the stored listing `listing_id` a
+    /// cover it does not have yet, so its work's page index row needs a
+    /// refresh once the text is written ([`Self::refresh_covered_works`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns the database read error.
+    pub(crate) async fn gains_cover(
+        &self,
+        listing_id: &str,
+        detail: &ListingDetail,
+    ) -> Result<bool> {
+        if detail.cover_url.is_none() {
+            return Ok(false);
+        }
+        let row = store_listings::Entity::find_by_id(listing_id.to_string())
+            .one(self.db())
+            .await
+            .map_err(LibraryError::Orm)?;
+        Ok(row.is_some_and(|row| detail.changes_cover(&row)))
+    }
+
     /// Fills the store text of many stored listings, in batches sized from
     /// the database plugin's limits.
     ///
@@ -1413,15 +1444,28 @@ impl LibraryStore {
     /// covered edition as its cover edition (#1050, #1052). Unheld works
     /// have no row a patron sees and are left alone.
     ///
+    /// The covers are stored by now, so a later write of the same ones finds
+    /// nothing to refresh. A failed refresh therefore drops the finished
+    /// index build, and the next heartbeat rebuilds every row.
+    ///
     /// # Errors
     ///
-    /// Returns the read or write error.
-    async fn refresh_covered_works(&self, edition_ids: &[String]) -> Result<()> {
-        let works = self.held_works_of_editions(edition_ids).await?;
-        if !works.is_empty() {
-            self.refresh_library_works(&works).await?;
-        }
-        Ok(())
+    /// Returns the read or write error when the build could not be dropped
+    /// either.
+    pub(crate) async fn refresh_covered_works(&self, edition_ids: &[String]) -> Result<()> {
+        let refreshed = match self.held_works_of_editions(edition_ids).await {
+            Ok(works) if works.is_empty() => return Ok(()),
+            Ok(works) => self.refresh_library_works(&works).await.map(|_| ()),
+            Err(err) => Err(err),
+        };
+        let Err(err) = refreshed else {
+            return Ok(());
+        };
+        tracing::warn!(
+            error = %err,
+            "library rows of newly covered titles not refreshed; rebuilding the library index"
+        );
+        self.drop_library_index_build().await.map_err(|_| err)
     }
 
     /// Sends one chunk of catalog writes as one atomic host batch.

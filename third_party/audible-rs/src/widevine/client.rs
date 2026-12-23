@@ -18,9 +18,9 @@ use cmac::Cmac;
 use hmac::{Hmac, Mac as _};
 use prost::Message as _;
 use rsa::pkcs1::DecodeRsaPrivateKey as _;
-use rsa::pss::BlindedSigningKey;
+use rsa::pss::SigningKey;
 use rsa::signature::{RandomizedSigner as _, SignatureEncoding as _};
-use rsa::{Oaep, RsaPrivateKey};
+use rsa::{Oaep, PrivateKey};
 use sha1::Sha1;
 use sha2::Sha256;
 use zeroize::Zeroizing;
@@ -77,7 +77,7 @@ pub struct Challenge {
 
 /// A Widevine CDM instance bound to one device.
 pub struct Cdm {
-    private_key: RsaPrivateKey,
+    private_key: PrivateKey,
     /// Serialized `ClientIdentification` (opaque; embedded into the request).
     client_id: Vec<u8>,
 }
@@ -85,7 +85,7 @@ pub struct Cdm {
 impl Cdm {
     /// Builds a CDM from a parsed device blob.
     pub fn from_device(device: &Device) -> Result<Self, ClientError> {
-        let private_key = RsaPrivateKey::from_pkcs1_der(device.private_key_der())
+        let private_key = PrivateKey::from_pkcs1_der(device.private_key_der())
             .map_err(|_| ClientError::PrivateKey)?;
         Ok(Self {
             private_key,
@@ -129,11 +129,11 @@ impl Cdm {
         let request = request.encode_to_vec();
 
         // RSA-PSS over SHA-1 (salt length = digest length, matching the app).
-        // `pss::SigningKey` uses the RNG for the salt but passes `blind = false`
-        // into the private operation (rsa 0.9.10). `BlindedSigningKey` keeps
-        // the same EMSA-PSS encoding and sets that flag. Not a patched `rsa`.
-        let signing_key = BlindedSigningKey::<Sha1>::new(self.private_key.clone());
-        let signature = signing_key.sign_with_rng(&mut OsRng, &request).to_vec();
+        // rsa 0.10 uses the RNG for the salt and to blind the private operation.
+        let signing_key = SigningKey::<Sha1>::new(self.private_key.clone());
+        let signature = signing_key
+            .sign_with_rng(&mut rand::rng(), &request)
+            .to_vec();
 
         let signed = proto::SignedMessage {
             r#type: Some(proto::signed_message::MessageType::LicenseRequest as i32),
@@ -159,15 +159,12 @@ impl Cdm {
         }
 
         // Unwrap the AES session key with the device RSA key (OAEP/SHA-1).
-        // `RsaPrivateKey::decrypt` runs the private-key modexp unblinded
-        // (RUSTSEC-2023-0071 / RustCrypto RSA#702). Blinding does not change
-        // OAEP/SHA-1 semantics. This is not a patched `rsa` release — see
-        // osv-scanner.toml.
+        // rsa 0.10 runs the private operation in constant time and blinds it.
         let session_key = Zeroizing::new(
             self.private_key
                 .decrypt_blinded(
-                    &mut OsRng,
-                    Oaep::new::<Sha1>(),
+                    &mut rand::rng(),
+                    Oaep::<Sha1>::new(),
                     signed.session_key.as_deref().unwrap_or_default(),
                 )
                 .map_err(|_| ClientError::SessionKey)?,
@@ -242,14 +239,13 @@ mod tests {
     use super::*;
     use crate::widevine::device::Device;
     use cbc::cipher::BlockEncryptMut as _;
-    use rsa::RsaPublicKey;
+    use rsa::PublicKey;
     use rsa::pkcs1::EncodeRsaPrivateKey as _;
 
     type Aes128CbcEnc = cbc::Encryptor<Aes128>;
 
-    fn test_cdm() -> (Cdm, RsaPrivateKey) {
-        let mut rng = OsRng;
-        let private_key = RsaPrivateKey::new(&mut rng, 1024).expect("test RSA keygen");
+    fn test_cdm() -> (Cdm, PrivateKey) {
+        let private_key = PrivateKey::new(&mut rand::rng(), 2048).expect("test RSA keygen");
         let der = private_key.to_pkcs1_der().expect("pkcs1 der");
         let client_id = proto::ClientIdentification::default().encode_to_vec();
         let mut blob = Vec::new();
@@ -296,9 +292,9 @@ mod tests {
 
         let mut session_key = [0u8; 16];
         OsRng.fill_bytes(&mut session_key);
-        let public = RsaPublicKey::from(&private_key);
+        let public = PublicKey::from(&private_key);
         let wrapped = public
-            .encrypt(&mut OsRng, Oaep::new::<Sha1>(), &session_key)
+            .encrypt(&mut rand::rng(), Oaep::<Sha1>::new(), &session_key)
             .expect("oaep wrap");
 
         let (enc_context, mac_context) = derive_context(&request);
@@ -363,7 +359,7 @@ mod tests {
         let msg = signed.msg.expect("request bytes");
         let raw = signed.signature.expect("pss signature");
         let signature = Signature::try_from(raw.as_slice()).expect("signature length");
-        let verifying = VerifyingKey::<Sha1>::new(RsaPublicKey::from(private_key));
+        let verifying = VerifyingKey::<Sha1>::new(PublicKey::from(private_key));
         verifying
             .verify(&msg, &signature)
             .expect("RSA-PSS/SHA-1 challenge signature verifies");

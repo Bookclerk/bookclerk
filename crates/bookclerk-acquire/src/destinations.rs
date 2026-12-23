@@ -22,6 +22,24 @@ pub struct AcquireDestination {
     pub filter: DestinationFilter,
 }
 
+/// Whether an acquire may ask the title's store for what its stored copies
+/// lack.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StoreAccess {
+    /// The store answers this run: what no stored copy has is fetched.
+    #[default]
+    Open,
+    /// This run never asks the store, though a later one may. A destination
+    /// that lacks the title is filled from a stored copy with the record and
+    /// cover that copy has. One owed a copy that only a fresh store
+    /// delivery can make right (the safety-net `original`) waits for a run
+    /// that can fetch.
+    NotThisRun,
+    /// The store no longer gives the account the title, so no run can ask.
+    /// Whatever a stored copy has is all there will be.
+    Ended,
+}
+
 /// Ordered set of acquire destinations built from the deployed destination plugins.
 pub struct AcquireDestinations {
     /// Configured acquire destinations in evaluation order.
@@ -31,6 +49,8 @@ pub struct AcquireDestinations {
     pub primary: DestinationId,
     /// Whether multiple destinations are enabled for this run.
     pub multi_destination: MultiDestinationMode,
+    /// Whether the title's store can be asked in this run.
+    pub store: StoreAccess,
 }
 
 impl AcquireDestinations {
@@ -110,6 +130,7 @@ impl AcquireDestinations {
             items,
             primary,
             multi_destination: self.multi_destination,
+            store: self.store,
         })
     }
 
@@ -201,6 +222,7 @@ impl AcquireDestinations {
                 items,
                 primary,
                 multi_destination: self.multi_destination,
+                store: self.store,
             },
             unreachable,
         ))
@@ -297,6 +319,7 @@ impl AcquireDestinations {
             items,
             primary,
             multi_destination: self.multi_destination,
+            store: self.store,
         })
     }
 
@@ -394,6 +417,7 @@ mod tests {
             ],
             primary: DestinationId::new("books").unwrap(),
             multi_destination: MultiDestinationMode::SyncMissing,
+            store: StoreAccess::Open,
         };
         let placed = all.for_book(&podcast()).unwrap();
         let ids: Vec<&str> = placed.items.iter().map(|dest| dest.id.as_str()).collect();
@@ -425,6 +449,7 @@ mod tests {
             )],
             primary: DestinationId::new("books").unwrap(),
             multi_destination: MultiDestinationMode::RefetchAll,
+            store: StoreAccess::Open,
         };
         let err = all.for_book(&podcast()).err().unwrap();
         assert!(matches!(err, AcquireError::NoDestinationAccepts));
@@ -441,6 +466,7 @@ mod tests {
             ],
             primary: DestinationId::new("local").unwrap(),
             multi_destination: MultiDestinationMode::SyncMissing,
+            store: StoreAccess::Open,
         };
         let (reachable, unreachable) = all.reachable().await.unwrap();
         assert_eq!(reachable.len(), 2);
@@ -475,6 +501,7 @@ mod tests {
             ],
             primary: DestinationId::new("books").unwrap(),
             multi_destination: MultiDestinationMode::RefetchAll,
+            store: StoreAccess::Open,
         };
         let fresh = BTreeMap::from([("pods".to_string(), kind("book", FilterEffect::Include))]);
         all.set_filters(&fresh);

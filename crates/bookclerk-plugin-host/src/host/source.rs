@@ -76,16 +76,23 @@ struct FetchStop {
     cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// The guest's scratch directory (its `TMPDIR`).
     dir: PathBuf,
+    /// Whether the guest's other calls run while this fetch does (it is a
+    /// storage destination too), so files in `dir` may be theirs. A stopped
+    /// fetch then removes nothing; removing the download's files is left to
+    /// the guest.
+    shared: bool,
     /// What bounds the bytes the fetch adds to `dir`, when bounded.
     budget: Option<Arc<dyn bookclerk_source::ScratchBudget>>,
 }
 
 impl FetchStop {
-    /// The stop for one fetch with `opts`, measuring `dir`.
-    fn new(opts: &FetchOptions, dir: PathBuf) -> Self {
+    /// The stop for one fetch with `opts`, measuring `dir`, which the
+    /// guest's other calls may write to meanwhile when `shared`.
+    fn new(opts: &FetchOptions, dir: PathBuf, shared: bool) -> Self {
         Self {
             cancel: opts.cancel.clone(),
             dir,
+            shared,
             budget: opts.budget.clone(),
         }
     }
@@ -97,7 +104,11 @@ impl FetchStop {
             // A scratch that cannot be listed whole is left as it is:
             // anything the listing missed would look like this fetch's and
             // be removed.
-            earlier: dir_paths(&self.dir).await.ok(),
+            earlier: if self.shared {
+                None
+            } else {
+                dir_paths(&self.dir).await.ok()
+            },
             start: match self.budget {
                 Some(_) => dir_bytes(&self.dir).await,
                 None => 0,
@@ -130,7 +141,8 @@ impl FetchStop {
     /// folder, at any depth, that was not there when the call started), so
     /// a stopped download leaves nothing behind; what an earlier fetch left
     /// stays, since its acquire may still be reading it. When `dir` could
-    /// not be listed whole as the call started, nothing is removed.
+    /// not be listed whole as the call started, or the guest's other calls
+    /// run meanwhile ([`Self::shared`]), nothing is removed.
     async fn race<T, E: From<bookclerk_plugin_sdk::PluginError>>(
         self,
         fetch: impl std::future::Future<Output = std::result::Result<T, E>>,
@@ -153,10 +165,11 @@ impl FetchStop {
 
     /// Waits until the fetch must stop.
     ///
-    /// Calls on one plugin session run one at a time, so what `dir`
-    /// gains while this call runs is this fetch's own: the budget counts
-    /// growth from `start`, the size `dir` had when the call started, and
-    /// leaves out files an earlier fetch left there.
+    /// The budget counts growth from `start`, the size `dir` had when the
+    /// call started, and leaves out files an earlier fetch left there.
+    /// Calls on one plugin session run one at a time, so what `dir` gains
+    /// is this fetch's own, unless the guest is a storage destination too
+    /// ([`Self::shared`]): then what its other calls add counts as well.
     ///
     /// # Returns
     ///
@@ -390,6 +403,12 @@ pub struct ExternalSource {
     /// The storefront declares `credentials = "single_keeper"` (or leaves
     /// the key out): one instance keeps each account's login fresh.
     single_keeper: bool,
+    /// The plugin is a storage destination too, served by this same
+    /// session: a title's download must not hold the session's queue.
+    serves_storage: bool,
+    /// Held by a running title fetch, so fetches of this source run one at
+    /// a time even when they do not hold the session's queue.
+    fetching: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// Receives the credentials a guest refreshed while it used credentials an
@@ -763,6 +782,8 @@ impl ExternalSource {
             handed: None,
             refresh_sink: None,
             single_keeper: plugin.manifest.credential_sharing() == CredentialSharing::SingleKeeper,
+            serves_storage: plugin.manifest.has_entrypoint(crate::Entrypoint::Storage),
+            fetching: Arc::default(),
         })
     }
 
@@ -1870,7 +1891,11 @@ impl ContentSource for ExternalSource {
     ) -> bookclerk_source::Result<SourceFetch> {
         let credentials = self.account_credential_bytes(scope, account_id).await?;
         let sent = credentials.clone().unwrap_or_default();
-        let stop = FetchStop::new(opts, self.session.scratch_dir().to_path_buf());
+        let stop = FetchStop::new(
+            opts,
+            self.session.scratch_dir().to_path_buf(),
+            self.serves_storage,
+        );
         let drain = FetchDrain::new(opts);
         let media = self.session.describe_snapshot().media.clone();
         let mut params = FetchTitleParams {
@@ -1886,10 +1911,12 @@ impl ContentSource for ExternalSource {
         // The store's "slow down" reaches the acquire as `RateLimited`, so
         // the host pauses automatic downloads on the account instead of
         // retrying into the throttle (`bookclerk_library::pacing`).
-        // The call and the drain both run on the vat thread, one session
-        // call at a time: the next attempt at this title cannot read the
-        // resume folder while an earlier drain still writes it, and a stop
-        // drops the guest's request and the body being pulled together.
+        // The call and the drain both run on the vat thread, one fetch at a
+        // time: the next attempt at this title cannot read the resume folder
+        // while an earlier drain still writes it, and a stop drops the
+        // guest's request and the body being pulled together. The fetch
+        // holds the session's queue, except when the same guest is a storage
+        // destination: reads and writes there must not wait for a download.
         // The call, the drain and keeping the refreshed credentials run in
         // a task of their own: an acquire that stops waiting (its quota
         // watchdog drops this future) does not drop the task, so a token
@@ -1900,41 +1927,47 @@ impl ContentSource for ExternalSource {
         let plugin = self.id().to_string();
         let store = self.plugin_key().to_string();
         let keep_account = account_id.to_string();
+        let beside_queue = self.serves_storage;
+        let fetching = Arc::clone(&self.fetching);
         let task = bookclerk_config::task::spawn(async move {
-            let fetched = session
-                .storefront(move |src| async move {
-                    params.resume = drain.prepare().map_err(|err| {
-                        bookclerk_plugin_sdk::PluginError::internal(format!(
-                            "fetch folder cannot be prepared: {err}"
-                        ))
-                    })?;
-                    let resume = params.resume.clone();
-                    // The guest's call is raced alone, against the cancel and
-                    // the budget on its own scratch. The drain is raced
-                    // separately, after the refreshed credentials are out of the
-                    // reply, so a cancel during the drain cannot lose a token
-                    // the store rotated during the fetch.
-                    // The download is timed from here, on the session's
-                    // turn, to the last file's last byte.
-                    let asked = stop.clone().race(src.fetch_title(params));
-                    let (mut plain, download) = StoreDownload::begin(&store).ask(asked).await?;
-                    let refreshed = plain.refreshed_credentials.take();
-                    let outcome = match stop
-                        .race_cancel(async {
-                            Ok::<_, bookclerk_plugin_sdk::PluginError>(
-                                drain_reply(&drain, plain, &resume, &media, download).await,
-                            )
-                        })
-                        .await
-                    {
-                        Ok(outcome) => outcome,
-                        Err(cancelled) => Err(DrainError::Source(
-                            bookclerk_source::SourceError::api(cancelled.to_string()),
-                        )),
-                    };
-                    Ok(Fetched { refreshed, outcome })
-                })
-                .await;
+            let _one_fetch = fetching.lock_owned().await;
+            let fetch = move |src: Box<dyn bookclerk_plugin_sdk::ContentSource>| async move {
+                params.resume = drain.prepare().map_err(|err| {
+                    bookclerk_plugin_sdk::PluginError::internal(format!(
+                        "fetch folder cannot be prepared: {err}"
+                    ))
+                })?;
+                let resume = params.resume.clone();
+                // The guest's call is raced alone, against the cancel and
+                // the budget on its own scratch. The drain is raced
+                // separately, after the refreshed credentials are out of the
+                // reply, so a cancel during the drain cannot lose a token
+                // the store rotated during the fetch.
+                // The download is timed from here, once the call is this
+                // fetch's to make, to the last file's last byte.
+                let asked = stop.clone().race(src.fetch_title(params));
+                let (mut plain, download) = StoreDownload::begin(&store).ask(asked).await?;
+                let refreshed = plain.refreshed_credentials.take();
+                let outcome = match stop
+                    .race_cancel(async {
+                        Ok::<_, bookclerk_plugin_sdk::PluginError>(
+                            drain_reply(&drain, plain, &resume, &media, download).await,
+                        )
+                    })
+                    .await
+                {
+                    Ok(outcome) => outcome,
+                    Err(cancelled) => Err(DrainError::Source(bookclerk_source::SourceError::api(
+                        cancelled.to_string(),
+                    ))),
+                };
+                Ok(Fetched { refreshed, outcome })
+            };
+            let fetched = if beside_queue {
+                session.storefront_detached(fetch).await
+            } else {
+                session.storefront(fetch).await
+            };
             if let Ok(Fetched {
                 refreshed: Some(refreshed),
                 ..
@@ -3610,7 +3643,7 @@ mod tests {
         }
 
         let stop = start(
-            FetchStop::new(&opts(Some(16)), dir.path().to_path_buf()),
+            FetchStop::new(&opts(Some(16)), dir.path().to_path_buf(), false),
             None,
         )
         .await;
@@ -3631,7 +3664,7 @@ mod tests {
 
         let late = dir.path().join("late.bin");
         let stop = start(
-            FetchStop::new(&opts(None), dir.path().to_path_buf()),
+            FetchStop::new(&opts(None), dir.path().to_path_buf(), false),
             Some(late.clone()),
         )
         .await;
@@ -3658,13 +3691,23 @@ mod tests {
         // A scratch that could not be listed when the call started is left
         // as it is.
         let missing = dir.path().join("missing");
-        let stop = start(FetchStop::new(&opts(None), missing.clone()), None).await;
+        let stop = start(FetchStop::new(&opts(None), missing.clone(), false), None).await;
         tokio::time::sleep(FETCH_STOP_POLL * 3).await;
         std::fs::create_dir(&missing).unwrap();
         std::fs::write(missing.join("unknown.bin"), [0u8; 4]).unwrap();
         let cancelled = stop.await.unwrap().unwrap_err();
         assert_eq!(cancelled.code, PluginErrorCode::Cancelled, "{cancelled}");
         assert!(missing.join("unknown.bin").exists());
+
+        // So is one the guest's storage calls write to meanwhile.
+        cancel.store(false, Ordering::SeqCst);
+        let shared = FetchStop::new(&opts(None), dir.path().to_path_buf(), true);
+        let stop = start(shared, None).await;
+        std::fs::write(dir.path().join("upload.bin"), [0u8; 4]).unwrap();
+        cancel.store(true, Ordering::SeqCst);
+        let cancelled = stop.await.unwrap().unwrap_err();
+        assert_eq!(cancelled.code, PluginErrorCode::Cancelled, "{cancelled}");
+        assert!(dir.path().join("upload.bin").exists());
     }
 
     /// A cancelled acquire stops a drain: the work is dropped before the
@@ -3695,7 +3738,7 @@ mod tests {
             }
         }
 
-        let done = FetchStop::new(&opts, PathBuf::from("/unused"))
+        let done = FetchStop::new(&opts, PathBuf::from("/unused"), false)
             .race_cancel(async { Answer::Ok(7) })
             .await
             .unwrap();
@@ -3704,7 +3747,7 @@ mod tests {
         let dropped = Arc::new(AtomicBool::new(false));
         let guard = Dropped(Arc::clone(&dropped));
         let stop = bookclerk_config::task::spawn(async move {
-            FetchStop::new(&opts, PathBuf::from("/unused"))
+            FetchStop::new(&opts, PathBuf::from("/unused"), false)
                 .race_cancel(async move {
                     let _guard = guard;
                     std::future::pending::<Answer>().await

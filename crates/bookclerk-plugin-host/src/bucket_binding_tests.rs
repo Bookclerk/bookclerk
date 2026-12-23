@@ -12,8 +12,8 @@ use bookclerk_plugin_manifest::PluginManifest;
 use bookclerk_storage::{LocalFsBackend, StorageBackend};
 use tokio::io::AsyncReadExt;
 
-use super::{BucketBackends, BucketDestination, HostBuckets};
-use crate::consent::BucketTarget;
+use super::{bucket_cycle, BucketBackends, BucketDestination, BucketInstance, HostBuckets};
+use crate::consent::{bucket_grant, BucketTarget, PluginGrant, PluginGrantStore};
 
 /// The destination id every test maps its bucket to.
 const DEST: &str = "6f1c2c43-6e43-4a43-9a43-4b1c2c436e43";
@@ -453,4 +453,136 @@ fn a_changed_mapping_changes_the_grant_and_drops_with_its_binding() {
     assert!(crate::consent::effective_grant(&stored, &newer)
         .bucket_targets
         .is_empty());
+}
+
+/// A grant for `plugin` that approves each binding and maps it to an instance.
+fn mapped_grant(plugin: &str, targets: &[(&str, &str)]) -> PluginGrant {
+    let manifest = PluginManifest::parse(
+        r#"
+api_version = 3
+id = "cycle"
+version = "0.1.0"
+runtime = "native"
+command = "./guest"
+entrypoints = ["storage"]
+
+[capabilities.network]
+mode = "deny"
+"#,
+    )
+    .expect("manifest");
+    let mut grant = crate::consent::consent_request_alias(&manifest);
+    grant.plugin_key = plugin.into();
+    for (binding, destination) in targets {
+        grant.bindings.insert(bucket_grant(binding));
+        grant.bucket_targets.insert(
+            (*binding).to_string(),
+            BucketTarget {
+                destination: (*destination).to_string(),
+                prefix: "store/".into(),
+            },
+        );
+    }
+    grant
+}
+
+/// Instances from `(id, plugin key)` pairs.
+fn instances(rows: &[(&str, &str)]) -> Vec<BucketInstance> {
+    rows.iter()
+        .map(|(id, plugin_key)| BucketInstance {
+            id: (*id).to_string(),
+            plugin_key: (*plugin_key).to_string(),
+            declared: None,
+        })
+        .collect()
+}
+
+#[test]
+fn buckets_that_lead_back_to_the_plugin_are_a_cycle() {
+    let rows = instances(&[("a1", "a"), ("b1", "b"), ("c1", "c"), ("d1", "d")]);
+    let grants = PluginGrantStore {
+        grants: vec![
+            mapped_grant("b", &[("FILES", "c1")]),
+            mapped_grant("c", &[("FILES", "a1")]),
+        ],
+    };
+    assert_eq!(
+        bucket_cycle(&grants, &mapped_grant("a", &[("FILES", "b1")]), &rows),
+        Some(vec!["a1".into(), "b1".into(), "c1".into()])
+    );
+    // The shortest loop is named when there are two.
+    assert_eq!(
+        bucket_cycle(
+            &grants,
+            &mapped_grant("a", &[("FILES", "b1"), ("MORE", "c1")]),
+            &rows
+        ),
+        Some(vec!["a1".into(), "c1".into()])
+    );
+    // An independent destination, an unknown one and the plugin's own
+    // instance are not loops.
+    for destination in ["d1", "gone", "a1"] {
+        assert_eq!(
+            bucket_cycle(
+                &grants,
+                &mapped_grant("a", &[("FILES", destination)]),
+                &rows
+            ),
+            None,
+            "{destination}"
+        );
+    }
+}
+
+#[test]
+fn a_bucket_cycle_counts_only_approved_bindings_and_the_new_grant() {
+    let rows = instances(&[("a1", "a"), ("b1", "b"), ("c1", "c")]);
+    let approved = mapped_grant("a", &[("FILES", "b1")]);
+    let mut unapproved = mapped_grant("b", &[("FILES", "a1")]);
+    unapproved.bindings.clear();
+    let mut grants = PluginGrantStore {
+        grants: vec![unapproved],
+    };
+    assert_eq!(bucket_cycle(&grants, &approved, &rows), None);
+
+    // The stored grant the approval replaces no longer counts, so a loop
+    // can be taken apart.
+    grants.grants = vec![
+        mapped_grant("a", &[("FILES", "b1")]),
+        mapped_grant("b", &[("FILES", "a1")]),
+    ];
+    assert_eq!(bucket_cycle(&grants, &mapped_grant("a", &[]), &rows), None);
+    // Nor does a binding the installed version of a plugin on the way no
+    // longer declares, though its stored grant still maps it.
+    let mut upgraded = rows.clone();
+    upgraded[1].declared = Some(["OTHER".to_string()].into());
+    assert_eq!(bucket_cycle(&grants, &approved, &upgraded), None);
+    upgraded[1].declared = Some(["FILES".to_string()].into());
+    assert!(bucket_cycle(&grants, &approved, &upgraded).is_some());
+    // A loop between other plugins does not block this one, even when its
+    // bucket leads into that loop.
+    assert_eq!(
+        bucket_cycle(&grants, &mapped_grant("c", &[("FILES", "a1")]), &rows),
+        None
+    );
+}
+
+#[test]
+fn two_instances_of_one_plugin_can_form_a_bucket_cycle() {
+    let rows = instances(&[("a1", "a"), ("a2", "a")]);
+    let grants = PluginGrantStore::default();
+    // One bucket on one of them: the other instance leads there, and the
+    // instance itself leaves the binding out.
+    assert_eq!(
+        bucket_cycle(&grants, &mapped_grant("a", &[("FILES", "a1")]), &rows),
+        None
+    );
+    assert_eq!(
+        bucket_cycle(
+            &grants,
+            &mapped_grant("a", &[("FILES", "a1"), ("MORE", "a2")]),
+            &rows
+        ),
+        Some(vec!["a1".into(), "a2".into()])
+    );
 }

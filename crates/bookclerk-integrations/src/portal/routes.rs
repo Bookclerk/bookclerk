@@ -58,10 +58,26 @@ pub struct PortalState {
     pub image_src: ImageSrc,
     /// Browser sign-ins served on the library's origin, by token.
     pub sign_ins: SignInRoutes,
+    /// Runs when a store sign-in ends, connected or not; the daemon tells
+    /// the open pages and scans a connected account.
+    pub on_sign_in_end: SignInEndHook,
 }
 
 /// See [`PortalState::image_src`].
 pub type ImageSrc = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+/// A store account a sign-in connected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectedAccount {
+    /// The storefront's PluginKey.
+    pub plugin_key: String,
+    /// The store account id, unique within the storefront.
+    pub account_id: String,
+}
+
+/// See [`PortalState::on_sign_in_end`]. The account is `None` when a
+/// browser sign-in failed, ran out of time or was not allowed to connect.
+pub type SignInEndHook = Arc<dyn Fn(Option<ConnectedAccount>) + Send + Sync>;
 
 impl PortalState {
     /// Clones the current library store so a handler can drop the state lock.
@@ -658,8 +674,13 @@ async fn source_password_login(
         &plugin_key,
         &account.account_id,
         source_id,
+        account.scan_enabled,
     )
     .await?;
+    (state.on_sign_in_end)(Some(ConnectedAccount {
+        plugin_key: plugin_key.clone(),
+        account_id: account.account_id.clone(),
+    }));
     Ok(Json(SourceConnected {
         ok: true,
         account_id: account.account_id,
@@ -669,6 +690,9 @@ async fn source_password_login(
 }
 
 /// Starts interactive OAuth for an OAuth storefront and returns the browser login URL.
+///
+/// Once the person finishes in the browser, the account is linked to them
+/// and a scan of it is queued.
 #[utoipa::path(
     operation_id = "portal_source_oauth_start",
     post,
@@ -795,8 +819,6 @@ async fn start_source_oauth_session(
     use tokio::sync::mpsc;
 
     let library = state.library_snapshot().await;
-    let source_id = source.id().to_string();
-    let plugin_key = source.plugin_key().to_string();
     let origin = state
         .config
         .read()
@@ -806,33 +828,28 @@ async fn start_source_oauth_session(
         .map(|origin| origin.trim_end_matches('/').to_string());
     let (token, route) = state.sign_ins.open(
         Arc::clone(&source),
+        identity_id,
         std::time::Duration::from_secs(SIGN_IN_TIMEOUT_SECS),
         origin,
     );
     let sign_ins = state.sign_ins.clone();
+    let progress_routes = sign_ins.clone();
+    let progress_token = token.clone();
     let (url_tx, mut url_rx) = mpsc::channel::<String>(1);
 
+    let on_end = Arc::clone(&state.on_sign_in_end);
     bookclerk_config::task::spawn(async move {
-        let scope = bookclerk_source::source_scope(&library, source.as_ref());
-        let known = match known_account_ids(&scope).await {
-            Ok(known) => known,
-            Err(err) => {
-                warn!(error = %err.message, source = %source_id, "portal OAuth login could not read the accounts");
-                sign_ins.close(&token);
-                return;
-            }
-        };
-        let opts = LoginOptions {
-            force: true,
-            sign_in: Some(route),
-            timeout_secs: Some(SIGN_IN_TIMEOUT_SECS),
-            ..Default::default()
-        };
-        let url_tx2 = url_tx.clone();
-        let progress_routes = sign_ins.clone();
-        let progress_token = token.clone();
-        let result = source
-            .login_with_oauth_progress(&scope, opts, &move |progress| {
+        let connected = run_browser_sign_in(
+            &library,
+            source.as_ref(),
+            identity_id,
+            LoginOptions {
+                force: true,
+                sign_in: Some(route),
+                timeout_secs: Some(SIGN_IN_TIMEOUT_SECS),
+                ..Default::default()
+            },
+            &move |progress| {
                 if let OAuthProgress::LoginUrl {
                     url, session_id, ..
                 } = &progress
@@ -842,50 +859,15 @@ async fn start_source_oauth_session(
                     if let Some(session_id) = session_id {
                         progress_routes.bind(&progress_token, session_id.clone());
                     }
-                    let _ = url_tx2.try_send(url.clone());
+                    let _ = url_tx.try_send(url.clone());
                 }
-            })
-            .await;
+            },
+        )
+        .await;
+        // Closed once the account is linked, not before: a page that sees
+        // the sign-in gone then finds the connection.
         sign_ins.close(&token);
-        match result {
-            Ok(account) => {
-                // The operator may have stopped this member while the
-                // browser sign-in ran.
-                let allowed =
-                    bookclerk_control_plane::identity_may_connect_accounts(&library, identity_id)
-                        .await
-                        .unwrap_or(false);
-                if !allowed {
-                    warn!(
-                        source = %source_id,
-                        "portal OAuth login finished after connecting was turned off; not linked"
-                    );
-                    undo_refused_login(&library, &plugin_key, &account.account_id, &known).await;
-                    return;
-                }
-                match link_after_login(
-                    &library,
-                    identity_id,
-                    &plugin_key,
-                    &account.account_id,
-                    &source_id,
-                )
-                .await
-                {
-                    Ok(()) => info!(
-                        account = %account.account_id,
-                        source = %source_id,
-                        "portal OAuth login completed"
-                    ),
-                    Err(err) => warn!(
-                        error = %err.message,
-                        source = %source_id,
-                        "portal OAuth login finished but the account was not linked"
-                    ),
-                }
-            }
-            Err(err) => warn!(%err, source = %source_id, "portal OAuth login failed"),
-        }
+        on_end(connected);
     });
 
     let url = tokio::time::timeout(std::time::Duration::from_secs(5), url_rx.recv())
@@ -895,7 +877,97 @@ async fn start_source_oauth_session(
     Ok(url)
 }
 
+/// Runs one browser sign-in to its end and links the account it signed in
+/// to. A failure is logged: the store's own page already told the person.
+///
+/// # Arguments
+///
+/// * `library` - The library.
+/// * `source` - The storefront signing in.
+/// * `identity_id` - The portal identity the sign-in runs for.
+/// * `opts` - The login options, with the route its pages are served on.
+/// * `on_progress` - Receives the login URL once the store has one.
+///
+/// # Returns
+///
+/// The account connected, or `None` when none was.
+async fn run_browser_sign_in(
+    library: &LibraryStore,
+    source: &dyn ContentSource,
+    identity_id: i64,
+    opts: LoginOptions,
+    on_progress: &(dyn Fn(bookclerk_source::OAuthProgress) + Send + Sync),
+) -> Option<ConnectedAccount> {
+    let source_id = source.id();
+    let plugin_key = source.plugin_key();
+    let scope = bookclerk_source::source_scope(library, source);
+    let known = match known_account_ids(&scope).await {
+        Ok(known) => known,
+        Err(err) => {
+            warn!(error = %err.message, source = %source_id, "portal OAuth login could not read the accounts");
+            return None;
+        }
+    };
+    let account = match source
+        .login_with_oauth_progress(&scope, opts, on_progress)
+        .await
+    {
+        Ok(account) => account,
+        Err(err) => {
+            warn!(%err, source = %source_id, "portal OAuth login failed");
+            return None;
+        }
+    };
+    // The operator may have stopped this member while the browser sign-in
+    // ran.
+    let allowed = bookclerk_control_plane::identity_may_connect_accounts(library, identity_id)
+        .await
+        .unwrap_or(false);
+    if !allowed {
+        warn!(
+            source = %source_id,
+            "portal OAuth login finished after connecting was turned off; not linked"
+        );
+        undo_refused_login(library, plugin_key, &account.account_id, &known).await;
+        return None;
+    }
+    match link_after_login(
+        library,
+        identity_id,
+        plugin_key,
+        &account.account_id,
+        source_id,
+        account.scan_enabled,
+    )
+    .await
+    {
+        Ok(()) => {
+            info!(
+                account = %account.account_id,
+                source = %source_id,
+                "portal OAuth login completed"
+            );
+            Some(ConnectedAccount {
+                plugin_key: plugin_key.to_string(),
+                account_id: account.account_id,
+            })
+        }
+        Err(err) => {
+            warn!(
+                error = %err.message,
+                source = %source_id,
+                "portal OAuth login finished but the account was not linked"
+            );
+            None
+        }
+    }
+}
+
 /// Lists store accounts linked to the signed-in identity, including disabled sources.
+///
+/// `signing_in` names the stores the caller has a browser sign-in open for on
+/// this host. A store leaves it once that sign-in ends, and a connected
+/// account is listed by then.
 #[utoipa::path(
     operation_id = "portal_connections",
     get,
@@ -916,6 +988,9 @@ async fn connections(
 ) -> Result<Json<ConnectionsResponse>, PortalError> {
     let identity = require_identity(&state, &headers).await?;
     let library = state.library_snapshot().await;
+    // Before the links: a sign-in that ends in between is still listed as
+    // open, and the next read finds its account.
+    let signing_in = state.sign_ins.signing_in(identity.id);
     let links = library.list_account_links(identity.id).await?;
     let mut connections = Vec::new();
     for link in links {
@@ -975,7 +1050,10 @@ async fn connections(
             personal_sync,
         });
     }
-    Ok(Json(ConnectionsResponse { connections }))
+    Ok(Json(ConnectionsResponse {
+        connections,
+        signing_in,
+    }))
 }
 
 /// The patron's own state that syncs with one store account, for the
@@ -1366,6 +1444,11 @@ enum PaceModeSchema {
 struct ConnectionsResponse {
     /// Linked store accounts the SPA may show or revoke.
     connections: Vec<ConnectionInfo>,
+    /// Ids of the stores the caller has a browser sign-in open for on this
+    /// host, in order. A sign-in ends when it connects an account, fails or
+    /// runs out of time (five minutes).
+    #[schema(example = json!(["audible"]))]
+    signing_in: Vec<String>,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -1526,6 +1609,7 @@ async fn link_after_login(
     plugin_key: &str,
     account_id: &str,
     source: &str,
+    scan_enabled: bool,
 ) -> Result<(), PortalError> {
     use bookclerk_control_plane::SignInLink;
     match bookclerk_control_plane::link_signed_in_account(
@@ -1534,6 +1618,7 @@ async fn link_after_login(
         plugin_key,
         account_id,
         source,
+        scan_enabled,
     )
     .await?
     {

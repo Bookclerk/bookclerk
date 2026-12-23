@@ -3626,6 +3626,14 @@ pub struct ScanBook {
     /// and acquires it only while access is `available` or unspecified.
     #[serde(default)]
     pub access: HoldingAccess,
+    /// The store's cover image of the title, an absolute `https` URL, when
+    /// known. The host keeps it on the listing and downloads it through a media
+    /// downloader only when a page shows it; a client never sees the URL. Send
+    /// an address that stays the same between scans: one that changes every
+    /// time makes the title read as changed on every delta scan.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_url: Option<String>,
 }
 
 /// One page of an account's scan pass, the result of `ContentSource.scan`.
@@ -8496,6 +8504,9 @@ pub fn write_scan_book(
     }
     b.set_entitlement(v.entitlement.into());
     b.set_access(v.access.into());
+    if let Some(value) = &v.cover_url {
+        b.set_cover_url(value);
+    }
     Ok(())
 }
 
@@ -8545,6 +8556,7 @@ pub fn read_scan_book(r: plugin_capnp::scan_book::Reader<'_>) -> capnp::Result<S
         description: opt_text(r.get_description()?)?,
         entitlement: r.get_entitlement()?.into(),
         access: r.get_access()?.into(),
+        cover_url: opt_text(r.get_cover_url()?)?,
     })
 }
 

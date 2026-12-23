@@ -35,6 +35,13 @@ pub struct Model {
     /// (normalized, `en`); `''` when the files have one stream or none was
     /// chosen.
     pub language: String,
+    /// Milliseconds of the store's timeline the copy the position was
+    /// measured on leaves out at its start (Audible's brand intro when trimming is on); `0` when none was cut,
+    /// `None` when unknown.
+    pub lead_in_cut_ms: Option<i64>,
+    /// Milliseconds it leaves out at its end; `None` exactly when
+    /// [`Self::lead_in_cut_ms`] is.
+    pub tail_cut_ms: Option<i64>,
 }
 
 /// Declared SeaORM relations (none).

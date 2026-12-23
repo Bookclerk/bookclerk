@@ -2,7 +2,8 @@
 """Bump the pinned Cloudflare workerd release (SoT: workerd-pin.json).
 
 Selects the newest GitHub release whose published_at is at least COOLDOWN_DAYS
-old (supply-chain cooldown, akin to Dependabot). Writes
+old (supply-chain cooldown, akin to Dependabot), and the Pyodide bundle that
+release loads for Python isolates (`scripts/pyodide_bundle.py`). Writes
 `crates/bookclerk-workerd/workerd-pin.json`, then regenerates `pin.rs`, the
 Rust / TypeScript / Python author-contract compatibility date (and the schema
 sentences that quote it), and SDK stub copies via `scripts/sync-workerd-pin.py`.
@@ -25,6 +26,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import ModuleType
 
 REPO = "cloudflare/workerd"
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,9 +48,10 @@ ARTIFACT_TO_PLATFORM = {
 DEFAULT_COOLDOWN_DAYS = 7
 
 
-def _load_sync():
-    path = ROOT / "scripts/sync-workerd-pin.py"
-    spec = importlib.util.spec_from_file_location("sync_workerd_pin", path)
+def _load_script(name: str, file: str) -> ModuleType:
+    """Loads ``scripts/<file>`` as the module ``name``."""
+    path = ROOT / "scripts" / file
+    spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
         raise SystemExit(f"could not load {path}")
     mod = importlib.util.module_from_spec(spec)
@@ -56,11 +59,16 @@ def _load_sync():
     return mod
 
 
-def gh_api(url: str) -> object:
+def _load_sync() -> ModuleType:
+    return _load_script("sync_workerd_pin", "sync-workerd-pin.py")
+
+
+def _gh_get(url: str, accept: str, limit: int = -1) -> bytes:
+    """Reads at most ``limit`` bytes (all when negative) of a GitHub API answer."""
     req = urllib.request.Request(
         url,
         headers={
-            "Accept": "application/vnd.github+json",
+            "Accept": accept,
             "User-Agent": "bookclerk-bump-workerd-pin",
             "X-GitHub-Api-Version": "2022-11-28",
         },
@@ -69,7 +77,32 @@ def gh_api(url: str) -> object:
     if token:
         req.add_header("Authorization", f"Bearer {token}")
     with urllib.request.urlopen(req, timeout=60) as resp:
-        return json.load(resp)
+        return resp.read(limit)
+
+
+def gh_api(url: str) -> object:
+    return json.loads(_gh_get(url, "application/vnd.github+json"))
+
+
+def release_pyodide_bundle(tag: str, current: dict[str, str]) -> dict[str, str]:
+    """The Pyodide bundle workerd ``tag`` loads in place of ``current``.
+
+    Raises ``SystemExit`` when the release's source does not name it; the
+    manual steps are in docs/contributing/packaging.md#the-pyodide-bundle.
+    """
+    bundles = _load_script("pyodide_bundle", "pyodide_bundle.py")
+    raw = _gh_get(
+        f"https://api.github.com/repos/{REPO}/contents/{bundles.METADATA_PATH}?ref={tag}",
+        "application/vnd.github.raw+json",
+        bundles.MAX_METADATA_BYTES + 1,
+    )
+    try:
+        return bundles.pyodide_bundle(raw, current["file"])
+    except bundles.PyodideBundleError as err:
+        raise SystemExit(
+            f"workerd {tag} {bundles.METADATA_PATH}: {err}; pin the bundle by hand "
+            "(docs/contributing/packaging.md#the-pyodide-bundle)"
+        ) from err
 
 
 def parse_tag_date(tag: str) -> str | None:
@@ -136,13 +169,7 @@ def pick_release(cooldown_days: int) -> dict | None:
 def build_pin_data(
     tag: str, digests: dict[str, str], version_stamp: str, pyodide_bundle: dict
 ) -> dict:
-    """Pin data for ``tag``.
-
-    The Pyodide bundle carries over from the current pin: a workerd release
-    that wants another bundle fails the staged Python plugin checks, whose
-    error names the bundle URL workerd asked for (see
-    docs/contributing/packaging.md#the-pyodide-bundle).
-    """
+    """Pin data for ``tag`` and the Pyodide bundle it loads."""
     compat = parse_tag_date(tag)
     if not compat:
         raise SystemExit(f"unrecognized workerd tag shape: {tag}")
@@ -227,7 +254,13 @@ def main() -> int:
     if args.check:
         return 0
 
-    data = build_pin_data(tag, digests, version_stamp, loaded["pyodide_bundle"])
+    try:
+        bundle = release_pyodide_bundle(tag, loaded["pyodide_bundle"])
+    except urllib.error.URLError as err:
+        print(f"error: GitHub API: {err}", file=sys.stderr)
+        return 1
+    print(f"Pyodide bundle: {bundle['file']}")
+    data = build_pin_data(tag, digests, version_stamp, bundle)
     body = sync.canonical_json(data)
     PIN_JSON.write_text(body, encoding="utf-8")
     print(f"wrote {PIN_JSON.relative_to(ROOT)}")

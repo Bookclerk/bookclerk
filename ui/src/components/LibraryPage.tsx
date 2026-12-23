@@ -70,6 +70,7 @@ import {
 import { useWindowBooks } from "@/lib/useWindowBooks";
 import { canListenAs } from "@/lib/desktop";
 import { useLiveRefresh } from "@/lib/live";
+import { CoversNearScreen, watchNearScreen } from "@/lib/nearScreen";
 import { playableEdition } from "@/lib/playTarget";
 import { playWork } from "@/lib/webPlayer";
 import { cn, pageWidthClass } from "@/lib/utils";
@@ -630,24 +631,19 @@ export function LibraryPage({
   useEffect(() => {
     const el = sentinelRef.current;
     if (!el || !attachmentsReady) return;
-    const obs = new IntersectionObserver(
-      (entries) => {
-        const hit = entries.some((e) => e.isIntersecting);
-        if (!hit) return;
-        // The browser can call this between a load's answer and the render
-        // that replaces this observer. The new works' linked matches are
-        // not known yet then; the next observer asks again once they are.
-        if (checkedWorks && checkedWorks !== worksRef.current) return;
-        const moreHere = cursorRef.current !== null;
-        if (moreHere && (!moreLinked || pageOrder <= 0)) void loadWorks("append");
-        if (moreLinked && (!moreHere || pageOrder > 0)) void appendLinked();
-      },
-      { root: null, rootMargin: "200px", threshold: 0 },
-    );
-    // A new observer reports whether the sentinel is in view right away,
-    // so re-creating it after each load keeps pagination going.
-    obs.observe(el);
-    return () => obs.disconnect();
+    // A new watch reports whether the sentinel is near right away, so
+    // starting one after each load keeps pagination going. It is a screen
+    // ahead, so the next rows and their covers load before they are reached.
+    return watchNearScreen(el, 1, (near) => {
+      if (!near) return;
+      // The browser can call this between a load's answer and the render
+      // that replaces this watch. The new works' linked matches are not
+      // known yet then; the next watch asks again once they are.
+      if (checkedWorks && checkedWorks !== worksRef.current) return;
+      const moreHere = cursorRef.current !== null;
+      if (moreHere && (!moreLinked || pageOrder <= 0)) void loadWorks("append");
+      if (moreLinked && (!moreHere || pageOrder > 0)) void appendLinked();
+    });
   }, [
     works.length,
     nextCursor,
@@ -1114,11 +1110,13 @@ export function LibraryPage({
         </div>
       </header>
 
-      <div className="min-h-0 flex-1 overflow-auto">
+      <div data-page-scroll className="min-h-0 flex-1 overflow-auto">
         <main className={cn("w-full", pageWidthClass)}>
           {browse !== "titles" ? (
             <div className="bg-card shadow-[inset_0_1px_0_rgba(11,53,83,0.06)]">
-              <EntityBrowseGrid key={browse} kind={browse} reload={gridReloads} />
+              <CoversNearScreen value={true}>
+                <EntityBrowseGrid key={browse} kind={browse} reload={gridReloads} />
+              </CoversNearScreen>
             </div>
           ) : null}
           {browse !== "titles" ? null : (
@@ -1177,28 +1175,30 @@ export function LibraryPage({
                       : " Link a store under Accounts."}
                   </p>
                 ) : (
-                  items.map((item) =>
-                    item.kind === "remote" ? (
-                      <RemoteWorkRow key={`elsewhere:${item.entry.key}`} entry={item.entry} />
-                    ) : (
-                      <WorkRow
-                        key={item.work.id}
-                        work={item.work}
-                        busy={busyKey !== null}
-                        showAcquire={canAcquire}
-                        onOpen={setSelected}
-                        onPlay={canListen ? (w) => void onPlayWork(w) : undefined}
-                        onAcquire={(w) => void onAcquireWork(w)}
-                        note={
-                          item.elsewhere.length > 0 ? (
-                            <ElsewhereNote entries={item.elsewhere} />
-                          ) : undefined
-                        }
-                      />
-                    ),
-                  )
+                  <CoversNearScreen value={true}>
+                    {items.map((item) =>
+                      item.kind === "remote" ? (
+                        <RemoteWorkRow key={`elsewhere:${item.entry.key}`} entry={item.entry} />
+                      ) : (
+                        <WorkRow
+                          key={item.work.id}
+                          work={item.work}
+                          busy={busyKey !== null}
+                          showAcquire={canAcquire}
+                          onOpen={setSelected}
+                          onPlay={canListen ? (w) => void onPlayWork(w) : undefined}
+                          onAcquire={(w) => void onAcquireWork(w)}
+                          note={
+                            item.elsewhere.length > 0 ? (
+                              <ElsewhereNote entries={item.elsewhere} />
+                            ) : undefined
+                          }
+                        />
+                      ),
+                    )}
+                  </CoversNearScreen>
                 )}
-                <div ref={sentinelRef} className="h-8" aria-hidden />
+                <div ref={sentinelRef} data-load-more className="h-8" aria-hidden />
               </div>
             </>
           )}

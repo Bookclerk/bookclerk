@@ -31,14 +31,13 @@ use crate::cue::{
     apply_start_map_to_chapter_tree, chapters_from_catalog_info_for_plain_audio,
     rebase_chapter_tree_for_plain_audio, write_cue, FlatChapter,
 };
-use crate::destinations::{AcquireDestination, AcquireDestinations};
+use crate::destinations::{AcquireDestination, AcquireDestinations, StoreAccess};
 use crate::error::{AcquireError, Result};
 use crate::library_copies::{
     fetch_library_copy, from_store, CopyWants, LibraryCopyListing, LibraryCopySource, LibraryFetch,
 };
 use crate::naming::{
-    audio_basename, chapter_storage_key_with_folder, sidecar_key, storage_key_with_contexts,
-    NamingContext,
+    audio_basename, sidecar_key, storage_key_with_contexts, ChapterNaming, NamingContext,
 };
 use crate::reconcile::StorageIndex;
 use crate::record::{recording_copy_destinations, recording_destinations, AcquireRun};
@@ -742,6 +741,7 @@ fn filled_pdf_destinations(
         items,
         primary,
         multi_destination: multi_destination?,
+        store: copies.first()?.destinations.store,
     })
 }
 
@@ -950,6 +950,9 @@ async fn acquire_book_recorded(
                     missing = missing.len(),
                     "syncing existing media to missing destinations (no store fetch)"
                 );
+                // The same bytes leave out the same of the store's timeline.
+                let cut = library.file_cut(source_id.as_str(), &source_key).await?;
+                req.library_copies.stored_from().set_cut(cut);
                 let synced = sync_missing_destinations(
                     destinations,
                     &source_id,
@@ -1026,6 +1029,10 @@ async fn acquire_book_recorded(
                         holders,
                     )
                     .wanting(wants);
+                    let own = match destinations.store {
+                        StoreAccess::Open => own,
+                        StoreAccess::NotThisRun | StoreAccess::Ended => own.or_what_there_is(),
+                    };
                     req.library_copies = req.library_copies.own_first(Arc::new(own));
                 }
                 req.write_destinations = Some(ids);
@@ -1043,9 +1050,17 @@ async fn acquire_book_recorded(
 
     // A destination still owed a safety-net copy gets it only from the
     // store's delivery: a library's or this node's stored copy may keep
-    // fewer streams, and would settle the destination without it.
-    let vary = stored_languages_vary(library, stored).await?;
-    if owes_safety_net(copies, &req, stored, vary) {
+    // fewer streams, and would settle the destination without it. Once the
+    // store ended the account's access there is no other delivery to wait
+    // for.
+    if destinations.store != StoreAccess::Ended
+        && owes_safety_net(
+            copies,
+            &req,
+            stored,
+            stored_languages_vary(library, stored).await?,
+        )
+    {
         req.library_copies = req.library_copies.store_only();
     }
 
@@ -2139,8 +2154,10 @@ async fn plan_existing_destinations(
                 .is_some_and(|dest| dest.options.download_cover)
         })
     };
-    // A safety-net copy still owed comes only from the store's delivery.
-    let owes_conditional = missing.iter().any(|(id, _)| extra.owes_conditional(id));
+    // A safety-net copy still owed comes only from the store's delivery, so
+    // it is waited for unless the store will never deliver again.
+    let owes_conditional = destinations.store != StoreAccess::Ended
+        && missing.iter().any(|(id, _)| extra.owes_conditional(id));
     match destinations.multi_destination {
         MultiDestinationMode::SyncMissing if wants_clips || owes_conditional => {
             Ok(ExistingPlan::Fetch {
@@ -2157,9 +2174,16 @@ async fn plan_existing_destinations(
             // With no holder of the main output's copy, no stored copy is
             // the main output to fill from.
             // Nor is one when no holder stores what the filled
-            // destinations want beside the audio.
-            let wants = match main_holder_key {
-                Some(_) => {
+            // destinations want beside the audio, while the store can
+            // still be asked for it.
+            let wants = match (&main_holder_key, destinations.store) {
+                (Some(_), StoreAccess::NotThisRun | StoreAccess::Ended) => {
+                    Some(crate::own_copies::Companions {
+                        record: wants_record,
+                        cover: keeps_cover(&missing),
+                    })
+                }
+                (Some(_), StoreAccess::Open) => {
                     stored_companions(
                         library,
                         req,
@@ -2170,7 +2194,7 @@ async fn plan_existing_destinations(
                     )
                     .await?
                 }
-                None => None,
+                (None, _) => None,
             };
             let Some(wants) = wants else {
                 return Ok(ExistingPlan::Fetch {
@@ -2956,8 +2980,8 @@ async fn write_prepared_files_to_destination(
     // edition and up to four name probes, and a split book has hundreds
     // of files.
     let contexts = naming_contexts(library, dest_req).await;
-    for (idx, file) in files.iter().enumerate() {
-        let key = planned_key_for_prepared_file(dest_req, &contexts, file, idx, plan).await;
+    let keys = planned_keys_for_prepared_files(dest_req, &contexts, files, plan).await;
+    for (file, key) in files.iter().zip(keys) {
         let meta = object_meta_for(
             library,
             dest_req,
@@ -2975,56 +2999,71 @@ async fn write_prepared_files_to_destination(
     Ok((first_key.unwrap_or_default(), written_keys))
 }
 
-/// Storage key for one prepared file under the single, chapter, or part
-/// naming plan, from the request's folder and file naming `contexts`
+/// Storage keys for the prepared files, in order, under the single, chapter,
+/// or part naming plan, from the request's folder and file naming `contexts`
 /// ([`naming_contexts`]), translated by the request's destination
 /// ([`AcquireRequest::destination_keys`]).
-async fn planned_key_for_prepared_file(
+async fn planned_keys_for_prepared_files(
     req: &AcquireRequest,
     contexts: &(NamingContext, NamingContext),
-    file: &PreparedAudioFile,
-    idx: usize,
+    files: &[PreparedAudioFile],
     plan: AudioKeyPlan,
-) -> String {
+) -> Vec<String> {
+    let mut keys = Vec::with_capacity(files.len());
     match plan {
         AudioKeyPlan::Single => {
             let templates = req.options.naming_templates();
-            let host_key = storage_key_with_contexts(
-                &contexts.0,
-                &contexts.1,
-                Some(templates.folder.as_str()),
-                Some(templates.file.as_str()),
-                &file.ext,
-                &req.options.replacement_characters,
-                req.options.path_limits,
-            );
-            req.destination_keys.translate(host_key).await
+            for file in files {
+                let host_key = storage_key_with_contexts(
+                    &contexts.0,
+                    &contexts.1,
+                    Some(templates.folder.as_str()),
+                    Some(templates.file.as_str()),
+                    &file.ext,
+                    &req.options.replacement_characters,
+                    req.options.path_limits,
+                );
+                keys.push(req.destination_keys.translate(host_key).await);
+            }
         }
-        AudioKeyPlan::SplitChapters => planned_chapter_storage_key(req, contexts, idx, file).await,
-        AudioKeyPlan::PlainParts => planned_plain_part_storage_key(req, contexts, idx, file).await,
+        AudioKeyPlan::SplitChapters => {
+            keys = planned_chapter_storage_keys(req, contexts, files).await;
+        }
+        AudioKeyPlan::PlainParts => {
+            for (idx, file) in files.iter().enumerate() {
+                keys.push(planned_plain_part_storage_key(req, contexts, idx, file).await);
+            }
+        }
     }
+    keys
 }
 
-/// Chapter-file storage key using 1-based index and the chapter title.
-async fn planned_chapter_storage_key(
+/// The storage keys of a split book's `files`, from their 1-based index and
+/// chapter titles, no two alike ([`ChapterNaming::keys`]).
+async fn planned_chapter_storage_keys(
     req: &AcquireRequest,
     (folder_ctx, file_ctx): &(NamingContext, NamingContext),
-    idx: usize,
-    file: &PreparedAudioFile,
-) -> String {
+    files: &[PreparedAudioFile],
+) -> Vec<String> {
     let templates = req.options.naming_templates();
-    let host_key = chapter_storage_key_with_folder(
+    let chapters: Vec<(&str, &str)> = files
+        .iter()
+        .map(|file| (file.title.as_str(), file.ext.as_str()))
+        .collect();
+    let host_keys = ChapterNaming {
         folder_ctx,
         file_ctx,
-        Some(templates.folder.as_str()),
-        Some(templates.chapter_file.as_str()),
-        &req.options.replacement_characters,
-        idx + 1,
-        &file.title,
-        &file.ext,
-        req.options.path_limits,
-    );
-    req.destination_keys.translate(host_key).await
+        folder_template: Some(templates.folder.as_str()),
+        chapter_file_template: Some(templates.chapter_file.as_str()),
+        replacement_rules: &req.options.replacement_characters,
+        path_limits: req.options.path_limits,
+    }
+    .keys(&chapters);
+    let mut keys = Vec::with_capacity(host_keys.len());
+    for host_key in host_keys {
+        keys.push(req.destination_keys.translate(host_key).await);
+    }
+    keys
 }
 
 /// Part-file storage key with a `-pNNN` product-id suffix so parts do not collide.
@@ -3119,13 +3158,11 @@ async fn run_source_pipeline(
         }
     };
     enforce_work_dir_quota(library, req, &work_dir).await?;
-    // What the store fetch cut from the store's timeline; `None` for a
-    // library's copy, whose edition keeps the cut already recorded.
-    let mut cut = fetch.timeline_cut;
-    // How many copies were stored before the store's audio was used: the
-    // cut is recorded once a copy of the store's audio is stored, even when
-    // a later copy fails.
-    let mut stored_before_store = (!from_copy).then_some(0);
+    // Recorded with each copy's primary audio as it is written; `None` for
+    // a library's copy, which does not say what it cut.
+    req.library_copies
+        .stored_from()
+        .set_cut(fetch.timeline_cut.map(copy_cut));
 
     let mut progress = CopiesProgress::default();
     let stored = run_stage_enforcing_quota(library, req, &work_dir, async {
@@ -3147,26 +3184,11 @@ async fn run_source_pipeline(
             // The rest comes from the store, so this acquire asks it (again,
             // when its first download was replaced by the library's copy).
             store_fetches += 1;
-            stored_before_store = Some(progress.stored_copies);
-            store_rest_from_store(
-                library,
-                copies,
-                req,
-                source,
-                &work_dir,
-                &mut progress,
-                &err,
-                &mut cut,
-            )
-            .await
+            store_rest_from_store(library, copies, req, source, &work_dir, &mut progress, &err)
+                .await
         }
         stored => stored,
     };
-    if let (Some(before), Some(cut)) = (stored_before_store, cut) {
-        if progress.stored_copies > before {
-            record_timeline_cut(library, req, cut).await;
-        }
-    }
     if stored.is_ok() {
         remove_copies_scratch(copies, &work_dir).await;
         enforce_work_dir_quota(library, req, &work_dir).await?;
@@ -3193,10 +3215,6 @@ async fn run_source_pipeline(
 /// copy leaves scratch before the store download starts, so the two never
 /// hold the scratch quota together.
 ///
-/// `cut` becomes what the store fetch cut from the store's timeline once
-/// the fetch succeeds, so a copy of it stored before a later copy fails
-/// still records it.
-///
 /// # Errors
 ///
 /// Returns the store fetch's failure, or the first failure storing a copy
@@ -3210,7 +3228,6 @@ async fn store_rest_from_store(
     work_dir: &Path,
     progress: &mut CopiesProgress,
     err: &bookclerk_media::MediaError,
-    cut: &mut Option<bookclerk_source::TimelineCut>,
 ) -> Result<()> {
     tracing::warn!(
         id = %status_key(req),
@@ -3226,39 +3243,20 @@ async fn store_rest_from_store(
     progress.from_store = true;
     let own = fetch_title_enforcing_quota(library, req, source, work_dir).await?;
     enforce_work_dir_quota(library, req, work_dir).await?;
-    *cut = own.timeline_cut;
+    req.library_copies
+        .stored_from()
+        .set_cut(own.timeline_cut.map(copy_cut));
     run_stage_enforcing_quota(library, req, work_dir, async {
         store_copies_from(library, copies, req, work_dir, &own, None, progress).await
     })
     .await
 }
 
-/// Records what the store fetch cut from the store's timeline as the
-/// cut of the request's edition, so store personal-state sync can shift
-/// positions between the stored copy and the store
-/// ([`LibraryStore::record_edition_timeline_cut`]). A failure is logged:
-/// the copy is stored either way, and positions then pass unshifted.
-async fn record_timeline_cut(
-    library: &LibraryStore,
-    req: &AcquireRequest,
-    cut: bookclerk_source::TimelineCut,
-) {
-    let Some(title) = resolve_title(library, req).await else {
-        return;
-    };
-    let cut = bookclerk_library::CopyTimelineCut {
+/// What a store fetch says it cut, as the library records it with the copy.
+fn copy_cut(cut: bookclerk_source::TimelineCut) -> bookclerk_library::CopyTimelineCut {
+    bookclerk_library::CopyTimelineCut {
         lead_in_ms: cut.lead_in_ms,
         tail_ms: cut.tail_ms,
-    };
-    if let Err(err) = library
-        .record_edition_timeline_cut(&title.edition_id, cut)
-        .await
-    {
-        tracing::warn!(
-            edition_id = %title.edition_id,
-            error = %err,
-            "could not record what the store fetch cut from the timeline"
-        );
     }
 }
 
@@ -3276,8 +3274,6 @@ struct CopiesProgress {
     next: usize,
     /// How many copies were stored from a library's audio.
     library_copies: usize,
-    /// How many copies were stored, whatever their audio.
-    stored_copies: usize,
     /// True once the copies are made from the title's own store download
     /// after a library's copy failed packaging ([`store_rest_from_store`]).
     from_store: bool,
@@ -3535,7 +3531,6 @@ async fn store_copies_from(
             remove_scratch_dir(&copy_dir, "failed to clean a copy's scratch dir").await;
         }
         fold_copy_result(&mut progress.result, stored);
-        progress.stored_copies += 1;
         if !progress.from_store {
             progress.library_copies += 1;
         }
@@ -4750,16 +4745,12 @@ async fn store_plain_fetch(
             })
             .unwrap_or(3_600_000);
         let split_dir = work_dir.join("chapters");
-        let (folder_ctx, file_ctx) = naming_contexts(library, req).await;
         let split_chapters = split_audio_by_chapters(
             &acquired_path,
             &split_dir,
             &flat_chapters,
             total_ms,
-            &folder_ctx,
-            &file_ctx,
             &req.options,
-            "m4b",
         )
         .await?;
         let mut prepared = Vec::new();
@@ -6644,7 +6635,7 @@ async fn check_edition_paths(
             .destination_keys
             .translate(planned_audio_key(&dest_req, &folder_ctx, &file_ctx))
             .await;
-        if name_held_elsewhere(library, &key, owner).await? {
+        if name_held_elsewhere(library, &key, file_ctx.call_number.as_deref(), owner).await? {
             return Err(AcquireError::Other(anyhow::anyhow!(
                 "another edition's files already use {key}; nothing was written"
             )));
@@ -6669,7 +6660,8 @@ fn planned_audio_key(req: &AcquireRequest, folder: &NamingContext, file: &Naming
 }
 
 /// True when another owner's file already lives under the name of the
-/// planned `key` ([`LibraryStore::name_held_by_another_owner`]). The
+/// planned `key`, which `call_number` names
+/// ([`LibraryStore::name_held_by_another_owner`]). The
 /// written key can differ from the planned one in its extension and in a
 /// part suffix, so the probe is the key without its extension.
 ///
@@ -6677,12 +6669,19 @@ fn planned_audio_key(req: &AcquireRequest, folder: &NamingContext, file: &Naming
 ///
 /// Returns an error when the read fails, so the acquire stops rather than
 /// risk writing over another edition's files.
-async fn name_held_elsewhere(library: &LibraryStore, key: &str, owner: &FileOwner) -> Result<bool> {
+async fn name_held_elsewhere(
+    library: &LibraryStore,
+    key: &str,
+    call_number: Option<&str>,
+    owner: &FileOwner,
+) -> Result<bool> {
     let stem = key
         .rsplit_once('.')
         .filter(|(stem, ext)| !ext.contains('/') && !stem.ends_with('/'))
         .map_or(key, |(stem, _)| stem);
-    Ok(library.name_held_by_another_owner(stem, owner).await?)
+    Ok(library
+        .name_held_by_another_owner(stem, call_number, owner)
+        .await?)
 }
 
 /// Marks `book` acquired at the files of its edition, when another book
@@ -9099,6 +9098,7 @@ pub(crate) mod tests {
             }],
             primary: DestinationId::new("local").unwrap(),
             multi_destination: MultiDestinationMode::RefetchAll,
+            store: crate::StoreAccess::Open,
         }
     }
 
@@ -10284,6 +10284,82 @@ pub(crate) mod tests {
         assert_eq!(fetches.load(Ordering::SeqCst), 2, "the store is not asked");
         assert_eq!(again.store_fetches, 0);
         assert_eq!(covers(&third_root), 1, "the cover was filled");
+    }
+
+    /// A run that cannot ask the store fills a missing destination from the
+    /// stored copy that has the most of what it wants beside the audio,
+    /// whether the store is only left alone this run or gone for good.
+    #[tokio::test]
+    async fn a_run_that_cannot_ask_the_store_fills_with_the_companions_there_are() {
+        media_in_process();
+        for access in [StoreAccess::NotThisRun, StoreAccess::Ended] {
+            let store = test_store().await;
+            let tmp = tempfile::tempdir().unwrap();
+            let cache = tmp.path().join("cache");
+            tokio::fs::create_dir_all(&cache).await.unwrap();
+            let place = |id: &str, record: bool, cover: bool| {
+                let mut item = title_named_destinations(&tmp.path().join(id), Arc::default())
+                    .items
+                    .remove(0);
+                item.id = DestinationId::new(id).unwrap();
+                item.options.save_metadata_json = record;
+                item.options.download_cover = cover;
+                item
+            };
+            let mut destinations =
+                title_named_destinations(&tmp.path().join("bare"), Arc::default());
+            destinations.items = vec![place("bare", false, false), place("cover", false, true)];
+            destinations.primary = DestinationId::new("bare").unwrap();
+            destinations.multi_destination = MultiDestinationMode::SyncMissing;
+            let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let source = RealAudioSource {
+                fetches: fetches.clone(),
+                pdf_url: None,
+                mp3: false,
+                chapters: Vec::new(),
+            };
+            let job = job_id(&store).await;
+            edition_book(&store, "B00REST", "user-1", "Rest", None).await;
+            let req = edition_req(&cache, job.clone(), "B00REST", "user-1");
+            Box::pin(acquire_book(&store, &destinations, req, &source))
+                .await
+                .unwrap();
+            assert_eq!(fetches.load(Ordering::SeqCst), 1);
+            let named = |id: &str, suffix: &str| {
+                walk(&tmp.path().join(id))
+                    .into_iter()
+                    .filter(|path| path.to_string_lossy().ends_with(suffix))
+                    .collect::<Vec<_>>()
+            };
+
+            // The next destination wants the record, which nobody has, and
+            // the cover, which the second holder has.
+            destinations.store = access;
+            destinations.items.push(place("third", true, true));
+            let req = edition_req(&cache, job.clone(), "B00REST", "user-1");
+            let filled = Box::pin(acquire_book(&store, &destinations, req, &source))
+                .await
+                .unwrap();
+            assert_eq!(filled.store_fetches, 0, "{access:?}");
+            assert_eq!(fetches.load(Ordering::SeqCst), 1, "{access:?}");
+            assert_eq!(named("third", ".m4b").len(), 1, "{access:?}");
+            assert_eq!(named("third", ".jpg").len(), 1, "{access:?}");
+            assert!(named("third", ".metadata.json").is_empty(), "{access:?}");
+
+            // Recorded covers whose files are gone do not keep the audio
+            // from a fourth.
+            for path in named("cover", ".jpg").iter().chain(&named("third", ".jpg")) {
+                std::fs::remove_file(path).unwrap();
+            }
+            destinations.items.push(place("fourth", false, true));
+            let req = edition_req(&cache, job, "B00REST", "user-1");
+            Box::pin(acquire_book(&store, &destinations, req, &source))
+                .await
+                .unwrap();
+            assert_eq!(fetches.load(Ordering::SeqCst), 1, "{access:?}");
+            assert_eq!(named("fourth", ".m4b").len(), 1, "{access:?}");
+            assert!(named("fourth", ".jpg").is_empty(), "{access:?}");
+        }
     }
 
     /// A missing destination that wants both the catalog record and the
@@ -12529,6 +12605,143 @@ pub(crate) mod tests {
         assert!(bookclerk_library::AcquireWriter::is_acquire(&kept.writer));
     }
 
+    /// The cut a run writes its copy with is recorded before the first byte
+    /// lands, and a write over a file the edition holds that fails puts back
+    /// the cut of the bytes still there.
+    #[tokio::test]
+    async fn a_copys_cut_is_recorded_before_its_bytes_and_put_back_when_they_fail() {
+        use tokio::io::AsyncWriteExt as _;
+
+        let store = test_store().await;
+        let uuid = edition_book(&store, "B00CUTKEY", "user-1", "Cut", None).await;
+        let owner = store.file_owner_of_holding(&uuid).await.unwrap().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("dest");
+        let destinations = counting_destinations(&root, Arc::default());
+        let key = "Cut/Cut.m4b";
+        let cut = |lead_in_ms| {
+            Some(bookclerk_library::CopyTimelineCut {
+                lead_in_ms,
+                tail_ms: 0,
+            })
+        };
+        let run_with = |lead_in_ms| {
+            let stored_from = crate::library_copies::StoredFrom::default();
+            stored_from.set_cut(cut(lead_in_ms));
+            recording_destinations(
+                &store,
+                &destinations,
+                Some(&owner),
+                "audible",
+                &stored_from,
+                &crate::record::AcquireRun::new(),
+            )
+        };
+
+        let first = run_with(4_000);
+        let (mut bytes, body) = tokio::io::duplex(16);
+        let write = first.primary_destination().backend.put_stream(
+            key,
+            Box::pin(body),
+            ObjectMeta::default(),
+        );
+        let check = async {
+            while store.file_cut("local", key).await.unwrap().is_none() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            bytes.write_all(b"audio").await.unwrap();
+            drop(bytes);
+        };
+        let (written, ()) = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            futures::future::join(write, check),
+        )
+        .await
+        .expect("the cut is recorded while the body still waits");
+        written.unwrap();
+        assert_eq!(store.file_cut("local", key).await.unwrap(), cut(4_000));
+
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::write(&root, b"not a folder").unwrap();
+        let src = tmp.path().join("audio.m4b");
+        std::fs::write(&src, b"audio").unwrap();
+        let second = run_with(0);
+        assert!(second
+            .primary_destination()
+            .backend
+            .put_file(key, &src, ObjectMeta::default())
+            .await
+            .is_err());
+        assert_eq!(store.file_cut("local", key).await.unwrap(), cut(4_000));
+    }
+
+    /// A file synced from one destination to another is streamed through a
+    /// staging key first, which is no file of the edition: the synced file
+    /// is its primary audio there and keeps the source copy's timeline cut.
+    #[tokio::test]
+    async fn a_synced_copy_is_the_primary_audio_and_keeps_its_cut() {
+        let store = test_store().await;
+        let uuid = edition_book(&store, "B00SYNCCUT", "user-1", "Synced", None).await;
+        let owner = store.file_owner_of_holding(&uuid).await.unwrap().unwrap();
+        let edition = store.edition_of_holding(&uuid).await.unwrap().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut destinations = counting_destinations(&tmp.path().join("local"), Arc::default());
+        let mut second = counting_destinations(&tmp.path().join("second"), Arc::default())
+            .items
+            .remove(0);
+        second.id = DestinationId::new("second").unwrap();
+        destinations.items.push(second);
+        let key = "Synced/Synced.m4b";
+        destinations.items[0]
+            .backend
+            .put(
+                key,
+                bytes::Bytes::from_static(b"audio"),
+                ObjectMeta::default(),
+            )
+            .await
+            .unwrap();
+        let cut = bookclerk_library::CopyTimelineCut {
+            lead_in_ms: 4_025,
+            tail_ms: 5_000,
+        };
+        let stored_from = crate::library_copies::StoredFrom::default();
+        stored_from.set_cut(Some(cut));
+        let recorded = recording_destinations(
+            &store,
+            &destinations,
+            Some(&owner),
+            "audible",
+            &stored_from,
+            &crate::record::AcquireRun::new(),
+        );
+        let synced = sync_missing_destinations(
+            &recorded,
+            &destinations.items[0].id,
+            key,
+            &[(DestinationId::new("second").unwrap(), key.to_string())],
+            &tmp.path().join("journal"),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(synced[0].result, CopyResult::Stored { .. }),
+            "{synced:?}"
+        );
+        assert_eq!(
+            store.audio_keys_of("second", &owner).await.unwrap().len(),
+            1,
+            "the staging key is not recorded"
+        );
+        let file = store.edition_file("second", key).await.unwrap().unwrap();
+        assert_eq!(file.role, bookclerk_library::FileRole::Audio);
+        store
+            .set_copy_stored(&edition, "second", key)
+            .await
+            .unwrap();
+        assert_eq!(store.copy_cut(&edition, "second").await.unwrap(), Some(cut));
+    }
+
     /// A run that writes over a file the edition holds records its
     /// language only once the write lands: a failed write leaves the file
     /// in the language its bytes are in.
@@ -13552,7 +13765,7 @@ pub(crate) mod tests {
         let edition = edition.unwrap();
         // And what the store fetch cut from the store's timeline.
         assert_eq!(
-            store.edition_timeline_cut(&edition).await.unwrap(),
+            store.copy_cut(&edition, "local").await.unwrap(),
             Some(bookclerk_library::CopyTimelineCut {
                 lead_in_ms: 4_025,
                 tail_ms: 5_000,

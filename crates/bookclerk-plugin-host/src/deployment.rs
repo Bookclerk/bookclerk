@@ -1571,11 +1571,12 @@ impl DeploymentRuntime for LiveDeploymentRuntime {
             .manifest
             .has_entrypoint(crate::Entrypoint::Storefront)
         {
-            return spawn_storefront(self, &plugin, &config, services, request, prepared).await;
+            return spawn_storefront(self, &plugin, &config, &store, services, request, prepared)
+                .await;
         }
         // A registry entrypoint's spawn also registers the guest's
-        // integration side on the same session, so a plugin in several
-        // families runs as one guest.
+        // integration side on the same session (and a storefront's its
+        // storage side), so a plugin in several families runs as one guest.
         if plugin.manifest.has_entrypoint(crate::Entrypoint::Ingress) {
             return spawn_ingress(self, &plugin, &config, services, request, prepared).await;
         }
@@ -1816,14 +1817,34 @@ pub(crate) fn deployment_socket_broker(
 }
 
 /// Spawns a storefront session with the deployment's resolved bindings.
+///
+/// A plugin that also exports `storage` serves its destination (or drop
+/// folder) from the same guest, as it does its integration side.
 async fn spawn_storefront(
     runtime: &LiveDeploymentRuntime,
     plugin: &crate::DiscoveredPlugin,
     config: &Config,
+    store: &LibraryStore,
     services: crate::SessionServices,
     request: &DeploymentSpawn,
     prepared: crate::PreparedOpen,
 ) -> SpawnHealth {
+    // As in `spawn_storage`: an unreadable role spawns nothing.
+    let storage = if plugin.manifest.has_entrypoint(crate::Entrypoint::Storage) {
+        match crate::host::storage_role(store, &request.plugin_instance_id).await {
+            Ok(role) => Some((
+                role,
+                crate::host::DestinationSettings::of_prepared(&prepared),
+            )),
+            Err(err) => {
+                return SpawnHealth::SpawnFailed {
+                    detail: err.to_string(),
+                }
+            }
+        }
+    } else {
+        None
+    };
     let starter = crate::storefront_activates_on_demand(&plugin.manifest).then(|| SourceStarter {
         plugin: plugin.clone(),
         config: config.clone(),
@@ -1854,7 +1875,7 @@ async fn spawn_storefront(
     let resident_session = Arc::clone(source.session());
     match source.check_health().await {
         Ok(()) => {
-            if let Err(detail) = register_integration_side(
+            let replaced = match register_integration_side(
                 runtime,
                 plugin,
                 request,
@@ -1865,7 +1886,33 @@ async fn spawn_storefront(
             )
             .await
             {
-                return SpawnHealth::HealthFailed { detail };
+                Ok(replaced) => replaced,
+                Err(detail) => return SpawnHealth::HealthFailed { detail },
+            };
+            let published = {
+                let mut destinations = runtime.destinations.write().await;
+                match storage {
+                    Some((role, settings)) => destinations
+                        .publish_spawned(
+                            &request.plugin_instance_id,
+                            crate::host::SpawnedDestination::on_session(
+                                Arc::clone(&resident_session),
+                                settings,
+                            ),
+                            role,
+                        )
+                        .map(drop),
+                    // An earlier version of the plugin may have been a
+                    // storage plugin too; its guest is replaced here.
+                    None => {
+                        destinations.remove_deployed(&request.plugin_instance_id);
+                        Ok(())
+                    }
+                }
+            };
+            if let Err(detail) = published {
+                undo_integration_side(runtime, &request.plugin_instance_id, replaced).await;
+                return SpawnHealth::SpawnFailed { detail };
             }
             // A storefront that may sleep is registered behind a proxy that
             // keeps its place in the registry while the guest is stopped.
@@ -2348,6 +2395,16 @@ impl crate::activation::GuestStarter<dyn crate::on_demand_storage::AwakeStorage>
     }
 }
 
+/// Drops the storefront registered for the instance of `request`, left by an
+/// earlier version of the plugin that exported one.
+async fn retire_source_side(runtime: &LiveDeploymentRuntime, request: &DeploymentSpawn) {
+    runtime
+        .sources
+        .write()
+        .await
+        .remove_instance(&request.plugin_instance_id);
+}
+
 /// Spawns a storage session with the deployment's resolved bindings.
 async fn spawn_storage(
     runtime: &LiveDeploymentRuntime,
@@ -2450,6 +2507,7 @@ async fn spawn_storage(
             crate::OnDemandStatus::retire(proxy.as_ref()).await;
             return SpawnHealth::SpawnFailed { detail };
         }
+        retire_source_side(runtime, request).await;
         runtime
             .remember(
                 &request.plugin_instance_id,
@@ -2490,6 +2548,7 @@ async fn spawn_storage(
             return SpawnHealth::SpawnFailed { detail };
         }
     };
+    retire_source_side(runtime, request).await;
     runtime
         .remember(
             &request.plugin_instance_id,

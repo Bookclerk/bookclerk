@@ -470,6 +470,7 @@ fn structured_scan_page() -> bookclerk_plugin_abi::ScanPage {
             }],
             parent_product_id: Some("B0SHOW".into()),
             description: Some("<p>The show's first trailer.</p>".into()),
+            cover_url: Some("https://covers.example/trailer.jpg".into()),
             entitlement: bookclerk_plugin_abi::ScanEntitlement::Membership,
             access: bookclerk_plugin_abi::HoldingAccess::Ended,
             genres: vec![

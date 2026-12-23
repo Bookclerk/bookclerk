@@ -78,6 +78,13 @@ at `Ann Author/Dune_ Messiah.m4b` on a Windows disk.
 The `local` plugin writes to a folder. It may write only to its `root`,
 plus its own `plugin-state/<plugin-key-fs-id>/data` and `tmp` folders.
 
+The `root` itself may be a symlink. Below it, Bookclerk follows none: a
+symlink or a Windows junction inside the folder is left out of listings,
+and reading, writing or deleting a file through one is refused, wherever it
+points. On Linux and macOS, mount a disk inside the folder instead of
+linking to it. Windows treats a disk mounted at a folder as a junction, so
+give that disk a storage destination of its own there.
+
 | Setting | Default | Notes |
 | --- | --- | --- |
 | `root` | `Audiobooks` | A relative path resolves under `BOOKCLERK_FILES_DIR` |
@@ -840,6 +847,13 @@ name always has room beside its language, `output.max_filename_length`
 is either `0` (no limit) or at least 64; a smaller value is refused, and
 one already stored reads as 64.
 
+A file split by chapter keeps its chapter number the same way. When a
+long title pushes the template's `<ch#>` out of a shortened name, or the
+template has none, the name ends with the number instead (`Title - 12.m4b`,
+or `Title - 12 (es).m4b` beside a language). Should two chapters of a book
+still get one name, because their titles spell out numbers too, every
+chapter file of the book ends with its number, so no two share a name.
+
 Each file also carries its language in its tags (`TLAN` in an MP3, a
 `LANGUAGE` comment in an Opus file), even with metadata fix-up off and
 when only one language is kept. When more than one language is written,
@@ -1047,6 +1061,18 @@ missing it when:
 - it is a plain multi-part download, which is not matched on a
   destination by name.
 
+Some runs can't ask the store: the one that fills your destinations while
+a branch downloads for the library, and any run for a title whose store
+ended your access to it, such as one from a lapsed membership. Such a run
+gives the destination the audio from a stored copy, with the record and
+cover that copy has, and leaves out the ones it lacks. When several
+destinations hold the title, the copy with the most of what is wanted is
+used. The exception is a destination still owed the `original` copy of a
+file with several audio streams (see [Keeping several
+copies](#keeping-several-copies)): it waits for a run that can ask the
+store, unless the store ended your access, since then there is no other
+delivery to wait for.
+
 ## Noticing changes made outside Bookclerk
 
 Other programs change destinations too: a file manager renames a folder,
@@ -1176,6 +1202,13 @@ destination to fix. The store product id (`<id>`, `<asin>`) doesn't count,
 because the same edition bought from two stores has two product ids, and
 not every book has an ISBN or ASIN.
 
+Two editions could still, very rarely, share a call number. An acquire
+whose planned name already belongs to another edition in the library, on
+any destination, stops before it downloads or writes anything. Names that
+differ only in letter case or in how an accent is encoded count as the
+same name, whatever the destination does, since many volumes keep them as
+one file.
+
 Files you already have keep their names: storage matching marks them
 acquired where they are, whether or not their path has a call number.
 
@@ -1224,7 +1257,8 @@ primary destination does not. A destination filled later from a copy on
 another destination (`multi_destination = "sync_missing"`) gets the catalog
 record from that copy when a destination stores one beside the title, and
 is downloaded from the store again when none does or when it asks for
-clips, which never come from a copy.
+clips, which never come from a copy. When the store can't be asked, it
+[gets what the copy has](#copying-to-the-destinations-missing-a-title).
 
 > [!NOTE]
 > These `[output]` settings live in the library database, as the

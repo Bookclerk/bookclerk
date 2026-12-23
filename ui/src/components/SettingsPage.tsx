@@ -458,6 +458,8 @@ export function SettingsPage({
   /** Plugins start collapsed; keys are `${family}:${id}`. */
   const [expandedPlugins, setExpandedPlugins] = useState<Set<string>>(() => new Set());
   const [consentPrompt, setConsentPrompt] = useState<PluginConsentResponse | null>(null);
+  // The dialog covers the page, so it shows its own refusal.
+  const [consentError, setConsentError] = useState<string | null>(null);
   const [pendingEnable, setPendingEnable] = useState<{
     plugin: PluginSettingsGroup;
     option: PluginSettingOption | null;
@@ -1192,6 +1194,8 @@ export function SettingsPage({
     if (!consentPrompt) return;
     setConsentBusy(true);
     setError(null);
+    setConsentError(null);
+    let stored = false;
     try {
       const { settingDestinations, ...grantFields } = grant;
       const approved = await approvePluginConsent(
@@ -1204,6 +1208,7 @@ export function SettingsPage({
         ...current,
         [consentPrompt.plugin_key || consentPrompt.plugin_id]: approved,
       }));
+      stored = true;
       const pending = pendingEnable;
       setConsentPrompt(null);
       setPendingEnable(null);
@@ -1221,7 +1226,12 @@ export function SettingsPage({
         await promptConsentForPlugin(err.pluginId, err.summary);
         return;
       }
-      setError(err instanceof Error ? err.message : "Failed to approve plugin permissions");
+      const message = err instanceof Error ? err.message : "Failed to approve plugin permissions";
+      if (stored) {
+        setError(message);
+      } else {
+        setConsentError(message);
+      }
     } finally {
       setConsentBusy(false);
     }
@@ -2355,8 +2365,10 @@ export function SettingsPage({
         <PluginConsentDialog
           consent={consentPrompt}
           busy={consentBusy}
+          error={consentError}
           onCancel={() => {
             setConsentPrompt(null);
+            setConsentError(null);
             setPendingEnable(null);
           }}
           onApprove={(grant) => void onConsentApprove(grant)}

@@ -14896,6 +14896,34 @@
               }
             }
           },
+          "409": {
+            "description": "The plugin id is ambiguous (`conflict`), or the bucket mappings form a loop of storage plugins (`bucket_cycle`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "bucket_cycle": {
+                    "summary": "The bucket mappings would make storage plugins wait for each other",
+                    "value": {
+                      "error": "bucket_cycle",
+                      "message": "These bucket mappings form a loop: Archive → Mirror → Archive. Each storage plugin in it would wait for the next one. Choose another destination for one of them.",
+                      "status": 409
+                    }
+                  },
+                  "conflict": {
+                    "summary": "Two installed plugins share the id",
+                    "value": {
+                      "error": "conflict",
+                      "message": "Conflict",
+                      "status": 409
+                    }
+                  }
+                }
+              }
+            }
+          },
           "413": {
             "description": "The body is larger than 2 MB.",
             "content": {
@@ -15345,7 +15373,7 @@
         },
         "responses": {
           "200": {
-            "description": "The session now acts as the user. The portal session cookie is set to one of theirs, and the portal session the request carried has ended.",
+            "description": "The session now acts as the user. The portal session cookie is set to one of theirs, which ends no later than the operator session, and the portal session the request carried has ended.",
             "content": {
               "application/json": {
                 "schema": {
@@ -64763,6 +64791,7 @@
           "Accounts"
         ],
         "summary": "Starts interactive OAuth for an OAuth storefront and returns the browser login URL.",
+        "description": "Once the person finishes in the browser, the account is linked to them\nand a scan of it is queued.",
         "operationId": "portal_source_oauth_start",
         "parameters": [
           {
@@ -65164,6 +65193,7 @@
           "Accounts"
         ],
         "summary": "Lists store accounts linked to the signed-in identity, including disabled sources.",
+        "description": "`signing_in` names the stores the caller has a browser sign-in open for on\nthis host. A store leaves it once that sign-in ends, and a connected\naccount is listed by then.",
         "operationId": "portal_connections",
         "responses": {
           "200": {
@@ -67060,7 +67090,8 @@
         "type": "object",
         "description": "Target user shown while an operator session is impersonating.",
         "required": [
-          "user_id"
+          "user_id",
+          "expires_in_secs"
         ],
         "properties": {
           "user_id": {
@@ -67076,6 +67107,13 @@
             ],
             "description": "Display name of the impersonated user when the row exists.",
             "example": "Sam"
+          },
+          "expires_in_secs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds until the operator session behind the impersonation ends, and\nthe impersonation with it. The browser is then signed out.",
+            "example": 840,
+            "minimum": 0
           }
         }
       },
@@ -70296,7 +70334,8 @@
         "type": "object",
         "description": "JSON body for `GET /connections`.",
         "required": [
-          "connections"
+          "connections",
+          "signing_in"
         ],
         "properties": {
           "connections": {
@@ -70305,6 +70344,16 @@
               "$ref": "#/components/schemas/ConnectionInfo"
             },
             "description": "Linked store accounts the SPA may show or revoke."
+          },
+          "signing_in": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ids of the stores the caller has a browser sign-in open for on this\nhost, in order. A sign-in ends when it connects an account, fails or\nruns out of time (five minutes).",
+            "example": [
+              "audible"
+            ]
           }
         }
       },

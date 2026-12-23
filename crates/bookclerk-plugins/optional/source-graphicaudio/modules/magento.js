@@ -348,6 +348,25 @@ export function titleFromListenPath(path) {
     return decodeHtmlEntities(slug.replaceAll("-", " "));
 }
 /**
+ * The cover of a grid item or library card: the first image source that is not a placeholder.
+ *
+ * @param el - The grid item or card.
+ * @returns The URL, or `undefined`.
+ */
+export function itemCover(el) {
+    const imgs = el.select("img.product-image-photo, .product-item-photo img, .product-image-wrapper img, img");
+    for (const img of imgs) {
+        const src = trim(img.attr("data-src") ?? img.attr("src") ?? "");
+        if (src !== "" &&
+            !src.startsWith("data:") &&
+            !src.includes("placeholder") &&
+            !src.includes("blank.gif")) {
+            return src;
+        }
+    }
+    return undefined;
+}
+/**
  * The owned titles of the Browser Player library fragment, each product once.
  *
  * @param html - The `content_library` fragment.
@@ -372,7 +391,7 @@ export function parseLibraryItems(html) {
                 }
             }
         }
-        out.push({ productId, title, listenPath });
+        out.push({ productId, title, listenPath, coverUrl: itemCover(item) });
     }
     return out;
 }

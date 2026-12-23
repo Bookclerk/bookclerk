@@ -322,9 +322,9 @@ Optional desktop window (workspace member, not a default-member):
 - `bookclerk-desktop` — Tauri 2 window that runs the host in-process
   (`bookclerkd::embedded`) and serves the web app over the `bookclerk`
   custom scheme with no listener. Behind its `window` feature (needs
-  WebKitGTK 4.1 development files on Linux). Its gtk-rs 0.18 graph carries
-  the only two OSV ignores allowed for it; see
-  `docs/contributing/ui/README.md#the-desktop-window`.
+  WebKitGTK 4.1 development files on Linux). Its gtk-rs graph needs no OSV
+  ignores of its own; see
+  `docs/contributing/ui/README.md#advisories-the-desktop-window-brings-in`.
 
 ### Build / lint / test (mirrors `.github/workflows/ci.yml`)
 
@@ -438,7 +438,8 @@ When exercising real store credentials in this cloud environment:
   Guests receive the stored password as a sealed secret; no
   `BOOKCLERK_*_PASSWORD` env var is read by Bookclerk or forwarded to a guest.
 - Keep `library.auto_acquire = false` in `$BOOKCLERK_FILES_DIR/config.toml`.
-- After login, **disable the account for scans**:
+- Connecting an account queues one scan of that account, which downloads
+  nothing. After login, **disable the account for scans**:
   `bookclerk library set-scan <account> --scan false`.
   (Scan inclusion is per-account in SQLite, not a TOML key.)
 - Do **not** acquire the full library. Cap at **one** book:

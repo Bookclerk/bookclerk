@@ -154,7 +154,7 @@ jobs:
             - Echo workerd guests (`ts` / `python` / `rust`) describe + health + `cliInvoke` passed in this workflow
 
             ## Test plan
-            - [x] `scripts/bump-workerd-pin.py` (cooldown filter + digests → workerd-pin.json)
+            - [x] `scripts/bump-workerd-pin.py` (cooldown filter + digests + Pyodide bundle → workerd-pin.json)
             - [x] `scripts/sync-workerd-pin.py --check` (pin.rs, author-contract dates, SDK stub, bridge copies)
             - [x] `cargo ensure-workerd` for the new pin
             - [x] `scripts/test-workerd-echo.sh`

@@ -434,9 +434,21 @@ operator picks:
 
 The plugin's keys are relative to that folder and can't leave it; the
 host joins and checks every key before it calls the destination. Choose a
-folder nothing else writes to. A storage plugin instance whose binding is mapped to
-itself does not get that binding, since the instance would
-wait on itself. A destination removed later answers
+folder nothing else writes to. A destination that keeps files in a local
+folder refuses a key whose path goes through a symlink or a Windows
+junction inside its root, so a link planted there can't lead a plugin out
+of its folder.
+
+A storage plugin answers one storage call at a time, so it must never
+wait on itself:
+
+- an instance whose binding is mapped to itself does not get that binding;
+- an approval whose mappings would lead from a storage plugin through
+  others back to itself is refused with `409` and the error
+  `bucket_cycle`, naming the destinations in the loop. Map one of them
+  somewhere else.
+
+A destination removed later answers
 `unavailable` until the operator maps the binding again. The mapping is
 part of the grant (`bucketTargets` in a `POST /api/plugins/{id}/consent`
 grant, `{ "<BINDING>": { "destination", "prefix" } }`), so changing it
@@ -474,6 +486,15 @@ the whole library with `metrics.datasets = false` (see
 Guest file system access stays the install folder (read-only) plus the
 host-managed `plugin-state/<PluginKey fs-id>/data` and
 `plugin-state/<PluginKey fs-id>/tmp`.
+
+Each of the two may hold as much as the disk grant allows (`diskMib`, 512
+MiB by default). The host measures them before it starts a guest and
+refuses to start one that is over. A plugin that keeps a cache on disk
+should keep it in `$HOME/.cache` (`.cache` in the `data` folder): when
+`data` is over the grant, the host first deletes that folder, and refuses
+only if the rest is still over. So keep nothing there that the plugin
+can't make again, and treat a file missing from it as a cache miss, since
+another process of the same plugin may be starting.
 
 Consent is keyed by `entrypoints`, the granted bindings (`[vars]`,
 `[secrets]`, `[work_fs]`, `[oauth]`, `[sockets]`, `[[kv_namespaces]]`,

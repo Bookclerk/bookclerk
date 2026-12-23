@@ -41,7 +41,7 @@ flate2 = "1"
 base64.workspace = true
 hex.workspace = true
 # Webhook signatures; the version `bookclerk-node-proto` pins.
-ed25519-dalek = { version = "2.2", default-features = false, features = ["std", "zeroize"] }
+ed25519-dalek = { version = "3.0", default-features = false, features = ["zeroize"] }
 hmac.workspace = true
 rand.workspace = true
 serde.workspace = true
