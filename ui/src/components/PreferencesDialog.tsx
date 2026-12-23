@@ -40,19 +40,26 @@ const LANG_BROWSER = "__browser__";
 /**
  * Provides preferences state and dialog for authenticated app chrome.
  *
- * @param props - Children, current default view, and optional change callback.
+ * @param props - Children, current default view with an optional change
+ *   callback, and whether books show their taste match as stored (null until
+ *   it was read).
  */
 export function PreferencesProvider({
   children,
   defaultView,
   onDefaultViewChange,
+  storedTasteMatch,
 }: {
   children: ReactNode;
   defaultView: AppView;
   onDefaultViewChange?: (view: AppView) => void;
+  storedTasteMatch: boolean | null;
 }) {
   const [open, setOpen] = useState(false);
   const tasteChart = useTasteChartState();
+  // What the dialog last read or saved; the stored answer until then.
+  const [tasteMatch, setTasteMatch] = useState<boolean | null>(null);
+  const tasteMatchShown = tasteMatch ?? storedTasteMatch ?? false;
   const shelvesListener = useRef<ShelvesListener | null>(null);
 
   const setOnShelvesChange = useCallback((fn: ShelvesListener | null) => {
@@ -65,6 +72,7 @@ export function PreferencesProvider({
         openPreferences: () => setOpen(true),
         preferencesOpen: open,
         tasteChart,
+        tasteMatchShown,
       }}
     >
       <ShelvesChangeRegistrationContext.Provider value={setOnShelvesChange}>
@@ -77,6 +85,8 @@ export function PreferencesProvider({
         onDefaultViewChange={onDefaultViewChange}
         onShelvesChange={(read) => shelvesListener.current?.(read)}
         tasteChart={tasteChart}
+        tasteMatchShown={tasteMatchShown}
+        onTasteMatch={setTasteMatch}
       />
     </PreferencesContext.Provider>
   );
@@ -89,6 +99,8 @@ function PreferencesDialog({
   onDefaultViewChange,
   onShelvesChange,
   tasteChart,
+  tasteMatchShown,
+  onTasteMatch,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -96,8 +108,11 @@ function PreferencesDialog({
   onDefaultViewChange?: (view: AppView) => void;
   onShelvesChange?: ShelvesListener;
   tasteChart: TasteChartState;
+  tasteMatchShown: boolean;
+  onTasteMatch: (shown: boolean) => void;
 }) {
   const titleId = useId();
+  const matchHintId = useId();
   const panelRef = useRef<HTMLDivElement | null>(null);
   // Each opening reads the preferences again.
   const [loading, setLoading] = useState(open);
@@ -144,6 +159,7 @@ function PreferencesDialog({
         setEnabledSources(sources);
         setTheme(prefs.theme);
         setThemePreference(prefs.theme);
+        onTasteMatch(prefs.show_taste_match);
         loadTasteChart();
       } catch (err) {
         if (!cancelled) {
@@ -156,7 +172,7 @@ function PreferencesDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, setThemePreference, loadTasteChart]);
+  }, [open, setThemePreference, loadTasteChart, onTasteMatch]);
 
   useEffect(() => {
     if (!open) return;
@@ -200,6 +216,20 @@ function PreferencesDialog({
       await tasteChart.choose(next);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save the chart");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onTasteMatchToggle(next: boolean) {
+    onTasteMatch(next);
+    setBusy(true);
+    setError(null);
+    try {
+      onTasteMatch((await patchPreferences({ show_taste_match: next })).show_taste_match);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save the taste match setting");
+      onTasteMatch(!next);
     } finally {
       setBusy(false);
     }
@@ -386,6 +416,24 @@ function PreferencesDialog({
                   </Button>
                 ))}
               </div>
+            </div>
+
+            <div className="space-y-2">
+              <h3 className="text-base font-semibold text-ink">Taste match</h3>
+              <p className="text-sm text-ink/70" id={matchHintId}>
+                A percentage beside books you have not started: how well each fits what you listen
+                to. You can order and filter by it either way.
+              </p>
+              <label className="flex w-fit cursor-pointer items-center gap-2 text-sm text-ink pointer-coarse:min-h-11">
+                <input
+                  type="checkbox"
+                  checked={tasteMatchShown}
+                  disabled={busy}
+                  aria-describedby={matchHintId}
+                  onChange={(e) => void onTasteMatchToggle(e.target.checked)}
+                />
+                <span>Show how well books match my taste</span>
+              </label>
             </div>
 
             <div className="space-y-3">

@@ -165,7 +165,8 @@ export function LibraryPage({
   // desktop window a patron who elevated keeps listening as themselves.
   const canListen = canListenAs(role, elevated);
   const [picked, setFilters] = useState<WorksFilters>(opened.filters);
-  // A shared address can name tags or progress that the viewer has none of.
+  // A shared address can name tags, progress or a taste match that the viewer
+  // has none of.
   const filters = useMemo(
     () => (canListen ? picked : withoutPersonal(picked)),
     [canListen, picked],
@@ -183,7 +184,8 @@ export function LibraryPage({
   // How many works pass the filters; null while the server has not said.
   const [total, setTotal] = useState<number | null>(null);
   const [browse, setBrowse] = useState<BrowseMode>(opened.browse);
-  const [sortKey, setSortKey] = useState<WorkSort>(opened.sort);
+  const [pickedSort, setSortKey] = useState<WorkSort>(opened.sort);
+  const sortKey = pickedSort === "for_you" && !canListen ? "title" : pickedSort;
   // Bumped by Refresh to read the filters' values again.
   const [facetReads, setFacetReads] = useState(0);
   const [selected, setSelected] = useState<WorkSummary | null>(null);
@@ -407,8 +409,8 @@ export function LibraryPage({
    * `replace` reads the first page (a new search or filter, or an explicit
    * refresh) and supersedes a load in flight. `reload` re-reads the works
    * conditionally and keeps the loaded list at an unchanged revision. A
-   * changed revision starts at a new first page in the current order. Search
-   * and personal facets reread their loaded range since they have no revision.
+   * changed revision starts at a new first page in the current order. Search,
+   * the order by taste and personal facets reread their loaded range since they have no revision.
    * `reread` reads the loaded range whatever its revision, for what rows say
    * of the caller alone.
    * `append` reads the next page and is dropped while another load runs
@@ -439,7 +441,8 @@ export function LibraryPage({
       const generation = kind === "append" ? generationRef.current : ++generationRef.current;
       // A changed order or expired revision starts a new bounded page. An
       // unchanged reply retains every loaded row and the current cursor.
-      const unversionedQuery = Boolean(debouncedQ) || isPersonalFilter(filters);
+      const unversionedQuery =
+        Boolean(debouncedQ) || sortKey === "for_you" || isPersonalFilter(filters);
       const wanted =
         kind === "reread" || (kind === "reload" && unversionedQuery)
           ? Math.max(PAGE_SIZE, worksRef.current.length)
@@ -959,6 +962,7 @@ export function LibraryPage({
                 onFilters={() => setFiltersOpen((open) => !open)}
                 sort={shownAs === "shelves" ? null : sortKey}
                 onSort={setSortKey}
+                personal={canListen}
                 searching={searching}
                 stage={stage}
                 onStage={

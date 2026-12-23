@@ -12,6 +12,7 @@ import type {
 } from "@/lib/api";
 import {
   buildCatalogSearchFilters,
+  CATALOG_SORT_OPTIONS,
   catalogLanguageSearchOpts,
   catalogMatchesFilter,
   defaultSortDirFor,
@@ -24,10 +25,14 @@ import {
   splitMetaList,
   storeLabel,
   VIRTUAL_VOICE_EXCLUDE,
-  type CatalogSortKey,
   type CatalogTitle,
 } from "@/lib/catalogTitle";
-import type { NameFilter, RuntimeChoice, StoreSearchAddress } from "@/lib/storeSearchAddress";
+import type {
+  NameFilter,
+  RuntimeChoice,
+  StoreSearchAddress,
+  StoreSortKey,
+} from "@/lib/storeSearchAddress";
 
 /** The preferences a search follows where the viewer chose nothing. */
 export type StoreSearchDefaults = Pick<
@@ -52,7 +57,7 @@ export interface StoreSearchRequest {
     /** The one field searched, when it is not everything. */
     field?: "author" | "narrator" | "series" | "genre";
     /** The order. */
-    sort: CatalogSortKey;
+    sort: StoreSortKey;
     /** The order's direction. */
     sort_dir: "asc" | "desc";
     /** Whether books in every language are asked for. */
@@ -60,6 +65,33 @@ export interface StoreSearchRequest {
     /** The filters the server applies. */
     filters: CatalogSearchFilters;
   };
+}
+
+/** The orders a store search offers. */
+export const STORE_SORT_OPTIONS: readonly { value: StoreSortKey; label: string }[] =
+  CATALOG_SORT_OPTIONS.flatMap((option) =>
+    option.value === "relevance" ? [option, { value: "for_you", label: "For you" }] : [option],
+  );
+
+/**
+ * Whether an order can be turned around: the best results for the text or
+ * the viewer only ever come first.
+ *
+ * @param sort - The order.
+ * @returns Whether it has a direction to pick.
+ */
+export function sortHasDirection(sort: StoreSortKey): boolean {
+  return sort !== "relevance" && sort !== "for_you";
+}
+
+/**
+ * The lowest match with the viewer's taste that passes.
+ *
+ * @param state - The search.
+ * @returns The percentage, or `undefined` for any match.
+ */
+function leastMatch(state: StoreSearchAddress): "80" | "60" | undefined {
+  return state.matches.includes("60") ? "60" : state.matches[0];
 }
 
 /**
@@ -72,9 +104,10 @@ export interface StoreSearchRequest {
 export function resolvedChoices(
   state: StoreSearchAddress,
   defaults: StoreSearchDefaults,
-): { sort: CatalogSortKey; dir: "asc" | "desc"; language: string } {
+): { sort: StoreSortKey; dir: "asc" | "desc"; language: string } {
   const sort = state.sort ?? defaults.discover_sort;
-  const usual = state.sort ? defaultSortDirFor(sort) : defaults.discover_sort_dir;
+  const usual =
+    sort === "for_you" ? "desc" : state.sort ? defaultSortDirFor(sort) : defaults.discover_sort_dir;
   return {
     sort,
     dir: state.dir ?? usual,
@@ -122,6 +155,7 @@ export function storeSearchRequest(
           hideVirtualVoice: state.hideVirtualVoice,
           minRating: state.ratings.length > 0 ? Math.min(...state.ratings) : null,
         }),
+        min_match: leastMatch(state),
         min_length_minutes: min > 0 ? min : undefined,
         max_length_minutes: Number.isFinite(max) ? max : undefined,
       },
@@ -130,7 +164,7 @@ export function storeSearchRequest(
 }
 
 /** One part of the filters; its values widen it, and parts narrow each other. */
-export type FilterPart = "stores" | "show" | "ratings" | "runtimes" | NameFilter;
+export type FilterPart = "stores" | "show" | "match" | "ratings" | "runtimes" | NameFilter;
 
 /**
  * The stores that list a title.
@@ -211,6 +245,9 @@ export function passesOtherParts(
     if (state.hideVirtualVoice && voices.includes(VIRTUAL_VOICE_EXCLUDE.toLowerCase())) {
       return false;
     }
+  }
+  if (except !== "match" && state.matches.length > 0) {
+    if ((title.taste_match ?? -1) < Number(leastMatch(state))) return false;
   }
   if (except !== "ratings" && state.ratings.length > 0) {
     if ((title.rating_overall ?? 0) < Math.min(...state.ratings)) return false;
@@ -329,6 +366,7 @@ export function countChoice(
 export function storeFilterCount(state: StoreSearchAddress): number {
   return (
     state.stores.length +
+    state.matches.length +
     state.ratings.length +
     state.runtimes.length +
     state.genres.length +

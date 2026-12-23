@@ -10,9 +10,7 @@ import { WaveformThrobber } from "@/components/WaveformThrobber";
 import { fetchWorkEntities, type StoreSearchLayout, type TitleRequest } from "@/lib/api";
 import {
   CATALOG_LANGUAGE_ALL,
-  CATALOG_SORT_OPTIONS,
   catalogLanguageSelectOptions,
-  type CatalogSortKey,
   type CatalogTitle,
 } from "@/lib/catalogTitle";
 import { useOpenEntity } from "@/lib/entityNav";
@@ -27,11 +25,13 @@ import {
   resolvedChoices,
   resultCountText,
   showsTitle,
+  sortHasDirection,
+  STORE_SORT_OPTIONS,
   storeFilterCount,
   type NamedPage,
   type StoreSearchDefaults,
 } from "@/lib/storeSearch";
-import type { StoreSearchAddress } from "@/lib/storeSearchAddress";
+import type { StoreSearchAddress, StoreSortKey } from "@/lib/storeSearchAddress";
 import { useMedia } from "@/lib/useMedia";
 import { cn } from "@/lib/utils";
 
@@ -182,21 +182,21 @@ export function StoreSearch({
               onChange={(event) =>
                 onSearch({
                   ...search,
-                  sort: event.target.value as CatalogSortKey,
+                  sort: event.target.value as StoreSortKey,
                   dir: undefined,
                 })
               }
               className={selectClass}
               aria-label="Sort by"
             >
-              {CATALOG_SORT_OPTIONS.map((option) => (
+              {STORE_SORT_OPTIONS.map((option) => (
                 <option key={option.value} value={option.value}>
                   {option.label}
                 </option>
               ))}
             </select>
           </label>
-          {choices && choices.sort !== "relevance" ? (
+          {choices && sortHasDirection(choices.sort) ? (
             <Button
               variant="ghost"
               className="shrink-0 px-2.5"

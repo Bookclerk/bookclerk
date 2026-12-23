@@ -133,6 +133,14 @@ const PAGES: AppPage[] = [
     },
   },
   {
+    name: "library-for-you",
+    viewer: "owner",
+    path: "/library?sort=for_you&match=60",
+    prepare: async (page) => {
+      await expect(page.getByText("94%")).toBeVisible();
+    },
+  },
+  {
     name: "library-list",
     viewer: "owner",
     path: "/library",
@@ -2073,6 +2081,60 @@ test("the Library's shelves step aside for a filter, a search and See all, and c
   expect(problems).toEqual([]);
 });
 
+test("the Library orders and filters by taste, and the match can be hidden", async ({ page }) => {
+  const { problems } = await serveSamples(page, "owner");
+  const stored = answer("owner", "GET", "/api/preferences")!.json as object;
+  let shown = true;
+  let refuse = false;
+  await page.route("**/api/preferences", (route) => {
+    if (route.request().method() === "PATCH") {
+      if (refuse) return route.fulfill({ status: 503 });
+      shown = (route.request().postDataJSON() as { show_taste_match: boolean }).show_taste_match;
+    }
+    return route.fulfill({ json: { ...stored, show_taste_match: shown } });
+  });
+  await page.goto(APP_ORIGIN + "/library");
+  await page.getByRole("button", { name: "Covers", exact: true }).click();
+  const listed = page.locator("[data-work-id]");
+  const matches = page.getByText(/% match with your taste$/);
+  await expect(listed).toHaveCount(10);
+  // Nothing beside the book being heard, or one whose match is not known.
+  await expect(listed.filter({ hasText: "Dracula" }).getByText("91%")).toHaveCount(0);
+  await expect(matches).toHaveCount(7);
+
+  await page.getByLabel("Sort by").selectOption({ label: "For you" });
+  await expect(listed.first()).toHaveAttribute("data-work-id", "w-frankenstein");
+  await expect(page).toHaveURL(/[?&]sort=for_you(&|$)/);
+  await openFilters(page);
+  await filterChoice(page, "80% or better").check();
+  await expect(listed).toHaveCount(4);
+  await closeFilters(page);
+  await expect(page).toHaveURL(/[?&]match=80(&|$)/);
+  await page.reload();
+  await expect(listed).toHaveCount(4);
+  await expect(page.getByLabel("Sort by")).toHaveValue("for_you");
+  await expect(matches).toHaveCount(3);
+
+  const openPreferences = async () => {
+    await accountMenu(page).click();
+    await page.getByRole("button", { name: "Preferences" }).click();
+  };
+  const choice = page.getByRole("checkbox", { name: "Show how well books match my taste" });
+  await openPreferences();
+  refuse = true;
+  await choice.click();
+  await expect(page.getByRole("dialog").getByRole("alert")).toBeVisible();
+  await expect(choice).toBeChecked();
+  refuse = false;
+  await choice.uncheck();
+  await expect(matches).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await page.reload();
+  await expect(listed).toHaveCount(4);
+  await expect(matches).toHaveCount(0);
+  expect(problems).toEqual([]);
+});
+
 test("the Library keeps the layout a person picks, or says when it cannot", async ({ page }) => {
   await serveSamples(page, "owner");
   const stored = answer("owner", "GET", "/api/preferences")!.json as object;
@@ -2985,6 +3047,29 @@ test("a store search is in the address: its text, order, filters and open book",
   await page.getByRole("link", { name: "Back to Discover" }).click();
   await expect(page).toHaveURL(/\/discover$/);
   await expect(box).toHaveValue("");
+  expect(problems).toEqual([]);
+});
+
+test("a store search is ordered and filtered by the viewer's taste", async ({ page }) => {
+  const { problems } = await serveSamples(page, "owner");
+  const asked: URL[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === "/api/discover/search") asked.push(url);
+  });
+  await page.goto(APP_ORIGIN + "/discover?q=stevenson");
+  await expect(page.getByText("92% match with your taste")).toBeVisible();
+  // One that came without a match gets it once the server has measured it.
+  await expect(page.getByText("74% match with your taste")).toBeVisible();
+
+  await page.getByLabel("Sort by").selectOption({ label: "For you" });
+  await expect(page).toHaveURL(/[?&]sort=for_you/);
+  await expect(page.getByRole("button", { name: /^Sort (ascending|descending)/ })).toHaveCount(0);
+  await openFilters(page);
+  await page.getByRole("checkbox", { name: /^80% or better/ }).check();
+  await expect(page).toHaveURL(/[?&]match=80/);
+  await expect.poll(() => asked.at(-1)?.searchParams.get("min_match")).toBe("80");
+  expect(asked.at(-1)?.searchParams.get("sort")).toBe("for_you");
   expect(problems).toEqual([]);
 });
 

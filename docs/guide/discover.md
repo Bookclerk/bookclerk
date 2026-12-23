@@ -179,6 +179,26 @@ towards your taste at all.
 Your rows use the same groups: a book close to one of them ranks higher,
 and a book close to several ranks higher still.
 
+### How well a book matches
+
+In the Library and beside the results of a store search, a small radar with
+a percentage says the same in one
+number: how well that book goes with your taste, from 0 to 100 %. It comes
+from the group the book is closest to, so a book does not have to suit all
+of your taste to score high. About 80 % and up is a strong match, and 60 % a
+good one.
+
+Books you started or finished show no percentage, and in a store search
+neither do books the library has. A book Bookclerk has not read closely
+enough yet has none either, though a store result can gain one a few seconds
+after it appears, and nobody sees one before they
+have a taste. The number changes as you finish, rate and wish for books.
+
+Sort the Library or a store search by **For you** to see the best matches
+first, or open **Filters** and pick **Match with your taste** to see only good ones. To hide
+the percentages, open the account menu, then **Preferences**, and turn off
+**Show how well books match my taste**.
+
 ## My taste
 
 Open **My taste** at the top of Discover, or in the account menu, to see the
@@ -218,9 +238,10 @@ price, even when several stores, or one store under two publishers, sell it.
 Pick a layout beside the search box. Bookclerk remembers it for you on every
 device.
 
-- **Covers**: large covers with the best price and the customer rating.
+- **Covers**: large covers with the best price, the customer rating and how
+  well the book matches your taste.
 - **List**: one line per book with its narrator, description, genres,
-  length, rating and best price.
+  length, rating, match with your taste and best price.
 - **Prices**: what each store asks for each book, side by side, with the
   best price marked. It is missing when your account does not show prices.
 
@@ -233,8 +254,8 @@ you point at a cover; on a touch screen, open the book for them.
 
 1. Select **Filters**. On a wide screen the filters are open beside the
    results already.
-2. Tick what you want: stores, customer reviews, runtime, genre, author,
-   narrator or series. Two ticks in one group show books that match either;
+2. Tick what you want: stores, match with your taste, customer reviews,
+   runtime, genre, author, narrator or series. Two ticks in one group show books that match either;
    ticks in different groups must all match.
 3. Under **Show**, tick **Hide books I have** to leave out books in your
    library. **Hide Virtual Voice**, which leaves out books read by a
@@ -266,7 +287,8 @@ When your library has an embedding model, results sorted by relevance are
 ordered by what you asked for as well as by the stores' own ranking, so a
 description such as "a slow mystery in a small town" brings the closest
 titles of each page forward. Between results that match equally well, the
-one closer to your taste comes first. The quick results under the search box
+one closer to your taste comes first. Sort by **For you** to order each page
+by [how well a book matches](#how-well-a-book-matches) instead. The quick results under the search box
 keep the stores' order.
 
 ## Available through a branch

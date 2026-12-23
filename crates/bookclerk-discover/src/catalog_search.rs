@@ -97,6 +97,11 @@ pub struct CatalogSearchHit {
         example = "/api/covers/aHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGc.q2fW1n4bJm0Rg9xV3kTzPA"
     )]
     pub cover_path: Option<String>,
+    /// How well the book goes with the caller's taste, 0 to 100, as its
+    /// shelves rank it; absent when that is not known. Set when the result is
+    /// served, never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taste_match: Option<bookclerk_library::MatchPercent>,
     /// Per-storefront edition ids that collapsed into this work card.
     pub store_editions: Vec<StoreEdition>,
     /// Storefronts that matched (deduped source ids).
@@ -942,6 +947,7 @@ fn candidate_to_hit(work_key: String, c: StorefrontCandidate, region: &str) -> C
     }
     CatalogSearchHit {
         cover_path: None,
+        taste_match: None,
         work_key,
         title: c.title,
         authors: c.authors,

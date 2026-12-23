@@ -3,7 +3,7 @@
 //! taste radar that reads and fills it lives in the daemon.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use bookclerk_discover::SemanticProfile;
 use bookclerk_library::VectorSpace;
@@ -31,6 +31,9 @@ pub struct KeptProfile {
     pub profile: SemanticProfile,
     /// The title of each work on an axis that has a vector in `matrix`.
     pub titles: HashMap<String, String>,
+    /// The fit of every work of `matrix` that has one, once a list was
+    /// ordered or filtered by it ([`Self::work_fits`]).
+    pub work_fits: OnceLock<HashMap<String, f32>>,
 }
 
 impl KeptProfile {
@@ -50,6 +53,62 @@ impl KeptProfile {
             .fit(space, vector)
             .ok()
             .map(|fit| fit.aggregate)
+    }
+
+    /// How well a library work fits the taste as a whole, read from the
+    /// work's own vector in `matrix`. A work that is part of the taste is
+    /// measured without its own share
+    /// ([`SemanticProfile::fit_known_stamped`]).
+    ///
+    /// # Returns
+    ///
+    /// `None` when the fit is unknown: the work has no vector here, was
+    /// embedded again since the profile was built, or the profile has no
+    /// axes.
+    pub fn work_fit(&self, work_id: &str) -> Option<f32> {
+        if let Some(fits) = self.work_fits.get() {
+            return fits.get(work_id).copied();
+        }
+        self.measure_work(work_id)
+    }
+
+    /// The fit of every work of `matrix` whose fit is known, by work id.
+    /// Measured once and then kept with the profile.
+    ///
+    /// The first call measures the whole library, which takes long enough
+    /// to be kept off an async worker thread.
+    pub fn work_fits(&self) -> &HashMap<String, f32> {
+        self.work_fits.get_or_init(|| {
+            self.matrix
+                .work_ids()
+                .filter_map(|id| Some((id.to_string(), self.measure_work(id)?)))
+                .collect()
+        })
+    }
+
+    /// [`Self::work_fit`], measured now.
+    fn measure_work(&self, work_id: &str) -> Option<f32> {
+        if self.profile.axes.is_empty() {
+            return None;
+        }
+        let vector = self.matrix.vector_of(work_id)?;
+        let stamp = self.matrix.stamp_of(work_id)?;
+        self.profile
+            .fit_known_stamped(self.matrix.space(), vector, work_id, stamp)
+            .ok()
+            .map(|fit| fit.aggregate)
+    }
+
+    /// Names everything the fits of this profile are read from: its
+    /// revision, how it is weighed and which vectors it is measured
+    /// against. Two reads of a list with the same key show the same fits.
+    pub fn fits_key(&self) -> String {
+        format!(
+            "{}|{}|{}",
+            self.profile.revision,
+            self.weighing.as_deref().unwrap_or_default(),
+            self.matrix.generation()
+        )
     }
 
     /// The space the profile's vectors belong to, as a library space.

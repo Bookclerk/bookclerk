@@ -1,7 +1,13 @@
 import { Bookmark, Check } from "lucide-react";
 import { CoverBackdrop } from "@/components/CoverBackdrop";
 import { SampleWideButton } from "@/components/TitleActions";
-import { Availability, CoverButton, PriceLine, type ResultHandlers } from "@/components/TitleCard";
+import {
+  Availability,
+  CoverButton,
+  PriceLine,
+  ResultMatch,
+  type ResultHandlers,
+} from "@/components/TitleCard";
 import { useShelfTitle } from "@/components/shelfTitle";
 import { Button } from "@/components/ui/button";
 import type { TitleRequest } from "@/lib/api";
@@ -72,7 +78,10 @@ export function DiscoverSpotlight({
         ) : null}
         <div className="font-semibold">
           <Availability title={title} />
-          <PriceLine title={title} prices={prices} className="text-ink" />
+          <p className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            <PriceLine title={title} prices={prices} className="text-ink" />
+            <ResultMatch title={title} words />
+          </p>
         </div>
         <div className="flex flex-wrap gap-2.5 pt-1">
           <SampleWideButton title={title} className="min-h-11 px-4.5" />

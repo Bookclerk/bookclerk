@@ -39,6 +39,7 @@ pub mod passage_lookup;
 pub mod routes;
 pub mod search_index;
 pub mod search_rerank;
+pub mod taste_match;
 pub mod taste_radar;
 pub mod wish_intake;
 pub mod work_tags;

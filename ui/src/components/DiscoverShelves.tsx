@@ -176,7 +176,7 @@ export function ShelfSection({
           </button>
         ) : null}
       </div>
-      <div ref={scrollerRef} className={cn(rowClass, "snap-x overflow-x-auto")}>
+      <div ref={scrollerRef} className={cn(rowClass, "relative snap-x overflow-x-auto")}>
         {items.map((rec, i) => (
           <ShelfCard
             key={`${shelf.id}-${rec.asin ?? rec.isbn ?? rec.title}-${i}`}

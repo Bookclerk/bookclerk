@@ -682,8 +682,10 @@ async fn the_detail_carries_the_callers_state_and_every_holder() {
             ),
             ("podcasts".to_string(), "podcasts".to_string()),
         ]),
+        Some(bookclerk_library::MatchPercent::nearest(83.0)),
     ))
     .expect("json");
+    assert_eq!(json["taste_match"], 83);
     assert_eq!(json["kind"], "podcast");
     assert_eq!(json["state"]["is_finished"], true);
     assert_eq!(json["state"]["rating_overall"], 4.5);

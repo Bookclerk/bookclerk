@@ -28,6 +28,7 @@ const BROWSE_MODES: { value: BrowseMode; label: string }[] = [
 
 /** Page orders; a search orders by relevance instead. */
 const SORT_OPTIONS: { value: WorkSort; label: string }[] = [
+  { value: "for_you", label: "For you" },
   { value: "title", label: "Title" },
   { value: "author", label: "Author" },
   { value: "series", label: "Series" },
@@ -182,6 +183,8 @@ export type LibraryToolbarProps = {
   sort: WorkSort | null;
   /** Changes it. */
   onSort: (next: WorkSort) => void;
+  /** Whether the viewer has a taste of their own to order by. */
+  personal: boolean;
   /** Whether a search orders the list instead. */
   searching: boolean;
   /** The progress choice in force; undefined when it is none of the quick ones. */
@@ -211,6 +214,7 @@ export function LibraryToolbar({
   onFilters,
   sort,
   onSort,
+  personal,
   searching,
   stage,
   onStage,
@@ -267,7 +271,7 @@ export function LibraryToolbar({
               disabled={searching}
             >
               {searching ? <option value="relevance">Best match</option> : null}
-              {SORT_OPTIONS.map((opt) => (
+              {SORT_OPTIONS.filter((opt) => personal || opt.value !== "for_you").map((opt) => (
                 <option key={opt.value} value={opt.value}>
                   {opt.label}
                 </option>

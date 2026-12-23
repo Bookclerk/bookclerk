@@ -44,13 +44,14 @@ async fn the_route_reads_the_stored_ranking() {
         .expect("wish");
 
     // Nothing ranked yet: the read still answers, and queues a pass.
-    let axum::Json(rows) = crate::api::list_request_queue(State(state.clone()))
-        .await
-        .expect("read");
+    let axum::Json(rows) =
+        crate::api::list_request_queue(State(state.clone()), axum::http::HeaderMap::new())
+            .await
+            .expect("read");
     assert_eq!(rows.len(), 1);
     assert_eq!(pending_passes(&library).await, 1);
     // Another read folds into the waiting pass.
-    let _ = crate::api::list_request_queue(State(state.clone()))
+    let _ = crate::api::list_request_queue(State(state.clone()), axum::http::HeaderMap::new())
         .await
         .expect("read");
     assert_eq!(pending_passes(&library).await, 1);

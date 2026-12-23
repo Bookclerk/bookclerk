@@ -70,7 +70,8 @@ leave its books out.
 **Listening**, **Not started** and **Finished** beside the search show your
 own books at that stage. **Filters** has every other way to narrow the
 Library: status, format, type, genre, author, narrator, series, publisher,
-store, library tags, collection, your own tags and your progress.
+store, library tags, collection, your own tags, your progress and how well
+books match your taste.
 
 1. Press **Filters**, and open the part you want.
 2. Tick as many values as you like. Two values of one part show books with
@@ -85,9 +86,13 @@ lists genres, audiences (such as *Teen*), forms and themes, with each
 genre's narrower ones under it, and choosing one includes the narrower ones.
 
 In **Covers** and **List** you can sort by title, author, series, purchase
-date, date added or duration. A search or a filter shows its matches as one
+date, date added or duration, or **For you**: the books that match your taste
+best first. A search or a filter shows its matches as one
 list, so **Shelves** puts the shelves away until you press **Back to
 shelves**.
+
+A percentage beside a small radar says how well a book you have not started
+[matches your taste](discover.md#how-well-a-book-matches).
 
 ### Open a book
 

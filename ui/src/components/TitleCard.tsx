@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Star } from "lucide-react";
 import { CoverThumb } from "@/components/CoverThumb";
+import { TasteMatch } from "@/components/TasteMatch";
 import { PlayIconButton, SampleIconButton, WishIconButton } from "@/components/TitleActions";
 import { availableThroughLabel, inLibraryLabel } from "@/lib/api";
 import { formatShelfBestPrice, storeLabel, type CatalogTitle } from "@/lib/catalogTitle";
@@ -36,6 +37,17 @@ export function CustomerRating({ title, className }: { title: CatalogTitle; clas
       <span className="sr-only"> out of 5 stars</span>
     </span>
   );
+}
+
+/**
+ * How well a book of the stores matches the viewer's taste. A book the
+ * library holds has none: its store listing does not say whether the viewer
+ * has heard it.
+ *
+ * @param props - The book, and whether to write the meaning out.
+ */
+export function ResultMatch({ title, words }: { title: CatalogTitle; words?: boolean }) {
+  return heldEdition(title) ? null : <TasteMatch match={title.taste_match} words={words} />;
 }
 
 /**
@@ -267,7 +279,10 @@ export function TitleCard({
       <div className="text-sm">
         <Availability title={title} />
         {heldEdition(title) ? null : (
-          <PriceLine title={title} prices={prices} className="block truncate text-ink/75" />
+          <div className="flex items-center justify-between gap-2">
+            <PriceLine title={title} prices={prices} className="min-w-0 truncate text-ink/75" />
+            <ResultMatch title={title} />
+          </div>
         )}
         {rating ? <CustomerRating title={title} className="text-ink" /> : null}
         {children}

@@ -13,14 +13,23 @@ import {
 } from "@/lib/storeSearch";
 import {
   newStoreSearch,
+  type MatchChoice,
   type NameFilter,
   type RatingChoice,
   type RuntimeChoice,
   type StoreSearchAddress,
 } from "@/lib/storeSearchAddress";
+import { TASTE_MATCH_FILTERS } from "@/lib/tasteMatch";
 
 /** The parts open when the panel first shows: the short ones. */
-const OPEN_AT_FIRST: readonly FilterPart[] = ["stores", "show", "ratings", "runtimes", "genres"];
+const OPEN_AT_FIRST: readonly FilterPart[] = [
+  "stores",
+  "show",
+  "match",
+  "ratings",
+  "runtimes",
+  "genres",
+];
 
 /** The customer ratings offered. */
 const RATINGS: readonly RatingChoice[] = [4, 3];
@@ -104,6 +113,7 @@ export function StoreFilters({ search, onChange, pool, stores }: StoreFiltersPro
   const counts: Record<FilterPart, number> = {
     stores: search.stores.length,
     show: Number(search.hideOwned) + Number(!search.hideVirtualVoice),
+    match: search.matches.length,
     ratings: search.ratings.length,
     runtimes: search.runtimes.length,
     genres: search.genres.length,
@@ -190,6 +200,26 @@ export function StoreFilters({ search, onChange, pool, stores }: StoreFiltersPro
           </Choice>
         </>
       ))}
+      {part("match", "Match with your taste", () =>
+        TASTE_MATCH_FILTERS.map(({ value, label }) => {
+          const least = value as MatchChoice;
+          return (
+            <Choice
+              key={value}
+              on={search.matches.includes(least)}
+              onToggle={() => onChange({ ...search, matches: toggled(search.matches, least) })}
+              works={countChoice(
+                pool,
+                search,
+                "match",
+                (t) => (t.taste_match ?? -1) >= Number(value),
+              )}
+            >
+              <span className="min-w-0 flex-1">{label}</span>
+            </Choice>
+          );
+        }),
+      )}
       {part("ratings", "Customer reviews", () =>
         RATINGS.map((stars) => (
           <Choice

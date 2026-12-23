@@ -73,6 +73,8 @@ export type CatalogTitle = {
   library_languages?: string[];
   /** The catalog work a Discover card names, held or not (name links only). */
   catalog_work_id?: string | null;
+  /** How well it matches the viewer's taste, 0 to 100; absent when not known. */
+  taste_match?: number | null;
 };
 
 /**
@@ -646,6 +648,7 @@ export function catalogTitleFromHit(
     in_library: hit.in_library ?? null,
     library_work_id: hit.library_work_id ?? null,
     library_languages: hit.library_languages ?? [],
+    taste_match: hit.taste_match ?? null,
   });
 }
 
@@ -701,6 +704,7 @@ export function catalogTitleFromRec(
     wish_count: rec.wish_count,
     available_through: rec.available_through,
     catalog_work_id: rec.work_id ?? null,
+    taste_match: rec.taste_match ?? null,
   });
 }
 

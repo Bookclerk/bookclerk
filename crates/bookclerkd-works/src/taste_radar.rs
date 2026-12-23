@@ -261,12 +261,14 @@ async fn kept_profile(
         matrix: Arc::clone(matrix),
         profile,
         titles,
+        work_fits: std::sync::OnceLock::new(),
     });
     cache.put(Arc::clone(&kept)).await;
     Ok(kept)
 }
 
-/// The caller's taste profile, for a route that only orders by it.
+/// The caller's taste profile, for a route that orders by it or shows how
+/// well books match it.
 ///
 /// # Returns
 ///
@@ -281,45 +283,68 @@ pub async fn caller_profile(
     headers: &HeaderMap,
 ) -> Option<Arc<KeptProfile>> {
     /// The route these reads are logged under.
-    const ROUTE: &str = "GET /api/discover/search";
+    const ROUTE: &str = "the caller's taste";
+    let scope = caller_scope(state, library, headers, ROUTE).await.ok()?;
+    taste_in_scope(state, library, headers, scope.as_ref(), ROUTE).await
+}
+
+/// [`caller_profile`] for a route that has read the caller's scope.
+///
+/// # Arguments
+///
+/// * `state` - The daemon.
+/// * `library` - The library the taste is stored in.
+/// * `headers` - The request's, which say who the caller is.
+/// * `scope` - What the caller may see ([`caller_scope`]).
+/// * `route` - The route the reads are logged under.
+#[doc(hidden)]
+pub async fn taste_in_scope(
+    state: &AppState,
+    library: &LibraryStore,
+    headers: &HeaderMap,
+    scope: Option<&WorkScope>,
+    route: &str,
+) -> Option<Arc<KeptProfile>> {
     let (subject_key, _) = crate::auth::prefs_subject_for_caller(state, headers)
         .await
         .ok()?;
     // A key that names no subject orders by no taste.
     let subject = crate::auth::discover_subject(&subject_key).ok()?;
-    let profile = bookclerk_discover::stored_profile(library, &subject)
-        .await
+    // A list waits for these, so the reads that do not need one another
+    // are made together.
+    let (stored, standing, choices) = tokio::join!(
+        bookclerk_discover::stored_profile(library, &subject),
+        Standing::read(state, library, route),
+        library.taste_choices(&subject),
+    );
+    let profile = stored
         .ok()
         .flatten()?
         .profile
         .filter(|profile| !profile.axes.is_empty())?;
-    let standing = Standing::read(state, library, ROUTE).await.ok()?;
+    let standing = standing.ok()?;
     if standing.similar() != MeaningState::Ready || !profile.serves(&standing.reading) {
         return None;
     }
-    let scope = caller_scope(state, library, headers, ROUTE).await.ok()?;
-    if !shows_only_visible(library, scope.as_ref(), &profile)
-        .await
-        .ok()?
-    {
+    let (visible, matrix) = tokio::join!(
+        shows_only_visible(library, scope, &profile),
+        matrix(state, library, &standing.reading, route),
+    );
+    if !visible.ok()? {
         crate::my_taste::rebuild(state, &subject).await;
         return None;
     }
-    // A search orders by the taste as the caller weighed it, as their
-    // shelves do.
-    let choices = library.taste_choices(&subject).await.ok()?;
+    // The taste as the caller weighed it, as their shelves are ranked by.
+    let choices = choices.ok()?;
     let weighing = weighing_key(&choices);
     let profile = profile.weighing_choices(&choices);
-    let matrix = matrix(state, library, &standing.reading, ROUTE)
-        .await
-        .ok()?;
     kept_profile(
         state,
         library,
         subject_key,
         Some(weighing),
         profile,
-        &matrix,
+        &matrix.ok()?,
     )
     .await
     .ok()
@@ -1698,6 +1723,7 @@ pub(crate) mod tests {
             matrix: Arc::clone(&matrix),
             titles: kept.titles.clone(),
             profile: wished,
+            work_fits: std::sync::OnceLock::new(),
         };
         let candidates = example_candidates(&kept, &book, Some(&song));
         let axes = placed(
@@ -1918,6 +1944,7 @@ pub(crate) mod tests {
             matrix: Arc::clone(&kept.matrix),
             profile: dragon_profile(&space, "Fantasy", ["a", "b"]),
             titles: HashMap::new(),
+            work_fits: std::sync::OnceLock::new(),
         });
         let near = dragons.fit(&space, &[1.0, 0.0, 0.5]).unwrap();
         assert!((near - 1.0).abs() < 1e-3, "{near}");
@@ -2141,21 +2168,13 @@ pub(crate) mod tests {
             }))
             .unwrap()
         };
-        let alone = crate::search_rerank::taste_fits(
-            &state,
-            &library,
-            Some(kept.as_ref()),
-            &[hit("Sky Riders")],
-        )
-        .await;
+        let fits = async |hits: &[bookclerk_discover::CatalogSearchHit]| {
+            let books: Vec<crate::taste_match::MatchBook> = hits.iter().map(Into::into).collect();
+            crate::taste_match::book_fits(&state, &library, &kept, &books).await
+        };
+        let alone = fits(&[hit("Sky Riders")]).await;
         assert_eq!(alone, [Some(ranked.aggregate)]);
-        let among = crate::search_rerank::taste_fits(
-            &state,
-            &library,
-            Some(kept.as_ref()),
-            &[hit("Never Ranked"), hit("Other Book"), hit("Sky Riders")],
-        )
-        .await;
+        let among = fits(&[hit("Never Ranked"), hit("Other Book"), hit("Sky Riders")]).await;
         assert_eq!(among, [None, None, Some(ranked.aggregate)]);
         assert_eq!(model.texts_embedded(), embedded);
     }

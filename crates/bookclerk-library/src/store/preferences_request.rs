@@ -54,6 +54,10 @@ pub struct PatchPreferencesBody {
     pub store_search_layout: Option<StoreSearchLayout>,
     /// Replacement Discover layout when set.
     pub discover_layout: Option<DiscoverLayout>,
+    /// Whether books show how well they match the caller's taste, when
+    /// set.
+    #[schema(example = true)]
+    pub show_taste_match: Option<bool>,
 }
 
 /// The body's fields as the JSON names them.
@@ -92,6 +96,9 @@ struct PreferencesFields {
     /// See [`PatchPreferencesBody::discover_layout`].
     #[serde(default, deserialize_with = "discover_layout_name")]
     discover_layout: Option<DiscoverLayout>,
+    /// See [`PatchPreferencesBody::show_taste_match`].
+    #[serde(default)]
+    show_taste_match: Option<bool>,
 }
 
 /// Reads the chart as a name only (or `null`): the enum's own reader
@@ -198,6 +205,7 @@ impl<'de> Deserialize<'de> for PatchPreferencesBody {
             library_layout: fields.library_layout,
             store_search_layout: fields.store_search_layout,
             discover_layout: fields.discover_layout,
+            show_taste_match: fields.show_taste_match,
         })
     }
 }
@@ -212,8 +220,9 @@ impl<'de> Deserialize<'de> for PatchPreferencesBody {
 /// sorts, language and theme, a list of strings (or `null`) for the shelf
 /// and store lists, `treemap`, `sunburst`, `bubbles` (or `null`) for the
 /// chart, `shelves`, `covers`, `list` (or `null`) for the Library's layout,
-/// `covers`, `list`, `prices` (or `null`) for store search's, and
-/// `spotlight`, `shelves` (or `null`) for Discover's.
+/// `covers`, `list`, `prices` (or `null`) for store search's,
+/// `spotlight`, `shelves` (or `null`) for Discover's, and `true` or `false`
+/// (or `null`) for whether the match is shown.
 pub fn parse_preferences_patch(body: &[u8]) -> Result<PatchPreferencesBody> {
     serde_json::from_slice(body)
         .map_err(|err| LibraryError::Invalid(format!("preferences body: {err}")))
@@ -253,7 +262,7 @@ mod tests {
     #[test]
     fn a_patch_reads_each_key_and_keeps_what_is_left_out() {
         let body = parse_preferences_patch(
-            br#"{"theme":"dark","taste_chart":"bubbles","library_layout":"list","store_search_layout":"prices","discover_layout":"shelves","discover_language":null,"other":1}"#,
+            br#"{"theme":"dark","taste_chart":"bubbles","library_layout":"list","store_search_layout":"prices","discover_layout":"shelves","show_taste_match":false,"discover_language":null,"other":1}"#,
         )
         .unwrap();
         assert_eq!(body.theme.as_deref(), Some("dark"));
@@ -261,6 +270,7 @@ mod tests {
         assert_eq!(body.library_layout, Some(LibraryLayout::List));
         assert_eq!(body.store_search_layout, Some(StoreSearchLayout::Prices));
         assert_eq!(body.discover_layout, Some(DiscoverLayout::Shelves));
+        assert_eq!(body.show_taste_match, Some(false));
         assert_eq!(body.discover_language, Some(None));
         assert_eq!(body.default_view, None);
         assert_eq!(
@@ -275,6 +285,8 @@ mod tests {
             &br#"[null]"#[..],
             br#"{"taste_chart":"pie"}"#,
             br#"{"theme":3}"#,
+            br#"{"show_taste_match":"yes"}"#,
+            br#"{"show_taste_match":1}"#,
             br#"{"theme":"a","theme":"b"}"#,
             b"",
         ] {

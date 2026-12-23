@@ -1344,6 +1344,7 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
     assert_eq!(defaults.library_layout, LibraryLayout::Shelves);
     assert_eq!(defaults.store_search_layout, StoreSearchLayout::Covers);
     assert_eq!(defaults.discover_layout, DiscoverLayout::Spotlight);
+    assert!(defaults.show_taste_match);
     assert!(defaults.disabled_shelves.is_empty());
     assert!(store
         .get_user_preferences(OPERATOR_PREFS_KEY)
@@ -1363,6 +1364,7 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
         library_layout: Some(LibraryLayout::List),
         store_search_layout: Some(StoreSearchLayout::Prices),
         discover_layout: Some(DiscoverLayout::Shelves),
+        show_taste_match: Some(false),
     };
     let saved = store
         .edit_user_preferences(OPERATOR_PREFS_KEY, None, &everything)
@@ -1428,6 +1430,7 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
     assert_eq!(after.library_layout, LibraryLayout::List);
     assert_eq!(after.store_search_layout, StoreSearchLayout::Prices);
     assert_eq!(after.discover_layout, DiscoverLayout::Shelves);
+    assert!(!after.show_taste_match);
     assert_eq!(fence().await.unwrap().subject, 3);
 
     let identity = store
@@ -1459,6 +1462,7 @@ async fn check_user_preferences_roundtrip(store: &LibraryStore) {
     assert_eq!(portal.library_layout, LibraryLayout::Covers);
     assert_eq!(portal.store_search_layout, StoreSearchLayout::List);
     assert_eq!(portal.discover_layout, DiscoverLayout::Spotlight);
+    assert!(portal.show_taste_match);
     assert!(portal.discover_language.is_none());
     assert!(portal.discover_excluded_sources.is_empty());
 

@@ -22,10 +22,17 @@ import {
   type StoreSearchRequest,
 } from "@/lib/storeSearch";
 import type { StoreSearchAddress } from "@/lib/storeSearchAddress";
+import { fetchTasteMatches, matchQuery } from "@/lib/tasteMatches";
 import { wishlistUuidForHit } from "@/lib/wishMatch";
 
 /** Results asked for at a time. */
 const RESULTS_PAGE_SIZE = 24;
+
+/** How often the matches of one page are asked for while some are being measured. */
+const MATCH_ASKS = 5;
+
+/** How long the first repeat waits; each later one waits that much more. */
+const MATCH_PAUSE_MS = 3_000;
 
 /** The results of a store search as they come in. */
 export type StoreResults = {
@@ -76,6 +83,7 @@ export function useStoreResults(
   const [rows, setRows] = useState<Rows>({ hits: [], cursor: null });
   const [seen, setSeen] = useState<CatalogSearchHit[]>([]);
   const [metas, setMetas] = useState<Record<string, TitleMeta>>({});
+  const [matches, setMatches] = useState<Record<string, number>>({});
   const [searching, setSearching] = useState(true);
   const [answered, setAnswered] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -120,6 +128,34 @@ export function useStoreResults(
     }
   }, []);
 
+  // Results the model has not read come without a match, which follows.
+  const measure = useCallback(async (hits: CatalogSearchHit[], at: number) => {
+    let waiting = hits.filter((hit) => hit.taste_match == null);
+    for (let ask = 0; ask < MATCH_ASKS && waiting.length > 0; ask += 1) {
+      if (ask > 0) await new Promise((done) => setTimeout(done, ask * MATCH_PAUSE_MS));
+      if (at !== generation.current) return;
+      const asked = waiting;
+      let answer;
+      try {
+        answer = await fetchTasteMatches(asked.map(matchQuery));
+      } catch {
+        // The results stand without the mark.
+        return;
+      }
+      const known = answer.matches;
+      setMatches((prev) => {
+        const joined = { ...prev };
+        asked.forEach((hit, i) => {
+          const match = known[i];
+          if (match != null) joined[hit.work_key] = match;
+        });
+        return joined;
+      });
+      if (!answer.pending) return;
+      waiting = asked.filter((_, i) => known[i] == null);
+    }
+  }, []);
+
   useEffect(() => {
     if (!request) return;
     const at = ++generation.current;
@@ -135,6 +171,7 @@ export function useStoreResults(
         setAnswered(true);
         setSearching(false);
         void takeIn(hits);
+        void measure(hits, at);
       })
       .catch((err: unknown) => {
         if (at !== generation.current) return;
@@ -147,7 +184,7 @@ export function useStoreResults(
     return () => {
       generation.current += 1;
     };
-  }, [request, scope, attempt, takeIn]);
+  }, [request, scope, attempt, takeIn, measure]);
 
   const loadMore = useCallback(() => {
     if (!request || searching || next === "loading" || !rows.cursor) return;
@@ -164,19 +201,22 @@ export function useStoreResults(
         }));
         setNext("idle");
         void takeIn(page.items);
+        void measure(page.items, at);
       })
       .catch(() => {
         if (at === generation.current) setNext("failed");
       });
-  }, [request, searching, next, rows.cursor, takeIn]);
+  }, [request, searching, next, rows.cursor, takeIn, measure]);
 
   const titleOf = useCallback(
-    (hit: CatalogSearchHit) =>
-      applyTitleMeta(
+    (hit: CatalogSearchHit) => ({
+      ...applyTitleMeta(
         catalogTitleFromHit(hit, wishlistUuidForHit(wishlist, hit)),
         metas[hit.work_key],
       ),
-    [wishlist, metas],
+      taste_match: hit.taste_match ?? matches[hit.work_key] ?? null,
+    }),
+    [wishlist, metas, matches],
   );
   return {
     titles: useMemo(() => rows.hits.map(titleOf), [rows.hits, titleOf]),

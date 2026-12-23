@@ -129,14 +129,19 @@ export type Abridgement = "unknown" | "unabridged" | "abridged";
 /** How a holder came to hold a listing. */
 export type Entitlement = "purchase" | "plus" | "loan" | "free";
 
-/** How `/api/library/works` orders a page (ignored while searching). */
-export type WorkSort = "title" | "author" | "series" | "purchased" | "added" | "length";
+/**
+ * How `/api/library/works` orders a page (ignored while searching).
+ * `for_you` puts the best matches with the caller's taste first and works
+ * whose match is not known last.
+ */
+export type WorkSort = "for_you" | "title" | "author" | "series" | "purchased" | "added" | "length";
 
 /**
  * What `facet` and `value` filter works by: a value list of the page index
  * (`library_tag` is a library tag everyone sees), the caller's own tags
  * (`tag`), their progress (see {@link ListeningStage}), the acquire state,
- * the format, or book or podcast.
+ * the format, book or podcast, or the lowest match with the caller's taste
+ * (`match`: `60` or `80`, a percentage).
  */
 export type WorkFacet =
   | "author"
@@ -151,7 +156,11 @@ export type WorkFacet =
   | "progress"
   | "status"
   | "media_kind"
-  | "kind";
+  | "kind"
+  | "match";
+
+/** The facets whose values are fixed, so the server lists none. */
+export type FixedFacet = "progress" | "match";
 
 /** Where the caller is in a work, as the `progress` facet names it. */
 export type ListeningStage = "listening" | "not_started" | "finished" | "not_finished";
@@ -257,6 +266,8 @@ export interface WorkSummary {
   stores?: string[];
   /** How far the caller is in the work; absent when they never started it. */
   listening?: WorkListening;
+  /** How well it matches the caller's taste, 0 to 100; absent when not known. */
+  taste_match?: number;
 }
 
 /** How far the caller is in a listed work. */
@@ -474,6 +485,8 @@ export interface WorkDetail {
   genres?: WorkGenre[];
   /** The genre labels each source gave ("What the stores say"). */
   store_genres?: StoreGenres[];
+  /** How well it matches the viewer's taste, 0 to 100; absent when not known. */
+  taste_match?: number;
 }
 
 /**
@@ -815,7 +828,7 @@ function normalizeRole(raw: string | undefined): AuthRole | undefined {
   return undefined;
 }
 
-async function parseJson<T>(res: Response): Promise<T> {
+export async function parseJson<T>(res: Response): Promise<T> {
   if (!res.ok) {
     const text = await res.text().catch(() => "");
     let message = text || `${res.status} ${res.statusText}`;
@@ -905,7 +918,7 @@ export async function fetchRetryingBusy(
   return res;
 }
 
-async function fetchWithTimeout(
+export async function fetchWithTimeout(
   input: RequestInfo | URL,
   init: RequestInit | undefined,
   ms: number,
@@ -2455,6 +2468,8 @@ export interface UserPreferences {
   theme: ThemePreference;
   /** The chart My Taste draws the taste as. */
   taste_chart: TasteChart;
+  /** Whether books show how well they match the viewer's taste. */
+  show_taste_match: boolean;
   /** How the Library shows its titles. */
   library_layout: LibraryLayout;
   /** How a store search shows its results. */
@@ -3107,6 +3122,7 @@ function parsePreferencesBody(body: {
   discover_excluded_sources?: string[];
   theme?: string;
   taste_chart?: string;
+  show_taste_match?: boolean;
   library_layout?: string;
   store_search_layout?: string;
   discover_layout?: string;
@@ -3127,6 +3143,7 @@ function parsePreferencesBody(body: {
       : [],
     theme: normalizeThemePreference(body.theme),
     taste_chart: normalizeTasteChart(body.taste_chart),
+    show_taste_match: body.show_taste_match !== false,
     library_layout: normalizeLibraryLayout(body.library_layout),
     store_search_layout: normalizeStoreSearchLayout(body.store_search_layout),
     discover_layout: normalizeDiscoverLayout(body.discover_layout),
@@ -3164,6 +3181,7 @@ export async function patchPreferences(body: {
   discover_excluded_sources?: string[];
   theme?: ThemePreference;
   taste_chart?: TasteChart;
+  show_taste_match?: boolean;
   library_layout?: LibraryLayout;
   store_search_layout?: StoreSearchLayout;
   /** New Discover layout. */
@@ -4986,12 +5004,12 @@ export async function resetTasteChoices(): Promise<MyTaste> {
 /**
  * Fetches one page of a facet's values across the library's held works.
  *
- * @param facet - The facet (not `progress`, whose values are fixed).
+ * @param facet - The facet (not one of {@link FixedFacet}).
  * @param cursor - The previous page's `next_cursor`; omitted for the first.
  * @returns The page and the next page's cursor.
  */
 export async function fetchFacetValues(
-  facet: Exclude<WorkFacet, "progress">,
+  facet: Exclude<WorkFacet, FixedFacet>,
   cursor?: string,
 ): Promise<FacetValuesPage> {
   const sp = new URLSearchParams({ limit: "500" });
@@ -5500,6 +5518,8 @@ export interface Recommendation {
   starter_genre?: string | null;
   /** Branches of this library that currently list this title. */
   available_through?: BranchAvailability[];
+  /** How well it matches the viewer's taste, 0 to 100; absent when not known. */
+  taste_match?: number;
 }
 
 /**
@@ -5780,6 +5800,8 @@ export interface TitleRequest {
   purchase_hints?: PurchaseHint[];
   created_at: string;
   updated_at: string;
+  /** How well it matches the viewer's taste, 0 to 100; absent when not known. */
+  taste_match?: number;
 }
 
 /**
@@ -5858,6 +5880,8 @@ export interface GlobalQueueEntry {
   score?: number;
   taste_score?: number;
   reasons?: string[];
+  /** How well it matches the viewer's taste, 0 to 100; absent when not known. */
+  taste_match?: number;
 }
 
 /**
@@ -5900,6 +5924,8 @@ export interface CatalogSearchHit {
    * language its stored audio reads in. Absent when it is not held.
    */
   library_languages?: string[];
+  /** How well it matches the viewer's taste, 0 to 100; absent when not known. */
+  taste_match?: number;
 }
 
 /**
@@ -5957,6 +5983,8 @@ export type CatalogSortDir = "asc" | "desc";
  * Server-side include/exclude filters for catalog search.
  */
 export type CatalogSearchFilters = {
+  /** Least match with the viewer's taste, a percentage. */
+  min_match?: "80" | "60";
   authors?: string[];
   narrators?: string[];
   series?: string[];
@@ -6559,7 +6587,8 @@ export async function searchCatalog(
     /** @deprecated use page_size */
     limit?: number;
     cursor?: string | null;
-    sort?: CatalogSearchSort;
+    /** `for_you` puts each page in the order of the viewer's taste. */
+    sort?: CatalogSearchSort | "for_you";
     sort_dir?: CatalogSortDir;
     field?: "author" | "narrator" | "series" | "genre";
     lang?: string;
@@ -6619,6 +6648,7 @@ export async function searchCatalog(
   if (f?.max_length_minutes != null && f.max_length_minutes > 0) {
     sp.set("max_length_minutes", String(f.max_length_minutes));
   }
+  if (f?.min_match) sp.set("min_match", f.min_match);
   const res = await fetchWithTimeout(
     `/api/discover/search?${sp}`,
     { credentials: "include" },
@@ -7218,6 +7248,11 @@ export interface SeriesPage {
   missing?: MissingPrice;
   /** The caller's follow of the series; absent when they don't follow it. */
   follow?: Follow;
+  /**
+   * The average match of its books with the viewer's taste, 0 to 100;
+   * absent when fewer than two are known.
+   */
+  taste_match?: number;
 }
 
 /** A series on a person page. */
@@ -7256,6 +7291,11 @@ export interface PersonPage {
   genres: { name: string; work_ids: string[] }[];
   /** The caller's follow of the person in this role; absent when none. */
   follow?: Follow;
+  /**
+   * The average match of its books with the viewer's taste, 0 to 100;
+   * absent when fewer than two are known.
+   */
+  taste_match?: number;
 }
 
 /** What a patron can follow: a series, or a person as author or narrator. */
@@ -7294,6 +7334,11 @@ export interface EntityTile extends EntityLink {
   works: number;
   /** Same-origin path of one of those works' covers. */
   cover_path?: string;
+  /**
+   * The average match of its books with the viewer's taste, 0 to 100;
+   * absent when fewer than two are known.
+   */
+  taste_match?: number;
 }
 
 /** One page of a Library browse list. */

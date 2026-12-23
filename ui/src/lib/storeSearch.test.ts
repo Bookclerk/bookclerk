@@ -14,9 +14,11 @@ import {
   resultCountText,
   showsTitle,
   soldAtText,
+  sortHasDirection,
   storeFilterCount,
   storePrice,
   storeSearchRequest,
+  STORE_SORT_OPTIONS,
   titleStores,
   USUAL_SEARCH_DEFAULTS,
 } from "@/lib/storeSearch";
@@ -146,6 +148,38 @@ describe("what the server is asked", () => {
     const long = storeSearchRequest(search({ runtimes: ["over20"] }), USUAL_SEARCH_DEFAULTS);
     expect(long.options.filters).toMatchObject({ min_length_minutes: 1201 });
     expect(long.options.filters.max_length_minutes).toBeUndefined();
+  });
+});
+
+describe("the match with the viewer's taste", () => {
+  it("orders by it, best first only", () => {
+    expect(STORE_SORT_OPTIONS.slice(0, 2).map((option) => option.value)).toEqual([
+      "relevance",
+      "for_you",
+    ]);
+    expect(sortHasDirection("for_you")).toBe(false);
+    expect(sortHasDirection("price")).toBe(true);
+    const asked = storeSearchRequest(search({ sort: "for_you" }), {
+      ...USUAL_SEARCH_DEFAULTS,
+      discover_sort_dir: "asc",
+    });
+    expect(asked.options).toMatchObject({ sort: "for_you", sort_dir: "desc" });
+  });
+
+  it("filters by the lowest one picked", () => {
+    const least = (matches: ("80" | "60")[]) =>
+      storeSearchRequest(search({ matches }), USUAL_SEARCH_DEFAULTS).options.filters.min_match;
+    expect(least([])).toBeUndefined();
+    expect(least(["80"])).toBe("80");
+    expect(least(["80", "60"])).toBe("60");
+  });
+
+  it("narrows the counts of the other parts, and an unknown one counts nowhere", () => {
+    const pool = [title({ taste_match: 85 }), title({ taste_match: 65 }), title({})];
+    const count = (state: StoreSearchAddress) => countChoice(pool, state, "show", () => true);
+    expect(count(search())).toBe(3);
+    expect(count(search({ matches: ["60"] }))).toBe(2);
+    expect(count(search({ matches: ["80"] }))).toBe(1);
   });
 });
 
