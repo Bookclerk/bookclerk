@@ -1057,18 +1057,46 @@ fn copy_dir_all(src: &Path, dest: &Path) -> Result<()> {
 pub fn build_packages(root: &Path, release: bool, packages: &[String]) -> Result<()> {
     let format = std::env::var_os(MESSAGE_FORMAT_ENV);
     let lto = std::env::var(RELEASE_LTO_ENV).ok();
-    if links_daemon_last(release, packages, lto.as_deref()) {
-        let mut first = build_command(root, release, packages, format.clone());
-        first.args(BEFORE_DAEMON_TARGETS);
-        run_build(first)?;
+    for step in build_steps(root, release, packages, format, lto.as_deref()) {
+        run_build(step)?;
     }
-    run_build(build_command(root, release, packages, format))?;
     eprintln!(
         "built {} package(s) ({})",
         packages.len(),
         profile_dir(release)
     );
     Ok(())
+}
+
+/// The `cargo build` commands [`build_packages`] runs, in order.
+///
+/// # Arguments
+///
+/// * `root` - Cargo workspace root directory.
+/// * `release` - Build with `--release` when true.
+/// * `packages` - Cargo package names passed as `-p`.
+/// * `message_format` - Value of [`MESSAGE_FORMAT_ENV`], when set.
+/// * `lto` - Value of [`RELEASE_LTO_ENV`], when set.
+///
+/// # Returns
+///
+/// The whole build, preceded by everything but `bookclerkd` when
+/// [`links_daemon_last`] says so.
+fn build_steps(
+    root: &Path,
+    release: bool,
+    packages: &[String],
+    message_format: Option<OsString>,
+    lto: Option<&str>,
+) -> Vec<Command> {
+    let mut steps = Vec::new();
+    if links_daemon_last(release, packages, lto) {
+        let mut first = build_command(root, release, packages, message_format.clone());
+        first.args(BEFORE_DAEMON_TARGETS);
+        steps.push(first);
+    }
+    steps.push(build_command(root, release, packages, message_format));
+    steps
 }
 
 /// Runs one `cargo build` with inherited stdio.
@@ -1580,6 +1608,45 @@ mode = "deny"
         for host in &hosts {
             assert!(!links_daemon_last(true, std::slice::from_ref(host), None));
         }
+    }
+
+    #[test]
+    fn the_first_step_builds_the_same_packages_without_the_daemon_binary() {
+        let hosts = ["bookclerk-cli".to_string(), "bookclerkd".to_string()];
+        let steps = |lto: Option<&str>| -> Vec<Vec<String>> {
+            build_steps(Path::new("/work"), true, &hosts, None, lto)
+                .iter()
+                .map(|step| {
+                    step.get_args()
+                        .map(|arg| arg.to_string_lossy().into_owned())
+                        .collect()
+                })
+                .collect()
+        };
+        let whole = [
+            "build",
+            "--release",
+            "-p",
+            "bookclerk-cli",
+            "-p",
+            "bookclerkd",
+        ];
+        let mut first = whole.to_vec();
+        first.extend(["--lib", "--bin", "bookclerk", "--bin", "bookclerk-*"]);
+        assert_eq!(steps(None), [first, whole.to_vec()]);
+        assert_eq!(steps(Some("thin")), [whole.to_vec()]);
+    }
+
+    #[test]
+    fn a_build_step_that_exits_non_zero_is_an_error() {
+        let root = workspace_root();
+        let mut works = cargo(&root);
+        works.arg("--version");
+        run_build(works).expect("cargo --version succeeds");
+        let mut fails = cargo(&root);
+        fails.arg("--no-such-flag");
+        let error = run_build(fails).expect_err("cargo rejects the flag");
+        assert!(error.to_string().contains("cargo build exited with"));
     }
 
     #[test]
