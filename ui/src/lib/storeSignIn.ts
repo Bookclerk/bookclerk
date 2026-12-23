@@ -1,4 +1,18 @@
-import type { PortalConnection, PortalConnections } from "@/lib/api";
+import type { PortalConnection } from "@/lib/api";
+
+/** What a sign-in is followed by: the part of a connection that names it. */
+export type SignInConnection = Pick<
+  PortalConnection,
+  "source" | "plugin_key" | "account_id" | "connection_status"
+>;
+
+/** A read of a patron's connections, as far as a sign-in is followed by it. */
+export interface StoreSignInRead {
+  /** The patron's connections. */
+  connections: readonly SignInConnection[];
+  /** The stores the patron has a browser sign-in open for. */
+  signing_in: readonly string[];
+}
 
 /** A browser sign-in the Accounts page started in another tab. */
 export interface StoreSignIn {
@@ -6,8 +20,6 @@ export interface StoreSignIn {
   sourceId: string;
   /** The store's name, for messages. */
   name: string;
-  /** The store's sign-in page, for the link beside it. */
-  url: string;
   /** The store's active connections when the sign-in started, by {@link connectionKey}. */
   before: ReadonlySet<string>;
   /** Connections reads numbered up to this started before the sign-in did. */
@@ -34,7 +46,7 @@ export function connectionKey(
  * @returns Their keys.
  */
 export function activeConnections(
-  connections: readonly PortalConnection[],
+  connections: readonly SignInConnection[],
   sourceId: string,
 ): Set<string> {
   return new Set(
@@ -69,7 +81,7 @@ export function connectedLine(name: string): string {
  */
 export function signInEnded(
   signIn: StoreSignIn,
-  read: PortalConnections,
+  read: StoreSignInRead,
   readSeq: number,
 ): string | null {
   if (readSeq <= signIn.startedAt) return null;

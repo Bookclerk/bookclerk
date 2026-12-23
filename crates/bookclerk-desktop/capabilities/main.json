@@ -1,12 +1,13 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "The app's own pages in the main window may start their live updates, post system notifications for new inbox entries, drive the window's own player and open the system's file or folder picker for the consent form, and do nothing else.",
+  "description": "The app's own pages in the main window may start their live updates, post system notifications for new inbox entries, drive the window's own player, open a web page in the system browser and open the system's file or folder picker for the consent form, and do nothing else.",
   "windows": ["main"],
   "local": true,
   "permissions": [
     "allow-live",
     "allow-notify",
+    "allow-open-in-browser",
     "allow-pick-host-path",
     "allow-player",
     "allow-player-events"
