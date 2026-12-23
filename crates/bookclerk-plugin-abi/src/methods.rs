@@ -55,6 +55,7 @@ pub const METHOD_NAMES: &[&str] = &[
     read_feed::NAME,
     read_personal_state::NAME,
     write_personal_state::NAME,
+    list_wanted_titles::NAME,
     list_accounts::NAME,
     catalog_detail::NAME,
     revoke_account::NAME,
@@ -539,6 +540,15 @@ pub mod write_personal_state {
     pub const NAME: &str = "writePersonalState";
 }
 
+/// List the titles an account holder wants to read on a storefront.
+///
+/// Params: [`crate::ListWantedTitlesParams`]. Result:
+/// [`crate::WantedTitles`].
+pub mod list_wanted_titles {
+    /// Wire method name `"listWantedTitles"`.
+    pub const NAME: &str = "listWantedTitles";
+}
+
 /// Refresh one account's sign-in ahead of its expiry.
 ///
 /// Params: [`crate::RefreshCredentialsParams`]. Result:
@@ -675,6 +685,8 @@ pub mod names {
     pub use super::list_feeds::NAME as LIST_FEEDS;
     /// Alias of [`super::list_series::NAME`] (`"listSeries"`).
     pub use super::list_series::NAME as LIST_SERIES;
+    /// Alias of [`super::list_wanted_titles::NAME`] (`"listWantedTitles"`).
+    pub use super::list_wanted_titles::NAME as LIST_WANTED_TITLES;
     /// Alias of [`super::login::NAME`] (`"login"`).
     pub use super::login::NAME as LOGIN;
     /// Alias of [`super::login_complete::NAME`] (`"loginComplete"`).

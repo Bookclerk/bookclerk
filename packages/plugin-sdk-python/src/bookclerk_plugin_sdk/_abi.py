@@ -58,6 +58,18 @@ MAX_PERSONAL_STORE_REF_BYTES: int = 256
 (`PersonalStateEntry.storeRef`, `PersonalTitleRef.storeRef`).
 """
 
+MAX_WANTED_TITLES: int = 50
+"""Maximum titles on one page of `ContentSource.listWantedTitles`."""
+
+MAX_WANTED_TITLE_BYTES: int = 2048
+"""Maximum bytes of a wanted title's name, and of its cover URL."""
+
+MAX_WANTED_TITLE_AUTHORS: int = 16
+"""Maximum authors on one `WantedTitle`."""
+
+MAX_WANTED_TITLE_AUTHOR_BYTES: int = 256
+"""Maximum bytes of one author's name on a `WantedTitle`."""
+
 MAX_REFRESHED_CREDENTIAL_BYTES: int = 65536
 """Maximum bytes of refreshed credentials a storefront hands back
 (`ScanPage.refreshedCredentials`, `PlainFetch.refreshedCredentials`,
@@ -933,6 +945,10 @@ __all__ = [
     "MAX_REVIEW_TEXT_BYTES",
     "MAX_PERSONAL_TITLE_IDENTIFIERS",
     "MAX_PERSONAL_STORE_REF_BYTES",
+    "MAX_WANTED_TITLES",
+    "MAX_WANTED_TITLE_BYTES",
+    "MAX_WANTED_TITLE_AUTHORS",
+    "MAX_WANTED_TITLE_AUTHOR_BYTES",
     "MAX_REFRESHED_CREDENTIAL_BYTES",
     "MAX_EVENT_CURSOR_BYTES",
     "MAX_IDENTIFIER_BYTES",
