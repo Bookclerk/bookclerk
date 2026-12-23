@@ -13,14 +13,7 @@ import {
 import { MAX_COVER_PX, MIN_COVER_PX } from "@/components/libraryLayoutState";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  LIBRARY_LAYOUTS,
-  type LibraryLayout,
-  type ListeningStage,
-  type MeaningStatus,
-  type WorkSearchMode,
-  type WorkSort,
-} from "@/lib/api";
+import { LIBRARY_LAYOUTS, type LibraryLayout, type ListeningStage, type WorkSort } from "@/lib/api";
 import type { BrowseMode } from "@/lib/libraryAddress";
 import { cn } from "@/lib/utils";
 
@@ -30,12 +23,6 @@ const BROWSE_MODES: { value: BrowseMode; label: string }[] = [
   { value: "series", label: "Series" },
   { value: "authors", label: "Authors" },
   { value: "narrators", label: "Narrators" },
-];
-
-/** The two ways a search reads its text. */
-const SEARCH_MODES: { value: WorkSearchMode; label: string; hint: string }[] = [
-  { value: "words", label: "Words", hint: "Find titles, authors, narrators and series" },
-  { value: "meaning", label: "Meaning", hint: "Find books about what you describe" },
 ];
 
 /** Page orders; a search orders by relevance instead. */
@@ -211,12 +198,8 @@ export type LibraryToolbarProps = {
   q: string;
   /** Changes it. */
   onQ: (next: string) => void;
-  /** Whether the search reads what the text means. */
-  byMeaning: boolean;
-  /** Whether a search by meaning can be offered; null while unknown. */
-  meaning: MeaningStatus | null;
-  /** Picks how the search reads its text. */
-  onSearchMode: (mode: WorkSearchMode) => void;
+  /** Whether a search also finds books by what they are about. */
+  findsByMeaning: boolean;
   /** How many filters are on. */
   filtersOn: number;
   /** Whether the filters show. */
@@ -250,9 +233,7 @@ export type LibraryToolbarProps = {
 export function LibraryToolbar({
   q,
   onQ,
-  byMeaning,
-  meaning,
-  onSearchMode,
+  findsByMeaning,
   filtersOn,
   filtersOpen,
   onFilters,
@@ -280,41 +261,12 @@ export function LibraryToolbar({
             aria-label="Search the library"
             className="pl-9"
             placeholder={
-              byMeaning
-                ? "Describe what you are looking for…"
-                : "Search title, author:, narrator:, series:, asin:…"
+              findsByMeaning
+                ? "Title, author, or what it is about…"
+                : "Title, author, narrator or series…"
             }
           />
         </div>
-        {meaning && meaning.search !== "no_model" ? (
-          <div role="group" aria-label="Search by" className={segmentsClass}>
-            {SEARCH_MODES.map((mode) => {
-              const preparing = mode.value === "meaning" && meaning.search !== "ready";
-              const on = mode.value === (byMeaning ? "meaning" : "words");
-              return (
-                <button
-                  key={mode.value}
-                  type="button"
-                  aria-pressed={on}
-                  disabled={preparing}
-                  title={
-                    preparing
-                      ? "The library is still being prepared for search by meaning"
-                      : mode.hint
-                  }
-                  onClick={() => onSearchMode(mode.value)}
-                  className={cn(
-                    segmentClass,
-                    "px-2 sm:px-3",
-                    on ? "bg-card-strong text-ink shadow-sm" : "text-ink/75 hover:text-ink",
-                  )}
-                >
-                  {mode.label}
-                </button>
-              );
-            })}
-          </div>
-        ) : null}
       </div>
       <div className="-mx-3 flex min-w-0 items-center gap-2 overflow-x-auto px-3 py-0.5 sm:-mx-5 sm:px-5 md:mx-0 md:px-0.5">
         <Button

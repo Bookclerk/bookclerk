@@ -8,7 +8,6 @@ import {
   MAX_WORKS_FILTER_VALUES,
   type EntityKind,
   type WorkFacet,
-  type WorkSearchMode,
   type WorkSort,
   type WorksFilters,
 } from "@/lib/api";
@@ -24,8 +23,6 @@ export interface LibraryAddress {
   browse: BrowseMode;
   /** The search text; empty for none. */
   q: string;
-  /** How the search reads it. */
-  searchMode: WorkSearchMode;
   /** The filters in force. */
   filters: WorksFilters;
   /** Which libraries' books show. */
@@ -59,7 +56,6 @@ const MAX_VALUE_BYTES = 256;
 export const LIBRARY_PARAMS: readonly string[] = [
   "browse",
   "q",
-  "by",
   "place",
   "sort",
   "show",
@@ -109,7 +105,6 @@ export function readLibraryAddress(search: string): LibraryAddress {
   return {
     browse: ENTITY_KINDS.find((kind) => kind === browse) ?? "titles",
     q: params.get("q") ?? "",
-    searchMode: params.get("by") === "meaning" ? "meaning" : "words",
     filters,
     place:
       PLACES.find((known) => known === place) ??
@@ -132,7 +127,6 @@ export function writeLibraryAddress(search: string, state: LibraryAddress): stri
   for (const name of LIBRARY_PARAMS) params.delete(name);
   if (state.browse !== "titles") params.set("browse", state.browse);
   if (state.q) params.set("q", state.q);
-  if (state.searchMode === "meaning") params.set("by", "meaning");
   for (const { facet } of FILTER_LISTS) {
     for (const value of state.filters[facet] ?? []) params.append(facet, value);
   }

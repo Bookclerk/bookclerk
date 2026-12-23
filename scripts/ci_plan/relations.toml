@@ -350,6 +350,15 @@ paths = [
     "fuzz/oracles/linked_works_search.rs",
 ]
 
+# The Library's search text oracle, shared the same way with the
+# bookclerk-search replay test.
+[[test_input]]
+package = "bookclerk-search"
+paths = [
+    "fuzz/corpus/library_search_query/**",
+    "fuzz/oracles/library_search_query.rs",
+]
+
 # The desktop window's custom-scheme and media-controls oracles, shared the
 # same way.
 [[test_input]]

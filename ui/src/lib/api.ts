@@ -4532,20 +4532,12 @@ export async function fetchJobs(): Promise<JobInfo[]> {
   return parseJson(res);
 }
 
-/**
- * How a works search reads `q`: by its words, or by what it means (which
- * needs the library's embedding model; see {@link fetchMeaningStatus}).
- */
-export type WorkSearchMode = "words" | "meaning";
-
 /** Filters and paging for {@link fetchWorks}. */
 export interface WorksQuery {
   /** Ask for a revision or condition the read on a prior one. */
   since?: string;
   /** Search text; matches come best first and `sort` is ignored. */
   q?: string;
-  /** How `q` is matched; `words` when omitted. Only sent with `q`. */
-  search?: WorkSearchMode;
   /** Page order without `q`. */
   sort?: WorkSort;
   /** Only works with an edition of this media kind. */
@@ -4577,7 +4569,6 @@ export interface WorksQuery {
 export async function fetchWorks(query: WorksQuery): Promise<WorksPage> {
   const sp = new URLSearchParams();
   if (query.q) sp.set("q", query.q);
-  if (query.q && query.search === "meaning") sp.set("search", "meaning");
   if (query.sort && !query.q) sp.set("sort", query.sort);
   if (query.media_kind) sp.set("media_kind", query.media_kind);
   if (query.kind) sp.set("kind", query.kind);
@@ -4607,7 +4598,7 @@ export type MeaningState = "ready" | "no_model" | "embedding";
 
 /** What `GET /api/library/works/meaning` reports. */
 export interface MeaningStatus {
-  /** Whether a works search with `search: "meaning"` answers. */
+  /** Whether a works search also finds books by what they are about. */
   search: MeaningState;
   /** Whether {@link fetchSimilarWorks} lists works. */
   similar: MeaningState;

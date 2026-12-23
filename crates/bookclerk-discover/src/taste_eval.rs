@@ -2340,6 +2340,112 @@ fn semantic_search_is_measured() {
     assert!(other.top > 0.5, "{}", other.top);
 }
 
+/// The search fixture's books as the Library's search indexes them.
+fn search_index(dir: &std::path::Path) -> bookclerk_search::WorkSearchIndex {
+    let works: Vec<bookclerk_library::WorkSearchDoc> = SEARCH_FIXTURE
+        .lines()
+        .map(|line| line.split('\t').collect::<Vec<_>>())
+        .filter(|fields| fields[0] != "query")
+        .map(|fields| bookclerk_library::WorkSearchDoc {
+            work_id: fields[1].to_string(),
+            title: fields[2].to_string(),
+            authors: fields[3].split(',').map(|a| a.trim().to_string()).collect(),
+            ..bookclerk_library::WorkSearchDoc::default()
+        })
+        .collect();
+    let index = bookclerk_search::WorkSearchIndex::open(dir).unwrap();
+    index.replace_with(&works).unwrap();
+    index
+}
+
+/// The books that stand out for `vector`, as the daemon finds them.
+fn meant(books: &[Item], vector: &[f32]) -> Vec<bookclerk_search::MeaningMatch> {
+    let scores: Vec<f32> = books.iter().map(|b| cosine(vector, &b.vector)).collect();
+    let mut count = 0.0_f32;
+    for _ in &scores {
+        count += 1.0;
+    }
+    let mean = scores.iter().sum::<f32>() / count;
+    let deviation = (scores.iter().map(|s| (s - mean).powi(2)).sum::<f32>() / count).sqrt();
+    books
+        .iter()
+        .zip(&scores)
+        .map(|(book, score)| bookclerk_search::MeaningMatch {
+            work_id: book.id.clone(),
+            standing: (score - mean) / deviation,
+        })
+        .filter(|found| found.standing >= 1.0)
+        .collect()
+}
+
+#[test]
+fn the_librarys_blended_search_is_measured() {
+    let (books, queries) = search_fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let index = search_index(dir.path());
+    let blended = |text: &str, vector: &[f32]| -> Vec<String> {
+        let words = index
+            .ranking(&bookclerk_search::SearchText::parse(text))
+            .unwrap();
+        bookclerk_search::blend(&words, &meant(&books, vector))
+    };
+    let by_id: BTreeMap<&str, &Item> = books.iter().map(|b| (b.id.as_str(), b)).collect();
+    let wanted = |query: &SearchQuery, book: &Item| match &query.judged {
+        Judged::Kind(kind) => book.kinds.contains(&kind.as_str()),
+        Judged::Title(title) => book.title.eq_ignore_ascii_case(title),
+    };
+    // Descriptions: how much of what the meaning finds the words cost.
+    let (mut alone, mut both, mut judged) = (0.0, 0.0, 0.0);
+    for query in &queries {
+        let Some(meaning) = measure_search(&books, query, SearchMethod::Meaning) else {
+            continue;
+        };
+        let most = books.iter().filter(|b| wanted(query, b)).count().min(TOP);
+        let gain = |place: usize| 1.0 / (float(place) + 2.0).log2();
+        let got: f64 = blended(&query.text, &query.vector)
+            .iter()
+            .take(TOP)
+            .enumerate()
+            .filter(|(_, id)| wanted(query, by_id[id.as_str()]))
+            .map(|(place, _)| gain(place))
+            .sum();
+        alone += meaning.ndcg;
+        both += got / (0..most).map(gain).sum::<f64>();
+        judged += 1.0;
+    }
+    // Names: every title typed in full, with a vector that points at
+    // something else entirely. The book has to come first all the same.
+    let (mut first, mut typed) = (0.0, 0.0);
+    for (place, book) in books.iter().enumerate() {
+        let stray = &queries[place % queries.len()].vector;
+        let order = blended(&book.title, stray);
+        typed += 1.0;
+        if order
+            .first()
+            .is_some_and(|id| by_id[id.as_str()].title.eq_ignore_ascii_case(&book.title))
+        {
+            first += 1.0;
+        } else {
+            println!(
+                "{:?} was led by {:?}",
+                book.title,
+                order.first().map(|id| &by_id[id.as_str()].title)
+            );
+        }
+    }
+    println!(
+        "descriptions, NDCG@10: by meaning {:.3}, blended {:.3} ({judged} queries)\n\
+         titles typed in full with a stray meaning: first {:.3} ({typed} titles)",
+        alone / judged,
+        both / judged,
+        first / typed
+    );
+    // The words may cost a description a little, not much.
+    assert!(both / judged > alone / judged - 0.03, "{}", both / judged);
+    // A name leads even when the meaning points somewhere else.
+    assert!(first / typed > 0.99, "{}", first / typed);
+}
+
 #[test]
 fn every_text_format_lists_its_books_in_one_order() {
     let books: Vec<&str> = FIXTURE

@@ -1,0 +1,434 @@
+//! The index query a [`SearchText`] becomes, and what its scores mean.
+//!
+//! A score says how much of what was typed a work holds, not how rare its
+//! words are in the library: 0.9 is every word found as written, in the
+//! title or an author; the last tenth is for a title that is the query.
+//! That makes the scores of two queries comparable, which the blend with a
+//! search by meaning needs ([`crate::blend`]). See
+//! `docs/internals/library-search.md`, *How words are scored*.
+
+use tantivy::query::{
+    AllQuery, BooleanQuery, BoostQuery, ConstScoreQuery, DisjunctionMaxQuery, FuzzyTermQuery,
+    Occur, PhraseQuery, Query, TermQuery,
+};
+use tantivy::schema::{Field, IndexRecordOption};
+use tantivy::{Searcher, Term};
+
+use crate::query::{Alternative, SearchField, SearchTerm, SearchText};
+use crate::text::Folder;
+use crate::{Result, SearchError};
+
+/// Words so common in names that a match may lack them.
+const COMMON_WORDS: [&str; 15] = [
+    "a", "an", "and", "at", "by", "for", "from", "in", "is", "of", "on", "or", "the", "to", "with",
+];
+
+/// What the words of a query are worth together when each is found as
+/// written in the best place.
+const WORDS_SHARE: f32 = 0.9;
+
+/// What a title that is the query is worth on top.
+const WHOLE_NAME_SHARE: f32 = 0.1;
+
+/// What a title that holds the query's words side by side is worth on top.
+const PHRASE_SHARE: f32 = 0.03;
+
+/// How much of a title's own relevance score is added. It only orders
+/// titles that hold the query equally well: the shorter one comes first.
+const RELEVANCE_SHARE: f32 = 0.001;
+
+/// What a word is worth when only its stem is found (`dragons` for
+/// `dragon`).
+const STEM: f32 = 0.95;
+
+/// What a word is worth when it is only the start of the one found.
+const PREFIX: f32 = 0.8;
+
+/// What a word is worth when the one found is spelled slightly otherwise.
+const MISSPELT: f32 = 0.6;
+
+/// Least length, in characters, of a word looked for with one letter wrong.
+const ONE_TYPO_CHARS: usize = 4;
+
+/// Least length, in characters, of a word looked for with two.
+const TWO_TYPOS_CHARS: usize = 8;
+
+/// The fields a query reads.
+#[derive(Clone, Copy)]
+pub(crate) struct Fields {
+    /// The work's title.
+    pub(crate) title: Field,
+    /// Every other title and subtitle.
+    pub(crate) other_titles: Field,
+    /// Authors or hosts.
+    pub(crate) authors: Field,
+    /// Narrators.
+    pub(crate) narrators: Field,
+    /// Series names.
+    pub(crate) series: Field,
+    /// Identifiers, one term each.
+    pub(crate) identifiers: Field,
+    /// Each title as one term ([`Folder::name_key`]).
+    pub(crate) whole_titles: Field,
+}
+
+impl Fields {
+    /// The name fields a word is looked for in and what each is worth.
+    fn names(&self, field: Option<SearchField>) -> Vec<(Field, f32)> {
+        match field {
+            None => vec![
+                (self.title, 1.0),
+                (self.authors, 1.0),
+                (self.series, 0.95),
+                (self.narrators, 0.85),
+                (self.other_titles, 0.8),
+            ],
+            Some(SearchField::Title) => vec![(self.title, 1.0), (self.other_titles, 0.8)],
+            Some(SearchField::Author) => vec![(self.authors, 1.0)],
+            Some(SearchField::Narrator) => vec![(self.narrators, 1.0)],
+            Some(SearchField::Series) => vec![(self.series, 1.0)],
+            Some(SearchField::Identifier) => Vec::new(),
+        }
+    }
+
+    /// Whether `field` is looked for among the identifiers.
+    fn reads_identifiers(field: Option<SearchField>) -> bool {
+        matches!(field, None | Some(SearchField::Identifier))
+    }
+}
+
+/// How strictly the free words of a query are required.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Strictness {
+    /// Every word but the common ones.
+    EveryWord,
+    /// Any of them.
+    AnyWord,
+}
+
+/// Turns queries into index queries against one generation of the index.
+pub(crate) struct Matcher<'a> {
+    /// The generation searched.
+    searcher: &'a Searcher,
+    /// Its fields.
+    fields: Fields,
+    /// Folds and stems words.
+    folder: Folder,
+}
+
+/// A boxed index query.
+type BoxQuery = Box<dyn Query>;
+
+/// Maps a displayable error to [`SearchError::Index`].
+fn index_error(err: impl std::fmt::Display) -> SearchError {
+    SearchError::Index(err.to_string())
+}
+
+/// A number of documents as a float; the index holds far fewer than 2^32.
+fn float(n: u64) -> f32 {
+    u16::try_from(n).map_or_else(
+        |_| {
+            let high = u16::try_from(n >> 16).unwrap_or(u16::MAX);
+            f32::from(high) * 65_536.0
+        },
+        f32::from,
+    )
+}
+
+impl<'a> Matcher<'a> {
+    /// A matcher for `searcher`.
+    pub(crate) fn new(searcher: &'a Searcher, fields: Fields) -> Self {
+        Self {
+            searcher,
+            fields,
+            folder: Folder::new(),
+        }
+    }
+
+    /// The index query of `text`, or `None` when it asks for nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SearchError::Index`] when the term dictionary cannot be
+    /// read.
+    pub(crate) fn query(
+        &mut self,
+        text: &SearchText,
+        strictness: Strictness,
+    ) -> Result<Option<BoxQuery>> {
+        let mut sides = Vec::with_capacity(text.alternatives.len());
+        for side in &text.alternatives {
+            sides.push(self.side(side, strictness)?);
+        }
+        Ok(match sides.len() {
+            0 => None,
+            1 => sides.pop(),
+            _ => Some(Box::new(DisjunctionMaxQuery::new(sides))),
+        })
+    }
+
+    /// The index query of `text`'s conditions alone: what a work found by
+    /// meaning has to pass too. `None` when it has none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SearchError::Index`] when the term dictionary cannot be
+    /// read.
+    pub(crate) fn conditions(&mut self, text: &SearchText) -> Result<Option<BoxQuery>> {
+        let [side] = text.alternatives.as_slice() else {
+            return Ok(None);
+        };
+        if side.required.is_empty() && side.excluded.is_empty() {
+            return Ok(None);
+        }
+        let mut parts: Vec<(Occur, BoxQuery)> = vec![(Occur::Must, Box::new(AllQuery))];
+        for term in &side.required {
+            parts.push((Occur::Must, self.term(term, 1.0)?));
+        }
+        for term in &side.excluded {
+            parts.push((Occur::MustNot, self.excluded(term)));
+        }
+        Ok(Some(Box::new(BooleanQuery::new(parts))))
+    }
+
+    /// The query of one side of an `OR`.
+    fn side(&mut self, side: &Alternative, strictness: Strictness) -> Result<BoxQuery> {
+        let mut weights = Vec::with_capacity(side.words.len());
+        for word in &side.words {
+            weights.push(self.rarity(word, None)?);
+        }
+        let mut term_weights = Vec::with_capacity(side.required.len());
+        for term in &side.required {
+            let mut weight = 0.0;
+            for word in &term.words {
+                weight += self.rarity(word, term.field)?;
+            }
+            term_weights.push(weight);
+        }
+        let sum: f32 = weights.iter().chain(&term_weights).sum();
+        let share = WORDS_SHARE / sum.max(f32::MIN_POSITIVE);
+
+        let is_common = |word: &String| COMMON_WORDS.contains(&word.as_str());
+        // `It` and `The Who` are made of common words, or nearly: a query
+        // of nothing else needs them all.
+        let all_common = side.words.iter().all(is_common);
+        let mut parts: Vec<(Occur, BoxQuery)> = Vec::new();
+        let mut any: Vec<BoxQuery> = Vec::new();
+        for (word, weight) in side.words.iter().zip(&weights) {
+            let query = self.word(word, None, weight * share)?;
+            if is_common(word) && !all_common {
+                parts.push((Occur::Should, query));
+            } else if strictness == Strictness::EveryWord {
+                parts.push((Occur::Must, query));
+            } else {
+                any.push(query);
+            }
+        }
+        if !any.is_empty() {
+            parts.push((Occur::Must, Box::new(BooleanQuery::union(any))));
+        }
+        for (term, weight) in side.required.iter().zip(&term_weights) {
+            parts.push((Occur::Must, self.term(term, weight * share)?));
+        }
+        for term in &side.excluded {
+            parts.push((Occur::MustNot, self.excluded(term)));
+        }
+        parts.extend(
+            self.title_extras(side)
+                .into_iter()
+                .map(|q| (Occur::Should, q)),
+        );
+        Ok(Box::new(BooleanQuery::new(parts)))
+    }
+
+    /// What a title earns beyond holding the words: being the query,
+    /// holding it as a phrase, being short.
+    fn title_extras(&mut self, side: &Alternative) -> Vec<BoxQuery> {
+        let mut extras: Vec<BoxQuery> = Vec::new();
+        if side.words.is_empty() {
+            return extras;
+        }
+        let key = self.folder.name_key(&side.words.join(" "));
+        extras.push(scored(
+            exact(self.fields.whole_titles, &key),
+            WHOLE_NAME_SHARE,
+        ));
+        if side.words.len() > 1 {
+            extras.push(scored(phrase(self.fields.title, &side.words), PHRASE_SHARE));
+        }
+        for word in &side.words {
+            let term = Term::from_field_text(self.fields.title, word);
+            extras.push(Box::new(BoostQuery::new(
+                Box::new(TermQuery::new(term, IndexRecordOption::WithFreqs)),
+                RELEVANCE_SHARE,
+            )));
+        }
+        extras
+    }
+
+    /// The query of one fielded term or phrase, worth `score`.
+    fn term(&mut self, term: &SearchTerm, score: f32) -> Result<BoxQuery> {
+        if term.together {
+            let places = self
+                .fields
+                .names(term.field)
+                .into_iter()
+                .map(|(field, worth)| scored(phrase(field, &term.words), worth * score))
+                .collect();
+            return Ok(Box::new(DisjunctionMaxQuery::new(places)));
+        }
+        let mut count = 0.0_f32;
+        for _ in &term.words {
+            count += 1.0;
+        }
+        let mut parts = Vec::with_capacity(term.words.len());
+        for word in &term.words {
+            parts.push(self.word(word, term.field, score / count.max(1.0))?);
+        }
+        Ok(Box::new(BooleanQuery::intersection(parts)))
+    }
+
+    /// The query of a term to leave out: as written or by its stem, never
+    /// a guess at another spelling.
+    fn excluded(&mut self, term: &SearchTerm) -> BoxQuery {
+        let mut places: Vec<BoxQuery> = Vec::new();
+        for (field, _) in self.fields.names(term.field) {
+            places.push(phrase(field, &term.words));
+            if let [word] = term.words.as_slice() {
+                places.push(exact(field, &self.folder.stem(word)));
+            } else {
+                // Named twice so that the index reads a union. It asks what
+                // is left out about works before the first one that has it,
+                // which a phrase on its own does not allow (tantivy 0.27
+                // stops there in a debug build).
+                places.push(phrase(field, &term.words));
+            }
+        }
+        if let (true, [word]) = (Fields::reads_identifiers(term.field), term.words.as_slice()) {
+            places.push(exact(self.fields.identifiers, word));
+        }
+        Box::new(BooleanQuery::union(places))
+    }
+
+    /// The query of one word, worth `score` as written in the best place
+    /// and less the further what is found is from it.
+    fn word(&mut self, word: &str, field: Option<SearchField>, score: f32) -> Result<BoxQuery> {
+        let mut ways: Vec<BoxQuery> = Vec::new();
+        if Fields::reads_identifiers(field) {
+            ways.push(scored(exact(self.fields.identifiers, word), score));
+        }
+        let names = self.fields.names(field);
+        let stem = self.folder.stem(word);
+        let chars = word.chars().count();
+        // One letter starts far too many words, one ideograph does not.
+        let as_start = chars > 1 || !word.is_ascii();
+        let mut known =
+            Fields::reads_identifiers(field) && self.holds(self.fields.identifiers, word)?;
+        for (place, worth) in &names {
+            let worth = worth * score;
+            ways.push(scored(exact(*place, word), worth));
+            ways.push(scored(exact(*place, &stem), worth * STEM));
+            if as_start {
+                let start = Term::from_field_text(*place, word);
+                ways.push(scored(
+                    Box::new(FuzzyTermQuery::new_prefix(start, 0, true)),
+                    worth * PREFIX,
+                ));
+            }
+            known = known
+                || self.holds(*place, &stem)?
+                || if as_start {
+                    self.starts_a_word(*place, word)?
+                } else {
+                    self.holds(*place, word)?
+                };
+        }
+        // Another spelling is only guessed at when the library has no such
+        // word: `dune` never finds `june`.
+        let typos = match chars {
+            TWO_TYPOS_CHARS.. => 2,
+            ONE_TYPO_CHARS.. => 1,
+            _ => 0,
+        };
+        if !known && typos > 0 {
+            for (place, worth) in names {
+                let term = Term::from_field_text(place, word);
+                ways.push(scored(
+                    Box::new(FuzzyTermQuery::new(term, typos, true)),
+                    worth * score * MISSPELT,
+                ));
+            }
+        }
+        Ok(Box::new(DisjunctionMaxQuery::new(ways)))
+    }
+
+    /// How much finding `word` says: more for a word few works hold, by the
+    /// usual inverse document frequency.
+    fn rarity(&mut self, word: &str, field: Option<SearchField>) -> Result<f32> {
+        let stem = self.folder.stem(word);
+        let mut holding = 0;
+        for (place, _) in self.fields.names(field) {
+            holding = holding
+                .max(self.count(place, word)?)
+                .max(self.count(place, &stem)?);
+        }
+        let all = float(self.searcher.num_docs());
+        let holding = float(holding).min(all);
+        Ok((1.0 + (all - holding + 0.5) / (holding + 0.5)).ln())
+    }
+
+    /// How many documents hold `text` as a term of `field`.
+    fn count(&self, field: Field, text: &str) -> Result<u64> {
+        self.searcher
+            .doc_freq(&Term::from_field_text(field, text))
+            .map_err(index_error)
+    }
+
+    /// Whether any document holds `text` as a term of `field`.
+    fn holds(&self, field: Field, text: &str) -> Result<bool> {
+        Ok(self.count(field, text)? > 0)
+    }
+
+    /// Whether a term of `field` starts with `text`.
+    fn starts_a_word(&self, field: Field, text: &str) -> Result<bool> {
+        for segment in self.searcher.segment_readers() {
+            let index = segment.inverted_index(field).map_err(index_error)?;
+            let mut terms = index
+                .terms()
+                .range()
+                .ge(text.as_bytes())
+                .into_stream()
+                .map_err(index_error)?;
+            if terms.advance() && terms.key().starts_with(text.as_bytes()) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// `query` with every match worth `score`.
+fn scored(query: BoxQuery, score: f32) -> BoxQuery {
+    Box::new(ConstScoreQuery::new(query, score))
+}
+
+/// Documents that hold `text` as a term of `field`.
+fn exact(field: Field, text: &str) -> BoxQuery {
+    Box::new(TermQuery::new(
+        Term::from_field_text(field, text),
+        IndexRecordOption::Basic,
+    ))
+}
+
+/// Documents that hold `words` side by side in `field`.
+fn phrase(field: Field, words: &[String]) -> BoxQuery {
+    match words {
+        [word] => exact(field, word),
+        _ => Box::new(PhraseQuery::new(
+            words
+                .iter()
+                .map(|word| Term::from_field_text(field, word))
+                .collect(),
+        )),
+    }
+}

@@ -39041,24 +39041,10 @@
           {
             "name": "q",
             "in": "query",
-            "description": "Search text (Lucene-style); matches titles, authors, narrators,\nseries and store ids. Works then come best match first and `sort`\nis not used.",
+            "description": "Search text. It finds works by their titles, authors, narrators,\nseries and store ids, forgiving case, accents, punctuation and small\ntyping mistakes, and, when `GET /api/library/works/meaning` says so,\nby what they are about. `author:`, `narrator:`, `series:`, `title:`,\n`asin:` and `isbn:` look in one place, quotes keep words together,\n`-word` leaves out and `OR` takes either side; no text is refused.\nWorks then come best match first and `sort` is not used.",
             "required": false,
             "schema": {
               "type": "string"
-            }
-          },
-          {
-            "name": "search",
-            "in": "query",
-            "description": "How `q` is matched (default `words`). `meaning` needs the library's\nembedding model on the node that answers and the library embedded\nwith it (`GET /api/library/works/meaning` says whether it is\nready); `q` is then plain text, not a Lucene query.",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "description": "How `q` is matched against the library's works.",
-              "enum": [
-                "words",
-                "meaning"
-              ]
             }
           },
           {
@@ -39221,7 +39207,7 @@
             }
           },
           "400": {
-            "description": "A filter, the query or the cursor is invalid.",
+            "description": "A filter or the cursor is invalid.",
             "content": {
               "application/json": {
                 "schema": {
@@ -39298,7 +39284,7 @@
             }
           },
           "503": {
-            "description": "A search (`q`) arrived before the node's works search index was first built; that answer carries no `Retry-After`. When the sign-in could not be checked because the library did not answer in time, the answer is `session_check_unavailable` instead, with `Retry-After`; ask again rather than treating the caller as signed out.",
+            "description": "A search (`q`) arrived before the node's works search index was first built, or its next page needs the embedding model and the model did not answer; those answers carry no `Retry-After`. When the sign-in could not be checked because the library did not answer in time, the answer is `session_check_unavailable` instead, with `Retry-After`; ask again rather than treating the caller as signed out.",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -77517,7 +77503,7 @@
                 "$ref": "#/components/schemas/MeaningState"
               }
             ],
-            "description": "Whether `search=meaning` answers on this node."
+            "description": "Whether a search (`q`) also finds works by what they are about on\nthis node; until it does, a search goes by its words."
           },
           "similar": {
             "allOf": [

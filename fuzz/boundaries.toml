@@ -371,6 +371,13 @@ input_from = "signed-in operator or owner"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.library_search_query]
+crate = "bookclerk-search"
+boundary = "The q search text of GET /api/library/works and of a listening app's search: its grammar and the index query it becomes"
+input_from = "signed-in patron"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.unsubscribe_token]
 crate = "bookclerk-library"
 boundary = "The token in the unsigned /unsubscribe/{token} routes: which patron, address and notification type one click turns off"

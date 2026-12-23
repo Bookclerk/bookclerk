@@ -7006,7 +7006,7 @@ impl NewBook {
     }
 }
 
-/// Saved Lucene-style quick filter.
+/// Saved quick filter: a name for a search text.
 #[derive(Debug, Clone)]
 pub struct SavedFilterRecord {
     /// Surrogate primary key assigned by the database.

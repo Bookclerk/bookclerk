@@ -66,6 +66,7 @@ others go deeper.
 - [How it works](internals/README.md): the shelf for contributors reading the code
 - [Architecture](internals/architecture.md): how the pieces fit
 - [Discovery design](internals/discovery.md): how suggestions are found and ranked
+- [Library search](internals/library-search.md): how one search box finds books by their names and by what they are about
 - [Embedding model benchmarks](internals/embedding-benchmarks.md): how candidate models match taste across languages, and what they cost to run
 - [Taste evaluation](internals/taste-evaluation.md): how the taste profile's scoring is measured on real vectors, and what the measurements say
 - [Embedding model packs](internals/model-packs.md): how a model is stored on disk, how the `embedder` plugin runs it, and how it was checked

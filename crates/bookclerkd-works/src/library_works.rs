@@ -32,7 +32,7 @@ use bookclerk_library::{
     WorkCursor, WorkDetail, WorkFacet, WorkFilter, WorkKind, WorkListening, WorkPageQuery,
     WorkRowNames, WorkScope, WorkSort,
 };
-use bookclerk_search::{SearchError, WorkSearchIndex};
+use bookclerk_search::{SearchError, SearchText, WorkSearchIndex};
 use serde::{Deserialize, Serialize};
 
 use crate::api::AppState;
@@ -48,20 +48,6 @@ pub const MAX_LIMIT: u64 = 200;
 
 /// An error answer of these routes: status and JSON message.
 pub(crate) type WorksError = (StatusCode, Json<ErrorMessage>);
-
-/// How `q` is matched against the library's works.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, utoipa::ToSchema)]
-#[serde(rename_all = "snake_case")]
-#[doc(hidden)]
-pub enum SearchModeParam {
-    /// By the words of `q`: titles, authors, narrators, series and store
-    /// ids that contain them.
-    #[default]
-    Words,
-    /// By what `q` means: works whose description is about it, in any
-    /// words and any language the library's embedding model knows.
-    Meaning,
-}
 
 /// How a page of works is ordered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, utoipa::ToSchema)]
@@ -379,16 +365,14 @@ impl From<HoldingAccess> for HoldingAccessJson {
 #[into_params(parameter_in = Query)]
 #[doc(hidden)]
 pub struct WorksQuery {
-    /// Search text (Lucene-style); matches titles, authors, narrators,
-    /// series and store ids. Works then come best match first and `sort`
-    /// is not used.
+    /// Search text. It finds works by their titles, authors, narrators,
+    /// series and store ids, forgiving case, accents, punctuation and small
+    /// typing mistakes, and, when `GET /api/library/works/meaning` says so,
+    /// by what they are about. `author:`, `narrator:`, `series:`, `title:`,
+    /// `asin:` and `isbn:` look in one place, quotes keep words together,
+    /// `-word` leaves out and `OR` takes either side; no text is refused.
+    /// Works then come best match first and `sort` is not used.
     pub(crate) q: Option<String>,
-    /// How `q` is matched (default `words`). `meaning` needs the library's
-    /// embedding model on the node that answers and the library embedded
-    /// with it (`GET /api/library/works/meaning` says whether it is
-    /// ready); `q` is then plain text, not a Lucene query.
-    #[param(inline)]
-    pub(crate) search: Option<SearchModeParam>,
     /// Order of the page (default `title`).
     #[param(inline)]
     sort: Option<WorkSortParam>,
@@ -1330,6 +1314,60 @@ where
     Ok((rows, used))
 }
 
+/// What a page of search results was ordered by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Order {
+    /// The query's words alone.
+    Words,
+    /// Its words and its meaning.
+    Blend,
+}
+
+/// Every work `q` finds by its words and its meaning, best first.
+///
+/// # Arguments
+///
+/// * `state` - The daemon.
+/// * `library` - The library searched.
+/// * `q` - The query as typed.
+/// * `dir` - Directory of the works index.
+/// * `later_page` - Whether an earlier page was ordered this way, so the
+///   answer is worth waiting for.
+///
+/// # Returns
+///
+/// `None` when the query asks for names only or its meaning cannot be read
+/// now: the words order the page then.
+///
+/// # Errors
+///
+/// Returns the index's error.
+async fn blended_ids(
+    state: &Arc<AppState>,
+    library: &bookclerk_library::LibraryStore,
+    q: &str,
+    dir: std::path::PathBuf,
+    later_page: bool,
+) -> bookclerk_search::Result<Option<Vec<String>>> {
+    use crate::library_meaning::{about, ready_model, BRIEFLY, PATIENTLY};
+    let text = SearchText::parse(q);
+    let Some(meaning) = text.meaning.clone() else {
+        return Ok(None);
+    };
+    let Some(model) = ready_model(state, library).await else {
+        return Ok(None);
+    };
+    let words = WorkSearchIndex::cached_ranking(dir, text).await?;
+    let patience = if words.every_word && !later_page {
+        BRIEFLY
+    } else {
+        PATIENTLY
+    };
+    Ok(about(state, library, model, &meaning, patience)
+        .await
+        .map(|found| bookclerk_search::blend(&words, &found)))
+}
+
 /// One page of `q`'s matches that pass `filters`, best first.
 ///
 /// A window of at most [`SEARCH_SCAN_BUDGET`] matches is read from the
@@ -1338,29 +1376,35 @@ where
 /// cursor points just past the last match it used, or past the window
 /// when the filters rejected too many to fill the page.
 ///
+/// Works come in one order blended from the query's words and its meaning
+/// ([`bookclerk_search::blend`]), or by the words alone when this node
+/// cannot read meanings now. A cursor says which of the two its page was,
+/// so the pages of one search never mix them.
+///
 /// # Errors
 ///
-/// A 400 for a query that does not parse or a cursor of another query or
-/// other filters, a 503 before the node's works index is first built, a
-/// 500 when the index or the library cannot be read.
+/// A 400 for a cursor of another query or other filters, a 503 before the
+/// node's works index is first built or when a later page needs the meaning
+/// and the model does not answer, a 500 when the index or the library cannot
+/// be read.
 #[doc(hidden)]
 pub async fn search_page(
-    state: &AppState,
+    state: &Arc<AppState>,
     library: &bookclerk_library::LibraryStore,
     q: &str,
-    mode: SearchModeParam,
     cursor: Option<&str>,
     filters: &WorkPageQuery,
 ) -> Result<(Vec<LibraryWorkRow>, Option<String>), WorksError> {
-    let filter_key = match mode {
-        SearchModeParam::Words => search_filter_key(filters),
-        // A cursor of one mode is a position in other matches than the
-        // other mode's.
-        SearchModeParam::Meaning => format!("meaning|{}", search_filter_key(filters)),
-    };
-    let start = match cursor {
+    let words_key = format!("words|{}", search_filter_key(filters));
+    let blend_key = format!("blend|{}", search_filter_key(filters));
+    let (start, went_by) = match cursor {
         Some(token) => match SearchCursor::decode(token) {
-            Some(cursor) if cursor.q == q && cursor.filters == filter_key => cursor.at,
+            Some(cursor) if cursor.q == q && cursor.filters == words_key => {
+                (cursor.at, Some(Order::Words))
+            }
+            Some(cursor) if cursor.q == q && cursor.filters == blend_key => {
+                (cursor.at, Some(Order::Blend))
+            }
             Some(_) => {
                 return Err(bad_request(
                     "page cursor belongs to another query or other filters",
@@ -1368,10 +1412,9 @@ pub async fn search_page(
             }
             None => return Err(bad_request("invalid page cursor")),
         },
-        None => 0,
+        None => (0, None),
     };
     let search_error = |err| match err {
-        SearchError::Query(message) => bad_request(format!("invalid search query: {message}")),
         SearchError::NotReady => (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(ErrorMessage::new(
@@ -1390,22 +1433,32 @@ pub async fn search_page(
     enum Candidates {
         /// Stored document addresses from this generation of the keyword index.
         Words(bookclerk_search::WorkMatchWindow),
-        /// Cached semantic ranking for this generation of the vector matrix.
-        Meaning(Arc<Vec<String>>),
+        /// The works in blended order.
+        Blend(Vec<String>),
     }
-    let (candidates, total) = match mode {
-        SearchModeParam::Words => {
-            let dir = state.config.read().await.paths().search_index_dir.clone();
+    let dir = state.config.read().await.paths().search_index_dir.clone();
+    let blended = match went_by {
+        Some(Order::Words) => None,
+        Some(Order::Blend) | None => blended_ids(state, library, q, dir.clone(), went_by.is_some())
+            .await
+            .map_err(search_error)?,
+    };
+    let (candidates, total, filter_key) = match blended {
+        Some(ids) => {
+            let total = ids.len();
+            (Candidates::Blend(ids), total, blend_key)
+        }
+        None if went_by == Some(Order::Blend) => {
+            return Err(crate::library_meaning::unavailable(
+                "the embedding model did not answer; try again shortly",
+            ));
+        }
+        None => {
             let window = WorkSearchIndex::cached_window(dir, q.into(), start, SEARCH_SCAN_BUDGET)
                 .await
                 .map_err(search_error)?;
             let total = window.total;
-            (Candidates::Words(window), total)
-        }
-        SearchModeParam::Meaning => {
-            let matches = crate::library_meaning::matches(state, library, q).await?;
-            let total = matches.len();
-            (Candidates::Meaning(matches), total)
+            (Candidates::Words(window), total, words_key)
         }
     };
     let limit = usize::try_from(filters.limit).unwrap_or(usize::MAX).max(1);
@@ -1417,7 +1470,7 @@ pub async fn search_page(
         let take = size.min(budget - consumed);
         let ids = match &candidates {
             Candidates::Words(window) => window.ids(consumed, take).await.map_err(search_error)?,
-            Candidates::Meaning(matches) => matches
+            Candidates::Blend(ids) => ids
                 .iter()
                 .skip(start + consumed)
                 .take(take)
@@ -1464,9 +1517,9 @@ pub async fn search_page(
     params(WorksQuery),
     responses(
         (status = 200, description = "A page of works.", body = WorksPage),
-        (status = 400, description = "A filter, the query or the cursor is invalid.", body = ErrorMessage, example = json!({"error": "invalid page cursor"})),
+        (status = 400, description = "A filter or the cursor is invalid.", body = ErrorMessage, example = json!({"error": "invalid page cursor"})),
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
-        (status = 503, description = "A search (`q`) arrived before the node's works search index was first built; that answer carries no `Retry-After`.", body = ErrorMessage, headers(("Retry-After" = u64, description = "Seconds to wait before asking again; sent only when the sign-in could not be checked.")), example = json!({"error": "the search index is being built; try again shortly"})),
+        (status = 503, description = "A search (`q`) arrived before the node's works search index was first built, or its next page needs the embedding model and the model did not answer; those answers carry no `Retry-After`.", body = ErrorMessage, headers(("Retry-After" = u64, description = "Seconds to wait before asking again; sent only when the sign-in could not be checked.")), example = json!({"error": "the search index is being built; try again shortly"})),
     ),
 )]
 pub(crate) async fn list_works(
@@ -1586,17 +1639,7 @@ pub(crate) async fn list_works(
     }
     let mut counted = false;
     let (rows, next_cursor) = match query.q.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
-        Some(q) => {
-            search_page(
-                &state,
-                &library,
-                q,
-                query.search.unwrap_or_default(),
-                cursor,
-                &filters,
-            )
-            .await?
-        }
+        Some(q) => search_page(&state, &library, q, cursor, &filters).await?,
         None => {
             if let Some(token) = cursor {
                 filters.after =

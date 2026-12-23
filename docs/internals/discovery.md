@@ -1642,20 +1642,22 @@ does, or when the build after that book reads more than its one row.
 Once a model serves the library, its work vectors answer two more
 questions, both in the Library:
 
-- **Search by meaning**: `GET /api/library/works?q=…&search=meaning`
-  finds the works whose descriptions are about the query, in any words
-  and any language the model knows. The filters and the cursor work as
-  they do for a search by words.
+- **What a search is about**: `GET /api/library/works?q=…` finds works by
+  the words in their names and by what their descriptions are about, in
+  any words and any language the model knows, in one order
+  ([Library search](library-search.md)). This section is the half that
+  reads meaning.
 - **More like this**: `GET /api/library/works/{id}/similar` lists the
   held works closest to one work, most alike first.
 
 `GET /api/library/works/meaning` says whether each is `ready`, has
 `no_model`, or waits while the library is `embedding`. The web app asks
-it before it offers either.
+it before it lists similar works or says that the search box takes a
+description.
 
 **The index.** Each node keeps the work vectors of the serving space in
 memory as one flat matrix of unit-length rows. A matrix keeps ordered work
-ids for up to eight recent queries, with a combined 4 MiB budget for query
+ids and their scores for up to eight recent queries, with a combined 4 MiB budget for query
 text and result storage. Paging an interleaved search reuses its ranking.
 The least recently read rankings leave first. A single result larger than
 the budget is returned directly. Replacing the matrix drops its cached
@@ -1681,8 +1683,8 @@ costs a model's space its cover until they are embedded, and rankings
 fall back to the stand-in meanwhile. These routes do not: while the
 stand-in serves they read a model's space that holds vectors for at
 least 9 in 10 works (this node's model first), so a search misses only
-the newest books for the minutes their embedding takes. A search by
-meaning also queues `discover_embed` when the model's space does not
+the newest books for the minutes their embedding takes. A search
+also queues `discover_embed` when the model's space does not
 serve.
 
 **The query.** A search embeds its text with the library's model as a
@@ -1690,7 +1692,7 @@ serve.
 The node that answers must run the model plugin; the model has 15
 seconds, which covers a sleeping plugin loading it. The vectors of the
 last 32 queries are kept, so the pages of one search run the model once.
-A query is at most 1,024 bytes.
+A text over 1,024 bytes is not embedded: the search goes by its words.
 
 **What matches.** A model's cosines sit in a narrow band, so no fixed
 cosine separates a match from the rest. A work matches when its
@@ -1698,20 +1700,18 @@ similarity to the query stands at least one standard deviation above the
 mean over the whole library. Matches come best first, ties in work id
 order, so pages agree.
 
-> [!NOTE]
-> One deviation is a first setting, not yet measured on real libraries.
-> On a library with no clear match for a query it still lists the works
-> that stand out the most.
+How far each stands above the mean is its score in the
+[blend](library-search.md#the-blend), which asks for more than one
+deviation beside books that hold every word of the query.
 
-**When it is not ready.** A search that cannot run answers `503` with a
-message the web app shows; More like this answers `200` with a `state`
-and no works.
+**When it is not ready.** A search goes by its words alone, and More like
+this answers `200` with a `state` and no works.
 
-| Case | Search by meaning | More like this |
+| Case | A search | More like this |
 | --- | --- | --- |
-| The node that answers runs no model plugin | `503` | Lists works when a model serves the library, else `no_model` |
-| Model present, library not embedded with it yet | `503`, and queues `discover_embed` | `embedding` |
-| Model did not answer in 15 seconds | `503` | Not affected |
+| The node that answers runs no model plugin | By words | Lists works when a model serves the library, else `no_model` |
+| Model present, library not embedded with it yet | By words, and queues `discover_embed` | `embedding` |
+| Model did not answer in time | By words | Not affected |
 
 More like this compares two stored vectors, so it needs no model on the
 node that answers. It lists only held works inside the caller's
