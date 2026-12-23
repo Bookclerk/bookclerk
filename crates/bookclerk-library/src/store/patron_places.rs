@@ -14,14 +14,14 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
 use super::library_model::{find_chunked_by, find_chunked_paged, find_chunked_paged_by};
-use super::playback::{map_progress, FurthestHeard, READING_AFTER_MS};
+use super::playback::{map_furthest, FurthestHeard, READING_AFTER_MS};
 use super::{now_str, LibraryStore};
 use crate::entities::{
-    editions, expressions, patron_sharing, playback_progress, portal_identities, user_title_state,
-    users,
+    editions, expressions, patron_sharing, playback_furthest, playback_progress, portal_identities,
+    user_title_state, users,
 };
 use crate::error::Result;
 use crate::models::UserStatus;
@@ -47,20 +47,21 @@ impl Telling {
     /// the same length, which the caller checks.
     #[must_use]
     pub fn tells_the_same_chapters(&self, other: &Self) -> bool {
-        let whole = |telling: &Self| {
-            telling.abridgement != "abridged" && telling.kind != "dramatisation"
-        };
+        let whole =
+            |telling: &Self| telling.abridgement != "abridged" && telling.kind != "dramatisation";
         self.expression_id == other.expression_id
             || (self.kind == other.kind && whole(self) && whole(other))
     }
 }
 
-/// The furthest place one patron has heard in one edition of the work.
+/// The furthest place one patron has heard in one edition of the work, in
+/// one language of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditionPlace {
     /// The edition.
     pub edition_id: String,
-    /// The furthest place heard, on that edition's timeline.
+    /// The furthest place heard, on the timeline of the copy it was heard
+    /// on.
     pub furthest: FurthestHeard,
 }
 
@@ -103,7 +104,8 @@ impl PatronShare {
 pub struct PatronFace {
     /// The patron (`users.id`).
     pub user_id: i64,
-    /// Their display name, else their sign-in name; `None` with neither.
+    /// Their display name; `None` without one. A sign-in name is never
+    /// told to other patrons.
     pub name: Option<String>,
     /// Their picture choice, as stored (`users.avatar_source`).
     pub avatar_source: Option<String>,
@@ -121,7 +123,7 @@ pub struct PatronPlace {
     pub face: PatronFace,
     /// Whether they have finished the work, in any edition or elsewhere.
     pub finished: bool,
-    /// Where they are in each edition they have started, by edition id;
+    /// Where they are in each edition and language they have started;
     /// empty for one who only finished it elsewhere.
     pub places: Vec<EditionPlace>,
 }
@@ -217,7 +219,7 @@ impl LibraryStore {
     /// included, with the furthest place each has heard in every edition of
     /// it.
     ///
-    /// Started means a minute heard ([`READING_AFTER_MS`]), as it does for
+    /// Started means a minute heard (`READING_AFTER_MS`), as it does for
     /// the shelves, or finished. Only active patrons count, and nobody is
     /// answered to a reader who hides their own place.
     ///
@@ -236,7 +238,22 @@ impl LibraryStore {
         let tellings = self.tellings_of_work(work_id).await?;
         let edition_ids: Vec<String> = tellings.keys().cloned().collect();
         let started = i64::try_from(READING_AFTER_MS).unwrap_or(i64::MAX);
-        let rows = find_chunked_paged::<playback_progress::Entity, _>(
+        let heard = find_chunked_paged::<playback_furthest::Entity, _>(
+            self,
+            &edition_ids,
+            &[
+                playback_furthest::Column::EditionId,
+                playback_furthest::Column::UserId,
+                playback_furthest::Column::Language,
+            ],
+            |part| {
+                playback_furthest::Entity::find()
+                    .filter(playback_furthest::Column::EditionId.is_in(part.iter().cloned()))
+                    .filter(playback_furthest::Column::FurthestMs.gte(started))
+            },
+        )
+        .await?;
+        let completed = find_chunked_paged::<playback_progress::Entity, _>(
             self,
             &edition_ids,
             &[
@@ -246,11 +263,7 @@ impl LibraryStore {
             |part| {
                 playback_progress::Entity::find()
                     .filter(playback_progress::Column::EditionId.is_in(part.iter().cloned()))
-                    .filter(
-                        Condition::any()
-                            .add(playback_progress::Column::FurthestMs.gte(started))
-                            .add(playback_progress::Column::IsFinished.eq(1)),
-                    )
+                    .filter(playback_progress::Column::IsFinished.eq(1))
             },
         )
         .await?;
@@ -267,20 +280,14 @@ impl LibraryStore {
         .into_iter()
         .map(|row| row.user_id)
         .collect();
+        finished.extend(completed.into_iter().map(|row| row.user_id));
         let mut places: BTreeMap<i64, Vec<EditionPlace>> =
             finished.iter().map(|id| (*id, Vec::new())).collect();
-        for row in rows {
-            let progress = map_progress(row);
-            if progress.is_finished {
-                finished.insert(progress.user_id);
-            }
-            places
-                .entry(progress.user_id)
-                .or_default()
-                .push(EditionPlace {
-                    edition_id: progress.edition_id,
-                    furthest: progress.furthest,
-                });
+        for row in heard {
+            places.entry(row.user_id).or_default().push(EditionPlace {
+                edition_id: row.edition_id.clone(),
+                furthest: map_furthest(row),
+            });
         }
         let ids: Vec<i64> = places.keys().copied().collect();
         let patrons = self
@@ -345,9 +352,9 @@ impl LibraryStore {
         Ok(people
             .into_iter()
             .map(|user| {
- let own = pictures.remove(&user.id).unwrap_or_default();
- face(user, &own)
- })
+                let own = pictures.remove(&user.id).unwrap_or_default();
+                face(user, &own)
+            })
             .collect())
     }
 
@@ -355,8 +362,7 @@ impl LibraryStore {
     async fn tellings_of_work(&self, work_id: &str) -> Result<BTreeMap<String, Telling>> {
         let expressions: HashMap<String, Telling> = read_paged(
             self,
-            expressions::Entity::find()
-                .filter(expressions::Column::WorkId.eq(work_id)),
+            expressions::Entity::find().filter(expressions::Column::WorkId.eq(work_id)),
             None,
         )
         .await?
@@ -420,10 +426,9 @@ impl LibraryStore {
 /// * `user` - The user.
 /// * `pictures` - Their identities' pictures, as `(identity id, URL)`.
 fn face(user: users::Model, pictures: &[(i64, String)]) -> PatronFace {
-    let named = |name: Option<String>| name.filter(|name| !name.trim().is_empty());
     PatronFace {
         user_id: user.id,
-        name: named(user.display_name).or_else(|| named(user.login_name)),
+        name: user.display_name.filter(|name| !name.trim().is_empty()),
         picture_url: chosen_picture(user.avatar_source.as_deref(), pictures),
         avatar_source: user.avatar_source,
         gravatar_hash: user

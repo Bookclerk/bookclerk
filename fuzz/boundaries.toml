@@ -750,13 +750,6 @@ input_from = "operator"
 side = "host"
 artifacts = ["bookclerk"]
 
-[targets.patron_sharing_request]
-crate = "bookclerk-control-plane"
-boundary = "What patrons may see of each other, from PATCH /api/sharing/me and /api/sharing/library"
-input_from = "signed-in user"
-side = "host"
-artifacts = ["bookclerk"]
-
 [targets.sharing_request]
 crate = "bookclerk-control-plane"
 boundary = "A branch's sharing and work settings for one library, from POST /api/config/join/sharing"
@@ -824,6 +817,13 @@ artifacts = ["bookclerk"]
 crate = "bookclerk-control-plane"
 boundary = "Member controls an Owner or Administrator changes, from PATCH /api/users/default-controls and PATCH /api/users/{id}/controls"
 input_from = "Owner, Administrator or operator"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.patron_sharing_request]
+crate = "bookclerk-control-plane"
+boundary = "What patrons see of each other, from PATCH /api/sharing/library and PATCH /api/sharing/me"
+input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
 

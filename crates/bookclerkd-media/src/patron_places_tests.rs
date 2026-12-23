@@ -43,6 +43,15 @@ fn a_chapter_counts_as_heard_at_its_end_and_a_moment_before() {
 }
 
 #[test]
+fn the_last_chapter_of_a_timeline_of_unknown_length_is_not_heard() {
+    let mut chapters = chapters();
+    chapters[2].end_ms = chapters[2].start_ms;
+    let place = place_at(&chapters, at(500_000));
+    assert_eq!((place.chapter, place.chapters_heard), (Some(3), Some(2)));
+    assert_eq!(place_at_end(&chapters, None).chapters_heard, Some(3));
+}
+
+#[test]
 fn a_timeline_without_chapters_has_positions_only() {
     let place = place_at(&[], at(5_000));
     assert_eq!(

@@ -199,9 +199,10 @@ updates:
 
   # The email notifier bundles React and React Email (and builds with
   # esbuild) into its committed modules/index.js, so most updates here need
-  # `npm run build` in that directory before the modules drift check passes
-  # (#1692). It has a pull request of its own, so that one doesn't hold
-  # back the npm-tooling round.
+  # it rebuilt before the modules drift check passes (#1692);
+  # dependabot-notifier-bundle.yml commits the rebuild to the pull request.
+  # It has a pull request of its own, so that one doesn't hold back the
+  # npm-tooling round.
   - package-ecosystem: npm
     directory: "/crates/bookclerk-plugins/optional/notifier-email"
     schedule:

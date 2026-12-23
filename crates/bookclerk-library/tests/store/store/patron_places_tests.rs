@@ -6,8 +6,9 @@ use crate::store::LibraryStore;
 use crate::store_support::{changed_topics, live_revisions, LiveTopic};
 use crate::test_support::{sqlite::memory, Profile};
 use crate::{
-    NewBook, NewPlaybackSession, OfflineListening, PatronShare, PlaybackMs, PlaybackProgressEdit,
-    PlaybackSession, PlaybackSync, PlayedCopy, PlayerKind, PositionCopy, Telling, UserBookFields,
+    CopyTimelineCut, FurthestHeard, NewBook, NewPlaybackSession, OfflineListening, PatronShare,
+    PlaybackMs, PlaybackProgressEdit, PlaybackSession, PlaybackSync, PlayedCopy, PlayerKind,
+    PositionCopy, Telling, UserBookFields,
 };
 
 /// `ms` milliseconds on a timeline.
@@ -75,16 +76,28 @@ async fn open(
         .unwrap()
 }
 
+/// The furthest place `user` has heard in `language` of the edition, zero
+/// when none.
+async fn furthest(store: &LibraryStore, user: i64, edition: &str, language: Option<&str>) -> u64 {
+    store
+        .furthest_heard(user, edition)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|heard| heard.language.as_deref() == language)
+        .map_or(0, |heard| heard.position.get())
+}
+
 /// Reports `position` with `listened` new milliseconds and answers the
-/// furthest place heard after it.
+/// furthest place heard in the session's language after it.
 async fn report(
     store: &LibraryStore,
     session: &PlaybackSession,
     position: u64,
     listened: u64,
-) -> (u64, Option<String>) {
+) -> u64 {
     let now = store.playback_session(&session.id).await.unwrap().unwrap();
-    let change = store
+    store
         .sync_playback_session(
             &now,
             None,
@@ -98,8 +111,13 @@ async fn report(
         .await
         .unwrap()
         .unwrap();
-    let furthest = change.progress.furthest;
-    (furthest.position.get(), furthest.language)
+    furthest(
+        store,
+        session.user_id,
+        &session.edition_id,
+        session.language.as_deref(),
+    )
+    .await
 }
 
 #[tokio::test]
@@ -110,29 +128,29 @@ async fn the_furthest_place_rises_with_listening_and_never_falls_under_every_pro
         let user = member(&store, "Riley").await;
         let (edition, _) = title(&store, "B0FURTHER1").await;
         let session = open(&store, user, &edition, None, None).await;
-        assert_eq!(report(&store, &session, 15_000, 15_000).await.0, 15_000);
-        assert_eq!(report(&store, &session, 30_000, 15_000).await.0, 30_000);
+        assert_eq!(report(&store, &session, 15_000, 15_000).await, 15_000);
+        assert_eq!(report(&store, &session, 30_000, 15_000).await, 30_000);
         // At three times the speed.
-        assert_eq!(report(&store, &session, 75_000, 15_000).await.0, 75_000);
+        assert_eq!(report(&store, &session, 75_000, 15_000).await, 75_000);
         // Back again: it stays, and what is heard anew adds nothing.
-        assert_eq!(report(&store, &session, 10_000, 1_000).await.0, 75_000);
-        assert_eq!(report(&store, &session, 40_000, 15_000).await.0, 75_000);
-        assert_eq!(report(&store, &session, 80_000, 15_000).await.0, 80_000);
+        assert_eq!(report(&store, &session, 10_000, 1_000).await, 75_000);
+        assert_eq!(report(&store, &session, 40_000, 15_000).await, 75_000);
+        assert_eq!(report(&store, &session, 80_000, 15_000).await, 80_000);
         // A jump ahead counts once a minute has been heard from there.
         assert_eq!(
-            report(&store, &session, 5_000_000, 1_000).await.0,
+            report(&store, &session, 5_000_000, 1_000).await,
             80_000,
             "{name}"
         );
-        assert_eq!(report(&store, &session, 5_030_000, 30_000).await.0, 80_000);
+        assert_eq!(report(&store, &session, 5_030_000, 30_000).await, 80_000);
         assert_eq!(
-            report(&store, &session, 5_060_000, 30_000).await.0,
+            report(&store, &session, 5_060_000, 30_000).await,
             5_060_000,
             "{name}"
         );
         // A look at the end without listening is not hearing the book.
         assert_eq!(
-            report(&store, &session, 20_000_000, 0).await.0,
+            report(&store, &session, 20_000_000, 0).await,
             5_060_000,
             "{name}"
         );
@@ -142,31 +160,69 @@ async fn the_furthest_place_rises_with_listening_and_never_falls_under_every_pro
             .unwrap()
             .unwrap();
         assert_eq!(stored.position, ms(20_000_000), "{name}");
-        assert_eq!(stored.furthest.position, ms(5_060_000), "{name}");
+        assert_eq!(
+            furthest(&store, user, &edition, None).await,
+            5_060_000,
+            "{name}"
+        );
+        // Forgetting the place forgets how far they were.
+        store
+            .delete_playback_progress(user, &edition)
+            .await
+            .unwrap();
+        assert_eq!(furthest(&store, user, &edition, None).await, 0, "{name}");
     }
 }
 
 #[tokio::test]
-async fn setting_a_place_outright_moves_no_furthest_place_under_every_profile() {
+async fn skipping_on_bit_by_bit_is_not_hearing_the_book_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let user = member(&store, "Riley").await;
+        let (edition, _) = title(&store, "B0FURTHER4").await;
+        let session = open(&store, user, &edition, None, None).await;
+        // Each report hears a second and skips fifty: the first goes on,
+        // the second is one skip too many.
+        assert_eq!(report(&store, &session, 50_000, 1_000).await, 50_000);
+        for position in [100_000, 150_000, 200_000, 250_000, 300_000] {
+            assert_eq!(
+                report(&store, &session, position, 1_000).await,
+                50_000,
+                "{name} {position}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn only_listening_that_could_lead_there_moves_the_furthest_place_under_every_profile() {
     for profile in Profile::ALL {
         let name = profile.name();
         let store = memory(profile).await.into_store();
         let user = member(&store, "Riley").await;
         let (edition, work) = title(&store, "B0FURTHER2").await;
-        let edit = PlaybackProgressEdit {
-            position: Some(ms(600_000)),
-            duration: Some(ms(3_600_000)),
-            finished: None,
-        };
-        // Set by hand, then after 59 seconds and after a minute heard
-        // without a connection.
-        for (listened, expected) in [(None, 0), (Some(59_999), 0), (Some(60_000), 600_000)] {
-            let change = store
+        // Set by hand, then heard without a connection: for 59 seconds,
+        // for a minute that cannot have led so far, and for one that can.
+        for (position, listened, expected) in [
+            (200_000, None, 0),
+            (200_000, Some(59_999), 0),
+            (30_000_000, Some(60_000), 0),
+            (200_000, Some(60_000), 200_000),
+            (30_000_000, Some(60_000), 200_000),
+            (500_000, Some(60_000), 500_000),
+            (100_000, Some(60_000), 500_000),
+        ] {
+            store
                 .store_playback_progress(
                     user,
                     &edition,
                     Some(&work),
-                    &edit,
+                    &PlaybackProgressEdit {
+                        position: Some(ms(position)),
+                        duration: Some(ms(36_000_000)),
+                        finished: None,
+                    },
                     PositionCopy::AsStored,
                     listened.map(|listened| OfflineListening {
                         at: chrono::Utc::now(),
@@ -176,40 +232,58 @@ async fn setting_a_place_outright_moves_no_furthest_place_under_every_profile() 
                 .await
                 .unwrap();
             assert_eq!(
-                change.progress.furthest.position,
-                ms(expected),
-                "{name} {listened:?}"
+                furthest(&store, user, &edition, None).await,
+                expected,
+                "{name} {position} {listened:?}"
             );
         }
     }
 }
 
 #[tokio::test]
-async fn another_language_takes_the_furthest_place_after_a_minute_under_every_profile() {
+async fn each_language_keeps_its_own_furthest_place_under_every_profile() {
     for profile in Profile::ALL {
         let name = profile.name();
         let store = memory(profile).await.into_store();
         let user = member(&store, "Riley").await;
-        let (edition, _) = title(&store, "B0FURTHER3").await;
+        let (edition, work) = title(&store, "B0FURTHER3").await;
         let english = open(&store, user, &edition, Some("en"), None).await;
         report(&store, &english, 50_000, 50_000).await;
+        assert_eq!(report(&store, &english, 100_000, 50_000).await, 100_000);
+        let spanish = open(&store, user, &edition, Some("es"), Some(20_000)).await;
+        assert_eq!(report(&store, &spanish, 50_000, 30_000).await, 0, "{name}");
         assert_eq!(
-            report(&store, &english, 100_000, 50_000).await,
-            (100_000, Some("en".into())),
-            "{name}"
-        );
-        let spanish = open(&store, user, &edition, Some("es"), Some(120_000)).await;
-        assert_eq!(
-            report(&store, &spanish, 150_000, 30_000).await,
-            (100_000, Some("en".into())),
+            report(&store, &spanish, 80_000, 30_000).await,
+            80_000,
             "{name}"
         );
         assert_eq!(
-            report(&store, &spanish, 180_000, 30_000).await,
-            (180_000, Some("es".into())),
+            furthest(&store, user, &edition, Some("en")).await,
+            100_000,
+            "{name}"
+        );
+        assert_eq!(
+            shown(&store, user, &work).await,
+            vec![("Riley".to_string(), false, vec![100_000, 80_000])],
             "{name}"
         );
     }
+}
+
+#[test]
+fn a_furthest_place_moves_to_a_copy_cut_differently() {
+    let cut = |lead_in_ms| CopyTimelineCut {
+        lead_in_ms,
+        tail_ms: 0,
+    };
+    let heard = FurthestHeard {
+        position: ms(100_000),
+        language: None,
+        cut: Some(cut(4_000)),
+    };
+    assert_eq!(heard.on_copy(Some(cut(0))), ms(104_000));
+    assert_eq!(heard.on_copy(Some(cut(9_000))), ms(95_000));
+    assert_eq!(heard.on_copy(None), ms(100_000));
 }
 
 /// The patrons in a work's answer to `reader`: name, finished, and the

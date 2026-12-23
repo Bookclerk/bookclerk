@@ -14,7 +14,9 @@
 #   again before arming. Labeling doesn't disarm an already armed pull
 #   request: also turn its auto-merge off once any running run finishes.
 # - Major bumps auto-merge too: CI is what stops a breaking one.
-# - Hold back specific packages with `exclude`, or tighten `target`.
+# - Every Dependabot PR is armed without reading what it updates. The metadata
+#   for that ends its commit message, and GitHub cuts messages at 65,535
+#   characters, so a group across many directories can arrive without it (#2048).
 #
 # Setup (App, Dependabot secrets, rulesets): docs/contributing/automation.md#dependabot-auto-merge
 
@@ -26,8 +28,10 @@ on:
 
 permissions: {}
 
+# Per actor, so the push from dependabot-notifier-bundle.yml, whose run skips
+# the job, can't cancel the run that arms auto-merge.
 concurrency:
-  group: dependabot-auto-merge-${{ github.event.pull_request.number }}
+  group: dependabot-auto-merge-${{ github.event.pull_request.number }}-${{ github.actor }}
   cancel-in-progress: true
 
 jobs:
@@ -35,10 +39,10 @@ jobs:
     name: enable auto-merge
     if: >-
       github.actor == 'dependabot[bot]' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
       !contains(github.event.pull_request.labels.*.name, 'hold')
     runs-on: ubuntu-latest
-    # The action's inner dependabot/fetch-metadata step lists PR commits with
-    # the job's GITHUB_TOKEN (it does not accept the App token).
+    # For the label check; the approval and auto-merge use the App token.
     permissions:
       pull-requests: read
     steps:
@@ -70,9 +74,16 @@ jobs:
 
       - name: Approve + enable auto-merge
         if: steps.hold.outputs.held != 'true'
-        uses: fastify/github-action-merge-dependabot@73ec4cbb5e56df5591eae286972d5b2201ffe90f # v3.15.0
-        with:
-          github-token: ${{ steps.app.outputs.token }}
-          use-github-auto-merge: true
-          merge-method: squash
-          target: any
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          # The approval names the commit this run is for. Auto-merge doesn't:
+          # it stays on across later pushes, and dependabot-notifier-bundle.yml
+          # may have pushed its commit already, whose run skips this job.
+          gh api --silent "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews" \
+            -f event=APPROVE -f commit_id="$HEAD_SHA"
+          gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
+            --auto --squash

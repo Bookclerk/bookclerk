@@ -2901,9 +2901,6 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // measured on (normalized, `en`), `''` when the files have one stream
     // or none was chosen: a file with a stream per language has a
     // timeline per language.
-    // `furthest_ms` is the furthest place the person has heard in the
-    // edition, which going back or starting over never lowers, measured in
-    // `furthest_language` on a copy cut like the position's.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS playback_progress (
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -2918,14 +2915,33 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         language TEXT NOT NULL DEFAULT '',
         lead_in_cut_ms INTEGER,
         tail_cut_ms INTEGER,
-        furthest_ms INTEGER NOT NULL DEFAULT 0,
-        furthest_language TEXT NOT NULL DEFAULT '',
         PRIMARY KEY (user_id, edition_id)
     )",
     ),
     // Continue listening reads one person's rows, most recent first.
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_playback_progress_recent ON playback_progress(user_id, updated_at)",
+    ),
+    // The furthest place one person has heard in one edition, a row per
+    // language since each has its own timeline (`''` as in
+    // `playback_progress`). Going back or starting over never lowers it.
+    // The cut is that of the copy `furthest_ms` was measured on, `NULL`
+    // when unknown; it changes only together with the place.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS playback_furthest (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        edition_id TEXT NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
+        language TEXT NOT NULL DEFAULT '',
+        furthest_ms INTEGER NOT NULL,
+        lead_in_cut_ms INTEGER,
+        tail_cut_ms INTEGER,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, edition_id, language)
+    )",
+    ),
+    // Who has heard how much of one book, across its patrons.
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_playback_furthest_edition ON playback_furthest(edition_id, user_id)",
     ),
     // One stretch of listening on one player. The row is also the leave to
     // stream the edition's files from `destination` on `serving_node_id`:
@@ -2936,6 +2952,8 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // stream per language, else `''`. `run_from_ms` is where the part
     // being heard without a jump began: the furthest place heard moves only
     // past a place the person listened up to, not one they skipped to.
+    // `run_skipped_ms` is how much of that part they passed faster than a
+    // player plays, which may only be a little in all.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS playback_sessions (
         id TEXT PRIMARY KEY NOT NULL,
@@ -2955,7 +2973,8 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         language TEXT NOT NULL DEFAULT '',
         lead_in_cut_ms INTEGER,
         tail_cut_ms INTEGER,
-        run_from_ms INTEGER NOT NULL DEFAULT 0
+        run_from_ms INTEGER NOT NULL DEFAULT 0,
+        run_skipped_ms INTEGER NOT NULL DEFAULT 0
     )",
     ),
     MigrationOp::Schema(
