@@ -2083,7 +2083,8 @@ Candidates are **unowned** storefront hits (plus open wishlist items), scored by
    Narrators also record children's books, so the narrator of *The Silent
    Patient* brought *Panda Panic*.
 3. Liked **authors and narrators**. A candidate gets points for the
-   strongest of its liked authors only, rising with that author's weight
+   strongest of its liked authors only (one person however a store spells
+   the name, so *C.S. Lewis* is *C. S. Lewis*), rising with that author's weight
    and saturating at 3 (narrators at 2): `most × (1 − e^(−weight / 3))`
    (`liked_person_points` in `bookclerk-discover`). A second liked
    author on the same book adds a reason but no points, and an author the
@@ -2159,8 +2160,9 @@ one, and the Top picks fallback, stored only when no other shelf is and
 then however short, so a small new library still sees its picks. A
 title that only a [browsed genre](#precomputed-shelves) brought in, with a measured fit of 0.25
 or less and no liked author, narrator, series or follow behind it, is
-**off taste** (`off_taste` in `recommend.rs`): it is on no "Popular in"
-or store shelf nor among the Top picks, and only a store feed that lists it shows it. A title
+**off taste** (`off_taste` in `recommend.rs`): it is on no "Popular in",
+"Because you like", "If you like" or store shelf nor among the Top picks,
+and only a store feed that lists it shows it. A title
 whose fit is not known yet is off taste only when the
 [pool](#edges-from-the-pool) alone brought it for the genre. A **children's
 title** is off taste, with no fit at all, when children's books are less
@@ -2171,7 +2173,8 @@ to. The rows about a series or an author the person has still show it, so a
 children's series they started stays on **Finish these series**.
 A title is for children when its store files it under the `children`
 audience of the genre vocabulary and under no adult department as well, so
-*The Fellowship of the Ring* is not (`is_for_children`).
+*The Fellowship of the Ring* is not (`readership_of`); one store's answer
+counts for every listing of the work.
 No title is off taste
 while the taste's interests hold fewer than five works, since the starter
 genres are there to widen such a taste. The store shelves hold every other

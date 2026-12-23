@@ -238,8 +238,8 @@ pub use store::library_index::{
 };
 pub use store::taste_rows::TASTE_ROWS_LAYOUT;
 pub use store::work_detail::{
-    genre_concepts_of, is_for_children, EditionDetail, EditionIdentifier, EditionListing,
-    HoldingHolder, ListingHolding, StoreGenres, WorkDetail, WorkGenre,
+    genre_concepts_of, readership_of, EditionDetail, EditionIdentifier, EditionListing,
+    HoldingHolder, ListingHolding, Readership, StoreGenres, WorkDetail, WorkGenre,
 };
 pub use store::work_search::WorkSearchDoc;
 pub use store::work_tags::{

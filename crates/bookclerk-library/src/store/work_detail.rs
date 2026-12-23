@@ -326,8 +326,18 @@ pub(crate) fn with_genre_paths<R>(
     read(&paths)
 }
 
-/// Whether a store files a book for children alone (the genre vocabulary's
-/// `children` audience; a book for teens is not).
+/// Who a store files a book for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Readership {
+    /// Children alone (the genre vocabulary's `children` audience; a book
+    /// for teens is not).
+    Children,
+    /// Adults, whether or not children as well.
+    Adults,
+}
+
+/// Who a store files a book for, by its genre text; `None` when the text
+/// does not say.
 ///
 /// A store may file one book in several places. When it also names a genre
 /// outside the children's and teens' departments ("Children's Audiobooks >
@@ -339,20 +349,20 @@ pub(crate) fn with_genre_paths<R>(
 ///
 /// * `text` - The store's genre text.
 #[must_use]
-pub fn is_for_children(text: &str) -> bool {
+pub fn readership_of(text: &str) -> Option<Readership> {
     let vocabulary = bookclerk_genres::Vocabulary::bundled();
     with_genre_paths(&[text], |paths| {
-        let mut children = false;
+        let mut readership = None;
         for path in paths {
             let concepts = vocabulary.match_path(path).concepts;
             let names = |id: &str| concepts.iter().any(|(c, _, _)| c.as_str() == id);
             if names("children") {
-                children = true;
+                readership = Some(Readership::Children);
             } else if path.len() > 1 && !concepts.is_empty() && !names("teen") {
-                return false;
+                return Some(Readership::Adults);
             }
         }
-        children
+        readership
     })
 }
 
@@ -891,17 +901,20 @@ mod tests {
             "Children's Audiobooks > Science Fiction & Fantasy > Fantasy & Magic; Children's Audiobooks",
             "Children's Audiobooks > Fantasy; Teen & Young Adult > Fantasy",
             "Children's Fiction, Fantasy, Action & Adventure",
+            "Children's Audiobooks > Literature & Fiction > Classics; \
+             Children's Audiobooks > Science Fiction & Fantasy > Fantasy & Magic",
         ] {
-            assert!(is_for_children(text), "{text}");
+            assert_eq!(readership_of(text), Some(Readership::Children), "{text}");
         }
         for text in [
             "Children's Audiobooks > Science Fiction & Fantasy > Fantasy & Magic; \
              Science Fiction & Fantasy > Fantasy > Epic",
-            "Teen & Young Adult > Fantasy",
             "Science Fiction & Fantasy > Fantasy",
-            "",
         ] {
-            assert!(!is_for_children(text), "{text}");
+            assert_eq!(readership_of(text), Some(Readership::Adults), "{text}");
+        }
+        for text in ["Teen & Young Adult > Fantasy", "Fantasy, Epic", ""] {
+            assert_eq!(readership_of(text), None, "{text}");
         }
     }
 }

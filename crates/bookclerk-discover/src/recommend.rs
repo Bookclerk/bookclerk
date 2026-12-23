@@ -853,16 +853,17 @@ pub(crate) async fn rank_candidates(
         && profile
             .childrens_share
             .is_some_and(|share| share < CHILDRENS_MIN_SHARE);
+    let childrens_books = works_for_children(&candidates);
 
     for (c, text) in candidates.into_iter().zip(&candidate_texts) {
         let mut similar = similarity.boost_of(text, c.work_id.as_deref());
         let mut share = similarity.person_share_of(text, c.work_id.as_deref());
         // One or two children's books among hundreds are an interest of
         // their own, which any children's book is close to.
-        let childrens = no_children
-            && c.categories
-                .as_deref()
-                .is_some_and(bookclerk_library::is_for_children);
+        let childrens = no_children && {
+            let (source, id) = listed_work(&c);
+            childrens_books.contains(&(source.to_string(), id.to_string()))
+        };
         if childrens {
             similar = None;
             share = Some(0.0);
@@ -1233,6 +1234,8 @@ pub(crate) fn build_taste_scores(
     weights: &TasteWeights,
     listening: &[ListeningSignal],
 ) -> TasteScores {
+    use crate::shelves::person_key;
+
     let mut liked_authors: HashMap<String, f64> = HashMap::new();
     let mut liked_narrators: HashMap<String, f64> = HashMap::new();
     let mut liked_categories: HashMap<String, f64> = HashMap::new();
@@ -1249,12 +1252,12 @@ pub(crate) fn build_taste_scores(
         seed_work_ids.insert(book.work_id.clone());
         if let Some(authors) = &book.authors {
             for a in split_tokens_display(authors) {
-                *liked_authors.entry(a.to_lowercase()).or_default() += weight;
+                *liked_authors.entry(person_key(&a)).or_default() += weight;
             }
         }
         if let Some(narrators) = &book.narrators {
             for n in split_tokens_display(narrators) {
-                *liked_narrators.entry(n.to_lowercase()).or_default() += weight;
+                *liked_narrators.entry(person_key(&n)).or_default() += weight;
             }
         }
         if let Some(cats) = book.categories.as_ref().or(book.subjects.as_ref()) {
@@ -1263,7 +1266,9 @@ pub(crate) fn build_taste_scores(
             }
             if !cats.trim().is_empty() {
                 labelled += weight;
-                if bookclerk_library::is_for_children(cats) {
+                if bookclerk_library::readership_of(cats)
+                    == Some(bookclerk_library::Readership::Children)
+                {
                     childrens += weight;
                 }
             }
@@ -1277,7 +1282,7 @@ pub(crate) fn build_taste_scores(
         }
         if let Some(authors) = &row.authors {
             for a in split_tokens_display(authors) {
-                *liked_authors.entry(a.to_lowercase()).or_default() += weight;
+                *liked_authors.entry(person_key(&a)).or_default() += weight;
             }
         }
     }
@@ -1307,6 +1312,8 @@ fn score_work_against_taste(
     similar: Option<SimilarityBoost>,
     person_share: Option<f64>,
 ) -> (f64, Vec<String>, Vec<String>) {
+    use crate::shelves::person_key;
+
     // Unknown fit (no axes, or no vector) is neutral: full points.
     let person_share = person_share.unwrap_or(1.0);
     let mut score = 1.0;
@@ -1316,7 +1323,7 @@ fn score_work_against_taste(
     if let Some(authors) = authors {
         let mut strongest = 0.0_f64;
         for a in split_tokens_display(authors) {
-            let key = a.to_lowercase();
+            let key = person_key(&a);
             if let Some(w) = profile.liked_authors.get(&key) {
                 strongest = strongest.max(*w);
                 reasons.push(format!("matches liked author ({a})"));
@@ -1328,7 +1335,7 @@ fn score_work_against_taste(
     if let Some(narrators) = narrators {
         let mut strongest = 0.0_f64;
         for n in split_tokens_display(narrators) {
-            let key = n.to_lowercase();
+            let key = person_key(&n);
             if let Some(w) = profile.liked_narrators.get(&key) {
                 strongest = strongest.max(*w);
                 reasons.push(format!("matches liked narrator ({n})"));
@@ -2357,7 +2364,7 @@ pub(crate) fn shelf_taste(
     weights: &TasteWeights,
     listening: &[ListeningSignal],
 ) -> crate::shelves::ShelfTaste {
-    use crate::shelves::heading_key;
+    use crate::shelves::{heading_key, person_key};
     let mut taste = crate::shelves::ShelfTaste::default();
     // Heading key -> the works behind it, with what each adds.
     let mut behind: HashMap<String, HashMap<String, f64>> = HashMap::new();
@@ -2397,7 +2404,7 @@ pub(crate) fn shelf_taste(
         if let Some(authors) = &book.authors {
             for a in split_tokens_display(authors) {
                 back(heading_key("author", &a), Some(&book.work_id), weight);
-                let key = a.to_lowercase();
+                let key = person_key(&a);
                 let entry = taste.authors.entry(key).or_insert((a.clone(), 0.0));
                 entry.0 = a;
                 entry.1 += weight;
@@ -2409,7 +2416,7 @@ pub(crate) fn shelf_taste(
         if let Some(narrators) = &book.narrators {
             for n in split_tokens_display(narrators) {
                 back(heading_key("narrator", &n), Some(&book.work_id), weight);
-                let key = n.to_lowercase();
+                let key = person_key(&n);
                 let entry = taste.narrators.entry(key).or_insert((n.clone(), 0.0));
                 entry.0 = n;
                 entry.1 += weight;
@@ -2433,7 +2440,7 @@ pub(crate) fn shelf_taste(
         if let Some(authors) = &row.authors {
             for a in split_tokens_display(authors) {
                 back(heading_key("author", &a), row.work_id.as_deref(), weight);
-                let key = a.to_lowercase();
+                let key = person_key(&a);
                 let entry = taste.authors.entry(key).or_insert((a.clone(), 0.0));
                 entry.0 = a;
                 entry.1 += weight;
@@ -2802,6 +2809,42 @@ fn off_taste(
         && share.map_or_else(|| only_pool_listed(&c.origin), |share| share <= 0.0)
 }
 
+/// What names a candidate's work here: its work, or its store and product
+/// when the library placed it in none.
+fn listed_work(c: &crate::candidates::StorefrontCandidate) -> (&str, &str) {
+    match c.work_id.as_deref() {
+        Some(work) => ("", work),
+        None => (&c.source, &c.product_id),
+    }
+}
+
+/// The works among `candidates` that are for children alone: a listing says
+/// so, and no listing of the same work names an adult department. One store
+/// may leave out what another says, and their cards become one.
+fn works_for_children(
+    candidates: &[crate::candidates::StorefrontCandidate],
+) -> HashSet<(String, String)> {
+    use bookclerk_library::Readership;
+    let mut children = HashSet::new();
+    let mut adults = HashSet::new();
+    for c in candidates {
+        let work = listed_work(c);
+        match c
+            .categories
+            .as_deref()
+            .and_then(bookclerk_library::readership_of)
+        {
+            Some(Readership::Children) => children.insert(work),
+            Some(Readership::Adults) => adults.insert(work),
+            None => false,
+        };
+    }
+    children
+        .difference(&adults)
+        .map(|(source, id)| ((*source).to_string(), (*id).to_string()))
+        .collect()
+}
+
 /// Least share of a taste's books, by weight, that are for children for the
 /// taste to be suggested more of them.
 const CHILDRENS_MIN_SHARE: f64 = 0.1;
@@ -3054,6 +3097,37 @@ mod tests {
         assert!((share(&|_| true).unwrap() - 0.2).abs() < 1e-9);
         assert_eq!(share(&|b| b.categories.as_deref() == Some(both)), Some(0.0));
         assert_eq!(share(&|b| b.categories.is_none()), None, "none known");
+    }
+
+    #[test]
+    fn a_work_is_for_children_when_one_listing_says_so_and_none_says_adults() {
+        let listed = |source: &str, work: Option<&str>, genres: Option<&str>| {
+            let mut c = crate::candidates::hit_to_candidate(
+                source,
+                bookclerk_source::CatalogHit {
+                    product_id: "p".into(),
+                    title: "Listed".into(),
+                    ..Default::default()
+                },
+            );
+            c.work_id = work.map(str::to_string);
+            c.categories = genres.map(str::to_string);
+            c
+        };
+        let kids = Some("Children's Audiobooks > Fantasy");
+        let found = works_for_children(&[
+            listed("audible", Some("battle"), kids),
+            listed("chirp", Some("battle"), Some("Fantasy")),
+            listed("audible", Some("ring"), kids),
+            listed("libro", Some("ring"), Some("Fantasy > Epic")),
+            listed("audible", None, kids),
+            listed("chirp", None, None),
+        ]);
+        let work = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(
+            found,
+            HashSet::from([work("", "battle"), work("audible", "p")])
+        );
     }
 
     #[test]
