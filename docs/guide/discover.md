@@ -208,14 +208,16 @@ it is a settled interest or still taking shape. There you can:
    page and on every book's chart.
 2. Say how much a group should count: **Less**, **Usual** or **More**.
    Your rows follow at their next ranking.
-3. **Leave out** a book you don't want to shape your taste. Bookclerk
+3. Open **The books behind it** under a group and **Leave out** a book you
+   don't want to shape your taste. Bookclerk
    works your taste out again without it within a minute or so, and lists
    it under **Left out**, where **Take back** puts it back.
 4. Turn off **Let the library's books fill in while I have few of my
    own**. While you have only a few books, the library's books stand in
    for yours and count for less with each book of your own; with this off, only your own books and
    wishes make your taste.
-5. **Reset my choices** to forget every name, weight and left-out book.
+5. **Reset my choices**, beside the page's name, to forget every name, weight
+   and left-out book. It asks first.
 
 A group keeps your name and weight while it is made of mostly the same
 books. A group that goes away keeps them in case it comes back.

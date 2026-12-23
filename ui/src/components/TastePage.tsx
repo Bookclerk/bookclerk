@@ -2,6 +2,7 @@ import { useContext, useEffect, useId, useState } from "react";
 import { Check, CircleMinus, Pencil, RotateCcw, Undo2, X } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
+import { PageHeading } from "@/components/PageHeading";
 import { PreferencesContext } from "@/components/preferencesContext";
 import { TasteChart } from "@/components/TasteChart";
 import { useTasteChartState } from "@/components/tasteChartState";
@@ -199,215 +200,233 @@ export function TastePage({ onLogout, nav }: { onLogout: () => void; nav: AppNav
       </header>
 
       <div className="flex-1 overflow-y-auto px-3 py-5 sm:px-5">
-        <main className={cn("grid gap-8 lg:grid-cols-[1.4fr_1fr]", pageWidthClass)}>
-          <section className="min-w-0 space-y-4" aria-labelledby="taste-heading">
-            <div className="space-y-1">
-              <h1
-                id="taste-heading"
-                className="font-display text-2xl font-semibold tracking-tight text-ink"
-              >
-                My taste
-              </h1>
-              <p className="text-sm text-ink/70">
-                Discover groups the books you finish, rate and wish for by what they are about. Each
-                group is a part of your taste, and your shelves are ranked by how well a book fits
-                one of them.
-              </p>
-            </div>
+        <main className={cn("space-y-6", pageWidthClass)}>
+          <PageHeading
+            title="My taste"
+            id="taste-heading"
+            actions={
+              taste && !confirmReset ? (
+                <Button variant="ghost" disabled={busy} onClick={() => setConfirmReset(true)}>
+                  <RotateCcw className="h-4 w-4" aria-hidden />
+                  Reset my choices
+                </Button>
+              ) : null
+            }
+          >
+            <p className="max-w-3xl text-sm text-ink/70">
+              Discover groups the books you finish, rate and wish for by what they are about. Each
+              group is a part of your taste, and your shelves are ranked by how well a book fits one
+              of them.
+            </p>
+          </PageHeading>
 
-            {error ? (
-              <p
-                className="rounded-md border border-brick/25 bg-brick/5 px-3 py-2 text-sm text-brick-text"
-                role="alert"
-              >
-                {error}
-              </p>
-            ) : null}
-
-            {taste && !taste.up_to_date ? (
-              <p className="rounded-md bg-card-mid px-3 py-2 text-sm text-ink ring-1 ring-ink/5">
-                Your taste is being worked out again with your changes. The parts below may still
-                show the books you left out until it is done.
-              </p>
-            ) : null}
-
-            {!taste ? (
-              <p className="text-sm text-ink/70">{error ? "" : "Loading…"}</p>
-            ) : !ready ? (
-              <p className="text-sm text-ink/70">{emptyMessage(taste.state)}</p>
-            ) : (
-              <>
-                <TasteChart
-                  taste={taste}
-                  chart={chart}
-                  busy={savingChart}
-                  onChart={(next) => void chooseChart(next)}
-                />
-                <ul className="space-y-5">
-                  {shownGroups(taste).map((group) => (
-                    <li key={group.id} className="space-y-2">
-                      {group.title ? (
-                        <h2 className="font-display text-lg font-semibold text-ink">
-                          {group.title}
-                        </h2>
-                      ) : null}
-                      <ul className="space-y-3">
-                        {group.axes.map((axis) => (
-                          <li key={axis.id}>
-                            <AxisCard
-                              axis={axis}
-                              busy={busy}
-                              onRename={(name) => change(() => updateTasteAxis(axis.id, { name }))}
-                              onImportance={(importance) =>
-                                void change(() => updateTasteAxis(axis.id, { importance }))
-                              }
-                              onLeaveOut={(work) =>
-                                void change(() => setTasteExclusion(work.work_id, true))
-                              }
-                            />
-                          </li>
-                        ))}
-                      </ul>
-                    </li>
-                  ))}
-                </ul>
-              </>
-            )}
-            {ready && taste.unplaced > 0 ? (
-              <p className="text-sm text-ink/70">
-                {taste.unplaced === 1
-                  ? "1 more of your books does not lean any way yet, so it is in no part."
-                  : `${taste.unplaced} more of your books do not lean any way yet, so they are in no part.`}
-              </p>
-            ) : null}
-          </section>
-
-          <aside className="min-w-0 space-y-6">
-            {taste ? (
-              <section className="space-y-2" aria-labelledby="taste-library-heading">
-                <h2
-                  id="taste-library-heading"
-                  className="font-display text-lg font-semibold text-ink"
-                >
-                  The library's shelves
-                </h2>
-                <label className="flex items-start gap-2 text-sm text-ink">
-                  <input
-                    type="checkbox"
-                    className="mt-0.5 h-4 w-4 accent-teal"
-                    checked={taste.library_prior === "on"}
-                    disabled={busy}
-                    onChange={(e) =>
-                      void change(() => setTasteLibraryPrior(e.target.checked ? "on" : "off"))
-                    }
-                  />
-                  <span>
-                    Let the library's books fill in while I have few of my own
-                    <span className="block text-ink/70">
-                      They count for less than yours, and stop once you have a few books of your
-                      own.
-                      {taste.uses_library
-                        ? " Some of the parts here come from them right now."
-                        : taste.library_prior === "on"
-                          ? " None of the parts here come from them right now, so this changes nothing yet: your taste is built from your own books and wishes."
-                          : " None of the parts here come from them right now: your taste is built from your own books and wishes."}
-                    </span>
-                  </span>
-                </label>
-              </section>
-            ) : null}
-
-            {taste && taste.excluded.length > 0 ? (
-              <section className="space-y-2" aria-labelledby="taste-excluded-heading">
-                <h2
-                  id="taste-excluded-heading"
-                  className="font-display text-lg font-semibold text-ink"
-                >
-                  Left out
-                </h2>
-                <p className="text-sm text-ink/70">
-                  These books are not used to work out your taste.
-                </p>
-                <ul className="divide-y divide-ink/10 rounded-md bg-card ring-1 ring-ink/10">
-                  {taste.excluded.map((work) => (
-                    <li
-                      key={work.work_id}
-                      className="flex items-center justify-between gap-3 px-3 py-2"
-                    >
-                      <span className="min-w-0 truncate text-sm text-ink">{work.title}</span>
-                      <Button
-                        variant="ghost"
-                        className="h-8 shrink-0 px-2"
-                        disabled={busy}
-                        onClick={() => void change(() => setTasteExclusion(work.work_id, false))}
-                      >
-                        <Undo2 className="h-4 w-4" aria-hidden />
-                        Take back
-                      </Button>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            ) : null}
-
-            <section className="space-y-2" aria-labelledby="taste-how-heading">
-              <h2 id="taste-how-heading" className="font-display text-lg font-semibold text-ink">
-                How it is used
+          {confirmReset ? (
+            <section
+              className="space-y-3 rounded-xl bg-card px-4 py-3 ring-1 ring-ink/10"
+              aria-labelledby="taste-reset-heading"
+            >
+              <h2 id="taste-reset-heading" className="font-semibold text-ink">
+                Start over?
               </h2>
-              <ul className="list-disc space-y-1 pl-5 text-sm text-ink/70">
-                <li>
-                  Books you finish or rate and books you wish for count most; books from the
-                  library's shelves count least. Not finishing a book is not taken as a dislike.
-                </li>
-                <li>
-                  A book's dialog shows how much of it falls in each part. A small shape means
-                  little in common was found, not that you would dislike it.
-                </li>
-                <li>
-                  A new name is yours only and shows at once. How much a part counts reaches your
-                  shelves when they are next ranked.
-                </li>
-                <li>Leaving a book out works your taste out again without it.</li>
-              </ul>
-            </section>
-
-            {taste ? (
-              <section className="space-y-2" aria-labelledby="taste-reset-heading">
-                <h2
-                  id="taste-reset-heading"
-                  className="font-display text-lg font-semibold text-ink"
+              <p className="text-sm text-ink/70">
+                Forget every name, weight and left-out book, and let the library's books fill in
+                again.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  variant="danger"
+                  disabled={busy}
+                  autoFocus
+                  onClick={() => {
+                    setConfirmReset(false);
+                    void change(resetTasteChoices);
+                  }}
                 >
-                  Start over
+                  Forget my choices
+                </Button>
+                <Button variant="ghost" onClick={() => setConfirmReset(false)}>
+                  Keep them
+                </Button>
+              </div>
+            </section>
+          ) : null}
+
+          {error ? (
+            <p
+              className="rounded-md border border-brick/25 bg-brick/5 px-3 py-2 text-sm text-brick-text"
+              role="alert"
+            >
+              {error}
+            </p>
+          ) : null}
+
+          {taste && !taste.up_to_date ? (
+            <p className="rounded-md bg-card-mid px-3 py-2 text-sm text-ink ring-1 ring-ink/5">
+              Your taste is being worked out again with your changes. The parts below may still show
+              the books you left out until it is done.
+            </p>
+          ) : null}
+
+          <div className="grid items-start gap-x-12 gap-y-8 lg:grid-rows-[auto_1fr] lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] 2xl:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)]">
+            <div className="min-w-0 space-y-6">
+              <section className="space-y-3" aria-labelledby="taste-chart-heading">
+                <h2
+                  id="taste-chart-heading"
+                  className="font-display text-xl font-semibold text-ink"
+                >
+                  What you listen to
                 </h2>
-                <p className="text-sm text-ink/70">
-                  Forget every name, weight and left-out book, and let the library's books fill in
-                  again.
-                </p>
-                {confirmReset ? (
-                  <div className="flex flex-wrap gap-2">
-                    <Button
-                      variant="danger"
-                      disabled={busy}
-                      onClick={() => {
-                        setConfirmReset(false);
-                        void change(resetTasteChoices);
-                      }}
-                    >
-                      Forget my choices
-                    </Button>
-                    <Button variant="ghost" onClick={() => setConfirmReset(false)}>
-                      Keep them
-                    </Button>
-                  </div>
+                {!taste ? (
+                  <p className="text-sm text-ink/70">{error ? "" : "Loading…"}</p>
+                ) : !ready ? (
+                  <p className="text-sm text-ink/70">{emptyMessage(taste.state)}</p>
                 ) : (
-                  <Button variant="secondary" disabled={busy} onClick={() => setConfirmReset(true)}>
-                    <RotateCcw className="h-4 w-4" aria-hidden />
-                    Reset my choices
-                  </Button>
+                  <TasteChart
+                    taste={taste}
+                    chart={chart}
+                    busy={savingChart}
+                    onChart={(next) => void chooseChart(next)}
+                  />
                 )}
               </section>
-            ) : null}
-          </aside>
+            </div>
+            <div className="min-w-0 space-y-6 lg:row-span-2">
+              {ready ? (
+                <section className="space-y-3" aria-labelledby="taste-parts-heading">
+                  <h2
+                    id="taste-parts-heading"
+                    className="font-display text-xl font-semibold text-ink"
+                  >
+                    How much each part counts
+                  </h2>
+                  <ul className="space-y-5">
+                    {shownGroups(taste).map((group) => (
+                      <li key={group.id} className="space-y-2">
+                        {group.title ? (
+                          <h3 className="font-display text-lg font-semibold text-ink">
+                            {group.title}
+                          </h3>
+                        ) : null}
+                        <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(30rem,100%),1fr))] gap-x-10">
+                          {group.axes.map((axis) => (
+                            <li key={axis.id}>
+                              <AxisCard
+                                axis={axis}
+                                busy={busy}
+                                onRename={(name) =>
+                                  change(() => updateTasteAxis(axis.id, { name }))
+                                }
+                                onImportance={(importance) =>
+                                  void change(() => updateTasteAxis(axis.id, { importance }))
+                                }
+                                onLeaveOut={(work) =>
+                                  void change(() => setTasteExclusion(work.work_id, true))
+                                }
+                              />
+                            </li>
+                          ))}
+                        </ul>
+                      </li>
+                    ))}
+                  </ul>
+                  {taste.unplaced > 0 ? (
+                    <p className="text-sm text-ink/70">
+                      {taste.unplaced === 1
+                        ? "1 more of your books does not lean any way yet, so it is in no part."
+                        : `${taste.unplaced} more of your books do not lean any way yet, so they are in no part.`}
+                    </p>
+                  ) : null}
+                </section>
+              ) : null}
+              {taste && taste.excluded.length > 0 ? (
+                <section className="space-y-2" aria-labelledby="taste-excluded-heading">
+                  <h2
+                    id="taste-excluded-heading"
+                    className="font-display text-lg font-semibold text-ink"
+                  >
+                    Left out
+                  </h2>
+                  <p className="text-sm text-ink/70">
+                    These books are not used to work out your taste.
+                  </p>
+                  <ul className="divide-y divide-ink/10 rounded-md bg-card ring-1 ring-ink/10">
+                    {taste.excluded.map((work) => (
+                      <li
+                        key={work.work_id}
+                        className="flex items-center justify-between gap-3 px-3 py-2"
+                      >
+                        <span className="min-w-0 truncate text-sm text-ink">{work.title}</span>
+                        <Button
+                          variant="ghost"
+                          className="h-8 shrink-0 px-2"
+                          disabled={busy}
+                          onClick={() => void change(() => setTasteExclusion(work.work_id, false))}
+                        >
+                          <Undo2 className="h-4 w-4" aria-hidden />
+                          Take back
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ) : null}
+            </div>
+            <div className="min-w-0 space-y-6">
+              {taste ? (
+                <section className="space-y-2" aria-labelledby="taste-library-heading">
+                  <h2
+                    id="taste-library-heading"
+                    className="font-display text-lg font-semibold text-ink"
+                  >
+                    The library's shelves
+                  </h2>
+                  <label className="flex items-start gap-2 text-sm text-ink">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5 h-4 w-4 accent-teal"
+                      checked={taste.library_prior === "on"}
+                      disabled={busy}
+                      onChange={(e) =>
+                        void change(() => setTasteLibraryPrior(e.target.checked ? "on" : "off"))
+                      }
+                    />
+                    <span>
+                      Let the library's books fill in while I have few of my own
+                      <span className="block text-ink/70">
+                        They count for less than yours, and stop once you have a few books of your
+                        own.
+                        {taste.uses_library
+                          ? " Some of the parts here come from them right now."
+                          : taste.library_prior === "on"
+                            ? " None of the parts here come from them right now, so this changes nothing yet: your taste is built from your own books and wishes."
+                            : " None of the parts here come from them right now: your taste is built from your own books and wishes."}
+                      </span>
+                    </span>
+                  </label>
+                </section>
+              ) : null}
+              <section className="space-y-2" aria-labelledby="taste-how-heading">
+                <h2 id="taste-how-heading" className="font-display text-lg font-semibold text-ink">
+                  How it is used
+                </h2>
+                <ul className="list-disc space-y-1 pl-5 text-sm text-ink/70">
+                  <li>
+                    Books you finish or rate and books you wish for count most; books from the
+                    library's shelves count least. Not finishing a book is not taken as a dislike.
+                  </li>
+                  <li>
+                    A book's dialog shows how much of it falls in each part. A small shape means
+                    little in common was found, not that you would dislike it.
+                  </li>
+                  <li>
+                    A new name is yours only and shows at once. How much a part counts reaches your
+                    shelves when they are next ranked.
+                  </li>
+                  <li>Leaving a book out works your taste out again without it.</li>
+                </ul>
+              </section>
+            </div>
+          </div>
         </main>
       </div>
     </div>
@@ -445,7 +464,7 @@ export function AxisCard({ axis, busy, onRename, onImportance, onLeaveOut }: Axi
   }
 
   return (
-    <article className="space-y-3 rounded-md bg-card px-4 py-3 ring-1 ring-ink/10">
+    <article className="h-full space-y-2.5 border-t border-ink/10 py-3">
       <div className="flex flex-wrap items-start justify-between gap-2">
         {editing ? (
           <form
@@ -487,14 +506,14 @@ export function AxisCard({ axis, busy, onRename, onImportance, onLeaveOut }: Axi
           </form>
         ) : (
           <div className="min-w-0">
-            <h3 className="flex items-center gap-2 font-display text-base font-semibold text-ink">
+            <h4 className="flex items-center gap-2 font-semibold text-ink">
               {axis.name}
               {axis.new ? (
                 <span title="All of its books are among your newest">
                   <Badge className="bg-teal/15 text-ink normal-case tracking-normal">New</Badge>
                 </span>
               ) : null}
-            </h3>
+            </h4>
             {axis.renamed ? (
               <p className="text-xs text-ink/70">Discover calls it “{axis.profile_name}”</p>
             ) : null}
@@ -585,31 +604,36 @@ export function AxisCard({ axis, busy, onRename, onImportance, onLeaveOut }: Axi
       </div>
 
       {axis.works.length > 0 ? (
-        <ul className="divide-y divide-ink/10 border-t border-ink/10">
-          {axis.works.map((work) => (
-            <li key={work.work_id} className="flex items-center justify-between gap-3 py-1.5">
-              <div className="min-w-0">
-                <p className="truncate text-sm text-ink">{work.title}</p>
-                <p className="truncate text-xs text-ink/70">
-                  {work.evidence.map((kind) => EVIDENCE_LABEL[kind]).join(" · ")}
-                </p>
-              </div>
-              <Button
-                variant="ghost"
-                className="h-8 shrink-0 px-2"
-                disabled={busy}
-                onClick={() => onLeaveOut(work)}
-                aria-label={`Leave out ${work.title}`}
-              >
-                <CircleMinus className="h-4 w-4" aria-hidden />
-                Leave out
-              </Button>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      {axis.books > axis.works.length ? (
-        <p className="text-xs text-ink/70">{axis.books - axis.works.length} more not listed</p>
+        <details>
+          <summary className="cursor-pointer text-sm text-ink/70 hover:text-ink">
+            The books behind it<span className="sr-only">: {axis.name}</span>
+          </summary>
+          <ul className="mt-1 divide-y divide-ink/10">
+            {axis.works.map((work) => (
+              <li key={work.work_id} className="flex items-center justify-between gap-3 py-1.5">
+                <div className="min-w-0">
+                  <p className="truncate text-sm text-ink">{work.title}</p>
+                  <p className="truncate text-xs text-ink/70">
+                    {work.evidence.map((kind) => EVIDENCE_LABEL[kind]).join(" · ")}
+                  </p>
+                </div>
+                <Button
+                  variant="ghost"
+                  className="h-8 shrink-0 px-2"
+                  disabled={busy}
+                  onClick={() => onLeaveOut(work)}
+                  aria-label={`Leave out ${work.title}`}
+                >
+                  <CircleMinus className="h-4 w-4" aria-hidden />
+                  Leave out
+                </Button>
+              </li>
+            ))}
+          </ul>
+          {axis.books > axis.works.length ? (
+            <p className="text-xs text-ink/70">{axis.books - axis.works.length} more not listed</p>
+          ) : null}
+        </details>
       ) : null}
     </article>
   );

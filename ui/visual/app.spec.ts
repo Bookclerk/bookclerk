@@ -3265,6 +3265,35 @@ test("the Wishlist asks again for a price whose store had not answered", async (
   expect(new Set(asked[1])).toEqual(new Set(["Jane Eyre"]));
   expect(problems).toEqual([]);
 });
+
+test("My taste leaves a book out from under its part, and asks before a reset", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "the same at every size; runs once");
+  const { problems } = await serveSamples(page, "owner");
+  const sent: string[] = [];
+  const taste = answer("owner", "GET", "/api/discover/taste", null)!.json as object;
+  for (const url of ["**/api/discover/taste/exclusions/*", "**/api/discover/taste/choices"]) {
+    await page.route(url, async (route) => {
+      sent.push(`${route.request().method()} ${new URL(route.request().url()).pathname}`);
+      await route.fulfill({ json: { ...taste, up_to_date: false } });
+    });
+  }
+  await page.goto(APP_ORIGIN + "/taste");
+  await page.getByText("The books behind it: Fantasy").click();
+  await page.getByRole("button", { name: "Leave out Dracula" }).first().click();
+  await expect(page.getByText("being worked out again with your changes")).toBeVisible();
+
+  await page.getByRole("button", { name: "Reset my choices" }).click();
+  await page.getByRole("button", { name: "Keep them" }).click();
+  await page.getByRole("button", { name: "Reset my choices" }).click();
+  expect(sent).toHaveLength(1);
+  await page.getByRole("button", { name: "Forget my choices" }).click();
+  await expect.poll(() => sent).toHaveLength(2);
+  expect(sent[1]).toMatch(/\/taste\/choices$/);
+  expect(problems).toEqual([]);
+});
+
 /** Window sizes checked for the layout's edges, and the menu each one shows. */
 const OTHER_SIZES = [
   { name: "very wide", width: 3440, height: 1440, tabBar: false },
