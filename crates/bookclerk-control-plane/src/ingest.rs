@@ -1539,12 +1539,23 @@ pub fn parse_upload_offset(raw: &str) -> Option<u64> {
     Some(value)
 }
 
+/// The `source` of the events an ingest batch publishes, in place of a
+/// storefront's plugin id.
+const INGEST_EVENT_SOURCE: &str = "core.import";
+
+/// True when this batch marked the edition acquired by the holding (binds:
+/// edition, holding, the batch's stamp).
+const WRITTEN_HERE: &str = "EXISTS (SELECT 1 FROM edition_acquisitions \
+     WHERE edition_id = ? AND holding_id = ? AND status = 'acquired' AND updated_at = ?)";
+
 /// Marks an edition acquired by a patron holding after the ingest job
-/// wrote its files, and publishes `edition_acquire_changed` so the
-/// library's page index picks the book up.
+/// wrote its files, and publishes `book_acquired` in the same batch, as a
+/// store download does.
 ///
 /// The holding must still hold the edition; an edition another live
-/// holding already acquired keeps that holding's files.
+/// holding already acquired keeps that holding's files. A write that only
+/// repeats an arrival already announced (the job ran again) publishes
+/// nothing.
 ///
 /// # Returns
 ///
@@ -1552,45 +1563,75 @@ pub fn parse_upload_offset(raw: &str) -> Option<u64> {
 ///
 /// # Errors
 ///
-/// Returns the write error.
+/// Returns the read or write error.
 pub async fn record_ingest_acquired(
     store: &LibraryStore,
     edition_id: &str,
     holding_id: &str,
     storage_key: &str,
 ) -> Result<bool> {
-    use crate::models::PublishDomainEventSpec;
-    use crate::store::event_outbox::prepare_publish_domain_event;
+    use crate::entities::holdings;
+    use crate::store::event_outbox::{
+        book_acquired_spec, prepare_publish_domain_event, AcquireEventTitle,
+    };
     let now = stamp(Utc::now());
     let holds = "EXISTS (SELECT 1 FROM holdings WHERE id = ? \
          AND listing_id IN (SELECT id FROM store_listings WHERE edition_id = ?))";
-    let event = prepare_publish_domain_event(PublishDomainEventSpec {
-        id: String::new(),
-        event_type: crate::EDITION_ACQUIRE_CHANGED.into(),
-        schema_version: 1,
-        account_id: String::new(),
-        source: "core.import".into(),
-        correlation_id: edition_id.to_string(),
-        causation_id: String::new(),
-        dedup_key: format!(
-            "{}:{edition_id}:{}",
-            crate::EDITION_ACQUIRE_CHANGED,
-            uuid::Uuid::new_v4()
-        ),
-        payload: serde_json::json!({
-            "editionId": edition_id,
-            "status": "acquired",
-        })
-        .to_string(),
-        ordering_key: edition_id.to_string(),
-        ..PublishDomainEventSpec::default()
-    })?;
-    use crate::store::acquire_state_sql::{advance_announce_round, lock_edition_row, WRITER_GONE};
+    let listing_id: Option<String> = holdings::Entity::find()
+        .filter(holdings::Column::Id.eq(holding_id))
+        .into_column(holdings::Column::ListingId)
+        .one(store.db())
+        .await
+        .map_err(LibraryError::Orm)?;
+    let Some(listing_id) = listing_id else {
+        return Ok(false);
+    };
+    let ids = store
+        .listing_ids(std::slice::from_ref(&listing_id))
+        .await?
+        .remove(&listing_id)
+        .unwrap_or_default();
+    let event = prepare_publish_domain_event(book_acquired_spec(
+        AcquireEventTitle {
+            source: INGEST_EVENT_SOURCE,
+            asin: ids.asin.as_deref(),
+            isbn: ids.isbn.as_deref(),
+            account_id: "",
+            storage_key: None,
+        },
+        Some(storage_key),
+        edition_id,
+    ))?;
+    use crate::store::acquire_state_sql::{
+        announced_key_binds, lock_edition_row, ANNOUNCED_KEY, WRITER_GONE,
+    };
     // The row lock first, as every writer of an edition's acquire state
     // takes it, so the guarded update below reads the previous writer's
     // commit, including the holding it acquired through (#1305).
     let (lock_sql, lock_binds) = lock_edition_row(edition_id);
-    let (round_sql, round_binds) = advance_announce_round(edition_id, &event.id, &now);
+    let announced_key = || announced_key_binds(&event.dedup_key, edition_id);
+    let mut event_binds = vec![
+        text(&event.id),
+        text(&event.event_type),
+        int(event.schema_version.max(1)),
+        text(&now),
+        text(&event.account_id),
+        text(&event.source),
+        text(&event.correlation_id),
+        text(&event.causation_id),
+    ];
+    event_binds.extend(announced_key());
+    event_binds.extend([
+        text(&event.payload),
+        text(&event.ordering_key),
+        text(&now),
+        text(&crate::store::current_trace_parent()),
+        text(&event.account_id),
+        text(&event.source),
+        text(&event.event_type),
+    ]);
+    event_binds.extend(announced_key());
+    event_binds.extend([text(edition_id), text(holding_id), text(&now)]);
     let statements = vec![
         batch::exec(&lock_sql, lock_binds),
         batch::exec(
@@ -1632,35 +1673,25 @@ pub async fn record_ingest_acquired(
         // holding): a listing linked back to the edition between the two
         // statements announces nothing the row does not say (#1603).
         batch::exec(
-            "INSERT INTO domain_events (\
-                id, event_type, schema_version, occurred_at, account_id, source, \
-                correlation_id, causation_id, dedup_key, payload, ordering_key, \
-                dispatch_state, created_at, wake_pending, trace_parent\
-             ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, 1, ? \
-             WHERE EXISTS (SELECT 1 FROM edition_acquisitions \
-                 WHERE edition_id = ? AND holding_id = ? AND status = 'acquired' \
-                   AND updated_at = ?)",
-            vec![
-                text(&event.id),
-                text(&event.event_type),
-                int(event.schema_version.max(1)),
-                text(&now),
-                text(&event.account_id),
-                text(&event.source),
-                text(&event.correlation_id),
-                text(&event.causation_id),
-                text(&event.dedup_key),
-                text(&event.payload),
-                text(&event.ordering_key),
-                text(&now),
-                text(&crate::store::current_trace_parent()),
-                text(edition_id),
-                text(holding_id),
-                text(&now),
-            ],
+            &format!(
+                "INSERT INTO domain_events (\
+                    id, event_type, schema_version, occurred_at, account_id, source, \
+                    correlation_id, causation_id, dedup_key, payload, ordering_key, \
+                    dispatch_state, created_at, wake_pending, trace_parent\
+                 ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, {ANNOUNCED_KEY}, ?, ?, 'pending', ?, 1, ? \
+                 WHERE NOT EXISTS (SELECT 1 FROM domain_events \
+                     WHERE queue_name = 'core.events' AND account_id = ? AND source = ? \
+                       AND event_type = ? AND dedup_key = {ANNOUNCED_KEY}) \
+                   AND {WRITTEN_HERE}"
+            ),
+            event_binds,
         ),
-        // The event starts the edition's next announce round.
-        batch::exec(&round_sql, round_binds),
+        batch::query(
+            "SELECT edition_id FROM edition_acquisitions \
+             WHERE edition_id = ? AND holding_id = ? AND status = 'acquired' AND updated_at = ?",
+            vec![text(edition_id), text(holding_id), text(&now)],
+            1,
+        ),
     ];
     let reply = store
         .execute_host_batch(batch::request(
@@ -1668,7 +1699,8 @@ pub async fn record_ingest_acquired(
             statements,
         ))
         .await?;
-    Ok(batch::rows_affected(&reply, 3) == 1)
+    // The last statement reads the row this batch wrote.
+    Ok(!batch::rows(&reply, 4).is_empty())
 }
 
 /// The id of the patron holding `user_id` has of `listing_id`, if any.

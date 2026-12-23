@@ -4,6 +4,7 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use super::*;
 use crate::entities::{accounts, domain_events};
 use crate::test_support::{sqlite, Profile};
+use crate::{HOLDING_ADDED, HOLDING_REMOVED};
 
 /// The plugin every test listing is sold by.
 const PLUGIN: &str = "plugin:audible";
@@ -391,6 +392,7 @@ async fn a_holding_stamped_after_the_read_is_kept() {
         holder: row.holder,
         account_id: "a1".into(),
         source: PLUGIN.into(),
+        ids: crate::store::listing_ids::ListingIds::default(),
     }];
     store
         .delete_holdings(
@@ -598,4 +600,27 @@ async fn stamping_is_scoped_to_the_account() {
         .unwrap();
     let seen: Vec<_> = rows.iter().map(|h| h.seen_pass.as_deref()).collect();
     assert_eq!(seen, [Some("pass-1"), None]);
+}
+
+/// A plugin cannot look up the library's own row ids, so a holding event
+/// also names the store's product id and the edition's ASIN.
+#[tokio::test]
+async fn holding_events_name_the_book_under_every_profile() {
+    for profile in Profile::ALL {
+        let store = library(profile, &["B1"]).await;
+        store.revoke_credentials(PLUGIN, "a1").await.unwrap();
+        for event_type in [HOLDING_ADDED, HOLDING_REMOVED] {
+            let event = domain_events::Entity::find()
+                .filter(domain_events::Column::EventType.eq(event_type))
+                .one(store.db())
+                .await
+                .unwrap()
+                .unwrap_or_else(|| panic!("{profile:?}: a {event_type}"));
+            let payload: serde_json::Value = serde_json::from_str(&event.payload).unwrap();
+            assert_eq!(payload["productId"], "B1", "{profile:?} {event_type}");
+            assert_eq!(payload["marketplace"], "us", "{profile:?} {event_type}");
+            assert_eq!(payload["asin"], "B1", "{profile:?} {event_type}");
+            assert!(payload["editionId"].is_string(), "{profile:?} {event_type}");
+        }
+    }
 }

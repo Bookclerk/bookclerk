@@ -3391,16 +3391,16 @@ pub fn prepare_publish_domain_event(
 #[doc(hidden)]
 pub struct AcquireEventTitle<'a> {
     /// The store's source label (`audible`, `libro`, ...).
-    pub(crate) source: &'a str,
+    pub source: &'a str,
     /// The title's ASIN, when the store has one.
-    pub(crate) asin: Option<&'a str>,
+    pub asin: Option<&'a str>,
     /// The title's ISBN, when the store has one.
-    pub(crate) isbn: Option<&'a str>,
+    pub isbn: Option<&'a str>,
     /// The store account that holds the title.
-    pub(crate) account_id: &'a str,
+    pub account_id: &'a str,
     /// The primary audio key already recorded, used when a write names
     /// none.
-    pub(crate) storage_key: Option<&'a str>,
+    pub storage_key: Option<&'a str>,
 }
 
 impl<'a> AcquireEventTitle<'a> {
@@ -3428,7 +3428,8 @@ impl<'a> AcquireEventTitle<'a> {
 /// write that only repeats an acquire already announced inserts nothing,
 /// while an acquire after a reset, a queue or a failure (each of which
 /// starts a new round) publishes again.
-pub(crate) fn book_acquired_spec(
+#[doc(hidden)]
+pub fn book_acquired_spec(
     title: AcquireEventTitle<'_>,
     storage_key: Option<&str>,
     edition_id: &str,
@@ -3449,7 +3450,7 @@ pub(crate) fn book_acquired_spec(
     });
     PublishDomainEventSpec {
         id: String::new(),
-        event_type: "book_acquired".into(),
+        event_type: crate::BOOK_ACQUIRED.into(),
         schema_version: 1,
         account_id: title.account_id.to_string(),
         source: title.source.to_string(),
@@ -3468,44 +3469,60 @@ fn book_acquired_key_prefix(edition_id: &str) -> String {
     format!("book_acquired:{edition_id}:")
 }
 
-/// Build the `edition_acquire_changed` outbox spec for a title's edition.
+/// Longest `reason` a `book_acquire_failed` event carries, in bytes.
+const MAX_FAILURE_REASON_BYTES: usize = 1024;
+
+/// Build the outbox spec of a book's change to `status`, any acquire state
+/// but acquired (which [`book_acquired_spec`] announces).
 ///
-/// Published with any acquire state change other than becoming acquired
-/// (which publishes [`book_acquired_spec`]), so consumers of an edition's
-/// acquire state, such as the library page index, see queued, downloading,
-/// failed and reset states too. Every change gets its own dedup key, since
-/// an edition can pass through the same state many times.
-pub(crate) fn edition_acquire_changed_spec(
+/// Every change gets its own dedup key, since a book can pass through the
+/// same state many times. A failure also says why, with secrets redacted.
+fn acquire_change_spec(
     title: AcquireEventTitle<'_>,
     edition_id: &str,
     status: AcquireStatus,
+    error_message: Option<&str>,
 ) -> PublishDomainEventSpec {
-    let payload = serde_json::json!({
+    let event_type = crate::acquire_event_type(status);
+    let mut payload = serde_json::json!({
         "editionId": edition_id,
-        "status": status.as_str(),
+        "source": title.source,
+        "asin": title.asin,
+        "isbn": title.isbn,
+        "accountId": title.account_id,
     });
+    if status == AcquireStatus::Error {
+        let reason = error_message.map(|message| {
+            let mut reason = bookclerk_config::redact_str(message);
+            if reason.len() > MAX_FAILURE_REASON_BYTES {
+                let end = (0..=MAX_FAILURE_REASON_BYTES)
+                    .rev()
+                    .find(|at| reason.is_char_boundary(*at))
+                    .unwrap_or(0);
+                reason.truncate(end);
+            }
+            reason
+        });
+        payload["reason"] = reason.into();
+    }
     PublishDomainEventSpec {
         id: String::new(),
-        event_type: crate::EDITION_ACQUIRE_CHANGED.into(),
+        event_type: event_type.into(),
         schema_version: 1,
         account_id: title.account_id.to_string(),
         source: title.source.to_string(),
         correlation_id: edition_id.to_string(),
         causation_id: String::new(),
-        dedup_key: format!(
-            "{}:{edition_id}:{}",
-            crate::EDITION_ACQUIRE_CHANGED,
-            Uuid::new_v4()
-        ),
-        payload: serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into()),
+        dedup_key: format!("{event_type}:{edition_id}:{}", Uuid::new_v4()),
+        payload: payload.to_string(),
         ordering_key: edition_id.to_string(),
         ..PublishDomainEventSpec::default()
     }
 }
 
 /// The outbox row an acquire state change of `title`'s edition
-/// `edition_id` publishes: `book_acquired` on becoming acquired, else
-/// `edition_acquire_changed`.
+/// `edition_id` publishes: the event [`crate::acquire_event_type`] names
+/// for `status`.
 ///
 /// # Errors
 ///
@@ -3516,10 +3533,14 @@ pub fn acquire_status_event(
     edition_id: &str,
     status: AcquireStatus,
     storage_key: Option<&str>,
+    error_message: Option<&str>,
 ) -> Result<PublishDomainEventSpec> {
     let spec = match status {
         AcquireStatus::Acquired => book_acquired_spec(title, storage_key, edition_id),
-        _ => edition_acquire_changed_spec(title, edition_id, status),
+        AcquireStatus::NotAcquired
+        | AcquireStatus::Queued
+        | AcquireStatus::Downloading
+        | AcquireStatus::Error => acquire_change_spec(title, edition_id, status, error_message),
     };
     prepare_publish_domain_event(spec)
 }

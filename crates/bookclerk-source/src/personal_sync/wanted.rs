@@ -243,7 +243,7 @@ impl WantedSync<'_> {
     ) -> Result<Option<WantedLink>> {
         let uuid = match self
             .library
-            .wish_for_wanted_title(self.user_id, title)
+            .wish_for_wanted_title(self.user_id, title, self.source.plugin_key())
             .await
         {
             Ok(WantedTitleOutcome::Wished(uuid)) => {
@@ -318,7 +318,7 @@ impl WantedSync<'_> {
                 if let Some(LinkedWish::Open { uuid }) = links.get(store_ref).map(|l| &l.wish) {
                     let cancelled = self
                         .library
-                        .unwish_wanted_title(self.user_id, uuid, seen)
+                        .unwish_wanted_title(self.user_id, uuid, seen, self.source.plugin_key())
                         .await
                         .map_err(library_error)?;
                     summary.unwished += usize::from(cancelled);

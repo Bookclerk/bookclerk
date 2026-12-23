@@ -153,6 +153,9 @@ impl JobTransport for InProcessJobTransport {
             JobKind::PersonLookup => {
                 crate::person_lookup::run_person_lookup(&self.state, Some(&ctx)).await
             }
+            JobKind::PersonalSync => {
+                crate::store_sync::run_personal_sync(&self.state, &cmd.payload, Some(&ctx)).await
+            }
             // Only its branch takes a request, over `requests.claim`; no
             // claim path of this library hands it to a worker.
             JobKind::BranchRequest => {

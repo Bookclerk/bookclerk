@@ -433,29 +433,42 @@ function validateQueueName(field: string, name: unknown): void {
 }
 
 /**
- * Domain event types only the host emits (`book_acquired` is written by the
- * acquire pipeline once a source's acquire handler returns; `edition_linked`,
- * `edition_updated`, `holding_added`, `holding_removed` and
- * `holding_access_changed` by the library model; `edition_acquire_changed` when an edition's acquire state moves to
- * anything but acquired;
- * `wishlist_changed` and `listening_synced` by the library when a wishlist
- * entry or someone's listening changes; `playback_started`,
- * `playback_progress` and `playback_finished` by the built-in player).
- * Plugins consume them but cannot declare them under `[[events.producers]]`.
+ * Domain event types only the host emits, one fact each: an edition's acquire
+ * state (`book_*`), the library model (`edition_*`, `holding_*`), an upload or
+ * storage intake batch (`ingest_batch_finished`), a patron's wishlist and
+ * follows (`wishlist_*`, `follow_*`), how far they got in a book
+ * (`progress_*`), and their shelf, ratings and reviews
+ * (`reading_status_changed`, `rating_*`, `review_*`). Plugins consume them but
+ * cannot declare them under `[[events.producers]]`.
  */
 export const HOST_EVENT_TYPES: ReadonlySet<string> = new Set([
+  "book_queued",
+  "book_download_started",
   "book_acquired",
-  "edition_acquire_changed",
+  "book_acquire_failed",
+  "book_acquire_reset",
   "edition_linked",
   "edition_updated",
   "holding_added",
   "holding_removed",
-  "holding_access_changed",
-  "wishlist_changed",
-  "listening_synced",
-  "playback_started",
-  "playback_progress",
-  "playback_finished",
+  "holding_access_ended",
+  "holding_access_restored",
+  "ingest_batch_finished",
+  "wishlist_added",
+  "wishlist_updated",
+  "wishlist_removed",
+  "follow_added",
+  "follow_updated",
+  "follow_removed",
+  "progress_started",
+  "progress_updated",
+  "progress_finished",
+  "progress_synced",
+  "reading_status_changed",
+  "rating_saved",
+  "rating_removed",
+  "review_saved",
+  "review_removed",
 ]);
 
 /** Event type grammar: snake_case `[a-z][a-z0-9_]*`, as the host checks it. */

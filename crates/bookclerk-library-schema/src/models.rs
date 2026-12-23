@@ -1697,9 +1697,16 @@ pub enum JobKind {
     PassageLookup,
     /// Read the biographies and pictures of authors and narrators from the
     /// metadata providers' `MetadataProvider.person` (`person_lookup`), a
-    /// batch at a time, the people whose page is open first. One job
-    /// serves the library.
+    /// batch at a time, the people whose page is open first. It asks the
+    /// providers of the node named by [`JobPayload::node_id`], which alone
+    /// claims it.
     PersonLookup,
+    /// Sync one patron's reading state for one work with one store account
+    /// (`personal_sync`), after the patron changed it: the account's id is
+    /// in [`JobPayload::account`], the work's in [`JobPayload::title`].
+    /// Pinned by [`JobPayload::plugin_instance_id`] to the account's
+    /// storefront; it runs only on a node that holds the library database.
+    PersonalSync,
     /// Terminal placeholder after an unreadable persisted command is rejected.
     Invalid,
 }
@@ -1707,7 +1714,7 @@ pub enum JobKind {
 impl JobKind {
     /// Every kind, in declaration order; the SQL plans derive their kind
     /// lists from it so a new kind cannot be left unclaimable.
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::Scan,
         Self::Acquire,
         Self::ListenSync,
@@ -1732,6 +1739,7 @@ impl JobKind {
         Self::EditionLookup,
         Self::PassageLookup,
         Self::PersonLookup,
+        Self::PersonalSync,
         Self::Invalid,
     ];
 
@@ -1763,6 +1771,7 @@ impl JobKind {
             Self::EditionLookup => "edition_lookup",
             Self::PassageLookup => "passage_lookup",
             Self::PersonLookup => "person_lookup",
+            Self::PersonalSync => "personal_sync",
             Self::Invalid => "invalid",
         }
     }
@@ -1795,6 +1804,7 @@ impl JobKind {
             "edition_lookup" => Some(Self::EditionLookup),
             "passage_lookup" => Some(Self::PassageLookup),
             "person_lookup" => Some(Self::PersonLookup),
+            "personal_sync" => Some(Self::PersonalSync),
             "invalid" => Some(Self::Invalid),
             _ => None,
         }
@@ -1988,6 +1998,13 @@ impl JobKind {
                 "file_probe:node={}",
                 payload.node_id.as_deref().unwrap_or("-")
             ),
+            // One queued or running sync per work and store account: the
+            // edits made while one waits are read by it.
+            Self::PersonalSync => format!(
+                "personal_sync:work={}:store={}:account={account}",
+                payload.title.as_deref().unwrap_or("-"),
+                payload.plugin_id.as_deref().unwrap_or("-")
+            ),
             Self::Invalid => "invalid".into(),
         }
     }
@@ -2170,7 +2187,8 @@ pub struct JobPayload {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub force: bool,
     /// Destination plugin id for [`JobKind::PluginCopy`]; the storefront's
-    /// plugin key for [`JobKind::CatalogFill`], which keys its dedup.
+    /// plugin key for [`JobKind::CatalogFill`] and
+    /// [`JobKind::PersonalSync`], which keys their dedup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_id: Option<String>,
     /// Source object key for [`JobKind::PluginCopy`].
@@ -2678,41 +2696,10 @@ pub enum PublishDomainEventOutcome {
     },
 }
 
-/// Host event type published with an edition's acquire state change other
-/// than becoming acquired (payload `editionId`, `status`).
-pub const EDITION_ACQUIRE_CHANGED: &str = "edition_acquire_changed";
-
-/// Host event type published when an ingest batch (an upload or a storage
-/// intake) reaches a final state (payload `batchId`, `state`, `source`,
-/// `intakeInstance`, `detail`).
-pub const INGEST_BATCH_FINISHED: &str = "ingest_batch_finished";
-
 /// Default delivery resource class (`network`).
 pub const EVENT_RESOURCE_CLASS_NETWORK: &str = "network";
 /// Queue that carries the domain-event bus (`[events]` producers and consumers).
 pub const CORE_EVENTS_QUEUE: &str = "core.events";
-/// Host event published when a wishlist entry is added or changes status, or
-/// an open entry is deleted with its user.
-///
-/// Payload: `requestId` (the entry's uuid), `identityId` (the portal identity
-/// that wished for it, or null) and `status` after the write (`open`,
-/// `cancelled`, or `deleted`).
-pub const WISHLIST_CHANGED: &str = "wishlist_changed";
-/// Host event published when someone follows or stops following a series
-/// or person, or changes a follow.
-///
-/// Payload: `subjectKey` (the follower's Discover subject: `operator`,
-/// `user:<id>` or `portal:<id>`), `entityKind` (`series`, `author` or
-/// `narrator`), `entityId` and `following` (false once the follow is gone).
-pub const FOLLOW_CHANGED: &str = "follow_changed";
-/// Host event published when a listening sync changed what Discover reads
-/// from a stored row: its owner, matched book or work, authors, or how far
-/// they got (started, quarter, finished).
-///
-/// Payload: `provider` (the integration that synced) and `identityIds` (the
-/// portal identities whose rows changed, before or after; rows not tied to
-/// an identity are not listed).
-pub const LISTENING_SYNCED: &str = "listening_synced";
 /// Prefix of the per-node queues (`node.<node_id>`) node subsystems consume.
 pub const NODE_QUEUE_PREFIX: &str = "node.";
 /// Queue message body is UTF-8 JSON text.

@@ -9,7 +9,7 @@ A TypeScript guest that runs in `workerd`; setup is in
 
 | Module | Does |
 | --- | --- |
-| `src/index.ts` | The entrypoint classes (`remoteLibrary`, `oidc`, the default one with the `book_acquired` consumer, the socket handler and migrations) |
+| `src/index.ts` | The entrypoint classes (`remoteLibrary`, `oidc`, the default one with the `book_acquired` and `book_acquire_reset` consumers, the socket handler and migrations) |
 | `src/guest.ts` | What each entrypoint method does, with every binding passed in |
 | `src/client.ts` | The Audiobookshelf REST client (no redirects, size and request caps) |
 | `src/watch.ts` | Remembers which users were reported, in `LISTENING_STATE` |

@@ -40,6 +40,7 @@ use crate::models::{
 use crate::store_support::{batch, Bump, LiveTopic};
 use crate::wishlist_merge::apply_merged_sources;
 use library_model::{holding_from_book, listing_from_book, WorkEnrichment};
+use wish_events::WishChange;
 
 /// Handle to the Bookclerk library database.
 ///
@@ -1264,8 +1265,8 @@ impl LibraryStore {
     ///
     /// Removes portal identities, account links, wishlist rows, claim tickets,
     /// sessions, and prefs for the user. Acquired library books are retained.
-    /// Refuses to delete the last active owner. Publishes `wishlist_changed`
-    /// (status `deleted`) for each open wish removed with the user, so
+    /// Refuses to delete the last active owner. Publishes `wishlist_removed`
+    /// for each open wish removed with the user, so
     /// Discover stops counting it for everyone else.
     ///
     /// # Errors
@@ -1284,6 +1285,8 @@ impl LibraryStore {
             .all(&self.db)
             .await
             .map_err(LibraryError::Orm)?;
+        // Read whole before the delete: their events name the books.
+        let wishes = self.hydrate_requests(wishes).await?;
         if let Some(atomic) = &self.atomic {
             atomic.delete_user(id).await?;
         } else {
@@ -1307,8 +1310,14 @@ impl LibraryStore {
         self.drop_orphan_taste_generations(&DiscoverSubject::User(id).key())
             .await?;
         for wish in wishes {
-            self.publish_wishlist_changed(&wish.uuid, wish.identity_id, "deleted")
-                .await;
+            self.after_wish_change_of(
+                &wish.uuid,
+                wish.identity_id,
+                Some(WishChange::Removed),
+                Some(&wish),
+                personal_events::ChangeOrigin::Host,
+            )
+            .await;
         }
         Ok(())
     }
@@ -1449,8 +1458,8 @@ impl LibraryStore {
             .exec(txn)
             .await
             .map_err(LibraryError::Orm)?;
-        crate::entities::playback_progress::Entity::delete_many()
-            .filter(crate::entities::playback_progress::Column::UserId.eq(id))
+        crate::entities::edition_progress::Entity::delete_many()
+            .filter(crate::entities::edition_progress::Column::UserId.eq(id))
             .exec(txn)
             .await
             .map_err(LibraryError::Orm)?;
@@ -5164,6 +5173,7 @@ impl LibraryStore {
             &write.holding.edition_id,
             write.status,
             write.storage_key,
+            write.error_message,
         )?;
         let local;
         let atomic: &dyn AtomicTxnBackend = match &self.atomic {
@@ -5564,7 +5574,8 @@ impl LibraryStore {
     ///
     /// Returns a crate error when the database operation fails or inputs are invalid.
     pub async fn create_title_request(&self, req: &NewTitleRequest) -> Result<TitleRequestRecord> {
-        self.create_title_request_for(req, None).await
+        self.create_title_request_for(req, None, personal_events::ChangeOrigin::Import)
+            .await
     }
 
     /// Creates a wishlist / title-request row for a known work.
@@ -5579,6 +5590,7 @@ impl LibraryStore {
     /// * `req` - Insert / update request payload.
     /// * `work` - The work (and edition) of a pooled listing the wish
     ///   names, or `None` to resolve it from `req`.
+    /// * `origin` - Who wished, for the event.
     ///
     /// # Returns
     ///
@@ -5591,6 +5603,7 @@ impl LibraryStore {
         &self,
         req: &NewTitleRequest,
         work: Option<&WishWork>,
+        origin: personal_events::ChangeOrigin<'_>,
     ) -> Result<TitleRequestRecord> {
         let decoded;
         let req = if req.needs_html_entity_decode() {
@@ -5665,10 +5678,11 @@ impl LibraryStore {
             {
                 Refined::Kept(existing) => existing,
                 Refined::Changed(existing) => {
-                    self.publish_wishlist_changed(
+                    self.after_wish_change(
                         &existing.uuid,
                         existing.identity_id,
-                        RequestStatus::Open.as_str(),
+                        Some(WishChange::Updated),
+                        origin,
                     )
                     .await;
                     existing
@@ -5695,59 +5709,12 @@ impl LibraryStore {
             updated_at: Set(now),
         };
         let model = am.insert(&self.db).await.map_err(LibraryError::Orm)?;
-        self.publish_wishlist_changed(&model.uuid, model.identity_id, &model.status)
+        let change = WishChange::between(RequestStatus::Cancelled, req.status);
+        self.after_wish_change(&model.uuid, model.identity_id, change, origin)
             .await;
         self.get_title_request_by_id(model.id)
             .await?
             .ok_or_else(|| LibraryError::not_found(EntityKind::TitleRequest, model.uuid))
-    }
-
-    /// Publishes `wishlist_changed` for one wishlist row, after its write.
-    ///
-    /// Best effort: the row is already committed, so a failed publish is
-    /// logged rather than undoing it. Discover's daily refresh still picks
-    /// the change up.
-    ///
-    /// # Arguments
-    ///
-    /// * `uuid` - The wishlist row's uuid.
-    /// * `identity_id` - The portal identity that wished for it, when any.
-    /// * `status` - The row's status after the write (`open` or `cancelled`),
-    ///   or `deleted` when the row was removed with its user.
-    pub(crate) async fn publish_wishlist_changed(
-        &self,
-        uuid: &str,
-        identity_id: Option<i64>,
-        status: &str,
-    ) {
-        // The person's wish crosses their links.
-        self.note_wish_change(uuid).await;
-        // A wish is evidence of taste: a taste built before this one
-        // reads as stale. Best effort like the event, for the same reason.
-        if let Err(err) = self
-            .bump_taste_inputs(taste_inputs::TasteInputKey::Evidence)
-            .await
-        {
-            tracing::warn!(request = %uuid, error = %err, "could not mark tastes stale after a wish");
-        }
-        let payload = serde_json::json!({
-            "requestId": uuid,
-            "identityId": identity_id,
-            "status": status,
-        });
-        let spec = crate::PublishDomainEventSpec {
-            event_type: crate::WISHLIST_CHANGED.into(),
-            schema_version: 1,
-            correlation_id: uuid.to_string(),
-            // Each write is its own change; a reopened wish is a new event.
-            dedup_key: format!("{}:{uuid}:{}", crate::WISHLIST_CHANGED, Uuid::new_v4()),
-            payload: payload.to_string(),
-            ordering_key: uuid.to_string(),
-            ..crate::PublishDomainEventSpec::default()
-        };
-        if let Err(err) = self.publish_domain_event(spec).await {
-            tracing::warn!(request = %uuid, error = %err, "could not publish wishlist_changed");
-        }
     }
 
     /// Upsert per-storefront snapshots for a wishlist row, then return the merged record.
@@ -6697,6 +6664,7 @@ impl LibraryStore {
     /// * `uuid` - Book UUID.
     /// * `status` - Acquire or request status value.
     /// * `resolved_edition_id` - Edition that fulfilled the request, when it is now held.
+    /// * `origin` - Who changed it, for the event.
     ///
     /// # Returns
     ///
@@ -6710,6 +6678,7 @@ impl LibraryStore {
         uuid: &str,
         status: RequestStatus,
         resolved_edition_id: Option<&str>,
+        origin: personal_events::ChangeOrigin<'_>,
     ) -> Result<()> {
         let model = title_requests::Entity::find()
             .filter(title_requests::Column::Uuid.eq(uuid))
@@ -6717,6 +6686,8 @@ impl LibraryStore {
             .await
             .map_err(LibraryError::Orm)?
             .ok_or_else(|| LibraryError::not_found(EntityKind::TitleRequest, uuid))?;
+        // An unreadable status is not one a patron still waits on.
+        let before = RequestStatus::parse(&model.status).unwrap_or(RequestStatus::Cancelled);
         let mut am: title_requests::ActiveModel = model.into();
         am.status = Set(status.as_str().to_string());
         if let Some(v) = resolved_edition_id {
@@ -6724,8 +6695,13 @@ impl LibraryStore {
         }
         am.updated_at = Set(now_str());
         let model = am.update(&self.db).await.map_err(LibraryError::Orm)?;
-        self.publish_wishlist_changed(&model.uuid, model.identity_id, &model.status)
-            .await;
+        self.after_wish_change(
+            &model.uuid,
+            model.identity_id,
+            WishChange::between(before, status),
+            origin,
+        )
+        .await;
         Ok(())
     }
 
@@ -8023,11 +7999,13 @@ test_visible_mod! {
     mod follow_request;
     mod follows;
     mod listening;
+    mod listing_ids;
     mod listing_reads;
     mod notifications;
     mod overrides;
     mod pacing;
     mod person_records;
+    mod personal_events;
     mod personal_merge;
     mod personal_request;
     mod playback;
@@ -8055,6 +8033,7 @@ test_visible_mod! {
     mod user_title_state;
     mod vectors;
     mod wanted_titles;
+    mod wish_events;
     mod work_batch;
     mod work_detail;
     mod work_search;
@@ -8120,7 +8099,7 @@ pub use follow_request::{
 pub use follows::{
     Follow, FollowChoice, FollowKind, FollowRow, FollowSet, FollowedWorks, WishBacklog, MAX_FOLLOWS,
 };
-pub use holdings::{HoldingSelection, NodeHoldingSelection, HOLDING_REMOVED};
+pub use holdings::{HoldingSelection, NodeHoldingSelection};
 pub use notifications::{FollowSeen, NotifyCursor, NotifyPage, NotifyQueueLimits, MAX_NOTIFY_PAGE};
 pub use person_profiles::{
     parse_biography_request, BiographyBody, BiographyText, PersonProfile, PersonStoreId,
