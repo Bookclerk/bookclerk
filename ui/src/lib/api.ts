@@ -828,6 +828,13 @@ function normalizeRole(raw: string | undefined): AuthRole | undefined {
   return undefined;
 }
 
+/**
+ * Reads an answer's JSON body.
+ *
+ * @param res - The answer.
+ * @returns The body, taken to have the shape the caller names.
+ * @throws ApiError With the server's message, for an answer that is not a success.
+ */
 export async function parseJson<T>(res: Response): Promise<T> {
   if (!res.ok) {
     const text = await res.text().catch(() => "");
@@ -918,6 +925,16 @@ export async function fetchRetryingBusy(
   return res;
 }
 
+/**
+ * Sends a request that gives up after a while.
+ *
+ * @param input - The address.
+ * @param init - The request's options; its own signal is not used.
+ * @param ms - How long to wait for the answer's headers, in milliseconds.
+ * @param label - What was asked for, to say in the error.
+ * @returns The answer, whatever its status.
+ * @throws ApiError With status 504 when the time is up.
+ */
 export async function fetchWithTimeout(
   input: RequestInfo | URL,
   init: RequestInit | undefined,
