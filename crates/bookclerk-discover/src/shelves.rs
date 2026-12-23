@@ -519,7 +519,7 @@ enum SeriesRule {
     /// At most [`SERIES_CAP`] titles per series; the rest wait for another shelf.
     Cap,
     /// [`Self::Cap`], the first row shared out between the interests of the
-    /// taste ([`varied`]).
+    /// taste ([`FeedBuilder::varied`]).
     CapInterests,
     /// [`Self::CapInterests`], and at most [`AUTHOR_CAP`] titles by one author, for
     /// a shelf that is about what books are like and not who wrote them.
@@ -1147,7 +1147,7 @@ impl<'a> FeedBuilder<'a> {
         self.take_by(pred, rule, |r| r.score, Ties::Kept)
     }
 
-    /// How many titles at the head of a shelf [`varied`] spreads across
+    /// How many titles at the head of a shelf [`Self::varied`] spreads across
     /// taste axes: the row Discover shows first, or the whole shelf for the
     /// partitioned (CLI) layout, which has no rows.
     fn variety_window(&self) -> usize {
@@ -1156,6 +1156,45 @@ impl<'a> FeedBuilder<'a> {
         } else {
             self.layout.depth.min(ROW_LEN)
         }
+    }
+
+    /// `sorted` (best first by `key`) with the places of its first row
+    /// ([`Self::variety_window`]) shared out between the interests of the
+    /// taste, each getting about as many as it is of the taste, among
+    /// titles that fit nearly as well
+    /// ([`crate::taste_profile::varied_order`]). Titles that fit no
+    /// interest keep their places. The first screen is given to titles no
+    /// earlier row opens with, as [`Self::fresh_first`] would, so that
+    /// those count for their interests too.
+    fn varied(
+        &self,
+        sorted: Vec<Recommendation>,
+        key: &impl Fn(&Recommendation) -> f64,
+    ) -> Vec<Recommendation> {
+        let ranked: Vec<(f32, Option<crate::taste_profile::RowInterest>)> = sorted
+            .iter()
+            .map(|r| {
+                // Points of a ranking are small numbers: nothing is lost.
+                #[allow(clippy::cast_possible_truncation)]
+                let score = key(r) as f32;
+                (score, r.taste_interest)
+            })
+            .collect();
+        let fresh: Vec<bool> = sorted
+            .iter()
+            .map(|r| !self.opened.contains(&recommendation_map_key(r)))
+            .collect();
+        let order = crate::taste_profile::varied_order(
+            &ranked,
+            self.variety_window(),
+            self.layout.first_screen,
+            |at| fresh[at],
+        );
+        let mut titles: Vec<Option<Recommendation>> = sorted.into_iter().map(Some).collect();
+        order
+            .into_iter()
+            .filter_map(|at| titles.get_mut(at)?.take())
+            .collect()
     }
 
     /// [`Self::take`], ordering the titles by `key` (highest first) instead
@@ -1180,14 +1219,8 @@ impl<'a> FeedBuilder<'a> {
             SeriesRule::Cap => cap_series(&sorted, all, None),
             // Capped first: a title the cap takes away would count for its
             // interest's part of the row and leave the place to another.
-            SeriesRule::CapInterests => {
-                varied(cap_series(&sorted, all, None), self.variety_window(), &key)
-            }
-            SeriesRule::CapAuthors => varied(
-                cap_series(&sorted, all, Some(AUTHOR_CAP)),
-                self.variety_window(),
-                &key,
-            ),
+            SeriesRule::CapInterests => self.varied(cap_series(&sorted, all, None), &key),
+            SeriesRule::CapAuthors => self.varied(cap_series(&sorted, all, Some(AUTHOR_CAP)), &key),
             SeriesRule::Interleave => interleave_series(&sorted, all),
         };
         self.fresh_first(ordered)
@@ -1385,32 +1418,6 @@ impl<'a> FeedBuilder<'a> {
             seeds: Vec::new(),
         });
     }
-}
-
-/// `sorted` (best first by `key`) with its first `row` places shared out
-/// between the interests of the taste, each getting about as many as it is
-/// of the taste, among titles that fit nearly as well
-/// ([`crate::taste_profile::varied_order`]). Titles that fit no interest
-/// keep their places.
-fn varied(
-    sorted: Vec<Recommendation>,
-    row: usize,
-    key: &impl Fn(&Recommendation) -> f64,
-) -> Vec<Recommendation> {
-    let ranked: Vec<(f32, Option<crate::taste_profile::RowInterest>)> = sorted
-        .iter()
-        .map(|r| {
-            // Points of a ranking are small numbers: nothing is lost.
-            #[allow(clippy::cast_possible_truncation)]
-            let score = key(r) as f32;
-            (score, r.taste_interest)
-        })
-        .collect();
-    let mut titles: Vec<Option<Recommendation>> = sorted.into_iter().map(Some).collect();
-    crate::taste_profile::varied_order(&ranked, row)
-        .into_iter()
-        .filter_map(|at| titles.get_mut(at)?.take())
-        .collect()
 }
 
 /// The series a title belongs to, as a comparison key, when it names one.
@@ -2849,6 +2856,36 @@ mod tests {
         };
         assert_eq!(ships("from_audible", "from_store"), 6);
         assert_eq!(ships("similar_taste", "similar_taste"), 6);
+    }
+
+    /// Titles an earlier row opens with do not open a shared row, and the
+    /// titles that open it instead count for their interests.
+    #[test]
+    fn a_shared_row_keeps_its_parts_after_its_fresh_opening() {
+        let fits = |title: String, axis: usize, weight: f64, pull: f32| Recommendation {
+            taste_points: 6.0 * f64::from(pull),
+            taste_interest: Some(crate::taste_profile::RowInterest { axis, weight, pull }),
+            authors: Some(format!("Author of {title}")),
+            series: None,
+            ..rec(&title, 6.0, &["similar_taste", "from_store"])
+        };
+        let mut recs: Vec<Recommendation> = (0..40)
+            .map(|n| fits(format!("Dragons {n}"), 0, 10.0, 1.0))
+            .collect();
+        recs.extend((0..40).map(|n| fits(format!("Ships {n}"), 1, 30.0, 0.6)));
+        let layout = ShelfLayout::DISCOVER;
+        let feed = build_discover_feed_with(&recs, &ShelfTaste::default(), layout, &[], &[], &[]);
+        let (similar, store) = (
+            titles(&feed, "similar_taste"),
+            titles(&feed, "from_audible"),
+        );
+        for row in [&similar, &store] {
+            let ships = row[..20].iter().filter(|t| t.starts_with("Ships"));
+            assert_eq!(ships.count(), 15, "{row:?}");
+        }
+        assert!(store[..FIRST_SCREEN]
+            .iter()
+            .all(|title| !similar[..FIRST_SCREEN].contains(title)));
     }
 
     /// Leaving a store out of Discover hides the shelves of its feeds, and

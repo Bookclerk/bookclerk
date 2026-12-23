@@ -157,8 +157,10 @@ fn row(fixture: &Fixture, pool: &[usize], built: &Built, order: Order) -> Vec<us
     let places: Vec<usize> = match order {
         Order::Fit | Order::Nudge | Order::Times => (0..ranked.len()).collect(),
         Order::Half => half_each(&ranked, ROW),
-        Order::Shared(near) => varied_order_near(&ranked, ROW, f32::from(near) / 100.0),
-        Order::AfterPull | Order::Root => varied_order_near(&ranked, ROW, 0.75),
+        Order::Shared(near) => {
+            varied_order_near(&ranked, ROW, f32::from(near) / 100.0, 0, |_| true)
+        }
+        Order::AfterPull | Order::Root => varied_order_near(&ranked, ROW, 0.75, 0, |_| true),
     };
     places
         .into_iter()

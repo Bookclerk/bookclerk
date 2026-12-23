@@ -796,7 +796,7 @@ impl Scorer {
                 (*score, axis)
             })
             .collect();
-        varied_order(&axes, TOP)
+        varied_order(&axes, TOP, 0, |_| true)
             .into_iter()
             .map(|at| ranked[at])
             .collect()
