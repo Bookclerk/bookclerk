@@ -81370,7 +81370,17 @@
               }
             ]
           },
-          "store_search_layout": {"oneOf": [{"$ref": "#/components/schemas/StoreSearchLayout","description": "Replacement store search layout when set."},{"type": "null"}]},
+          "store_search_layout": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StoreSearchLayout",
+                "description": "Replacement store search layout when set."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "show_taste_match": {
             "type": [
               "boolean",
@@ -90215,11 +90225,6 @@
           }
         }
       },
-      "StoreSearchLayout": {
-        "type": "string",
-        "description": "How a person's store search shows its results.",
-        "enum": ["covers", "list", "prices"]
-      },
       "StoreEdition": {
         "type": "object",
         "description": "One storefront edition of a work (for multi-store purchase links).",
@@ -90274,6 +90279,15 @@
             ]
           }
         }
+      },
+      "StoreSearchLayout": {
+        "type": "string",
+        "description": "How a person's store search shows its results.",
+        "enum": [
+          "covers",
+          "list",
+          "prices"
+        ]
       },
       "StoreTextJson": {
         "type": "object",

@@ -82211,6 +82211,17 @@
             ],
             "nullable": true
           },
+          "store_search_layout": {
+            "description": "Replacement store search layout when set.",
+            "type": "string",
+            "enum": [
+              "covers",
+              "list",
+              "prices",
+              null
+            ],
+            "nullable": true
+          },
           "show_taste_match": {
             "type": "boolean",
             "description": "Whether books show how well they match the caller's taste, when\nset.",
@@ -87090,6 +87101,7 @@
           "theme",
           "taste_chart",
           "library_layout",
+          "store_search_layout",
           "show_taste_match"
         ],
         "properties": {
@@ -87155,6 +87167,14 @@
               }
             ],
             "description": "How the Library shows its titles."
+          },
+          "store_search_layout": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StoreSearchLayout"
+              }
+            ],
+            "description": "How store search shows its results."
           },
           "show_taste_match": {
             "type": "boolean",
@@ -92729,6 +92749,15 @@
             ]
           }
         }
+      },
+      "StoreSearchLayout": {
+        "type": "string",
+        "description": "How a person's store search shows its results.",
+        "enum": [
+          "covers",
+          "list",
+          "prices"
+        ]
       },
       "StoreTextJson": {
         "type": "object",
