@@ -50,7 +50,7 @@ import { isOptionalEmailValid } from "@/lib/email";
 import { announceOnReturn } from "@/lib/sessionSync";
 import { minutesUntil } from "@/lib/settingsPages";
 import { userDisplayLabel } from "@/lib/userLabel";
-import { useKeyChanged, useStoredDraft } from "@/lib/hooks";
+import { useStoredDraft } from "@/lib/hooks";
 import { CLOCK_MS, useNow } from "@/components/settings/useNow";
 
 /** How a role reads under the person's name. */
@@ -128,19 +128,13 @@ export function AccountPage({
   const [shownCodes, setShownCodes] = useState<string[] | null>(null);
   const [identities, setIdentities] = useState<LinkedIdentity[]>([]);
   const [oidcProviders, setOidcProviders] = useState<OidcProvider[]>([]);
-  const [displayName, setDisplayName] = useState(user?.display_name ?? "");
-  const [email, setEmail] = useState(user?.email ?? "");
+  // Each has its own Save, so saving one keeps what is typed in the other.
+  const [displayName, setDisplayName] = useStoredDraft(user?.display_name ?? "");
+  const [email, setEmail] = useStoredDraft(user?.email ?? "");
   const [avatarKey, setAvatarKey] = useState(0);
   const [pickerOpen, setPickerOpen] = useState(false);
   const now = useNow(CLOCK_MS);
   const canEditProfile = Boolean(user) && !isImpersonating;
-
-  // Another user, or a saved change, shows the stored profile.
-  const profileChanged = useKeyChanged(`${user?.id}|${user?.display_name}|${user?.email}`);
-  if (profileChanged) {
-    setDisplayName(user?.display_name ?? "");
-    setEmail(user?.email ?? "");
-  }
 
   useEffect(() => {
     if (!user?.id || isImpersonating) return;
@@ -930,7 +924,12 @@ export function AccountPage({
                   </Actions>
                 ) : null}
                 {hasPassword ? (
-                  <form className="flex flex-col gap-3.5" onSubmit={(e) => void onElevate(e)}>
+                  <form
+                    // The public demo's banner finds the form by this to fill in its password.
+                    data-form="operator-access"
+                    className="flex flex-col gap-3.5"
+                    onSubmit={(e) => void onElevate(e)}
+                  >
                     <Fields>
                       <Field
                         label="Confirm your password"

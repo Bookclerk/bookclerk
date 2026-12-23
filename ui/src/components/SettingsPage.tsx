@@ -735,11 +735,14 @@ export function SettingsPage({
     });
   }
 
-  const operatorHasValidationErrors =
-    Object.keys(pluginErrors).length > 0 ||
-    daemonListenError !== null ||
-    confinementHasErrors ||
-    upgradeLimitError !== null;
+  // The pages of the shared form that hold a value to correct. Save sends
+  // them all, so any of them stops it.
+  const pagesWithErrors: SettingsPageId[] = [];
+  if (upgradeLimitError !== null) pagesWithErrors.push("getting");
+  if (Object.keys(pluginErrors).length > 0) pagesWithErrors.push("plugins");
+  if (daemonListenError !== null || confinementHasErrors) pagesWithErrors.push("server");
+  const operatorHasValidationErrors = pagesWithErrors.length > 0;
+  const errorElsewhere = pagesWithErrors.includes(page) ? undefined : pagesWithErrors[0];
 
   const pluginsByFamily = useMemo(() => {
     const buckets = new Map<string, PluginSettingsGroup[]>();
@@ -1455,6 +1458,7 @@ export function SettingsPage({
       case "account":
         return (
           <AccountPage
+            key={session?.user?.id ?? "operator"}
             session={session ?? null}
             elevatedUntil={elevation?.until ?? null}
             ssoMismatch={ssoMismatch}
@@ -2290,11 +2294,25 @@ export function SettingsPage({
             <p
               className={`text-xs ${operatorHasValidationErrors ? "text-brick-text" : "text-ink/70"}`}
             >
-              {operatorHasValidationErrors
-                ? "Correct the marked values before saving."
-                : operatorDirty
-                  ? "You have unsaved changes."
-                  : "No unsaved changes."}
+              {errorElsewhere ? (
+                <>
+                  A value on{" "}
+                  <a
+                    href={pathForSettings({ page: errorElsewhere })}
+                    onClick={inAppClick(() => openPage(errorElsewhere))}
+                    className="font-semibold underline"
+                  >
+                    {settingsPageInfo(errorElsewhere).label}
+                  </a>{" "}
+                  needs correcting before you can save.
+                </>
+              ) : operatorHasValidationErrors ? (
+                "Correct the marked values before saving."
+              ) : operatorDirty ? (
+                "You have unsaved changes."
+              ) : (
+                "No unsaved changes."
+              )}
             </p>
             <Button
               type="submit"

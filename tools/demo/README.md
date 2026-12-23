@@ -182,7 +182,7 @@ every content signal to `no` (`use=immediate`).
      and adds a banner with the time left and a **Start over** button. Its
      **Demo** label opens a panel that shows the Owner password and how to
      elevate, and the banner fills that password into the app's empty
-     **Elevate to Operator** box;
+     **Operator access** box;
    - keeps bookclerkd's `Cache-Control` on everything it forwards, and adds
      `no-transform` to the app's HTML, so Cloudflare does not add its Web
      Analytics beacon inside the visitor's copy. The Worker's own pages,
