@@ -447,7 +447,7 @@ function StoreCell({
       return (
         <StoreLink
           url={price.url}
-          label={`Sold at ${name}`}
+          label={`See store: sold at ${name}`}
           className="inline-block px-2 py-1 whitespace-nowrap text-ink/75"
         >
           {price.url ? "See store" : "Sold"}
