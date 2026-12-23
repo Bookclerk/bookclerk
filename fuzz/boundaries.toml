@@ -970,6 +970,14 @@ input_from = "store"
 side = "guest"
 artifacts = ["bookclerk"]
 
+[targets.audible_contributor]
+crate = "bookclerk-audible-catalog"
+boundary = "Audible's catalog reply for an author: the biography, photo address and name"
+input_from = "store"
+# The audible guest's listContributor parses it for the author's page.
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.audible_series]
 crate = "bookclerk-audible-catalog"
 boundary = "Audible's catalog reply for a series product: its child books and their series positions"

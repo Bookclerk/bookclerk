@@ -631,6 +631,8 @@ package = "bookclerk-audible-catalog"
 paths = [
     "fuzz/corpus/audible_catalog/**",
     "fuzz/oracles/audible_catalog.rs",
+    "fuzz/corpus/audible_contributor/**",
+    "fuzz/oracles/audible_contributor.rs",
     "fuzz/corpus/audible_series/**",
     "fuzz/oracles/audible_series.rs",
     "fuzz/corpus/audible_personal/**",

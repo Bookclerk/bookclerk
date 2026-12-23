@@ -5,7 +5,7 @@
  * the global `fetch`, which the host's egress gate limits to the hosts
  * `plugin.toml` declares.
  */
-import { ProviderFailure, asinRequests, bookUrl, chaptersFromBody, chaptersUrl, clampLimit, notFound, recordFromBook, } from "./audnexus.js";
+import { ProviderFailure, asinRequests, authorRequest, authorUrl, bookUrl, chaptersFromBody, chaptersUrl, clampLimit, notFound, personFromAuthor, recordFromBook, } from "./audnexus.js";
 /** Longest a request may take before it is abandoned, in milliseconds. */
 export const REQUEST_TIMEOUT_MS = 15_000;
 /** Largest response body read, in bytes; a long layout is far smaller. */
@@ -132,4 +132,20 @@ export async function chapters(options, params) {
         return notFound();
     const body = await getJson(options, chaptersUrl(request));
     return body === undefined ? notFound() : chaptersFromBody(body);
+}
+/**
+ * Answers `MetadataProvider.person` for a person with an Audible author
+ * ASIN: one request for their author page.
+ *
+ * @param options - How to reach Audnexus.
+ * @param params - The person's ids and the wanted languages.
+ * @returns The biography and picture on the page; both lists are empty when
+ *   the person has no author ASIN or Audnexus does not know it.
+ * @throws {ProviderFailure} When the request fails.
+ */
+export async function person(options, params) {
+    const request = authorRequest(params);
+    if (request === undefined)
+        return { biographies: [], pictures: [] };
+    return personFromAuthor(await getJson(options, authorUrl(request)), request, params.languages);
 }
