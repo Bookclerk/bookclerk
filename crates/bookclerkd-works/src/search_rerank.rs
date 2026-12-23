@@ -10,10 +10,11 @@
 //!
 //! What was searched for comes first: the taste never passes a better
 //! match of the query. A result's fit to the taste is the one its shelf
-//! card and its radar show: it is read from the vector stored for the
-//! text a candidate is embedded from (`taste_text`), measured against
-//! the searcher's stored profile. No model is asked for it. A result
-//! with no such vector has no known fit and keeps the store's order.
+//! card and its radar show ([`crate::taste_match::book_fits`]): it is read
+//! from the work's own vector, or the one stored for the text a candidate
+//! is embedded from, measured against the searcher's stored profile. No
+//! model is asked for it. A result with no such vector has no known fit
+//! and keeps the store's order.
 //!
 //! A result is embedded from its title, authors and series alone: a search
 //! page carries little else, and short texts keep a page of new results
@@ -42,6 +43,7 @@ use bookclerk_discover::{embed_text, CatalogSearchHit, DiscoverError, EmbedField
 
 use crate::api::AppState;
 use crate::embedding::ModelEmbedder;
+use crate::taste_match::{book_fits, MatchBook};
 use crate::taste_radar::KeptProfile;
 
 /// The longest a page waits for the model. A page of 24 results never seen
@@ -134,84 +136,6 @@ fn blended_order(scores: &[f32], taste: &[Option<f32>]) -> Vec<usize> {
             .then_with(|| a.cmp(b))
     });
     order
-}
-
-/// The text a store result's fit to a taste is read from: the one a
-/// shelf candidate is embedded from (title, authors, series, genres and
-/// synopsis), so a result that is on a shelf finds the vector it was
-/// ranked with.
-fn taste_text(hit: &CatalogSearchHit) -> String {
-    embed_text(&EmbedFields {
-        title: &hit.title,
-        authors: hit.authors.as_deref(),
-        series: hit.series.as_deref(),
-        genres: hit.genres.as_deref(),
-        description: hit.description.as_deref(),
-    })
-}
-
-/// How well each of a page's results fits `taste`, in their order.
-///
-/// Each fit is read from the vector kept or stored for the result's
-/// [`taste_text`] in the profile's space; nothing is embedded for it.
-///
-/// # Returns
-///
-/// `None` where no such vector is there or it cannot be measured against
-/// the profile; empty without a taste or when the stored vectors cannot
-/// be read.
-pub(crate) async fn taste_fits(
-    state: &AppState,
-    library: &bookclerk_library::LibraryStore,
-    taste: Option<&KeptProfile>,
-    hits: &[CatalogSearchHit],
-) -> Vec<Option<f32>> {
-    let Some(taste) = taste else {
-        return Vec::new();
-    };
-    let space = taste.space();
-    let texts: Vec<String> = hits.iter().map(taste_text).collect();
-    let mut vectors = state.work_vectors.cached_hits(&space, &texts).await;
-    let missing: HashMap<String, &String> = texts
-        .iter()
-        .zip(&vectors)
-        .filter(|(_, vector)| vector.is_none())
-        .map(|(text, _)| (bookclerk_discover::text_hash(text), text))
-        .collect();
-    if !missing.is_empty() {
-        let mut hashes: Vec<String> = missing.keys().cloned().collect();
-        hashes.sort();
-        let stored = match library
-            .vectors(bookclerk_library::VECTOR_KIND_TEXT, &space, &hashes)
-            .await
-        {
-            Ok(stored) => stored,
-            Err(err) => {
-                tracing::debug!(error = %err, "could not read stored vectors for a search's taste");
-                return Vec::new();
-            }
-        };
-        let found: HashMap<String, Arc<Vec<f32>>> = stored
-            .into_iter()
-            .filter_map(|(hash, bytes)| {
-                let text = (*missing.get(&hash)?).clone();
-                Some((text, Arc::new(bookclerk_discover::bytes_to_vector(&bytes))))
-            })
-            .collect();
-        for (text, vector) in texts.iter().zip(&mut vectors) {
-            if vector.is_none() {
-                *vector = found.get(text).cloned();
-            }
-        }
-        state
-            .work_vectors
-            .cache_hits(&space, found.into_iter().collect())
-            .await;
-    }
-    vectors
-        .iter()
-        .map(|vector| taste.fit(&space, vector.as_deref()?))
-        .collect()
 }
 
 /// How close each of `texts` is to `query`, when the vectors of all of
@@ -365,7 +289,13 @@ pub async fn by_meaning(
     let both = async {
         let scores = asked.await;
         let fits = match &scores {
-            Ok(Some(_)) => taste_fits(state, library, taste.map(Arc::as_ref), hits).await,
+            Ok(Some(_)) => match taste {
+                Some(taste) => {
+                    let books: Vec<MatchBook> = hits.iter().map(MatchBook::from).collect();
+                    book_fits(state, library, taste, &books).await
+                }
+                None => Vec::new(),
+            },
             Ok(None) | Err(_) => Vec::new(),
         };
         (scores, fits)

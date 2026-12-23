@@ -52,6 +52,10 @@ pub struct PatchPreferencesBody {
     pub library_layout: Option<LibraryLayout>,
     /// Replacement store search layout when set.
     pub store_search_layout: Option<StoreSearchLayout>,
+    /// Whether books show how well they match the caller's taste, when
+    /// set.
+    #[schema(example = true)]
+    pub show_taste_match: Option<bool>,
 }
 
 /// The body's fields as the JSON names them.
@@ -87,6 +91,9 @@ struct PreferencesFields {
     /// See [`PatchPreferencesBody::store_search_layout`].
     #[serde(default, deserialize_with = "search_layout_name")]
     store_search_layout: Option<StoreSearchLayout>,
+    /// See [`PatchPreferencesBody::show_taste_match`].
+    #[serde(default)]
+    show_taste_match: Option<bool>,
 }
 
 /// Reads the chart as a name only (or `null`): the enum's own reader
@@ -176,6 +183,7 @@ impl<'de> Deserialize<'de> for PatchPreferencesBody {
             taste_chart: fields.taste_chart,
             library_layout: fields.library_layout,
             store_search_layout: fields.store_search_layout,
+            show_taste_match: fields.show_taste_match,
         })
     }
 }
@@ -190,7 +198,8 @@ impl<'de> Deserialize<'de> for PatchPreferencesBody {
 /// sorts, language and theme, a list of strings (or `null`) for the shelf
 /// and store lists, `treemap`, `sunburst`, `bubbles` (or `null`) for the
 /// chart, `shelves`, `covers`, `list` (or `null`) for the Library's layout,
-/// and `covers`, `list`, `prices` (or `null`) for store search's.
+/// `covers`, `list`, `prices` (or `null`) for store search's, and `true` or
+/// `false` (or `null`) for whether the match is shown.
 pub fn parse_preferences_patch(body: &[u8]) -> Result<PatchPreferencesBody> {
     serde_json::from_slice(body)
         .map_err(|err| LibraryError::Invalid(format!("preferences body: {err}")))
@@ -228,13 +237,14 @@ mod tests {
     #[test]
     fn a_patch_reads_each_key_and_keeps_what_is_left_out() {
         let body = parse_preferences_patch(
-            br#"{"theme":"dark","taste_chart":"bubbles","library_layout":"list","store_search_layout":"prices","discover_language":null,"other":1}"#,
+            br#"{"theme":"dark","taste_chart":"bubbles","library_layout":"list","store_search_layout":"prices","show_taste_match":false,"discover_language":null,"other":1}"#,
         )
         .unwrap();
         assert_eq!(body.theme.as_deref(), Some("dark"));
         assert_eq!(body.taste_chart, Some(TasteChart::Bubbles));
         assert_eq!(body.library_layout, Some(LibraryLayout::List));
         assert_eq!(body.store_search_layout, Some(StoreSearchLayout::Prices));
+        assert_eq!(body.show_taste_match, Some(false));
         assert_eq!(body.discover_language, Some(None));
         assert_eq!(body.default_view, None);
         assert_eq!(
@@ -249,6 +259,8 @@ mod tests {
             &br#"[null]"#[..],
             br#"{"taste_chart":"pie"}"#,
             br#"{"theme":3}"#,
+            br#"{"show_taste_match":"yes"}"#,
+            br#"{"show_taste_match":1}"#,
             br#"{"theme":"a","theme":"b"}"#,
             b"",
         ] {

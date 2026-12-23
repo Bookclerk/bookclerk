@@ -68,6 +68,8 @@ pub struct WorkMatrix {
     rows: HashMap<String, usize>,
     /// `ids.len() * dims` numbers; each row has length 1 (or is all zero).
     data: Vec<f32>,
+    /// Tells this matrix from every other one this process built.
+    generation: u64,
     /// Recent ordered searches in exactly this matrix generation.
     searches: std::sync::Mutex<RankingCache>,
 }
@@ -188,7 +190,10 @@ impl WorkMatrix {
     /// Builds the matrix from stored vectors (little-endian `f32` bytes).
     /// A vector whose length differs from the first one's is left out.
     fn build(space: VectorSpace, stored: Vec<(String, Vec<u8>)>) -> Self {
+        /// Matrices built by this process so far.
+        static BUILT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let mut matrix = Self {
+            generation: BUILT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             space,
             dims: 0,
             ids: Vec::with_capacity(stored.len()),
@@ -225,6 +230,22 @@ impl WorkMatrix {
     /// How many works have a vector.
     pub(crate) fn len(&self) -> usize {
         self.ids.len()
+    }
+
+    /// The space every vector is in.
+    pub fn space(&self) -> &VectorSpace {
+        &self.space
+    }
+
+    /// A number no other matrix of this process has: a rebuild gives the
+    /// new matrix another one. It means nothing after a restart.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// The works that have a vector, in no particular order.
+    pub fn work_ids(&self) -> impl Iterator<Item = &str> {
+        self.ids.iter().map(String::as_str)
     }
 
     /// The vector of `work_id`, when it has one.

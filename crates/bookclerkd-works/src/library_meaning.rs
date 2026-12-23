@@ -493,9 +493,17 @@ pub(crate) async fn list_similar_works(
         }
     }
     rows.truncate(wanted);
+    let taste = crate::taste_radar::taste_in_scope(
+        &state,
+        &library,
+        &headers,
+        filters.scope.as_ref(),
+        ROUTE,
+    )
+    .await;
     Ok(Json(SimilarWorks {
         state: MeaningState::Ready,
-        works: summaries(&state, &library, user_id, rows, ROUTE).await?,
+        works: summaries(&state, &library, user_id, taste.as_deref(), rows, ROUTE).await?,
     }))
 }
 

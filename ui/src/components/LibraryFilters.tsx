@@ -8,6 +8,7 @@ import { useLatest, useLoad, useNewestRead } from "@/lib/hooks";
 import type { LibraryPlace } from "@/lib/libraryMerge";
 import {
   FILTER_LISTS,
+  PERSONAL_FACETS,
   filterCount,
   readFacetValues,
   toggleFilter,
@@ -22,10 +23,7 @@ const SHOWN_VALUES = 100;
 const FIND_FROM = 12;
 
 /** The lists open when the panel first shows: short ones with fixed values. */
-const OPEN_AT_FIRST: ReadonlySet<WorkFacet> = new Set(["status", "media_kind", "genre"]);
-
-/** Lists only a person with a listening state of their own can use. */
-const PERSONAL_LISTS: ReadonlySet<WorkFacet> = new Set(["tag", "progress"]);
+const OPEN_AT_FIRST: ReadonlySet<WorkFacet> = new Set(["status", "media_kind", "genre", "match"]);
 
 /**
  * One part of the filters that opens and closes under its name.
@@ -249,7 +247,7 @@ export type LibraryFiltersProps = {
   onPlace: (next: LibraryPlace) => void;
   /** Hosts of the libraries linked to this one; none hides that part. */
   hosts: readonly string[];
-  /** Whether the viewer has tags and progress of their own. */
+  /** Whether the viewer has tags, progress and a taste of their own. */
   personal: boolean;
   /** Changes when the values should be read again. */
   reads: number;
@@ -259,7 +257,7 @@ export type LibraryFiltersProps = {
 
 /**
  * Every way to narrow the Library, in one list: which library, state,
- * format, genre, people, series and the person's own tags and progress.
+ * format, genre, people, series and the person's own tags, progress and taste.
  * Values of one part widen it (audio or ebook); parts narrow each other.
  *
  * @param props - The filters in force and what changes them.
@@ -326,7 +324,7 @@ export function LibraryFilters({
           ))}
         </FilterSection>
       ) : null}
-      {FILTER_LISTS.filter(({ facet }) => personal || !PERSONAL_LISTS.has(facet)).map(
+      {FILTER_LISTS.filter(({ facet }) => personal || !PERSONAL_FACETS.includes(facet)).map(
         ({ facet, label }) => (
           <FilterSection
             key={facet}

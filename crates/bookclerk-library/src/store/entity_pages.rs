@@ -222,6 +222,8 @@ pub struct EntityBrowseRow {
     pub entity: EntityRef,
     /// Held works (inside the scope) it names.
     pub works: u64,
+    /// The ids of those works, in id order.
+    pub work_ids: Vec<String>,
     /// One of those works, whose cover the tile shows.
     pub cover_work_id: Option<String>,
 }
@@ -999,6 +1001,7 @@ impl LibraryStore {
                 let works = held.get(&id);
                 EntityBrowseRow {
                     works: works.map_or(0, |w| u64::try_from(w.len()).unwrap_or(u64::MAX)),
+                    work_ids: works.map_or_else(Vec::new, |w| w.iter().cloned().collect()),
                     cover_work_id: works.and_then(|w| w.iter().next().cloned()),
                     entity: EntityRef { id, name },
                 }

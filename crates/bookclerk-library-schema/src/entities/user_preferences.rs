@@ -35,6 +35,9 @@ pub struct Model {
     pub library_layout: String,
     /// How store search shows its results (`covers`, `list` or `prices`).
     pub store_search_layout: String,
+    /// Whether books show how well they match the person's taste (1), or
+    /// not (0).
+    pub show_taste_match: i64,
     /// RFC 3339 timestamp when the row was last modified.
     pub updated_at: String,
 }

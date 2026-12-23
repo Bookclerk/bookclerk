@@ -892,7 +892,7 @@ artifacts = ["bookclerk"]
 
 [targets.preferences_request]
 crate = "bookclerk-library"
-boundary = "What a signed-in caller sends PATCH /api/preferences: the views, sorts, language, theme, shelf and store lists, My Taste chart and Library layout"
+boundary = "What a signed-in caller sends PATCH /api/preferences: the views, sorts, language, theme, shelf and store lists, My Taste chart, Library layout and whether the taste match shows"
 input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
@@ -906,7 +906,7 @@ artifacts = ["bookclerk"]
 
 [targets.taste_request]
 crate = "bookclerk-library"
-boundary = "What a patron sends the taste routes: the bodies of POST /api/discover/taste/radar, PATCH /api/discover/taste/axes/{axis_id} and PATCH /api/discover/taste, and the axis and work ids in their paths"
+boundary = "What a patron sends the taste routes: the bodies of POST /api/discover/taste/radar and POST /api/discover/taste/matches, PATCH /api/discover/taste/axes/{axis_id} and PATCH /api/discover/taste, and the axis and work ids in their paths"
 input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
