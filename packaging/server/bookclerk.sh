@@ -15,12 +15,26 @@ credentials=/run/credentials/bookclerkd.service
 # the service's library is enough for "service".
 named=
 
-# name <path>: notes a path the caller chose.
+# resolve <path>: the absolute path, through every link.
+resolve() {
+  realpath -m -- "$1" 2>/dev/null || printf '%s\n' "$1"
+}
+
+# The library's folder may be a link to another disk.
+resolved_library=$(resolve "$library")
+
+# name <path>: notes a path the caller chose, as written and resolved, since a
+# file in the library may be a link that leads out of it.
 name() {
-  case "$(realpath -m -- "$1" 2>/dev/null || printf '%s' "$1")" in
-    "$library" | "$library"/*) named=service ;;
-    *) [ "$named" = service ] || named=other ;;
-  esac
+  for path in "$1" "$(resolve "$1")"; do
+    case "$path" in
+      "$library" | "$library"/* | "$resolved_library" | "$resolved_library"/*)
+        named=service
+        return
+        ;;
+    esac
+  done
+  [ "$named" = service ] || named=other
 }
 
 if [ -n "${BOOKCLERK_FILES_DIR:-}" ]; then name "$BOOKCLERK_FILES_DIR"; fi
