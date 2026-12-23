@@ -837,6 +837,7 @@ def canonical_manifest(m: Table) -> Table:
             ("api_version", _int(m, "api_version", 0)),
             ("id", _str(m, "id")),
             ("name", _opt_str(m, "name")),
+            ("description", _opt_str(m, "description")),
             ("version", _opt_str(m, "version")),
             ("logo", _opt_str(m, "logo")),
             ("runtime", _str(m, "runtime", "native")),

@@ -11,7 +11,7 @@ use bookclerk_plugin_catalog::{
     CRATES_IO_INDEX,
 };
 
-/// Workspace-relative directory of always-shipped platform guests (`sqlite`, `local`, `embedder`).
+/// Workspace-relative directory of always-shipped platform guests (`sqlite`, `local`, `embedder`, `media_download`, `metadata_files`).
 const PLATFORM_PLUGINS_DIR: &str = "crates/bookclerk-plugins/platform";
 /// Workspace-relative directory of optional storefront and database guests.
 const OPTIONAL_PLUGINS_DIR: &str = "crates/bookclerk-plugins/optional";
@@ -676,23 +676,26 @@ fn try_discover_guest(root: &Path, dir: &Path) -> Result<Option<DiscoveredGuest>
         .unwrap_or("native")
         .to_string();
 
+    let rel_dir = dir
+        .strip_prefix(root)
+        .unwrap_or(dir)
+        .to_string_lossy()
+        .replace('\\', "/");
+
     let (package, bin_name) = match read_cargo_package(dir)? {
         Some(pkg) => {
             let bin = read_cargo_bin_name(dir, &pkg)?.unwrap_or_else(|| pkg.clone());
             (Some(pkg), Some(bin))
         }
+        // A platform guest is named by its package, whatever its language: the
+        // host's table of platform plugins lists package names.
+        None if rel_dir.starts_with(PLATFORM_PLUGINS_DIR) => (read_npm_package(dir)?, None),
         // A TypeScript workerd guest ported from a crate opts in from
         // `package.json` to keep its plugin key, install leaf and archive name;
         // other workerd guests keep their path keys.
         None if runtime == "workerd" => (read_ported_crate_package(dir)?, None),
         None => (None, None),
     };
-
-    let rel_dir = dir
-        .strip_prefix(root)
-        .unwrap_or(dir)
-        .to_string_lossy()
-        .replace('\\', "/");
 
     Ok(Some(DiscoveredGuest {
         id,
@@ -735,26 +738,45 @@ fn read_cargo_package(dir: &Path) -> Result<Option<String>> {
 ///
 /// Returns when the file exists but cannot be read or is not JSON.
 fn read_ported_crate_package(dir: &Path) -> Result<Option<String>> {
-    let path = dir.join("package.json");
-    if !path.is_file() {
+    let Some(value) = read_package_json(dir)? else {
         return Ok(None);
-    }
-    let text = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
-    let value: serde_json::Value =
-        serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
+    };
     let keeps_crate_key = value
         .get("bookclerk")
         .and_then(|v| v.get("pluginKey"))
         .and_then(|v| v.as_str())
         == Some("crate");
-    if !keeps_crate_key {
-        return Ok(None);
-    }
-    Ok(value
+    Ok(keeps_crate_key.then(|| npm_name(&value)).flatten())
+}
+
+/// `name` from `dir/package.json`, or `None` when the file or name is missing.
+///
+/// # Errors
+///
+/// Returns when the file exists but cannot be read or is not JSON.
+fn read_npm_package(dir: &Path) -> Result<Option<String>> {
+    Ok(read_package_json(dir)?.as_ref().and_then(npm_name))
+}
+
+/// The non-empty `name` of a parsed `package.json`.
+fn npm_name(package: &serde_json::Value) -> Option<String> {
+    package
         .get("name")
         .and_then(|v| v.as_str())
         .filter(|name| !name.is_empty())
-        .map(str::to_string))
+        .map(str::to_string)
+}
+
+/// Parses `dir/package.json`; `None` when the file is missing.
+fn read_package_json(dir: &Path) -> Result<Option<serde_json::Value>> {
+    let path = dir.join("package.json");
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let text = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+    serde_json::from_str(&text)
+        .map(Some)
+        .with_context(|| format!("parse {}", path.display()))
 }
 
 /// First `[[bin]].name` in `Cargo.toml`, falling back to the package name.
@@ -909,7 +931,7 @@ fn stage_guest(
     Ok(())
 }
 
-/// Host-stamps a verified platform receipt + ledger row for installer-shipped sqlite/local.
+/// Host-stamps a verified platform receipt + ledger row for installer-shipped platform guests.
 fn stamp_platform_if_known(
     guest: &DiscoveredGuest,
     out: &Path,
@@ -1463,6 +1485,23 @@ mode = "deny"
         let ids: HashSet<_> = guests.iter().map(|g| g.id.as_str()).collect();
         assert!(ids.contains("sqlite"), "{ids:?}");
         assert!(ids.contains("local"), "{ids:?}");
+        // A TypeScript platform guest takes its package name, and so its
+        // platform key, from `package.json`.
+        let media = guests.iter().find(|g| g.id == "media_download").unwrap();
+        assert_eq!(media.bin_name, None);
+        assert_eq!(
+            guest_plugin_key(media).unwrap().to_string(),
+            "platform:bookclerk/bookclerk-plugin-media-download"
+        );
+        // Every platform guest is in the host's table, or a release would
+        // ship it without the host trusting it.
+        for guest in &guests {
+            let package = guest.package.as_deref().expect("platform package name");
+            assert!(
+                platform_artifact(package, &guest.id).is_some(),
+                "{package} is missing from PLATFORM_ARTIFACTS"
+            );
+        }
         let sqlite = guests.iter().find(|g| g.id == "sqlite").unwrap();
         assert_eq!(
             sqlite.package.as_deref(),

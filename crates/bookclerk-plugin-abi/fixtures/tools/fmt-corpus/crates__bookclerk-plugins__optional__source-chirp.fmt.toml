@@ -1,6 +1,7 @@
 api_version = 3
 id = "chirp"
 name = "Chirp"
+description = "Connects Chirp accounts: lists their books, searches the store and downloads what they own."
 version = "0.2.0"
 logo = "https://www.google.com/s2/favicons?domain=chirpbooks.com&sz=128"
 runtime = "workerd"

@@ -8,6 +8,51 @@
       "error": null
     },
     {
+      "name": "description of one line",
+      "top": "description = \"Downloads cover art.\"\nruntime = \"workerd\"\nentrypoints = [\"cli\"]\n",
+      "error": null
+    },
+    {
+      "name": "description at the length limit",
+      "top": "description = \"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\"\nruntime = \"workerd\"\nentrypoints = [\"cli\"]\n",
+      "error": null
+    },
+    {
+      "name": "description over the length limit",
+      "top": "description = \"ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\"\nruntime = \"workerd\"\nentrypoints = [\"cli\"]\n",
+      "error": "plugin.toml: `description` must be at most 300 characters"
+    },
+    {
+      "name": "description counts characters outside the basic plane once",
+      "top": "description = \"📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚📚\"\nruntime = \"workerd\"\nentrypoints = [\"cli\"]\n",
+      "error": null
+    },
+    {
+      "name": "blank description",
+      "top": "description = \" \\u2003 \"\nruntime = \"workerd\"\nentrypoints = [\"cli\"]\n",
+      "error": "plugin.toml: `description` must not be empty (omit the key instead)"
+    },
+    {
+      "name": "description with a line break",
+      "top": "description = \"one\\ntwo\"\nruntime = \"workerd\"\nentrypoints = [\"cli\"]\n",
+      "error": "plugin.toml: `description` must be one line without control characters"
+    },
+    {
+      "name": "description with a unicode line separator",
+      "top": "description = \"one\\u2028two\"\nruntime = \"workerd\"\nentrypoints = [\"cli\"]\n",
+      "error": "plugin.toml: `description` must be one line without control characters"
+    },
+    {
+      "name": "description that is only a byte order mark",
+      "top": "description = \"\\uFEFF\"\nruntime = \"workerd\"\nentrypoints = [\"cli\"]\n",
+      "error": null
+    },
+    {
+      "name": "two rules: logo before description",
+      "top": "logo = \"\"\ndescription = \"\"\nruntime = \"workerd\"\nentrypoints = [\"cli\"]\n",
+      "error": "plugin.toml: `logo` must not be empty (omit the key instead)"
+    },
+    {
       "name": "queue producer and consumer",
       "tables": "[[queues.producers]]\nbinding = \"MY_QUEUE\"\nqueue = \"jobs\"\n[[queues.consumers]]\nqueue = \"jobs\"\nmax_retries = 5\ndead_letter_queue = \"jobs-dlq\"\n",
       "error": null

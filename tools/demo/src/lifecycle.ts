@@ -30,15 +30,6 @@ import {
 export const STOREFRONTS = ["audible", "libro", "chirp", "graphicaudio"];
 
 /**
- * Plugins a session enables after the storefronts, without which the demo
- * still works: `media_download` downloads the images the web app shows
- * (covers, store icons, avatars) and the stores' book samples, so they load
- * from the demo's own origin. When one can't be enabled, the app shows its
- * fallback images and offers no samples.
- */
-export const OPTIONAL_PLUGINS = ["media_download"];
-
-/**
  * The demo Owner's password, shown in the banner (public/_demo/banner.js)
  * so the visitor can elevate in Settings; packaging/demo/bake-seed.sh passes
  * the same value to the seed. Only `POST /api/auth/elevate`
@@ -406,38 +397,22 @@ export async function enableStorefronts(
 }
 
 /**
- * Enables the storefronts, then each of [`OPTIONAL_PLUGINS`], whose failure
- * is logged instead of ending the session.
+ * Enables the storefronts that are not running yet. The host's own plugins,
+ * such as the media downloader, come up enabled.
  *
  * One list read comes first: on a baked image every plugin is already
  * deployed, and nothing else is sent.
  *
  * @param call - Container request function.
  * @param operatorToken - The session's operator token.
- * @param warn - Where an optional plugin's failure is reported.
  * @returns
  * @throws {Error} When the instance list cannot be read or a storefront
  *   cannot be enabled.
  */
-export async function enableDemoPlugins(
-  call: ContainerCall,
-  operatorToken: string,
-  warn: (message: string) => void = console.warn,
-): Promise<void> {
-  const listed = await listInstances(call, `Bearer ${operatorToken}`, [
-    ...STOREFRONTS,
-    ...OPTIONAL_PLUGINS,
-  ]);
+export async function enableDemoPlugins(call: ContainerCall, operatorToken: string): Promise<void> {
+  const listed = await listInstances(call, `Bearer ${operatorToken}`, STOREFRONTS);
   const storefronts = STOREFRONTS.filter((id) => !listed.present.has(id));
   if (storefronts.length > 0) await enableStorefronts(call, operatorToken, storefronts);
-  for (const id of OPTIONAL_PLUGINS) {
-    if (listed.present.has(id)) continue;
-    try {
-      await enableStorefronts(call, operatorToken, [id]);
-    } catch (err) {
-      warn(`demo: ${id} not enabled: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
 }
 
 /**

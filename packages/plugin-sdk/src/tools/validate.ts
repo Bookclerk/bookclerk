@@ -25,6 +25,8 @@ export type Manifest = {
   id: string;
   /** Optional operator-facing display name when it differs from `id`. */
   name?: string;
+  /** One plain sentence saying what the plugin is for, shown in Settings (at most 300 characters). */
+  description?: string;
   /** Semver-ish package version embedded in release archive filenames. */
   version?: string;
   /** Remote `http(s)` URL or relative image path under the plugin root for the brand logo. */
@@ -1824,6 +1826,32 @@ export function validateLogo(
   return validateParsedUrl(parsed, trimmed);
 }
 
+/** Longest `description` a manifest may carry, in Unicode code points. */
+const MAX_DESCRIPTION_CHARS = 300;
+
+/**
+ * Validates a `plugin.toml` `description` value.
+ *
+ * Mirrors Rust `validate_description`: one line of plain text.
+ *
+ * @param raw - Raw description string from the manifest.
+ * @throws {Error} When the text has a line break or another control
+ *   character, is blank, or is too long.
+ */
+export function validateDescription(raw: string): void {
+  if (/[\p{Cc}\u2028\u2029]/u.test(raw)) {
+    throw new Error("plugin.toml: `description` must be one line without control characters");
+  }
+  if (/^\p{White_Space}*$/u.test(raw)) {
+    throw new Error("plugin.toml: `description` must not be empty (omit the key instead)");
+  }
+  if ([...raw].length > MAX_DESCRIPTION_CHARS) {
+    throw new Error(
+      `plugin.toml: \`description\` must be at most ${MAX_DESCRIPTION_CHARS} characters`,
+    );
+  }
+}
+
 /**
  * The logo text as a WHATWG URL parser reads it: ASCII tab, LF and CR
  * removed, then leading and trailing C0 controls and spaces stripped.
@@ -1948,6 +1976,9 @@ export function validateManifest(m: Manifest): void {
   validateEntrypointNames(m);
   if (m.logo != null) {
     validateLogo(String(m.logo));
+  }
+  if (m.description != null) {
+    validateDescription(String(m.description));
   }
   validateMedia(m);
   validateAcquire(m);

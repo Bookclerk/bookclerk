@@ -24,6 +24,7 @@
 //! | [`error`] | Parse / validate error type |
 //! | [`fmt`] | Canonical TOML serialization for `fmt --check` |
 //! | [`id`] | Strict plugin id grammar |
+//! | [`description`] | One-line `description` text validation |
 //! | [`logo`] | Remote URL vs embedded path logo validation |
 //! | [`types`] | `PluginManifest` and nested capability / workerd tables |
 //! | [`workerd_contract`] | Compatibility date, Python flag allowlist, module extensions |
@@ -51,6 +52,7 @@
 
 pub mod address;
 pub mod cron;
+pub mod description;
 pub mod egress;
 pub mod error;
 pub mod fmt;
@@ -68,6 +70,7 @@ pub use address::{
 };
 
 pub use cron::{CronError, CronSchedule, UnixMinute, MAX_CRON_SOURCE_BYTES};
+pub use description::{validate_description, MAX_DESCRIPTION_CHARS};
 pub use egress::{
     consent_domains_for, host_matches, host_user_agent, manifest_needs_python,
     normalize_domain_pattern, normalize_hostname, normalize_local_name,

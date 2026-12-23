@@ -8,7 +8,6 @@ import { describe, it, vi } from "vitest";
 import {
   enableDemoPlugins,
   enableStorefronts,
-  OPTIONAL_PLUGINS,
   STOREFRONTS,
   followPortalSession,
   liveVisitorSession,
@@ -427,11 +426,10 @@ describe("enableStorefronts", () => {
 });
 
 describe("enableDemoPlugins", () => {
-  const all = [...STOREFRONTS, ...OPTIONAL_PLUGINS];
   const instances = () =>
     Response.json({
       node_id: "node-1",
-      instances: all.map((id) => ({ plugin_instance_id: `i-${id}`, alias: id, is_default: true })),
+      instances: STOREFRONTS.map((id) => ({ plugin_instance_id: `i-${id}`, alias: id, is_default: true })),
     });
   const routes = (ids: string[]) => {
     const r: Record<string, (init: RequestInit) => Response> = {
@@ -444,51 +442,38 @@ describe("enableDemoPlugins", () => {
     return r;
   };
 
-  it("enables the storefronts and then media downloads", async () => {
-    assert.deepEqual(OPTIONAL_PLUGINS, ["media_download"]);
-    const warnings: string[] = [];
-    const { call, seen } = scripted(routes(all));
-    await enableDemoPlugins(call, "op", (m) => warnings.push(m));
+  it("enables every storefront", async () => {
+    const { call, seen } = scripted(routes(STOREFRONTS));
+    await enableDemoPlugins(call, "op");
     const keys = seen.map((s) => s.key);
-    assert.ok(keys.includes("POST /api/plugins/audible/consent"));
-    assert.ok(
-      keys.includes("PUT /api/config/plugin-instances/i-media_download/deployments/node-1"),
-    );
-    assert.deepEqual(warnings, []);
-  });
-
-  it("keeps the session when media downloads can't be enabled", async () => {
-    const warnings: string[] = [];
-    await enableDemoPlugins(scripted(routes(STOREFRONTS)).call, "op", (m) => warnings.push(m));
-    assert.deepEqual(warnings, [
-      "demo: media_download not enabled: consent for media_download answered 404",
-    ]);
+    for (const id of STOREFRONTS) {
+      assert.ok(keys.includes(`POST /api/plugins/${id}/consent`));
+      assert.ok(keys.includes(`PUT /api/config/plugin-instances/i-${id}/deployments/node-1`));
+    }
   });
 
   it("only reads the list when a baked image has every plugin deployed", async () => {
     const baked = () =>
       Response.json({
         node_id: "node-1",
-        instances: all.map((id) => ({
+        instances: STOREFRONTS.map((id) => ({
           plugin_instance_id: `i-${id}`,
           alias: id,
           is_default: true,
           deployments: [{ node_id: "node-1", desired: "present", revision: 2 }],
         })),
       });
-    const warnings: string[] = [];
     const { call, seen } = scripted({ "GET /api/config/plugin-instances": baked });
-    await enableDemoPlugins(call, "op", (m) => warnings.push(m));
+    await enableDemoPlugins(call, "op");
     assert.deepEqual(
       seen.map((s) => s.key),
       ["GET /api/config/plugin-instances"],
     );
-    assert.deepEqual(warnings, []);
   });
 
   it("still fails when a storefront can't be enabled", async () => {
     await assert.rejects(
-      enableDemoPlugins(scripted(routes(["libro"])).call, "op", () => {}),
+      enableDemoPlugins(scripted(routes(["libro"])).call, "op"),
       /consent for audible answered 404/,
     );
   });

@@ -197,3 +197,40 @@ fn model_status_carries_cost_fit_and_state() {
     assert_eq!(waiting["state"], "waiting");
     assert_eq!(waiting["detail"], "the registry answered 503");
 }
+
+#[test]
+// The test's own literal manifest.
+#[allow(clippy::expect_used)]
+fn an_installed_plugin_shows_its_manifest_description() {
+    let manifest = bookclerk_plugin_host::PluginManifest::parse(
+        r#"api_version = 3
+id = "example"
+description = "Reads the files other apps keep beside a book."
+version = "0.1.0"
+runtime = "native"
+command = "./example"
+entrypoints = ["cli"]
+
+[capabilities.network]
+mode = "deny"
+"#,
+    )
+    .expect("manifest");
+    let root = tempfile::tempdir().expect("temp dir");
+    let plugin = bookclerk_plugin_host::DiscoveredPlugin::try_new(
+        manifest,
+        root.path().to_path_buf(),
+        root.path().join("example"),
+        None,
+    )
+    .expect("discovered plugin");
+    let described = super::instance_settings_group(&view(), Some(&plugin), "node-1", &[]);
+    let json = serde_json::to_value(&described).expect("json");
+    assert_eq!(
+        json["description"],
+        "Reads the files other apps keep beside a book."
+    );
+    let elsewhere = super::instance_settings_group(&view(), None, "node-1", &[]);
+    let json = serde_json::to_value(&elsewhere).expect("json");
+    assert!(json.get("description").is_none());
+}

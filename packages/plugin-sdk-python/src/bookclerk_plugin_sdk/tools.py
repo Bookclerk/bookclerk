@@ -507,6 +507,32 @@ _SIGN_IN_TABLE = _ascii_codes(111, 97, 117, 116, 104)
 _SIGN_IN_ENV = _ascii_codes(79, 65, 85, 84, 72)
 
 
+MAX_DESCRIPTION_CHARS = 300
+"""Longest ``plugin.toml`` ``description``, in Unicode code points."""
+
+
+def validate_description(raw: str) -> None:
+    """Validate a ``plugin.toml`` ``description`` value.
+
+    Mirrors Rust ``validate_description``: one line of plain text.
+
+    Args:
+        raw: Raw ``description`` string from the manifest.
+
+    Raises:
+        ValueError: If the text has a line break or another control character,
+            is blank, or is too long.
+    """
+    if any(unicodedata.category(c) in ("Cc", "Zl", "Zp") for c in raw):
+        raise ValueError("plugin.toml: `description` must be one line without control characters")
+    if not raw.strip():
+        raise ValueError("plugin.toml: `description` must not be empty (omit the key instead)")
+    if len(raw) > MAX_DESCRIPTION_CHARS:
+        raise ValueError(
+            f"plugin.toml: `description` must be at most {MAX_DESCRIPTION_CHARS} characters"
+        )
+
+
 def validate_logo(raw: str) -> tuple[str, str]:
     r"""Classify and validate a ``plugin.toml`` logo value.
 
@@ -1991,6 +2017,8 @@ def validate_manifest(m: dict[str, Any]) -> None:
             )
     if m.get("logo") is not None:
         validate_logo(str(m["logo"]))
+    if m.get("description") is not None:
+        validate_description(str(m["description"]))
     _validate_media(m)
     _validate_acquire(m)
     _validate_metadata(m)

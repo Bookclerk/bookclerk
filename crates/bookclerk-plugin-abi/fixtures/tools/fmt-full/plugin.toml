@@ -2,6 +2,7 @@ id = "fmt_full"
 api_version = 3
 name = "Format Full Tools"
 version = "1.2.3"
+description = "Uses every table the formatter writes."
 logo = "https://example.com/logo.png"
 runtime = "workerd"
 entrypoints = ["cli", "oidc"]

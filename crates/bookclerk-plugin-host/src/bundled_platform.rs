@@ -5,7 +5,7 @@
 //! of those trees that `$BOOKCLERK_FILES_DIR` lacks (or holds an untrusted or
 //! different build of) and records them in the install ledger, so a fresh
 //! files directory, such as a container volume, starts with working `sqlite`,
-//! `local` and `embedder` plugins. See [`bookclerk_plugin_catalog::sync_bundled_platform`].
+//! `local`, `embedder`, `media_download` and `metadata_files` plugins. See [`bookclerk_plugin_catalog::sync_bundled_platform`].
 
 use std::path::{Path, PathBuf};
 

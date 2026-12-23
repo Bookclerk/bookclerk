@@ -856,8 +856,8 @@ test step excludes it (`--exclude bookclerk-plugin-e2e` on the full suite).
   every workerd-runtime guest. Shared host runtime changes add the
   `runtime_smoke` guests (native Rust, workerd TS, workerd Python).
 - **Combination.** Full wins over subsets, subsets are unioned, and
-  prerequisites add nothing. Platform guests (`sqlite`, `local`, `embedder`) are always
-  installed and checked.
+  prerequisites add nothing. Platform guests (`sqlite`, `local`,
+  `embedder`, `media_download`, `metadata_files`) are always installed and checked.
 
 An embedded SDK change marks `bookclerk-workerd` affected *through the
 embed*, so it selects the workerd-runtime subset, not the full
@@ -1534,8 +1534,9 @@ The Docker image job builds `packaging/docker/Dockerfile` and runs
 `packaging/docker/smoke.sh`, which boots the image twice on one fresh
 `/config` volume:
 
-1. The first boot must install the bundled `sqlite`, `local` and `embedder` plugins
-   and load the database guest under the default isolation.
+1. The first boot must install the bundled `sqlite`, `local`, `embedder`,
+   `media_download` and `metadata_files` plugins and load the database guest
+   under the default isolation.
 2. The second must reinstall nothing.
 3. The image must not override `BOOKCLERK_PLUGIN_ISOLATION` or
    `BOOKCLERK_MEDIA_ISOLATION`.

@@ -550,8 +550,8 @@ docker build -f packaging/docker/Dockerfile -t bookclerkd .
 The image holds the same bundle as a platform release
 (`cargo package-platform`), under `/opt/bookclerk`: `bookclerk`,
 `bookclerkd`, `bookclerk-media-worker`, `bookclerk-jail`,
-`bookclerk-workerd`, the pinned `workerd`, the web app, and the `sqlite`
-and `local` platform plugins in `/opt/bookclerk/plugins/`.
+`bookclerk-workerd`, the pinned `workerd`, the web app, and the `sqlite`,
+`local`, `embedder`, `media_download` and `metadata_files` platform plugins in `/opt/bookclerk/plugins/`.
 
 ### Published images
 
@@ -718,11 +718,13 @@ beside its executable. It skips a plugin when the files directory already
 holds a trusted, byte-identical copy, and records each install in
 `install-ledger.json`.
 
-- A fresh `/config` volume boots with a working database and local output.
+- A fresh `/config` volume boots with a working database, local
+  output and cover downloads.
 - Upgrading (or rolling back) the image brings the plugins to the build
   that image shipped with.
-- A folder of the same name (`sqlite`, `local`, `embedder`) owned by another install
-  is left alone, with a warning.
+- A folder of the same name (`sqlite`, `local`, `embedder`,
+  `media_download`, `metadata_files`) owned by another install is left alone, with a
+  warning.
 
 The same applies to an unpacked platform archive run from its own folder.
 

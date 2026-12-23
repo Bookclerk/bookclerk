@@ -639,14 +639,23 @@ bookclerk plugins approve echo --reset
 
 ### Platform guests
 
-Platform guests (`sqlite`, `local`, `embedder`) skip the consent screens and are
+Platform guests (`sqlite`, `local`, `embedder`, `media_download`, `metadata_files`) skip the consent screens and are
 enabled by default, **only when host-controlled provenance says they are
 verified Bookclerk platform artifacts**. The manifest id being `sqlite` or
 `local` isn't enough.
 
 The host saves a covering grant on first spawn when their manifest stays
-within the installer envelope (network denied, `config` and `work_fs`
-only). A third-party package that reuses those ids gets no privilege.
+within the installer envelope:
+
+- only the `config` and `work_fs` bindings;
+- no network, except for `media_download`, which may ask for
+  [any public website](#network-rules) and nothing more: no TCP target,
+  no address range and no `User-Agent` of its own.
+
+Which plugin gets the network exception is fixed in the host's own table
+of platform plugins, never read from a manifest. A third-party package
+that reuses those ids gets no privilege. An operator can still narrow a
+platform plugin's grant, and the host keeps what they removed removed.
 
 ### Where grants are stored
 
