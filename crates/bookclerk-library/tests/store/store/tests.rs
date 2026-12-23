@@ -386,7 +386,9 @@ async fn a_per_language_copy_records_each_files_language() {
         ] {
             assert_eq!(
                 store
-                    .record_run_edition_file("local", key, &owner, role, copy, language, &writer)
+                    .record_run_edition_file(
+                        "local", key, &owner, role, copy, language, None, &writer
+                    )
                     .await
                     .unwrap(),
                 crate::RecordedFile::New,
@@ -425,6 +427,7 @@ async fn a_per_language_copy_records_each_files_language() {
                     &owner,
                     crate::FileRole::Part,
                     Some(&opus),
+                    None,
                     None,
                     &next,
                 )
@@ -480,6 +483,7 @@ async fn the_probe_walk_waits_for_an_acquires_write_to_complete() {
                 "D/D.m4b",
                 &owner,
                 crate::FileRole::Audio,
+                None,
                 None,
                 None,
                 &writer,
@@ -547,6 +551,7 @@ async fn a_cleared_probe_returns_the_row_to_the_walk() {
             "C/C.m4b",
             &owner,
             crate::FileRole::Audio,
+            None,
             None,
             None,
             &writer,
@@ -621,6 +626,7 @@ async fn a_cleared_probe_returns_the_row_to_the_walk() {
                 "C/C.m4b",
                 &owner,
                 crate::FileRole::Audio,
+                None,
                 None,
                 None,
                 &later,

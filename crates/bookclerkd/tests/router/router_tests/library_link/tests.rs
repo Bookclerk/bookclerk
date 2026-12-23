@@ -1634,6 +1634,8 @@ mod results_and_uploads {
                 },
             }];
             Ok(AcquiredTitle {
+                chapters: Default::default(),
+                playing: Vec::new(),
                 copy,
                 primary_key: keys[0][0].clone(),
                 pdf_key: None,
@@ -4093,6 +4095,7 @@ mod results_and_uploads {
             content_type: None,
             probe: None,
             track,
+            chapters: Vec::new(),
         }
     }
 
@@ -5159,6 +5162,8 @@ mod results_and_uploads {
             .unwrap();
         tokio::fs::write(&source, b"audio").await.unwrap();
         let acquired = AcquiredTitle {
+            chapters: Default::default(),
+            playing: Vec::new(),
             copy: Vec::new(),
             primary_key: key.clone(),
             pdf_key: None,
@@ -5248,6 +5253,8 @@ mod results_and_uploads {
             .unwrap();
         tokio::fs::write(&theirs, b"another edition").await.unwrap();
         let acquired = AcquiredTitle {
+            chapters: Default::default(),
+            playing: Vec::new(),
             copy: Vec::new(),
             primary_key: key.clone(),
             pdf_key: None,
@@ -5289,6 +5296,8 @@ mod results_and_uploads {
         };
         let key = "Author/Title/Title.m4b".to_string();
         let acquired = AcquiredTitle {
+            chapters: Default::default(),
+            playing: Vec::new(),
             copy: Vec::new(),
             primary_key: key.clone(),
             pdf_key: None,

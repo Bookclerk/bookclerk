@@ -76,6 +76,7 @@ use bookclerk_storage::{ObjectMeta, StorageBackend};
 use sha2::Digest as _;
 use tokio::io::AsyncReadExt as _;
 
+use super::offered_chapters::ListedChapters;
 use super::remote_bindings::HostJobBindings;
 use crate::api::AppState;
 use crate::job_handler::{JobCommand, JobExecCtx, JobTransport};
@@ -212,6 +213,12 @@ pub struct AcquiredTitle {
     /// again. Empty when it was not recorded, and the title is then
     /// uploaded.
     pub copy: Vec<OutboxCopyFile>,
+    /// The audio keys the acquire recorded on the primary destination, in
+    /// playing order.
+    pub playing: Vec<String>,
+    /// The chapters the store listed for the title, which an offer carries
+    /// beside the files.
+    pub chapters: ListedChapters,
 }
 
 /// One file of the offered copy in a title's outbox
@@ -739,6 +746,7 @@ impl HostGuests for GuestHost {
             primary_key: &copy.acquired.primary_key,
             pdf_key: copy.acquired.pdf_key.as_deref(),
             files: &files,
+            playing: &copy.acquired.playing,
         };
         let owner_holding_id = copy.holding_id;
         match bookclerk_control_plane::import_link_title(&library, import).await {
@@ -1036,6 +1044,28 @@ async fn acquire_into(
         }),
         None => Vec::new(),
     };
+    let playing = match &row {
+        Some(row) => {
+            let edition = bookclerk_library::FileOwner::Edition(row.edition_id.clone());
+            scratch
+                .audio_keys_of(primary.id.as_str(), &edition)
+                .await
+                .unwrap_or_else(|err| {
+                    tracing::warn!(error = %err, "could not read the acquired audio's playing order; its names decide it");
+                    Vec::new()
+                })
+        }
+        None => Vec::new(),
+    };
+    let chapters = match &row {
+        Some(row) => ListedChapters::read(scratch, &row.edition_id)
+            .await
+            .unwrap_or_else(|err| {
+                tracing::warn!(error = %err, "could not read the chapters the store listed; the title is offered without them");
+                ListedChapters::default()
+            }),
+        None => ListedChapters::default(),
+    };
     let pdf_key = row
         .filter(|row| row.pdf_status == bookclerk_library::AcquireStatus::Acquired)
         .and_then(|row| row.pdf_storage_key);
@@ -1048,6 +1078,8 @@ async fn acquire_into(
         pdf_key,
         keys,
         copy,
+        playing,
+        chapters,
     })
 }
 
@@ -2619,9 +2651,11 @@ async fn offer_title(
             content_type: part.file.content_type.clone(),
             probe: part.file.probe.clone(),
             track: part.file.track,
+            chapters: Vec::new(),
         });
         paths.push(path);
     }
+    acquired.chapters.clone().put_on(&mut files);
     if let Some(problem) = bookclerk_node_proto::copy_offer_problem(book_uuid, &files) {
         anyhow::bail!("the title's copy cannot be offered: {problem}");
     }

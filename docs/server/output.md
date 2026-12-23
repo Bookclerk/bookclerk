@@ -1062,10 +1062,9 @@ missing it when:
   only from the store;
 - it goes through the acquire, keeps the catalog record or the cover, and
   no one destination that holds the title stores all of what it keeps;
-- its stored part names don't number the parts in name order (`Part 10`
-  sorts before `Part 2` without a zero-padded part number, and part
-  titles with no number say nothing of the order), since parts are read
-  in name order;
+- the order of its stored parts isn't known: Bookclerk recorded none when
+  it wrote them, and their names don't number them (part titles with no
+  number say nothing of the order);
 - the stored copy's audio doesn't package for the output;
 - it is a plain multi-part download, which is not matched on a
   destination by name.

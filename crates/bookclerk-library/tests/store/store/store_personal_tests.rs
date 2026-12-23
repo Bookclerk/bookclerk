@@ -844,6 +844,7 @@ async fn write_copy_file(
             crate::FileRole::Audio,
             None,
             None,
+            None,
             &writer,
         )
         .await

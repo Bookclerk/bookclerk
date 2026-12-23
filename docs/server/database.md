@@ -1368,7 +1368,10 @@ library holds as works, expressions and editions:
   probe of the file found: its media type (`content_type`, from the
   container, not the file name), its average bitrate (`bitrate_kbps`),
   whether the encoding is lossless (`lossless`), the store the copy came
-  from (`source_store`) and when it was probed (`probed_at`). What the
+  from (`source_store`) and when it was probed (`probed_at`), and its
+  place among the audio files written with it (`play_order`, from 1;
+  empty when the writer didn't say), which sets playing order whatever
+  the files are named. What the
   probe found about each audio stream is in `edition_file_streams`, with the
   expression each reading stream reads (`expression_id`). The acquire
   that writes a file probes it; an upload carries the sender's values and

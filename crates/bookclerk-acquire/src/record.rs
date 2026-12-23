@@ -24,7 +24,7 @@ use std::time::SystemTime;
 
 use bookclerk_library::{
     AcquireWriter, AudioStream, CopyHolder, CopyTimelineCut, FileOwner, FileProbe, FileRole,
-    LibraryStore, RecordedFile, UnlabelledAudio,
+    LibraryStore, PlayingPosition, RecordedFile, UnlabelledAudio,
 };
 use bookclerk_storage::{
     ByteRange, ListPage, ObjectInfo, ObjectMeta, ObjectProbe, PutStreamResult, StorageBackend,
@@ -174,6 +174,10 @@ pub(crate) struct RecordingBackend {
     /// later audio key (another part or chapter file) is a
     /// [`FileRole::Part`].
     primary: Arc<Mutex<Option<String>>>,
+    /// Every audio key this run recorded here, in the order it first wrote
+    /// them, which is the order they play in: the pipeline stores a title's
+    /// parts and chapter files in turn.
+    played: Arc<Mutex<Vec<String>>>,
     /// The library copy (`output.copies`) this run writes here, named on
     /// the row of each audio file; `None` names no copy.
     copy: Option<OutputCopy>,
@@ -211,6 +215,25 @@ impl RecordingBackend {
             *primary = Some(key.to_owned());
         }
         role
+    }
+
+    /// Where audio `key` plays among the files this run writes here: after
+    /// every audio key written before it. A key written again (a retried
+    /// write) keeps its place.
+    fn position_of(&self, key: &str) -> Option<PlayingPosition> {
+        // A poisoned lock still holds the keys it last stored.
+        let mut played = self
+            .played
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let index = played
+            .iter()
+            .position(|earlier| earlier == key)
+            .unwrap_or_else(|| {
+                played.push(key.to_owned());
+                played.len() - 1
+            });
+        PlayingPosition::from_index(index)
     }
 
     /// Probes the audio file just written at `key` from `path` and stores
@@ -371,13 +394,15 @@ impl RecordingBackend {
             }
         }
         let role = self.role_of(key);
-        let copy = match role {
-            FileRole::Audio | FileRole::Part | FileRole::Chapter => self.copy.as_ref(),
+        let (copy, position) = match role {
+            FileRole::Audio | FileRole::Part | FileRole::Chapter => {
+                (self.copy.as_ref(), self.position_of(key))
+            }
             FileRole::Pdf
             | FileRole::Cover
             | FileRole::Sidecar
             | FileRole::Transcript
-            | FileRole::Epub => None,
+            | FileRole::Epub => (None, None),
         };
         let language = copy.and_then(|_| self.language.get());
         let recorded = self
@@ -389,6 +414,7 @@ impl RecordingBackend {
                 role,
                 copy,
                 language.as_deref(),
+                position,
                 &self.run.writer,
             )
             .await
@@ -700,6 +726,7 @@ fn recording_with(
                     stored_from: stored_from.clone(),
                     media: Arc::clone(&media),
                     primary: Arc::default(),
+                    played: Arc::default(),
                     copy: copy.map(|(copy, _)| copy.clone()),
                     language: copy
                         .map(|(_, language)| language.clone())
@@ -744,6 +771,7 @@ impl StorageBackend for RecordingBackend {
             stored_from: self.stored_from.clone(),
             media: Arc::clone(&self.media),
             primary: Arc::clone(&self.primary),
+            played: Arc::clone(&self.played),
             copy: self.copy.clone(),
             language: self.language.clone(),
             run: Arc::clone(&self.run),

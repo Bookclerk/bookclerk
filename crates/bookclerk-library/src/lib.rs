@@ -70,6 +70,10 @@ pub mod operator_token;
 pub mod pacing;
 pub use bookclerk_library_schema::proxy_txn;
 pub use bookclerk_secrets::password;
+mod playing_order;
+pub use playing_order::{
+    compare_numbered, numbered_before, order_is_recorded, sort_in_playing_order, PlayingPosition,
+};
 pub mod quality;
 #[doc(hidden)]
 pub use bookclerk_library_schema::schema_state;
@@ -329,7 +333,7 @@ pub use store::{
     scan_state::{
         plan_pass, PassStart, QualityCheckState, ScanState, FULL_PASS_INTERVAL, RESUME_CURSOR_TTL,
     },
-    set_dispatch_chunk_for_test,
+    set_dispatch_chunk_for_test, sort_audio_files,
     store_entities::{
         FillTarget, RelationKind, StoreEntityKey, StoreEntityKindKey, StoreEntityProfile,
     },

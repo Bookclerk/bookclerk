@@ -151,6 +151,7 @@ async fn a_convert_refuses_what_it_cannot_make() {
 #[test]
 fn the_least_encoded_copy_is_the_source() {
     let file = |dest: &str, key: &str, copy: Option<&str>| ProbedAudioFile {
+        position: None,
         destination: dest.into(),
         storage_key: key.into(),
         role: FileRole::Audio,
