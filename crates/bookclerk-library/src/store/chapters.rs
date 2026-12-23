@@ -65,15 +65,16 @@ const CLAIM_ATTEMPTS: usize = 4;
 
 /// Attempts at reading an edition's chapters when the list its row named is
 /// deleted before it was read, which takes a new resolution and a prune
-/// between two reads.
+/// between two reads, and at reading a list that was deleted and stored
+/// again between two reads.
 const READ_ATTEMPTS: usize = 3;
 
 /// Takes a list's `chapter_lists` row lock, binding its digest: the first
 /// statement of every batch that names the list as a claim's value or in a
-/// resolved row, so on an engine whose batch runs at READ
-/// COMMITTED (native Postgres) it and a prune of the
-/// same list happen one after the other, and what follows reads what the
-/// other committed. SQLite already serializes writers.
+/// resolved row, so on an engine whose batch runs at READ COMMITTED (native
+/// Postgres) it and a prune of the same list happen one after the other, and
+/// what follows reads what the other committed. SQLite already serializes
+/// writers.
 const LOCK_LIST: &str = "UPDATE chapter_lists SET digest = digest WHERE digest = ?";
 
 /// Most chapter lists one [`LibraryStore::prune_chapter_lists`] step
@@ -789,6 +790,16 @@ pub struct EditionChapters {
     pub runtime_ms: Option<u64>,
 }
 
+/// What one [`LibraryStore::prune_chapter_lists`] step did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ChapterListPrune {
+    /// Lists nothing named when the step looked. A step that finds as many
+    /// as it was allowed may have left more.
+    pub found: u64,
+    /// Lists it deleted: those found that nothing had named again by then.
+    pub deleted: u64,
+}
+
 /// What a chapter write changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChaptersOutcome {
@@ -1013,13 +1024,13 @@ impl LibraryStore {
     ///
     /// # Returns
     ///
-    /// How many unnamed lists the step found and tried to delete; one that
-    /// was named again in between is counted and kept.
+    /// How many unnamed lists the step found and how many it deleted; one
+    /// that was named again in between is found and kept.
     ///
     /// # Errors
     ///
     /// Returns the database error; nothing is deleted then.
-    pub async fn prune_chapter_lists(&self, limit: u32) -> Result<u64> {
+    pub async fn prune_chapter_lists(&self, limit: u32) -> Result<ChapterListPrune> {
         use sea_orm::sea_query::Expr;
         let digests: Vec<String> = chapter_lists::Entity::find()
             .filter(Expr::cust(LIST_UNNAMED))
@@ -1033,20 +1044,23 @@ impl LibraryStore {
             .map(|row| row.digest)
             .collect();
         if digests.is_empty() {
-            return Ok(0);
+            return Ok(ChapterListPrune::default());
         }
-        self.delete_unnamed_chapter_lists(&digests).await?;
-        Ok(u64::try_from(digests.len()).unwrap_or(u64::MAX))
+        Ok(ChapterListPrune {
+            found: u64::try_from(digests.len()).unwrap_or(u64::MAX),
+            deleted: self.delete_unnamed_chapter_lists(&digests).await?,
+        })
     }
 
     /// The deleting batch of [`Self::prune_chapter_lists`]: deletes those
-    /// of `digests` that nothing names when it runs.
+    /// of `digests` that nothing names when it runs, and returns how many
+    /// that was.
     ///
     /// # Errors
     ///
     /// Returns the database error; nothing is deleted then.
     #[doc(hidden)]
-    pub async fn delete_unnamed_chapter_lists(&self, digests: &[String]) -> Result<()> {
+    pub async fn delete_unnamed_chapter_lists(&self, digests: &[String]) -> Result<u64> {
         let list = vec!["?"; digests.len()].join(", ");
         let binds = || {
             digests
@@ -1087,10 +1101,11 @@ impl LibraryStore {
                 binds().into_iter().chain(binds()).collect(),
             ),
         ];
+        let last = statements.len() - 1;
         let operation_id = format!("chapter-list-prune-{}", uuid::Uuid::new_v4());
         self.execute_host_batch(batch::request(&operation_id, statements))
             .await
-            .map(|_| ())
+            .map(|reply| batch::rows_affected(&reply, last))
     }
 
     /// Removes an Administrator's edit of an edition's chapters, so they
@@ -1495,24 +1510,27 @@ impl LibraryStore {
     /// Returns the read error, or [`LibraryError::Other`] when the entries
     /// do not match the list's row or its digest.
     pub async fn chapter_list(&self, digest: &ChapterDigest) -> Result<Option<ChapterList>> {
-        let Some(count) = self.chapter_list_count(digest).await? else {
-            return Ok(None);
-        };
         use chapter_list_entries::Column as E;
-        let rows = read_paged(
-            self,
-            chapter_list_entries::Entity::find().filter(E::Digest.eq(digest.as_str())),
-            None,
-        )
-        .await?;
         let damaged = || LibraryError::Other(anyhow::anyhow!("chapter list {digest} is damaged"));
-        if u64::try_from(rows.len()).ok() != Some(count) {
-            // A list deleted since its row was read is gone, not damaged.
-            if !self.chapter_list_complete(digest).await? {
+        let mut whole = None;
+        for _ in 0..READ_ATTEMPTS {
+            let Some(count) = self.chapter_list_count(digest).await? else {
                 return Ok(None);
+            };
+            let rows = read_paged(
+                self,
+                chapter_list_entries::Entity::find().filter(E::Digest.eq(digest.as_str())),
+                None,
+            )
+            .await?;
+            if u64::try_from(rows.len()).ok() == Some(count) {
+                whole = Some(rows);
+                break;
             }
-            return Err(damaged());
+            // The list may have been deleted since its row was read, and
+            // even stored again: only what stays short is damaged.
         }
+        let rows = whole.ok_or_else(damaged)?;
         let mut input = Vec::with_capacity(rows.len());
         for row in rows {
             input.push(ChapterInput {
@@ -1660,7 +1678,8 @@ impl LibraryStore {
     }
 
     /// Writes one language's resolution of an edition's chapters, guarded
-    /// on `revision` still being the edition's newest claim revision.
+    /// on `revision` still being the edition's newest claim revision and on
+    /// the winner's list still being stored.
     ///
     /// # Arguments
     ///
@@ -1672,13 +1691,15 @@ impl LibraryStore {
     ///
     /// # Returns
     ///
-    /// Whether the language's list changed, or `None` when a newer claim
-    /// landed first and nothing was written.
+    /// Whether the language's list changed, or `None` when the claims moved
+    /// on first (a newer one landed, or the winner's list is gone) and
+    /// nothing was written.
     ///
     /// # Errors
     ///
     /// Returns the database error.
-    async fn write_resolution(
+    #[doc(hidden)]
+    pub async fn write_resolution(
         &self,
         edition_id: &str,
         locale: &str,
@@ -1693,8 +1714,22 @@ impl LibraryStore {
             (None, Some(_)) | (Some(_), None) => true,
         };
         let now = now_str();
-        let guard = "(SELECT COALESCE(MAX(revision), 0) FROM metadata_claims \
+        // The winner's list must still be there too. The revision alone
+        // cannot tell: when an edition's last claim is removed its count
+        // starts again, so a new claim can reach the revision read here
+        // after the winner and its list are gone.
+        let newest = "(SELECT COALESCE(MAX(revision), 0) FROM metadata_claims \
              WHERE subject_kind = 'edition' AND subject_id = ? AND field = 'chapters') = ?";
+        let guard = &match winner {
+            Some(_) => {
+                format!("{newest} AND EXISTS (SELECT 1 FROM chapter_lists WHERE digest = ?)")
+            }
+            None => newest.to_owned(),
+        };
+        let guard_binds: Vec<_> = [batch::text(edition_id), batch::int(revision)]
+            .into_iter()
+            .chain(winner.map(|w| batch::text(w.digest.as_str())))
+            .collect();
         let mut statements = Vec::new();
         if let Some(w) = winner {
             statements.push(batch::exec(
@@ -1703,7 +1738,7 @@ impl LibraryStore {
             ));
         }
         if changed {
-            statements.push(chapters_event(edition_id, revision, &now, guard));
+            statements.push(chapters_event(edition_id, revision, &now, guard, &guard_binds));
         }
         match winner {
             Some(w) => {
@@ -1713,7 +1748,7 @@ impl LibraryStore {
                          source_kind, source_id, runtime_ms, revision, updated_at) \
                          SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE {guard}"
                     ),
-                    vec![
+                    [
                         batch::text(edition_id),
                         batch::text(locale),
                         batch::text(w.digest.as_str()),
@@ -1722,9 +1757,10 @@ impl LibraryStore {
                         batch::int_opt(w.runtime_ms.map(stored)),
                         batch::int(revision),
                         batch::text(&now),
-                        batch::text(edition_id),
-                        batch::int(revision),
-                    ],
+                    ]
+                    .into_iter()
+                    .chain(guard_binds.iter().cloned())
+                    .collect(),
                 ));
                 statements.push(batch::exec(
                     &format!(
@@ -1732,7 +1768,7 @@ impl LibraryStore {
                          source_id = ?, runtime_ms = ?, revision = ?, updated_at = ? \
                          WHERE edition_id = ? AND locale = ? AND {guard}"
                     ),
-                    vec![
+                    [
                         batch::text(w.digest.as_str()),
                         batch::text(w.source_kind.as_str()),
                         batch::text(&w.source_id),
@@ -1741,9 +1777,10 @@ impl LibraryStore {
                         batch::text(&now),
                         batch::text(edition_id),
                         batch::text(locale),
-                        batch::text(edition_id),
-                        batch::int(revision),
-                    ],
+                    ]
+                    .into_iter()
+                    .chain(guard_binds.iter().cloned())
+                    .collect(),
                 ));
             }
             None => statements.push(batch::exec(
@@ -1751,19 +1788,20 @@ impl LibraryStore {
                     "DELETE FROM edition_chapters WHERE edition_id = ? AND locale = ? \
                      AND {guard}"
                 ),
-                vec![
+                [
                     batch::text(edition_id),
                     batch::text(locale),
-                    batch::text(edition_id),
-                    batch::int(revision),
-                ],
+                ]
+                .into_iter()
+                .chain(guard_binds.iter().cloned())
+                .collect(),
             )),
         }
         // A last statement that matches exactly when the guard held, so
         // the reply says whether the resolution was applied.
         statements.push(batch::query(
             &format!("SELECT 1 AS applied WHERE {guard}"),
-            vec![batch::text(edition_id), batch::int(revision)],
+            guard_binds,
             1,
         ));
         let last = statements.len() - 1;
@@ -1776,12 +1814,13 @@ impl LibraryStore {
 }
 
 /// The outbox insert of the `edition_updated` event a chapter change
-/// publishes, guarded on the resolution's revision being the newest.
+/// publishes, written only when `guard` (bound with `guard_binds`) holds.
 fn chapters_event(
     edition_id: &str,
     revision: i64,
     now: &str,
     guard: &str,
+    guard_binds: &[bookclerk_plugin_abi::DbValue],
 ) -> bookclerk_plugin_abi::TypedDbStatement {
     // Every applied change is its own event; a retried batch is replayed
     // from its receipt, not sent again.
@@ -1804,7 +1843,7 @@ fn chapters_event(
                   AND event_type = 'edition_updated' AND dedup_key = ?\
              ) AND {guard}"
         ),
-        vec![
+        [
             batch::text(&uuid::Uuid::new_v4().to_string()),
             batch::text(now),
             batch::text(edition_id),
@@ -1814,9 +1853,10 @@ fn chapters_event(
             batch::text(now),
             batch::text(&crate::store::current_trace_parent()),
             batch::text(&dedup_key),
-            batch::text(edition_id),
-            batch::int(revision),
-        ],
+        ]
+        .into_iter()
+        .chain(guard_binds.iter().cloned())
+        .collect(),
     )
 }
 

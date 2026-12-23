@@ -856,6 +856,12 @@ async fn stored_lists(store: &LibraryStore) -> (usize, usize) {
     )
 }
 
+/// How many unnamed lists one prune step found and deleted.
+async fn pruned(store: &LibraryStore, limit: u32) -> (u64, u64) {
+    let step = store.prune_chapter_lists(limit).await.unwrap();
+    (step.found, step.deleted)
+}
+
 /// A list stays while a claim's value, a claim's input or a resolved row
 /// names it, and is deleted with its chapters once nothing does.
 #[tokio::test]
@@ -885,7 +891,7 @@ async fn lists_nothing_names_are_deleted_under_every_profile() {
                 .await
                 .unwrap();
         }
-        assert_eq!(store.prune_chapter_lists(16).await.unwrap(), 0, "{name}");
+        assert_eq!(pruned(store, 16).await, (0, 0), "{name}");
         assert_eq!(stored_lists(store).await, (3, 12), "{name}");
 
         // An edit that is removed again leaves its list behind, and
@@ -911,9 +917,9 @@ async fn lists_nothing_names_are_deleted_under_every_profile() {
             )
             .await
             .unwrap();
-        assert_eq!(store.prune_chapter_lists(1).await.unwrap(), 1, "{name}");
-        assert_eq!(store.prune_chapter_lists(16).await.unwrap(), 1, "{name}");
-        assert_eq!(store.prune_chapter_lists(16).await.unwrap(), 0, "{name}");
+        assert_eq!(pruned(store, 1).await, (1, 1), "{name}");
+        assert_eq!(pruned(store, 16).await, (1, 1), "{name}");
+        assert_eq!(pruned(store, 16).await, (0, 0), "{name}");
         assert_eq!(stored_lists(store).await, (2, 9), "{name}");
         assert!(
             store.chapter_list(&first.digest()).await.unwrap().is_none(),
@@ -933,11 +939,13 @@ async fn lists_nothing_names_are_deleted_under_every_profile() {
         let resolved = store.edition_chapters(&edition).await.unwrap().unwrap();
         assert_eq!(resolved.list, edit, "{name}");
 
-        // The batch checks again: a list named since it was picked stays.
-        store
+        // The batch checks again: a list named since it was picked stays,
+        // and is not counted as deleted.
+        let deleted = store
             .delete_unnamed_chapter_lists(&[edit.digest().to_string()])
             .await
             .unwrap();
+        assert_eq!(deleted, 0, "{name}");
         let resolved = store.edition_chapters(&edition).await.unwrap().unwrap();
         assert_eq!(resolved.list, edit, "{name}");
         assert_eq!(kit.refused_begins(), 0, "{name}");
@@ -963,7 +971,7 @@ async fn an_unfinished_list_is_left_alone_and_completed_under_every_profile() {
         .exec_without_returning(store.db())
         .await
         .unwrap();
-        assert_eq!(store.prune_chapter_lists(16).await.unwrap(), 0, "{name}");
+        assert_eq!(pruned(&store, 16).await, (0, 0), "{name}");
         // Nor does a prune that picked the list before another one deleted
         // it touch what a writer has stored of it since.
         store
@@ -1022,6 +1030,43 @@ async fn an_input_named_during_a_prune_keeps_no_empty_list_under_every_profile()
             )
             .await
             .unwrap();
+        let resolved = store.edition_chapters(&edition).await.unwrap().unwrap();
+        assert_eq!(resolved.list, marks, "{name}");
+    }
+}
+
+/// A resolution whose winner's list is gone writes nothing, even when a new
+/// claim has reached the revision it read.
+#[tokio::test]
+async fn a_late_resolution_does_not_name_a_deleted_list_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let edition = edition(&store, "B0CHAP0015").await;
+        let person = || ChapterSource::Person { user_id: None };
+        let edit = list("Edited", 2);
+        store
+            .record_chapter_claim(&edition, &claim(person(), &edit))
+            .await
+            .unwrap();
+        // Read now, written after the edit and its list are gone.
+        let stale = store.chapter_claims(&edition).await.unwrap();
+        store.remove_chapter_edit(&edition).await.unwrap();
+        assert_eq!(pruned(&store, 16).await, (1, 1), "{name}");
+        let marks = list("Track", 3);
+        store
+            .record_chapter_claim(&edition, &claim(store_chapters(), &marks))
+            .await
+            .unwrap();
+        let now = store.chapter_claims(&edition).await.unwrap();
+        assert_eq!(now[0].revision, stale[0].revision, "{name}: count restarts");
+        let events = chapter_events(&store).await;
+        let applied = store
+            .write_resolution(&edition, "", &stale, None, stale[0].revision)
+            .await
+            .unwrap();
+        assert_eq!(applied, None, "{name}");
+        assert_eq!(chapter_events(&store).await, events, "{name}");
         let resolved = store.edition_chapters(&edition).await.unwrap().unwrap();
         assert_eq!(resolved.list, marks, "{name}");
     }

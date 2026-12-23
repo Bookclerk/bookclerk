@@ -240,8 +240,8 @@ async fn prune_chapter_lists(
         let step = library
             .prune_chapter_lists(bookclerk_library::CHAPTER_LIST_PRUNE_BATCH)
             .await?;
-        removed += step;
-        if step < u64::from(bookclerk_library::CHAPTER_LIST_PRUNE_BATCH) {
+        removed += step.deleted;
+        if step.found < u64::from(bookclerk_library::CHAPTER_LIST_PRUNE_BATCH) {
             break;
         }
     }

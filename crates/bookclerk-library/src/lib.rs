@@ -260,7 +260,7 @@ pub use store::{
     },
     chapters::{
         copy_source_id, resolve_chapters, Chapter, ChapterCheck, ChapterClaim, ChapterClaimWrite,
-        ChapterDigest, ChapterInput, ChapterLanguage, ChapterList, ChapterSource,
+        ChapterDigest, ChapterInput, ChapterLanguage, ChapterList, ChapterListPrune, ChapterSource,
         ChapterSourceKind, ChapterSpan, ChaptersOutcome, ClaimQuality, EditionChapters, MarkerKind,
         ProviderQuality, CHAPTER_LIST_PRUNE_BATCH, COPY_RUNTIME_TOLERANCE_MS,
         DELIVERY_SOURCE_PREFIX, MAX_CHAPTERS, MAX_CHAPTER_DEPTH, MAX_CHAPTER_START_MS,
