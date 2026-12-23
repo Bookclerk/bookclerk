@@ -436,3 +436,68 @@ async fn a_page_of_store_books_alone_is_measured_once_they_are_read() {
     assert!(names(&first).is_empty(), "{first}");
     assert!(names(&last).contains(&"Embers"), "{last}");
 }
+
+/// A series most of whose books the caller may not see is still measured
+/// by the ones they may, and only those are counted.
+#[tokio::test]
+async fn hidden_books_take_no_places() {
+    let files = tempfile::tempdir().unwrap();
+    let model = FakeModel::new();
+    let (state, library) = library(&files, Some(&model)).await;
+    let mut listed: Vec<Sold> = (0..=MEASURED_WORKS)
+        .map(|n| {
+            sold(
+                format!("H{n:02}").leak(),
+                format!("Dragon Bone {n}").leak(),
+                "Bo Finch",
+                "Sam Lark",
+                "Horror",
+                "Embers",
+                format!("{}", n + 1).leak(),
+            )
+        })
+        .collect();
+    let last = format!("{}", listed.len() + 1).leak();
+    listed.push(sold(
+        "H99",
+        "Dragon Last",
+        "Bo Finch",
+        "Sam Lark",
+        "Epic Fantasy",
+        "Embers",
+        last,
+    ));
+    stock_of(&library, &SOLD[..2], &["W1", "W2"]).await;
+    stock_of(&library, &listed, &["H99"]).await;
+    embed(&state, &library).await;
+
+    let wings = library
+        .resolve_series(&id_of(&library, Kind::Series, "Wings").await)
+        .await
+        .unwrap()
+        .unwrap();
+    let works = library
+        .works_of_series(std::slice::from_ref(&wings.id))
+        .await
+        .unwrap()
+        .remove(&wings.id)
+        .unwrap();
+    let hides_horror = WorkScope {
+        exclude: bookclerk_library::facet_filter_keys(WorkFacet::Genre, "Horror")
+            .into_iter()
+            .map(|key| (WorkFacet::Genre, key))
+            .collect(),
+        ..WorkScope::default()
+    };
+    let asked = Asked {
+        state: &state,
+        library: &library,
+        scope: Some(&hides_horror),
+        kind: Kind::Series,
+        route: "test",
+    };
+    let answer = answer(&asked, &wings, &works, "series").await.unwrap();
+    let embers = answer.similar.iter().find(|one| one.name == "Embers");
+    assert_eq!(embers.map(|one| one.books), Some(1), "{answer:?}");
+    assert_eq!(embers.map(|one| one.held), Some(1));
+}

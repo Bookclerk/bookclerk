@@ -67,9 +67,6 @@ const MEASURED_EACH: usize = 16;
 /// Most books each of them is measured by.
 const MEASURED_WORKS: usize = 30;
 
-/// Most books read to count what one of the listed has.
-const COUNTED_WORKS: usize = 400;
-
 /// How alike two must be to be listed: the cosine of their means with
 /// what the library shares taken out, 0 for two with nothing in common.
 /// On real books, an author's neighbours in kind stand at 0.2 to 0.6 and
@@ -234,6 +231,33 @@ impl Asked<'_> {
         .await
     }
 
+    /// Which of `works` the caller may see; `None` for a caller who sees
+    /// all of the library, for whom nothing is read.
+    async fn visible_ids(&self, works: &[String]) -> Result<Option<BTreeSet<String>>, WorksError> {
+        if self.scope.is_none() {
+            return Ok(None);
+        }
+        let seen = self.visible(works).await?;
+        Ok(Some(
+            seen.held
+                .into_iter()
+                .map(|row| row.work_id)
+                .chain(seen.cards.into_keys())
+                .collect(),
+        ))
+    }
+
+    /// `works` without those the caller may not see.
+    async fn without_hidden(&self, works: Vec<String>) -> Result<Vec<String>, WorksError> {
+        Ok(match self.visible_ids(&works).await? {
+            Some(visible) => works
+                .into_iter()
+                .filter(|id| visible.contains(id))
+                .collect(),
+            None => works,
+        })
+    }
+
     /// Whether the caller may be shown `entity` by name. `Full Cast`
     /// names nobody, so it is like no one.
     fn shows(&self, entity: &EntityRef) -> bool {
@@ -293,11 +317,20 @@ struct Measure {
     matrix: Arc<WorkMatrix>,
     /// The space of its vectors.
     space: VectorSpace,
-    /// What all of the library's books share, when it has enough of them.
+    /// The books of the index the caller may see; `None` for all.
+    visible: Option<BTreeSet<String>>,
+    /// What all of those books share, when there are enough of them.
     mean: Option<Vec<f32>>,
 }
 
 impl Measure {
+    /// Whether the caller may see `work_id`, a book of the index.
+    fn sees(&self, work_id: &str) -> bool {
+        self.visible
+            .as_ref()
+            .is_none_or(|visible| visible.contains(work_id))
+    }
+
     /// How alike two must be to be listed.
     const fn least_alike(&self) -> f32 {
         match self.mean {
@@ -385,17 +418,20 @@ impl Measure {
 /// are still listed.
 async fn store_works(asked: &Asked<'_>, own: &[String], known: &KnownFor) -> Vec<String> {
     let library = asked.library;
+    let failed = |err: LibraryError| asked.failed(&err);
     let read = async {
         let listings: Vec<String> = library
             .pool_listings_of_works(own)
-            .await?
+            .await
+            .map_err(failed)?
             .into_values()
             .flatten()
             .collect();
         let since = chrono::Utc::now() - bookclerk_discover::RELATED_MAX_AGE;
         let related = library
             .listing_relations_from(&listings, RelationKind::Related, since)
-            .await?;
+            .await
+            .map_err(failed)?;
         // The first of each list, then the second of each: no book's list
         // fills the answer alone.
         let lists: Vec<Vec<String>> = related.into_values().collect();
@@ -404,18 +440,22 @@ async fn store_works(asked: &Asked<'_>, own: &[String], known: &KnownFor) -> Vec
             .flat_map(|at| lists.iter().filter_map(move |list| list.get(at)))
             .cloned()
             .collect();
-        named.truncate(MAX_STORE_WORKS * 2);
-        let of = library.work_by_listing(&named).await?;
+        if asked.scope.is_none() {
+            // With a scope, what is hidden must not use up the places.
+            named.truncate(MAX_STORE_WORKS * 2);
+        }
+        let of = library.work_by_listing(&named).await.map_err(failed)?;
         let mut seen = BTreeSet::new();
-        let mut works: Vec<String> = named
+        let related: Vec<String> = named
             .iter()
             .filter_map(|listing| of.get(listing))
             .filter(|work| seen.insert((*work).clone()))
             .cloned()
             .collect();
+        let mut works = asked.without_hidden(related).await?;
         let genre = known.genres.first().and_then(|genre| genre.id.as_deref());
         if let Some(genre) = genre.filter(|_| works.len() < FEW_STORE_WORKS) {
-            let sold = library.catalog_listings(&listings).await?;
+            let sold = library.catalog_listings(&listings).await.map_err(failed)?;
             let language =
                 |text: Option<&str>| text.and_then(bookclerk_discover::normalize_language);
             let languages: BTreeSet<String> = sold
@@ -426,11 +466,13 @@ async fn store_works(asked: &Asked<'_>, own: &[String], known: &KnownFor) -> Vec
                 .into_iter()
                 .map(|listing| (listing.plugin_key, listing.marketplace))
                 .collect();
+            let mut filed_there: Vec<String> = Vec::new();
             for (plugin, marketplace) in stores {
                 let filed = library
                     .pooled_genre_listings(&plugin, &marketplace, genre, GENRE_READ)
-                    .await?;
-                works.extend(
+                    .await
+                    .map_err(failed)?;
+                filed_there.extend(
                     filed
                         .into_iter()
                         .filter(|listing| {
@@ -442,12 +484,17 @@ async fn store_works(asked: &Asked<'_>, own: &[String], known: &KnownFor) -> Vec
                         .filter(|work| seen.insert(work.clone())),
                 );
             }
+            works.extend(asked.without_hidden(filed_there).await?);
         }
         works.truncate(MAX_STORE_WORKS);
-        Ok::<_, LibraryError>(works)
+        Ok::<_, WorksError>(works)
     };
-    read.await.unwrap_or_else(|err| {
-        tracing::warn!(error = %err, route = asked.route, "store books near a page could not be read");
+    read.await.unwrap_or_else(|_| {
+        // The read that failed has logged why.
+        tracing::warn!(
+            route = asked.route,
+            "listed without the store books near the page"
+        );
         Vec::new()
     })
 }
@@ -464,11 +511,7 @@ struct Measured {
 
 /// The series or people whose books are to be read and measured: those
 /// with books nearest to `target` from the library, and those the store
-/// books `store` name first.
-///
-/// One that shares half of its books or more with the page is left out: a
-/// second listing of a series, or someone who mostly writes with them, is
-/// the page's own books again.
+/// books `store` name first. Only books the caller may see are looked at.
 async fn shortlist(
     asked: &Asked<'_>,
     measure: &Measure,
@@ -482,7 +525,7 @@ async fn shortlist(
         .ranked(target, None)
         .into_iter()
         .map(|scored| scored.work_id)
-        .filter(|id| !own.contains(id))
+        .filter(|id| !own.contains(id) && measure.sees(id))
         .take(NEAR_WORKS)
         .collect();
     let mut chosen: Vec<EntityRef> = Vec::new();
@@ -527,10 +570,6 @@ async fn shortlist(
         .into_iter()
         .filter_map(|entity| {
             let mut works = works_of.remove(&entity.id)?;
-            let shared = works.iter().filter(|id| own.contains(*id)).count();
-            if shared * 2 >= works.len() {
-                return None;
-            }
             if let Kind::Person(_) = asked.kind {
                 // The library's own first; the sort keeps the rest as is.
                 works.sort_by_key(|id| measure.matrix.vector_of(id).is_none());
@@ -558,6 +597,17 @@ struct Page<'a> {
     known: &'a KnownFor,
 }
 
+impl Page<'_> {
+    /// Its books the caller may see.
+    fn sees(&self) -> impl Iterator<Item = &str> {
+        self.seen
+            .held
+            .iter()
+            .map(|row| row.work_id.as_str())
+            .chain(self.seen.cards.keys().map(String::as_str))
+    }
+}
+
 /// The books a page is measured by and known for: at most
 /// [`MAX_OWN_WORKS`] of `visible`, in its order. When there are more, the
 /// ones the library holds go before those only stores have, so a narrator
@@ -575,6 +625,10 @@ fn own_sample(visible: Vec<String>, held: &BTreeSet<&str>) -> Vec<String> {
 }
 
 /// Lists what is most like `page`.
+///
+/// One that shares half of its books or more with the page is left out: a
+/// second listing of a series, or someone who mostly writes with them, is
+/// the page's own books again.
 ///
 /// # Returns
 ///
@@ -602,9 +656,18 @@ async fn similar(
     };
     let store = store_works(asked, page.sample, page.known).await;
     let mut measured = shortlist(asked, measure, &target, page.entity, &page.works, &store).await?;
+    // With a scope every book is looked at, so that hidden ones do not take
+    // the places of those the caller may see.
+    let most = match asked.scope {
+        Some(_) => usize::MAX,
+        None => MEASURED_WORKS,
+    };
     let read: BTreeSet<String> = measured
         .iter()
-        .flat_map(|one| one.works.iter().take(MEASURED_WORKS))
+        .flat_map(|one| {
+            let others = one.works.iter().filter(|id| !page.works.contains(*id));
+            others.take(most)
+        })
         .cloned()
         .collect();
     let seen = asked.visible(&read.into_iter().collect::<Vec<_>>()).await?;
@@ -614,21 +677,48 @@ async fn similar(
         .map(|row| row.work_id.as_str())
         .chain(seen.cards.keys().map(String::as_str))
         .collect();
-    let (vectors, unread) = measure.store_vectors(asked, &seen.cards).await;
-    let mut to_embed: Vec<String> = Vec::new();
-    for one in &mut measured {
-        let theirs: Vec<&String> = one
+    let own_seen: BTreeSet<&str> = page.sees().collect();
+    measured.retain(|one| {
+        let shared = one
             .works
             .iter()
+            .filter(|id| own_seen.contains(id.as_str()))
+            .count();
+        let others = one
+            .works
+            .iter()
+            .filter(|id| !page.works.contains(*id))
+            .filter(|id| asked.scope.is_none() || visible.contains(id.as_str()))
+            .count();
+        shared < others
+    });
+    let theirs_of = |one: &Measured| -> Vec<String> {
+        one.works
+            .iter()
+            .filter(|id| !page.works.contains(*id))
+            .take(most)
+            .filter(|id| visible.contains(id.as_str()))
             .take(MEASURED_WORKS)
-            .filter(|id| visible.contains(id.as_str()) && !page.works.contains(*id))
-            .collect();
+            .cloned()
+            .collect()
+    };
+    let sampled: BTreeSet<String> = measured.iter().flat_map(&theirs_of).collect();
+    let cards = seen
+        .cards
+        .iter()
+        .filter(|(id, _)| sampled.contains(*id))
+        .map(|(id, card)| (id.clone(), card.clone()))
+        .collect();
+    let (vectors, unread) = measure.store_vectors(asked, &cards).await;
+    let mut to_embed: Vec<String> = Vec::new();
+    for one in &mut measured {
+        let theirs = theirs_of(one);
         one.alike = measure
-            .centre(theirs.iter().copied(), &vectors)
+            .centre(&theirs, &vectors)
             .map(|centre| bookclerk_discover::cosine(&centre, &target));
         if one.alike.is_none() {
             // One book says where to look; the others follow at later reads.
-            to_embed.extend(theirs.iter().find_map(|id| unread.get(*id)).cloned());
+            to_embed.extend(theirs.iter().find_map(|id| unread.get(id)).cloned());
         }
     }
     to_embed.truncate(MAX_EMBEDDED);
@@ -679,7 +769,7 @@ async fn present(
     let (state, library) = (asked.state, asked.library);
     let all: BTreeSet<String> = measured
         .iter()
-        .flat_map(|one| one.works.iter().take(COUNTED_WORKS))
+        .flat_map(|one| &one.works)
         .cloned()
         .collect();
     let all: Vec<String> = all.into_iter().collect();
@@ -688,7 +778,6 @@ async fn present(
     let shown_of = |one: &Measured| -> Vec<String> {
         one.works
             .iter()
-            .take(COUNTED_WORKS)
             .filter(|id| held.contains(*id) || seen.cards.contains_key(*id))
             .cloned()
             .collect()
@@ -827,10 +916,14 @@ fn authors_of(
         .collect()
 }
 
-/// Every `n`th work of `matrix`, up to [`BACKGROUND_WORKS`], without
-/// `own`: the books what is known of a page is told from.
-fn background(matrix: &WorkMatrix, own: &BTreeSet<&String>) -> Vec<String> {
-    let mut ids: Vec<&str> = matrix.work_ids().collect();
+/// Every `n`th work the caller may see, up to [`BACKGROUND_WORKS`],
+/// without `own`: the books what is known of a page is told from.
+fn background(measure: &Measure, own: &BTreeSet<&String>) -> Vec<String> {
+    let mut ids: Vec<&str> = measure
+        .matrix
+        .work_ids()
+        .filter(|id| measure.sees(id))
+        .collect();
     ids.sort_unstable();
     let step = ids.len().div_ceil(BACKGROUND_WORKS).max(1);
     ids.into_iter()
@@ -870,8 +963,13 @@ async fn answer(
         MeaningState::Ready => {
             let space = standing.reading;
             let matrix = matrix(asked.state, asked.library, &space, asked.route).await?;
+            let ids: Vec<String> = matrix.work_ids().map(str::to_string).collect();
+            let visible = asked.visible_ids(&ids).await?;
+            let mean =
+                matrix.mean(|id| visible.as_ref().is_none_or(|visible| visible.contains(id)));
             Some(Measure {
-                mean: matrix.mean(),
+                mean,
+                visible,
                 matrix,
                 space,
             })
@@ -881,7 +979,7 @@ async fn answer(
     let own_books = asked.labelled(&own_ids, &own).await?;
     let others = match &measure {
         Some(measure) => {
-            let ids = background(&measure.matrix, &own_ids.iter().collect());
+            let ids = background(measure, &own_ids.iter().collect());
             asked
                 .library
                 .works_by_ids(&ids)

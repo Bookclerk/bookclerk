@@ -2827,8 +2827,9 @@ library's own first.
 2. **What is left out.** The page's own series or person, one that shares
    half of its books or more with the page (a second listing of a series, a
    co-author), `Full Cast`, and whatever the caller's scope hides, by name
-   or book by book. The scope is applied before anything is measured, so a
-   hidden book moves no order.
+   or book by book. The scope is applied before anything is measured
+   and before the limits above and below are, to the library's mean too, so
+   a hidden book moves no order and takes no other book's place.
 3. **How alike.** Each is measured by up to 30 of its books. A library book
    is read by its own vector, a store book by that of the text Discover
    embeds it from. A store book never embedded has none: when that leaves

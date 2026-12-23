@@ -230,25 +230,31 @@ impl WorkMatrix {
         self.ids.iter().map(String::as_str)
     }
 
-    /// The mean of every vector here: what all of the library's books
-    /// share. With it taken out of two vectors, how alike they are says
+    /// The mean of the vectors of the works `counts` names: what all of
+    /// those books share. With it taken out of two vectors, how alike they are says
     /// what sets both apart, not that both are books.
     ///
     /// # Returns
     ///
-    /// `None` with fewer than `MEAN_LEAST_WORKS` works, whose mean is
+    /// `None` with fewer than `MEAN_LEAST_WORKS` such works, whose mean is
     /// mostly the works compared themselves.
-    pub fn mean(&self) -> Option<Vec<f32>> {
-        if self.dims == 0 || self.ids.len() < MEAN_LEAST_WORKS {
+    pub fn mean(&self, counts: impl Fn(&str) -> bool) -> Option<Vec<f32>> {
+        if self.dims == 0 {
             return None;
         }
         let mut sum = vec![0.0_f64; self.dims];
+        let mut works = 0_usize;
         let mut rows = 0.0_f64;
-        for row in self.data.chunks_exact(self.dims) {
+        let vectors = self.ids.iter().zip(self.data.chunks_exact(self.dims));
+        for (_, row) in vectors.filter(|(id, _)| counts(id)) {
+            works += 1;
             rows += 1.0;
             for (into, x) in sum.iter_mut().zip(row) {
                 *into += f64::from(*x);
             }
+        }
+        if works < MEAN_LEAST_WORKS {
+            return None;
         }
         // A mean of numbers within -1..=1.
         #[allow(clippy::cast_possible_truncation)]
@@ -711,6 +717,20 @@ mod tests {
         assert!(WorkMatrix::build(space("m"), Vec::new())
             .ranked(&[1.0], None)
             .is_empty());
+    }
+
+    #[test]
+    fn a_mean_is_of_the_works_counted_alone() {
+        let east = (0..MEAN_LEAST_WORKS).map(|n| stored(&format!("e{n}"), &[2.0, 0.0]));
+        let north = (0..MEAN_LEAST_WORKS).map(|n| stored(&format!("n{n}"), &[0.0, 5.0]));
+        let matrix = WorkMatrix::build(space("m"), east.chain(north).collect());
+        let all = matrix.mean(|_| true).unwrap();
+        assert!((all[0] - 0.5).abs() < 1e-6 && (all[1] - 0.5).abs() < 1e-6);
+        let some = matrix.mean(|id| id.starts_with('e')).unwrap();
+        assert!((some[0] - 1.0).abs() < 1e-6 && some[1].abs() < 1e-6);
+        assert!(matrix
+            .mean(|id| id != "e0" && id.starts_with('e'))
+            .is_none());
     }
 
     #[tokio::test]
