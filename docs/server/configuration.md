@@ -101,6 +101,29 @@ The `BOOKCLERK_OUTPUT_*` packaging variables that remain (format,
 Widevine, naming, sidecars) only seed `core.output` on the first
 enrollment; see [Output (shared)](#output-shared).
 
+### Platform variables
+
+Everything Bookclerk reads for itself starts with `BOOKCLERK_`. These are
+the only other variables its own code reads by name. Each one belongs to
+the system or to another program, so it keeps its own name.
+
+| Variable | Why it is read |
+| --- | --- |
+| `RUST_LOG` | Log filter, when `BOOKCLERK_LOG` is not set |
+| `CREDENTIALS_DIRECTORY` | The folder systemd puts a service's credentials in |
+| `PATH` | Finds helper programs that are not beside the host |
+| `HOME` | The home folder: your own one, which the host keeps plugins out of, and the private one a plugin gets in its jail |
+| `TMPDIR`, `TEMP`, `TMP` | The scratch folder, a plugin gets in its jail |
+| `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`, `DISPLAY`, `WAYLAND_DISPLAY` | Whether a desktop session is there to show the tray icon or a browser |
+| `SystemRoot`, `ProgramFiles`, `ProgramFiles(x86)`, `ProgramData` | Windows system folders the host keeps plugins out of |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `GITHUB_TOKEN`, `CLOUDFLARE_API_TOKEN` | Never used. Read only to keep their values out of logs and diagnostics |
+
+System libraries also use the system's usual variables, such as the
+`XDG_*_HOME` folders on Linux when you approve one for a plugin.
+
+The host's name, shown for this install in the web app and in logs, comes
+from the system itself, not from `HOSTNAME` or `COMPUTERNAME`.
+
 ## Library
 
 ```toml

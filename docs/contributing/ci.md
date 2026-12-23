@@ -157,6 +157,11 @@ ones queued behind it. `scripts/tests/test_portable_paths.py` (in the `plan`
 job) refuses such a name on the pull request, along with two names that
 differ only by letter case.
 
+`scripts/tests/test_env_reads.py`, in the same job, refuses an environment
+variable read by shipped Rust code whose name does not start with
+`BOOKCLERK_`, unless the "Platform variables" table in
+[Configuration](../server/configuration.md#platform-variables) lists it.
+
 ### Full suite on Windows and macOS
 
 The jobs above run chosen parts of the suite on Windows and macOS, and in
