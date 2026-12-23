@@ -17,31 +17,30 @@ export function shortTime(iso: string, now: Date = new Date()): string {
   const at = new Date(iso);
   const sameDay = at.toDateString() === now.toDateString();
   return sameDay
-    ? at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    ? at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
     : at.toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
 }
 
 /**
- * One line saying how fast automatic downloads run on an account.
+ * What an account downloaded by itself lately, and when it goes on. The gap
+ * between two downloads is left to the form that sets it.
  *
  * @param pace - The account's pace.
  * @param now - The current time.
  * @returns The line.
  */
 export function paceSummary(pace: PortalPace, now: Date = new Date()): string {
-  const parts: string[] = [];
-  if (pace.downloads_per_day === null) {
-    parts.push(`${pace.downloads_last_day} in the last 24 hours, no daily limit`);
-  } else {
-    parts.push(`${pace.downloads_last_day} of ${pace.downloads_per_day} in the last 24 hours`);
-  }
-  if (pace.min_gap_seconds > 0) {
-    parts.push(`${pace.min_gap_seconds} s apart`);
-  }
+  const { downloads_last_day: done, downloads_per_day: most } = pace;
+  const downloads = `automatic ${(most ?? done) === 1 ? "download" : "downloads"}`;
+  const counted =
+    most === null
+      ? `${done} ${downloads} in the last 24 hours, with no daily limit.`
+      : `${done} of ${most} ${downloads} in the last 24 hours.`;
   if (pace.cooldown_until) {
-    parts.push(`paused by the store until ${shortTime(pace.cooldown_until, now)}`);
-  } else if (pace.next_automatic_at) {
-    parts.push(`next at ${shortTime(pace.next_automatic_at, now)}`);
+    return `${counted} Paused by the store until ${shortTime(pace.cooldown_until, now)}.`;
   }
-  return `Automatic downloads: ${parts.join(" · ")}`;
+  if (pace.next_automatic_at) {
+    return `${counted} Next one at ${shortTime(pace.next_automatic_at, now)}.`;
+  }
+  return counted;
 }

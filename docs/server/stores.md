@@ -51,7 +51,7 @@ Commands for the accounts once they are connected:
 | --- | --- |
 | List accounts | `bookclerk library accounts` |
 | Show library status | `bookclerk library status` |
-| Leave an account out of scans | `bookclerk library set-scan <account> --scan false [--source <id>]` |
+| Leave an account out of scans (its owner can too, on **Accounts**) | `bookclerk library set-scan <account> --scan false [--source <id>]` |
 | Turn store sync of a patron's place, ratings and review on or off | `bookclerk library set-personal-sync <account> --sync false [--source <id>]` |
 | Disconnect an account (its books stop counting as held; files stay) | `bookclerk library revoke-account <account> [--source <id>]` |
 | Scan one store | `bookclerk library scan --source <id> [--instance <plugin-instance-id>]` |

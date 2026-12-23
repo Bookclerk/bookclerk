@@ -1050,6 +1050,67 @@ async fn the_sync_switch_refuses_a_store_with_nothing_to_sync_before_writing() {
     assert!(stored.enabled, "the refused request changed nothing");
 }
 
+/// A person turns the checks of their own account off and on; a stranger's
+/// or a revoked account is refused and stays as it was.
+#[tokio::test]
+async fn a_person_chooses_whether_their_account_is_checked_for_new_books() {
+    let (app, library, cookie) = harness(stores()).await;
+    let route = "/sources/libro/connections/reader@example.com/scan";
+    let off = || Some(json!({"enabled": false}));
+    let (status, _, body) = call(&app, "POST", route, Some(&cookie), off()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body,
+        json!({"error": "account not linked to this identity"})
+    );
+    let login = "/sources/libro/login";
+    let (status, _, body) = call(&app, "POST", login, Some(&cookie), Some(credentials())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let mut book = bookclerk_library::NewBook::minimal("L1", "reader@example.com", "us", "Emma");
+    book.plugin_key = "test:source-libro".into();
+    book.source = "libro".into();
+    library.upsert_book(&book).await.unwrap();
+    library
+        .finish_scan_pass("test:source-libro", "reader@example.com", "", true)
+        .await
+        .unwrap();
+    let (_, _, body) = call(&app, "GET", "/connections", Some(&cookie), None).await;
+    let scan = &body["connections"][0]["scan"];
+    assert_eq!(scan["enabled"], true, "{body}");
+    assert_eq!(scan["title_count"], 1, "{body}");
+    assert!(scan["checked_at"].is_string(), "{body}");
+
+    let (status, _, body) = call(&app, "POST", route, Some(&cookie), off()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["enabled"], false, "{body}");
+    let stored = library
+        .get_account("test:source-libro", "reader@example.com")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!stored.scan_enabled);
+    let (status, _, _) = call(&app, "POST", route, None, off()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let bad = Some(json!({"enabled": "yes"}));
+    let (status, _, body) = call(&app, "POST", route, Some(&cookie), bad).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    library
+        .revoke_credentials("test:source-libro", "reader@example.com")
+        .await
+        .unwrap();
+    let on = Some(json!({"enabled": true}));
+    let (status, _, body) = call(&app, "POST", route, Some(&cookie), on).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let stored = library
+        .get_account("test:source-libro", "reader@example.com")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!stored.scan_enabled, "a revoked account stays off");
+}
+
 /// Overrides the "Link store accounts" member control of `user_id`.
 async fn allow_linking(library: &bookclerk_library::LibraryStore, user_id: i64, allowed: bool) {
     bookclerk_control_plane::set_member_control_overrides(

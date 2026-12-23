@@ -801,6 +801,45 @@ impl LibraryStore {
         Ok(())
     }
 
+    /// Sets whether scheduled scans include an account that is still
+    /// connected, as the person it belongs to asked.
+    ///
+    /// # Returns
+    ///
+    /// False, with nothing changed, when the account is revoked or gone: its
+    /// scanning stays off until it is connected again.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the write fails.
+    pub async fn set_connected_scan_enabled(
+        &self,
+        plugin_key: &str,
+        account_id: &str,
+        scan_enabled: bool,
+    ) -> Result<bool> {
+        let update = accounts::Entity::update_many()
+            .col_expr(
+                accounts::Column::ScanEnabled,
+                sea_orm::sea_query::Expr::value(i64::from(scan_enabled)),
+            )
+            .col_expr(
+                accounts::Column::UpdatedAt,
+                sea_orm::sea_query::Expr::value(now_str()),
+            )
+            .filter(accounts::Column::PluginKey.eq(plugin_key))
+            .filter(accounts::Column::AccountId.eq(account_id))
+            .filter(accounts::Column::ConnectionStatus.ne("revoked"))
+            .exec(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?;
+        if update.rows_affected == 0 {
+            return Ok(false);
+        }
+        self.bump_live_topic(LiveTopic::Accounts).await?;
+        Ok(true)
+    }
+
     /// Mark bookstore credentials active again (after reconnect).
     ///
     /// # Errors

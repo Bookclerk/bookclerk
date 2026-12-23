@@ -3319,6 +3319,50 @@ test("signing in asks for a username before a passkey, and opens a pasted invita
   expect(problems).toEqual([]);
 });
 
+test("Accounts sets an account's checks and connects a store with a password", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "the same at every size; runs once");
+  const { problems } = await serveSamples(page, "owner");
+  const sent: [string, unknown][] = [];
+  const answers: [string, object][] = [
+    ["**/api/portal/sources/*/connections/*/scan", { enabled: false, title_count: 9 }],
+    ["**/api/portal/sources/*/login", { ok: true }],
+  ];
+  for (const [url, json] of answers) {
+    await page.route(url, async (route) => {
+      sent.push([new URL(route.request().url()).pathname, route.request().postDataJSON()]);
+      await route.fulfill({ json });
+    });
+  }
+  await page.goto(APP_ORIGIN + "/accounts");
+  const connected = page.getByRole("region", { name: "Connected" });
+  const echo = connected.getByRole("listitem").filter({ hasText: "Echo Books" });
+  await expect(echo).toContainText("9 books");
+  const checks = echo.getByRole("checkbox", { name: "Check this account for new books" });
+  await expect(checks).toBeChecked();
+  await checks.click();
+  await expect(checks).not.toBeChecked();
+  // A signed-out account has nothing to check, and can still be revoked.
+  const libro = connected.getByRole("listitem").filter({ hasText: "Libro.fm" });
+  await expect(libro).toContainText("Signed out");
+  await expect(libro.getByRole("checkbox")).toHaveCount(0);
+  await expect(libro.getByRole("button", { name: /^Revoke/ }).first()).toBeEnabled();
+
+  const add = page.getByRole("region", { name: "Add a bookstore" });
+  await add.getByRole("button", { name: "Connect Echo Books" }).click();
+  await add.getByLabel("Echo Books email").fill(" robin@example.com ");
+  await add.getByLabel("Echo Books password").fill("sample");
+  await add.getByRole("button", { name: "Save login" }).click();
+  await expect(page.getByText(/^Echo Books is connected/)).toBeVisible();
+  await expect(add.getByLabel("Echo Books password")).toHaveCount(0);
+  expect(sent).toEqual([
+    ["/api/portal/sources/echo/connections/robin%40echo/scan", { enabled: false }],
+    ["/api/portal/sources/echo/login", { email: "robin@example.com", password: "sample" }],
+  ]);
+  expect(problems).toEqual([]);
+});
+
 /** Window sizes checked for the layout's edges, and the menu each one shows. */
 const OTHER_SIZES = [
   { name: "very wide", width: 3440, height: 1440, tabBar: false },

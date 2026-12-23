@@ -133,6 +133,7 @@ pub fn portal_spa_routes() -> OpenApiRouter<PortalState> {
         .routes(routes!(revoke_connection))
         .routes(routes!(set_connection_pace))
         .routes(routes!(set_connection_personal_sync))
+        .routes(routes!(set_connection_scan))
         // Browser sign-ins the library serves for storefronts.
         .routes(routes!(
             super::sign_in::sign_in_page,
@@ -1145,6 +1146,7 @@ async fn connections(
         // plugin is not deployed here — only new connect/login needs it.
         let content = find_source(&state, &link.plugin_key).await;
         let source_enabled = content.is_some();
+        let scan = scan_view(&library, &link.plugin_key, &link.account_id, acct.as_ref()).await?;
         let personal_sync = match content.as_ref() {
             Some(content) => {
                 personal_sync_view(
@@ -1173,6 +1175,7 @@ async fn connections(
                 .map(|a| a.connection_status)
                 .unwrap_or_else(|| "active".into()),
             source_enabled,
+            scan,
             brand: brand.map(|b| BrandInfo {
                 bg: b.bg.into(),
                 fg: b.fg.into(),
@@ -1187,6 +1190,129 @@ async fn connections(
         connections,
         signing_in,
     }))
+}
+
+/// How one store account is checked for new books.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+struct ConnectionScanView {
+    /// Whether scheduled scans include the account.
+    #[schema(example = true)]
+    enabled: bool,
+    /// When a scan last read the account to its end (RFC 3339); absent before the first
+    /// one.
+    #[schema(example = "2026-12-23T15:00:00Z")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checked_at: Option<String>,
+    /// Titles the library holds through the account.
+    #[schema(example = 42)]
+    title_count: u64,
+}
+
+/// How `account` is checked for new books.
+///
+/// # Errors
+///
+/// Returns the library error.
+async fn scan_view(
+    library: &bookclerk_library::LibraryStore,
+    plugin_key: &str,
+    account_id: &str,
+    account: Option<&bookclerk_library::AccountRecord>,
+) -> Result<ConnectionScanView, PortalError> {
+    let state = library.scan_state(plugin_key, account_id).await?;
+    Ok(ConnectionScanView {
+        enabled: account.is_some_and(|account| account.scan_enabled),
+        checked_at: state
+            .and_then(|state| state.last_read_at())
+            .map(seconds_rfc3339),
+        title_count: library
+            .count_account_holdings(plugin_key, account_id)
+            .await?,
+    })
+}
+
+/// Largest body `set_connection_scan` reads, in bytes.
+const MAX_SCAN_BODY_BYTES: usize = 256;
+
+/// Body of the scan route.
+// Describes the body for the API document; the route reads it with
+// `bookclerk_library::parse_account_scan_request`.
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct ConnectionScanRequestBody {
+    /// Whether scheduled scans include the account.
+    #[schema(example = false)]
+    enabled: bool,
+}
+
+/// Sets whether one of the caller's own store accounts is checked for new
+/// books.
+///
+/// An account that is not checked keeps its books and can still be scanned
+/// by name. Turning the checks on starts no scan; the next scheduled one
+/// includes the account.
+#[utoipa::path(
+    operation_id = "portal_set_connection_scan",
+    post,
+    path = "/sources/{source}/connections/{account_id}/scan",
+    params(("source" = String, Path, description = "Source plugin id or PluginKey."), ("account_id" = String, Path, description = "Store account id.")),
+    request_body(content = ConnectionScanRequestBody, content_type = "application/json"),
+    security(("portalSession" = [])),
+    responses(
+        (status = 200, description = "The switch was stored; the account's checks as they now stand.", body = ConnectionScanView),
+        (status = 400, description = "The body is not `{\"enabled\": true|false}`, or the account is not linked to this identity or is signed out.", body = PortalErrorBody, examples(
+            ("invalid" = (summary = "Not a boolean.", value = json!({"error": "invalid input: scan body: invalid type: string \"yes\", expected a boolean at line 1 column 16"}))),
+            ("not_linked" = (summary = "No link between this identity and the account.", value = json!({"error": "account not linked to this identity"}))),
+            ("signed_out" = (summary = "The account was revoked.", value = json!({"error": "this account is signed out; connect it again"}))),
+        )),
+        (status = 401, description = "The caller is not signed in, or the portal session expired.", body = PortalErrorBody, examples(
+            ("not_signed_in" = (summary = "No portal session cookie.", value = json!({"error": "not signed in"}))),
+            ("session_expired" = (summary = "The cookie names a session that is gone.", value = json!({"error": "session expired"}))),
+        )),
+        (status = 413, description = "The body is longer than 256 bytes.", body = PortalErrorBody, example = json!({"error": "the body is at most 256 bytes"})),
+        (status = 415, description = "The request did not declare an `application/json` body.", body = PortalErrorBody, examples(
+            ("not_json" = (summary = "No JSON Content-Type.", value = json!({"error": "the body must be sent as application/json"}))),
+        )),
+    ),
+)]
+async fn set_connection_scan(
+    State(state): State<PortalState>,
+    headers: HeaderMap,
+    Path((source, account_id)): Path<(String, String)>,
+    body: axum::body::Body,
+) -> Result<Json<ConnectionScanView>, PortalError> {
+    let identity = require_identity(&state, &headers).await?;
+    let body = read_json_body(&headers, body, MAX_SCAN_BODY_BYTES).await?;
+    let enabled = bookclerk_library::parse_account_scan_request(&body)
+        .map_err(|err| PortalError::bad(format!("invalid input: {err}")))?;
+    let library = state.library_snapshot().await;
+    let links = library.list_account_links(identity.id).await?;
+    let Some(link) = links.iter().find(|l| {
+        l.account_id == account_id
+            && (l.plugin_key == source || l.source.eq_ignore_ascii_case(&source))
+    }) else {
+        return Err(PortalError::bad("account not linked to this identity"));
+    };
+    if !library
+        .set_connected_scan_enabled(&link.plugin_key, &link.account_id, enabled)
+        .await?
+    {
+        return Err(PortalError::bad(
+            "this account is signed out; connect it again",
+        ));
+    }
+    let account = library
+        .get_account(&link.plugin_key, &link.account_id)
+        .await?;
+    let view = scan_view(
+        &library,
+        &link.plugin_key,
+        &link.account_id,
+        account.as_ref(),
+    )
+    .await?;
+    Ok(Json(view))
 }
 
 /// The patron's own state that syncs with one store account, for the
@@ -1584,6 +1710,8 @@ struct ConnectionInfo {
     /// Whether `[sources.<id>] enabled` is currently true (new connects blocked when false).
     #[schema(example = true)]
     source_enabled: bool,
+    /// How the account is checked for new books.
+    scan: ConnectionScanView,
     #[serde(skip_serializing_if = "Option::is_none")]
     /// Storefront or integration brand when a plugin or fallback palette is available.
     brand: Option<BrandInfo>,

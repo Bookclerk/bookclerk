@@ -1175,7 +1175,7 @@ artifacts = ["bookclerk"]
 
 [targets.personal_request]
 crate = "bookclerk-library"
-boundary = "What a patron sends about their store sync and reviews: the review of PUT /api/library/works/{id}/state (left out, null or an object) and the body of POST /api/portal/sources/{source}/connections/{account_id}/personal-sync"
+boundary = "What a patron sends about their store sync and reviews: the review of PUT /api/library/works/{id}/state (left out, null or an object) and the body of POST /api/portal/sources/{source}/connections/{account_id}/personal-sync or /scan"
 input_from = "signed-in patron"
 side = "host"
 artifacts = ["bookclerk"]

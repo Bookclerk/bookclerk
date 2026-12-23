@@ -305,6 +305,7 @@ POST /api/portal/sources/{id}/oauth/start Public -
 POST /api/portal/sources/{source}/connections/{account_id}/pace Public -
 POST /api/portal/sources/{source}/connections/{account_id}/personal-sync Public -
 POST /api/portal/sources/{source}/connections/{account_id}/revoke Public -
+POST /api/portal/sources/{source}/connections/{account_id}/scan Public -
 GET /api/preferences OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 PATCH /api/preferences OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 GET /api/queues OperatorOrAdministrator require_operator_or_administrator_auth

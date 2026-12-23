@@ -1772,8 +1772,9 @@ function signedIn(viewer: "owner" | "operator"): Routes {
             source: "echo",
             plugin_key: "echo",
             label: "Robin",
-            connection_status: "connected",
+            connection_status: "active",
             source_enabled: true,
+            scan: { enabled: true, checked_at: ago(12), title_count: 9 },
             brand: SOURCES[0]?.brand ?? null,
             pace: {
               mode: "store",
@@ -1798,8 +1799,9 @@ function signedIn(viewer: "owner" | "operator"): Routes {
             source: "libro",
             plugin_key: "libro",
             label: null,
-            connection_status: "needs_login",
+            connection_status: "revoked",
             source_enabled: true,
+            scan: { enabled: false, checked_at: ago(9 * DAY), title_count: 4 },
             brand: SOURCES[1]?.brand ?? null,
             pace: {
               mode: "store",

@@ -40,7 +40,8 @@
 //!   value); a field left out is kept.
 //! - `s`: the rest is the body of
 //!   `POST /api/portal/sources/{source}/connections/{account_id}/personal-sync`,
-//!   read by [`parse_personal_sync_request`]. Accepted exactly when it is
+//!   read by [`parse_personal_sync_request`], and of its neighbour
+//!   `…/{account_id}/scan`, read by [`parse_account_scan_request`]. Accepted exactly when it is
 //!   one JSON object whose only key is `enabled`, a boolean, written once.
 //!
 //! The bodies are checked against this file's own reading of the bytes,
@@ -48,9 +49,9 @@
 //! first byte is not checked.
 
 use bookclerk_library::{
-    parse_personal_sync_request, parse_review_request, parse_work_state_ratings,
-    parse_work_state_reading, parse_work_state_review, CheckedReviewEdit, FieldEdit, LibraryError,
-    ReadingShelf,
+    parse_account_scan_request, parse_personal_sync_request, parse_review_request,
+    parse_work_state_ratings, parse_work_state_reading, parse_work_state_review, CheckedReviewEdit,
+    FieldEdit, LibraryError, ReadingShelf,
 };
 use serde_json::Value;
 
@@ -383,9 +384,16 @@ fn check_ratings(data: &[u8]) -> bool {
     true
 }
 
-/// Checks one personal-sync body.
+/// Checks one body as each route that takes a switch reads it.
 fn check_sync(data: &[u8]) -> bool {
-    let got = parse_personal_sync_request(data);
+    let sync = check_switch(parse_personal_sync_request(data), data);
+    let scan = check_switch(parse_account_scan_request(data), data);
+    assert_eq!(sync, scan, "{:?}", String::from_utf8_lossy(data));
+    sync
+}
+
+/// Checks what a parser made of `{"enabled": <boolean>}`.
+fn check_switch(got: Result<bool, LibraryError>, data: &[u8]) -> bool {
     let want = parse_tree(data).and_then(|tree| match tree {
         Tree::Object(fields) => match fields.as_slice() {
             [(key, Tree::Leaf(Value::Bool(on)))] if key == "enabled" => Some(*on),

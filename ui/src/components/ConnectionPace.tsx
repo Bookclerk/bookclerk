@@ -96,9 +96,9 @@ export function ConnectionPace({
   }
 
   return (
-    <div className="w-full space-y-2 pl-10">
-      <div className="flex flex-wrap items-center gap-2">
-        <p className="text-xs text-ink/70">{paceSummary(pace)}</p>
+    <div className="w-full space-y-2">
+      <p className="text-sm text-ink/70">{paceSummary(pace)}</p>
+      <div className="-ml-3 flex flex-wrap items-center gap-2">
         <Button variant="ghost" disabled={busy || saving} onClick={toggle} aria-expanded={open}>
           <Gauge className="h-4 w-4" />
           Change pace
@@ -110,10 +110,7 @@ export function ConnectionPace({
         ) : null}
       </div>
       {open ? (
-        <form
-          className="grid gap-2 sm:grid-cols-[auto_1fr_1fr_auto] sm:items-end"
-          onSubmit={(e) => void save(e)}
-        >
+        <form className="grid gap-2 sm:grid-cols-2 sm:items-end" onSubmit={(e) => void save(e)}>
           <label className="grid gap-1 text-xs text-ink/70">
             Pace
             <select
