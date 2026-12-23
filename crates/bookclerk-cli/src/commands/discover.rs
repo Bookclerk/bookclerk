@@ -230,7 +230,12 @@ pub async fn run(cfg: &Config, format: OutputFormat, command: DiscoverCommand) -
             }
             WishlistCommand::Remove { uuid } => {
                 library
-                    .update_title_request_status(&uuid, RequestStatus::Cancelled, None)
+                    .update_title_request_status(
+                        &uuid,
+                        RequestStatus::Cancelled,
+                        None,
+                        bookclerk_library::ChangeOrigin::Import,
+                    )
                     .await?;
                 format_out::line(format!("removed {uuid} from wishlist"));
             }

@@ -1227,7 +1227,7 @@ Base statements use `CREATE TABLE/INDEX IF NOT EXISTS`. The tables are
 `discover_store_call_hits`, `discover_feeds`, `discover_feed_parts`, `discover_tastes`, `discover_taste_generations`, `discover_taste_parts`, `discover_input_revisions`,
 `discover_taste_axis_choices`, `discover_taste_exclusions`, `discover_taste_settings`, `discover_fetches`,
 `discover_request_queue`, `patron_follows`,
-`playback_progress`, `playback_sessions`, `bookmarks`,
+`edition_progress`, `playback_sessions`, `bookmarks`,
 `player_passwords`, `player_cards`, `player_card_tokens`,
 `user_preferences`, `encrypted_secrets`, `jobs`,
 `job_temp_paths`, `domain_events`, `event_deliveries`,
@@ -1474,7 +1474,7 @@ library holds as works, expressions and editions:
   is gone, is a single update fenced on the row as it was read, so it
   changes nothing once another writer has taken the edition.
   `announce_round` is the id of the edition's last
-  `edition_acquire_changed` event, set by the batch that publishes it. A
+  acquire event other than `book_acquired`, set by the batch that publishes it. A
   `book_acquired` dedup key ends with the round, so an acquire that only
   repeats one already announced publishes nothing, while the next
   acquire after a reset, a queue or a failure publishes again, in the
@@ -1584,7 +1584,7 @@ edition with no listing or holding.
 
 The built-in player keeps its own rows, each pointing at an edition and
 removed with its user (see [Playback reference](playback.md)):
-`playback_progress` (one row per user and edition: position, the
+`edition_progress` (one row per user and edition: position, the
 language it was measured in, reported runtime and finished flag),
 `playback_sessions` (one row per stretch of listening, with the language
 it plays, kept as history after it closes) and `bookmarks` (places a

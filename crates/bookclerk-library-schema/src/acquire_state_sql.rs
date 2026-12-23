@@ -119,21 +119,23 @@ pub fn lock_edition_row(edition_id: &str) -> SqlParts {
 /// Read after the edition row's lock, so it names the round the last
 /// writer of the edition committed. A write that repeats an acquire the
 /// title already announced in this round finds its key taken and inserts
-/// no event; each `edition_acquire_changed` starts a new round
-/// ([`advance_announce_round`]), so the next acquire publishes again. The
+/// no event; each other acquire event (queued, started, failed, reset)
+/// starts a new round ([`advance_announce_round`]), so the next acquire publishes again. The
 /// order is the order the batches took the lock in, never a timestamp
 /// chosen before it (#1407).
-pub(crate) const ANNOUNCED_KEY: &str = "(? || COALESCE((SELECT announce_round \
+#[doc(hidden)]
+pub const ANNOUNCED_KEY: &str = "(? || COALESCE((SELECT announce_round \
      FROM edition_acquisitions WHERE edition_id = ?), ''))";
 
 /// The binds of [`ANNOUNCED_KEY`] for key prefix `prefix` and edition
 /// `edition_id`.
-pub(crate) fn announced_key_binds(prefix: &str, edition_id: &str) -> [DbValue; 2] {
+#[doc(hidden)]
+pub fn announced_key_binds(prefix: &str, edition_id: &str) -> [DbValue; 2] {
     [text(prefix), text(edition_id)]
 }
 
 /// Starts edition `edition_id`'s next announce round when the
-/// `edition_acquire_changed` event `event_id` was inserted by this batch:
+/// acquire event `event_id`, any but `book_acquired`, was inserted by this batch:
 /// the round becomes that event's id. Runs after the event's insert, in the
 /// same batch and after the row's lock.
 ///

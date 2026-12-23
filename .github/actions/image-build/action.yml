@@ -33,15 +33,18 @@ runs:
         sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
         df -h /
 
-    # The production and demo builds link every release binary with fat LTO
-    # and one codegen unit, several at once. The arm64 runners carry no swap,
-    # and those links outgrew their memory: the kernel then stops the runner
-    # mid-link ("The runner has received a shutdown signal", exit 143), the
-    # nightly publish is cancelled and the demo stays on an old commit. Swap
-    # lets a link that overflows memory finish slower instead of killing the
-    # job. The amd64 runners' 4 GiB swap is raised to the same total.
+    # The production build links every release binary with fat LTO and one
+    # codegen unit, and the arm64 runners carry no swap. A link that outgrew
+    # their memory made the kernel stop the runner ("The runner has received a
+    # shutdown signal", exit 143), which cancelled the nightly publish and
+    # left the demo on an old commit. bookclerk-dev links bookclerkd, the
+    # largest, on its own so the build fits in memory; swap is the margin
+    # that lets an overflow finish slower instead of killing the job. The
+    # amd64 runners keep their own 4 GiB, as in docker-image.yml: with this
+    # swap added, their build of the same Dockerfile sometimes lost contact
+    # with GitHub, and without it never did.
     - name: Add swap
-      if: inputs.image != 'bookclerk-dev' && runner.os == 'Linux'
+      if: inputs.image != 'bookclerk-dev' && runner.os == 'Linux' && runner.arch == 'ARM64'
       shell: bash
       run: |
         set -euo pipefail

@@ -6634,12 +6634,14 @@ export const SignInResponseCodec: StructCodec<T.SignInResponse> = {
       }
     }
     s.setData(1, v.body ?? EMPTY_BYTES);
+    s.setBool(16, v.finished ?? false);
   },
   read(s, caps) {
     return {
       status: s.getUint16(0),
       headers: s.getStructList(0, 0, 2).map((item) => OriginHeaderCodec.read(item, caps)),
       body: s.getData(1),
+      finished: s.getBool(16),
     };
   },
 };

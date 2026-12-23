@@ -59,9 +59,11 @@ pub const OPERATOR_ONLY_PATHS: [&str; 6] = [
 
 /// API paths [`TunnelExposure::Branches`] serves. Each also covers the paths
 /// below it.
-pub const BRANCH_API_PATHS: [&str; 13] = [
+pub const BRANCH_API_PATHS: [&str; 14] = [
     "/api/node",
     "/api/clerk",
+    // The store sign-in a clerk starts; only its unguessable token opens it.
+    crate::STORE_SIGN_IN_MOUNT,
     "/api/copies",
     "/api/auth/signin",
     "/api/auth/password",
@@ -178,6 +180,7 @@ mod tests {
             "/signin",
             "/api/node/v1/connect",
             "/api/clerk/v1/token",
+            "/api/portal/sign-in/0123456789abcdef0123456789abcdef/next",
             "/api/copies/v1/x/files/0",
             "/api/auth/signin",
             "/api/auth/password",
@@ -191,6 +194,7 @@ mod tests {
         for path in [
             "/api",
             "/api/library/works",
+            "/api/portal/connections",
             "/api/users",
             "/api/auth/passkeys",
             "/api/auth/sessions",

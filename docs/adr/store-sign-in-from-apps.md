@@ -1,0 +1,77 @@
+# ADR: Store sign-in from an app goes through the system browser
+
+- **Status:** Accepted
+- **Date:** 2026-12-22
+
+## Context
+
+A store such as Audible is connected by signing in on the store's own page.
+The library's plugin serves that page under a one-use path on the library's
+origin (`/api/portal/sign-in/<token>`), and the web app opens it in a new
+tab beside **Accounts**.
+
+A clerk has no such tab. It is a client of a library: it runs no plugin and
+opens no port, so it cannot serve the sign-in, and until now a person had to
+open the library in a browser to connect a store. The desktop window has no
+tabs either, and shows only the app's own pages.
+
+We considered three ways for an app to sign in to a store:
+
+- **A second window in the app.** The person would type a store password
+  into a window with no address bar, without their saved passwords, passkeys
+  or browser extensions, and Amazon treats embedded browsers with suspicion.
+- **The system browser, returning to a temporary port.** It works for tools
+  that finish the sign-in themselves. Here the library finishes it, so
+  nothing needs to come back, and a clerk would have to open a port.
+- **The system browser, returning through a registered link.** The browser
+  shows the last page, and a link there brings the app forward.
+
+## Decision
+
+1. **The system browser shows every store sign-in an app starts.** The
+   desktop app asks the system to open the address; it never shows a store's
+   page in its own window.
+2. **The library signs in.** A clerk asks its library with its library card
+   (`/api/clerk/v1/stores`). The library's plugin runs the sign-in and the
+   library seals the account, as if the person had started it on the
+   library's **Accounts** page, under the same rules. The clerk never holds
+   a store's credentials. A password for a store that takes one passes
+   through the clerk once and is not kept.
+3. **The address handed over works once.** An operating system may start the
+   browser with the address on a command line, which other accounts on the
+   computer can read. So the library answers a separate path that its first
+   visit spends, within two minutes, and that visit leads on to the
+   sign-in's own address. The clerk joins the path to the origin its card is
+   for, and takes no other address from the library.
+4. **`bookclerk://` only brings the app forward.** The packages register the
+   scheme. The sign-in's last page, which the library serves itself, links to
+   `bookclerk://open` when an app started it. Any page can open such a link,
+   so it carries nothing and the app never reads its text. The clerk learns
+   the result by asking the library again.
+5. **A plugin says when its sign-in is finished.** `SignInResponse.finished`
+   (ordinal 3) marks the answer that ends the browser's part. The library
+   then shows its own last page instead of the plugin's, because only the
+   library knows where the person came from.
+6. **A desktop app that is a branch uses its own localhost address.** It
+   [runs its server](install-setup.md), so its window opens the sign-in at
+   `http://localhost:<port>`, on a path that works once as in point 3, and
+   comes back as in point 4. While the app serves no localhost address
+   (another program holds the port, or `daemon.listen` leaves localhost
+   out), the window says so and starts nothing.
+
+## Consequences
+
+- A clerk connects a store without opening a port and without its person
+  finding the library's address.
+- The person keeps their browser's address bar, saved passwords and
+  passkeys on the store's page.
+- An older library has no `/api/clerk/v1/stores`. The clerk says that the
+  library may need an update, and still links to the library's own
+  **Accounts** page.
+- Where the scheme isn't registered (a build run from the source tree, or
+  an AppImage that was not integrated), the link does nothing and the person
+  switches back by hand. The account shows up in the app either way.
+- Anyone who reads the browser's command line before the browser loads the
+  page could spend the address first. They would then be signing in to a
+  store on the person's behalf, and the person's own visit would fail; no
+  library session or store credential is exposed.

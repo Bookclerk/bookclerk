@@ -205,6 +205,7 @@ fn host_consumer_ids(files_dir: &std::path::Path, node_id: &str) -> Vec<String> 
     ids.push(crate::discover_events::DISCOVER_CONSUMER_ID.to_string());
     ids.push(crate::search_index::consumer_id(node_id));
     ids.push(crate::library_index::LIBRARY_INDEX_CONSUMER_ID.to_string());
+    ids.push(crate::store_sync::STORE_SYNC_CONSUMER_ID.to_string());
     ids
 }
 
@@ -310,6 +311,7 @@ pub async fn upsert_event_subscriber_catalog(state: &AppState) {
     crate::discover_events::upsert_catalog_row(&library, &node_id).await;
     crate::search_index::upsert_catalog_row(&library, &node_id).await;
     crate::library_index::upsert_catalog_row(&library, &node_id).await;
+    crate::store_sync::upsert_catalog_row(&library, &node_id).await;
     members.extend(host_consumer_ids(&cfg.paths().files_dir, &node_id));
     let loaded_instances: std::collections::HashSet<&str> = loaded
         .iter()
@@ -1196,6 +1198,10 @@ async fn run_delivery(
     }
     if crate::discover_events::is_discover_consumer_id(&delivery.plugin_id) {
         crate::discover_events::run_discover_delivery(state, library, &event, &delivery).await;
+        return;
+    }
+    if crate::store_sync::is_store_sync_consumer_id(&delivery.plugin_id) {
+        crate::store_sync::run_store_sync_delivery(state, library, &event, &delivery).await;
         return;
     }
     if crate::library_index::is_library_index_consumer_id(&delivery.plugin_id) {

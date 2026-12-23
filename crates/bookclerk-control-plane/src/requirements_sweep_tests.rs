@@ -627,12 +627,56 @@ async fn cron_fire_on_member_host_fails_after_grace(store_a: LibraryStore, store
         member
             .error_message
             .as_deref()
-            .is_some_and(|e| e.contains("trusted with its jobs")),
+            .is_some_and(|e| e.contains("may run its jobs")),
         "{:?}",
         member.error_message
     );
     let admin = store_a.get_job(&jobs[1]).await.unwrap().unwrap();
     assert_eq!(admin.state, JobState::Pending);
+}
+
+/// A store sync whose storefront moved to a branch with its own database is
+/// claimable nowhere, even when an administrator owns the branch, so it
+/// fails after the grace period.
+async fn store_sync_on_a_branch_fails_after_grace(store_a: LibraryStore, store_b: LibraryStore) {
+    add_branch_node(&store_a, "host-admin", UserRole::Administrator).await;
+    let store = create_plugin_instance(&store_a, &operator(), LOCAL_KEY, "store")
+        .await
+        .unwrap();
+    set_desired(&store_a, &store.id, "node-a", DesiredState::Present).await;
+    let EnqueueOutcome::Created { id } = store_a
+        .enqueue_job(EnqueueJobSpec {
+            kind: JobKind::PersonalSync,
+            payload: JobPayload {
+                account: Some("riley-acct".into()),
+                title: Some("a-work".into()),
+                plugin_instance_id: Some(store.id.as_str().to_owned()),
+                requires: vec![store.id.as_str().to_owned()],
+                ..JobPayload::default()
+            },
+            priority: 0,
+            max_attempts: 3,
+            max_pending: 256,
+            run_after: None,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected a new job");
+    };
+    let start = Utc::now();
+    sweep(&store_a, start).await;
+    let job = store_a.get_job(&id).await.unwrap().unwrap();
+    assert!(job.payload.requires_unsettled_since_ms.is_none());
+
+    set_desired(&store_b, &store.id, "node-a", DesiredState::Absent).await;
+    set_desired(&store_b, &store.id, "host-admin", DesiredState::Present).await;
+    assert_eq!(sweep(&store_a, start).await.unsettled, 1);
+    let expired = start + chrono::Duration::from_std(GRACE).unwrap() + chrono::Duration::seconds(1);
+    assert_eq!(sweep(&store_b, expired).await.failed, 1);
+    let job = store_a.get_job(&id).await.unwrap().unwrap();
+    assert_eq!(job.state, JobState::Failed);
+    assert_eq!(job.error_kind.as_deref(), Some(UNROUTABLE_ERROR_KIND));
 }
 
 /// True for the test's node-bound output key, as the daemon's check is
@@ -756,6 +800,11 @@ twin!(
     cron_fire_on_member_host_fails_after_grace,
     sqlite_cron_fire_on_member_host_fails_after_grace,
     postgres_cron_fire_on_member_host_fails_after_grace
+);
+twin!(
+    store_sync_on_a_branch_fails_after_grace,
+    sqlite_store_sync_on_a_branch_fails_after_grace,
+    postgres_store_sync_on_a_branch_fails_after_grace
 );
 
 /// A job pinned to a node waits while the node heartbeats and fails as

@@ -1384,6 +1384,84 @@ class OsvRemediationWorkflowTest(unittest.TestCase):
         )
 
 
+class DependabotAutoMergeTest(unittest.TestCase):
+    """`dependabot-auto-merge.yml` arms every Dependabot PR, whatever its commit message holds."""
+
+    def setUp(self) -> None:
+        path = REPO / ".github" / "workflows" / "dependabot-auto-merge.yml"
+        self.job = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]["enable-auto-merge"]
+
+    def test_only_dependabots_own_pushes_are_armed(self) -> None:
+        self.assertIn("github.actor == 'dependabot[bot]'", self.job["if"])
+        self.assertIn("github.event.pull_request.user.login == 'dependabot[bot]'", self.job["if"])
+
+    def test_no_step_depends_on_the_commit_metadata(self) -> None:
+        # GitHub truncates a long commit message, and the metadata is at its end.
+        uses = [s["uses"].split("@")[0] for s in self.job["steps"] if "uses" in s]
+        self.assertEqual(uses, ["actions/create-github-app-token"])
+
+    def test_a_bundle_commit_does_not_stop_arming(self) -> None:
+        # The notifier bundle's push skips this job, so the run for
+        # Dependabot's own push must arm the PR even when the head has moved.
+        step = self.job["steps"][-1]
+        self.assertEqual(step["if"], "steps.hold.outputs.held != 'true'")
+        self.assertIn('commit_id="$HEAD_SHA"', step["run"])
+        self.assertIn("--auto --squash", step["run"])
+        self.assertNotIn("--match-head-commit", step["run"])
+
+
+class DependabotNotifierBundleTest(unittest.TestCase):
+    """`dependabot-notifier-bundle.yml` keeps package code away from the App token."""
+
+    GUEST = "crates/bookclerk-plugins/optional/notifier-email"
+
+    def setUp(self) -> None:
+        path = REPO / ".github" / "workflows" / "dependabot-notifier-bundle.yml"
+        self.workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+        self.jobs = self.workflow["jobs"]
+
+    def test_only_dependabot_starts_a_rebuild(self) -> None:
+        condition = self.jobs["build"]["if"]
+        self.assertIn("github.actor == 'dependabot[bot]'", condition)
+        self.assertIn("github.event.pull_request.user.login == 'dependabot[bot]'", condition)
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", condition)
+        self.assertEqual(self.jobs["push"]["needs"], "build")
+        self.assertEqual(self.jobs["push"]["if"], "needs.build.outputs.changed == 'true'")
+
+    def test_package_code_runs_without_secrets_or_write_access(self) -> None:
+        build = self.jobs["build"]
+        self.assertEqual(self.workflow["permissions"], {})
+        self.assertEqual(build["permissions"], {"contents": "read"})
+        self.assertNotIn("secrets.", yaml.safe_dump(build))
+        self.assertNotIn("secrets.", yaml.safe_dump(self.workflow.get("env", {})))
+        checkout = next(s for s in build["steps"] if s.get("uses", "").startswith("actions/checkout@"))
+        self.assertIs(checkout["with"]["persist-credentials"], False)
+
+    def test_the_job_with_the_token_never_checks_out_or_builds(self) -> None:
+        push = self.jobs["push"]
+        self.assertEqual(push["permissions"], {})
+        for step in push["steps"]:
+            self.assertNotIn("actions/checkout@", step.get("uses", ""))
+            self.assertNotRegex(step.get("run", ""), r"\b(npm|node|npx)\b")
+        commit = push["steps"][-1]["run"]
+        self.assertIn("expectedHeadOid: $head", commit)
+        self.assertIn("[dependabot skip]", commit)
+
+    def test_paths_are_the_guests(self) -> None:
+        # PyYAML reads the `on` key as True.
+        paths = self.workflow[True]["pull_request"]["paths"]
+        self.assertEqual(paths, [f"{self.GUEST}/package.json", f"{self.GUEST}/package-lock.json"])
+        self.assertEqual(self.workflow["env"]["GUEST"], self.GUEST)
+        for path in [*paths, f"{self.GUEST}/modules/index.js"]:
+            self.assertTrue((REPO / path).is_file(), path)
+
+    def test_actions_are_pinned(self) -> None:
+        for name, job in self.jobs.items():
+            for step in job["steps"]:
+                if "uses" in step:
+                    self.assertRegex(step["uses"], r"@[0-9a-f]{40}$", name)
+
+
 # --- Postgres-gated Rust tests vs the executor's `postgres` steps ----------
 #
 # Postgres tests skip (or are `#[ignore]`d) without BOOKCLERK_TEST_POSTGRES_URL,

@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use bookclerk_library::{
     DomainEventRecord, EnqueueJobSpec, JobKind, JobPayload, JobTrigger, LibraryStore,
-    RequestStatus, StoreEntityKindKey, WISHLIST_CHANGED,
+    StoreEntityKindKey, HOLDING_ADDED, WISHLIST_ADDED, WISHLIST_UPDATED,
 };
 use bookclerk_source::{ContentSource, EntityKind};
 use chrono::Utc;
@@ -267,15 +267,12 @@ struct HoldingPayload {
     listing_id: String,
 }
 
-/// The part of a `wishlist_changed` payload the fill reads.
+/// The part of a `wishlist_*` payload the fill reads.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WishPayload {
     /// The wish's uuid.
     request_id: String,
-    /// `open`, `cancelled` or `deleted`.
-    #[serde(default)]
-    status: String,
 }
 
 /// Wants the series and people of the book an event names: a holding
@@ -322,15 +319,12 @@ async fn event_works(
     event: &DomainEventRecord,
 ) -> anyhow::Result<Vec<String>> {
     match event.event_type.as_str() {
-        "holding_added" => {
+        HOLDING_ADDED => {
             let p: HoldingPayload = serde_json::from_str(&event.payload)?;
             Ok(library.works_of_listings(&[p.listing_id]).await?)
         }
-        WISHLIST_CHANGED => {
+        WISHLIST_ADDED | WISHLIST_UPDATED => {
             let p: WishPayload = serde_json::from_str(&event.payload)?;
-            if p.status != RequestStatus::Open.as_str() {
-                return Ok(Vec::new());
-            }
             Ok(library
                 .get_title_request_by_uuid(&p.request_id)
                 .await?
@@ -432,6 +426,9 @@ pub async fn run_catalog_fill(
             // it, so a long fill is covered to its end.
             if report.books > 0 {
                 crate::follows::queue_check(state, crate::follows::CHECK_DEBOUNCE).await;
+                // The pooled works need vectors before the radar and search
+                // by meaning can read the model's space again.
+                crate::embedding::embed_added_works(state).await;
             }
             library
                 .add_catalog_fill_calls(&scheme, &day, report.calls)
@@ -1010,14 +1007,11 @@ mod tests {
             .expect("record")
         };
         let cancelled = event(
-            "wishlist_changed",
-            r#"{"requestId":"r1","identityId":null,"status":"cancelled"}"#,
+            "wishlist_removed",
+            r#"{"requestId":"r1","identityId":null}"#,
         );
         assert!(event_works(&library, &cancelled).await.unwrap().is_empty());
-        let unknown_wish = event(
-            "wishlist_changed",
-            r#"{"requestId":"r1","identityId":null,"status":"open"}"#,
-        );
+        let unknown_wish = event("wishlist_added", r#"{"requestId":"r1","identityId":null}"#);
         assert!(event_works(&library, &unknown_wish)
             .await
             .unwrap()

@@ -135,6 +135,17 @@ const PAGES: AppPage[] = [
   { name: "wishlist", viewer: "owner", path: "/wishlist" },
   { name: "my-taste", viewer: "owner", path: "/taste" },
   { name: "accounts", viewer: "owner", path: "/accounts" },
+  // A clerk's Accounts page: the stores of the library it holds a card for.
+  {
+    name: "accounts-clerk",
+    viewer: "owner",
+    path: "/accounts",
+    scenario: "clerk",
+    prepare: async (page) => {
+      await page.getByRole("button", { name: "Connect Libro.fm" }).click();
+      await expect(page.getByLabel("Libro.fm password")).toBeVisible();
+    },
+  },
   { name: "status", viewer: "owner", path: "/library-status" },
   { name: "observability", viewer: "owner", path: "/observability" },
   {
