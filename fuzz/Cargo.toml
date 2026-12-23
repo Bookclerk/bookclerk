@@ -673,6 +673,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "clerk_stores_answer"
+path = "fuzz_targets/clerk_stores_answer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "clerk_store_request"
+path = "fuzz_targets/clerk_store_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "copy_range"
 path = "fuzz_targets/copy_range.rs"
 test = false

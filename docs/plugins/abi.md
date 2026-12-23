@@ -1500,8 +1500,10 @@ demo).
    back to `origin` + `path` + something. The host refuses any other URL.
 3. The host forwards every browser request under `path` to
    `loginRequest({ sessionId, method, target, headers, body })` and serves
-   the answer `{ status, headers, body }`, in the manner of a Workers
-   `fetch` handler. The request never carries the library's cookies,
+   the answer `{ status, headers, body, finished }`, in the manner of a
+   Workers `fetch` handler. Set `finished` on the answer that ends the
+   browser's part: the host then drops its body and shows the library's own
+   last page, which leads the person back to where they started. The request never carries the library's cookies,
    `authorization`, `host` or forwarding fields, and is at most
    `maxSignInRequestBodyBytes` (1 MiB). Of the answer the host keeps only
    `content-type` and `location` (under `path`, or `https://`), at most
