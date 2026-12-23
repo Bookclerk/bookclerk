@@ -50,35 +50,66 @@ pub fn package_server(root: &Path, version: &str) -> Result<PathBuf> {
     let out = root.join("target").join("server-stage");
     package::package_platform(root, &out, version)?;
 
-    let tree = out.join("deb");
-    if tree.exists() {
-        fs::remove_dir_all(&tree).with_context(|| format!("remove {}", tree.display()))?;
-    }
-    let install = tree.join(INSTALL_DIR);
-    create_parent(&install)?;
-    finish_runtime(
-        &out.join(bundle_dir_name(version)),
-        &install,
-        &root.join("ui").join("dist"),
-    )?;
-    add_package_files(root, &tree)?;
-
-    let depends = shared_library_depends(&out, &install)?;
-    let control = control_file(version, arch, installed_kib(&tree)?, &depends);
-    write_control_files(root, &tree, &control)?;
-
     let packages = root
         .join("target")
         .join("release")
         .join("bundle")
         .join("server");
-    fs::create_dir_all(&packages).with_context(|| format!("create {}", packages.display()))?;
+    let bundle = out.join(bundle_dir_name(version));
+    let ui_dist = root.join("ui").join("dist");
+    let package = build_package(root, &bundle, &ui_dist, &out, &packages, version, arch)?;
+    eprintln!("server package -> {}", package.display());
+    Ok(package)
+}
+
+/// Builds the Debian package from a finished platform bundle.
+///
+/// # Arguments
+///
+/// * `root` - Cargo workspace root, for the files under `packaging/`.
+/// * `bundle` - The platform bundle; it is moved into the package's tree.
+/// * `ui_dist` - The built web app.
+/// * `work` - Folder for the package's tree; an earlier tree is replaced.
+/// * `packages` - Folder the package goes to.
+/// * `version` - Bookclerk's version, not yet in Debian's form.
+/// * `arch` - Debian's name of the architecture.
+///
+/// # Returns
+///
+/// The package's path in `packages`.
+///
+/// # Errors
+///
+/// Returns an error when the bundle is incomplete, or a copy,
+/// `dpkg-shlibdeps` or `dpkg-deb` fails.
+fn build_package(
+    root: &Path,
+    bundle: &Path,
+    ui_dist: &Path,
+    work: &Path,
+    packages: &Path,
+    version: &str,
+    arch: &str,
+) -> Result<PathBuf> {
+    let tree = work.join("deb");
+    if tree.exists() {
+        fs::remove_dir_all(&tree).with_context(|| format!("remove {}", tree.display()))?;
+    }
+    let install = tree.join(INSTALL_DIR);
+    create_parent(&install)?;
+    finish_runtime(bundle, &install, ui_dist)?;
+    add_package_files(root, &tree)?;
+
+    let depends = shared_library_depends(work, &install)?;
+    let control = control_file(version, arch, installed_kib(&tree)?, &depends);
+    write_control_files(root, &tree, &control)?;
+
+    fs::create_dir_all(packages).with_context(|| format!("create {}", packages.display()))?;
     let package = packages.join(format!("{PACKAGE}_{}_{arch}.deb", debian_version(version)));
     run(Command::new("dpkg-deb")
         .args(["--root-owner-group", "--build"])
         .arg(&tree)
         .arg(&package))?;
-    eprintln!("server package -> {}", package.display());
     Ok(package)
 }
 
@@ -421,5 +452,75 @@ mod tests {
             assert_eq!(mode("DEBIAN/postinst"), 0o755);
             assert_eq!(mode("DEBIAN/control"), 0o644);
         }
+    }
+
+    #[test]
+    fn a_failing_or_missing_program_is_an_error() {
+        let err = run(&mut Command::new("bookclerk-no-such-program")).unwrap_err();
+        assert!(err.to_string().contains("bookclerk-no-such-program"));
+        let err = run(Command::new("cargo").arg("no-such-subcommand")).unwrap_err();
+        assert!(err.to_string().contains("failed"), "{err}");
+    }
+
+    /// Builds a package from a stand-in bundle whose `bookclerkd` is this
+    /// test's own binary, and reads it back. Only Debian's tools can do
+    /// either, so other systems have nothing to check.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_bundle_becomes_an_installable_package() {
+        let has = |tool: &str| Command::new(tool).arg("--version").output().is_ok();
+        if !has("dpkg-deb") || !has("dpkg-shlibdeps") {
+            eprintln!("skipped: needs dpkg-dev");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("bundle");
+        fs::create_dir_all(bundle.join("plugins")).unwrap();
+        for helper in [
+            "bookclerk",
+            "bookclerk-jail",
+            "bookclerk-workerd",
+            "bookclerk-media-worker",
+            "workerd",
+        ] {
+            fs::write(bundle.join(helper), b"#!/bin/sh\n").unwrap();
+        }
+        fs::copy(std::env::current_exe().unwrap(), bundle.join("bookclerkd")).unwrap();
+        let ui = dir.path().join("dist");
+        fs::create_dir_all(&ui).unwrap();
+        fs::write(ui.join("index.html"), b"<!doctype html>").unwrap();
+        let work = dir.path().join("work");
+        // An earlier tree is replaced.
+        fs::create_dir_all(work.join("deb/stale")).unwrap();
+
+        let arch = debian_arch(package::bookclerk_target()).unwrap();
+        let packages = dir.path().join("packages");
+        let version = "0.1.0-rc.1";
+        let built =
+            build_package(&workspace(), &bundle, &ui, &work, &packages, version, arch).unwrap();
+
+        assert_eq!(
+            built,
+            packages.join(format!("bookclerk-server_0.1.0~rc.1_{arch}.deb"))
+        );
+        let depends = run(Command::new("dpkg-deb")
+            .arg("--field")
+            .arg(&built)
+            .arg("Depends"))
+        .unwrap();
+        assert!(depends.contains("libc6"), "{depends}");
+        let listed = run(Command::new("dpkg-deb").arg("--contents").arg(&built)).unwrap();
+        for path in [
+            "./usr/bin/bookclerk",
+            "./usr/lib/bookclerk/bookclerkd",
+            "./usr/lib/bookclerk/ui/dist/index.html",
+            "./usr/lib/systemd/system/bookclerkd.service",
+        ] {
+            assert!(
+                listed.lines().any(|line| line.ends_with(path)),
+                "{path} in\n{listed}"
+            );
+        }
+        assert!(!listed.contains("stale"), "{listed}");
     }
 }
