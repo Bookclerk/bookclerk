@@ -47,6 +47,6 @@ pub use match_score::{
 pub use providers::{
     asin_identifier, chapter_info_from_layout, isbn_identifier, record_identifier, ChaptersAnswer,
     EditionsAnswer, MetadataAnswer, MetadataProviders, NoMetadataProviders, PassagesAnswer,
-    ProvidedChapters, ProvidedEditionGroup, ProvidedPassage, ProvidedRecord, ProviderCoverage,
-    ProviderFailure, MAX_CHAPTER_DEPTH,
+    PersonAnswer, ProvidedChapters, ProvidedEditionGroup, ProvidedPassage, ProvidedPerson,
+    ProvidedRecord, ProviderCoverage, ProviderFailure, MAX_CHAPTER_DEPTH,
 };

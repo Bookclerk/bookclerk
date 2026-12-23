@@ -12,8 +12,8 @@ use bookclerk_integrations::{
 use bookclerk_plugin_sdk::{
     AuthenticateUserParams, DomainEvent, EventResult, MetadataChapters, MetadataChaptersParams,
     MetadataEditions, MetadataEditionsParams, MetadataLookupParams, MetadataPassages,
-    MetadataPassagesParams, MetadataRecord, MetadataSearchParams, ScanLibraryParams,
-    PRODUCT_API_VERSION,
+    MetadataPassagesParams, MetadataPerson, MetadataPersonParams, MetadataRecord,
+    MetadataSearchParams, ScanLibraryParams, PRODUCT_API_VERSION,
 };
 
 use crate::discover::DiscoveredPlugin;
@@ -1343,6 +1343,24 @@ impl Integration for ExternalIntegration {
             .metadata(move |provider| async move {
                 match provider.passages(params).await {
                     Ok(passages) => Ok(Some(passages)),
+                    Err(err) if err.code == bookclerk_plugin_abi::PluginErrorCode::Unsupported => {
+                        Ok(None)
+                    }
+                    Err(err) => Err(err),
+                }
+            })
+            .await?)
+    }
+
+    async fn metadata_person(
+        &self,
+        params: MetadataPersonParams,
+    ) -> bookclerk_integrations::Result<Option<MetadataPerson>> {
+        Ok(self
+            .session
+            .metadata(move |provider| async move {
+                match provider.person(params).await {
+                    Ok(person) => Ok(Some(person)),
                     Err(err) if err.code == bookclerk_plugin_abi::PluginErrorCode::Unsupported => {
                         Ok(None)
                     }

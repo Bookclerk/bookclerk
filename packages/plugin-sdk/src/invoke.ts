@@ -468,6 +468,25 @@ const okPassages = <R>(value: unknown): R => {
   return okPass<R>(value);
 };
 /**
+ * Passes a metadata provider's `person` return through as `MetadataPerson`,
+ * refusing one without both lists: a missing list would read as a provider
+ * that does not know the person.
+ *
+ * @param value - The author method's return value.
+ * @returns The `ok` arm carrying the biographies and pictures.
+ * @throws {PluginError} `internal` when `value` lacks a `biographies` or `pictures` list.
+ */
+const okPerson = <R>(value: unknown): R => {
+  const v = (value ?? {}) as { biographies?: unknown; pictures?: unknown };
+  if (!Array.isArray(v.biographies) || !Array.isArray(v.pictures)) {
+    throw PluginError.fromWire(
+      "internal",
+      "person must return an object with biographies and pictures lists",
+    );
+  }
+  return okPass<R>(value);
+};
+/**
  * Wraps a model plugin's `models` return as `AiModelList`. The Rust client
  * checks every model.
  *
@@ -1655,6 +1674,13 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
       W.MetadataProviderPassagesParamsCodec,
       W.MetadataProviderPassagesResultsCodec,
       okPassages,
+    ),
+    person: withParams(
+      "metadata",
+      "person",
+      W.MetadataProviderPersonParamsCodec,
+      W.MetadataProviderPersonResultsCodec,
+      okPerson,
     ),
   },
   MediaDownloader: {

@@ -389,6 +389,23 @@ const maxPassages :UInt32 = 8;
 const maxPassageBytes :UInt32 = 65536;
 # Longest `MetadataPassage.sourceUrl`, `title` or `revision`, in UTF-8 bytes.
 const maxPassageFieldBytes :UInt32 = 2048;
+# Most `PersonId` entries one `MetadataProvider.person` call sends.
+const maxPersonIds :UInt32 = 16;
+# Most work identifiers one `MetadataProvider.person` call sends.
+const maxPersonWorkIds :UInt32 = 32;
+# Most language tags one `MetadataProvider.person` call asks for.
+const maxPersonLanguages :UInt32 = 8;
+# Most biographies, and most pictures, one `MetadataProvider.person` reply
+# carries.
+const maxPersonEntries :UInt32 = 8;
+# Longest biography text, in UTF-8 bytes.
+const maxBiographyBytes :UInt32 = 32768;
+# Longest address, revision, title, name or credit in a
+# `MetadataProvider.person` call or reply, in UTF-8 bytes.
+const maxPersonFieldBytes :UInt32 = 2048;
+# Longest `PersonBiography.sourceName`, `PersonPicture.sourceName` and
+# `PersonPicture.licence`, in UTF-8 bytes.
+const maxPersonLabelBytes :UInt32 = 128;
 # Plugin `databaseMigrations` is a startup-time scalar (not a stream). Count is
 # `maxListPage`. Each SQL text is `maxScalarBytes`. Ops-per-migration, total
 # operations across the registration, and the aggregate UTF-8 bytes of ids +
@@ -2268,6 +2285,15 @@ interface MetadataProvider {
   passages @5 (
       params :MetadataPassagesParams  # One work's identifiers and the languages wanted.
   ) -> (result :MetadataPassagesReply);
+  # A biography and a picture of one author or narrator, found by the
+  # person's own ids or through the works credited to them. A name alone
+  # answers only where the source leaves one person it can be
+  # (docs/adr/entity-identity.md). The host keeps each with its source and
+  # licence for the credit line. A provider that does not answer it keeps
+  # the default `unsupported`.
+  person @6 (
+      params :MetadataPersonParams  # The person's name, roles, ids and works, and the languages wanted.
+  ) -> (result :MetadataPersonReply);
 }
 
 # `mediaDownload` entrypoint: downloads public media (cover images and
@@ -4789,6 +4815,97 @@ struct MetadataPassagesReply {
   union {
     # Success: the passages found.
     ok @0 :MetadataPassages;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# One id a store or catalog gives a person.
+struct PersonId {
+  # Key of the plugin that issued the id (`audible`), as the host records it;
+  # a provider uses the issuers it knows and ignores the rest.
+  source @0 :Text;
+  # The id as the issuer prints it (an Audible author ASIN); never empty.
+  value @1 :Text;
+  # Marketplace the id is scoped to; absent for global ids.
+  marketplace @2 :Text $optional;
+}
+
+# Params of `MetadataProvider.person`.
+struct MetadataPersonParams {
+  # The person's name as the library shows it, 1 to `maxPersonFieldBytes`
+  # bytes.
+  name @0 :Text;
+  # What the person does in the library (`author`, `narrator`, or both);
+  # never empty.
+  roles @1 :List(CreditRole);
+  # Ids stores and catalogs give the person, at most `maxPersonIds`; empty
+  # when none is known.
+  ids @2 :List(PersonId);
+  # Identifiers of works credited to the person and of their editions, at
+  # most `maxPersonWorkIds`. A provider may follow a work to its author or
+  # narrator and accept the one whose name this is.
+  workIdentifiers @3 :List(Identifier);
+  # Language tags the library reads, most preferred first, at most
+  # `maxPersonLanguages`. Empty means any language.
+  languages @4 :List(Text);
+}
+
+# One biography of a person, with what its credit line needs.
+struct PersonBiography {
+  # Language tag of the text; one of the asked languages when any were
+  # asked.
+  language @0 :Text;
+  # Plain text without markup, 1 to `maxBiographyBytes` bytes; a blank line
+  # separates paragraphs.
+  text @1 :Text;
+  # Name of the source, as a reader knows it (`Wikipedia`); 1 to
+  # `maxPersonLabelBytes` bytes.
+  sourceName @2 :Text;
+  # `https://` address of the page the text comes from; absent when the
+  # source has no page for the person.
+  sourceUrl @3 :Text $optional;
+  # The source's id of the page version the text was read from; absent when
+  # the source keeps none.
+  revision @4 :Text $optional;
+  # SPDX identifier of the text's licence, such as `CC-BY-SA-4.0`; absent
+  # when the source states none.
+  licence @5 :Text $optional;
+}
+
+# One picture of a person, with what its credit line needs.
+struct PersonPicture {
+  # `https://` address of the image; the host downloads and re-encodes it.
+  imageUrl @0 :Text;
+  # Name of the source, as a reader knows it (`Wikimedia Commons`); 1 to
+  # `maxPersonLabelBytes` bytes.
+  sourceName @1 :Text;
+  # `https://` address of the page that describes the image; absent when
+  # there is none.
+  sourceUrl @2 :Text $optional;
+  # Who made the image, as plain text; absent when the source does not say.
+  credit @3 :Text $optional;
+  # The image's licence as a reader knows it (`CC BY-SA 4.0`, `Public
+  # domain`), at most `maxPersonLabelBytes` bytes; absent when the source
+  # states none.
+  licence @4 :Text $optional;
+}
+
+# Success payload of `MetadataProvider.person`.
+struct MetadataPerson {
+  # Biographies, at most `maxPersonEntries`, best first; empty when the
+  # provider found none.
+  biographies @0 :List(PersonBiography);
+  # Pictures, at most `maxPersonEntries`, best first; empty when the
+  # provider found none.
+  pictures @1 :List(PersonPicture);
+}
+
+# Result union of `MetadataProvider.person`.
+struct MetadataPersonReply {
+  union {
+    # Success: what the provider found.
+    ok @0 :MetadataPerson;
     # Typed failure; `code` is a `PluginErrorCode` wire string.
     err @1 :PluginError;
   }

@@ -231,6 +231,13 @@ input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.metadata_person_reply]
+crate = "bookclerk-plugin-abi"
+boundary = "One MetadataProvider.person reply: a bounded number of biographies, each in a language among those asked with bounded plain text, a source name and well-formed optional https address, revision and SPDX-style licence; and a bounded number of pictures, each with an https image address, a source name and well-formed optional credit fields"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.feed_reply]
 crate = "bookclerk-plugin-abi"
 boundary = "One ContentSource.listFeeds / readFeed reply: few enough feeds with unique valid ids and bounded text, codes and https attribution links; no more entries than the page asked for, ranks from 1 in order, a YYYY-MM-DD list date and a bounded next cursor that moves on"
