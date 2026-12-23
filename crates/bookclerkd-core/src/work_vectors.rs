@@ -435,6 +435,12 @@ pub struct WorkVectors {
     /// wait for an embedding that failed lately
     /// (`embedding::ranking_waits_for_embedding`).
     pub embed_failed_at: std::sync::atomic::AtomicI64,
+    /// Set when works were added while a `discover_embed` walk was already
+    /// queued, running or parked: that walk goes by work id from where it
+    /// was, so works added behind it would wait for the next one. The walk
+    /// looks at every work again once it ends
+    /// (`embedding::embed_added_works`).
+    pub embed_again: std::sync::atomic::AtomicBool,
 }
 
 /// Most store searches whose model work may be under way at once. A model

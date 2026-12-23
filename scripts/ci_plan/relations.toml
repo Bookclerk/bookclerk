@@ -382,6 +382,8 @@ paths = [
   "fuzz/oracles/shelf_request.rs",
   "fuzz/corpus/embed_text/**",
   "fuzz/oracles/embed_text.rs",
+  "fuzz/corpus/genre_ladders/**",
+  "fuzz/oracles/genre_ladders.rs",
 ]
 
 # The mux peer oracle is shared the same way with the plugin-sdk replay test.
