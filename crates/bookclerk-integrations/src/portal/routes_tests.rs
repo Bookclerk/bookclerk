@@ -1453,7 +1453,18 @@ async fn portal_identity(library: &LibraryStore, cookie: &str) -> i64 {
 /// the daemon added no card to is never served, whatever cookie it carries.
 #[tokio::test]
 async fn a_clerk_connects_a_password_store_under_the_accounts_rules() {
-    let (state, library, cookie, ends) = harness_state(stores()).await;
+    // Two plugins under one id: neither can be named, so neither is listed.
+    let mut sources = stores();
+    for key in ["test:source-twin-a", "test:source-twin-b"] {
+        sources.push(Arc::new(StubSource {
+            id: "twin",
+            key,
+            mode: PortalAuthMode::Password,
+            refusal: None,
+            stops_member: None,
+        }));
+    }
+    let (state, library, cookie, ends) = harness_state(sources).await;
     let identity = portal_identity(&library, &cookie).await;
     let bare = crate::portal::clerk_store_router(state);
     let clerk = bare

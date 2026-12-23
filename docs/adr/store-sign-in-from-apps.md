@@ -53,8 +53,10 @@ We considered three ways for an app to sign in to a store:
    then shows its own last page instead of the plugin's, because only the
    library knows where the person came from.
 
-A desktop app that is a branch has its own library. It serves the same
-sign-in on its own localhost address, and comes back the same way.
+A desktop app with a library of its own (a branch, for instance) will use
+the same sign-in on its own localhost address and come back the same way.
+That needs the app to run its server, so it follows in a later change; until
+then such an app connects stores only from a browser on another install.
 
 ## Consequences
 

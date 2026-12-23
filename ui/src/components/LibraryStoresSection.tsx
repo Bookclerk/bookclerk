@@ -12,9 +12,13 @@ import {
   type ClerkStore,
   type ClerkStores,
 } from "@/lib/clerkStores";
+import { isDesktopWindow } from "@/lib/desktop";
 import { useLatest } from "@/lib/hooks";
 import { openInBrowser } from "@/lib/openInBrowser";
 import { activeConnections, connectedLine, signInEnded, type StoreSignIn } from "@/lib/storeSignIn";
+
+/** How long the library keeps an unopened sign-in page, less a margin, in milliseconds. */
+const PAGE_WAITS_MS = 110_000;
 
 /** What {@link LibraryStoresSection} follows. */
 export interface LibraryStoresSectionProps {
@@ -48,16 +52,22 @@ export interface LibraryStoresViewProps {
     store: ClerkStore,
     credentials: { email: string; password: string },
   ) => Promise<boolean>;
-  /** Opens the page of the sign-in under way, for a browser that blocked it. */
-  onReopen: () => void;
+  /**
+   * Opens the page of the sign-in under way, for a browser that blocked it;
+   * `null` when it cannot be opened again.
+   */
+  onReopen: (() => void) | null;
   /** Opens the library's own Accounts page. */
   onManage: () => void;
 }
 
 /** A browser sign-in this section started, with its page. */
 interface OpenedSignIn extends StoreSignIn {
-  /** The one-use page of the sign-in, on the library. */
-  url: string;
+  /**
+   * The one-use page of the sign-in, on the library, while it may not have
+   * been opened; `null` afterwards.
+   */
+  url: string | null;
 }
 
 /**
@@ -192,15 +202,22 @@ export function LibraryStoresView({
                   {signingIn === store.id ? (
                     <p className="mt-2 text-sm text-ink/70" role="status">
                       Finish signing in to {store.name} in your browser and this page updates by
-                      itself. If no page opened,{" "}
-                      <button
-                        type="button"
-                        className="font-medium text-ink underline underline-offset-2"
-                        onClick={onReopen}
-                      >
-                        open it now
-                      </button>
-                      .
+                      itself.{" "}
+                      {onReopen ? (
+                        <>
+                          If no page opened,{" "}
+                          <button
+                            type="button"
+                            className="font-medium text-ink underline underline-offset-2"
+                            onClick={onReopen}
+                          >
+                            open it now
+                          </button>
+                          .
+                        </>
+                      ) : (
+                        "To start again, choose Connect."
+                      )}
                     </p>
                   ) : null}
                 </li>
@@ -256,6 +273,13 @@ export function LibraryStoresSection({ card, round }: LibraryStoresSectionProps)
     );
   }, [card.library_id, round, latestRead]);
 
+  const unopened = signIn?.url ?? null;
+  useEffect(() => {
+    if (unopened === null) return;
+    const timer = setTimeout(() => forget(unopened), PAGE_WAITS_MS);
+    return () => clearTimeout(timer);
+  }, [unopened]);
+
   const waiting = signIn !== null;
   useEffect(() => {
     if (!waiting) return;
@@ -266,6 +290,17 @@ export function LibraryStoresSection({ card, round }: LibraryStoresSectionProps)
     );
     return () => clearInterval(timer);
   }, [waiting, latestRead]);
+
+  /** Stops offering a page that was opened, or waited too long. */
+  function forget(url: string) {
+    setSignIn((current) => (current?.url === url ? { ...current, url: null } : current));
+  }
+
+  /** Opens the page again from the person's own click, which no browser blocks. */
+  function reopen(url: string) {
+    forget(url);
+    void openInBrowser(url);
+  }
 
   /** Runs one action with the page's messages cleared; answers whether it worked. */
   async function act(action: () => Promise<void>): Promise<boolean> {
@@ -302,7 +337,8 @@ export function LibraryStoresSection({ card, round }: LibraryStoresSectionProps)
             name: store.name,
             before: activeConnections(asSignInRead(list).connections, store.id),
             startedAt: reads.current.started,
-            url,
+            // Only a browser tab can block the page; the app's shell says so.
+            url: isDesktopWindow() ? null : url,
           });
           await openInBrowser(url);
         })
@@ -314,10 +350,7 @@ export function LibraryStoresSection({ card, round }: LibraryStoresSectionProps)
           await read();
         })
       }
-      onReopen={() => {
-        if (signIn)
-          void openInBrowser(signIn.url).catch(() => setError("The browser could not be opened."));
-      }}
+      onReopen={unopened === null ? null : () => reopen(unopened)}
       onManage={() => void act(() => openInBrowser(`${card.origin}/accounts`))}
     />
   );

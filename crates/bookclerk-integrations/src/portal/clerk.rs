@@ -87,13 +87,17 @@ async fn clerk_stores(
     let mut accounts = Vec::new();
     // What the clerk would refuse to read is left out here, so one odd
     // name does not hide the other stores.
-    for source in state.sources.read().await.routed() {
+    let registry = state.sources.read().await;
+    for source in registry.routed() {
         let auth = match source.portal_auth_mode() {
             PortalAuthMode::Oauth => ClerkStoreAuth::Browser,
             PortalAuthMode::Password => ClerkStoreAuth::Password,
             PortalAuthMode::None => continue,
         };
-        if !is_store_id(source.id()) || stores.len() >= MAX_CLERK_STORES {
+        // Two plugins may share an id; it then names neither, here as in a
+        // sign-in, and a list with it twice would be refused whole.
+        let named = is_store_id(source.id()) && registry.get(source.id()).is_some();
+        if !named || stores.len() >= MAX_CLERK_STORES {
             continue;
         }
         let name = Some(source.display_name()).filter(|name| is_clerk_store_text(name));
@@ -109,6 +113,7 @@ async fn clerk_stores(
             }
         }
     }
+    drop(registry);
     let mut answered = Vec::with_capacity(accounts.len());
     for (store, link) in accounts {
         let account = library

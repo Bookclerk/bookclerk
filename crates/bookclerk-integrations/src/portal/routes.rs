@@ -624,6 +624,10 @@ async fn source_password_login(
 /// Signs in to a password storefront for `identity_id`, upserts the account
 /// it answers and links it to them.
 ///
+/// The work runs on its own task: a caller that stops waiting (a clerk whose
+/// request timed out, a closed tab) must not leave an account the store
+/// signed in to saved and linked to nobody.
+///
 /// # Arguments
 ///
 /// * `state` - Portal state.
@@ -638,6 +642,23 @@ async fn source_password_login(
 /// password, or that refused the sign-in; 403 when the person may not
 /// connect accounts; 409 when the sign-in was taken back meanwhile.
 pub(super) async fn connect_with_password(
+    state: &PortalState,
+    identity_id: i64,
+    id: &str,
+    email: &str,
+    password: String,
+) -> Result<SourceConnected, PortalError> {
+    let (state, id, email) = (state.clone(), id.to_owned(), email.to_owned());
+    bookclerk_config::task::spawn(async move {
+        sign_in_with_password(&state, identity_id, &id, &email, password).await
+    })
+    .await
+    .unwrap_or_else(|_| Err(PortalError::unavailable("the sign-in stopped; try again")))
+}
+
+/// Does the work of [`connect_with_password`], with the same arguments and
+/// errors.
+async fn sign_in_with_password(
     state: &PortalState,
     identity_id: i64,
     id: &str,

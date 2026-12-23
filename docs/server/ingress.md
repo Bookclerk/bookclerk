@@ -69,7 +69,7 @@ bookclerk ingress exposure library
 
 | Exposure | Serves |
 | --- | --- |
-| `branches` (default) | The node API, the clerk and copy routes, sign-in (password, passkey, authenticator app and OIDC), the branch and clerk consent screens, and the web app's pages. Nothing else under `/api/`, and none of the legacy control routes (`/status`, `/scan`, `/acquire`, `/jobs`, `/integrations`). |
+| `branches` (default) | The node API, the clerk and copy routes, the store sign-ins a clerk starts (`/api/portal/sign-in/`), sign-in (password, passkey, authenticator app and OIDC), the branch and clerk consent screens, and the web app's pages. Nothing else under `/api/`, and none of the legacy control routes (`/status`, `/scan`, `/acquire`, `/jobs`, `/integrations`). |
 | `library` | The whole library, web app included. |
 
 Some things never pass, whatever the exposure:

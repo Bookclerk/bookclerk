@@ -310,6 +310,16 @@ pub fn api_timeout_for_path(path: &str) -> Duration {
         "/api/config/clerk/inspect" | "/api/config/clerk/start" | "/api/config/clerk/callback" => {
             Duration::from_secs(45)
         }
+        // A clerk's store routes ask the library while the page waits
+        // (connect and request timeouts in `bookclerk_node_client::endpoint`),
+        // so an unreachable one is answered as `unreachable`.
+        "/api/config/clerk/stores"
+        | "/api/config/clerk/stores/sign-in"
+        | "/api/config/clerk/stores/password" => Duration::from_secs(45),
+        // The library's side waits for the store, and answers before the
+        // clerk's request timeout (30 s) gives up on it.
+        bookclerk_node_proto::CLERK_STORE_SIGN_IN_PATH
+        | bookclerk_node_proto::CLERK_STORE_PASSWORD_PATH => Duration::from_secs(28),
         // Linking a patron's account reads the library, or redeems the code
         // with it, as a library card sign-in does.
         "/api/me/linked-libraries/start" | "/api/me/linked-libraries/callback" => {
