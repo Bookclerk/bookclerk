@@ -29,6 +29,7 @@ const meta = {
     signingIn: null,
     onConnect: () => {},
     onPassword: () => Promise.resolve(true),
+    onReopen: () => {},
     onManage: () => {},
   },
 } satisfies Meta<typeof LibraryStoresView>;

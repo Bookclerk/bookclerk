@@ -48,8 +48,16 @@ export interface LibraryStoresViewProps {
     store: ClerkStore,
     credentials: { email: string; password: string },
   ) => Promise<boolean>;
+  /** Opens the page of the sign-in under way, for a browser that blocked it. */
+  onReopen: () => void;
   /** Opens the library's own Accounts page. */
   onManage: () => void;
+}
+
+/** A browser sign-in this section started, with its page. */
+interface OpenedSignIn extends StoreSignIn {
+  /** The one-use page of the sign-in, on the library. */
+  url: string;
 }
 
 /**
@@ -67,6 +75,7 @@ export function LibraryStoresView({
   signingIn,
   onConnect,
   onPassword,
+  onReopen,
   onManage,
 }: LibraryStoresViewProps) {
   const [open, setOpen] = useState<string | null>(null);
@@ -183,7 +192,15 @@ export function LibraryStoresView({
                   {signingIn === store.id ? (
                     <p className="mt-2 text-sm text-ink/70" role="status">
                       Finish signing in to {store.name} in your browser and this page updates by
-                      itself. If the page did not open, choose Connect again.
+                      itself. If no page opened,{" "}
+                      <button
+                        type="button"
+                        className="font-medium text-ink underline underline-offset-2"
+                        onClick={onReopen}
+                      >
+                        open it now
+                      </button>
+                      .
                     </p>
                   ) : null}
                 </li>
@@ -210,7 +227,7 @@ export function LibraryStoresSection({ card, round }: LibraryStoresSectionProps)
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [signIn, setSignIn] = useState<StoreSignIn | null>(null);
+  const [signIn, setSignIn] = useState<OpenedSignIn | null>(null);
   // Reads, numbered as they start: an answer older than the one shown is dropped.
   const reads = useRef({ started: 0, shown: 0 });
 
@@ -285,6 +302,7 @@ export function LibraryStoresSection({ card, round }: LibraryStoresSectionProps)
             name: store.name,
             before: activeConnections(asSignInRead(list).connections, store.id),
             startedAt: reads.current.started,
+            url,
           });
           await openInBrowser(url);
         })
@@ -296,6 +314,10 @@ export function LibraryStoresSection({ card, round }: LibraryStoresSectionProps)
           await read();
         })
       }
+      onReopen={() => {
+        if (signIn)
+          void openInBrowser(signIn.url).catch(() => setError("The browser could not be opened."));
+      }}
       onManage={() => void act(() => openInBrowser(`${card.origin}/accounts`))}
     />
   );

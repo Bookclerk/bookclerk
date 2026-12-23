@@ -2840,6 +2840,9 @@ async fn the_clerk_store_routes_take_only_a_card() {
         .layer(axum::Extension(crate::node_api::transport::LocalAddr(
             local,
         )));
+    let config = state.config.read().await;
+    let origin = config.integrations.public_origin.clone().unwrap();
+    drop(config);
     let card = |byte: &str| format!("Bookclerk-Clerk {}", byte.repeat(43));
     store
         .insert_clerk_session(
@@ -2866,7 +2869,7 @@ async fn the_clerk_store_routes_take_only_a_card() {
                 .method(method)
                 .uri(path)
                 .header(header::HOST, "127.0.0.1:8787")
-                .header(header::ORIGIN, "http://127.0.0.1:{}")
+                .header(header::ORIGIN, &origin)
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(name.clone(), value.clone())
                 .body(axum::body::Body::from("{}"))

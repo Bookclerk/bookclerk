@@ -28948,6 +28948,685 @@
         "x-bookclerk-access": "The operator, or any signed-in user."
       }
     },
+    "/api/config/clerk/stores": {
+      "get": {
+        "tags": [
+          "Configuration"
+        ],
+        "summary": "`GET /api/config/clerk/stores`: the stores a library this install holds\na card for can connect accounts of, and the accounts the card's person\nhas there. The library is asked each time; nothing is kept here.",
+        "operationId": "get_clerk_stores",
+        "parameters": [
+          {
+            "name": "library_id",
+            "in": "query",
+            "description": "A library this install holds an active card for.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "c1f2e3d4-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The library's stores and the person's accounts there.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClerkStores"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "unauthorized",
+                  "message": "Sign in to use this, or check the credentials you sent.",
+                  "status": 401
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The user is not an active Owner (`forbidden`), or the library refused the card's person (`not_allowed`). A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorAnswer"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "forbidden": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "forbidden"
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "This install holds no active card for that library (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                },
+                "example": {
+                  "detail": "no such library card",
+                  "error": "not_found"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library database could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The library could not be reached (`unreachable`), no longer accepts the card (`card_refused`), or answered something this install does not read, such as an older version that has no such route (`library_error`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                },
+                "example": {
+                  "detail": "the library could not be reached",
+                  "error": "unreachable"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The library could not check the card just now (`library_busy`). When the sign-in could not be checked because the library did not answer in time, the answer is `session_check_unavailable` instead, with `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again; sent only with `session_check_unavailable`."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "library_busy": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "detail": "the library is busy; try again in a moment",
+                      "error": "library_busy"
+                    }
+                  },
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any signed-in user."
+      }
+    },
+    "/api/config/clerk/stores/sign-in": {
+      "post": {
+        "tags": [
+          "Configuration"
+        ],
+        "summary": "`POST /api/config/clerk/stores/sign-in`: starts a browser sign-in to a\nstore on a library this install holds a card for, and answers the page\nto open in the system browser.",
+        "description": "The library links the account to the card's person when the sign-in ends;\n`GET /api/config/clerk/stores` shows the store as signing in until then.",
+        "operationId": "post_clerk_store_sign_in",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClerkStoreSignInBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The page to open, once.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClerkStoreSignInPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The store id is malformed (`invalid_request`), or the library could not start a browser sign-in to that store (`store_refused`). As `text/plain`, when the body is not syntactically valid JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                },
+                "example": {
+                  "detail": "invalid store",
+                  "error": "invalid_request"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "unauthorized",
+                  "message": "Sign in to use this, or check the credentials you sent.",
+                  "status": 401
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The user is not an active Owner (`forbidden`), or the library's administrator does not let the person connect store accounts (`not_allowed`). A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorAnswer"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "not_allowed": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "detail": "the library doesn't let you connect store accounts from here",
+                      "error": "not_allowed"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "This install holds no active card for that library (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                },
+                "example": {
+                  "detail": "no such library card",
+                  "error": "not_found"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than 2 MB.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to buffer the request body: length limit exceeded"
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare a JSON body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: missing field `library_id` at line 1 column 2"
+              }
+            }
+          },
+          "500": {
+            "description": "The library database could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The library could not be reached (`unreachable`), no longer accepts the card (`card_refused`), or answered something this install does not read (`library_error`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                },
+                "example": {
+                  "detail": "the library could not be reached",
+                  "error": "unreachable"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The library could not check the card just now (`library_busy`). When the sign-in could not be checked because the library did not answer in time, the answer is `session_check_unavailable` instead, with `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again; sent only with `session_check_unavailable`."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "library_busy": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "detail": "the library is busy; try again in a moment",
+                      "error": "library_busy"
+                    }
+                  },
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any signed-in user."
+      }
+    },
+    "/api/config/clerk/stores/password": {
+      "post": {
+        "tags": [
+          "Configuration"
+        ],
+        "summary": "`POST /api/config/clerk/stores/password`: connects an account of a store\nthat takes an email and a password, on a library this install holds a\ncard for.",
+        "operationId": "post_clerk_store_password",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClerkStorePasswordBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The library connected the account."
+          },
+          "400": {
+            "description": "The store id is malformed or a field is empty or over 1024 bytes (`invalid_request`), or the store did not accept the sign-in (`store_refused`). As `text/plain`, when the body is not syntactically valid JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                },
+                "example": {
+                  "detail": "the store did not accept this sign-in; check the details and try again",
+                  "error": "store_refused"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "unauthorized",
+                  "message": "Sign in to use this, or check the credentials you sent.",
+                  "status": 401
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The user is not an active Owner (`forbidden`), or the library's administrator does not let the person connect store accounts (`not_allowed`). A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorAnswer"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "not_allowed": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "detail": "the library doesn't let you connect store accounts from here",
+                      "error": "not_allowed"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "This install holds no active card for that library (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                },
+                "example": {
+                  "detail": "no such library card",
+                  "error": "not_found"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The account was disconnected while the sign-in finished (`disconnected`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                },
+                "example": {
+                  "detail": "the account was disconnected while the sign-in finished; sign in again",
+                  "error": "disconnected"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than 2 MB.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to buffer the request body: length limit exceeded"
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare a JSON body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: missing field `library_id` at line 1 column 2"
+              }
+            }
+          },
+          "500": {
+            "description": "The library database could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The library could not be reached or took longer than 30 seconds (`unreachable`), no longer accepts the card (`card_refused`), or answered with another error (`library_error`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                },
+                "example": {
+                  "detail": "the library could not be reached",
+                  "error": "unreachable"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The library could not check the card just now (`library_busy`). When the sign-in could not be checked because the library did not answer in time, the answer is `session_check_unavailable` instead, with `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again; sent only with `session_check_unavailable`."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "library_busy": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "detail": "the library is busy; try again in a moment",
+                      "error": "library_busy"
+                    }
+                  },
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any signed-in user."
+      }
+    },
     "/api/me/linked-libraries": {
       "get": {
         "tags": [
@@ -65721,7 +66400,7 @@
         "tags": [
           "Accounts"
         ],
-        "summary": "Serves the sign-in page at the token's own path.",
+        "summary": "Serves the sign-in page at the token's own path, or, for the one-use\npath a clerk opened, leads the browser to where its sign-in starts.",
         "operationId": "portal_sign_in_page",
         "parameters": [
           {
@@ -65748,6 +66427,9 @@
           },
           "302": {
             "description": "A redirect within the sign-in, or to the store's own `https://` page."
+          },
+          "303": {
+            "description": "The one-use path a clerk was given: the way to where the sign-in starts. A second request for it gets 404."
           },
           "400": {
             "description": "The address is not part of the sign-in.",
@@ -66191,6 +66873,450 @@
           }
         },
         "security": [],
+        "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
+      }
+    },
+    "/api/clerk/v1/stores": {
+      "get": {
+        "tags": [
+          "Clerk sign-in"
+        ],
+        "summary": "Lists the stores the library can connect accounts of and the accounts the\ncard's person has there, for a clerk's Accounts page.",
+        "operationId": "clerk_stores",
+        "responses": {
+          "200": {
+            "description": "The stores and the person's accounts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClerkStores"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The library database refused the lookup.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "ORM / database plugin error: Execution Error: error returned from database: database is locked"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No library card was sent, or it no longer works (`unauthorized`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "unauthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The connection failed the transport policy (`transport_insecure`), or the person must enroll a second factor first (`mfa_enrollment_required`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "transport_insecure"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The library does not serve clerks on this address (`node_api_unmounted`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "node_api_unmounted"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The library could not check the card; try again (`session_check_unavailable`).",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again; sent only with `session_check_unavailable`."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "session_check_unavailable"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
+      }
+    },
+    "/api/clerk/v1/stores/sign-in": {
+      "post": {
+        "tags": [
+          "Clerk sign-in"
+        ],
+        "summary": "Starts a browser sign-in to a store for the card's person.",
+        "description": "The answer is a path on this library's origin that works once, within two\nminutes: the clerk opens it in the system browser, and the visit leads on\nto the sign-in. The account is linked, and a scan of it queued, as after\na sign-in started on the library's own Accounts page.",
+        "operationId": "clerk_store_sign_in",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClerkStoreSignIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The one-use path to open.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClerkSignInPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No deployed store has that id, the store does not sign in through the browser, or it named no page in time. As `text/plain`, when the body is not syntactically valid JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "unknown source"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+              }
+            }
+          },
+          "401": {
+            "description": "No library card was sent, or it no longer works (`unauthorized`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "unauthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The library's administrator has not allowed the person to connect store accounts, the connection failed the transport policy (`transport_insecure`), or the person must enroll a second factor first (`mfa_enrollment_required`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "this library's administrator hasn't allowed you to connect store accounts here"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The library does not serve clerks on this address (`node_api_unmounted`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "node_api_unmounted"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than 2 MB.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to buffer the request body: length limit exceeded"
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare a JSON body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: missing field `store` at line 1 column 2"
+              }
+            }
+          },
+          "503": {
+            "description": "The library could not check the card; try again (`session_check_unavailable`).",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again; sent only with `session_check_unavailable`."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "session_check_unavailable"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
+      }
+    },
+    "/api/clerk/v1/stores/password": {
+      "post": {
+        "tags": [
+          "Clerk sign-in"
+        ],
+        "summary": "Signs in to a store that takes an email and a password, for the card's\nperson, and links the account to them.",
+        "operationId": "clerk_store_password",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClerkStorePassword"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The account was connected."
+          },
+          "400": {
+            "description": "No deployed store has that id, the store takes no password, or it refused the sign-in (the body carries its message). As `text/plain`, when the body is not syntactically valid JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "unknown source"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+              }
+            }
+          },
+          "401": {
+            "description": "No library card was sent, or it no longer works (`unauthorized`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "unauthorized"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The library's administrator has not allowed the person to connect store accounts, the connection failed the transport policy (`transport_insecure`), or the person must enroll a second factor first (`mfa_enrollment_required`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "this library's administrator hasn't allowed you to connect store accounts here"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The library does not serve clerks on this address (`node_api_unmounted`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "node_api_unmounted"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The account has no saved sign-in when the login links it: a revoke took it back meanwhile. Signing in again connects it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "this account has no saved sign-in (it was disconnected while the sign-in finished); sign in again"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than 2 MB.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to buffer the request body: length limit exceeded"
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare a JSON body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: missing field `store` at line 1 column 2"
+              }
+            }
+          },
+          "503": {
+            "description": "The library could not check the card; try again (`session_check_unavailable`).",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again; sent only with `session_check_unavailable`."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "session_check_unavailable"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "clerkToken": []
+          }
+        ],
         "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
       }
     }
@@ -69802,6 +70928,20 @@
           "person_sync"
         ]
       },
+      "ClerkSignInPage": {
+        "type": "object",
+        "description": "Answer of `POST` [`CLERK_STORE_SIGN_IN_PATH`].",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The one-use path to open on the library's origin\n([`is_sign_in_page_path`]).",
+            "example": "/api/portal/sign-in/3f9a1c7e5b2d4a6f8e0c1b3d5f7a9c2e"
+          }
+        }
+      },
       "ClerkSignOutBody": {
         "type": "object",
         "description": "`POST /api/config/clerk/sign-out` body.",
@@ -69927,6 +71067,231 @@
             "description": "Seconds the pending sign-in stays valid.",
             "example": 600,
             "minimum": 0
+          }
+        }
+      },
+      "ClerkStore": {
+        "type": "object",
+        "description": "One store the library can connect accounts of.",
+        "required": [
+          "id",
+          "name",
+          "auth",
+          "signing_in"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The store's id ([`is_store_id`]).",
+            "example": "audible"
+          },
+          "name": {
+            "type": "string",
+            "description": "The store's name.",
+            "example": "Audible"
+          },
+          "auth": {
+            "$ref": "#/components/schemas/ClerkStoreAuth",
+            "description": "How a person signs in to it."
+          },
+          "signing_in": {
+            "type": "boolean",
+            "description": "Whether the card's person has a browser sign-in to it open now.",
+            "example": false
+          }
+        }
+      },
+      "ClerkStoreAccount": {
+        "type": "object",
+        "description": "One store account of the card's person.",
+        "required": [
+          "store",
+          "account_id",
+          "active"
+        ],
+        "properties": {
+          "store": {
+            "type": "string",
+            "description": "The store's id.",
+            "example": "audible"
+          },
+          "account_id": {
+            "type": "string",
+            "description": "The account's id at the store.",
+            "example": "amzn1.account.AEXAMPLE"
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The account's label, when it has one.",
+            "example": "Riley"
+          },
+          "active": {
+            "type": "boolean",
+            "description": "Whether the library can use the account now; false once its sign-in\nended, until the person signs in again.",
+            "example": true
+          }
+        }
+      },
+      "ClerkStoreAuth": {
+        "type": "string",
+        "description": "How a person signs in to a store.",
+        "enum": [
+          "browser",
+          "password"
+        ]
+      },
+      "ClerkStorePassword": {
+        "type": "object",
+        "description": "Body of `POST` [`CLERK_STORE_PASSWORD_PATH`]. Its `Debug` prints neither\nthe email nor the password, and the password is zeroized when dropped.",
+        "required": [
+          "store",
+          "email",
+          "password"
+        ],
+        "properties": {
+          "store": {
+            "type": "string",
+            "description": "The store to sign in to.",
+            "example": "libro"
+          },
+          "email": {
+            "type": "string",
+            "description": "The account's email or user name at the store.",
+            "example": "reader@example.com"
+          },
+          "password": {
+            "type": "string",
+            "description": "The account's password at the store; never logged.",
+            "example": "correct horse battery staple"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ClerkStorePasswordBody": {
+        "type": "object",
+        "description": "`POST /api/config/clerk/stores/password` body. Its `Debug` prints\nneither the email nor the password.",
+        "required": [
+          "library_id",
+          "store",
+          "email",
+          "password"
+        ],
+        "properties": {
+          "library_id": {
+            "type": "string",
+            "description": "The library that connects the account: one this install holds an\nactive card for.",
+            "example": "c1f2e3d4-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
+          },
+          "store": {
+            "type": "string",
+            "description": "The store to sign in to.",
+            "example": "libro"
+          },
+          "email": {
+            "type": "string",
+            "description": "The account's email or user name at the store.",
+            "example": "reader@example.com"
+          },
+          "password": {
+            "type": "string",
+            "description": "The account's password at the store; sent to the library over its\nverified connection, never stored or logged here.",
+            "example": "correct horse battery staple"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ClerkStoreSignIn": {
+        "type": "object",
+        "description": "Body of `POST` [`CLERK_STORE_SIGN_IN_PATH`].",
+        "required": [
+          "store",
+          "app"
+        ],
+        "properties": {
+          "store": {
+            "type": "string",
+            "description": "The store to sign in to.",
+            "example": "audible"
+          },
+          "app": {
+            "type": "boolean",
+            "description": "Whether the clerk is an app that `bookclerk://` links open: the last\npage then offers the way back to it.",
+            "example": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "ClerkStoreSignInBody": {
+        "type": "object",
+        "description": "`POST /api/config/clerk/stores/sign-in` body.",
+        "required": [
+          "library_id",
+          "store",
+          "app"
+        ],
+        "properties": {
+          "library_id": {
+            "type": "string",
+            "description": "The library that connects the account: one this install holds an\nactive card for.",
+            "example": "c1f2e3d4-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
+          },
+          "store": {
+            "type": "string",
+            "description": "The store to sign in to, by the id `GET /api/config/clerk/stores`\nlists.",
+            "example": "audible"
+          },
+          "app": {
+            "type": "boolean",
+            "description": "Whether the caller is the desktop app, which `bookclerk://` links\nopen: the last page then has a link back to it.",
+            "example": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "ClerkStoreSignInPage": {
+        "type": "object",
+        "description": "`POST /api/config/clerk/stores/sign-in` answer.",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "The page to open in the system browser. It works once, within two\nminutes.",
+            "example": "https://books.example.com/api/portal/sign-in/3f9a1c7e5b2d4a6f8e0c1b3d5f7a9c2e"
+          }
+        }
+      },
+      "ClerkStores": {
+        "type": "object",
+        "description": "The stores a clerk may connect accounts of, and the accounts its card's\nperson has there.",
+        "required": [
+          "may_connect",
+          "stores",
+          "accounts"
+        ],
+        "properties": {
+          "may_connect": {
+            "type": "boolean",
+            "description": "Whether the library's administrator lets the person connect accounts.",
+            "example": true
+          },
+          "stores": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ClerkStore"
+            },
+            "description": "The stores, at most [`MAX_CLERK_STORES`]."
+          },
+          "accounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ClerkStoreAccount"
+            },
+            "description": "The person's accounts, at most [`MAX_CLERK_STORE_ACCOUNTS`]."
           }
         }
       },
@@ -93730,7 +95095,7 @@
         "type": "apiKey",
         "in": "header",
         "name": "Authorization",
-        "description": "A library card (`POST /api/clerk/v1/token`), as `Authorization: Bookclerk-Clerk <token>`. Accepted only on routes any library session may use, over TLS except on loopback. A patron link's token (scope `person:sync`) is accepted only on the clerk socket and `POST /api/clerk/v1/sign-out`."
+        "description": "A library card (`POST /api/clerk/v1/token`), as `Authorization: Bookclerk-Clerk <token>`. Accepted only on routes any library session may use and on `/api/clerk/v1`, over TLS except on loopback. A patron link's token (scope `person:sync`) is accepted only on the clerk socket and `POST /api/clerk/v1/sign-out`."
       },
       "copyToken": {
         "type": "apiKey",
@@ -93858,7 +95223,7 @@
     },
     {
       "name": "Clerk sign-in",
-      "description": "A clerk's sign-in as a person: redeem an approved code for a session token."
+      "description": "A clerk's sign-in as a person: redeem an approved code for a session token, and connect the person's store accounts with it."
     },
     {
       "name": "Node protocol",
