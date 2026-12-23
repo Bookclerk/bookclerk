@@ -3,7 +3,7 @@
 //! new titles and keeps those wishes current.
 //!
 //! A follow is the caller's own, keyed by their Discover subject. Each
-//! change publishes `follow_changed`, which refreshes the follower's
+//! change publishes a follow event, which refreshes the follower's
 //! Discover. A catalog fill that listed something, and every follow
 //! change, queue one `follow_check` for the library: it reads every
 //! follow, finds the titles the library first knew since that follow's

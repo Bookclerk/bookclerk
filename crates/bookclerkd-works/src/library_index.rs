@@ -11,8 +11,8 @@
 //!   id, so the catalog collapses them into one subscriber and each event
 //!   is handled once in the library. An edition event refreshes the
 //!   edition's work, a holding event the work of its listing, and
-//!   `book_acquired` the work of its edition, and
-//!   `edition_acquire_changed` the work of its edition.
+//!   an acquire event (`book_acquired`, `book_queued` and the rest) the
+//!   work of its edition.
 //! - **Rebuild job.** When the library has no finished build of
 //!   [`bookclerk_library::LIBRARY_INDEX_LAYOUT`] (a new library, a database
 //!   copied to another backend, a new layout), the heartbeat queues one
@@ -28,7 +28,9 @@ use tracing::Instrument as _;
 
 use bookclerk_library::{
     DomainEventRecord, EnqueueJobSpec, EventCatalogSubscription, EventDeliveryRecord, JobKind,
-    JobPayload, JobTrigger, LibraryStore,
+    JobPayload, JobTrigger, LibraryStore, BOOK_ACQUIRED, BOOK_ACQUIRE_FAILED, BOOK_ACQUIRE_RESET,
+    BOOK_DOWNLOAD_STARTED, BOOK_QUEUED, HOLDING_ACCESS_ENDED, HOLDING_ACCESS_RESTORED,
+    HOLDING_ADDED, HOLDING_REMOVED,
 };
 use chrono::Utc;
 use serde::Deserialize;
@@ -48,14 +50,18 @@ pub const LIBRARY_INDEX_CONSUMER_ID: &str = "host:library-index";
 /// Every one is a host event type
 /// ([`bookclerk_plugin_manifest::HOST_EVENT_TYPES`]), which no plugin may
 /// produce, so the payloads come from the host.
-pub const INDEX_EVENT_TYPES: [&str; 7] = [
+pub const INDEX_EVENT_TYPES: [&str; 11] = [
     "edition_linked",
-    "edition_acquire_changed",
     "edition_updated",
-    "holding_added",
-    "holding_removed",
-    "holding_access_changed",
-    "book_acquired",
+    BOOK_QUEUED,
+    BOOK_DOWNLOAD_STARTED,
+    BOOK_ACQUIRED,
+    BOOK_ACQUIRE_FAILED,
+    BOOK_ACQUIRE_RESET,
+    HOLDING_ADDED,
+    HOLDING_REMOVED,
+    HOLDING_ACCESS_ENDED,
+    HOLDING_ACCESS_RESTORED,
 ];
 
 /// Redeliveries before a delivery is dead-lettered. A failed refresh is a
@@ -115,10 +121,10 @@ pub async fn upsert_catalog_row(library: &LibraryStore, node_id: &str) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Change {
     /// An edition's metadata, links or acquire state (`edition_linked`,
-    /// `edition_updated`, `edition_acquire_changed`, `book_acquired`).
+    /// `edition_updated`, and the acquire events).
     Edition(String),
     /// One listing's holders (`holding_added`, `holding_removed`,
-    /// `holding_access_changed`).
+    /// `holding_access_ended`, `holding_access_restored`).
     Listing(String),
 }
 
@@ -147,12 +153,16 @@ struct HoldingPayload {
 fn parse_change(event: &DomainEventRecord) -> Result<Change, String> {
     let bad = |err: serde_json::Error| format!("bad {} payload: {err}", event.event_type);
     match event.event_type.as_str() {
-        "edition_linked" | "edition_updated" | "edition_acquire_changed" | "book_acquired" => {
-            serde_json::from_str::<EditionPayload>(&event.payload)
-                .map(|p| Change::Edition(p.edition_id))
-                .map_err(bad)
-        }
-        "holding_added" | "holding_removed" | "holding_access_changed" => {
+        "edition_linked"
+        | "edition_updated"
+        | BOOK_ACQUIRED
+        | BOOK_QUEUED
+        | BOOK_DOWNLOAD_STARTED
+        | BOOK_ACQUIRE_FAILED
+        | BOOK_ACQUIRE_RESET => serde_json::from_str::<EditionPayload>(&event.payload)
+            .map(|p| Change::Edition(p.edition_id))
+            .map_err(bad),
+        HOLDING_ADDED | HOLDING_REMOVED | HOLDING_ACCESS_ENDED | HOLDING_ACCESS_RESTORED => {
             serde_json::from_str::<HoldingPayload>(&event.payload)
                 .map(|p| Change::Listing(p.listing_id))
                 .map_err(bad)
@@ -510,14 +520,22 @@ mod tests {
         for kind in [
             "edition_linked",
             "edition_updated",
-            "edition_acquire_changed",
+            BOOK_QUEUED,
+            BOOK_DOWNLOAD_STARTED,
+            BOOK_ACQUIRE_FAILED,
+            BOOK_ACQUIRE_RESET,
         ] {
             assert_eq!(
                 parse_change(&event(kind, r#"{"editionId":"ed"}"#)),
                 Ok(Change::Edition("ed".into()))
             );
         }
-        for kind in ["holding_added", "holding_removed", "holding_access_changed"] {
+        for kind in [
+            HOLDING_ADDED,
+            HOLDING_REMOVED,
+            HOLDING_ACCESS_ENDED,
+            HOLDING_ACCESS_RESTORED,
+        ] {
             assert_eq!(
                 parse_change(&event(kind, r#"{"listingId":"l","holder":"x"}"#)),
                 Ok(Change::Listing("l".into()))
@@ -531,7 +549,7 @@ mod tests {
             Ok(Change::Edition("ed".into()))
         );
         assert!(parse_change(&event("edition_linked", "{}")).is_err());
-        assert!(parse_change(&event("wishlist_changed", "{}")).is_err());
+        assert!(parse_change(&event("wishlist_added", "{}")).is_err());
     }
 
     #[test]

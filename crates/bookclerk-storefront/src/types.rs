@@ -128,6 +128,9 @@ pub struct SignInHttpResponse {
     pub headers: Vec<(String, String)>,
     /// Response body.
     pub body: Vec<u8>,
+    /// True when the browser has nothing left to do: the host then serves
+    /// its own finish page in place of `headers` and `body`.
+    pub finished: bool,
 }
 
 /// Progress events for interactive OAuth login (portal / CLI).
