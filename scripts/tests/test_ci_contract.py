@@ -1400,11 +1400,14 @@ class DependabotAutoMergeTest(unittest.TestCase):
         uses = [s["uses"].split("@")[0] for s in self.job["steps"] if "uses" in s]
         self.assertEqual(uses, ["actions/create-github-app-token"])
 
-    def test_approval_and_auto_merge_name_the_commit(self) -> None:
+    def test_a_bundle_commit_does_not_stop_arming(self) -> None:
+        # The notifier bundle's push skips this job, so the run for
+        # Dependabot's own push must arm the PR even when the head has moved.
         step = self.job["steps"][-1]
         self.assertEqual(step["if"], "steps.hold.outputs.held != 'true'")
         self.assertIn('commit_id="$HEAD_SHA"', step["run"])
-        self.assertIn('--match-head-commit "$HEAD_SHA"', step["run"])
+        self.assertIn("--auto --squash", step["run"])
+        self.assertNotIn("--match-head-commit", step["run"])
 
 
 class DependabotNotifierBundleTest(unittest.TestCase):

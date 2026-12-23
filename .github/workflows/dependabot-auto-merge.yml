@@ -80,9 +80,10 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          # Both name the commit this run is for, so a newer push is left to
-          # its own run.
+          # The approval names the commit this run is for. Auto-merge doesn't:
+          # it stays on across later pushes, and dependabot-notifier-bundle.yml
+          # may have pushed its commit already, whose run skips this job.
           gh api --silent "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews" \
             -f event=APPROVE -f commit_id="$HEAD_SHA"
           gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
-            --auto --squash --match-head-commit "$HEAD_SHA"
+            --auto --squash
