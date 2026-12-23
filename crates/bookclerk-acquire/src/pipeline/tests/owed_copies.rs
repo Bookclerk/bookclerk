@@ -357,9 +357,17 @@ async fn a_language_that_fails_is_retried_alone() {
         outcomes.sort();
         outcomes
     };
-    let result = store_copies(&shelf.store, &copies, &req, &work_dir, fetch(), None)
-        .await
-        .unwrap();
+    let result = store_copies(
+        &shelf.store,
+        &copies,
+        &req,
+        &work_dir,
+        fetch(),
+        None,
+        AudioFrom::Store,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         summary(&result),
         [(Some("en".into()), false), (Some("es".into()), true)]
@@ -373,9 +381,17 @@ async fn a_language_that_fails_is_retried_alone() {
         owed: vec![CopyLabel::new(Some(copies[0].copy.clone()), Some("en"))],
         settled: vec!["es".into()],
     }]);
-    let result = store_copies(&shelf.store, &copies, &req, &work_dir, fetch(), None)
-        .await
-        .unwrap();
+    let result = store_copies(
+        &shelf.store,
+        &copies,
+        &req,
+        &work_dir,
+        fetch(),
+        None,
+        AudioFrom::Store,
+    )
+    .await
+    .unwrap();
     assert_eq!(summary(&result), [(Some("en".into()), true)]);
     assert!(english.is_file());
     assert_eq!(std::fs::read(&spanish).unwrap(), b"kept");
@@ -389,9 +405,17 @@ async fn a_language_that_fails_is_retried_alone() {
         owed: vec![french.clone()],
         settled: vec!["en".into(), "es".into()],
     }]);
-    let result = store_copies(&shelf.store, &copies, &req, &work_dir, fetch(), None)
-        .await
-        .unwrap();
+    let result = store_copies(
+        &shelf.store,
+        &copies,
+        &req,
+        &work_dir,
+        fetch(),
+        None,
+        AudioFrom::Store,
+    )
+    .await
+    .unwrap();
     assert!(result.storage_key.is_empty());
     assert!(result.copies.is_empty(), "{result:?}");
     // Nor is a delivery in one language written beside the languages kept.
@@ -399,9 +423,17 @@ async fn a_language_that_fails_is_retried_alone() {
     let one = work_dir.join("one.m4b");
     real_m4b(&one);
     single.m4b_path = Some(one);
-    let result = store_copies(&shelf.store, &copies, &req, &work_dir, single, None)
-        .await
-        .unwrap();
+    let result = store_copies(
+        &shelf.store,
+        &copies,
+        &req,
+        &work_dir,
+        single,
+        None,
+        AudioFrom::Store,
+    )
+    .await
+    .unwrap();
     assert!(result.copies.is_empty(), "{result:?}");
 
     // One whose streams cannot be read fails the language that waits.
@@ -409,11 +441,17 @@ async fn a_language_that_fails_is_retried_alone() {
     let broken = work_dir.join("broken.m4b");
     std::fs::write(&broken, b"not audio").unwrap();
     unread.m4b_path = Some(broken);
-    assert!(
-        store_copies(&shelf.store, &copies, &req, &work_dir, unread, None)
-            .await
-            .is_err()
-    );
+    assert!(store_copies(
+        &shelf.store,
+        &copies,
+        &req,
+        &work_dir,
+        unread,
+        None,
+        AudioFrom::Store
+    )
+    .await
+    .is_err());
     for file in [&english, &spanish] {
         assert_eq!(std::fs::read(file).unwrap(), b"kept");
     }
@@ -642,7 +680,7 @@ async fn an_acquire_stopped_after_a_copy_keeps_it() {
     let mut req = edition_req(shelf.tmp.path(), "job".into(), "B00STOP", "user-1");
     req.options = destinations.primary_destination().options.clone();
     let full = AcquireError::Other(anyhow::anyhow!("the scratch folder is full"));
-    let mut progress = CopiesProgress::default();
+    let mut progress = CopiesProgress::of(AudioFrom::Store);
     assert!(
         !progress.keeps_what_is_stored(&req, &full),
         "nothing stored"

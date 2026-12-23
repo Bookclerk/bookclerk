@@ -1012,6 +1012,7 @@ fn local_files(keys: &[&str]) -> Vec<OfferedFile> {
                 content_type: None,
                 probe: None,
                 track: number,
+                chapters: Vec::new(),
             }
         })
         .collect()
@@ -1066,6 +1067,7 @@ async fn take_offer(store: &LibraryStore, upload_id: &str, keys: &[&str]) {
                 key,
                 &owner,
                 FileRole::for_key(key, keys.first().copied()),
+                None,
                 None,
                 None,
                 &writer,

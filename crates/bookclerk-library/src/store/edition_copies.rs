@@ -1300,6 +1300,7 @@ mod tests {
                         FileRole::Audio,
                         label.copy(),
                         language,
+                        None,
                         &writer,
                     )
                     .await

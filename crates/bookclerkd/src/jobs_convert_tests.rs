@@ -148,6 +148,7 @@ async fn a_convert_job_adds_the_copy_and_then_matches_it() {
             FileRole::Audio,
             Some(&OutputCopy::parse("m4b:original").unwrap()),
             None,
+            None,
             &writer,
         )
         .await

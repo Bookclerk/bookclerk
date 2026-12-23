@@ -107,6 +107,23 @@ pub trait LibraryCopy: Send + Sync {
         None
     }
 
+    /// True when the copy is taken even though it lists no catalog record
+    /// and an output keeps one (`save_metadata_json`): the store cannot
+    /// send it, or whoever offers the copy already weighed that. `false`
+    /// unless an implementation says so, which leaves such a title to its
+    /// store.
+    fn stands_without_record(&self) -> bool {
+        false
+    }
+
+    /// The chapters the copy's store listed for its audio, as (title,
+    /// start in milliseconds on the whole copy's timeline), when its holder
+    /// sends them beside the files. Used only for audio that embeds no
+    /// chapters of its own. None unless an implementation says so.
+    fn store_chapters(&self) -> &[(String, u64)] {
+        &[]
+    }
+
     /// Downloads file `index` to `dest`, which must end up holding exactly
     /// the file's listed size. `dest` is a path nothing else writes to, so
     /// an implementation may resume what it already holds.
@@ -386,6 +403,14 @@ pub(crate) fn is_catalog_record(name: &str) -> bool {
             .is_some_and(|suffix| suffix.eq_ignore_ascii_case(METADATA_SUFFIX))
 }
 
+/// True when `files` list a catalog record an acquire can take: an empty
+/// one is none.
+pub(crate) fn lists_catalog_record(files: &[LibraryCopyFile]) -> bool {
+    files.iter().any(|file| {
+        file.size > 0 && file.role == FileRole::Sidecar && is_catalog_record(&file.name)
+    })
+}
+
 /// The audio files of a copy in playing order, with what each is taken
 /// as; `None` when the copy cannot be taken (see [`plan_files`]).
 fn plan_audio(files: &[LibraryCopyFile]) -> Option<Vec<TakenFile>> {
@@ -547,6 +572,8 @@ pub(crate) struct LibraryFetch {
 ///
 /// One audio file keeps the chapters the confined tag reader finds in it;
 /// parts keep the running time it finds in each, as a store's parts do.
+/// Audio without chapters takes the ones its holder says its store listed
+/// ([`LibraryCopy::store_chapters`]).
 /// The companion PDF and the catalog record are downloaded as they are:
 /// they are the files the store gives for the edition, and they are
 /// stored, never opened.
@@ -650,6 +677,11 @@ pub(crate) async fn fetch_library_copy(
     if !part_chapters.is_empty() {
         fetch.chapters = chapters_across_parts(&part_chapters);
     }
+    // Audio kept as its store sent it may embed no chapters, though the
+    // store listed them: its holder says them then.
+    if fetch.chapters.is_empty() {
+        fetch.chapters = copy.store_chapters().to_vec();
+    }
     // Parts in several encodings are not one encoding the output can be
     // said to decode.
     let codec = codecs
@@ -749,6 +781,10 @@ pub(crate) mod tests {
         pub refuses_taken: bool,
         /// What the library says its probe found: `(bitrate, lossless)`.
         pub claims: (Option<u32>, bool),
+        /// The chapters the library says its store listed.
+        pub chapters: Vec<(String, u64)>,
+        /// True when the copy is taken without a catalog record.
+        pub alone: bool,
     }
 
     impl MemoryCopy {
@@ -771,6 +807,8 @@ pub(crate) mod tests {
                 failing: None,
                 refuses_taken: false,
                 claims: (None, false),
+                chapters: Vec::new(),
+                alone: false,
             }
         }
     }
@@ -807,6 +845,14 @@ pub(crate) mod tests {
 
         fn files(&self) -> &[LibraryCopyFile] {
             &self.listed
+        }
+
+        fn stands_without_record(&self) -> bool {
+            self.alone
+        }
+
+        fn store_chapters(&self) -> &[(String, u64)] {
+            &self.chapters
         }
 
         async fn fetch_file(&self, index: usize, dest: &Path) -> Result<(), LibraryCopyError> {
@@ -1150,6 +1196,47 @@ pub(crate) mod tests {
                 "{name}"
             );
         }
+    }
+
+    /// Audio without chapters of its own takes the ones its library says
+    /// the store listed; audio with chapters keeps its own.
+    #[tokio::test]
+    async fn audio_without_chapters_takes_the_ones_its_store_listed() {
+        let media = MediaPool::in_process();
+        let tmp = tempfile::tempdir().unwrap();
+        // The same MP3 with its chapter frames renamed to ones no reader
+        // knows.
+        let mut bare = tagged_mp3();
+        for frame in [b"CHAP", b"CTOC"] {
+            while let Some(at) = bare.windows(4).position(|w| w == frame) {
+                bare[at] = b'X';
+            }
+        }
+        let listed = vec![("From the store".to_string(), 0)];
+        for (name, bytes, says, takes) in [
+            ("bare", bare.clone(), listed.clone(), true),
+            ("bare-unlisted", bare, Vec::new(), false),
+            ("own", tagged_mp3(), listed.clone(), false),
+        ] {
+            let mut copy =
+                MemoryCopy::new(Some("libro"), vec![("Book.mp3", FileRole::Audio, bytes)]);
+            copy.chapters = says;
+            let fetch = fetch_library_copy(&copy, &tmp.path().join(name), None, &media, PDF)
+                .await
+                .unwrap()
+                .fetch;
+            assert_eq!(fetch.chapters == listed, takes, "{name}");
+            assert_eq!(fetch.chapters.is_empty(), name == "bare-unlisted", "{name}");
+        }
+    }
+
+    #[test]
+    fn an_empty_or_other_sidecar_is_no_catalog_record() {
+        let of = |name: &str, role, size| lists_catalog_record(&[listed(name, role, size)]);
+        assert!(of("Book.metadata.json", FileRole::Sidecar, 2));
+        assert!(!of("Book.metadata.json", FileRole::Sidecar, 0));
+        assert!(!of("Book.clips.json", FileRole::Sidecar, 2));
+        assert!(!of("Book.metadata.json", FileRole::Audio, 2));
     }
 
     #[tokio::test]

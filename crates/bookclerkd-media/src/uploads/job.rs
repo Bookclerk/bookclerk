@@ -25,7 +25,7 @@ use bookclerk_control_plane::{
 };
 use bookclerk_library::{
     call_number, copy_source_id, AcquireStatus, AcquireWriter, AudioStream, FileOwner, FileProbe,
-    JobPayload, JobTrigger, LibraryStore, RecordedFile,
+    FileRole, JobPayload, JobTrigger, LibraryStore, PlayingPosition, RecordedFile,
 };
 use bookclerk_resolve::{Entitlement, Holder, HoldingDraft, LinkReason, Listing};
 use bookclerk_storage::{ByteRange, ObjectMeta};
@@ -581,7 +581,7 @@ impl Run<'_> {
         let writer = AcquireWriter::for_run();
         for destination in destinations {
             let files = self.plan_files(group, &read, destination, &context);
-            for file in &files {
+            for (index, file) in files.iter().enumerate() {
                 let owner = FileOwner::Edition(edition_id.clone());
                 let recorded = self
                     .library
@@ -592,6 +592,17 @@ impl Run<'_> {
                         file.role,
                         None,
                         None,
+                        // The plan lists the audio first, in playing order.
+                        match file.role {
+                            FileRole::Audio | FileRole::Part | FileRole::Chapter => {
+                                PlayingPosition::from_index(index)
+                            }
+                            FileRole::Pdf
+                            | FileRole::Cover
+                            | FileRole::Sidecar
+                            | FileRole::Transcript
+                            | FileRole::Epub => None,
+                        },
                         &writer,
                     )
                     .await?;

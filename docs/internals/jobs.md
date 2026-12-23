@@ -876,8 +876,8 @@ holds across plugin instances and every node of the cluster.
   joined library then replaced, and a missing companion PDF fetched for a
   title whose audio was already stored (`AcquireResult::store_fetches`). A
   library copy from another store that replaced the download and then
-  failed packaging sends the acquire back to the store, and that second
-  download is a second row. A
+  failed packaging adds no row: the acquire kept that download and stores
+  it, since the pace is checked only before an acquire starts. A
   copy matched in storage or taken straight from a joined library is not
   counted, nor is a title no destination takes or one the
   store refused with `rateLimited`. A title a Host downloaded for a

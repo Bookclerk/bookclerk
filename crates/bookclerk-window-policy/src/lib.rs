@@ -24,10 +24,14 @@
 //!   own account on a library the branch joined).
 //! - [`sign_in_ttl`]: how long that sign-in stays open, from the start
 //!   route's answer.
+//! - [`media_controls`]: which requests from the Linux session bus to the
+//!   window's media controls reach the player.
 
 use std::time::Duration;
 
 use http::{header, HeaderMap, HeaderName, HeaderValue, Method};
+
+pub mod media_controls;
 
 /// The `Host` every embedded request is routed under.
 pub const EMBEDDED_HOST: &str = "localhost";

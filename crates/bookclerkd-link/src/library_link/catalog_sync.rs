@@ -1100,9 +1100,13 @@ impl<S: BranchShelf> CatalogSync<S> {
                 content_type: file.content_type,
                 probe,
                 track: file.track,
+                chapters: Vec::new(),
             });
             keys.push(file.key);
         }
+        super::offered_chapters::ListedChapters::read(&self.library, edition_id)
+            .await?
+            .put_on(&mut files);
         let reference = title.reference();
         if let Some(problem) = bookclerk_node_proto::catalog_offer_problem(&reference, &files) {
             anyhow::bail!("the title's copy cannot be offered: {problem}");

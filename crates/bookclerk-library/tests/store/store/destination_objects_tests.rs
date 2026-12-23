@@ -332,6 +332,7 @@ async fn a_lost_copy_leaves_the_editions_other_copy_alone() {
                     crate::FileRole::Audio,
                     label.copy(),
                     None,
+                    None,
                     &writer,
                 )
                 .await
