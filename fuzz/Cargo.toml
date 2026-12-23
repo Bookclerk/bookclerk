@@ -71,6 +71,8 @@ bookclerk-plugin-database-sqlite = { path = "../crates/bookclerk-plugins/platfor
 bookclerk-storefront = { path = "../crates/bookclerk-storefront" }
 # window_policy drives the desktop window's custom-scheme policy.
 bookclerk-window-policy = { path = "../crates/bookclerk-window-policy" }
+# tray_menu drives the Linux tray's answers to menu requests from D-Bus.
+bookclerk-tray = { path = "../crates/bookclerk-tray" }
 # title_meta_fill checks title-meta queries and the store lookups they plan.
 bookclerk-discover = { path = "../crates/bookclerk-discover" }
 http = "1"
@@ -928,6 +930,13 @@ bench = false
 [[bin]]
 name = "plan_authz"
 path = "fuzz_targets/plan_authz.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tray_menu"
+path = "fuzz_targets/tray_menu.rs"
 test = false
 doc = false
 bench = false

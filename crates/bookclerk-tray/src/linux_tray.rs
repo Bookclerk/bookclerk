@@ -4,7 +4,8 @@ use std::sync::mpsc;
 
 use crate::client::SharedTrayConfig;
 use crate::icon;
-use crate::sni::{self, TrayAction};
+use crate::menu::TrayAction;
+use crate::sni;
 
 /// StatusNotifierItem tray that opens the UI, triggers a scan, and copies a sign-in link.
 pub struct BookclerkTray {
@@ -51,13 +52,15 @@ impl BookclerkTray {
             sni::register(&conn, &name).await?;
             anyhow::Ok(conn)
         })?;
-        runtime.spawn(async move {
+        let entered = runtime.enter();
+        bookclerk_config::task::spawn_service(sni::WATCH_SERVICE, async move {
             if let Err(err) = sni::follow_watcher(&conn, &name).await {
                 tracing::debug!(%err, "the tray does not follow panel restarts");
                 // Keep serving the icon the panel has.
                 std::future::pending::<()>().await;
             }
         });
+        drop(entered);
         for action in clicks {
             if action == TrayAction::Hide {
                 break;

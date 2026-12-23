@@ -7,6 +7,7 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use bookclerk_config::task::{fail_pass, pass_span, spawn_service};
 use mpris_server::zbus::{self, fdo};
 use mpris_server::{
     LoopStatus, Metadata, PlaybackRate, PlaybackStatus, PlayerInterface, Property, RootInterface,
@@ -15,11 +16,15 @@ use mpris_server::{
 use tauri::AppHandle;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
+use tracing::Instrument as _;
 
 use super::{Button, Direction, NowPlaying, Playback, DISPLAY_NAME};
 
 /// The end of the bus name: `org.mpris.MediaPlayer2.bookclerk`.
 const BUS_NAME: &str = "bookclerk";
+
+/// Name of the service that owns the MPRIS server, on its spans.
+const SERVICE: &str = "desktop.media_controls";
 
 /// The id of whatever is loaded. The page plays one edition at a time, on
 /// one timeline, so there is only ever one track.
@@ -54,7 +59,8 @@ impl Controls {
         on_button: impl Fn(Button) + Send + Sync + 'static,
     ) -> Option<Self> {
         let (updates, queue) = mpsc::unbounded_channel();
-        runtime.spawn(async move {
+        let _entered = runtime.enter();
+        spawn_service(SERVICE, async move {
             match Server::new(BUS_NAME, Player::new(on_button)).await {
                 Ok(server) => serve(&server, queue).await,
                 Err(err) => tracing::info!(error = %err, "no system media controls"),
@@ -82,10 +88,15 @@ impl Controls {
 /// Applies updates until the controls are dropped.
 async fn serve(server: &Server<Player>, mut updates: mpsc::UnboundedReceiver<Update>) {
     while let Some(update) = updates.recv().await {
-        let changed = server.imp().apply(update);
-        if let Err(err) = server.properties_changed([changed]).await {
-            tracing::debug!(error = %err, "media controls refused an update");
+        async {
+            let changed = server.imp().apply(update);
+            if let Err(err) = server.properties_changed([changed]).await {
+                fail_pass();
+                tracing::debug!(error = %err, "media controls refused an update");
+            }
         }
+        .instrument(pass_span(SERVICE))
+        .await;
     }
 }
 

@@ -18,6 +18,8 @@ mod icon;
 #[cfg(target_os = "linux")]
 mod linux_tray;
 #[cfg(target_os = "linux")]
+pub mod menu;
+#[cfg(target_os = "linux")]
 mod sni;
 
 #[cfg(any(windows, target_os = "macos"))]

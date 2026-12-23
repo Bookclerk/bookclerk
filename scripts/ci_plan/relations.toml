@@ -352,6 +352,11 @@ paths = [
 package = "bookclerk-window-policy"
 paths = ["fuzz/corpus/window_policy/**", "fuzz/oracles/window_policy.rs"]
 
+# The Linux tray's menu oracle, shared the same way.
+[[test_input]]
+package = "bookclerk-tray"
+paths = ["fuzz/corpus/tray_menu/**", "fuzz/oracles/tray_menu.rs"]
+
 # The title-meta query and fill-plan oracle, the See all request oracle and
 # the embedded-text oracle, shared the same way with the bookclerk-discover
 # replay test.

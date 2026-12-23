@@ -261,7 +261,7 @@ async fn the_panel_reads_chosen_properties() {
     let pair = connect(true).await;
     let menu = pair.menu().await;
     let found: Vec<(i32, HashMap<String, OwnedVariant>)> = menu
-        .call("GetGroupProperties", &(vec![5, 9], vec!["icon-name"]))
+        .call("GetGroupProperties", &(vec![5, 9, 5], vec!["icon-name"]))
         .await
         .unwrap();
     assert_eq!(found.len(), 1);

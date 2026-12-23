@@ -19,6 +19,7 @@ bookclerk-tls.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The StatusNotifierItem and its menu are served over zbus directly.
+bookclerk-config.workspace = true
 futures.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 zbus = { version = "6", default-features = false, features = ["proxy", "service", "tokio"] }

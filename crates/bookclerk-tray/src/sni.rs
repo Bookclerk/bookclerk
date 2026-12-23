@@ -5,7 +5,8 @@
 //! - `org.kde.StatusNotifierItem` ([`Item`]) is the icon, its tooltip and
 //!   what a left click does.
 //! - `com.canonical.dbusmenu` ([`Menu`]) is the menu, which the panel draws
-//!   itself from the layout served here.
+//!   itself from the layout served here. [`crate::menu`] works out the
+//!   answers.
 //! - `org.kde.StatusNotifierWatcher` belongs to the panel. The tray
 //!   registers with it ([`register`]), and again whenever a new panel takes
 //!   the name ([`follow_watcher`]).
@@ -17,10 +18,14 @@
 use std::collections::HashMap;
 use std::sync::mpsc::Sender;
 
+use bookclerk_config::task::{fail_pass, pass_span};
 use futures::StreamExt as _;
 use serde::Serialize;
+use tracing::Instrument as _;
 use zbus::fdo;
 use zbus::{ObjectPath, OwnedVariant, Str, Type, Variant};
+
+use crate::menu::{self, NoEntry, TrayAction};
 
 /// Object path of the item, where every panel looks for it.
 const ITEM_PATH: &str = "/StatusNotifierItem";
@@ -28,73 +33,10 @@ const ITEM_PATH: &str = "/StatusNotifierItem";
 const MENU_PATH: &str = "/MenuBar";
 /// Bus name of the panel's watcher.
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
-/// The menu's root, the parent of every entry.
-const ROOT_ID: i32 = 0;
+/// Name of the service that runs [`follow_watcher`], on its spans.
+pub const WATCH_SERVICE: &str = "tray.panel_watch";
 /// Revision of the menu's layout; it never changes.
 const LAYOUT_REVISION: u32 = 1;
-
-/// What a click in the tray asks for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TrayAction {
-    /// Open the web UI in the browser.
-    Open,
-    /// Start a library scan.
-    Scan,
-    /// Copy a one-time sign-in link.
-    CopySignInLink,
-    /// Take the tray icon away; the daemon keeps running.
-    Hide,
-}
-
-/// One line of the menu.
-enum Entry {
-    /// A line that does something when clicked.
-    Button {
-        /// The text shown.
-        label: &'static str,
-        /// Icon theme name shown beside the text, or empty for none.
-        icon_name: &'static str,
-        /// What a click asks for.
-        action: TrayAction,
-    },
-    /// A line between groups.
-    Separator,
-}
-
-/// The menu, top to bottom. An entry's id is its index plus one.
-const MENU: &[Entry] = &[
-    Entry::Button {
-        label: "Open Bookclerk",
-        icon_name: "",
-        action: TrayAction::Open,
-    },
-    Entry::Button {
-        label: "Scan library",
-        icon_name: "",
-        action: TrayAction::Scan,
-    },
-    Entry::Button {
-        label: "Copy sign-in link",
-        icon_name: "",
-        action: TrayAction::CopySignInLink,
-    },
-    Entry::Separator,
-    Entry::Button {
-        label: "Hide tray",
-        icon_name: "window-close",
-        action: TrayAction::Hide,
-    },
-];
-
-/// The menu's entries with their ids.
-fn entries() -> impl Iterator<Item = (i32, &'static Entry)> {
-    (ROOT_ID + 1..).zip(MENU)
-}
-
-/// The entry with `id`, or `None` for the root and unknown ids.
-fn entry(id: i32) -> Option<&'static Entry> {
-    entries().find(|(at, _)| *at == id).map(|(_, entry)| entry)
-}
 
 /// An icon as the interface carries it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -266,64 +208,33 @@ impl Item {
     }
 }
 
-/// An entry's properties by name. One left out has its default value.
+/// An entry's properties as the interface carries them.
 type Properties = HashMap<&'static str, OwnedVariant>;
 
-/// The properties of the entry `id` that `wanted` names, or all of them
-/// when it is empty. `None` when there is no such entry.
-fn properties(id: i32, wanted: &[String]) -> Option<Properties> {
-    let text = |value: &'static str| OwnedVariant::from(Str::from_static(value));
-    let mut all: Properties = if id == ROOT_ID {
-        HashMap::from([("children-display", text("submenu"))])
-    } else {
-        match entry(id)? {
-            Entry::Button {
-                label, icon_name, ..
-            } => {
-                let mut all = HashMap::from([("label", text(label))]);
-                if !icon_name.is_empty() {
-                    all.insert("icon-name", text(icon_name));
-                }
-                all
-            }
-            Entry::Separator => HashMap::from([("type", text("separator"))]),
-        }
-    };
-    if !wanted.is_empty() {
-        all.retain(|name, _| wanted.iter().any(|want| want == name));
-    }
-    Some(all)
-}
-
-/// A node of the menu's layout: its id, its properties and its children,
-/// which are nodes themselves.
+/// A node of the menu's layout as the interface carries it: its id, its
+/// properties and its children, which are nodes themselves.
 type Node = (i32, Properties, Vec<Variant<'static>>);
 
-/// The layout below `parent`, with its children unless `depth` is zero.
-/// `None` when there is no such entry.
-fn layout(parent: i32, depth: i32, wanted: &[String]) -> Option<Node> {
-    let own = properties(parent, wanted)?;
-    let children = if parent == ROOT_ID && depth != 0 {
-        entries()
-            .filter_map(|(id, _)| Some((id, properties(id, wanted)?)))
-            .map(|(id, all)| Variant::from((id, all, Vec::<Variant<'static>>::new())))
-            .collect()
-    } else {
-        Vec::new()
-    };
-    Some((parent, own, children))
+/// `all` as the interface carries it.
+fn carried(all: menu::Properties) -> Properties {
+    all.into_iter()
+        .map(|(name, value)| (name, Str::from_static(value).into()))
+        .collect()
+}
+
+/// `node` and everything below it as the interface carries it.
+fn carried_node(node: menu::Node) -> Node {
+    let children = node
+        .children
+        .into_iter()
+        .map(|child| Variant::from(carried_node(child)))
+        .collect();
+    (node.id, carried(node.properties), children)
 }
 
 /// The error for an id that names no entry.
-fn no_entry() -> fdo::Error {
+fn no_entry(_: NoEntry) -> fdo::Error {
     fdo::Error::InvalidArgs("no such menu entry".into())
-}
-
-/// The ids in `ids` that name nothing in the menu.
-fn unknown(ids: impl IntoIterator<Item = i32>) -> Vec<i32> {
-    ids.into_iter()
-        .filter(|id| *id != ROOT_ID && entry(*id).is_none())
-        .collect()
 }
 
 /// The `com.canonical.dbusmenu` object.
@@ -333,21 +244,16 @@ struct Menu {
 }
 
 impl Menu {
-    /// Handles one event on an entry; only a click does anything.
+    /// Queues what one event on an entry asks for.
     ///
     /// # Errors
     ///
     /// When `id` names nothing in the menu.
-    fn on_event(&self, id: i32, event: &str) -> fdo::Result<()> {
-        match entry(id) {
-            Some(Entry::Button { action, .. }) if event == "clicked" => {
-                queue(&self.actions, *action);
-                Ok(())
-            }
-            Some(Entry::Button { .. } | Entry::Separator) => Ok(()),
-            None if id == ROOT_ID => Ok(()),
-            None => Err(no_entry()),
+    fn on_event(&self, id: i32, event: &str) -> Result<(), NoEntry> {
+        if let Some(action) = menu::event(id, event)? {
+            queue(&self.actions, action);
         }
+        Ok(())
     }
 }
 
@@ -364,27 +270,21 @@ impl Menu {
         recursion_depth: i32,
         property_names: Vec<String>,
     ) -> fdo::Result<(u32, Node)> {
-        layout(parent_id, recursion_depth, &property_names)
-            .map(|node| (LAYOUT_REVISION, node))
-            .ok_or_else(no_entry)
+        menu::layout(parent_id, recursion_depth, &property_names)
+            .map(|node| (LAYOUT_REVISION, carried_node(node)))
+            .map_err(no_entry)
     }
 
     /// The properties of several entries; all of them when `ids` is empty.
-    /// Unknown ids are left out.
+    /// Unknown ids are left out and repeated ones answered once.
     fn get_group_properties(
         &self,
         ids: Vec<i32>,
         property_names: Vec<String>,
     ) -> Vec<(i32, Properties)> {
-        let ids = if ids.is_empty() {
-            std::iter::once(ROOT_ID)
-                .chain(entries().map(|(id, _)| id))
-                .collect()
-        } else {
-            ids
-        };
-        ids.into_iter()
-            .filter_map(|id| Some((id, properties(id, &property_names)?)))
+        menu::group_properties(&ids, &property_names)
+            .into_iter()
+            .map(|(id, all)| (id, carried(all)))
             .collect()
     }
 
@@ -395,10 +295,9 @@ impl Menu {
     /// When there is no such entry, or it leaves the property at its
     /// default.
     fn get_property(&self, id: i32, name: &str) -> fdo::Result<OwnedVariant> {
-        properties(id, &[])
-            .ok_or_else(no_entry)?
-            .remove(name)
-            .ok_or_else(|| fdo::Error::InvalidArgs("no such property".into()))
+        menu::property(id, name)
+            .map(|value| Str::from_static(value).into())
+            .ok_or_else(|| fdo::Error::InvalidArgs("no such menu entry or property".into()))
     }
 
     /// Something happened to an entry, such as a click.
@@ -413,7 +312,7 @@ impl Menu {
         _data: Variant<'_>,
         _timestamp: u32,
     ) -> fdo::Result<()> {
-        self.on_event(id, event_id)
+        self.on_event(id, event_id).map_err(no_entry)
     }
 
     /// Several events at once.
@@ -433,7 +332,7 @@ impl Menu {
             }
         }
         if missing.len() == events.len() {
-            return Err(no_entry());
+            return Err(no_entry(NoEntry));
         }
         Ok(missing)
     }
@@ -448,10 +347,10 @@ impl Menu {
     ///
     /// When `id` names nothing in the menu.
     fn about_to_show(&self, id: i32) -> fdo::Result<bool> {
-        if unknown([id]).is_empty() {
+        if menu::unknown([id]).is_empty() {
             Ok(false)
         } else {
-            Err(no_entry())
+            Err(no_entry(NoEntry))
         }
     }
 
@@ -462,7 +361,7 @@ impl Menu {
     /// The ids whose layout changed (never any) and the ids that name
     /// nothing in the menu.
     fn about_to_show_group(&self, ids: Vec<i32>) -> (Vec<i32>, Vec<i32>) {
-        (Vec::new(), unknown(ids))
+        (Vec::new(), menu::unknown(ids))
     }
 
     /// The interface's version.
@@ -571,9 +470,14 @@ pub async fn follow_watcher(conn: &zbus::Connection, name: &str) -> zbus::Result
     while let Some(change) = changes.next().await {
         let has_owner = change.args().is_ok_and(|args| args.new_owner.is_some());
         if has_owner {
-            if let Err(err) = register(conn, name).await {
-                tracing::debug!(%err, "the new panel did not take the tray icon");
+            async {
+                if let Err(err) = register(conn, name).await {
+                    fail_pass();
+                    tracing::debug!(%err, "the new panel did not take the tray icon");
+                }
             }
+            .instrument(pass_span(WATCH_SERVICE))
+            .await;
         }
     }
     Ok(())
