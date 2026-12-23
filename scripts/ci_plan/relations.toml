@@ -76,6 +76,12 @@ paths = [
 package = "bookclerkd"
 paths = ["examples/plugins-echo-native-rust/plugin.toml"]
 
+# The bucket binding's tests hold the host's bucket and the Rust SDK
+# testkit's to the cases the TypeScript and Python testkits check too.
+[[test_input]]
+package = "bookclerk-plugin-host"
+paths = ["crates/bookclerk-plugin-abi/fixtures/bucket/cases.json"]
+
 # `cli_reference_is_current` compares the generated CLI reference with the
 # clap definitions.
 [[test_input]]

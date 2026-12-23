@@ -1,0 +1,312 @@
+{
+  "about": "Cases every bucket answers alike: the host's `[[buckets]]` binding and the testkit fakes of the Rust, TypeScript and Python SDKs. Keys and prefixes are text, or {\"repeat\", \"times\"}. The steps run in order on one bucket; `cursor: true` passes the cursor of the last page listed.",
+  "keys": {
+    "accepted": [
+      "a",
+      "logs/2026/12/08/part-0001.parquet",
+      "...",
+      "a/.hidden",
+      "with space",
+      "\u00fcn\u00ef/c\u00f3de",
+      "percent%2F..",
+      {
+        "repeat": "k/",
+        "times": 511,
+        "then": "kk"
+      }
+    ],
+    "refused": [
+      "",
+      "/a",
+      "a/",
+      "a//b",
+      ".",
+      "..",
+      "./a",
+      "a/./b",
+      "../a",
+      "a/..",
+      "a\\b",
+      "a\u0000b",
+      "a\nb",
+      "a\u007fb",
+      "a\u0085b",
+      {
+        "repeat": "k",
+        "times": 1025
+      },
+      {
+        "repeat": "\u00e9",
+        "times": 513
+      }
+    ]
+  },
+  "listPrefixes": {
+    "accepted": [
+      "",
+      "logs/",
+      "logs/20",
+      "a/b/c",
+      "...",
+      "a/.h",
+      {
+        "repeat": "k/",
+        "times": 512
+      }
+    ],
+    "refused": [
+      "/",
+      "/a",
+      "a//",
+      "a//b",
+      "../a",
+      "./",
+      "a/..",
+      "a/.",
+      ".",
+      "..",
+      "a\\",
+      "a\r",
+      "a\u009fb",
+      {
+        "repeat": "k",
+        "times": 1025
+      }
+    ]
+  },
+  "steps": [
+    {
+      "op": "head",
+      "key": "logs/a",
+      "missing": true
+    },
+    {
+      "op": "get",
+      "key": "logs/a",
+      "error": "not_found"
+    },
+    {
+      "op": "delete",
+      "key": "logs/a"
+    },
+    {
+      "op": "list",
+      "keys": [],
+      "more": false
+    },
+    {
+      "op": "put",
+      "key": "logs/a",
+      "body": "columns",
+      "contentType": "text/plain",
+      "contentLength": 7
+    },
+    {
+      "op": "head",
+      "key": "logs/a",
+      "size": 7,
+      "contentType": "text/plain"
+    },
+    {
+      "op": "get",
+      "key": "logs/a",
+      "size": 7,
+      "contentType": "text/plain",
+      "body": "columns"
+    },
+    {
+      "op": "get",
+      "key": "logs/a",
+      "range": {
+        "offset": 2,
+        "length": 3
+      },
+      "size": 7,
+      "body": "lum"
+    },
+    {
+      "op": "get",
+      "key": "logs/a",
+      "range": {
+        "offset": 4
+      },
+      "size": 7,
+      "body": "mns"
+    },
+    {
+      "op": "get",
+      "key": "logs/a",
+      "range": {
+        "offset": 0,
+        "length": 7
+      },
+      "size": 7,
+      "body": "columns"
+    },
+    {
+      "op": "get",
+      "key": "logs/a",
+      "range": {
+        "offset": 7
+      },
+      "size": 7,
+      "body": ""
+    },
+    {
+      "op": "get",
+      "key": "logs/a",
+      "range": {
+        "offset": 0,
+        "length": 0
+      },
+      "error": "invalid_params"
+    },
+    {
+      "op": "get",
+      "key": "logs/a",
+      "range": {
+        "offset": 5,
+        "length": 3
+      },
+      "error": "invalid_params"
+    },
+    {
+      "op": "get",
+      "key": "logs/a",
+      "range": {
+        "offset": 8
+      },
+      "error": "invalid_params"
+    },
+    {
+      "op": "get",
+      "key": "logs/none",
+      "range": {
+        "offset": 8
+      },
+      "error": "not_found"
+    },
+    {
+      "op": "put",
+      "key": "logs/a",
+      "body": "new",
+      "contentLength": 4,
+      "error": "invalid_params"
+    },
+    {
+      "op": "put",
+      "key": "logs/a",
+      "body": "new",
+      "contentLength": 2,
+      "error": "invalid_params"
+    },
+    {
+      "op": "get",
+      "key": "logs/a",
+      "size": 7,
+      "body": "columns"
+    },
+    {
+      "op": "put",
+      "key": "logs/a",
+      "body": "new"
+    },
+    {
+      "op": "get",
+      "key": "logs/a",
+      "size": 3,
+      "body": "new"
+    },
+    {
+      "op": "put",
+      "key": "empty",
+      "body": ""
+    },
+    {
+      "op": "get",
+      "key": "empty",
+      "size": 0,
+      "body": ""
+    },
+    {
+      "op": "put",
+      "key": "logs/b",
+      "body": "b"
+    },
+    {
+      "op": "put",
+      "key": "logs-1",
+      "body": "dash"
+    },
+    {
+      "op": "put",
+      "key": "logs/\u00e9",
+      "body": "e"
+    },
+    {
+      "op": "put",
+      "key": "Z",
+      "body": "z"
+    },
+    {
+      "op": "list",
+      "keys": ["Z", "empty", "logs-1", "logs/a", "logs/b", "logs/\u00e9"],
+      "more": false
+    },
+    {
+      "op": "list",
+      "prefix": "logs",
+      "keys": ["logs-1", "logs/a", "logs/b", "logs/\u00e9"],
+      "more": false
+    },
+    {
+      "op": "list",
+      "prefix": "logs/",
+      "limit": 3,
+      "keys": ["logs/a", "logs/b", "logs/\u00e9"],
+      "more": false
+    },
+    {
+      "op": "list",
+      "prefix": "logs/",
+      "limit": 2,
+      "keys": ["logs/a", "logs/b"],
+      "more": true
+    },
+    {
+      "op": "list",
+      "prefix": "logs/",
+      "limit": 2,
+      "cursor": true,
+      "keys": ["logs/\u00e9"],
+      "more": false
+    },
+    {
+      "op": "list",
+      "limit": 1,
+      "keys": ["Z"],
+      "more": true
+    },
+    {
+      "op": "delete",
+      "key": "Z"
+    },
+    {
+      "op": "list",
+      "limit": 1,
+      "cursor": true,
+      "error": "invalid_cursor"
+    },
+    {
+      "op": "head",
+      "key": "Z",
+      "missing": true
+    },
+    {
+      "op": "list",
+      "prefix": "none/",
+      "keys": [],
+      "more": false
+    }
+  ]
+}

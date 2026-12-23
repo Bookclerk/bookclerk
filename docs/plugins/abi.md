@@ -487,6 +487,40 @@ The rules:
   is `PUT /bucket/put?key=…` streamed in. Python guests get the same
   surface as `Bucket` (`head`, `list`, `get`, `put`, `delete`).
 
+### Testing with buckets
+
+Each SDK has an in-memory bucket for a plugin's own tests, and a helper
+that makes one for every `[[buckets]]` row of a `plugin.toml`:
+
+| SDK | One bucket | From a manifest |
+| --- | --- | --- |
+| TypeScript (`@bookclerk/plugin-sdk/testkit`) | `createTestBucket()` | `createTestBuckets(toml)` |
+| Python (`bookclerk_plugin_sdk.testkit`) | `TestBucket()` | `create_test_buckets(toml)` |
+| Rust (`bookclerk_plugin_sdk::testkit`) | `TestBucket::new()` | `test_buckets(toml)` |
+
+The fakes and the host's own binding are tested against one list of cases,
+so a plugin meets the same answers in both:
+
+- a key or list prefix that breaks the rules above is `invalid_params`;
+- a `put` that stages, carries a SHA-256 or is conditional is
+  `unsupported`, where the SDK's `put` can ask for one at all;
+- a byte range that is empty or ends past the object, and a body that is
+  not its declared length, are `invalid_params`;
+- `get` of a missing key is `not_found`, `head` of one is null, and
+  `delete` of one succeeds;
+- a list cursor is opaque, and is `invalid_cursor` once the last key of its
+  page is deleted. A local-disk destination answers that too, so a plugin
+  that deletes while it lists starts the listing over.
+
+A failure of the destination itself, such as `unavailable`, never happens
+on its own in a fake: queue one with `failNext` (`fail_next`).
+
+> [!NOTE]
+> A fake accepts both `a` and `a/b` as keys. A local-disk destination can't
+> hold both, because `a` would be a file and a folder at once. Its listing
+> also names the `<key>.bookclerk-meta.json` file it keeps beside an object,
+> which a fake and an object store never list.
+
 ## Metrics datasets
 
 `[[metrics.datasets]]` lets a plugin write its own metrics, shaped like

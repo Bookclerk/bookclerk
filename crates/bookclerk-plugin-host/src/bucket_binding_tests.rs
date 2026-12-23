@@ -1,16 +1,18 @@
 //! Tests for the `[[buckets]]` host binding over a local storage backend.
 
 use std::collections::BTreeMap;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use bookclerk_plugin_abi::bucket::BucketPrefix;
 use bookclerk_plugin_abi::{
-    ByteRange, Destination, ListOptions, PluginErrorCode, WriteOptions, MAX_LIST_PAGE,
+    ByteRange, CopyResult, Destination, ListOptions, ListPage, ObjectMetadata, PluginError,
+    PluginErrorCode, PutResult, ReadResult, WriteOptions, MAX_LIST_PAGE,
 };
 use bookclerk_plugin_manifest::PluginManifest;
 use bookclerk_storage::{LocalFsBackend, StorageBackend};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncRead, AsyncReadExt};
 
 use super::{bucket_cycle, BucketBackends, BucketDestination, BucketInstance, HostBuckets};
 use crate::consent::{bucket_grant, BucketTarget, PluginGrant, PluginGrantStore};
@@ -585,4 +587,238 @@ fn two_instances_of_one_plugin_can_form_a_bucket_cycle() {
         ),
         Some(vec!["a1".into(), "a2".into()])
     );
+}
+
+/// Text of a shared case: written out, or `repeat` said `times` over and
+/// then `then`.
+fn case_text(value: &serde_json::Value) -> String {
+    match value.as_str() {
+        Some(text) => text.to_string(),
+        None => {
+            let times = usize::try_from(value["times"].as_u64().expect("times")).expect("fits");
+            let then = value["then"].as_str().unwrap_or_default();
+            value["repeat"].as_str().expect("repeat").repeat(times) + then
+        }
+    }
+}
+
+/// The wire spelling of an error code, as the shared cases name it.
+fn code_name(code: PluginErrorCode) -> String {
+    let value = serde_json::to_value(code).expect("code");
+    value.as_str().expect("text").to_string()
+}
+
+/// Runs the cases the SDK testkits' bucket fakes share on `bucket`, which
+/// starts empty.
+async fn run_shared_cases(name: &str, bucket: &dyn Destination) {
+    let cases: serde_json::Value = serde_json::from_str(include_str!(
+        "../../bookclerk-plugin-abi/fixtures/bucket/cases.json"
+    ))
+    .expect("cases");
+    let rows = |group: &str, kind: &str| -> Vec<String> {
+        let rows = cases[group][kind].as_array().expect("rows");
+        rows.iter().map(case_text).collect()
+    };
+    for key in rows("keys", "accepted") {
+        assert!(bucket.head(&key).await.is_ok(), "{name}: {key:?}");
+    }
+    for key in rows("keys", "refused") {
+        let put = bucket.put(&key, body(b"x"), WriteOptions::default()).await;
+        for err in [
+            bucket.head(&key).await.err(),
+            bucket.get(&key, None).await.err(),
+            bucket.delete(&key).await.err(),
+            put.err(),
+        ] {
+            let code = err.map(|err| err.code);
+            assert_eq!(
+                code,
+                Some(PluginErrorCode::InvalidParams),
+                "{name}: {key:?}"
+            );
+        }
+    }
+    let listing = |prefix: String| ListOptions {
+        prefix,
+        ..ListOptions::default()
+    };
+    for prefix in rows("listPrefixes", "accepted") {
+        let page = bucket.list(listing(prefix.clone())).await;
+        assert!(page.is_ok(), "{name}: {prefix:?}");
+    }
+    for prefix in rows("listPrefixes", "refused") {
+        let code = bucket.list(listing(prefix.clone())).await.err();
+        let code = code.map(|err| err.code);
+        assert_eq!(
+            code,
+            Some(PluginErrorCode::InvalidParams),
+            "{name}: {prefix:?}"
+        );
+    }
+
+    let mut cursor = None;
+    for (index, step) in cases["steps"].as_array().expect("steps").iter().enumerate() {
+        let at = format!("{name}: step {index} {step}");
+        let key = step["key"].as_str().unwrap_or_default();
+        let content_type = step["contentType"].as_str();
+        let failed = match step["op"].as_str().expect("op") {
+            "head" => match bucket.head(key).await {
+                Ok(None) => {
+                    assert_eq!(step["missing"], true, "{at}");
+                    None
+                }
+                Ok(Some(meta)) => {
+                    assert_eq!(
+                        (meta.key.as_str(), Some(meta.size)),
+                        (key, step["size"].as_u64()),
+                        "{at}"
+                    );
+                    assert_eq!(meta.content_type.as_deref(), content_type, "{at}");
+                    assert!(meta.etag.is_some() && meta.modified_at_ms.is_some(), "{at}");
+                    None
+                }
+                Err(err) => Some(err),
+            },
+            "get" => {
+                let range = step.get("range").map(|range| ByteRange {
+                    offset: range["offset"].as_u64().expect("offset"),
+                    length: range["length"].as_u64(),
+                });
+                match bucket.get(key, range).await {
+                    Ok(mut read) => {
+                        let mut text = String::new();
+                        read.body.read_to_string(&mut text).await.expect("body");
+                        assert_eq!(Some(text.as_str()), step["body"].as_str(), "{at}");
+                        assert_eq!(Some(read.meta.size), step["size"].as_u64(), "{at}");
+                        if content_type.is_some() {
+                            assert_eq!(read.meta.content_type.as_deref(), content_type, "{at}");
+                        }
+                        None
+                    }
+                    Err(err) => Some(err),
+                }
+            }
+            "put" => {
+                let bytes = step["body"].as_str().expect("body").as_bytes().to_vec();
+                let size = bytes.len();
+                let options = WriteOptions {
+                    content_type: content_type.map(str::to_string),
+                    content_length: step["contentLength"].as_u64(),
+                    ..WriteOptions::default()
+                };
+                match bucket
+                    .put(key, Box::pin(std::io::Cursor::new(bytes)), options)
+                    .await
+                {
+                    Ok(put) => {
+                        assert_eq!(put.key, key, "{at}");
+                        assert_eq!(usize::try_from(put.bytes_written), Ok(size), "{at}");
+                        None
+                    }
+                    Err(err) => Some(err),
+                }
+            }
+            "delete" => bucket.delete(key).await.err(),
+            "list" => {
+                let options = ListOptions {
+                    prefix: step["prefix"].as_str().unwrap_or_default().to_string(),
+                    limit: u32::try_from(step["limit"].as_u64().unwrap_or(0)).expect("limit"),
+                    cursor: cursor.take().filter(|_| step["cursor"] == true),
+                    ..ListOptions::default()
+                };
+                match bucket.list(options).await {
+                    Ok(page) => {
+                        let keys: Vec<&str> = page.objects.iter().map(|o| o.key.as_str()).collect();
+                        assert_eq!(serde_json::json!(keys), step["keys"], "{at}");
+                        assert_eq!(page.next_cursor.is_some(), step["more"] == true, "{at}");
+                        cursor = page.next_cursor;
+                        None
+                    }
+                    Err(err) => Some(err),
+                }
+            }
+            other => panic!("unknown op {other}"),
+        };
+        let failed = failed.map(|err| code_name(err.code));
+        assert_eq!(failed.as_deref(), step["error"].as_str(), "{at}");
+    }
+}
+
+/// A bucket on the local backend without the metadata files that backend
+/// writes beside objects. The binding still lists them (issue #2056), and an
+/// object store has none.
+struct WithoutSidecars(BucketDestination);
+
+#[async_trait(?Send)]
+impl Destination for WithoutSidecars {
+    async fn head(&self, key: &str) -> Result<Option<ObjectMetadata>, PluginError> {
+        self.0.head(key).await
+    }
+
+    /// Reads one object at a time, so a page still fills up to its limit and
+    /// its cursor stands on the last object kept.
+    async fn list(&self, options: ListOptions) -> Result<ListPage, PluginError> {
+        let limit = match options.limit {
+            0 => MAX_LIST_PAGE,
+            limit => limit.min(MAX_LIST_PAGE),
+        };
+        let limit = usize::try_from(limit).expect("limit");
+        let mut kept = ListPage::default();
+        let mut last = None;
+        let mut cursor = options.cursor.clone();
+        loop {
+            let one = ListOptions {
+                limit: 1,
+                cursor: cursor.take(),
+                ..options.clone()
+            };
+            let page = self.0.list(one).await?;
+            cursor = page.next_cursor;
+            for object in page.objects {
+                if object.key.ends_with(".bookclerk-meta.json") {
+                    continue;
+                }
+                if kept.objects.len() == limit {
+                    kept.next_cursor = last;
+                    return Ok(kept);
+                }
+                kept.objects.push(object);
+                last.clone_from(&cursor);
+            }
+            if cursor.is_none() {
+                return Ok(kept);
+            }
+        }
+    }
+
+    async fn get(&self, key: &str, range: Option<ByteRange>) -> Result<ReadResult, PluginError> {
+        self.0.get(key, range).await
+    }
+
+    async fn put(
+        &self,
+        key: &str,
+        body: Pin<Box<dyn AsyncRead + Send>>,
+        options: WriteOptions,
+    ) -> Result<PutResult, PluginError> {
+        self.0.put(key, body, options).await
+    }
+
+    async fn copy(&self, from: &str, to: &str) -> Result<CopyResult, PluginError> {
+        self.0.copy(from, to).await
+    }
+
+    async fn delete(&self, key: &str) -> Result<(), PluginError> {
+        self.0.delete(key).await
+    }
+}
+
+/// The testkit's bucket is held to the answers the host's binding gives, so
+/// a plugin tested against the fake meets no surprise on a host. The
+/// TypeScript and Python testkits run the same cases.
+#[tokio::test]
+async fn the_sdk_testkit_bucket_answers_as_the_host_does() {
+    let (_dir, _backend, host) = bucket("plugins/store");
+    run_shared_cases("host", &WithoutSidecars(host)).await;
+    run_shared_cases("testkit", &bookclerk_plugin_sdk::testkit::TestBucket::new()).await;
 }
