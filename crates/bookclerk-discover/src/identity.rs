@@ -884,6 +884,7 @@ pub fn merge_recommendation(into: &mut Recommendation, mut from: Recommendation)
         into.starter_genre = from.starter_genre.clone();
     }
     into.off_taste &= from.off_taste;
+    into.passed_over &= from.passed_over;
     if into.length_minutes.is_none() {
         into.length_minutes = from.length_minutes;
     }

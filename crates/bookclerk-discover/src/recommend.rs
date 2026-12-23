@@ -121,12 +121,17 @@ pub struct Recommendation {
     pub taste_axis: Option<usize>,
     /// Whether only a genre the stores were browsed by brought the card
     /// here, and the subject's taste, measured by meaning, holds nothing
-    /// like it; or the card is a dramatisation and the subject passes
-    /// those over. Such a card stays off the "Popular in" and
+    /// like it. Such a card stays off the "Popular in" and
     /// "Picked for you on" shelves; a store's own list still shows it.
     /// Kept only while a feed is built, not stored or served.
     #[serde(skip)]
     pub off_taste: bool,
+    /// Whether the card is a dramatisation and the subject passes those
+    /// over. It then stays off every shelf an [`Self::off_taste`] card
+    /// stays off, and off the "Because you like" genre shelves.
+    /// Kept only while a feed is built, not stored or served.
+    #[serde(skip)]
+    pub passed_over: bool,
     /// How close the card is by meaning to each of the subject's wished
     /// works the ranking was given: `(work id, cosine)`, in the order of
     /// those wishes, for the wishes whose work and the card's text both
@@ -894,7 +899,8 @@ pub(crate) async fn rank_candidates(
         }
         // A dramatisation counts as much as the taste takes to them, but
         // for one of a series held dramatised, or of a series or person
-        // the subject follows.
+        // the subject follows. Only the latter is on the general shelves
+        // of someone who passes dramatisations over.
         let weighed = c.is_dramatised
             && !categories
                 .iter()
@@ -904,8 +910,10 @@ pub(crate) async fn rank_candidates(
         } else {
             1.0
         };
-        let off_taste = (settled && off_taste(&c, &categories, share))
-            || (weighed && profile.dramatisations.avoided());
+        let off_taste = settled && off_taste(&c, &categories, share);
+        let passed_over = c.is_dramatised
+            && profile.dramatisations.avoided()
+            && !categories.iter().any(|kind| kind == "follows");
         if c.starter_genre.is_some() {
             push_shelf_category(&mut categories, "starter_genre");
         }
@@ -915,6 +923,7 @@ pub(crate) async fn rank_candidates(
         rec.taste_points = similar.map_or(0.0, |similar| similar.score) * f64::from(liking);
         rec.taste_axis = similar.and_then(|similar| similar.axis);
         rec.off_taste = off_taste;
+        rec.passed_over = passed_over;
         rec.wish_fits = similarity.wish_fits_of(text);
         for (_, fit) in &mut rec.wish_fits {
             *fit *= liking;
@@ -1104,12 +1113,17 @@ impl TasteProfile {
 
     /// Whether a dramatisation of a book of `series` would go on with it:
     /// not when more of the held books of the series are narrations than
-    /// dramatisations. Someone who listens to a series as narrated does
-    /// not finish it with a dramatised volume.
+    /// dramatisations, and for a taste that passes dramatisations over not
+    /// when any is a narration. Someone who listens to a series as narrated
+    /// does not finish it with a dramatised volume.
     fn goes_on_dramatised(&self, series: &str) -> bool {
         self.series_affinity
             .get(&series.trim().to_lowercase())
-            .is_none_or(|affinity| affinity.dramatised_count >= affinity.narrated_count)
+            .is_none_or(|affinity| {
+                affinity.narrated_count == 0
+                    || (affinity.dramatised_count >= affinity.narrated_count
+                        && !self.dramatisations.avoided())
+            })
     }
 
     /// Whether the taste's axes hold enough works to say what the taste
@@ -2170,6 +2184,7 @@ fn fold_other_recording(owner: &mut Recommendation, other: Recommendation) {
     owner.wish_count = owner.wish_count.max(other.wish_count);
     // One recording that belongs on the shelves is enough for the work.
     owner.off_taste &= other.off_taste;
+    owner.passed_over &= other.passed_over;
     absorb_signals(
         owner,
         other.score,
@@ -3566,15 +3581,30 @@ mod tests {
         assert!(!finishes(&recs["drama"]), "{:?}", recs["drama"]);
         assert!(finishes(&recs["drama-series"]));
         assert!(recs["plain-drama"].score < recs["plain"].score);
-        assert!(recs["plain-drama"].off_taste && recs["drama"].off_taste);
-        for id in ["narrated", "plain", "drama-series", "followed-drama"] {
-            assert!(!recs[id].off_taste, "{id}");
+        for id in ["plain-drama", "drama", "drama-series"] {
+            assert!(recs[id].passed_over, "{id}");
         }
+        for id in ["narrated", "plain", "followed-drama"] {
+            assert!(!recs[id].passed_over, "{id}");
+        }
+
+        // A series held in both kinds goes on dramatised only for a taste
+        // that takes to dramatisations.
+        let both = |narrations: usize| {
+            let mut library: Vec<TasteTitle> =
+                (0..narrations).map(|at| held(at, "Other", false)).collect();
+            library.push(held(41, "Impact", true));
+            library.push(held(42, "Impact", true));
+            library.push(held(43, "Impact", false));
+            library
+        };
+        assert!(!finishes(&rank(both(40)).await["drama-series"]));
+        assert!(finishes(&rank(both(1)).await["drama-series"]));
 
         // Too few books to tell: the series rule alone holds.
         let recs = rank(vec![held(1, "Murderbot", false)]).await;
         assert!(!finishes(&recs["drama"]));
-        assert!(!recs["plain-drama"].off_taste);
+        assert!(!recs["plain-drama"].passed_over);
         assert!((recs["plain-drama"].score - recs["plain"].score).abs() < 1e-9);
     }
 

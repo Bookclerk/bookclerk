@@ -2067,7 +2067,8 @@ Candidates are **unowned** storefront hits (plus open wishlist items), scored by
    Patient* brought *Panda Panic*.
    A [dramatisation](#dramatisations) gets no series points, and no place
    on **Finish these series**, when more of the held books of the series
-   are narrations than dramatisations.
+   are narrations than dramatisations, or when any is a narration and
+   the taste passes dramatisations over.
 3. Liked **authors and narrators**. A candidate gets points for the
    strongest of its liked authors only, rising with that author's weight
    and saturating at 3 (narrators at 2): `most × (1 − e^(−weight / 3))`
@@ -2123,10 +2124,11 @@ with one dramatisation added, so a small library hardly moves it.
 | --- | --- |
 | 10% or more | None: it ranks like any other edition. |
 | Under 10% | Its score, and its points on the similar and wish shelves, are multiplied by a weight that falls evenly from 1 to 0.25 at none. |
-| 5% or less | It is also **off taste**: on no "Popular in" or store shelf nor among the Top picks. |
+| 5% or less | The taste passes dramatisations over: it is also on no "Because you like", "Popular in" or store shelf, nor among the Top picks (`passed_over` in `recommend.rs`). |
 
-A dramatisation that goes on with a series held mostly dramatised, or one
-from a series or person the subject follows, keeps its full score.
+A dramatisation that goes on with a series held dramatised keeps its full
+score, so **Finish these series** still shows it. One from a series or
+person the subject follows keeps its score and its place on every shelf.
 
 ### Languages, ownership and shelves
 
@@ -2184,8 +2186,8 @@ or store shelf nor among the Top picks, and only a store feed that lists it show
 whose fit is not known yet is never off taste, and neither is any title
 while the taste's interests hold fewer than five works, since the starter
 genres are there to widen such a taste. A
-[dramatisation](#dramatisations) is off taste for someone who passes those
-over. The store shelves hold every other
+[dramatisation](#dramatisations) is kept off these shelves too for someone
+who passes those over. The store shelves hold every other
 title that is not wished, each under the
 store where it costs the person least (member price on stores they have an
 account with, list price elsewhere, its own store when no price is known
