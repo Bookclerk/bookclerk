@@ -2930,6 +2930,11 @@ pub struct CatalogCapabilities {
     /// (`docs/adr/store-personal-state.md`). The default is whole stars.
     #[serde(default)]
     pub rating_scale: RatingScale,
+    /// True when `listWantedTitles` answers: the store keeps a list of titles
+    /// the account holder wants to read. The host asks only stores that
+    /// declare it.
+    #[serde(default)]
+    pub wanted_titles: bool,
 }
 
 /// The scale a store rates titles on.
@@ -3626,6 +3631,14 @@ pub struct ScanBook {
     /// and acquires it only while access is `available` or unspecified.
     #[serde(default)]
     pub access: HoldingAccess,
+    /// The store's cover image of the title, an absolute `https` URL, when
+    /// known. The host keeps it on the listing and downloads it through a media
+    /// downloader only when a page shows it; a client never sees the URL. Send
+    /// an address that stays the same between scans: one that changes every
+    /// time makes the title read as changed on every delta scan.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_url: Option<String>,
 }
 
 /// One page of an account's scan pass, the result of `ContentSource.scan`.
@@ -6828,6 +6841,79 @@ pub struct ReadPersonalStateResult {
     pub refreshed_credentials: Option<Vec<u8>>,
 }
 
+/// Params of `ContentSource.listWantedTitles`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListWantedTitlesParams {
+    /// Account whose holder's list is read; always one of the plugin's
+    /// connected accounts.
+    #[serde(default)]
+    pub account_id: String,
+    /// Host-loaded credential blob for `accountId`.
+    #[serde(default)]
+    pub credential: AccountCredential,
+    /// Opaque position from the previous reply's `nextCursor`; empty on the
+    /// first page. At most `maxScanCursorBytes`.
+    #[serde(default)]
+    pub cursor: String,
+}
+
+/// One title the account holder wants to read, with what the host needs to
+/// find it in the library or to wish for it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WantedTitle {
+    /// The store's own reference for the title (for example its book id), the
+    /// same on every read and unique in the list. At most
+    /// `maxPersonalStoreRefBytes`.
+    #[serde(default)]
+    pub store_ref: String,
+    /// The title's name, never blank; at most `maxWantedTitleBytes`.
+    #[serde(default)]
+    pub title: String,
+    /// The authors' names, first author first; at most `maxWantedTitleAuthors`
+    /// of `maxWantedTitleAuthorBytes` each.
+    #[serde(default)]
+    pub authors: Vec<String>,
+    /// Identifiers of the work itself and of its audiobook editions, the best
+    /// first; at most `maxPersonalTitleIdentifiers`. A wish names the first
+    /// ISBN and the first ASIN.
+    #[serde(default)]
+    pub identifiers: Vec<Identifier>,
+    /// Identifiers of the work's other editions (print, ebook), used only to
+    /// find the work in the library; at most `maxPersonalTitleIdentifiers`.
+    #[serde(default)]
+    pub other_identifiers: Vec<Identifier>,
+    /// An `https` URL of the cover, when known; at most `maxWantedTitleBytes`.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_url: Option<String>,
+}
+
+/// Success payload of `ContentSource.listWantedTitles`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WantedTitles {
+    /// The page's titles, at most `maxWantedTitles`. Leave out a title that is
+    /// no longer wanted; the whole list, over all pages, is what the account
+    /// holder wants now.
+    #[serde(default)]
+    pub titles: Vec<WantedTitle>,
+    /// Opaque cursor for the next page; empty on the last page. At most
+    /// `maxScanCursorBytes`.
+    #[serde(default)]
+    pub next_cursor: String,
+    /// New credentials when the guest refreshed the sign-in during the call;
+    /// empty otherwise. At most `maxRefreshedCredentialBytes`.
+    /// `None` when absent (wire zero value).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::json_bytes::opt_b64"
+    )]
+    pub refreshed_credentials: Option<Vec<u8>>,
+}
+
 /// One title's change in `ContentSource.writePersonalState`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -7079,6 +7165,7 @@ pub fn write_catalog_capabilities(
     write_personal_fields(b.reborrow().init_personal_writes(), &v.personal_writes)?;
     b.set_personal_match(v.personal_match.into());
     write_rating_scale(b.reborrow().init_rating_scale(), &v.rating_scale)?;
+    b.set_wanted_titles(v.wanted_titles);
     Ok(())
 }
 
@@ -7104,6 +7191,7 @@ pub fn read_catalog_capabilities(
         personal_writes: read_personal_fields(r.get_personal_writes()?)?,
         personal_match: r.get_personal_match()?.into(),
         rating_scale: read_rating_scale(r.get_rating_scale()?)?,
+        wanted_titles: r.get_wanted_titles(),
     })
 }
 
@@ -8406,6 +8494,9 @@ pub fn write_scan_book(
     }
     b.set_entitlement(v.entitlement.into());
     b.set_access(v.access.into());
+    if let Some(value) = &v.cover_url {
+        b.set_cover_url(value);
+    }
     Ok(())
 }
 
@@ -8455,6 +8546,7 @@ pub fn read_scan_book(r: plugin_capnp::scan_book::Reader<'_>) -> capnp::Result<S
         description: opt_text(r.get_description()?)?,
         entitlement: r.get_entitlement()?.into(),
         access: r.get_access()?.into(),
+        cover_url: opt_text(r.get_cover_url()?)?,
     })
 }
 
@@ -15953,6 +16045,173 @@ pub fn read_read_personal_state_reply(
     }
 }
 
+/// Encode a [`ListWantedTitlesParams`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_list_wanted_titles_params(
+    mut b: plugin_capnp::list_wanted_titles_params::Builder<'_>,
+    v: &ListWantedTitlesParams,
+) -> capnp::Result<()> {
+    b.set_account_id(&v.account_id);
+    write_account_credential(b.reborrow().init_credential(), &v.credential)?;
+    b.set_cursor(&v.cursor);
+    Ok(())
+}
+
+/// Decode a [`ListWantedTitlesParams`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_list_wanted_titles_params(
+    r: plugin_capnp::list_wanted_titles_params::Reader<'_>,
+) -> capnp::Result<ListWantedTitlesParams> {
+    Ok(ListWantedTitlesParams {
+        account_id: r.get_account_id()?.to_string()?,
+        credential: read_account_credential(r.get_credential()?)?,
+        cursor: r.get_cursor()?.to_string()?,
+    })
+}
+
+/// Encode a [`WantedTitle`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_wanted_title(
+    mut b: plugin_capnp::wanted_title::Builder<'_>,
+    v: &WantedTitle,
+) -> capnp::Result<()> {
+    b.set_store_ref(&v.store_ref);
+    b.set_title(&v.title);
+    {
+        let mut items = b.reborrow().init_authors(list_len(v.authors.len())?);
+        for (i, item) in v.authors.iter().enumerate() {
+            items.set(list_len(i)?, item);
+        }
+    }
+    {
+        let mut items = b
+            .reborrow()
+            .init_identifiers(list_len(v.identifiers.len())?);
+        for (i, item) in v.identifiers.iter().enumerate() {
+            write_identifier(items.reborrow().get(list_len(i)?), item)?;
+        }
+    }
+    {
+        let mut items = b
+            .reborrow()
+            .init_other_identifiers(list_len(v.other_identifiers.len())?);
+        for (i, item) in v.other_identifiers.iter().enumerate() {
+            write_identifier(items.reborrow().get(list_len(i)?), item)?;
+        }
+    }
+    if let Some(value) = &v.cover_url {
+        b.set_cover_url(value);
+    }
+    Ok(())
+}
+
+/// Decode a [`WantedTitle`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_wanted_title(r: plugin_capnp::wanted_title::Reader<'_>) -> capnp::Result<WantedTitle> {
+    Ok(WantedTitle {
+        store_ref: r.get_store_ref()?.to_string()?,
+        title: r.get_title()?.to_string()?,
+        authors: read_text_list(r.get_authors()?)?,
+        identifiers: r
+            .get_identifiers()?
+            .iter()
+            .map(|item| read_identifier(item))
+            .collect::<capnp::Result<Vec<_>>>()?,
+        other_identifiers: r
+            .get_other_identifiers()?
+            .iter()
+            .map(|item| read_identifier(item))
+            .collect::<capnp::Result<Vec<_>>>()?,
+        cover_url: opt_text(r.get_cover_url()?)?,
+    })
+}
+
+/// Encode a [`WantedTitles`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_wanted_titles(
+    mut b: plugin_capnp::wanted_titles::Builder<'_>,
+    v: &WantedTitles,
+) -> capnp::Result<()> {
+    {
+        let mut items = b.reborrow().init_titles(list_len(v.titles.len())?);
+        for (i, item) in v.titles.iter().enumerate() {
+            write_wanted_title(items.reborrow().get(list_len(i)?), item)?;
+        }
+    }
+    b.set_next_cursor(&v.next_cursor);
+    if let Some(value) = &v.refreshed_credentials {
+        b.set_refreshed_credentials(value);
+    }
+    Ok(())
+}
+
+/// Decode a [`WantedTitles`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_wanted_titles(
+    r: plugin_capnp::wanted_titles::Reader<'_>,
+) -> capnp::Result<WantedTitles> {
+    Ok(WantedTitles {
+        titles: r
+            .get_titles()?
+            .iter()
+            .map(|item| read_wanted_title(item))
+            .collect::<capnp::Result<Vec<_>>>()?,
+        next_cursor: r.get_next_cursor()?.to_string()?,
+        refreshed_credentials: opt_data(r.get_refreshed_credentials()?),
+    })
+}
+
+/// Encode a `WantedTitlesReply` union from a typed result.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a nested field cannot be encoded.
+pub fn write_wanted_titles_reply(
+    b: plugin_capnp::wanted_titles_reply::Builder<'_>,
+    v: &Result<WantedTitles, crate::PluginError>,
+) -> capnp::Result<()> {
+    match v {
+        Ok(ok) => write_wanted_titles(b.init_ok(), ok),
+        Err(err) => {
+            crate::rpc::write_error(b.init_err(), err);
+            Ok(())
+        }
+    }
+}
+
+/// Decode a `WantedTitlesReply` union into a typed result.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
+pub fn read_wanted_titles_reply(
+    r: plugin_capnp::wanted_titles_reply::Reader<'_>,
+) -> capnp::Result<Result<WantedTitles, crate::PluginError>> {
+    match r.which()? {
+        plugin_capnp::wanted_titles_reply::Ok(ok) => Ok(Ok(read_wanted_titles(ok?)?)),
+        plugin_capnp::wanted_titles_reply::Err(err) => Ok(Err(crate::rpc::read_error(err?))),
+    }
+}
+
 /// Encode a [`PersonalStateChange`] onto a Cap'n Proto builder.
 ///
 /// # Errors
@@ -16144,7 +16403,7 @@ pub fn read_write_personal_state_reply(
 
 /// Number of root structs [`read_any_message`] can decode; selectors are
 /// `0..READ_ANY_COUNT` in schema order.
-pub const READ_ANY_COUNT: u8 = 243;
+pub const READ_ANY_COUNT: u8 = 247;
 
 /// Decodes `bytes` as an unpacked single-segment Cap'n Proto message whose
 /// root is the struct `selector` names, through that struct's `read_*`
@@ -17258,26 +17517,44 @@ pub fn read_any_message(selector: u8, bytes: &[u8]) -> capnp::Result<()> {
             )?;
         }
         238 => {
+            let _ = read_list_wanted_titles_params(
+                reader.get_root::<plugin_capnp::list_wanted_titles_params::Reader<'_>>()?,
+            )?;
+        }
+        239 => {
+            let _ =
+                read_wanted_title(reader.get_root::<plugin_capnp::wanted_title::Reader<'_>>()?)?;
+        }
+        240 => {
+            let _ =
+                read_wanted_titles(reader.get_root::<plugin_capnp::wanted_titles::Reader<'_>>()?)?;
+        }
+        241 => {
+            let _ = read_wanted_titles_reply(
+                reader.get_root::<plugin_capnp::wanted_titles_reply::Reader<'_>>()?,
+            )?;
+        }
+        242 => {
             let _ = read_personal_state_change(
                 reader.get_root::<plugin_capnp::personal_state_change::Reader<'_>>()?,
             )?;
         }
-        239 => {
+        243 => {
             let _ = read_write_personal_state_params(
                 reader.get_root::<plugin_capnp::write_personal_state_params::Reader<'_>>()?,
             )?;
         }
-        240 => {
+        244 => {
             let _ = read_personal_write_outcome(
                 reader.get_root::<plugin_capnp::personal_write_outcome::Reader<'_>>()?,
             )?;
         }
-        241 => {
+        245 => {
             let _ = read_write_personal_state_result(
                 reader.get_root::<plugin_capnp::write_personal_state_result::Reader<'_>>()?,
             )?;
         }
-        242 => {
+        246 => {
             let _ = read_write_personal_state_reply(
                 reader.get_root::<plugin_capnp::write_personal_state_reply::Reader<'_>>()?,
             )?;
@@ -27541,6 +27818,176 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
             }
         }
         238 => {
+            let first = read_list_wanted_titles_params(
+                reader.get_root::<plugin_capnp::list_wanted_titles_params::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_list_wanted_titles_params(
+                message.init_root::<plugin_capnp::list_wanted_titles_params::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_list_wanted_titles_params(
+                    again.get_root::<plugin_capnp::list_wanted_titles_params::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_list_wanted_titles_params(
+                    message.init_root::<plugin_capnp::list_wanted_titles_params::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded ListWantedTitlesParams value".to_string(),
+                    ));
+                }
+            }
+        }
+        239 => {
+            let first =
+                read_wanted_title(reader.get_root::<plugin_capnp::wanted_title::Reader<'_>>()?)?;
+            let mut message = capnp::message::Builder::new_default();
+            write_wanted_title(
+                message.init_root::<plugin_capnp::wanted_title::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_wanted_title(again.get_root::<plugin_capnp::wanted_title::Reader<'_>>()?)
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_wanted_title(
+                    message.init_root::<plugin_capnp::wanted_title::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded WantedTitle value".to_string(),
+                    ));
+                }
+            }
+        }
+        240 => {
+            let first =
+                read_wanted_titles(reader.get_root::<plugin_capnp::wanted_titles::Reader<'_>>()?)?;
+            let mut message = capnp::message::Builder::new_default();
+            write_wanted_titles(
+                message.init_root::<plugin_capnp::wanted_titles::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_wanted_titles(again.get_root::<plugin_capnp::wanted_titles::Reader<'_>>()?)
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_wanted_titles(
+                    message.init_root::<plugin_capnp::wanted_titles::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded WantedTitles value".to_string(),
+                    ));
+                }
+            }
+        }
+        241 => {
+            let first = read_wanted_titles_reply(
+                reader.get_root::<plugin_capnp::wanted_titles_reply::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_wanted_titles_reply(
+                message.init_root::<plugin_capnp::wanted_titles_reply::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_wanted_titles_reply(
+                    again.get_root::<plugin_capnp::wanted_titles_reply::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_wanted_titles_reply(
+                    message.init_root::<plugin_capnp::wanted_titles_reply::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded WantedTitlesReply value".to_string(),
+                    ));
+                }
+            }
+        }
+        242 => {
             let first = read_personal_state_change(
                 reader.get_root::<plugin_capnp::personal_state_change::Reader<'_>>()?,
             )?;
@@ -27584,7 +28031,7 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
                 }
             }
         }
-        239 => {
+        243 => {
             let first = read_write_personal_state_params(
                 reader.get_root::<plugin_capnp::write_personal_state_params::Reader<'_>>()?,
             )?;
@@ -27628,7 +28075,7 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
                 }
             }
         }
-        240 => {
+        244 => {
             let first = read_personal_write_outcome(
                 reader.get_root::<plugin_capnp::personal_write_outcome::Reader<'_>>()?,
             )?;
@@ -27672,7 +28119,7 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
                 }
             }
         }
-        241 => {
+        245 => {
             let first = read_write_personal_state_result(
                 reader.get_root::<plugin_capnp::write_personal_state_result::Reader<'_>>()?,
             )?;
@@ -27716,7 +28163,7 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
                 }
             }
         }
-        242 => {
+        246 => {
             let first = read_write_personal_state_reply(
                 reader.get_root::<plugin_capnp::write_personal_state_reply::Reader<'_>>()?,
             )?;

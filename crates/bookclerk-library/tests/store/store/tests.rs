@@ -1301,9 +1301,18 @@ async fn users_bridged_from_portal_identity() {
 
 #[tokio::test]
 async fn user_preferences_roundtrip_operator_and_portal() {
+    for profile in crate::test_support::Profile::ALL {
+        let kit = crate::test_support::sqlite::memory(profile).await;
+        check_user_preferences_roundtrip(kit.store()).await;
+        assert_eq!(kit.refused_begins(), 0, "{}", profile.name());
+    }
+}
+
+/// Saves and reads back an operator's and a portal identity's preferences,
+/// and checks that only a new language moves the subject's taste inputs.
+async fn check_user_preferences_roundtrip(store: &LibraryStore) {
     use crate::models::{portal_prefs_key, OPERATOR_PREFS_KEY};
 
-    let store = kit_store().await;
     let defaults = store
         .get_user_preferences_or_default(OPERATOR_PREFS_KEY, None)
         .await
@@ -1338,6 +1347,28 @@ async fn user_preferences_roundtrip_operator_and_portal() {
     assert_eq!(saved.discover_sort, "rating");
     assert_eq!(saved.discover_sort_dir, "asc");
     assert_eq!(saved.discover_language.as_deref(), Some("en"));
+    // A new language moves the subject's taste inputs; saving the rest does not.
+    let fence = || store.taste_input_fence_of(OPERATOR_PREFS_KEY);
+    let moved = fence().await.unwrap().subject;
+    assert_eq!(moved, 1);
+    for (language, revision) in [(Some("en"), 1), (None, 2), (Some("en"), 3)] {
+        store
+            .upsert_user_preferences(
+                OPERATOR_PREFS_KEY,
+                None,
+                "library",
+                &["chirp_deals".into(), "genre".into()],
+                "rating",
+                "asc",
+                language,
+                &["chirp".into()],
+                "dark",
+                TasteChart::Sunburst,
+            )
+            .await
+            .unwrap();
+        assert_eq!(fence().await.unwrap().subject, revision);
+    }
     assert_eq!(saved.discover_excluded_sources, vec!["chirp"]);
     assert_eq!(saved.theme, "dark");
     assert_eq!(saved.taste_chart, TasteChart::Sunburst);
@@ -10847,6 +10878,108 @@ async fn a_scan_keeps_the_stores_synopsis_on_the_listing_and_its_work_under_ever
             Some("Golden Son."),
             "{name}"
         );
+    }
+}
+
+#[tokio::test]
+async fn a_scan_gives_a_title_its_cover_and_tells_the_library_page_under_every_profile() {
+    for profile in crate::test_support::Profile::ALL {
+        let name = profile.name();
+        let kit = crate::test_support::sqlite::memory(profile).await;
+        let store = kit.store();
+        store
+            .upsert_account("audible", "acct", "us", None, true, "audible")
+            .await
+            .unwrap();
+        let title = |asin: &str, cover: Option<&str>| ScannedTitle {
+            cover_url: cover.map(str::to_string),
+            ..ScannedTitle::from(NewBook::minimal(asin, "acct", "us", asin))
+        };
+        let covers = |asin: &'static str| async move {
+            let listing = crate::entities::store_listings::Entity::find()
+                .filter(crate::entities::store_listings::Column::ProductId.eq(asin))
+                .one(store.db())
+                .await
+                .unwrap()
+                .expect("listing");
+            let shown = store
+                .edition_cover_urls(std::slice::from_ref(&listing.edition_id))
+                .await
+                .unwrap()
+                .remove(&listing.edition_id);
+            (listing.cover_url, shown)
+        };
+        let red = "https://covers.example/red.jpg";
+        let both = |cover: &str| (Some(cover.to_string()), Some(cover.to_string()));
+
+        // Writes every work's page index row, as the consumer of a scan's
+        // events does after it.
+        let index = || async {
+            let works = crate::test_support::uncapped(
+                crate::entities::works::Entity::find().all(store.db()),
+            )
+            .await
+            .unwrap();
+            let ids: Vec<String> = works.into_iter().map(|work| work.id).collect();
+            store.refresh_library_works(&ids).await.unwrap();
+        };
+
+        // Held before the store's scans carried covers.
+        store
+            .upsert_scanned_titles(&[title("B0COVER01", None), title("B0COVER02", Some("  "))])
+            .await
+            .unwrap();
+        assert_eq!(covers("B0COVER01").await, (None, None), "{name}");
+        assert_eq!(covers("B0COVER02").await, (None, None), "{name}");
+
+        index().await;
+
+        // The next scan fills it, and an open library page hears of it.
+        let before = store.browse_revision().await.unwrap();
+        store
+            .upsert_scanned_titles(&[title("B0COVER01", Some(red))])
+            .await
+            .unwrap();
+        assert_eq!(covers("B0COVER01").await, both(red), "{name}");
+        let filled = store.browse_revision().await.unwrap();
+        assert!(filled > before, "{name}: {filled} after {before}");
+
+        // The same cover again, or none, changes nothing.
+        for cover in [Some(red), None] {
+            store
+                .upsert_scanned_titles(&[title("B0COVER01", cover)])
+                .await
+                .unwrap();
+            assert_eq!(covers("B0COVER01").await, both(red), "{name}");
+            assert_eq!(store.browse_revision().await.unwrap(), filled, "{name}");
+        }
+
+        // One title at a time fills it too.
+        store
+            .upsert_scanned_title(&title("B0COVER02", Some(red)))
+            .await
+            .unwrap();
+        assert_eq!(covers("B0COVER02").await, both(red), "{name}");
+        assert!(store.browse_revision().await.unwrap() > filled, "{name}");
+
+        // A refresh that fails after the cover is stored is made up for by
+        // an index rebuild: no later scan would see the cover as new.
+        store
+            .upsert_scanned_titles(&[title("B0COVER03", None)])
+            .await
+            .unwrap();
+        index().await;
+        store.finish_library_index_build().await.unwrap();
+        assert!(store.library_index_built().await.unwrap(), "{name}");
+        kit.aim_faults_at(Some("INSERT OR IGNORE INTO library_work_rows"));
+        kit.lock_next_requests(1);
+        store
+            .upsert_scanned_titles(&[title("B0COVER03", Some(red))])
+            .await
+            .unwrap();
+        kit.aim_faults_at(None);
+        assert_eq!(covers("B0COVER03").await, both(red), "{name}");
+        assert!(!store.library_index_built().await.unwrap(), "{name}");
     }
 }
 

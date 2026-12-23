@@ -2542,7 +2542,11 @@ pub async fn reload_daemon_config_held(state: &AppState) -> anyhow::Result<Strin
     // The node API's TLS listener stays bound from startup whatever the new
     // config says, and it serves the web app too.
     if !candidate_auth.enabled {
-        if let Some(bound) = state.node_api_tls_bound.get() {
+        let bound = *state
+            .node_api_tls_bound
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(bound) = bound {
             if !bound.ip().is_loopback() {
                 anyhow::bail!(
                     "daemon.auth.enabled=false is unsafe while the node API's TLS listener is bound beyond loopback ({bound}); restart the daemon to close it"
@@ -7814,7 +7818,7 @@ async fn delete_wishlist(
     // Resolved before any ownership check: a caller who cannot be
     // identified is refused, never taken for the operator.
     let portal = auth::caller_portal_identity(&state, &headers).await?;
-    match portal {
+    match &portal {
         Some(identity) => {
             if row.identity_id != Some(identity.id) {
                 return Err((
@@ -7848,6 +7852,16 @@ async fn delete_wishlist(
             StatusCode::NOT_FOUND,
             format!("wishlist item not found: {uuid}"),
         ))?;
+    // A linked account whose want-to-read list has the title takes it off.
+    // The row is as cancelled: its store lookups may have moved it since.
+    if let Some(user_id) = portal.and_then(|identity| identity.user_id) {
+        bookclerkd_core::personal_sync::queue_personal_sync(
+            &state,
+            user_id,
+            &row.work_id,
+            bookclerkd_core::personal_sync::SyncReason::Edit,
+        );
+    }
     state
         .covers
         .decorate(row.cover_url.as_deref(), &mut row.cover_path);
@@ -7985,7 +7999,10 @@ struct PreferencesResponse {
     /// Discover sort direction (`asc` or `desc`).
     #[schema(example = "desc")]
     discover_sort_dir: String,
-    /// `null` = use browser language on the client.
+    /// Language of catalog search and the Discover shelves (`en`), or
+    /// `__all__` for every language. `null` = the browser's language in
+    /// search, and the languages the caller listens in on the shelves
+    /// (English when none is known).
     #[schema(example = "en")]
     discover_language: Option<String>,
     /// Lowercased store ids hidden from Discover results.

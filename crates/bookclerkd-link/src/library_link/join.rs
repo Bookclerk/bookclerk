@@ -594,6 +594,54 @@ pub fn default_branch_name() -> String {
         .unwrap_or_else(|| "branch".into())
 }
 
+/// What this install is set up as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallKind {
+    /// Nobody set it up yet: no Owner or Administrator, no library joined
+    /// and no library card.
+    Fresh,
+    /// A client of other libraries only: it holds a library card, and
+    /// nothing of its own.
+    Clerk,
+    /// A branch: a library of its own, or a branch of another one.
+    Branch,
+}
+
+impl InstallKind {
+    /// The kind of an install with what the arguments say it has.
+    ///
+    /// # Arguments
+    ///
+    /// * `has_owner` - An Owner or Administrator exists here.
+    /// * `joined` - It is a branch of another library.
+    /// * `holds_card` - It holds a library card.
+    #[must_use]
+    pub fn of(has_owner: bool, joined: bool, holds_card: bool) -> Self {
+        if has_owner || joined {
+            Self::Branch
+        } else if holds_card {
+            Self::Clerk
+        } else {
+            Self::Fresh
+        }
+    }
+
+    /// Reads what the install over `library` is set up as.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the library database cannot be read.
+    pub async fn read(library: &bookclerk_library::LibraryStore) -> anyhow::Result<Self> {
+        let has_owner =
+            library.count_owners().await? > 0 || library.count_administrators().await? > 0;
+        let joined = !list_library_links(library).await?.is_empty();
+        let holds_card = !bookclerk_control_plane::list_clerk_links(library)
+            .await?
+            .is_empty();
+        Ok(Self::of(has_owner, joined, holds_card))
+    }
+}
+
 /// `GET /api/config/join`.
 #[utoipa::path(
     get,
@@ -618,13 +666,15 @@ pub async fn get_join_status(State(state): State<Arc<AppState>>) -> Response {
     };
     let owners = library.count_owners().await.unwrap_or(1);
     let admins = library.count_administrators().await.unwrap_or(1);
+    let has_owner = owners > 0 || admins > 0;
+    let kind = InstallKind::of(has_owner, !links.is_empty(), !cards.is_empty());
     let shared_branch_problem = match install_problem(&library).await {
         Ok(problem) => problem,
         Err(err) => return join_failed(&err),
     };
     Json(JoinStatus {
-        fresh: owners == 0 && admins == 0 && links.is_empty() && cards.is_empty(),
-        has_owner: owners > 0 || admins > 0,
+        fresh: kind == InstallKind::Fresh,
+        has_owner,
         shared_branch_eligible: shared_branch_problem.is_none(),
         shared_branch_problem,
         default_branch_name: default_branch_name(),

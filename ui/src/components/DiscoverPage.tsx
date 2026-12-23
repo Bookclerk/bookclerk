@@ -72,6 +72,7 @@ import {
 import { myWishFor } from "@/lib/myWish";
 import { LatestRead } from "@/lib/latestRead";
 import { useLiveRefresh } from "@/lib/live";
+import { watchNearScreen } from "@/lib/nearScreen";
 import {
   createWishlistItem,
   fetchDiscoverFeed,
@@ -325,7 +326,9 @@ export function DiscoverPage({
     setExcludedSources(prefs.discover_excluded_sources ?? []);
   }
 
-  async function refreshFeed(read: FeedRead = "load") {
+  // With `retry`, a feed read that fails is tried again as a live read is,
+  // and still counts as what the viewer asked for.
+  async function refreshFeed(read: FeedRead = "load", retry = false) {
     // Every feed read (this refresh, a poll, a live update) takes a ticket,
     // so a read that answers late never replaces a newer one's shelves.
     // The feed and the wishlist are applied independently, so a failed
@@ -339,7 +342,8 @@ export function DiscoverPage({
       setFeedFailed(false);
       setVisibleShelvesCount(SHELVES_INITIAL);
     } else {
-      feedIntent.current.failed(ticket);
+      if (retry) retryLiveRead(ticket);
+      else feedIntent.current.failed(ticket);
       setFeedFailed(true);
     }
     if (w.status === "fulfilled") setWishlist(w.value);
@@ -366,6 +370,10 @@ export function DiscoverPage({
   // so an older read answering late cannot cancel it.
   const [liveRetry, setLiveRetry] = useState(0);
   const lastFailedLiveRead = useRef(0);
+  function retryLiveRead(failedTicket: number) {
+    lastFailedLiveRead.current = Math.max(lastFailedLiveRead.current, failedTicket);
+    setLiveRetry((n) => n + 1);
+  }
   const readLiveFeed = () => {
     const ticket = feedReads.current.begin();
     return fetchDiscoverFeed()
@@ -373,10 +381,7 @@ export function DiscoverPage({
         if (feedReads.current.accept(ticket)) applyAcceptedRead(ticket, next, "live");
         if (ticket > lastFailedLiveRead.current) setLiveRetry(0);
       })
-      .catch(() => {
-        lastFailedLiveRead.current = Math.max(lastFailedLiveRead.current, ticket);
-        setLiveRetry((n) => n + 1);
-      });
+      .catch(() => retryLiveRead(ticket));
   };
   const liveState = useLiveRefresh(["discover"], readLiveFeed, { pollMs: 0 });
   useEffect(() => {
@@ -489,8 +494,10 @@ export function DiscoverPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional
   }, [prefsReady]);
 
-  useRegisterShelvesChangeListener(() => {
-    void refreshFeed();
+  useRegisterShelvesChangeListener((read) => {
+    // The preference is saved and a failed feed read is retried, so there
+    // is nothing for the viewer to do about it.
+    refreshFeed(read, true).catch(() => undefined);
   });
 
   // Suggestions follow the typed query once it has two characters, and not
@@ -852,7 +859,7 @@ export function DiscoverPage({
     setSeeAll(shelfId);
     const url = `${window.location.pathname}${searchWithSeeAll(window.location.search, shelfId)}${window.location.hash}`;
     window.history.pushState(null, "", url);
-    document.querySelector("[data-discover-scroll]")?.scrollTo({ top: 0 });
+    document.querySelector("[data-page-scroll]")?.scrollTo({ top: 0 });
   }
   useEffect(() => {
     const onPop = () => setSeeAll(seeAllShelfFromSearch(window.location.search));
@@ -1204,7 +1211,7 @@ export function DiscoverPage({
         </div>
       </header>
 
-      <div data-discover-scroll className="min-h-0 flex-1 overflow-auto">
+      <div data-page-scroll className="min-h-0 flex-1 overflow-auto">
         <main className={cn("flex flex-col gap-8 px-4 py-6 sm:px-5", pageWidthClass)}>
           {panel === "results" ? (
             <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
@@ -1624,47 +1631,11 @@ function ShelfSection({
   useEffect(() => {
     const el = sectionRef.current;
     if (!el || active) return;
-    // Measured against Discover's own scroll area, which would otherwise
-    // clip the shelf before the margin applies.
-    const root = el.closest<HTMLElement>("[data-discover-scroll]");
-    let obs: IntersectionObserver | null = null;
-    const watch = () => {
-      obs?.disconnect();
-      // Half a screen below the fold: the next shelf down is priced before
-      // the viewer reaches it. In pixels, because a percentage margin is
-      // taken from the root's width, not its height.
-      const half = Math.round((root?.clientHeight || window.innerHeight) / 2);
-      const next = new IntersectionObserver(
-        (entries) => {
-          if (entries.some((e) => e.isIntersecting)) {
-            setActive(true);
-            next.disconnect();
-          }
-        },
-        { root, rootMargin: `${half}px 0px` },
-      );
-      next.observe(el);
-      obs = next;
-    };
-    watch();
-    // Re-measured when the scroll area changes height, which can happen
-    // without a window resize (the header wrapping, for one).
-    let lastHeight = root?.clientHeight;
-    const resized =
-      root && typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(() => {
-            if (root.clientHeight === lastHeight) return;
-            lastHeight = root.clientHeight;
-            watch();
-          })
-        : null;
-    if (resized && root) resized.observe(root);
-    else window.addEventListener("resize", watch);
-    return () => {
-      resized?.disconnect();
-      window.removeEventListener("resize", watch);
-      obs?.disconnect();
-    };
+    // Half a screen below the fold: the next shelf down is priced before
+    // the viewer reaches it.
+    return watchNearScreen(el, 0.5, (near) => {
+      if (near) setActive(true);
+    });
   }, [active]);
 
   // The preferred language first, without moving a title across the row's

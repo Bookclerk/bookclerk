@@ -104,6 +104,8 @@ export function scanBook(book: Audiobook, accountId: string, marketplace: string
   if (book.subTitle !== undefined) row.subtitle = book.subTitle;
   const published = book.releasedOn === undefined ? undefined : chirpDate(book.releasedOn);
   if (published !== undefined) row.publishedAt = published;
+  const cover = nonBlank(book.coverUrl);
+  if (cover !== undefined) row.coverUrl = cover;
   return row;
 }
 

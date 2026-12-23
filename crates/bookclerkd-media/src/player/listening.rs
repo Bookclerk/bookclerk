@@ -23,7 +23,7 @@ use bookclerk_control_plane::{
 use bookclerk_library::{
     Bookmark, ChapterSpan, LibraryStore, NewPlaybackSession, PlaybackEvent, PlaybackMs,
     PlaybackProgress, PlaybackProgressEdit, PlaybackSession as StoredSession, PlaybackSync,
-    PlayerItem, PlayerKind, WorkScope,
+    PlayedCopy, PlayerItem, PlayerKind, WorkScope,
 };
 use bookclerk_player_api::ids::{
     file_ino, is_entity_id, parse_file_ino, parse_file_language, WHOLE_LIBRARY_ID,
@@ -148,6 +148,14 @@ impl Planned {
     /// The destination the tracks are read from.
     pub(crate) fn destination(&self) -> &str {
         &self.destination
+    }
+
+    /// The copy the tracks are of.
+    pub(crate) fn played(&self) -> PlayedCopy<'_> {
+        PlayedCopy {
+            destination: &self.destination,
+            key: self.keys.first().map(String::as_str),
+        }
     }
 
     /// The tracks' storage keys, in play order.
@@ -509,7 +517,7 @@ pub(crate) async fn post_play(
             user_id: patron.user_id(),
             edition_id: &item.edition_id,
             serving_node_id: &this_node.node_id,
-            destination: &planned.destination,
+            played: planned.played(),
             files_digest: &planned.digest,
             client_kind: PlayerKind::App,
             client_name: name,
@@ -575,7 +583,7 @@ async fn moved_start(
     };
     let stored = patron
         .library
-        .playback_progress_on(patron.user_id(), edition_id, planned.destination())
+        .playback_progress_on(patron.user_id(), edition_id, planned.played())
         .await
         .map_err(failed)?;
     let moved = crate::playback::language_move(

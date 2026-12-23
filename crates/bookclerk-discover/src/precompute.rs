@@ -462,6 +462,10 @@ pub struct SubjectTaste {
     /// Identifiers of every title the library holds, read with the taste so
     /// a subject job reads the library once.
     pub owned: OwnedIdentities,
+    /// The languages the subject chose for their shelves in Preferences;
+    /// `None` when they chose none, so their books say
+    /// ([`crate::recommend::reader_languages`]).
+    pub(crate) chosen_languages: Option<crate::recommend::ShelfLanguages>,
 }
 
 /// Identifiers of every title the library holds, used to keep titles the
@@ -504,6 +508,7 @@ impl SubjectTaste {
             wished_at: HashMap::new(),
             linked_sources: HashSet::new(),
             owned,
+            chosen_languages: None,
         }
     }
 
@@ -528,6 +533,7 @@ impl SubjectTaste {
             wished_at,
             linked_sources,
             owned,
+            chosen_languages: None,
         }
     }
 
@@ -653,6 +659,7 @@ fn by_interest<T>(
 /// (`LibraryStore::taste_choices`) nothing of the household's stands in. With no signal of their own
 /// at all (a new member, or a visitor who has connected no store yet), and
 /// always for the operator, the household library is used as it stands.
+/// The language they chose in Preferences, if any, comes with it.
 ///
 /// # Arguments
 ///
@@ -664,6 +671,25 @@ fn by_interest<T>(
 ///
 /// Returns the library read error.
 pub async fn load_subject_taste(
+    library: &LibraryStore,
+    subject: &DiscoverSubject,
+    opts: &RecommendOptions,
+) -> Result<SubjectTaste> {
+    let preferences = library.get_user_preferences(&subject.key()).await?;
+    let mut taste = gather_subject_taste(library, subject, opts).await?;
+    taste.chosen_languages = crate::recommend::ShelfLanguages::of_preference(
+        preferences.and_then(|p| p.discover_language).as_deref(),
+    );
+    Ok(taste)
+}
+
+/// The books, listening and wishes of [`load_subject_taste`], without the
+/// subject's preferences.
+///
+/// # Errors
+///
+/// Returns the library read error.
+async fn gather_subject_taste(
     library: &LibraryStore,
     subject: &DiscoverSubject,
     opts: &RecommendOptions,
@@ -1058,6 +1084,7 @@ pub async fn load_subject_taste(
         wished_at,
         linked_sources,
         owned,
+        chosen_languages: None,
     })
 }
 
@@ -3701,7 +3728,6 @@ async fn rank_feed_once(
     // the same inputs stores the same shelves.
     let mut candidates: Vec<StorefrontCandidate> = map.into_values().collect();
     candidates.sort_by(|a, b| (&a.source, &a.product_id).cmp(&(&b.source, &b.product_id)));
-    let languages = taste.language_set();
     // The wishes that may head a shelf: each card is measured against
     // them, so a wish's shelf can hold books like it by other people.
     let wishes = taste.shelf.wish_works();
@@ -3711,7 +3737,7 @@ async fn rank_feed_once(
     } = rank_candidates(
         library,
         registry,
-        &languages,
+        &taste.languages,
         crate::recommend::TasteToRank {
             scores: taste.scores,
             semantic: taste.profile,
@@ -4142,9 +4168,10 @@ pub(crate) fn seed_ages(newest: &HashMap<String, DateTime<Utc>>) -> HashMap<Stri
 
 /// Version of the rules a ranking scores by beside the profile: how
 /// evidence becomes seed weights, the library's share, what a low rating
-/// does, what a candidate's genres add and how a dramatisation counts. Part of a taste's input digest, so a release that weighs
-/// evidence another way builds every taste again.
-pub const RANKING_POLICY_VERSION: u32 = 4;
+/// does, what a candidate's genres add, which languages the reader listens
+/// in and how a dramatisation counts. Part of a taste's input digest, so a
+/// release that weighs evidence another way builds every taste again.
+pub const RANKING_POLICY_VERSION: u32 = 5;
 
 /// How often a taste is built before its store gives up: once, and again
 /// each time its inputs changed or another builder published while it
@@ -7363,6 +7390,47 @@ mod tests {
             .any(|axis| axis.id == ids[1].as_str() && axis.importance == 1.5));
     }
 
+    /// Choosing a language moves the subject's input revision, so the next
+    /// ranking builds the taste again in it; choosing none goes back to
+    /// what their books say.
+    #[tokio::test]
+    async fn a_ranking_follows_the_chosen_language() {
+        use crate::recommend::ShelfLanguages;
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
+            .await
+            .unwrap();
+        let subject = DiscoverSubject::Operator;
+        let opts = RecommendOptions::default();
+        let english = ShelfLanguages::of_preference(Some("en")).unwrap();
+        for (choice, expected) in [
+            (None, english.clone()),
+            (
+                Some("es"),
+                ShelfLanguages::of_preference(Some("es")).unwrap(),
+            ),
+            (Some("__all__"), ShelfLanguages::Every),
+            (None, english),
+        ] {
+            library
+                .upsert_user_preferences(
+                    &subject.key(),
+                    None,
+                    "discover",
+                    &[],
+                    "relevance",
+                    "desc",
+                    choice,
+                    &[],
+                    "system",
+                    bookclerk_library::TasteChart::Treemap,
+                )
+                .await
+                .unwrap();
+            let (_, taste, _) = ranking_taste(&library, &subject, &opts).await.unwrap();
+            assert_eq!(taste.languages, expected, "{choice:?}");
+        }
+    }
+
     /// The digest of what a build of `taste` consumes.
     async fn digest_of(
         library: &LibraryStore,
@@ -8957,7 +9025,10 @@ mod tests {
         let row = library.get_discover_taste(&subject).await.unwrap().unwrap();
         assert_eq!(row.seed_scope, SeedScope::Own);
         let taste = StoredTaste::decode(&row.taste_json).unwrap();
-        assert!(!taste.languages.is_empty());
+        assert_eq!(
+            taste.languages,
+            crate::recommend::ShelfLanguages::of_preference(Some("en")).unwrap()
+        );
         assert!(taste.shelf.owned_sources.contains("libro"));
 
         // The ranking takes the scope from the stored taste, not the library.

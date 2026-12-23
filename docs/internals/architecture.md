@@ -284,6 +284,8 @@ A relative `root` on the `local` destination plugin resolves under this director
 Default listen: both loopbacks
 `["127.0.0.1:8787", "[::1]:8787"]` (`BOOKCLERK_DAEMON_LISTEN` / `daemon.listen`;
 string or array / comma-separated). IPv6 uses bracketed form: `[::1]:8787`.
+The desktop app serves the same routes there while the computer is a branch
+([Install setup](../adr/install-setup.md)).
 
 Operator auth (`[daemon.auth]`, DB-sealed token / `BOOKCLERK_OPERATOR_TOKEN`) gates
 the API. Config reload swaps auth before listen rebind. See [sign-in.md](../server/sign-in.md) and

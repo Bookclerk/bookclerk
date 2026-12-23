@@ -68,6 +68,11 @@ pub struct RecommendOptions {
     /// Shelf kinds / ids to hide (`finish_series`, `author`, `genre`, `from_store`, …).
     /// Empty = offer every shelf Discover can build.
     pub disabled_shelves: Vec<String>,
+    /// The preferred language as saved (a code, or `__all__` for every
+    /// language); `None` detects the languages from the taste. Read by the
+    /// ranking that uses no stored taste ([`recommend_feed`]); a stored
+    /// taste takes it from its subject's preferences.
+    pub discover_language: Option<String>,
     /// When false, skip embedding similarity and use heuristic ranking only.
     pub embeddings_enabled: bool,
 }
@@ -87,6 +92,7 @@ impl Default for RecommendOptions {
             storefront_max_remote_calls: 32,
             exclude_graphicaudio_series_sets: false,
             disabled_shelves: Vec::new(),
+            discover_language: None,
             embeddings_enabled: true,
         }
     }
@@ -719,7 +725,7 @@ async fn recommend_all(
     } = rank_candidates(
         library,
         registry,
-        &reader_languages(books),
+        &chosen_or_reader_languages(opts, books, &listening),
         TasteToRank {
             scores: build_taste_scores(books, &TasteWeights::new(), &listening),
             semantic: None,
@@ -730,6 +736,17 @@ async fn recommend_all(
     )
     .await?;
     Ok((recs, feeds))
+}
+
+/// The languages of a ranking made without a stored taste: the preferred
+/// language in `opts`, else the ones [`reader_languages`] detects.
+fn chosen_or_reader_languages(
+    opts: &RecommendOptions,
+    books: &[TasteTitle],
+    listening: &[ListeningSignal],
+) -> ShelfLanguages {
+    ShelfLanguages::of_preference(opts.discover_language.as_deref())
+        .unwrap_or_else(|| reader_languages(books, &TasteWeights::new(), listening))
 }
 
 /// Strongest listening engagement per book uuid (rows without a book are skipped).
@@ -812,9 +829,9 @@ pub(crate) struct RankedCandidates {
 ///
 /// * `library` - Library store (wishlist queue, stored embeddings).
 /// * `registry` - Storefronts, used only for live purchase hints when asked.
-/// * `languages` - Normalized codes the reader listens in
-///   ([`reader_languages`] of the taste books); candidates in another
-///   language are dropped.
+/// * `languages` - The languages the shelves are in: the one the person
+///   chose, or those they listen in ([`reader_languages`] of the taste
+///   books); candidates in another language are dropped.
 /// * `taste` - The taste ranked against: what it likes, its profile and
 ///   its wishes ([`TasteToRank`]).
 /// * `candidates` - Unowned storefront candidates, already merged by identity;
@@ -832,7 +849,7 @@ pub(crate) struct RankedCandidates {
 pub(crate) async fn rank_candidates(
     library: &LibraryStore,
     registry: &SourceRegistry,
-    languages: &HashSet<String>,
+    languages: &ShelfLanguages,
     taste: TasteToRank<'_>,
     candidates: Vec<crate::candidates::StorefrontCandidate>,
     opts: &RecommendOptions,
@@ -1990,30 +2007,142 @@ pub(crate) async fn retain_unowned_works(
         .collect())
 }
 
-/// The languages a taste listens in: the normalized language of each taste
-/// book whose language is known, or the default preferred language
-/// ([`bookclerk_source::default_preferred_language`]) when none is.
+/// `discover_language` in a person's preferences when they chose every
+/// language.
+const EVERY_LANGUAGE: &str = "__all__";
+
+/// The languages a person's shelves suggest titles in.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ShelfLanguages {
+    /// Every language: the person chose "All languages".
+    Every,
+    /// These normalized codes (`en`, `es`, …) alone.
+    Only(std::collections::BTreeSet<String>),
+}
+
+impl Default for ShelfLanguages {
+    /// No language named yet.
+    fn default() -> Self {
+        Self::Only(std::collections::BTreeSet::new())
+    }
+}
+
+impl ShelfLanguages {
+    /// The languages a stored preference names.
+    ///
+    /// # Arguments
+    ///
+    /// * `preference` - `discover_language` as stored.
+    ///
+    /// # Returns
+    ///
+    /// `None` when the person chose no language (the browser default), or
+    /// one [`bookclerk_source::normalize_language`] does not know: the
+    /// languages then come from their books ([`reader_languages`]).
+    pub(crate) fn of_preference(preference: Option<&str>) -> Option<Self> {
+        let preference = preference?.trim();
+        if preference == EVERY_LANGUAGE {
+            return Some(Self::Every);
+        }
+        bookclerk_source::normalize_language(preference)
+            .map(|code| Self::Only(std::collections::BTreeSet::from([code])))
+    }
+
+    /// Whether a title in the language `code` (normalized) may be suggested.
+    fn allows(&self, code: &str) -> bool {
+        match self {
+            Self::Every => true,
+            Self::Only(codes) => codes.contains(code),
+        }
+    }
+}
+
+/// The share of the books that shape a taste a language needs before owning
+/// books in it, none of them finished or liked, says the reader listens in
+/// it. One edition among many (a title that came with a subscription, a
+/// gift) says nothing about the reader.
+const READER_LANGUAGE_MIN_SHARE: f64 = 0.1;
+
+/// The languages a taste listens in.
+///
+/// A language counts when the reader finished a book in it or rated one
+/// three stars or more, or when at least [`READER_LANGUAGE_MIN_SHARE`] of
+/// the books are in it: of the reader's own, or of every book of the taste
+/// at its weight. The language most of the taste is in always counts. A
+/// household book blended into the taste of one person
+/// (listed in `weights`) counts in the shares only, since someone else
+/// finished or rated it. With no known language at all, the answer is the
+/// default preferred language
+/// ([`bookclerk_source::default_preferred_language`]).
 ///
 /// # Arguments
 ///
-/// * `taste_books` - The books the ranking's taste comes from.
+/// * `books` - The books the ranking's taste comes from.
+/// * `weights` - How much each book counts (see [`TasteWeights`]).
+/// * `listening` - The taste's listening rows; a finished one counts as
+///   finishing its book.
 ///
 /// # Returns
 ///
-/// Normalized language codes (`en`, `es`, …), never empty.
-pub(crate) fn reader_languages(taste_books: &[TasteTitle]) -> HashSet<String> {
-    let mut languages: HashSet<String> = taste_books
+/// [`ShelfLanguages::Only`] of at least one language.
+pub(crate) fn reader_languages(
+    books: &[TasteTitle],
+    weights: &TasteWeights,
+    listening: &[ListeningSignal],
+) -> ShelfLanguages {
+    let finished: HashSet<&str> = listening
         .iter()
-        .filter_map(|b| b.language.as_deref())
-        .filter_map(bookclerk_source::normalize_language)
+        .filter(|row| row.is_finished)
+        .filter_map(|row| row.work_id.as_deref())
         .collect();
+    let mut languages = std::collections::BTreeSet::new();
+    let mut own: HashMap<String, f64> = HashMap::new();
+    let mut all: HashMap<String, f64> = HashMap::new();
+    for book in books {
+        let Some(code) = book
+            .language
+            .as_deref()
+            .and_then(bookclerk_source::normalize_language)
+        else {
+            continue;
+        };
+        *all.entry(code.clone()).or_default() += taste_multiplier(weights, book);
+        if weights.contains_key(&book.work_id) {
+            continue;
+        }
+        *own.entry(code.clone()).or_default() += 1.0;
+        if book.is_finished
+            || book.rating_overall.is_some_and(|rating| rating >= 3.0)
+            || finished.contains(book.work_id.as_str())
+        {
+            languages.insert(code);
+        }
+    }
+    for counts in [&own, &all] {
+        // Sums of fractional weights round, so a share a hair under still counts.
+        let least = counts.values().sum::<f64>() * READER_LANGUAGE_MIN_SHARE * (1.0 - 1e-9);
+        languages.extend(
+            counts
+                .iter()
+                .filter(|(_, count)| **count >= least)
+                .map(|(code, _)| code.clone()),
+        );
+    }
+    // With very many languages none may reach the share.
+    let most = all.values().copied().fold(0.0, f64::max);
+    languages.extend(
+        all.into_iter()
+            .filter(|(_, count)| *count >= most)
+            .map(|(code, _)| code),
+    );
     if languages.is_empty() {
         languages.insert(bookclerk_source::default_preferred_language().to_owned());
     }
-    languages
+    ShelfLanguages::Only(languages)
 }
 
-/// Drops candidates in a language the reader does not listen in.
+/// Drops candidates in a language the person's shelves are not in.
 ///
 /// A candidate whose language the store did not give (or gave in a form
 /// [`bookclerk_source::normalize_language`] does not know) is kept, so a
@@ -2022,20 +2151,20 @@ pub(crate) fn reader_languages(taste_books: &[TasteTitle]) -> HashSet<String> {
 /// # Arguments
 ///
 /// * `candidates` - Storefront candidates, in rank order.
-/// * `languages` - Normalized codes from [`reader_languages`].
+/// * `languages` - The languages the person's shelves are in.
 ///
 /// # Returns
 ///
-/// The candidates in one of `languages` or of unknown language, in order.
+/// The candidates `languages` allows or of unknown language, in order.
 pub(crate) fn retain_reader_languages(
     mut candidates: Vec<crate::candidates::StorefrontCandidate>,
-    languages: &HashSet<String>,
+    languages: &ShelfLanguages,
 ) -> Vec<crate::candidates::StorefrontCandidate> {
     candidates.retain(|c| {
         c.language
             .as_deref()
             .and_then(bookclerk_source::normalize_language)
-            .is_none_or(|code| languages.contains(&code))
+            .is_none_or(|code| languages.allows(&code))
     });
     candidates
 }
@@ -3417,7 +3546,7 @@ mod tests {
         let recs = rank_candidates(
             &store,
             &SourceRegistry::new(),
-            &reader_languages(&books),
+            &reader_languages(&books, &TasteWeights::new(), &[]),
             TasteToRank {
                 scores: build_taste_scores(&books, &TasteWeights::new(), &[]),
                 semantic: None,
@@ -3489,7 +3618,7 @@ mod tests {
                 let mut ids: Vec<String> = rank_candidates(
                     store,
                     &SourceRegistry::new(),
-                    &reader_languages(&books),
+                    &reader_languages(&books, &TasteWeights::new(), &[]),
                     TasteToRank {
                         scores: build_taste_scores(&books, &TasteWeights::new(), &[]),
                         semantic: None,
@@ -3600,7 +3729,7 @@ mod tests {
                 rank_candidates(
                     store,
                     &SourceRegistry::new(),
-                    &reader_languages(&books),
+                    &reader_languages(&books, &TasteWeights::new(), &[]),
                     TasteToRank {
                         scores,
                         semantic: None,
@@ -3669,6 +3798,122 @@ mod tests {
         assert!(!recs["plain-drama"].passed_over);
         assert!(recs["drama"].yields && !recs["plain-drama"].yields);
         assert!((recs["plain-drama"].score - recs["plain"].score).abs() < 1e-9);
+    }
+
+    /// A chosen language, or every language, stands in for the detected
+    /// ones; no choice, or one that names no language, does not.
+    #[test]
+    fn a_language_preference_names_the_shelf_languages() {
+        let of = ShelfLanguages::of_preference;
+        assert_eq!(of(None), None);
+        assert_eq!(of(Some(" ")), None);
+        assert_eq!(of(Some("not a language")), None);
+        assert_eq!(of(Some("__all__")), Some(ShelfLanguages::Every));
+        let spanish = of(Some("es")).unwrap();
+        assert_eq!(of(Some("Spanish")), Some(spanish.clone()));
+        assert!(spanish.allows("es") && !spanish.allows("en"));
+        assert!(ShelfLanguages::Every.allows("en"));
+    }
+
+    /// A ranking without a stored taste follows the preferred language it is
+    /// given, and detects the languages without one.
+    #[test]
+    fn a_direct_ranking_follows_the_preferred_language() {
+        let languages = |choice: Option<&str>| {
+            let opts = RecommendOptions {
+                discover_language: choice.map(String::from),
+                ..RecommendOptions::default()
+            };
+            chosen_or_reader_languages(&opts, &[], &[])
+        };
+        assert!(languages(Some("es")).allows("es") && !languages(Some("es")).allows("en"));
+        assert!(languages(Some(EVERY_LANGUAGE)).allows("es"));
+        assert!(languages(None).allows("en") && !languages(None).allows("es"));
+    }
+
+    /// One edition in another language among many books does not open the
+    /// shelves to that language; finishing or liking a book in it, or
+    /// owning a real share of books in it, does.
+    #[tokio::test]
+    async fn one_unstarted_edition_adds_no_reader_language() {
+        let (_store, books) = rated_library().await;
+        let title = |n: usize, language: &str| {
+            let mut book = books[0].clone();
+            book.work_id = format!("work-{n}");
+            book.language = Some(language.into());
+            book.is_finished = false;
+            book.rating_overall = None;
+            book
+        };
+        let codes = |books: &[TasteTitle], weights: &TasteWeights, rows: &[ListeningSignal]| {
+            match reader_languages(books, weights, rows) {
+                ShelfLanguages::Only(codes) => codes.into_iter().collect::<Vec<String>>(),
+                ShelfLanguages::Every => panic!("books never name every language"),
+            }
+        };
+        let none = TasteWeights::new();
+        let mut library: Vec<TasteTitle> = (0..40).map(|n| title(n, "english")).collect();
+        library.push(title(40, "spanish"));
+        assert_eq!(codes(&library, &none, &[]), ["en"]);
+
+        // A started book is not enough; a finished one is.
+        let row = |is_finished: bool| ListeningSignal {
+            identity_id: None,
+            provider: "abs".into(),
+            external_user_id: "u1".into(),
+            work_id: Some("work-40".into()),
+            authors: None,
+            progress: Some(0.1),
+            current_time_seconds: None,
+            duration_seconds: None,
+            is_finished,
+            last_listened_at: None,
+        };
+        assert_eq!(codes(&library, &none, &[row(false)]), ["en"]);
+        assert_eq!(codes(&library, &none, &[row(true)]), ["en", "es"]);
+
+        let mut finished = library.clone();
+        finished[40].is_finished = true;
+        assert_eq!(codes(&finished, &none, &[]), ["en", "es"]);
+        // Another member finished it: it is not this reader's evidence.
+        let blended = TasteWeights::from([("work-40".to_string(), 0.5)]);
+        assert_eq!(codes(&finished, &blended, &[]), ["en"]);
+
+        let mut rated = library.clone();
+        rated[40].rating_overall = Some(2.0);
+        assert_eq!(codes(&rated, &none, &[]), ["en"]);
+        rated[40].rating_overall = Some(3.0);
+        assert_eq!(codes(&rated, &none, &[]), ["en", "es"]);
+
+        // Four of 44 books fall short of a tenth, five of 45 do not.
+        library.extend((41..44).map(|n| title(n, "spanish")));
+        assert_eq!(codes(&library, &none, &[]), ["en"]);
+        library.push(title(44, "spanish"));
+        assert_eq!(codes(&library, &none, &[]), ["en", "es"]);
+
+        // A person's only book counts beside a large household's.
+        let household: TasteWeights = (0..40).map(|n| (format!("work-{n}"), 0.5)).collect();
+        assert_eq!(codes(&library[..41], &household, &[]), ["en", "es"]);
+
+        // Exactly a tenth of the books counts at fractional weights too.
+        let shared = |spanish: usize| -> Vec<TasteTitle> {
+            (0..100)
+                .map(|n| title(n, if n < spanish { "spanish" } else { "english" }))
+                .collect()
+        };
+        let lent: TasteWeights = (0..100).map(|n| (format!("work-{n}"), 0.08)).collect();
+        assert_eq!(codes(&shared(10), &lent, &[]), ["en", "es"]);
+        assert_eq!(codes(&shared(9), &lent, &[]), ["en"]);
+
+        // With no language at a tenth, the most common ones still count.
+        let many: Vec<TasteTitle> = [
+            "en", "es", "fr", "de", "it", "pt", "ja", "zh", "ko", "nl", "sv", "da",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(n, code)| title(n, code))
+        .collect();
+        assert_eq!(codes(&many, &none, &[]).len(), 12);
     }
 
     /// A store holding one unfinished book rated 5 by "Ada Author", and the
@@ -4387,7 +4632,7 @@ mod tests {
             let recs = rank_candidates(
                 &library,
                 &SourceRegistry::new(),
-                &HashSet::from([String::from("en")]),
+                &ShelfLanguages::Only(std::collections::BTreeSet::from([String::from("en")])),
                 TasteToRank {
                     scores: TasteScores {
                         liked_categories: liked.map(|genre| (genre.to_string(), 500.0)).into(),

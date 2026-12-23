@@ -1,6 +1,8 @@
 # ADR: The desktop window is the person signed in to the computer
 
-- **Status:** Accepted
+- **Status:** Accepted; the window still uses its own scheme, but a branch's
+  desktop app also serves `daemon.listen` since
+  [Install setup](install-setup.md)
 - **Date:** 2026-11-20
 
 ## Context

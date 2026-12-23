@@ -27,6 +27,7 @@ pub fn discover_options(
         storefront_max_remote_calls: cfg.discovery.storefront_max_remote_calls,
         exclude_graphicaudio_series_sets: cfg.discovery.exclude_graphicaudio_series_sets,
         disabled_shelves: Vec::new(),
+        discover_language: None,
         embeddings_enabled: similarity,
     }
 }

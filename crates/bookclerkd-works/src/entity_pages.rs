@@ -28,7 +28,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::AppState;
 use crate::http_error::ErrorMessage;
-use crate::library_works::{caller_scope, read_failed, summaries, WorkSummaryJson, WorksError};
+use crate::library_works::{
+    caller_scope, read_failed, summaries, summaries_with_covers, WorkSummaryJson, WorksError,
+};
 
 /// Most collaborators a person page lists.
 const MAX_COLLABORATORS: usize = 24;
@@ -560,11 +562,9 @@ async fn visible_works(
         mut cards,
         hidden,
     } = scoped_works(state, library, work_ids, track, scope, route).await?;
-    let held: BTreeMap<String, WorkSummaryJson> = summaries(state, library, held, route)
-        .await?
-        .into_iter()
-        .map(|s| (s.id.clone(), s))
-        .collect();
+    let (held, held_covers) = summaries_with_covers(state, library, held, route).await?;
+    let held: BTreeMap<String, WorkSummaryJson> =
+        held.into_iter().map(|s| (s.id.clone(), s)).collect();
     for card in cards.values_mut() {
         state
             .covers
@@ -575,10 +575,9 @@ async fn visible_works(
     }
     crate::covers::prefetch(
         state,
-        cards
-            .values()
-            .filter_map(|c| c.cover_url.clone())
-            .collect::<Vec<_>>(),
+        held_covers
+            .into_iter()
+            .chain(cards.values().filter_map(|c| c.cover_url.clone())),
     );
     Ok(VisibleWorks {
         held,
