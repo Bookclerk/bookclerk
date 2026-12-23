@@ -2086,10 +2086,17 @@ test("the Library orders and filters by taste, and the match can be hidden", asy
     }
     return route.fulfill({ json: { ...stored, show_taste_match: shown } });
   });
-  await page.goto(APP_ORIGIN + "/library");
-  await page.getByRole("button", { name: "Covers", exact: true }).click();
   const listed = page.locator("[data-work-id]");
   const matches = page.getByText(/% match with your taste$/);
+  await page.goto(APP_ORIGIN + "/library");
+  await expect(matches.first()).toBeAttached();
+  // Marks past the edge of a sideways shelf stay inside it: they never make
+  // the page itself scroll sideways.
+  const pastTheEdge = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  expect(pastTheEdge, "pixels the page scrolls sideways").toBeLessThanOrEqual(0);
+  await page.getByRole("button", { name: "Covers", exact: true }).click();
   await expect(listed).toHaveCount(10);
   // Nothing beside the book being heard, or one whose match is not known.
   await expect(listed.filter({ hasText: "Dracula" }).getByText("91%")).toHaveCount(0);

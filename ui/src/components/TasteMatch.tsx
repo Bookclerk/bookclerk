@@ -65,7 +65,9 @@ export function TasteMatch({
     </>
   );
   const looks = cn(
-    "inline-flex shrink-0 items-center gap-[0.3em] font-semibold tabular-nums",
+    // Positioned, so that the words for screen readers stay in the mark: in
+    // a sideways shelf they would otherwise widen the page.
+    "relative inline-flex shrink-0 items-center gap-[0.3em] font-semibold tabular-nums",
     onDark ? "text-[#a8dcd6]" : "text-teal-text",
     className,
   );
