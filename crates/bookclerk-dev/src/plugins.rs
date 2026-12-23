@@ -1043,7 +1043,7 @@ fn copy_dir_all(src: &Path, dest: &Path) -> Result<()> {
 /// Runs `cargo build [-p …]` for the selected packages; inherits stdio and fails on non-zero exit.
 ///
 /// A fat-LTO release build of both hosts runs in two steps, so that
-/// `bookclerkd`, the largest link, runs on its own ([`links_daemon_last`]).
+/// `bookclerkd`, the largest link, runs on its own.
 ///
 /// # Arguments
 ///
