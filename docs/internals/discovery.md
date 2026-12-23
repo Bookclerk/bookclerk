@@ -1092,9 +1092,10 @@ that names such a book by ASIN or ISBN.
 heaviest, with nothing left to chance, so the same taste gives the same
 axes (`crates/bookclerk-discover/src/taste_interests.rs`). A taste is
 split into fine interests, up to 30, and a ranking, a search and
-[My Taste](#my-taste) read every one of them. The
-[radar](#the-taste-radar) draws broad groups of them instead, three to
-six.
+[My Taste](#my-taste) read every one of them. They are also joined into
+three to six broad groups, which the [radar](#the-taste-radar) uses to
+share its taste spokes out by weight; each spoke it draws is still one
+interest, or one of the book's own genres.
 
 1. **The first build** starts from a merge step on at most 400 works
    picked for coverage: the heaviest half of them, then each time the
@@ -1139,8 +1140,8 @@ six.
    interest shares one. The split kept is the one of at least three groups
    that holds together best, with an interest alone in its group counting
    0; when no split keeps three groups of that weight, the splits are
-   compared unjoined. A taste of six interests or fewer is drawn one
-   interest per spoke.
+   compared unjoined. A taste of six interests or fewer is not joined:
+   each interest is a group of its own.
 
 The number of interests so follows from the books and grows with them. A
 small taste with one clear leaning has two, the leaning and the rest,

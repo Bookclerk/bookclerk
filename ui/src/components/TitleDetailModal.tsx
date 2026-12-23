@@ -394,12 +394,17 @@ function coversFor(detail: TitleDetail): string[] {
  * Merges the library's own record of a title into `detail`. The library
  * leads where it keeps its own normalized data (genres, language, cover,
  * the patron's state and acquire state), so a book shows the same in every
- * dialog; the store record fills the rest.
+ * dialog; the store record fills the rest, and the library fills what the
+ * store record lacks (authors, its kind), so a book opened from
+ * the radar with only its title shows what the library knows.
  */
 function mergeLibraryWork(detail: TitleDetail, work: TitleDetail): TitleDetail {
   return {
     ...detail,
     subtitle: detail.subtitle ?? work.subtitle,
+    // A book opened from the radar starts from its title and cover only.
+    authors: detail.authors ?? work.authors,
+    content_kind: detail.content_kind ?? work.content_kind,
     series: detail.series ?? work.series,
     series_index: detail.series_index ?? work.series_index,
     description: pickBetterDescription(detail.description, work.description),
