@@ -775,7 +775,45 @@ async fn a_deleted_person_leaves_no_listening_state() {
         .create_user(UserRole::Owner, Some("Owner"), None)
         .await
         .unwrap();
-    let session = open(&store, user, &edition).await;
+    let mut session = open(&store, user, &edition).await;
+    session.started_at -= chrono::TimeDelta::hours(1);
+    store
+        .sync_playback_session(
+            &session,
+            None,
+            &PlaybackSync {
+                position: ms(600_000),
+                listened: ms(600_000),
+                duration: None,
+                close: false,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .change_listening_settings(
+            user,
+            &crate::ListeningSettingsEdit {
+                notice_seen: true,
+                ..crate::ListeningSettingsEdit::default()
+            },
+        )
+        .await
+        .unwrap();
+    // What the deletion has to remove is there.
+    let every_slot = 0..i64::MAX;
+    assert!(!store
+        .furthest_heard(user, &edition)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(!store
+        .listening_slots(&[user], every_slot.clone())
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(!store.listening_settings(&[user]).await.unwrap().is_empty());
     let bookmark = store
         .add_bookmark(user, &edition, ms(1), "")
         .await
@@ -789,6 +827,17 @@ async fn a_deleted_person_leaves_no_listening_state() {
         .is_none());
     assert!(store.playback_session(&session.id).await.unwrap().is_none());
     assert!(store.bookmark(&bookmark.id).await.unwrap().is_none());
+    assert!(store
+        .furthest_heard(user, &edition)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(store
+        .listening_slots(&[user], every_slot)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(store.listening_settings(&[user]).await.unwrap().is_empty());
 }
 
 /// Under a database plugin whose reply holds one row of these tables and

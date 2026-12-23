@@ -821,7 +821,8 @@ Every selected check lists what a clean runner needs, with a reason:
   full installation). It runs `bookclerk-plugin-e2e`
   (`--lib --test staged_plugins --test installed_plugin_path --test
   cold_start --test workerd_isolate_egress --test workerd_email_notifier
-  --test workerd_notifier_routes`;
+  --test workerd_notifier_routes --test workerd_otlp_destination
+  --test workerd_tail_consumer --test workerd_listening_history`;
   never `native_gateway`) with
   `BOOKCLERK_REQUIRE_STAGED_PLUGINS=1`. The `cold_start` measurement is
   ignored, so the check only keeps it compiling.
