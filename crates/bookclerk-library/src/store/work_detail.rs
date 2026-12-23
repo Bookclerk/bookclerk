@@ -283,6 +283,29 @@ fn work_genres(
 /// The concepts, most specific only, in the vocabulary's order.
 #[must_use]
 pub fn genre_concepts_of(texts: &[&str]) -> Vec<WorkGenre> {
+    with_genre_paths(texts, |paths| {
+        bookclerk_genres::Vocabulary::bundled()
+            .record_concepts(paths)
+            .into_iter()
+            .map(|c| WorkGenre {
+                id: c.id.as_str().to_string(),
+                label: c.label.clone(),
+                facet: c.facet.as_str(),
+            })
+            .collect()
+    })
+}
+
+/// Runs `read` on the label paths of genre texts, each broadest first.
+///
+/// # Arguments
+///
+/// * `texts` - Genre texts as [`genre_concepts_of`] takes them.
+/// * `read` - What to do with the paths.
+pub(crate) fn with_genre_paths<R>(
+    texts: &[&str],
+    read: impl FnOnce(&[Vec<bookclerk_genres::LabelPiece<'_>>]) -> R,
+) -> R {
     let labels: Vec<bookclerk_plugin_abi::GenreLabel> = texts
         .iter()
         .flat_map(|t| bookclerk_plugin_abi::genre_labels::genre_labels_from_text(t))
@@ -300,15 +323,37 @@ pub fn genre_concepts_of(texts: &[&str]) -> Vec<WorkGenre> {
                 .collect()
         })
         .collect();
-    bookclerk_genres::Vocabulary::bundled()
-        .record_concepts(&paths)
-        .into_iter()
-        .map(|c| WorkGenre {
-            id: c.id.as_str().to_string(),
-            label: c.label.clone(),
-            facet: c.facet.as_str(),
-        })
-        .collect()
+    read(&paths)
+}
+
+/// Whether a store files a book for children alone (the genre vocabulary's
+/// `children` audience; a book for teens is not).
+///
+/// A store may file one book in several places. When it also names a genre
+/// outside the children's and teens' departments ("Children's Audiobooks >
+/// Fantasy; Science Fiction & Fantasy > Epic"), the book is for adults too.
+/// Only a label that spells its path can say so: in a flat list ("Children's
+/// Fiction, Fantasy") the other labels describe the same children's book.
+///
+/// # Arguments
+///
+/// * `text` - The store's genre text.
+#[must_use]
+pub fn is_for_children(text: &str) -> bool {
+    let vocabulary = bookclerk_genres::Vocabulary::bundled();
+    with_genre_paths(&[text], |paths| {
+        let mut children = false;
+        for path in paths {
+            let concepts = vocabulary.match_path(path).concepts;
+            let names = |id: &str| concepts.iter().any(|(c, _, _)| c.as_str() == id);
+            if names("children") {
+                children = true;
+            } else if path.len() > 1 && !concepts.is_empty() && !names("teen") {
+                return false;
+            }
+        }
+        children
+    })
 }
 
 /// Reads a stored holding; `None` when its holder kind or entitlement is
@@ -837,5 +882,26 @@ mod tests {
         let mut bad = holding("node", None, None, Some("n1"));
         bad.entitlement = "rental".into();
         assert!(listing_holding(bad).is_none());
+    }
+
+    #[test]
+    fn a_book_is_for_children_when_no_adult_department_names_it() {
+        for text in [
+            "Children's Audiobooks > Action & Adventure",
+            "Children's Audiobooks > Science Fiction & Fantasy > Fantasy & Magic; Children's Audiobooks",
+            "Children's Audiobooks > Fantasy; Teen & Young Adult > Fantasy",
+            "Children's Fiction, Fantasy, Action & Adventure",
+        ] {
+            assert!(is_for_children(text), "{text}");
+        }
+        for text in [
+            "Children's Audiobooks > Science Fiction & Fantasy > Fantasy & Magic; \
+             Science Fiction & Fantasy > Fantasy > Epic",
+            "Teen & Young Adult > Fantasy",
+            "Science Fiction & Fantasy > Fantasy",
+            "",
+        ] {
+            assert!(!is_for_children(text), "{text}");
+        }
     }
 }

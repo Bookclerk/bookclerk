@@ -849,14 +849,20 @@ pub(crate) async fn rank_candidates(
         .await?;
     let mut scored: HashMap<String, Recommendation> = HashMap::new();
     let settled = profile.is_settled();
-    let no_children = settled && !reads_childrens_books(&profile.liked_categories);
+    let no_children = settled
+        && profile
+            .childrens_share
+            .is_some_and(|share| share < CHILDRENS_MIN_SHARE);
 
     for (c, text) in candidates.into_iter().zip(&candidate_texts) {
         let mut similar = similarity.boost_of(text, c.work_id.as_deref());
         let mut share = similarity.person_share_of(text, c.work_id.as_deref());
         // One or two children's books among hundreds are an interest of
         // their own, which any children's book is close to.
-        let childrens = no_children && c.categories.as_deref().is_some_and(is_for_children);
+        let childrens = no_children
+            && c.categories
+                .as_deref()
+                .is_some_and(bookclerk_library::is_for_children);
         if childrens {
             similar = None;
             share = Some(0.0);
@@ -1033,6 +1039,9 @@ pub(crate) struct TasteScores {
     pub(crate) liked_categories: HashMap<String, f64>,
     /// Lowercased series name → ownership and listening affinity.
     pub(crate) series_affinity: HashMap<String, SeriesAffinity>,
+    /// The share of the taste's books, by weight, that are for children
+    /// alone, 0 to 1; `None` when no book's genres are known.
+    pub(crate) childrens_share: Option<f64>,
     /// Works whose stored embeddings make up the seed centroid.
     pub(crate) seed_work_ids: std::collections::BTreeSet<String>,
 }
@@ -1045,6 +1054,9 @@ struct TasteProfile {
     liked_narrators: HashMap<String, f64>,
     /// Lowercased category/subject → finish/rating weight.
     liked_categories: HashMap<String, f64>,
+    /// The share of the taste's books that are for children
+    /// ([`TasteScores::childrens_share`]).
+    childrens_share: Option<f64>,
     /// Lowercased series name → ownership and listening affinity.
     series_affinity: HashMap<String, SeriesAffinity>,
     /// Mean embedding of seed works when embeddings are available.
@@ -1077,6 +1089,7 @@ impl TasteProfile {
             liked_authors: scores.liked_authors,
             liked_narrators: scores.liked_narrators,
             liked_categories: scores.liked_categories,
+            childrens_share: scores.childrens_share,
             series_affinity: scores.series_affinity,
             seed_centroid,
             semantic,
@@ -1224,6 +1237,8 @@ pub(crate) fn build_taste_scores(
     let mut liked_authors: HashMap<String, f64> = HashMap::new();
     let mut liked_narrators: HashMap<String, f64> = HashMap::new();
     let mut liked_categories: HashMap<String, f64> = HashMap::new();
+    // Weight of the books with known genres, and of those for children.
+    let (mut labelled, mut childrens) = (0.0_f64, 0.0_f64);
     let mut seed_work_ids: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut listening_engagement_by_uuid: HashMap<String, f64> = HashMap::new();
 
@@ -1247,6 +1262,12 @@ pub(crate) fn build_taste_scores(
             for c in genre_tokens(cats) {
                 *liked_categories.entry(c.to_lowercase()).or_default() += weight;
             }
+            if !cats.trim().is_empty() {
+                labelled += weight;
+                if bookclerk_library::is_for_children(cats) {
+                    childrens += weight;
+                }
+            }
         }
     }
 
@@ -1267,6 +1288,7 @@ pub(crate) fn build_taste_scores(
         liked_authors,
         liked_narrators,
         liked_categories,
+        childrens_share: (labelled > 0.0).then(|| childrens / labelled),
         series_affinity,
         seed_work_ids,
     }
@@ -2781,8 +2803,10 @@ fn off_taste(
         && share.map_or_else(|| only_pool_listed(&c.origin), |share| share <= 0.0)
 }
 
-/// Whether neither a liked author, narrator or series nor a follow speaks
-/// for a candidate: at most its genres and what it is related to do.
+/// Whether neither a liked author or series nor a follow speaks for a
+/// children's candidate: at most its genres, its narrator and what it is
+/// related to do. Narrators record books for every age, so a liked one says
+/// nothing about it.
 ///
 /// # Arguments
 ///
@@ -2792,39 +2816,12 @@ fn nothing_personal(origin: &str, categories: &[String]) -> bool {
     !from_a_follow(origin)
         && categories
             .iter()
-            .all(|kind| kind == "genre" || kind == "because")
+            .all(|kind| matches!(kind.as_str(), "genre" | "because" | "narrator"))
 }
 
-/// Least weight of the children's labels of a taste, beside its heaviest
-/// genre label, for the taste to hold children's books: about the share of
-/// its books that are for children.
+/// Least share of a taste's books, by weight, that are for children for the
+/// taste to be suggested more of them.
 const CHILDRENS_MIN_SHARE: f64 = 0.1;
-
-/// Whether a genre text says the book is for children (the genre
-/// vocabulary's `children` audience; books for teens are not).
-fn is_for_children(categories: &str) -> bool {
-    bookclerk_library::genre_concepts_of(&[categories])
-        .iter()
-        .any(|genre| genre.id == "children")
-}
-
-/// Whether a taste holds enough children's books to be suggested more:
-/// their labels weigh at least [`CHILDRENS_MIN_SHARE`] of its heaviest
-/// label. A taste with no labels says nothing, so it counts as holding
-/// them.
-///
-/// # Arguments
-///
-/// * `liked` - The taste's genre labels and their weights.
-fn reads_childrens_books(liked: &HashMap<String, f64>) -> bool {
-    let heaviest = liked.values().copied().fold(0.0, f64::max);
-    let childrens = liked
-        .iter()
-        .filter(|(label, _)| is_for_children(label))
-        .map(|(_, weight)| *weight)
-        .fold(0.0, f64::max);
-    heaviest <= 0.0 || childrens >= heaviest * CHILDRENS_MIN_SHARE
-}
 
 /// Splits a genre / category line into its labels
 /// ([`bookclerk_library::genre_labels`]), so "Mystery, Thriller & Suspense"
@@ -2871,6 +2868,7 @@ mod tests {
             liked_authors: HashMap::from([("ann".to_string(), 3.0), ("bob".to_string(), 30.0)]),
             liked_narrators: HashMap::new(),
             liked_categories: HashMap::new(),
+            childrens_share: None,
             series_affinity: HashMap::new(),
             seed_centroid: None,
             semantic: None,
@@ -2897,6 +2895,7 @@ mod tests {
             liked_authors: HashMap::from([("ann".to_string(), 30.0)]),
             liked_narrators: HashMap::from([("nat".to_string(), 30.0)]),
             liked_categories: HashMap::new(),
+            childrens_share: None,
             series_affinity: HashMap::from([(
                 "the long saga".to_string(),
                 SeriesAffinity {
@@ -3035,36 +3034,53 @@ mod tests {
         assert!(!off_taste(&related, &genre, Some(0.0)));
     }
 
-    #[test]
-    fn a_taste_holds_childrens_books_from_a_tenth_of_its_heaviest_genre() {
-        let liked = |weights: &[(&str, f64)]| {
-            weights
-                .iter()
-                .map(|(label, weight)| ((*label).to_string(), *weight))
-                .collect::<HashMap<_, _>>()
+    #[tokio::test]
+    async fn a_taste_knows_its_share_of_childrens_books() {
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
+            .await
+            .unwrap();
+        library
+            .upsert_account("audible", "acct", "us", Some("Main"), true, "audible")
+            .await
+            .unwrap();
+        // An adult classic the store also files for children is no
+        // children's book.
+        let both = "Children's Audiobooks > Fantasy; Science Fiction & Fantasy > Fantasy > Epic";
+        let childrens = "Children's Audiobooks > Fantasy";
+        for n in 0..11 {
+            let mut book = bookclerk_library::NewBook::minimal(
+                format!("B0SHARE{n:03}"),
+                "acct",
+                "us",
+                format!("Shared Title {n}"),
+            );
+            book.authors = Some(format!("Author {n}"));
+            book.categories = match n {
+                0..8 => Some(both.into()),
+                8 | 9 => Some(childrens.into()),
+                _ => None,
+            };
+            library.upsert_book(&book).await.unwrap();
+        }
+        let books = library.taste_titles().await.unwrap();
+        let share = |keep: &dyn Fn(&TasteTitle) -> bool| {
+            let books: Vec<TasteTitle> = books.iter().filter(|b| keep(b)).cloned().collect();
+            build_taste_scores(&books, &TasteWeights::default(), &[]).childrens_share
         };
-        let kids = "children's audiobooks";
-        assert!(!reads_childrens_books(&liked(&[
-            ("science fiction", 200.0),
-            (kids, 2.0)
-        ])));
-        assert!(!reads_childrens_books(&liked(&[("science fiction", 5.0)])));
-        assert!(reads_childrens_books(&liked(&[
-            ("science fiction", 200.0),
-            (kids, 20.0)
-        ])));
-        assert!(reads_childrens_books(&HashMap::new()), "no labels");
-        assert!(is_for_children(
-            "Children's Audiobooks > Action & Adventure"
-        ));
-        assert!(!is_for_children("Teen & Young Adult > Fantasy"));
-        // A liked author, a series or a follow still brings one.
+        assert_eq!(books.len(), 11);
+        assert!((share(&|_| true).unwrap() - 0.2).abs() < 1e-9);
+        assert_eq!(share(&|b| b.categories.as_deref() == Some(both)), Some(0.0));
+        assert_eq!(share(&|b| b.categories.is_none()), None, "none known");
+    }
+
+    #[test]
+    fn a_liked_author_or_a_follow_speaks_for_a_childrens_book() {
         let kinds = |kinds: &[&str]| -> Vec<String> {
             kinds.iter().map(|kind| (*kind).to_string()).collect()
         };
         assert!(nothing_personal(
             "related to X",
-            &kinds(&["genre", "because"])
+            &kinds(&["genre", "because", "narrator"])
         ));
         assert!(!nothing_personal("related to X", &kinds(&["author"])));
         assert!(!nothing_personal("you follow Magic Tree House", &[]));
@@ -3881,6 +3897,7 @@ mod tests {
             liked_authors: HashMap::new(),
             liked_narrators: HashMap::new(),
             liked_categories: HashMap::new(),
+            childrens_share: None,
             series_affinity: HashMap::new(),
             seed_centroid: None,
             semantic: Some(semantic.clone()),
@@ -3990,6 +4007,7 @@ mod tests {
             liked_authors: HashMap::new(),
             liked_narrators: HashMap::new(),
             liked_categories: HashMap::new(),
+            childrens_share: None,
             series_affinity: HashMap::new(),
             // A centroid between the axes, close to none of them: what the
             // axes replace.
@@ -4192,6 +4210,7 @@ mod tests {
                 TasteToRank {
                     scores: TasteScores {
                         liked_categories: liked.map(|genre| (genre.to_string(), 500.0)).into(),
+                        childrens_share: Some(0.02),
                         ..TasteScores::default()
                     },
                     semantic: Some(semantic),
@@ -4280,6 +4299,7 @@ mod tests {
                 liked_authors: HashMap::new(),
                 liked_narrators: HashMap::new(),
                 liked_categories: HashMap::new(),
+                childrens_share: None,
                 series_affinity: HashMap::new(),
                 seed_centroid,
                 semantic,

@@ -65,6 +65,15 @@ async fn a_genres_pooled_listings_come_most_rated_first() {
                 Some("Social Science; Fiction"),
                 Some(999),
             ),
+            title(
+                "libro",
+                us,
+                "epic",
+                Some(
+                    "Kids > Science Fiction & Fantasy; Science Fiction & Fantasy > Fantasy > Epic",
+                ),
+                Some(999),
+            ),
             title("libro", us, "untagged", None, Some(999)),
             title(
                 "libro",

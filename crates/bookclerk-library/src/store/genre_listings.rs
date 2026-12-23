@@ -5,7 +5,7 @@ use bookclerk_plugin_abi::LimitExceeded;
 use sea_orm::sea_query::{Expr, ExprTrait as _, Func, SimpleExpr};
 use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
-use super::work_detail::genre_concepts_of;
+use super::work_detail::with_genre_paths;
 use super::LibraryStore;
 use crate::entities::store_listings;
 use crate::error::{LibraryError, Result};
@@ -94,12 +94,14 @@ fn genre_patterns(keys: &[&str]) -> Vec<String> {
     kept.into_iter().map(|stem| format!("%{stem}%")).collect()
 }
 
-/// Whether a store's genre text names the concept `id` or one below it.
+/// Whether a store's genre text names the concept `id` or one below it. A
+/// broad label of two genres counts for the one the text's other labels
+/// name ([`bookclerk_genres::Vocabulary::settled_concepts`]).
 fn names_genre(categories: &str, id: &bookclerk_genres::ConceptId) -> bool {
     let vocabulary = bookclerk_genres::Vocabulary::bundled();
-    genre_concepts_of(&[categories]).iter().any(|genre| {
-        bookclerk_genres::ConceptId::parse(&genre.id).is_ok_and(|found| {
-            found == *id || vocabulary.ancestors(&found).iter().any(|c| c.id == *id)
+    with_genre_paths(&[categories], |paths| {
+        vocabulary.settled_concepts(paths).iter().any(|found| {
+            found.id == *id || vocabulary.ancestors(&found.id).iter().any(|c| c.id == *id)
         })
     })
 }

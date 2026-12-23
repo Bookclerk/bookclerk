@@ -423,7 +423,9 @@ listing any earlier answer named. Each fetch reads the store's pooled
 listings of each of those genres, most rated first, at no store call: the
 database narrows them by the genre's names, and each listing's genre text
 is then resolved to the [genre vocabulary](#precomputed-shelves), so a
-narrower genre counts as well. Up to 48 a genre and store
+narrower genre counts as well. A broad label of two genres ("Science
+Fiction & Fantasy") counts for the one the listing's other labels name.
+Up to 48 a genre and store
 (`POOL_GENRE_TITLES`) that the store did not name itself, that the library
 does not hold and that are in the reader's languages join the candidates
 with the origin `also listed in <genre>`. They are there to fill the shelf
@@ -2161,11 +2163,13 @@ or less and no liked author, narrator, series or follow behind it, is
 or store shelf nor among the Top picks, and only a store feed that lists it shows it. A title
 whose fit is not known yet is off taste only when the
 [pool](#edges-from-the-pool) alone brought it for the genre. A **children's
-title** (the `children` audience of the genre vocabulary) is off taste, with
-no fit at all, when the taste's children's labels weigh less than a tenth
-of its heaviest genre label (`CHILDRENS_MIN_SHARE`) and no liked author,
-narrator, series or follow brings it: one or two children's books in a
+title** is off taste, with no fit at all, when children's books are less
+than a tenth of the taste's books by weight (`CHILDRENS_MIN_SHARE`) and no
+liked author, series or follow brings it: one or two children's books in a
 large library form a small interest that every children's book is close to.
+A title is for children when its store files it under the `children`
+audience of the genre vocabulary and under no adult department as well, so
+*The Fellowship of the Ring* is not (`is_for_children`).
 No title is off taste
 while the taste's interests hold fewer than five works, since the starter
 genres are there to widen such a taste. The store shelves hold every other

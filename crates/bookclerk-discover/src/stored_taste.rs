@@ -34,7 +34,7 @@ use crate::taste_profile::SemanticProfile;
 ///
 /// A stored taste with another format does not decode, counts as missing
 /// and is loaded from the library again.
-pub const STORED_TASTE_FORMAT: u32 = 4;
+pub const STORED_TASTE_FORMAT: u32 = 5;
 
 /// Most bytes a stored taste's JSON may take once escaped as a JSON string.
 ///
