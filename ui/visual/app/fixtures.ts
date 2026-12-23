@@ -1381,6 +1381,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
             work_id: book.id,
             title: book.title,
             evidence: ["finished", "held"],
+            held: true,
           })),
         })),
       },
