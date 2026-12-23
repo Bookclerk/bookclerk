@@ -69,8 +69,9 @@ const CLAIM_ATTEMPTS: usize = 4;
 const READ_ATTEMPTS: usize = 3;
 
 /// Takes a list's `chapter_lists` row lock, binding its digest: the first
-/// statement of every batch that names the list, so on an engine whose
-/// batch runs at READ COMMITTED (native Postgres) it and a prune of the
+/// statement of every batch that names the list as a claim's value or in a
+/// resolved row, so on an engine whose batch runs at READ
+/// COMMITTED (native Postgres) it and a prune of the
 /// same list happen one after the other, and what follows reads what the
 /// other committed. SQLite already serializes writers.
 const LOCK_LIST: &str = "UPDATE chapter_lists SET digest = digest WHERE digest = ?";
@@ -996,7 +997,9 @@ impl LibraryStore {
     /// rows. A claim that starts naming
     /// one of them at the same moment either keeps it or, when the delete
     /// won, writes the list again whole
-    /// ([`Self::record_chapter_claim`]).
+    /// ([`Self::record_chapter_claim`]). A claim that names one as its input
+    /// at that moment may keep the digest of a list that is gone, which
+    /// nothing reads the chapters of.
     ///
     /// Entries of a write that never finished have no `chapter_lists` row
     /// and are left alone: a writer may still be adding to them, and the
@@ -1069,10 +1072,15 @@ impl LibraryStore {
                 binds(),
             ),
             // A list whose last name went away since the statement above
-            // still has its entries and waits for the next prune.
+            // still has its entries and waits for the next prune. One that
+            // lost its entries goes even when a claim has named it as its
+            // input since (which takes no lock on it): a later claim would
+            // take a row without entries for a whole list, while an input
+            // that is not stored is only an identity.
             batch::exec(
                 &format!(
-                    "DELETE FROM chapter_lists WHERE digest IN ({list}) AND {LIST_UNNAMED} \
+                    "DELETE FROM chapter_lists WHERE digest IN ({list}) \
+                     AND (chapter_count > 0 OR ({LIST_UNNAMED})) \
                      AND digest NOT IN (SELECT digest FROM chapter_list_entries \
                      WHERE digest IN ({list}))"
                 ),

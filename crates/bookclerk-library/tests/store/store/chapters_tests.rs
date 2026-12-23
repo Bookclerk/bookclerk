@@ -980,8 +980,56 @@ async fn an_unfinished_list_is_left_alone_and_completed_under_every_profile() {
     }
 }
 
-/// Claims that keep dropping and taking up the same two lists while a prune
-/// runs all the time: after every write the edition's list reads back whole.
+/// A claim that starts naming a list as its input while a prune is between
+/// deleting its chapters and its row does not keep an empty list, which a
+/// later claim would take for a whole one.
+#[tokio::test]
+async fn an_input_named_during_a_prune_keeps_no_empty_list_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let edition = edition(&store, "B0CHAP0014").await;
+        let marks = list("Track", 3);
+        let aligned = list("Aligned", 2);
+        let processed = ChapterSource::Processed {
+            input: Some(marks.digest()),
+        };
+        for (source, list) in [
+            (store_chapters(), &marks),
+            (processed, &aligned),
+            (store_chapters(), &aligned),
+        ] {
+            store
+                .record_chapter_claim(&edition, &claim(source, list))
+                .await
+                .unwrap();
+        }
+        // What the prune's last statement finds after such a claim.
+        chapter_list_entries::Entity::delete_many()
+            .filter(chapter_list_entries::Column::Digest.eq(marks.digest().as_str()))
+            .exec(store.db())
+            .await
+            .unwrap();
+        store
+            .delete_unnamed_chapter_lists(&[marks.digest().to_string()])
+            .await
+            .unwrap();
+        assert_eq!(stored_lists(&store).await, (1, 2), "{name}");
+        store
+            .record_chapter_claim(
+                &edition,
+                &claim(ChapterSource::Person { user_id: None }, &marks),
+            )
+            .await
+            .unwrap();
+        let resolved = store.edition_chapters(&edition).await.unwrap().unwrap();
+        assert_eq!(resolved.list, marks, "{name}");
+    }
+}
+
+/// Claims that keep dropping and taking up the same two lists, as their
+/// value and as their input, while a prune runs all the time: after every
+/// write the edition's list reads back whole.
 async fn claims_race_a_prune(store: &LibraryStore, rounds: usize) {
     let edition = edition(store, "B0CHAP0012").await;
     let lists = [list("One", 6), list("Two", 7)];
@@ -989,13 +1037,26 @@ async fn claims_race_a_prune(store: &LibraryStore, rounds: usize) {
     let write = async {
         for round in 0..rounds {
             let list = &lists[round % 2];
-            store
-                .record_chapter_claim(&edition, &claim(store_chapters(), list))
-                .await
-                .unwrap();
-            let read = store.edition_chapters(&edition).await.unwrap().unwrap();
-            assert_eq!(&read.list, list, "round {round}");
+            // The first claim leaves the other list unnamed, the second
+            // names it again as its input.
+            for input in [None, Some(lists[(round + 1) % 2].digest())] {
+                let source = ChapterSource::Processed { input };
+                store
+                    .record_chapter_claim(&edition, &claim(source, list))
+                    .await
+                    .unwrap();
+                let read = store.edition_chapters(&edition).await.unwrap().unwrap();
+                assert_eq!(&read.list, list, "round {round}");
+            }
         }
+        let last = &lists[(rounds + 1) % 2];
+        store
+            .record_chapter_claim(
+                &edition,
+                &claim(ChapterSource::Processed { input: None }, last),
+            )
+            .await
+            .unwrap();
         writing.store(false, std::sync::atomic::Ordering::Relaxed);
     };
     let prune = async {
