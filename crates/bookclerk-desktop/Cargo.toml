@@ -56,7 +56,7 @@ cpal = { version = "0.18.2", optional = true }
 souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"], optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
-tauri = { version = "2.12.5", default-features = false, features = ["wry", "common-controls-v6"], optional = true }
+tauri = { workspace = true, features = ["wry", "common-controls-v6"], optional = true }
 # The system notifications the page's `notify` command posts (the inbox's
 # alerts): D-Bus on Linux, the notification center on macOS, toasts on
 # Windows. Held on 4.18, the last line on the zbus 5 that the media
@@ -81,9 +81,11 @@ bookclerk-tray = { path = "../bookclerk-tray", optional = true }
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = { version = "0.3", features = ["blocking"], optional = true }
 
-# Tauri's own tray, on its event loop.
+# Tauri's own tray, on its event loop. Inherited from the workspace: the
+# Tauri CLI reads the features of every `tauri` entry that is not, whatever
+# its target, and would make the Linux packages carry libappindicator.
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
-tauri = { version = "2.12.5", default-features = false, features = ["tray-icon"], optional = true }
+tauri = { workspace = true, features = ["tray-icon"], optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

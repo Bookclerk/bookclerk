@@ -298,6 +298,10 @@ tantivy = "0.27"
 csv = "1"
 rust_xlsxwriter = "0.106"
 tar = "0.4"
+# The desktop window's shell. Only `bookclerk-desktop` uses it; it is here
+# because the Tauri CLI leaves the features of an inherited entry alone (see
+# that crate's Cargo.toml).
+tauri = { version = "2.12.5", default-features = false }
 flate2 = "1"
 hex = "0.4"
 semver = "1"
