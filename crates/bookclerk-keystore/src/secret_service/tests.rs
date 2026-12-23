@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use zbus::object_server::SignalEmitter;
-use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 use zbus::{fdo, ObjectServer};
+use zbus::{OwnedObjectPath, OwnedVariant, Variant};
 
 use super::{delete_on, get_on, set_on, Bus, SERVICE_PATH};
 use crate::{
@@ -85,12 +85,12 @@ impl FakeService {
     async fn open_session(
         &self,
         algorithm: &str,
-        _input: OwnedValue,
-    ) -> fdo::Result<(OwnedValue, OwnedObjectPath)> {
+        _input: OwnedVariant,
+    ) -> fdo::Result<(OwnedVariant, OwnedObjectPath)> {
         if lock(&self.state).refuse_session || algorithm != "plain" {
             return Err(fdo::Error::NotSupported("no session for you".into()));
         }
-        let output = OwnedValue::try_from(Value::from("")).expect("owned string");
+        let output = OwnedVariant::try_from(Variant::from("")).expect("owned string");
         Ok((output, path(SESSION)))
     }
 
@@ -130,7 +130,7 @@ impl FakeService {
     /// Creates the `default` collection (the fake's only one).
     async fn create_collection(
         &self,
-        _properties: HashMap<String, OwnedValue>,
+        _properties: HashMap<String, OwnedVariant>,
         alias: &str,
         #[zbus(object_server)] server: &ObjectServer,
     ) -> fdo::Result<(OwnedObjectPath, OwnedObjectPath)> {
@@ -194,7 +194,7 @@ impl FakeCollection {
     /// Creates an item, or replaces one with the same attributes.
     async fn create_item(
         &self,
-        properties: HashMap<String, OwnedValue>,
+        properties: HashMap<String, OwnedVariant>,
         secret: (OwnedObjectPath, Vec<u8>, Vec<u8>, String),
         replace: bool,
         #[zbus(object_server)] server: &ObjectServer,
@@ -202,9 +202,8 @@ impl FakeCollection {
         let attributes = properties
             .get("org.freedesktop.Secret.Item.Attributes")
             .ok_or_else(|| fdo::Error::InvalidArgs("no attributes".into()))?;
-        let attributes: HashMap<String, String> =
-            HashMap::try_from(attributes.try_clone().map_err(zbus::Error::from)?)
-                .map_err(|err| fdo::Error::InvalidArgs(err.to_string()))?;
+        let attributes: HashMap<String, String> = HashMap::try_from(attributes.try_clone()?)
+            .map_err(|err| fdo::Error::InvalidArgs(err.to_string()))?;
         if secret.0.as_str() != SESSION {
             return Err(fdo::Error::InvalidArgs("unknown session".into()));
         }
@@ -323,7 +322,7 @@ impl FakePrompt {
         if silent {
             return Ok(());
         }
-        Self::completed(&emitter, dismissed, Value::from(""))
+        Self::completed(&emitter, dismissed, Variant::from(""))
             .await
             .map_err(fdo::Error::from)
     }
@@ -333,7 +332,7 @@ impl FakePrompt {
     async fn completed(
         emitter: &SignalEmitter<'_>,
         dismissed: bool,
-        result: Value<'_>,
+        result: Variant<'_>,
     ) -> zbus::Result<()>;
 }
 
@@ -384,24 +383,22 @@ async fn serve(
     stream: std::os::unix::net::UnixStream,
     state: Shared,
 ) -> zbus::Result<zbus::Connection> {
-    stream.set_nonblocking(true)?;
-    let stream = tokio::net::UnixStream::from_std(stream)?;
     let ids: Vec<u32> = lock(&state).items.keys().copied().collect();
     let mut builder = zbus::connection::Builder::unix_stream(stream)
-        .server(zbus::Guid::generate())?
+        .server(zbus::Guid::generate())
         .p2p()
         .serve_at(
             SERVICE_PATH,
             FakeService {
                 state: Arc::clone(&state),
             },
-        )?
+        )
         .serve_at(
             COLLECTION,
             FakeCollection {
                 state: Arc::clone(&state),
             },
-        )?;
+        );
     for id in ids {
         builder = builder.serve_at(
             item_path(id),
@@ -409,7 +406,7 @@ async fn serve(
                 state: Arc::clone(&state),
                 id,
             },
-        )?;
+        );
     }
     builder.build().await
 }

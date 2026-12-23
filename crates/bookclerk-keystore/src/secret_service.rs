@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 
 use futures::StreamExt as _;
-use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
+use zbus::{ObjectPath, OwnedObjectPath, OwnedVariant, Variant};
 use zeroize::Zeroizing;
 
 use crate::{ItemKind, KeychainItemId, KeystoreError, KeystoreErrorKind, Result};
@@ -109,14 +109,14 @@ fn set_on(bus: Bus, kind: ItemKind, item: KeychainItemId, bytes: &[u8]) -> Resul
         let label = format!("{} ({account})", kind.label());
         let attributes: HashMap<&str, &str> =
             HashMap::from([("service", kind.service()), ("username", account.as_str())]);
-        let properties: HashMap<&str, Value<'_>> = HashMap::from([
+        let properties: HashMap<&str, Variant<'_>> = HashMap::from([
             (
                 "org.freedesktop.Secret.Item.Label",
-                Value::from(label.as_str()),
+                Variant::from(label.as_str()),
             ),
             (
                 "org.freedesktop.Secret.Item.Attributes",
-                Value::from(attributes),
+                Variant::from(attributes),
             ),
         ]);
         let proxy = client.proxy(collection.as_str(), COLLECTION_IFACE).await?;
@@ -164,8 +164,8 @@ impl Client {
             )
         })?;
         let service = proxy(&conn, SERVICE_PATH, SERVICE_IFACE).await?;
-        let (_, session): (OwnedValue, OwnedObjectPath) = service
-            .call("OpenSession", &("plain", Value::from("")))
+        let (_, session): (OwnedVariant, OwnedObjectPath) = service
+            .call("OpenSession", &("plain", Variant::from("")))
             .await
             .map_err(|err| {
                 KeystoreError::new(
@@ -188,9 +188,9 @@ impl Client {
             return Ok(path);
         }
         let service = self.proxy(SERVICE_PATH, SERVICE_IFACE).await?;
-        let properties: HashMap<&str, Value<'_>> = HashMap::from([(
+        let properties: HashMap<&str, Variant<'_>> = HashMap::from([(
             "org.freedesktop.Secret.Collection.Label",
-            Value::from("Login"),
+            Variant::from("Login"),
         )]);
         let (created, prompt): (OwnedObjectPath, OwnedObjectPath) = service
             .call("CreateCollection", &(properties, "default"))
@@ -275,7 +275,7 @@ impl Client {
             .ok_or_else(|| {
                 KeystoreError::new(KeystoreErrorKind::Unavailable, "the prompt went away")
             })?;
-        let (dismissed, _): (bool, OwnedValue) = message
+        let (dismissed, _): (bool, OwnedVariant) = message
             .body()
             .deserialize()
             .map_err(|err| KeystoreError::new(KeystoreErrorKind::Rejected, err.to_string()))?;
@@ -324,8 +324,6 @@ fn dbus_error(err: zbus::Error) -> KeystoreError {
 /// A peer-to-peer connection over one end of a socket pair.
 #[cfg(test)]
 async fn peer_connection(stream: std::os::unix::net::UnixStream) -> zbus::Result<zbus::Connection> {
-    stream.set_nonblocking(true)?;
-    let stream = tokio::net::UnixStream::from_std(stream)?;
     zbus::connection::Builder::unix_stream(stream)
         .p2p()
         .build()
