@@ -12,11 +12,11 @@
     "test": "node --test audit.test.ts"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "axe-core": "4.14.1",
     "chrome-launcher": "1.2.3",
-    "lighthouse": "13.7.0",
-    "playwright-core": "1.65.2",
+    "lighthouse": "13.8.0",
+    "playwright-core": "1.66.0",
     "typescript": "7.0.2"
   },
   "overrides": {
