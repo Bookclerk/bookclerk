@@ -318,9 +318,12 @@ impl PlayerInterface for Player {
         Ok(1.0)
     }
 
-    async fn set_rate(&self, _rate: PlaybackRate) -> zbus::Result<()> {
-        // The minimum and maximum say that 1.0 is the only rate, and the
-        // specification lets a player ignore any other.
+    async fn set_rate(&self, rate: PlaybackRate) -> zbus::Result<()> {
+        // The specification has zero mean Pause. The minimum and maximum say
+        // that 1.0 is the only rate, and any other may be ignored.
+        if rate == 0.0 {
+            self.press(Button::Pause)?;
+        }
         Ok(())
     }
 
@@ -448,6 +451,15 @@ mod tests {
                 Button::SeekBy(Direction::Forward, Duration::from_secs(30)),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn only_a_rate_of_zero_does_something() {
+        let (player, heard) = player();
+        for rate in [1.0, 2.0, -1.0, f64::NAN, 0.0] {
+            player.set_rate(rate).await.unwrap();
+        }
+        assert_eq!(*heard.lock().unwrap(), [Button::Pause]);
     }
 
     #[tokio::test]
