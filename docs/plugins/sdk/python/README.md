@@ -76,7 +76,7 @@ class Default(BookclerkEntrypoint):
             if msg.type != "book_acquired":
                 msg.reject(f"unexpected {msg.type}")
                 continue
-            print(f"saw {msg.json().get('titleId', '')} via {self.env.CONFIG}")
+            print(f"saw {msg.json().get('editionId', '')} via {self.env.CONFIG}")
             msg.ack()
 ```
 

@@ -2610,7 +2610,7 @@ pub struct PublishDomainEventSpec {
     pub dedup_key: String,
     /// Bounded JSON payload (never media bytes).
     pub payload: String,
-    /// FIFO key copied onto each delivery (`book uuid` for `book_acquired`).
+    /// FIFO key copied onto each delivery (the edition id for `book_acquired`).
     #[serde(default)]
     pub ordering_key: String,
     /// Queue name; empty means the domain-event bus ([`CORE_EVENTS_QUEUE`]).
@@ -2640,7 +2640,7 @@ pub enum PublishDomainEventOutcome {
 }
 
 /// Host event type published with an edition's acquire state change other
-/// than becoming acquired (payload `editionId`, `titleId`, `status`).
+/// than becoming acquired (payload `editionId`, `status`).
 pub const EDITION_ACQUIRE_CHANGED: &str = "edition_acquire_changed";
 
 /// Host event type published when an ingest batch (an upload or a storage

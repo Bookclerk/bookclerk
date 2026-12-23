@@ -41,6 +41,7 @@ use crate::error::{LibraryError, Result};
 use crate::models::AcquireStatus;
 use crate::store::holdings::find_holdings;
 use crate::store::{AcquireTitle, FileRole, LibraryStore};
+use bookclerk_library::{sort_in_playing_order, PlayingPosition};
 
 /// Seconds a copy token is accepted after its grant.
 pub const COPY_TOKEN_TTL_SECS: i64 = 60 * 60;
@@ -101,6 +102,8 @@ pub struct CopyPlanFile {
     /// The file as the answer frame lists it, its size not yet known
     /// (zero): the daemon reads sizes from the destination.
     pub file: CopyFile,
+    /// Where the file plays, when its writer recorded it.
+    pub position: Option<PlayingPosition>,
 }
 
 /// The copy of one edition a holder may take.
@@ -118,7 +121,8 @@ pub struct CopyPlan {
     pub language: Option<String>,
     /// The edition's files on each destination that holds its primary
     /// audio, by destination id; each list has the primary audio first,
-    /// then the rest in key order. A file's place in its list is its
+    /// then its other audio files in playing order, then the rest in key
+    /// order. A file's place in its list is its
     /// download index.
     pub destinations: BTreeMap<String, Vec<CopyPlanFile>>,
     /// Per destination, the digest of the file rows the list was made
@@ -321,13 +325,18 @@ fn plan_file(
     (name.len() <= MAX_COPY_NAME_BYTES && file.is_well_formed()).then(|| CopyPlanFile {
         key: row.storage_key.clone(),
         file,
+        position: position_of(row),
     })
 }
 
+/// Where `row`'s file plays, when its writer recorded it.
+fn position_of(row: &edition_files::Model) -> Option<PlayingPosition> {
+    PlayingPosition::from_stored(row.play_order)
+}
+
 /// `files` with their playing order ([`CopyFile::track`]): the primary
-/// audio is 1 and each part follows in list order, which is key order,
-/// the order this library's own player plays them in (see
-/// [`PlaybackPlan::destinations`]).
+/// audio is 1 and each part follows in list order, the order this
+/// library's own player plays them in (see [`PlaybackPlan::destinations`]).
 fn numbered(mut files: Vec<CopyPlanFile>) -> Vec<CopyPlanFile> {
     let mut next = 1u32;
     for file in &mut files {
@@ -558,7 +567,7 @@ fn chosen_language(wanted: &[String], recorded: &[String]) -> Option<String> {
 /// ([`bookclerk_library::other_language_files`]). With one, given with
 /// the primary audio's key, the main copy, where the library wrote it
 /// once per language, keeps that language's recording instead, starting
-/// at its first file by key, where the copy holds it.
+/// at its first file to play, where the copy holds it.
 ///
 /// # Errors
 ///
@@ -673,7 +682,7 @@ fn language_recording(
         if recording.is_empty() {
             continue;
         }
-        recording.sort_by(|a, b| a.storage_key.cmp(&b.storage_key));
+        bookclerk_library::sort_audio_files(&mut recording);
         for file in &group {
             let key = (file.destination.clone(), file.storage_key.clone());
             if file.copy_language.is_some() && !in_wanted(file) {
@@ -683,7 +692,7 @@ fn language_recording(
             }
         }
         // The recording's primary audio where it has one, else its first
-        // file by key.
+        // file to play.
         let first = recording
             .iter()
             .find(|file| file.role == FileRole::Audio)
@@ -703,7 +712,7 @@ fn language_recording(
 /// the rows hold no one primary audio near `primary`
 /// ([`own_primary`]), or more files than a copy lists.
 fn list_copy<'a>(
-    mut rows: Vec<&'a edition_files::Model>,
+    rows: Vec<&'a edition_files::Model>,
     primary: &str,
     streams: &StreamsByFile,
 ) -> Option<(Vec<&'a edition_files::Model>, Vec<CopyPlanFile>)> {
@@ -712,11 +721,18 @@ fn list_copy<'a>(
     // it, else the one row it recorded as the primary audio.
     let primary = own_primary(&rows, primary)?;
     let folder = folder_of(&primary);
-    rows.sort_by(|a, b| {
-        (a.storage_key != primary, &a.storage_key).cmp(&(b.storage_key != primary, &b.storage_key))
+    let (mut audio, mut others): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| {
+        matches!(
+            role_of(row, &primary),
+            CopyRole::Audio | CopyRole::Part | CopyRole::Chapter
+        )
     });
-    let listed: Vec<&edition_files::Model> = rows
+    sort_in_playing_order(&mut audio, |row| position_of(row), |row| &row.storage_key);
+    audio.sort_by_key(|row| row.storage_key != primary);
+    others.sort_by(|a, b| a.storage_key.cmp(&b.storage_key));
+    let listed: Vec<&edition_files::Model> = audio
         .into_iter()
+        .chain(others)
         .filter(|row| plan_file(row, &primary, folder, streams).is_some())
         .collect();
     if listed.len() > MAX_COPY_FILES || listed.first().is_none_or(|row| row.storage_key != primary)
@@ -980,6 +996,7 @@ fn stored_file(planned: CopyPlanFile) -> StoredCopyFile {
             CopyRole::Epub => FileRole::Epub,
         },
         track: planned.file.track,
+        position: planned.position,
         content_type: planned.file.content_type,
         bitrate_kbps,
         lossless,
@@ -1000,6 +1017,10 @@ pub struct StoredCopyFile {
     pub role: FileRole,
     /// Where the file plays, from 1, for the primary audio and parts.
     pub track: Option<u32>,
+    /// The place its writer recorded for it among the audio files it wrote
+    /// there; the order [`Self::track`] counts in is sure when every audio
+    /// file has one ([`bookclerk_library::order_is_recorded`]).
+    pub position: Option<PlayingPosition>,
     /// Media type the probe found, for probed audio.
     pub content_type: Option<String>,
     /// Average bitrate the probe found, in kilobits per second.
@@ -1218,7 +1239,7 @@ pub struct PlaybackPlan {
     pub edition_id: String,
     /// The edition's tracks on each destination that holds its primary
     /// audio, by destination id: the primary audio first, then its other
-    /// parts in key order. A track's place in its list is its stream
+    /// parts in playing order. A track's place in its list is its stream
     /// index. Chapter files of a title also stored whole are left out,
     /// since they repeat the primary audio.
     pub destinations: BTreeMap<String, Vec<PlaybackTrack>>,

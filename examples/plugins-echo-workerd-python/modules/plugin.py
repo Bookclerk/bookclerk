@@ -269,8 +269,8 @@ class Default(BookclerkEntrypoint):
         """Log ``book_acquired`` deliveries and ack every message."""
         for msg in batch.messages:
             if msg.type == "book_acquired":
-                title_id = msg.json().get("titleId", "")
-                print(f"{PLUGIN_ID} saw book_acquired titleId={title_id}")
+                edition_id = msg.json().get("editionId", "")
+                print(f"{PLUGIN_ID} saw book_acquired editionId={edition_id}")
             msg.ack()
 
     async def queue(self, batch: QueueBatch) -> None:

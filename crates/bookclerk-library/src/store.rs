@@ -6761,6 +6761,9 @@ impl LibraryStore {
 
     /// Insert or replace preferences for a subject (operator or portal identity).
     ///
+    /// A new Discover language moves the subject's taste input revision in
+    /// the same atomic batch, so their stored shelves are ranked again.
+    ///
     /// # Errors
     ///
     /// Returns an error when the operation fails.
@@ -6786,48 +6789,56 @@ impl LibraryStore {
         let sort = normalize_discover_sort(discover_sort);
         let sort_dir = normalize_discover_sort_dir(discover_sort_dir);
         let appearance = crate::normalize_theme(theme);
-        let language = discover_language
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        let existing = user_preferences::Entity::find()
-            .filter(user_preferences::Column::SubjectKey.eq(subject_key))
-            .one(&self.db)
+        let language = discover_language.map(str::trim).filter(|s| !s.is_empty());
+        // The language is written last: the statements before it create or
+        // lock the row, so the bump compares with the language this batch
+        // replaces, whatever another save stored meanwhile.
+        let mut statements = vec![
+            batch::exec(
+                "INSERT OR IGNORE INTO user_preferences (subject_key, updated_at) VALUES (?, ?)",
+                vec![batch::text(subject_key), batch::text(&now)],
+            ),
+            batch::exec(
+                "UPDATE user_preferences SET default_view = ?, disabled_shelves_json = ?, \
+                 discover_sort = ?, discover_sort_dir = ?, discover_excluded_sources_json = ?, \
+                 theme = ?, taste_chart = ?, updated_at = ? WHERE subject_key = ?",
+                vec![
+                    batch::text(default_view),
+                    batch::text(&shelves_json),
+                    batch::text(&sort),
+                    batch::text(&sort_dir),
+                    batch::text(&excluded_json),
+                    batch::text(&appearance),
+                    batch::text(taste_chart.as_str()),
+                    batch::text(&now),
+                    batch::text(subject_key),
+                ],
+            ),
+        ];
+        if let Some(identity_id) = identity_id {
+            statements.push(batch::exec(
+                "UPDATE user_preferences SET identity_id = ? WHERE subject_key = ?",
+                vec![batch::int(identity_id), batch::text(subject_key)],
+            ));
+        }
+        statements.extend(taste_inputs::taste_input_bump_when(
+            taste_inputs::TasteInputKey::Subject(subject_key),
+            "EXISTS (SELECT 1 FROM user_preferences \
+             WHERE subject_key = ? AND COALESCE(discover_language, '') <> ?)",
+            vec![
+                batch::text(subject_key),
+                batch::text(language.unwrap_or_default()),
+            ],
+        ));
+        statements.push(batch::exec(
+            "UPDATE user_preferences SET discover_language = ? WHERE subject_key = ?",
+            vec![batch::text_opt(language), batch::text(subject_key)],
+        ));
+        let operation_id = format!("user-preferences-{}", uuid::Uuid::new_v4());
+        self.execute_host_batch(batch::request(&operation_id, statements))
+            .await?;
+        self.get_user_preferences_or_default(subject_key, identity_id)
             .await
-            .map_err(LibraryError::Orm)?;
-        let model = if let Some(existing) = existing {
-            let mut am: user_preferences::ActiveModel = existing.clone().into();
-            if identity_id.is_some() {
-                am.identity_id = Set(identity_id.or(existing.identity_id));
-            }
-            am.default_view = Set(default_view.to_string());
-            am.disabled_shelves_json = Set(shelves_json);
-            am.discover_sort = Set(sort);
-            am.discover_sort_dir = Set(sort_dir);
-            am.discover_language = Set(language);
-            am.discover_excluded_sources_json = Set(excluded_json);
-            am.theme = Set(appearance);
-            am.taste_chart = Set(taste_chart.as_str().to_string());
-            am.updated_at = Set(now);
-            am.update(&self.db).await.map_err(LibraryError::Orm)?
-        } else {
-            let am = user_preferences::ActiveModel {
-                id: NotSet,
-                subject_key: Set(subject_key.to_string()),
-                identity_id: Set(identity_id),
-                default_view: Set(default_view.to_string()),
-                disabled_shelves_json: Set(shelves_json),
-                discover_sort: Set(sort),
-                discover_sort_dir: Set(sort_dir),
-                discover_language: Set(language),
-                discover_excluded_sources_json: Set(excluded_json),
-                theme: Set(appearance),
-                taste_chart: Set(taste_chart.as_str().to_string()),
-                updated_at: Set(now),
-            };
-            am.insert(&self.db).await.map_err(LibraryError::Orm)?
-        };
-        Ok(map_user_preferences(model))
     }
 }
 
@@ -8061,6 +8072,8 @@ pub mod catalog_listings;
 #[doc(hidden)]
 pub mod event_outbox;
 #[doc(hidden)]
+pub mod genre_listings;
+#[doc(hidden)]
 pub mod holdings;
 #[doc(hidden)]
 pub mod keyset;
@@ -8083,16 +8096,16 @@ pub use discover::{
     TasteInputDigest, TasteInputFence, TastePublication, TastePublished, TasteRevision,
 };
 pub use edition_copies::{
-    copy_retry_delay, CopyState, EditionCopy, COPY_RETRY_BASE_DELAY, COPY_RETRY_MAX_DELAY,
-    MAX_COPY_ATTEMPTS,
+    copy_retry_delay, CopyLabel, CopyState, EditionCopy, COPY_RETRY_BASE_DELAY,
+    COPY_RETRY_MAX_DELAY, MAX_COPY_ATTEMPTS,
 };
 pub use edition_enrichment::{
     EditionAsin, EditionEnrichment, EnrichAttemptOutcome, EnrichCandidate, EnrichCandidatePage,
 };
 pub use edition_files::{
-    other_language_files, AcquireWriter, AudioStream, CopyHolder, EditionAcquisition, EditionFile,
-    FileOwner, FileProbe, FileRole, ProbedAudioFile, RecordedFile, TitleHolding, UnlabelledAudio,
-    UnprobedFile, ACQUIRE_WRITER,
+    other_language_files, sort_audio_files, AcquireWriter, AudioStream, CopyHolder,
+    EditionAcquisition, EditionFile, FileOwner, FileProbe, FileRole, ProbedAudioFile, RecordedFile,
+    TitleHolding, UnlabelledAudio, UnprobedFile, ACQUIRE_WRITER,
 };
 pub use event_outbox::{inject_dispatch_page_failures, set_dispatch_chunk_for_test};
 pub use feed_works::{

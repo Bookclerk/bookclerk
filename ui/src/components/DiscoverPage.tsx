@@ -12,7 +12,9 @@ import {
   Sparkles,
 } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
+import { inAppClick } from "@/lib/links";
 import { AppTopBar } from "@/components/AppTopBar";
+import { PageHeading } from "@/components/PageHeading";
 import { CoverThumb } from "@/components/CoverThumb";
 import { DiscoverFilterRail } from "@/components/DiscoverFilterRail";
 import { StarRating } from "@/components/StarRating";
@@ -29,7 +31,7 @@ import { type TitleDetail } from "@/lib/titleDetail";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { loadEnabledSources } from "@/lib/enabledSources";
-import { cn, pageWidthClass } from "@/lib/utils";
+import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
 import {
   applyTitleMeta,
   attachWishersFromQueue,
@@ -326,7 +328,9 @@ export function DiscoverPage({
     setExcludedSources(prefs.discover_excluded_sources ?? []);
   }
 
-  async function refreshFeed(read: FeedRead = "load") {
+  // With `retry`, a feed read that fails is tried again as a live read is,
+  // and still counts as what the viewer asked for.
+  async function refreshFeed(read: FeedRead = "load", retry = false) {
     // Every feed read (this refresh, a poll, a live update) takes a ticket,
     // so a read that answers late never replaces a newer one's shelves.
     // The feed and the wishlist are applied independently, so a failed
@@ -340,7 +344,8 @@ export function DiscoverPage({
       setFeedFailed(false);
       setVisibleShelvesCount(SHELVES_INITIAL);
     } else {
-      feedIntent.current.failed(ticket);
+      if (retry) retryLiveRead(ticket);
+      else feedIntent.current.failed(ticket);
       setFeedFailed(true);
     }
     if (w.status === "fulfilled") setWishlist(w.value);
@@ -367,6 +372,10 @@ export function DiscoverPage({
   // so an older read answering late cannot cancel it.
   const [liveRetry, setLiveRetry] = useState(0);
   const lastFailedLiveRead = useRef(0);
+  function retryLiveRead(failedTicket: number) {
+    lastFailedLiveRead.current = Math.max(lastFailedLiveRead.current, failedTicket);
+    setLiveRetry((n) => n + 1);
+  }
   const readLiveFeed = () => {
     const ticket = feedReads.current.begin();
     return fetchDiscoverFeed()
@@ -374,10 +383,7 @@ export function DiscoverPage({
         if (feedReads.current.accept(ticket)) applyAcceptedRead(ticket, next, "live");
         if (ticket > lastFailedLiveRead.current) setLiveRetry(0);
       })
-      .catch(() => {
-        lastFailedLiveRead.current = Math.max(lastFailedLiveRead.current, ticket);
-        setLiveRetry((n) => n + 1);
-      });
+      .catch(() => retryLiveRead(ticket));
   };
   const liveState = useLiveRefresh(["discover"], readLiveFeed, { pollMs: 0 });
   useEffect(() => {
@@ -490,8 +496,10 @@ export function DiscoverPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional
   }, [prefsReady]);
 
-  useRegisterShelvesChangeListener(() => {
-    void refreshFeed();
+  useRegisterShelvesChangeListener((read) => {
+    // The preference is saved and a failed feed read is retried, so there
+    // is nothing for the viewer to do about it.
+    refreshFeed(read, true).catch(() => undefined);
   });
 
   // Suggestions follow the typed query once it has two characters, and not
@@ -931,41 +939,9 @@ export function DiscoverPage({
 
   return (
     <div className="flex h-full flex-col">
-      <header className="sticky top-0 z-10 border-b border-ink/10 bg-paper/85 px-3 py-3 backdrop-blur-md sm:px-5">
+      <header className={pageHeaderClass}>
         <div className={cn("flex flex-col gap-3", pageWidthClass)}>
-          <AppTopBar
-            nav={nav}
-            onSignOut={onSignOut}
-            actions={
-              <>
-                {/* Below `lg` the menu holds this link, under Discover. */}
-                <a
-                  href={pathForView("taste")}
-                  onClick={(e) => {
-                    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-                    e.preventDefault();
-                    nav.onNavigate("taste");
-                  }}
-                  className="hidden items-center gap-1.5 rounded-md px-2 py-1 text-sm font-medium text-ink/70 hover:bg-ink/5 hover:text-ink lg:inline-flex"
-                >
-                  <SlidersHorizontal className="h-4 w-4" aria-hidden />
-                  My taste
-                </a>
-                <Button
-                  variant="secondary"
-                  onClick={() => void rebuild()}
-                  disabled={busy || feed.state === "refreshing"}
-                >
-                  {feed.state === "refreshing" ? (
-                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
-                  ) : (
-                    <Sparkles className="h-4 w-4" />
-                  )}
-                  Refresh
-                </Button>
-              </>
-            }
-          />
+          <AppTopBar nav={nav} onSignOut={onSignOut} />
 
           <div ref={searchWrapRef} className="relative">
             <div className="relative">
@@ -1351,10 +1327,33 @@ export function DiscoverPage({
                   {error}
                 </p>
               ) : null}
-              <div className="space-y-1">
-                <h1 className="font-display text-2xl font-semibold tracking-tight text-ink">
-                  Discover
-                </h1>
+              <PageHeading
+                title="Discover"
+                actions={
+                  <>
+                    <a
+                      href={pathForView("taste")}
+                      onClick={inAppClick(() => nav.onNavigate("taste"))}
+                      className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-sm font-medium text-ink/70 hover:bg-ink/5 hover:text-ink"
+                    >
+                      <SlidersHorizontal className="h-4 w-4" aria-hidden />
+                      My taste
+                    </a>
+                    <Button
+                      variant="secondary"
+                      onClick={() => void rebuild()}
+                      disabled={busy || feed.state === "refreshing"}
+                    >
+                      {feed.state === "refreshing" ? (
+                        <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                      ) : (
+                        <Sparkles className="h-4 w-4" />
+                      )}
+                      Refresh
+                    </Button>
+                  </>
+                }
+              >
                 <p className="text-sm text-ink/70">
                   Personalized shelves from your library, listening, and storefront catalogs.
                 </p>
@@ -1372,7 +1371,7 @@ export function DiscoverPage({
                     New shelves are ready. Press Refresh to see them.
                   </p>
                 ) : null}
-              </div>
+              </PageHeading>
 
               {seeAll ? (
                 <ShelfSeeAll

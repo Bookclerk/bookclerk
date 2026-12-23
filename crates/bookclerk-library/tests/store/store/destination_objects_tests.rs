@@ -193,9 +193,18 @@ async fn a_missing_file_sends_its_copy_back_to_pending() {
             );
         }
         let (one, two) = (&editions[0], &editions[1]);
-        store.set_copy_stored(one, "d", "A/One.m4b").await.unwrap();
-        store.set_copy_stored(one, "e", "A/One.m4b").await.unwrap();
-        store.set_copy_stored(two, "d", "A/Two.m4b").await.unwrap();
+        store
+            .set_copy_stored(one, "d", &crate::CopyLabel::default(), "A/One.m4b")
+            .await
+            .unwrap();
+        store
+            .set_copy_stored(one, "e", &crate::CopyLabel::default(), "A/One.m4b")
+            .await
+            .unwrap();
+        store
+            .set_copy_stored(two, "d", &crate::CopyLabel::default(), "A/Two.m4b")
+            .await
+            .unwrap();
         let now = Utc::now();
         assert_eq!(
             store
@@ -263,6 +272,115 @@ async fn a_missing_file_sends_its_copy_back_to_pending() {
     }
 }
 
+/// Two copies of an edition on one destination are lost apart: the main
+/// one's loss neither takes the other's file as where it moved to nor
+/// releases the edition, which the other still holds.
+#[tokio::test]
+async fn a_lost_copy_leaves_the_editions_other_copy_alone() {
+    for profile in Profile::ALL {
+        let kit = sqlite::memory(profile).await;
+        let store = kit.store().clone();
+        let name = profile.name();
+        store
+            .upsert_account("audible", "user-1", "us", None, true, "audible")
+            .await
+            .unwrap();
+        store
+            .upsert_book(&crate::NewBook::minimal(
+                "B00ONE0001",
+                "user-1",
+                "us",
+                "Title",
+            ))
+            .await
+            .unwrap();
+        let edition = store
+            .acquire_titles_named(None, "B00ONE0001")
+            .await
+            .unwrap()
+            .remove(0)
+            .edition_id;
+        store
+            .set_acquire_status(
+                "B00ONE0001",
+                "user-1",
+                crate::AcquireStatus::Acquired,
+                Some("A/One.m4b"),
+                None,
+            )
+            .await
+            .unwrap();
+        let owner = crate::FileOwner::Edition(edition.clone());
+        let writer = crate::AcquireWriter::for_run();
+        let now = Utc::now();
+        let label = |format: &str, quality: &str| {
+            crate::CopyLabel::new(
+                Some(bookclerk_config::OutputCopy {
+                    format: bookclerk_config::CopyFormat::parse(format).unwrap(),
+                    quality: bookclerk_config::CopyQuality::parse(quality).unwrap(),
+                }),
+                None,
+            )
+        };
+        let (main, extra) = (label("m4b", "original"), label("mp3", "64k"));
+        for (label, key) in [(&main, "A/One.m4b"), (&extra, "A/One.mp3")] {
+            store
+                .record_run_edition_file(
+                    "d",
+                    key,
+                    &owner,
+                    crate::FileRole::Audio,
+                    label.copy(),
+                    None,
+                    None,
+                    &writer,
+                )
+                .await
+                .unwrap();
+            store
+                .set_copy_stored(&edition, "d", label, key)
+                .await
+                .unwrap();
+        }
+        store
+            .record_seen_objects("d", 1, &[seen("A/One.mp3", 1, "s")], now)
+            .await
+            .unwrap();
+        let lose = |key: &'static str| {
+            let store = store.clone();
+            async move {
+                store
+                    .lose_copies("d", &[key.into()], MissingFileAction::MarkMissing, now)
+                    .await
+                    .unwrap()
+            }
+        };
+        let missing = LostCopies {
+            missing: 1,
+            ..LostCopies::default()
+        };
+        assert_eq!(lose("A/One.m4b").await, missing, "{name}");
+        let copies = store
+            .copies_of_editions(std::slice::from_ref(&edition))
+            .await
+            .unwrap();
+        let states: Vec<_> = copies.iter().map(|c| (c.label.clone(), c.state)).collect();
+        assert_eq!(
+            states,
+            [(main, CopyState::Missing), (extra, CopyState::Stored)],
+            "{name}"
+        );
+        assert_eq!(
+            lose("A/One.mp3").await,
+            LostCopies {
+                not_acquired: 1,
+                ..missing
+            },
+            "{name}: nothing is stored any more"
+        );
+    }
+}
+
 /// With `mark_missing`, a copy whose file is gone turns missing and is not
 /// retried; its edition stays acquired while another destination holds it,
 /// and turns not acquired once none does.
@@ -301,11 +419,11 @@ async fn a_missing_file_marks_its_copy_missing_and_the_last_one_unacquires() {
             .await
             .unwrap();
         store
-            .set_copy_stored(&edition, "d", "A/One.m4b")
+            .set_copy_stored(&edition, "d", &crate::CopyLabel::default(), "A/One.m4b")
             .await
             .unwrap();
         store
-            .set_copy_stored(&edition, "e", "A/One.m4b")
+            .set_copy_stored(&edition, "e", &crate::CopyLabel::default(), "A/One.m4b")
             .await
             .unwrap();
         let now = Utc::now();
@@ -400,7 +518,12 @@ async fn losing_the_last_two_copies_at_once_still_unacquires() {
             .unwrap();
         for destination in ["d", "e"] {
             store
-                .set_copy_stored(&edition, destination, "A/One.m4b")
+                .set_copy_stored(
+                    &edition,
+                    destination,
+                    &crate::CopyLabel::default(),
+                    "A/One.m4b",
+                )
                 .await
                 .unwrap();
         }
@@ -504,7 +627,12 @@ async fn a_failed_release_is_retried_on_a_later_pass() {
             .unwrap();
         for destination in ["d", "e"] {
             store
-                .set_copy_stored(&edition, destination, "A/One.m4b")
+                .set_copy_stored(
+                    &edition,
+                    destination,
+                    &crate::CopyLabel::default(),
+                    "A/One.m4b",
+                )
                 .await
                 .unwrap();
         }
@@ -537,7 +665,7 @@ async fn a_failed_release_is_retried_on_a_later_pass() {
 
         // A copy stored again at the swept destination keeps the edition.
         store
-            .set_copy_stored(&edition, "e", "A/One.m4b")
+            .set_copy_stored(&edition, "e", &crate::CopyLabel::default(), "A/One.m4b")
             .await
             .unwrap();
         assert_eq!(store.release_missing_editions("d").await.unwrap(), 0);

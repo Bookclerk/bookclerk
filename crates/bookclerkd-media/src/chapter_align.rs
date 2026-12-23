@@ -17,7 +17,7 @@ use anyhow::Context;
 use bookclerk_acquire::{CopyAudio, PreparedAlignment, RealignOutcome, RealignTarget};
 use bookclerk_config::OutputCopy;
 use bookclerk_library::{
-    EnqueueJobSpec, FileRole, JobKind, JobPayload, JobTrigger, ProbedAudioFile,
+    sort_audio_files, EnqueueJobSpec, FileRole, JobKind, JobPayload, JobTrigger, ProbedAudioFile,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -253,7 +253,7 @@ async fn read_to(
 /// library copy (`output.copies`) are taken together, never mixed with
 /// another copy's: an upload or unnamed copy first, then the named copies
 /// in format and quality order. A copy's files are its primary audio, then
-/// its parts in key order; its chapter files only when it has nothing
+/// its parts in playing order; its chapter files only when it has nothing
 /// else, since they repeat the primary audio otherwise. A file that is
 /// another language's recording of the copy is left out.
 fn copy_here<'a>(
@@ -276,7 +276,8 @@ fn copy_here<'a>(
                     .copied()
                     .filter(|file| &file.copy == which && roles.contains(&file.role))
                     .collect();
-                picked.sort_by_key(|file| (file.role != FileRole::Audio, file.storage_key.clone()));
+                sort_audio_files(&mut picked);
+                picked.sort_by_key(|file| file.role != FileRole::Audio);
                 picked
             };
             let mut copy = on(&[FileRole::Audio, FileRole::Part]);

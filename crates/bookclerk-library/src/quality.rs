@@ -228,6 +228,7 @@ mod tests {
         kbps: Option<u32>,
     ) -> ProbedAudioFile {
         ProbedAudioFile {
+            position: None,
             destination: "local".into(),
             storage_key: "k".into(),
             role,

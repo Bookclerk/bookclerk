@@ -623,7 +623,7 @@ async fn hold_untrimmed_copy(library: &LibraryStore, user: i64) {
     let writer = bookclerk_library::AcquireWriter::for_run();
     let role = bookclerk_library::FileRole::Audio;
     library
-        .record_run_edition_file("local", "A/a.m4b", &owner, role, None, None, &writer)
+        .record_run_edition_file("local", "A/a.m4b", &owner, role, None, None, None, &writer)
         .await
         .unwrap();
     let cut = Some(bookclerk_library::CopyTimelineCut::default());
@@ -632,7 +632,12 @@ async fn hold_untrimmed_copy(library: &LibraryStore, user: i64) {
         .await
         .unwrap());
     library
-        .set_copy_stored(&title.edition_id, "local", "A/a.m4b")
+        .set_copy_stored(
+            &title.edition_id,
+            "local",
+            &bookclerk_library::CopyLabel::default(),
+            "A/a.m4b",
+        )
         .await
         .unwrap();
 }

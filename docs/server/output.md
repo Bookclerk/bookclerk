@@ -870,10 +870,11 @@ chapter checks and copy offers use only the reference's language, and
 the edition's chapters are recorded from the first language's recording
 alone.
 
-A destination counts as holding a book only when it holds every copy it
-takes. When a copy failed after the main output was stored, the next
-acquire of the book downloads it again for that destination, rather than
-skipping the book because the main output is there.
+Each copy stands on its own. When one fails, the acquire still makes the
+others, and only the copy that failed is made again later, from the stored
+main output where that has all of it (see [Several
+destinations](#several-destinations)). The copies the destination already
+holds are not written again.
 
 > [!NOTE]
 > Copies in `output.copies` are made when a book is acquired. A copy added
@@ -980,16 +981,20 @@ An acquire writes to every destination that takes the book at the same
 time:
 
 1. Each destination's write is tried up to three times.
-2. The acquire succeeds as soon as one destination holds the complete
-   files. It fails only when no destination stored them.
-3. Bookclerk records each destination's copy of the edition: **stored**,
+2. The acquire succeeds when one destination holds the complete files of
+   one copy: the main output, or another one in `output.copies` when the
+   main output failed everywhere. It fails only when nothing was stored.
+3. Bookclerk records each copy of the edition on each destination, and
+   each language of a copy made once per language, as **stored**,
    **pending** (the write failed or the destination was unavailable) or
-   **failed** (the copy failed 8 times in a row).
+   **failed** (that copy failed 8 times in a row).
 4. A pending copy is retried in the background, 5 minutes after it
    failed, then with the delay doubling each time, up to a day. Every few
    minutes the daemon queues an acquire for each edition with a retry
-   due on a destination it has deployed; the destinations that already
-   hold the edition are left alone. An acquire of one title tries its
+   due on a destination it has deployed, which writes the pending copies
+   and leaves alone every copy that is stored. A book whose main output
+   was pending is recorded at the main output once that is stored. An
+   acquire of one title tries its
    pending copies at once, without waiting for the delay. A retry that
    fails counts as an attempt on the copy, and the title stays acquired
    from the destinations that hold it. A title only a branch shares gets
@@ -1005,7 +1010,7 @@ time:
 An acquire run also visits an edition that is already acquired when a
 destination that takes it has no copy at all: one deployed after the
 acquire, or one whose filter took the edition later. A failed copy is
-left for you: other acquires of the edition write nothing there, and a
+left for you: other acquires of the edition don't write it, and a
 forced acquire of the title (`bookclerk library acquire --force`) tries it
 again.
 
@@ -1020,8 +1025,8 @@ When some destinations already have a title and others don't,
 | Policy | What happens |
 | --- | --- |
 | `sync_missing` (default) | Copies from a destination that has the title to those that don't, without downloading again ([details below](#copying-to-the-destinations-missing-a-title)) |
-| `refetch_missing` | Downloads and encodes again, and writes only to the destinations missing the title |
-| `refetch_all` | Downloads and encodes again, and writes to every destination |
+| `refetch_missing` | Downloads and encodes again, and writes only the missing copies |
+| `refetch_all` | Downloads and encodes again, and writes every copy to every destination. When every destination has the title and only lacks one of its copies, only that copy is written |
 
 ```toml
 [output]
@@ -1035,6 +1040,8 @@ depends on what is stored and what the destination keeps:
 
 - A title stored as one audio file is copied as it is: only the audio
   file moves, so a cover or record the destination keeps is not copied.
+  The file is recorded as the main output's copy, and one that would land
+  on a file of another copy of the title is refused.
 - A title stored in parts, or bound for a destination that also takes
   another copy (`output.copies`) or keeps the catalog record
   (`save_metadata_json`), goes through the acquire from the stored copy.
@@ -1049,14 +1056,15 @@ depends on what is stored and what the destination keeps:
 The title is downloaded from the store again for the destinations
 missing it when:
 
+- no destination holds the main output, so there is no stored copy to
+  make the others from;
 - one of them keeps clips (`download_clips_bookmarks`), since clips come
   only from the store;
 - it goes through the acquire, keeps the catalog record or the cover, and
   no one destination that holds the title stores all of what it keeps;
-- its stored part names don't number the parts in name order (`Part 10`
-  sorts before `Part 2` without a zero-padded part number, and part
-  titles with no number say nothing of the order), since parts are read
-  in name order;
+- the order of its stored parts isn't known: Bookclerk recorded none when
+  it wrote them, and their names don't number them (part titles with no
+  number say nothing of the order);
 - the stored copy's audio doesn't package for the output;
 - it is a plain multi-part download, which is not matched on a
   destination by name.
@@ -1105,7 +1113,8 @@ the removal keeps its copy.
 When the edition's audio was moved to another key on the same
 destination that Bookclerk already recorded, the copy follows the file.
 When a file a stored copy needs is gone, `output.missing_files` decides
-what happens:
+what happens to that copy; the edition's other copies on the destination
+stay as they are:
 
 | Value | What happens |
 | --- | --- |

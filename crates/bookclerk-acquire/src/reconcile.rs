@@ -1761,7 +1761,12 @@ mod reconcile_integration {
             .await
             .unwrap();
         library
-            .set_copy_stored(&title.edition_id, "secondary", moved)
+            .set_copy_stored(
+                &title.edition_id,
+                "secondary",
+                &bookclerk_library::CopyLabel::default(),
+                moved,
+            )
             .await
             .unwrap();
         // The same path on the primary is a different object.

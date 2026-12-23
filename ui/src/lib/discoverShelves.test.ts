@@ -120,7 +120,33 @@ describe("applyFeedRead", () => {
 
   it("lets a live read that wins carry the viewer's Refresh", () => {
     expect(readWithIntent("live", "refresh")).toBe("refresh");
-    expect(readWithIntent("load", "refresh")).toBe("load");
+    expect(readWithIntent("refresh", "load")).toBe("refresh");
+  });
+
+  it("keeps a pending Refresh when the viewer then hides a shelf", () => {
+    const shown = applyFeedRead(EMPTY_SHOWN_FEED, feed("t1", "ready", ["a"]), "load");
+    // The Refresh was applied before the load answers.
+    const pressed = applyFeedRead(shown, feed("t1", "refreshing", ["a"]), "refresh");
+    const hidden = applyFeedRead(pressed, feed("t1", "refreshing", ["a"]), "load");
+    expect(hidden.awaitingRefresh).toBe(true);
+    const landed = applyFeedRead(hidden, feed("t2", "ready", ["b"]), "live");
+    expect(landed.feed.shelves.map((s) => s.id)).toEqual(["b"]);
+    // The load overtakes the Refresh's own read.
+    const intent = new FeedReadIntent();
+    intent.ask("refresh", 2);
+    intent.ask("load", 3);
+    expect(intent.accepted(3, "load")).toBe("refresh");
+    // With no Refresh pending, a load stays a load.
+    intent.ask("load", 4);
+    expect(intent.accepted(4, "load")).toBe("load");
+  });
+
+  it("keeps a failed read's Refresh for the retry", () => {
+    const intent = new FeedReadIntent();
+    intent.ask("refresh", 5);
+    // The read failed and is retried as a live read.
+    expect(intent.accepted(6, "live")).toBe("refresh");
+    expect(intent.accepted(7, "live")).toBe("live");
   });
 });
 

@@ -50,10 +50,10 @@ def _event(event_type: str, payload: bytes = b"") -> dict:
 
 class EventMessageTests(unittest.TestCase):
     def test_first_outcome_wins(self) -> None:
-        msg = EventMessage(_event("book_acquired", b'{"titleId":"t1"}'))
+        msg = EventMessage(_event("book_acquired", b'{"editionId":"t1"}'))
         self.assertEqual(msg.type, "book_acquired")
         self.assertEqual(msg.attempts, 2)
-        self.assertEqual(msg.json(), {"titleId": "t1"})
+        self.assertEqual(msg.json(), {"editionId": "t1"})
         msg.retry(delay_seconds=5, reason="later")
         msg.ack()
         assert msg.result is not None

@@ -16,7 +16,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use bookclerk_control_plane::{stored_copy_files, StoredCopyFile};
-use bookclerk_library::{CopyTimelineCut, FileProbe, FileRole, LibraryStore};
+use bookclerk_library::{
+    numbered_before, order_is_recorded, CopyTimelineCut, FileProbe, FileRole, LibraryStore,
+};
 use bookclerk_storage::StorageBackend;
 
 use crate::library_copies::{
@@ -139,10 +141,9 @@ impl LibraryCopies for OwnCopies {
             )
             .await
             {
-                // Parts are listed in key order, which is their playing
-                // order only where it agrees with their numbers: `Part 10`
-                // sorts before `Part 2`. A copy whose order is in doubt is
-                // not filled from, so the store's ordered parts are taken.
+                // A copy whose playing order is in doubt (no recorded
+                // positions, and names that number nothing) is not filled
+                // from, so the store's ordered parts are taken.
                 Ok(Some(files)) if playing_order_is_certain(&files) => files,
                 Ok(_) => continue,
                 Err(err) => {
@@ -256,90 +257,31 @@ impl LibraryCopies for OwnCopies {
     }
 }
 
-/// Whether the key order of `files`' parts is the order their names
-/// number them in: each name must follow the one before it by a number,
-/// comparing runs of digits by value. True for `-p001` … `-p012` or
-/// `Part 1` … `Part 9`; false for `Part 1`, `Part 10`, `Part 2`, and for
-/// names that carry no number to order them by (`Alpha`, `Zebra`), whose
-/// key order says nothing of the playing order.
+/// Whether the order `files` are listed in is known to be the one they
+/// play in: the writer recorded each audio file's position, or, for files
+/// recorded before positions were, each part's name follows the one before
+/// it by a number ([`bookclerk_library::numbered_before`]). Names that carry no number to
+/// order them by (`Alpha`, `Zebra`) say nothing of the playing order.
 ///
 /// # Arguments
 ///
 /// * `files` - The stored copy, in the order [`stored_copy_files`] lists it.
 fn playing_order_is_certain(files: &[StoredCopyFile]) -> bool {
-    let names: Vec<&str> = files
-        .iter()
+    let audio = || {
+        files
+            .iter()
+            .filter(|file| matches!(file.role, FileRole::Audio | FileRole::Part))
+    };
+    if order_is_recorded(audio().map(|file| file.position)) {
+        return true;
+    }
+    let names: Vec<&str> = audio()
         .filter(|file| file.role == FileRole::Part)
         .map(|file| file.name.as_str())
         .collect();
     names
         .windows(2)
         .all(|pair| numbered_before(pair[0], pair[1]))
-}
-
-/// Whether `b` follows `a` by a number: the first place the two names
-/// differ is a run of digits in both, and `b`'s is the larger value.
-///
-/// # Arguments
-///
-/// * `a`, `b` - The names compared.
-///
-/// # Returns
-///
-/// `false` when the names first differ in anything but a number, or not
-/// at all.
-fn numbered_before(a: &str, b: &str) -> bool {
-    let (mut a, mut b) = (a.as_bytes(), b.as_bytes());
-    loop {
-        match (a.first(), b.first()) {
-            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
-                let (da, ra) = split_digits(a);
-                let (db, rb) = split_digits(b);
-                let (va, vb) = (trim_zeros(da), trim_zeros(db));
-                let by_value = va.len().cmp(&vb.len()).then_with(|| va.cmp(vb));
-                if by_value.is_ne() {
-                    return by_value.is_lt();
-                }
-                (a, b) = (ra, rb);
-            }
-            (Some(x), Some(y)) if x == y => (a, b) = (&a[1..], &b[1..]),
-            _ => return false,
-        }
-    }
-}
-
-/// `bytes` split after its leading run of ASCII digits.
-///
-/// # Arguments
-///
-/// * `bytes` - Bytes that may start with digits.
-///
-/// # Returns
-///
-/// The digits, then the rest.
-fn split_digits(bytes: &[u8]) -> (&[u8], &[u8]) {
-    let end = bytes
-        .iter()
-        .position(|byte| !byte.is_ascii_digit())
-        .unwrap_or(bytes.len());
-    bytes.split_at(end)
-}
-
-/// `digits` without its leading zeros.
-///
-/// # Arguments
-///
-/// * `digits` - A run of ASCII digits.
-///
-/// # Returns
-///
-/// The same number's digits with no leading zero.
-fn trim_zeros(digits: &[u8]) -> &[u8] {
-    let start = digits
-        .iter()
-        .position(|byte| *byte != b'0')
-        .unwrap_or(digits.len());
-    &digits[start..]
 }
 
 /// The copy one destination of this node holds.
@@ -384,6 +326,12 @@ impl LibraryCopy for OwnCopy {
     }
 
     fn stored_here(&self) -> bool {
+        true
+    }
+
+    fn stands_without_record(&self) -> bool {
+        // [`OwnCopies`] already chose it by what is wanted and whether the
+        // store can be asked.
         true
     }
 
@@ -432,6 +380,8 @@ impl LibraryCopies for OwnFirst {
 
 #[cfg(test)]
 mod tests {
+    use bookclerk_library::PlayingPosition;
+
     use super::*;
 
     /// A part file named `name`.
@@ -441,6 +391,7 @@ mod tests {
             name: name.to_owned(),
             role: FileRole::Part,
             track: None,
+            position: None,
             content_type: None,
             bitrate_kbps: None,
             lossless: false,
@@ -450,7 +401,7 @@ mod tests {
     }
 
     #[test]
-    fn parts_numbered_past_nine_without_padding_are_in_doubt() {
+    fn a_listing_out_of_number_order_is_in_doubt() {
         let files: Vec<StoredCopyFile> = [
             "Book — Part 1.m4b",
             "Book — Part 10.m4b",
@@ -459,6 +410,20 @@ mod tests {
         .into_iter()
         .map(part)
         .collect();
+        assert!(!playing_order_is_certain(&files));
+    }
+
+    #[test]
+    fn recorded_positions_settle_the_order_whatever_the_names() {
+        let mut files: Vec<StoredCopyFile> = ["Book — Zebra.m4b", "Book — Alpha.m4b"]
+            .into_iter()
+            .map(part)
+            .collect();
+        for (index, file) in files.iter_mut().enumerate() {
+            file.position = PlayingPosition::from_index(index);
+        }
+        assert!(playing_order_is_certain(&files));
+        files[1].position = None;
         assert!(!playing_order_is_certain(&files));
     }
 
@@ -482,16 +447,5 @@ mod tests {
             .map(part)
             .collect();
         assert!(!playing_order_is_certain(&files));
-    }
-
-    #[test]
-    fn a_name_follows_another_only_by_a_number() {
-        assert!(numbered_before("a2", "a10"));
-        assert!(numbered_before("a-p009", "a-p010"));
-        assert!(!numbered_before("a010", "a9"));
-        assert!(!numbered_before("a01", "a1"), "the same number");
-        assert!(!numbered_before("a1", "a1x"), "differ after the number");
-        assert!(!numbered_before("a", "b"), "differ in text");
-        assert!(!numbered_before("a1", "b2"), "text decides first");
     }
 }

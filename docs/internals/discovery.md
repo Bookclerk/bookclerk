@@ -97,7 +97,8 @@ operator, a household user, or a portal identity) has a **subject key**
    "Popular in {Genre}" shelves as the starter genres. A title that looks
    like a compilation of books sold on their own (a box set, an omnibus,
    "Books 1-3", a complete series or trilogy) is left out of the shelves,
-   since it repeats books they already show; search still lists it.
+   since it repeats books they already show, also when only the subtitle
+   says so ("Books 17-24"); search still lists it.
    Every title a store returns goes into the **shared listing pool**
    (see [Shared listing pool](#shared-listing-pool)), and the person's
    `discover_candidates` rows are references to those listings plus what
@@ -415,6 +416,27 @@ answer cache, so they cost no call from the store's budget, and each hit
 names where it came from (`related to "<title>"`, `series ("<series>")`).
 A seed with no fresh related list is asked as before.
 
+The genres a taste leans to are filled from the pool too
+(`pooled_genre_rows`). A store answers a genre with its 24 most popular
+titles, most of which may not suit the person, while the pool holds every
+listing any earlier answer named. Each fetch reads the store's pooled
+audiobook listings of each of those genres, most rated first, at no store call: the
+database narrows them by the names of the genre and of the genres below
+it, and each listing's genre text
+is then resolved to the [genre vocabulary](#precomputed-shelves), so a
+narrower genre counts as well. A broad label of two genres ("Science
+Fiction & Fantasy") counts for the one the listing's other labels name.
+Up to 48 a genre and store
+(`POOL_GENRE_TITLES`) that the store did not name itself, that the library
+does not hold and that are in the reader's languages join the candidates
+with the origin `also listed in <genre>`. They are there to fill the shelf
+with what fits, so once the taste is known they show only when their fit is
+measured and high enough (see [off taste](#precomputed-shelves)). A store
+that is not asked in a fetch, or does not answer, keeps the rows it had, and
+what the pool brought stays when the pool cannot be read.
+The starter genres of a thin taste are not filled this way: there is no
+taste yet to choose by.
+
 ### Shared listing pool
 
 Catalog data has one home: the library model's `store_listings`
@@ -517,8 +539,9 @@ are ready and shows them when the viewer presses **Refresh** or reloads.
 A change of a scope, a role or a patron control moves the topic too, so an
 open page reads its feed again and drops what the viewer may no longer see.
 Only a page with no shelves yet, or one waiting on the ranking its own
-Refresh queued, takes the new shelves as they land; a read that answers
-ahead of the Refresh read keeps the Refresh's intent. A read that finds
+Refresh or new preferred language queued, takes the new shelves as they
+land; a read that answers ahead of the Refresh read, or one made because the
+viewer hid a shelf, keeps the Refresh's intent. A read that finds
 the feed withheld (`preparing` with no shelves, after the viewer's
 visibility changed) clears the rows and the page reads again until the
 new shelves arrive.
@@ -1401,8 +1424,9 @@ The digest is a SHA-256 over everything a build reads
 (`taste_inputs` in `precompute.rs`):
 
 - the ranking policy version (`RANKING_POLICY_VERSION`: how evidence
-  becomes seed weights and what a candidate's genres add), the scale version, the embedding text format and
-  the stored taste format;
+  becomes seed weights, what a candidate's genres add and the reader's
+  languages), the scale version, the embedding text format and the stored
+  taste format;
 - the subject and whether the taste is their own or the library's;
 - every seed work with its weight and the evidence behind it, so a rating,
   a finish, a work left out or a work a scope now hides changes it;
@@ -1432,7 +1456,7 @@ reads and moves the same rows.
 
 | Revision | Moves with | Checked |
 | --- | --- | --- |
-| The subject's (`user:7`) | A work left out or taken back, the library setting, an axis renamed or weighed, the choices reset or forgotten | In the activating statement, when a feed is stored, and on each read |
+| The subject's (`user:7`) | A work left out or taken back, the library setting, an axis renamed or weighed, the choices reset or forgotten, another preferred language | In the activating statement, when a feed is stored, and on each read |
 | `*scope` | A patron's visibility rules, a membership or a role change | The same |
 | `*evidence` | A finish (marked by hand or by the player reaching the end), a rating, a tag, a wish, a change to the series, genres or synopsis a store gave for a wish, listening, a store account linked or unlinked | The same |
 | `*held` | A held work's title record added, removed or changed ([the held works' titles](#the-held-works-titles)); a refresh that finds the same checksum moves nothing | By readers of the taste |
@@ -1458,12 +1482,12 @@ the next ranking, and its digest is compared again at step 2.
 
 > [!NOTE]
 > A write made as one batch moves its revision in that batch: taste
-> choices, a person's state on a book, a finish the player reports, a
-> store account's sign-in and a patron scope. A write that is a single
+> choices, a preferred language, a person's state on a book, a finish the
+> player reports, a store account's sign-in and a patron scope. A write that is a single
 > statement on the store connection or a named operation (a listening
 > batch, a wish and its store details, an account link, a role change,
-> a work vector, a metadata fill) moves it right after it commits. A build between the
-> two can publish a taste from before the write; the revision then marks
+> a work vector, a metadata fill) moves it right after it commits. A build
+> between the two can publish a taste from before the write; the revision then marks
 > it as such and the next ranking builds it again. A scan's own writes
 > move the `library` revision when its job ends.
 
@@ -2063,7 +2087,8 @@ Candidates are **unowned** storefront hits (plus open wishlist items), scored by
    Narrators also record children's books, so the narrator of *The Silent
    Patient* brought *Panda Panic*.
 3. Liked **authors and narrators**. A candidate gets points for the
-   strongest of its liked authors only, rising with that author's weight
+   strongest of its liked authors only (one person however a store spells
+   the name, so *C.S. Lewis* is *C. S. Lewis*), rising with that author's weight
    and saturating at 3 (narrators at 2): `most × (1 − e^(−weight / 3))`
    (`liked_person_points` in `bookclerk-discover`). A second liked
    author on the same book adds a reason but no points, and an author the
@@ -2094,12 +2119,35 @@ Candidates are **unowned** storefront hits (plus open wishlist items), scored by
 7. Purchase hints resolved at view time (see below)
 
 Before scoring, a candidate in a language the reader does not listen in is
-dropped (`retain_reader_languages` in `bookclerk-discover`). The reader's
-languages are the normalized languages of the taste books (the subject's own,
-with the household's blended in while those are few), or the default
-preferred language (`en`) when no taste book has one. A candidate whose store
-gave no language, or one `normalize_language` does not recognize, stays, as
-in catalog search, so a store's related titles should carry their language.
+dropped (`retain_reader_languages` in `bookclerk-discover`). When the
+person chose a **Preferred language** in Preferences (`discover_language`),
+that language is the only one, and **All languages** (`__all__`) drops
+nothing. With the browser default (`null`), the reader's languages
+(`reader_languages`) come from the taste books (the subject's own,
+with the household's blended in while those are few). A language counts when:
+
+- the reader finished a book in it, or rated one three stars or more (a
+  blended household book does not count here, since someone else did);
+- or at least a tenth of the books with a known language are in it, among the
+  reader's own or among all the taste books at their weights;
+- or it is the language most of the taste is in.
+
+So one edition nobody started, such as a title included with a subscription,
+does not open the shelves to its language. When no taste book has a language,
+the default preferred language (`en`) is used; the server does not know the
+browser's language when it ranks. Open wishes stay whatever their language.
+
+A stored taste keeps the languages. A new choice moves the person's
+[input revision](#input-revisions), so the next ranking builds the taste
+again. The web app reads the feed as soon as the choice is saved, as
+**Refresh** does: the ranking it started replaces the rows on screen when it
+lands, also when that read failed and was tried again.
+Titles fetched before are filtered again; stores are not asked in a language.
+The genres' [pooled titles](#edges-from-the-pool) in a newly chosen language
+come with the next fetch.
+
+A candidate whose store gave no language, or one `normalize_language` does not
+recognize, stays, as in catalog search, so a store's related titles should carry their language.
 Libro.fm's search and related lists leave it out (they often hold a seed's
 translations), so its plugin reads each related title from
 `explore/audiobook_details`, which gives the language, the list price and
@@ -2139,9 +2187,24 @@ one, and the Top picks fallback, stored only when no other shelf is and
 then however short, so a small new library still sees its picks. A
 title that only a [browsed genre](#precomputed-shelves) brought in, with a measured fit of 0.25
 or less and no liked author, narrator, series or follow behind it, is
-**off taste** (`off_taste` in `recommend.rs`): it is on no "Popular in"
-or store shelf nor among the Top picks, and only a store feed that lists it shows it. A title
-whose fit is not known yet is never off taste, and neither is any title
+**off taste** (`off_taste` in `recommend.rs`): it is on no "Popular in",
+"Because you like", "If you like" or store shelf nor among the Top picks,
+and only a store feed that lists it shows it. A title
+whose fit is not known yet is off taste only when the
+[pool](#edges-from-the-pool) alone brought it for the genre, whoever
+wrote or reads it. A **children's
+title** is off taste, with no fit at all, when children's books are less
+than a tenth of the taste's books by weight (`CHILDRENS_MIN_SHARE`) and the
+person does not follow its series or author (a followed narrator does not
+count, whichever recording the follow brought): one or two children's books in
+a large library form a small interest that every children's book is close
+to. The rows about a series or an author the person has still show it, so a
+children's series they started stays on **Finish these series**.
+A title is for children when its store files it under the `children`
+audience of the genre vocabulary and under no adult department as well, so
+*The Fellowship of the Ring* is not (`readership_of`); one store's answer
+counts for every listing of the work.
+No title is off taste
 while the taste's interests hold fewer than five works, since the starter
 genres are there to widen such a taste. The store shelves hold every other
 title that is not wished, each under the
@@ -2678,7 +2741,8 @@ Listening sync fans out through `IntegrationRegistry` (every integration with
 Shelf visibility is **per-user** (SQLite `user_preferences`, not TOML). Use
 the Preferences dialog in the GUI header, or `GET` / `PATCH /api/preferences` with
 `{ "disabled_shelves": ["feed", "genre"] }`. Empty list = all shelves on.
-CLI `discover recommend` applies the operator prefs row.
+CLI `discover recommend` applies the operator prefs row: its hidden shelves
+and its preferred language.
 
 ## Catalog search vs shelves
 
@@ -2858,8 +2922,9 @@ as before, when:
   the search box, which are asked for while the person types.
 
 Per-user Discover defaults live on `GET`/`PATCH /api/preferences`:
-`discover_sort`, `discover_sort_dir`, `discover_language` (`null` = browser
-language), `discover_excluded_sources` (empty = all stores including future; the
+`discover_sort`, `discover_sort_dir`, `discover_language` (the language of
+search and the shelves; `null` = the browser's in search and the
+[reader's](#recommendation-ranking) on the shelves), `discover_excluded_sources` (empty = all stores including future; the
 shelves of a listed store's feeds are hidden with it),
 `taste_chart` (how [My Taste](#my-taste) draws the taste: `treemap`, the
 default, `sunburst` or `bubbles`).
