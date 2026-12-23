@@ -890,6 +890,20 @@ input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.stats_request]
+crate = "bookclerk-library"
+boundary = "What a caller sends the stats routes: the bodies of PATCH /api/stats/settings and PUT /api/stats/goal, and the period and tz of the stats pages"
+input_from = "signed-in user"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.listening_history_reply]
+crate = "bookclerk-plugin-abi"
+boundary = "An integration plugin's answer to listeningSessions: the pages of listening sessions a library server kept"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.taste_request]
 crate = "bookclerk-library"
 boundary = "What a patron sends the taste routes: the bodies of POST /api/discover/taste/radar, PATCH /api/discover/taste/axes/{axis_id} and PATCH /api/discover/taste, and the axis and work ids in their paths"

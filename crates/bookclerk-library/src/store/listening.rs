@@ -590,10 +590,12 @@ mod tests {
             let want_dune = ListeningMatch {
                 work_id: dune_work.clone(),
                 edition_id: dune_edition.clone(),
+                any_edition: dune_edition.clone(),
             };
             let want_other = ListeningMatch {
                 work_id: other_work.clone(),
                 edition_id: other_edition.clone(),
+                any_edition: other_edition.clone(),
             };
             assert_eq!(
                 matches,

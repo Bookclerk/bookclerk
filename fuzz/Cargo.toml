@@ -812,6 +812,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "stats_request"
+path = "fuzz_targets/stats_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "taste_request"
 path = "fuzz_targets/taste_request.rs"
 test = false

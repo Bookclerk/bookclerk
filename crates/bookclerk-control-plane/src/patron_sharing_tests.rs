@@ -18,7 +18,10 @@ async fn the_switch_starts_on_and_an_administrator_turns_it_off() {
             .await
             .unwrap();
         let actor = verify_patron_administrator(store, admin.id).await.unwrap();
-        let change = |places| PatchPatronSharing { places };
+        let change = |places| PatchPatronSharing {
+            places,
+            stats: None,
+        };
         // Nothing to change changes nothing.
         assert!(
             change_patron_sharing(store, &actor, change(None))
@@ -41,6 +44,16 @@ async fn the_switch_starts_on_and_an_administrator_turns_it_off() {
             "{name}: open players read again"
         );
         assert!(!patron_sharing(store).await.unwrap().places, "{name}");
+        // The other switch is its own.
+        assert!(patron_sharing(store).await.unwrap().stats, "{name}");
+        let stats_off = PatchPatronSharing {
+            places: None,
+            stats: Some(false),
+        };
+        let both = change_patron_sharing(store, &actor, stats_off)
+            .await
+            .unwrap();
+        assert_eq!((both.places, both.stats), (false, false), "{name}");
         // A Member may not write it.
         let member = store
             .create_user(UserRole::Member, Some("Sam"), None)
@@ -62,6 +75,8 @@ fn a_document_of_another_schema_or_shape_is_refused() {
     let read = |json: &str| serde_json::from_str::<PatronSharing>(json);
     assert_eq!(read("{}").unwrap(), PatronSharing::default());
     assert!(!read(r#"{"places":false}"#).unwrap().places);
+    // One stored before the stats had a switch leaves them on.
+    assert!(read(r#"{"places":false}"#).unwrap().stats);
     assert!(read(r#"{"fly":false}"#).is_err());
 }
 

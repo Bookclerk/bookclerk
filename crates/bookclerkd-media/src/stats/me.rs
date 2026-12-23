@@ -8,8 +8,7 @@ use axum::http::HeaderMap;
 use axum::Json;
 use bookclerk_library::{
     current_run, longest_run, longest_sitting, slot_start, EditionListening, FinishedWork,
-    GoalKind, LibraryStore, LibraryWorkRow, ListeningGoal, SlotListening, StatsZone, WorkFacet,
-    LISTENED_DAY_MS,
+    GoalKind, LibraryStore, ListeningGoal, SlotListening, StatsZone, WorkFacet, LISTENED_DAY_MS,
 };
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use serde::Serialize;
@@ -91,6 +90,14 @@ pub struct GoalJson {
     done: u64,
 }
 
+impl GoalJson {
+    /// How many they have.
+    #[cfg(test)]
+    pub(super) fn done(&self) -> u64 {
+        self.done
+    }
+}
+
 /// The caller's longest sitting: quarter hours in a row, each with
 /// listening in it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
@@ -113,11 +120,11 @@ pub struct SittingJson {
 pub struct FastestJson {
     /// The book.
     #[schema(example = "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b")]
-    work_id: String,
+    pub(super) work_id: String,
     /// Days from the first one it was heard on to the one it was finished
     /// on, both included.
     #[schema(example = 2)]
-    days: u32,
+    pub(super) days: u32,
 }
 
 /// The caller's records over their whole history.
@@ -209,11 +216,11 @@ pub struct MyStats {
 }
 
 /// One patron's history as the page reads it.
-struct History {
+pub(super) struct History {
     /// The zone their days are counted in.
     zone: StatsZone,
     /// The day it is there.
-    today: NaiveDate,
+    pub(super) today: NaiveDate,
     /// Every quarter hour with listening, in order.
     slots: Vec<SlotListening>,
     /// Time heard by day.
@@ -224,7 +231,7 @@ struct History {
 
 impl History {
     /// Sorts a history by day.
-    fn new(
+    pub(super) fn new(
         zone: StatsZone,
         now: DateTime<Utc>,
         slots: Vec<SlotListening>,
@@ -245,7 +252,7 @@ impl History {
     }
 
     /// Time heard on the days of `span`.
-    fn listened(&self, span: Span) -> u64 {
+    pub(super) fn listened(&self, span: Span) -> u64 {
         self.days
             .iter()
             .filter(|(day, _)| span.holds(**day))
@@ -253,7 +260,7 @@ impl History {
     }
 
     /// The days of `span` that count as listened on.
-    fn listened_days(&self, span: Span) -> BTreeSet<NaiveDate> {
+    pub(super) fn listened_days(&self, span: Span) -> BTreeSet<NaiveDate> {
         self.days
             .iter()
             .filter(|(day, ms)| span.holds(**day) && **ms >= LISTENED_DAY_MS)
@@ -263,7 +270,7 @@ impl History {
 
     /// How many books were finished on the days of `span`. One whose day
     /// is not known counts in the whole history only.
-    fn finished_in(&self, span: Span) -> usize {
+    pub(super) fn finished_in(&self, span: Span) -> usize {
         self.finished
             .iter()
             .filter(|book| book.day.map_or(span.from.is_none(), |day| span.holds(day)))
@@ -271,7 +278,7 @@ impl History {
     }
 
     /// The calendar year so far.
-    fn this_year(&self) -> Span {
+    pub(super) fn this_year(&self) -> Span {
         Span {
             from: Some(year_start(self.today)),
             to: self.today,
@@ -279,7 +286,7 @@ impl History {
     }
 
     /// The days of the calendar with listening.
-    fn calendar(&self) -> Vec<HeardDay> {
+    pub(super) fn calendar(&self) -> Vec<HeardDay> {
         let span = Span {
             from: Some(back(self.today, CALENDAR_DAYS - 1)),
             to: self.today,
@@ -295,7 +302,7 @@ impl History {
     }
 
     /// Every month from the first with listening to this one.
-    fn months(&self) -> Vec<HeardMonth> {
+    pub(super) fn months(&self) -> Vec<HeardMonth> {
         let Some(first) = self.days.keys().next() else {
             return Vec::new();
         };
@@ -314,7 +321,7 @@ impl History {
     }
 
     /// Time heard in each hour of the day on the days of `span`.
-    fn hours(&self, span: Span) -> Vec<u64> {
+    pub(super) fn hours(&self, span: Span) -> Vec<u64> {
         let mut hours = vec![0u64; 24];
         for heard in &self.slots {
             if !span.holds(self.zone.day(heard.slot)) {
@@ -328,7 +335,7 @@ impl History {
     }
 
     /// Time heard on each day of the week on the days of `span`.
-    fn weekdays(&self, span: Span) -> Vec<u64> {
+    pub(super) fn weekdays(&self, span: Span) -> Vec<u64> {
         let mut weekdays = vec![0u64; 7];
         for (day, ms) in self.days.iter().filter(|(day, _)| span.holds(**day)) {
             let at = usize::try_from(day.weekday().num_days_from_monday()).unwrap_or(0);
@@ -340,7 +347,7 @@ impl History {
     }
 
     /// How far the year has come towards `goal`.
-    fn goal(&self, goal: ListeningGoal) -> GoalJson {
+    pub(super) fn goal(&self, goal: ListeningGoal) -> GoalJson {
         let year = self.this_year();
         GoalJson {
             kind: goal.kind,
@@ -353,7 +360,7 @@ impl History {
     }
 
     /// The books finished this year, the last one first.
-    fn finished_this_year(&self) -> Vec<&FinishedWork> {
+    pub(super) fn finished_this_year(&self) -> Vec<&FinishedWork> {
         let year = self.this_year();
         let mut books: Vec<&FinishedWork> = self
             .finished
@@ -387,12 +394,12 @@ pub(super) fn months(from: NaiveDate, to: NaiveDate) -> Vec<String> {
 /// * `history` - The patron's history.
 /// * `heard` - Their listening by edition.
 /// * `work_of` - The work of each edition.
-/// * `works` - The works they may see.
-fn fastest(
+/// * `lengths` - Minutes of each work they may see whose length is known.
+pub(super) fn fastest(
     history: &History,
     heard: &[EditionListening],
     work_of: &BTreeMap<String, String>,
-    works: &BTreeMap<String, LibraryWorkRow>,
+    lengths: &BTreeMap<String, u64>,
 ) -> Option<FastestJson> {
     // First slot and time in all, by work.
     let mut seen: BTreeMap<&str, (i64, u64)> = BTreeMap::new();
@@ -409,10 +416,7 @@ fn fastest(
         .iter()
         .filter_map(|book| {
             let (first, listened_ms) = seen.get(book.work_id.as_str())?;
-            let half_ms = works
-                .get(&book.work_id)?
-                .length_minutes?
-                .saturating_mul(30_000);
+            let half_ms = lengths.get(&book.work_id)?.saturating_mul(30_000);
             let days = (book.day? - history.zone.day(*first)).num_days();
             (*listened_ms >= half_ms && days >= 0).then_some(FastestJson {
                 work_id: book.work_id.clone(),
@@ -564,6 +568,10 @@ pub(crate) async fn my_stats(
         from: None,
         to: history.today,
     });
+    let lengths: BTreeMap<String, u64> = works
+        .iter()
+        .filter_map(|(id, work)| Some((id.clone(), work.length_minutes?)))
+        .collect();
     let records = RecordsJson {
         sitting: sitting.map(|sitting| SittingJson {
             started_at: slot_start(sitting.slot),
@@ -573,11 +581,11 @@ pub(crate) async fn my_stats(
                 .filter(|work| works.contains_key(*work))
                 .cloned(),
         }),
-        fastest: fastest(&history, &editions, &work_of, &works),
+        fastest: fastest(&history, &editions, &work_of, &lengths),
         longest_work_id: history
             .finished
             .iter()
-            .filter_map(|book| Some((works.get(&book.work_id)?.length_minutes?, &book.work_id)))
+            .filter_map(|book| Some((*lengths.get(&book.work_id)?, &book.work_id)))
             .max()
             .map(|(_, work)| work.clone()),
         run: longest_run(&every_day).map(RunJson::from),

@@ -13,7 +13,9 @@ use bookclerk_library::{
 use chrono::{NaiveDate, Utc};
 use serde::Serialize;
 
+use super::everyone::{shown_to, Shown};
 use super::me::months;
+use super::readers::{readers, ReadersJson};
 use super::{
     back, broad_genres, day_of, month_of, refused, visible_works, Named, Reader, StatsQuery,
     TOP_NAMES,
@@ -32,7 +34,7 @@ const ADDED_MONTHS: u32 = 12;
 const GENRES: usize = 8;
 
 /// How many books each short list holds.
-const LISTED: usize = 4;
+pub(super) const LISTED: usize = 4;
 
 /// How many series to finish the page lists.
 const OPEN_SERIES: usize = 4;
@@ -155,6 +157,9 @@ pub struct LibraryStats {
     newest: Vec<String>,
     /// Series to finish: those that lack the fewest books first.
     open_series: Vec<OpenSeriesJson>,
+    /// What patrons played and liked of it. Absent while the library or the
+    /// caller hides patrons' listening, and for the operator.
+    readers: Option<ReadersJson>,
     /// The works named above, each once.
     works: Vec<WorkSummaryJson>,
 }
@@ -208,26 +213,26 @@ fn top(mut values: Vec<FacetValue>, most: usize) -> Vec<HeldName> {
 
 /// What the shelf adds up to by day, date and length.
 #[derive(Debug, Default, PartialEq, Eq)]
-struct Shelf {
+pub(super) struct Shelf {
     /// Minutes of audio.
-    minutes: u64,
+    pub(super) minutes: u64,
     /// Books added in the last 30 days.
-    added_lately: usize,
+    pub(super) added_lately: usize,
     /// Books added by month.
-    added: Vec<AddedMonth>,
+    pub(super) added: Vec<AddedMonth>,
     /// Books by decade.
-    decades: Vec<DecadeJson>,
+    pub(super) decades: Vec<DecadeJson>,
     /// Books by length.
-    lengths: Vec<LengthJson>,
+    pub(super) lengths: Vec<LengthJson>,
     /// The longest books.
-    longest: Vec<String>,
+    pub(super) longest: Vec<String>,
     /// The newest books.
-    newest: Vec<String>,
+    pub(super) newest: Vec<String>,
 }
 
 impl Shelf {
     /// Adds up `works` as of `today` in `zone`.
-    fn of(works: &[ShelfWork], zone: StatsZone, today: NaiveDate) -> Self {
+    pub(super) fn of(works: &[ShelfWork], zone: StatsZone, today: NaiveDate) -> Self {
         /// Where the length groups part, in hours.
         const CUTS: [u64; 4] = [0, 6, 12, 18];
         let lately = back(today, 29);
@@ -279,18 +284,24 @@ impl Shelf {
                 works,
             })
             .collect();
-        shelf.longest = first_by(works, |work| work.length_minutes.unwrap_or(0));
-        shelf.newest = first_by(works, |work| {
-            chrono::DateTime::parse_from_rfc3339(&work.added_at)
-                .map_or(i64::MIN, |at| at.timestamp())
-        });
+        shelf.longest = first_by(works, LISTED, |work| work.length_minutes.unwrap_or(0));
+        shelf.newest = first_by(works, LISTED, added_rank);
         shelf
     }
 }
 
-/// The few works with the highest `rank`, the highest first and equals by
+/// When a work was added, as a rank.
+pub(super) fn added_rank(work: &ShelfWork) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(&work.added_at).map_or(i64::MIN, |at| at.timestamp())
+}
+
+/// The `most` works with the highest `rank`, the highest first and equals by
 /// id.
-fn first_by<K: Ord>(works: &[ShelfWork], rank: impl Fn(&ShelfWork) -> K) -> Vec<String> {
+pub(super) fn first_by<K: Ord>(
+    works: &[ShelfWork],
+    most: usize,
+    rank: impl Fn(&ShelfWork) -> K,
+) -> Vec<String> {
     let mut ranked: Vec<(std::cmp::Reverse<K>, &str)> = works
         .iter()
         .map(|work| (std::cmp::Reverse(rank(work)), work.work_id.as_str()))
@@ -298,7 +309,7 @@ fn first_by<K: Ord>(works: &[ShelfWork], rank: impl Fn(&ShelfWork) -> K) -> Vec<
     ranked.sort_unstable();
     ranked
         .into_iter()
-        .take(LISTED)
+        .take(most)
         .map(|(_, id)| id.to_string())
         .collect()
 }
@@ -354,12 +365,30 @@ pub(crate) async fn library_stats(
         .into_iter()
         .filter(|genre| broad.contains(genre.key.as_str()))
         .collect();
+    let shown = match reader.user_id {
+        Some(user_id) => match shown_to(&library, user_id).await.map_err(failed)? {
+            Shown::Patrons(faces, _) => Some(faces),
+            Shown::Nobody(_) => None,
+        },
+        None => None,
+    };
+    let readers = match shown {
+        Some(faces) => {
+            let ids: Vec<i64> = faces.iter().map(|face| face.user_id).collect();
+            Some(readers(&library, &works, &ids).await.map_err(failed)?)
+        }
+        None => None,
+    };
     let mut named = Named::default();
     for id in shelf
         .longest
         .iter()
         .chain(&shelf.newest)
         .chain(open_series.iter().map(|series| &series.work_id))
+        .chain(readers.iter().flat_map(|readers| {
+            let loved = readers.loved.iter().map(|loved| &loved.work_id);
+            readers.waiting.iter().chain(loved)
+        }))
     {
         named.add(id);
     }
@@ -392,6 +421,7 @@ pub(crate) async fn library_stats(
                 known: series.known,
             })
             .collect(),
+        readers,
         works: named.summaries(&state, &library, &rows, ROUTE).await?,
     }))
 }

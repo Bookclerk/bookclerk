@@ -1,6 +1,8 @@
 //! Listening and library stats: what the Stats page shows.
 //!
 //! - `GET /api/stats/me`: the caller's own listening ([`me`]);
+//! - `GET /api/stats/patrons`: the patrons' listening, as they show it to
+//!   each other ([`everyone`]);
 //! - `GET /api/stats/library`: what the library holds ([`shelves`]);
 //! - `PATCH /api/stats/settings` and `PUT /api/stats/goal`: the caller's
 //!   goal and zone, and the library's shared goal ([`settings`]).
@@ -10,7 +12,7 @@
 //! midnight in the reader's own zone. An answer carries the works it names
 //! once, in `works`, and only those inside the reader's patron scope: time
 //! heard in a book they may no longer see still counts, but the book, its
-//! people and its genres are not named. See `docs/internals/stats.md`.
+//! people and its genres are not named. See `docs/server/stats.md`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -28,7 +30,9 @@ use crate::api::AppState;
 use crate::http_error::ErrorMessage;
 use crate::library_works::{caller_scope, read_failed, summaries, WorkSummaryJson, WorksError};
 
+pub mod everyone;
 pub mod me;
+pub mod readers;
 pub mod settings;
 pub mod shelves;
 

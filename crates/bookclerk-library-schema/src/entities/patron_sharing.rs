@@ -13,6 +13,9 @@ pub struct Model {
     /// `1` while the patron shows their place in a book to the patrons who
     /// play it too, and sees theirs; `0` hides both.
     pub places: i64,
+    /// `1` while the patron's listening is part of the stats the others see,
+    /// and theirs of what the patron sees; `0` hides both.
+    pub stats: i64,
     /// RFC 3339 time the choice was last made.
     pub updated_at: String,
 }

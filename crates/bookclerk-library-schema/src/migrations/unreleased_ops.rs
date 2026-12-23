@@ -200,12 +200,14 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     ),
     // What one patron shows the other patrons of themselves
     // (`store::patron_places`): `places` is their place in a book both
-    // play. No row means they show it. Hiding is mutual: a patron who hides
-    // sees nobody else's either.
+    // play, `stats` their listening on the Stats page. No row means they
+    // show both. Hiding is mutual: a patron who hides one sees nobody
+    // else's either.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS patron_sharing (
         user_id INTEGER PRIMARY KEY,
         places INTEGER NOT NULL DEFAULT 1 CHECK (places IN (0, 1)),
+        stats INTEGER NOT NULL DEFAULT 1 CHECK (stats IN (0, 1)),
         updated_at TEXT NOT NULL,
         FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
     )",

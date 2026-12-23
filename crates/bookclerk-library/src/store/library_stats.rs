@@ -8,15 +8,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use chrono::{DateTime, Utc};
 use sea_orm::sea_query::{Expr, ExprTrait as _};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
 use super::library_index::{held_works_in_scope, WorkFacet, WorkScope};
 use super::library_model::find_chunked_paged;
+use super::playback::{map_progress, PlaybackMs, PlaybackProgress};
 use super::LibraryStore;
 use crate::entities::{
-    editions, expressions, library_work_facets, library_work_rows, series, series_entries,
-    user_title_state,
+    editions, expressions, library_work_facets, library_work_rows, playback_progress,
+    playback_sessions, series, series_entries, user_title_state,
 };
 use crate::error::{LibraryError, Result};
 use crate::store_support::paging::{in_chunk, read_shrinking_with_tail, result_page};
@@ -72,6 +74,21 @@ pub struct PatronRating {
     pub rating: f64,
     /// RFC 3339 time they gave it, when recorded.
     pub rated_at: Option<String>,
+}
+
+/// A session somebody is listening in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayingNow {
+    /// The patron (`users.id`).
+    pub user_id: i64,
+    /// The edition that plays.
+    pub edition_id: String,
+    /// Where they are on its timeline.
+    pub position: PlaybackMs,
+    /// The language of that timeline, when the files have several.
+    pub language: Option<String>,
+    /// RFC 3339 time the player last reported.
+    pub reported_at: String,
 }
 
 /// One held work before its year is known.
@@ -340,6 +357,88 @@ impl LibraryStore {
                 })
             })
             .collect())
+    }
+
+    /// The sessions patrons are listening in now, the latest of each.
+    ///
+    /// # Arguments
+    ///
+    /// * `users` - Whose sessions; none for an empty list.
+    /// * `opened_after` - Sessions opened before this are not looked at.
+    /// * `reported_after` - A session counts while it is open and its player
+    ///   has reported since this.
+    ///
+    /// # Errors
+    ///
+    /// Returns the read error.
+    pub async fn playing_now(
+        &self,
+        users: &[i64],
+        opened_after: DateTime<Utc>,
+        reported_after: DateTime<Utc>,
+    ) -> Result<Vec<PlayingNow>> {
+        use playback_sessions::Column as P;
+        let mut latest: BTreeMap<i64, PlayingNow> = BTreeMap::new();
+        for part in users.chunks(in_chunk(self, 8)) {
+            let rows = read_paged(
+                self,
+                playback_sessions::Entity::find()
+                    .filter(P::UserId.is_in(part.iter().copied()))
+                    .filter(P::StartedAt.gte(opened_after.to_rfc3339()))
+                    .filter(P::UpdatedAt.gte(reported_after.to_rfc3339()))
+                    .filter(P::ClosedAt.is_null()),
+                None,
+            )
+            .await?;
+            for row in rows {
+                let session = PlayingNow {
+                    user_id: row.user_id,
+                    edition_id: row.edition_id,
+                    position: PlaybackMs::new(u64::try_from(row.position_ms).unwrap_or(0))
+                        .unwrap_or_default(),
+                    language: Some(row.language).filter(|language| !language.is_empty()),
+                    reported_at: row.updated_at,
+                };
+                let newer = latest
+                    .get(&session.user_id)
+                    .is_none_or(|known| known.reported_at < session.reported_at);
+                if newer {
+                    latest.insert(session.user_id, session);
+                }
+            }
+        }
+        Ok(latest.into_values().collect())
+    }
+
+    /// Where patrons are in every edition whose place changed since `since`.
+    ///
+    /// # Arguments
+    ///
+    /// * `users` - Whose places; none for an empty list.
+    /// * `since` - The oldest change to include.
+    ///
+    /// # Errors
+    ///
+    /// Returns the read error.
+    pub async fn places_since(
+        &self,
+        users: &[i64],
+        since: DateTime<Utc>,
+    ) -> Result<Vec<PlaybackProgress>> {
+        use playback_progress::Column as P;
+        let mut out = Vec::new();
+        for part in users.chunks(in_chunk(self, 8)) {
+            let rows = read_paged(
+                self,
+                playback_progress::Entity::find()
+                    .filter(P::UserId.is_in(part.iter().copied()))
+                    .filter(P::UpdatedAt.gte(since.to_rfc3339())),
+                None,
+            )
+            .await?;
+            out.extend(rows.into_iter().map(map_progress));
+        }
+        Ok(out)
     }
 
     /// The overall ratings patrons gave.

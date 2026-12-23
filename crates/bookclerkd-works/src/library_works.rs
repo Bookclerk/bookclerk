@@ -46,7 +46,8 @@ pub const DEFAULT_LIMIT: u64 = 40;
 pub const MAX_LIMIT: u64 = 200;
 
 /// An error answer of these routes: status and JSON message.
-pub(crate) type WorksError = (StatusCode, Json<ErrorMessage>);
+#[doc(hidden)]
+pub type WorksError = (StatusCode, Json<ErrorMessage>);
 
 /// How `q` is matched against the library's works.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, utoipa::ToSchema)]
@@ -409,7 +410,8 @@ pub struct WorksQuery {
 
 /// One work in a page of `GET /api/library/works`.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct WorkSummaryJson {
+#[doc(hidden)]
+pub struct WorkSummaryJson {
     /// Work id.
     #[schema(example = "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b")]
     pub(crate) id: String,
@@ -1534,7 +1536,8 @@ async fn read_browse_revision(
 /// # Errors
 ///
 /// A 500 when the covers' addresses cannot be read.
-pub(crate) async fn summaries(
+#[doc(hidden)]
+pub async fn summaries(
     state: &AppState,
     library: &bookclerk_library::LibraryStore,
     rows: Vec<LibraryWorkRow>,
