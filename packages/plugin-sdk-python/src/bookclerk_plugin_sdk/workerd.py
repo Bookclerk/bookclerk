@@ -3427,6 +3427,7 @@ STOREFRONT_METHODS: tuple[str, ...] = (
     "readFeed",
     "readPersonalState",
     "writePersonalState",
+    "listWantedTitles",
     "diagnose",
     "health",
 )
@@ -3702,6 +3703,18 @@ class StorefrontEntrypoint(NamedEntrypoint):
         (``WritePersonalStateParams`` → ``WritePersonalStateResult``).
         """
         raise _unsupported("writePersonalState")
+
+    async def listWantedTitles(self, _params: abi.ListWantedTitlesParams) -> abi.WantedTitles:
+        """One page of the titles the account holder wants to read.
+
+        For a store whose ``describe()`` declares ``catalog.wantedTitles``.
+        The host keeps the list and that patron's wishlist the same. All
+        pages together are the whole list: a title missing
+        from every page reads as no longer wanted, so raise rather than
+        leave out titles that could not be read. The default raises
+        unsupported (``ListWantedTitlesParams`` → ``WantedTitles``).
+        """
+        raise _unsupported("listWantedTitles")
 
     async def refreshCredentials(
         self, _params: abi.RefreshCredentialsParams

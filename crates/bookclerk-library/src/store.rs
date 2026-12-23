@@ -8043,6 +8043,7 @@ test_visible_mod! {
     mod taste_titles;
     mod user_title_state;
     mod vectors;
+    mod wanted_titles;
     mod work_batch;
     mod work_detail;
     mod work_search;

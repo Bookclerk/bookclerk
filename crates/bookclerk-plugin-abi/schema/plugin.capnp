@@ -68,6 +68,14 @@ const maxPersonalTitleIdentifiers :UInt32 = 16;
 # Maximum bytes of a store's own reference for a title
 # (`PersonalStateEntry.storeRef`, `PersonalTitleRef.storeRef`).
 const maxPersonalStoreRefBytes :UInt32 = 256;
+# Maximum titles on one page of `ContentSource.listWantedTitles`.
+const maxWantedTitles :UInt32 = 50;
+# Maximum bytes of a wanted title's name, and of its cover URL.
+const maxWantedTitleBytes :UInt32 = 2048;
+# Maximum authors on one `WantedTitle`.
+const maxWantedTitleAuthors :UInt32 = 16;
+# Maximum bytes of one author's name on a `WantedTitle`.
+const maxWantedTitleAuthorBytes :UInt32 = 256;
 # Maximum bytes of refreshed credentials a storefront hands back
 # (`ScanPage.refreshedCredentials`, `PlainFetch.refreshedCredentials`,
 # `QualityOffersResult.refreshedCredentials`,
@@ -2163,6 +2171,14 @@ interface ContentSource {
   writePersonalState @23 (
       params :WritePersonalStateParams  # Account, credential, changes.
   ) -> (result :WritePersonalStateReply);
+  # List the titles the account holder wants to read, a page at a time: the
+  # host keeps the list and that patron's wishlist the same
+  # (`docs/adr/store-personal-state.md`). Asked only of a store that
+  # declares `CatalogCapabilities.wantedTitles`; the SDK default answers
+  # `unsupported`.
+  listWantedTitles @24 (
+      params :ListWantedTitlesParams  # Account, credential, page.
+  ) -> (result :WantedTitlesReply);
 }
 
 # `remoteLibrary` entrypoint: long-running remote-library lifecycle (start /
@@ -2576,6 +2592,10 @@ struct CatalogCapabilities {
   # half stars and converts at the boundary
   # (`docs/adr/store-personal-state.md`). The default is whole stars.
   ratingScale @12 :RatingScale;
+  # True when `listWantedTitles` answers: the store keeps a list of titles
+  # the account holder wants to read. The host asks only stores that
+  # declare it.
+  wantedTitles @13 :Bool;
 }
 
 # How `readPersonalState` and `writePersonalState` name titles.
@@ -6350,6 +6370,65 @@ struct ReadPersonalStateReply {
   union {
     # Success: entries and paging.
     ok @0 :ReadPersonalStateResult;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Params of `ContentSource.listWantedTitles`.
+struct ListWantedTitlesParams {
+  # Account whose holder's list is read; always one of the plugin's
+  # connected accounts.
+  accountId @0 :Text;
+  # Host-loaded credential blob for `accountId`.
+  credential @1 :AccountCredential;
+  # Opaque position from the previous reply's `nextCursor`; empty on the
+  # first page. At most `maxScanCursorBytes`.
+  cursor @2 :Text;
+}
+
+# One title the account holder wants to read, with what the host needs to
+# find it in the library or to wish for it.
+struct WantedTitle {
+  # The store's own reference for the title (for example its book id), the
+  # same on every read and unique in the list. At most
+  # `maxPersonalStoreRefBytes`.
+  storeRef @0 :Text;
+  # The title's name, never blank; at most `maxWantedTitleBytes`.
+  title @1 :Text;
+  # The authors' names, first author first; at most `maxWantedTitleAuthors`
+  # of `maxWantedTitleAuthorBytes` each.
+  authors @2 :List(Text);
+  # Identifiers of the work itself and of its audiobook editions, the best
+  # first; at most `maxPersonalTitleIdentifiers`. A wish names the first
+  # ISBN and the first ASIN.
+  identifiers @3 :List(Identifier);
+  # Identifiers of the work's other editions (print, ebook), used only to
+  # find the work in the library; at most `maxPersonalTitleIdentifiers`.
+  otherIdentifiers @4 :List(Identifier);
+  # An `https` URL of the cover, when known; at most `maxWantedTitleBytes`.
+  coverUrl @5 :Text $optional;
+}
+
+# Success payload of `ContentSource.listWantedTitles`.
+struct WantedTitles {
+  # The page's titles, at most `maxWantedTitles`. Leave out a title that is
+  # no longer wanted; the whole list, over all pages, is what the account
+  # holder wants now.
+  titles @0 :List(WantedTitle);
+  # Opaque cursor for the next page; empty on the last page. At most
+  # `maxScanCursorBytes`.
+  nextCursor @1 :Text;
+  # New credentials when the guest refreshed the sign-in during the call;
+  # empty otherwise. At most `maxRefreshedCredentialBytes`.
+  refreshedCredentials @2 :Data $optional;
+}
+
+# Result union of `ContentSource.listWantedTitles`.
+struct WantedTitlesReply {
+  union {
+    # Success: titles and paging.
+    ok @0 :WantedTitles;
     # Typed failure; `code` is a `PluginErrorCode` wire string.
     err @1 :PluginError;
   }

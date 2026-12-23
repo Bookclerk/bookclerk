@@ -86,6 +86,25 @@ class PersonalStateWireTests(unittest.TestCase):
         self.assertEqual(decoded["titles"], params["titles"])
         self.assertTrue(decoded["fields"]["readingDates"])
 
+    def test_a_wanted_titles_page_round_trips(self) -> None:
+        reply = {
+            "kind": "ok",
+            "value": {
+                "titles": [
+                    {
+                        "storeRef": "428191",
+                        "title": "Worth the Wait",
+                        "authors": ["Jess Marlow", "Alex Reed"],
+                        "identifiers": [{"scheme": "hardcoverBook", "value": "428191"}],
+                        "otherIdentifiers": [{"scheme": "isbn", "value": "9780306406157"}],
+                        "coverUrl": "https://covers.example.com/1.jpg",
+                    }
+                ],
+                "nextCursor": "72",
+            },
+        }
+        self.assertEqual(_round_trip(wire._wanted_titles_reply_codec, reply), reply)
+
     def test_a_write_round_trips(self) -> None:
         params = {
             "accountId": "a1",

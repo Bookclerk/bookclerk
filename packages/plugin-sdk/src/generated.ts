@@ -2231,6 +2231,17 @@ export interface ContentSource {
    * @returns {@link WritePersonalStateReply}
    */
   writePersonalState(params: WritePersonalStateParams): Promise<WritePersonalStateReply>;
+  /**
+   * List the titles the account holder wants to read, a page at a time: the
+   * host keeps the list and that patron's wishlist the same
+   * (`docs/adr/store-personal-state.md`). Asked only of a store that
+   * declares `CatalogCapabilities.wantedTitles`; the SDK default answers
+   * `unsupported`.
+   *
+   * @param params - Account, credential, page.
+   * @returns {@link WantedTitlesReply}
+   */
+  listWantedTitles(params: ListWantedTitlesParams): Promise<WantedTitlesReply>;
 }
 
 /**
@@ -2702,6 +2713,12 @@ export interface CatalogCapabilities {
    * (`docs/adr/store-personal-state.md`). The default is whole stars.
    */
   ratingScale: RatingScale;
+  /**
+   * True when `listWantedTitles` answers: the store keeps a list of titles
+   * the account holder wants to read. The host asks only stores that
+   * declare it.
+   */
+  wantedTitles: boolean;
 }
 
 /** The scale a store rates titles on. */
@@ -6599,6 +6616,84 @@ export interface ReadPersonalStateResult {
 /** Result union of `ContentSource.readPersonalState`. */
 export type ReadPersonalStateReply =
   | { kind: "ok"; value: ReadPersonalStateResult } // Success: entries and paging.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** Params of `ContentSource.listWantedTitles`. */
+export interface ListWantedTitlesParams {
+  /**
+   * Account whose holder's list is read; always one of the plugin's
+   * connected accounts.
+   */
+  accountId: string;
+  /** Host-loaded credential blob for `accountId`. */
+  credential: AccountCredential;
+  /**
+   * Opaque position from the previous reply's `nextCursor`; empty on the
+   * first page. At most `maxScanCursorBytes`.
+   */
+  cursor: string;
+}
+
+/**
+ * One title the account holder wants to read, with what the host needs to
+ * find it in the library or to wish for it.
+ */
+export interface WantedTitle {
+  /**
+   * The store's own reference for the title (for example its book id), the
+   * same on every read and unique in the list. At most
+   * `maxPersonalStoreRefBytes`.
+   */
+  storeRef: string;
+  /** The title's name, never blank; at most `maxWantedTitleBytes`. */
+  title: string;
+  /**
+   * The authors' names, first author first; at most `maxWantedTitleAuthors`
+   * of `maxWantedTitleAuthorBytes` each.
+   */
+  authors: string[];
+  /**
+   * Identifiers of the work itself and of its audiobook editions, the best
+   * first; at most `maxPersonalTitleIdentifiers`. A wish names the first
+   * ISBN and the first ASIN.
+   */
+  identifiers: Identifier[];
+  /**
+   * Identifiers of the work's other editions (print, ebook), used only to
+   * find the work in the library; at most `maxPersonalTitleIdentifiers`.
+   */
+  otherIdentifiers: Identifier[];
+  /**
+   * An `https` URL of the cover, when known; at most `maxWantedTitleBytes`.
+   * Omitted when absent (wire zero value).
+   */
+  coverUrl?: string;
+}
+
+/** Success payload of `ContentSource.listWantedTitles`. */
+export interface WantedTitles {
+  /**
+   * The page's titles, at most `maxWantedTitles`. Leave out a title that is
+   * no longer wanted; the whole list, over all pages, is what the account
+   * holder wants now.
+   */
+  titles: WantedTitle[];
+  /**
+   * Opaque cursor for the next page; empty on the last page. At most
+   * `maxScanCursorBytes`.
+   */
+  nextCursor: string;
+  /**
+   * New credentials when the guest refreshed the sign-in during the call;
+   * empty otherwise. At most `maxRefreshedCredentialBytes`.
+   * Omitted when absent (wire zero value).
+   */
+  refreshedCredentials?: Uint8Array;
+}
+
+/** Result union of `ContentSource.listWantedTitles`. */
+export type WantedTitlesReply =
+  | { kind: "ok"; value: WantedTitles } // Success: titles and paging.
   | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
 
 /** One title's change in `ContentSource.writePersonalState`. */

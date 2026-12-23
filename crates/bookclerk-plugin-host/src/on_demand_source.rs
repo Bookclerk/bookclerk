@@ -488,6 +488,19 @@ impl ContentSource for OnDemandSource {
         guest.write_personal_state(scope, account_id, changes).await
     }
 
+    async fn list_wanted_titles(
+        &self,
+        scope: &SourceScope,
+        account_id: &str,
+        cursor: &str,
+    ) -> bookclerk_source::Result<Option<bookclerk_plugin_abi::WantedTitles>> {
+        if !self.identity.personal_state.wanted_titles {
+            return Ok(None);
+        }
+        let (guest, _busy) = self.awake().await?;
+        guest.list_wanted_titles(scope, account_id, cursor).await
+    }
+
     async fn quality_offers(
         &self,
         scope: &SourceScope,

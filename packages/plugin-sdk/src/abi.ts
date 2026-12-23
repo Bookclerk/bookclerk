@@ -60,6 +60,18 @@ export const MAX_PERSONAL_TITLE_IDENTIFIERS = 16 as const;
  */
 export const MAX_PERSONAL_STORE_REF_BYTES = 256 as const;
 
+/** Maximum titles on one page of `ContentSource.listWantedTitles`. */
+export const MAX_WANTED_TITLES = 50 as const;
+
+/** Maximum bytes of a wanted title's name, and of its cover URL. */
+export const MAX_WANTED_TITLE_BYTES = 2048 as const;
+
+/** Maximum authors on one `WantedTitle`. */
+export const MAX_WANTED_TITLE_AUTHORS = 16 as const;
+
+/** Maximum bytes of one author's name on a `WantedTitle`. */
+export const MAX_WANTED_TITLE_AUTHOR_BYTES = 256 as const;
+
 /**
  * Maximum bytes of refreshed credentials a storefront hands back
  * (`ScanPage.refreshedCredentials`, `PlainFetch.refreshedCredentials`,

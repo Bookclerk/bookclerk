@@ -1,8 +1,10 @@
-//! The host embedded in a desktop window, with no listener.
+//! The host embedded in a desktop window.
 //!
 //! [`EmbeddedHost::start`] runs the same host `bookclerkd` runs (control
-//! plane, plugin deployments, jobs, events, scheduler, library links) but
-//! binds no socket: not `daemon.listen`, not the node API's TLS listener.
+//! plane, plugin deployments, jobs, events, scheduler, library links). While
+//! this computer is a branch it also serves `daemon.listen`, as `bookclerkd`
+//! does (`branch_server`); before setup, and as a clerk, it binds no socket.
+//! The window itself never uses a port.
 //! The window's webview loads the SPA over its own custom scheme, and the
 //! shell passes each request to [`EmbeddedHost::handle`], which calls the
 //! router in-process.
@@ -62,10 +64,11 @@
 //! **Responses** are collected whole, up to [`MAX_RESPONSE_BYTES`] and
 //! [`RESPONSE_TIMEOUT`]; a custom scheme cannot stream.
 
+mod branch_server;
 pub mod session;
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tracing::Instrument as _;
 
@@ -159,7 +162,7 @@ pub struct EmbeddedOptions {
     pub config: Option<PathBuf>,
 }
 
-/// A running host with no listener, answering requests handed to it.
+/// A running host, answering requests handed to it.
 pub struct EmbeddedHost {
     /// Shared daemon state, held by the background runtimes too.
     state: Arc<AppState>,
@@ -179,6 +182,9 @@ pub struct EmbeddedHost {
     /// `None` when the node identity cannot be read (the window then
     /// forgets its sign-in when it closes).
     node_id: Option<String>,
+    /// Serves `daemon.listen` while this computer is a branch. Unset in a
+    /// host a test wraps without [`Self::serve_as_branch`].
+    branch_server: OnceLock<branch_server::BranchServer>,
 }
 
 impl std::fmt::Debug for EmbeddedHost {
@@ -217,9 +223,8 @@ impl EmbeddedHost {
             .await?;
         let host = Self::from_host(started, node_id);
         host.open_session().instrument(start.clone()).await;
-        start.in_scope(|| {
-            tracing::info!("host started embedded in the desktop window; no listener is bound");
-        });
+        host.serve_as_branch();
+        start.in_scope(|| tracing::info!("host started embedded in the desktop window"));
         Ok(host)
     }
 
@@ -237,8 +242,6 @@ impl EmbeddedHost {
     /// The embedded host, signed in as nobody until [`Self::open_session`].
     pub(crate) fn from_host(host: HostParts, node_id: Option<String>) -> Self {
         let HostParts { state, app, .. } = host;
-        // Only ever set here, before any request is served.
-        let _ = state.in_window.set(());
         Self {
             state,
             app,
@@ -246,7 +249,16 @@ impl EmbeddedHost {
             jar: Mutex::new(session::WindowJar::default()),
             auth_transitions: tokio::sync::Mutex::new(()),
             node_id,
+            branch_server: OnceLock::new(),
         }
+    }
+
+    /// Starts serving `daemon.listen` whenever this computer is a branch,
+    /// now and after a later setup, join or leave (see `branch_server`).
+    pub(crate) fn serve_as_branch(&self) {
+        self.branch_server.get_or_init(|| {
+            branch_server::BranchServer::start(Arc::clone(&self.state), self.app.clone())
+        });
     }
 
     /// Signs the window in as the patron whose session this branch keeps.
@@ -319,6 +331,7 @@ impl EmbeddedHost {
             jar: Mutex::new(session::WindowJar::default()),
             auth_transitions: tokio::sync::Mutex::new(()),
             node_id: self.node_id.clone(),
+            branch_server: OnceLock::new(),
         }
     }
 
@@ -375,6 +388,11 @@ impl EmbeddedHost {
         let transition = Transition::of(request.method(), &path);
         let (response, set_cookies) = serve(self.app.clone(), credential.borrow(), request).await;
         let ok = response.status().is_success();
+        if post && ok && path == BOOTSTRAP_PATH {
+            if let Some(server) = self.branch_server.get() {
+                server.look();
+            }
+        }
         if post && ok && SIGN_IN_START_PATHS.contains(&path.as_str()) {
             if let Some(ttl) = sign_in_ttl(response.body()) {
                 self.set_sign_in_open(Some(Instant::now() + ttl));
@@ -702,9 +720,13 @@ impl EmbeddedHost {
         track::open_track(self.app.clone(), credential, path, start_ms).await
     }
 
-    /// Stops the integration watchers and every plugin guest before the
-    /// process exits, as `bookclerkd` does on shutdown.
+    /// Closes the branch's server, then stops the integration watchers and
+    /// every plugin guest before the process exits, as `bookclerkd` does on
+    /// shutdown.
     pub async fn shutdown(&self) {
+        if let Some(server) = self.branch_server.get() {
+            server.close().await;
+        }
         self.state.integrations.read().await.stop_all().await;
         crate::stop_plugin_vats().await;
     }
@@ -738,6 +760,7 @@ impl OwnedCredential {
     }
 }
 
+use bookclerkd_core::embedded::as_window;
 pub use bookclerkd_core::embedded::WindowRequest;
 
 /// Routes one request through `app` under the embedded policy.
@@ -793,7 +816,7 @@ async fn serve(
     routed.extensions_mut().insert(WindowRequest);
 
     let answer = async {
-        let response = match app.call(routed).await {
+        let response = match as_window(app.call(routed)).await {
             Ok(response) => response,
             Err(never) => match never {},
         };
@@ -1002,6 +1025,7 @@ mod tests {
             jar: Mutex::new(session::WindowJar::default()),
             auth_transitions: tokio::sync::Mutex::new(()),
             node_id: None,
+            branch_server: OnceLock::new(),
         };
         assert!(format!("{host:?}").starts_with("EmbeddedHost"));
         let sign_in = "https://library.example/sign-in";
@@ -1045,6 +1069,7 @@ mod tests {
             jar: Mutex::new(session::WindowJar::default()),
             auth_transitions: tokio::sync::Mutex::new(()),
             node_id: None,
+            branch_server: OnceLock::new(),
         };
         let mut frames = Vec::new();
         // Stop after the first frame: `hello`, naming every topic.

@@ -304,6 +304,23 @@ class Storefront extends StorefrontEntrypoint {
       ],
     };
   }
+  async listWantedTitles(params) {
+    calls.storefront.push(["listWantedTitles", params.accountId, params.cursor]);
+    if (params.cursor === "missing") return {};
+    return {
+      titles: [
+        {
+          storeRef: "428191",
+          title: "Worth the Wait",
+          authors: ["Jess Marlow"],
+          identifiers: [{ scheme: "hardcoverBook", value: "428191" }],
+          otherIdentifiers: [],
+          coverUrl: "https://covers.example.com/1.jpg",
+        },
+      ],
+      nextCursor: "72",
+    };
+  }
   async readPersonalState(params) {
     calls.storefront.push(["readPersonalState", params.accountId, params.productIds]);
     if (params.productIds.includes("missing")) {
@@ -1468,6 +1485,31 @@ function decodeReply(reply, resultsCodec, caps) {
   calls.feedsMissing = false;
   assert.equal(noFeeds.kind, "err");
   assert.equal(noFeeds.value.code, "internal");
+}
+
+{
+  // Wanted titles pass through; a page without its list is refused rather
+  // than read as an empty shelf.
+  const page = async (cursor) =>
+    decodeReply(
+      await invoke(
+        "ContentSource",
+        "listWantedTitles",
+        W.ContentSourceListWantedTitlesParamsCodec,
+        { params: { accountId: "a1", cursor } },
+      ),
+      W.ContentSourceListWantedTitlesResultsCodec,
+    );
+  const wanted = await page("70");
+  assert.equal(wanted.kind, "ok");
+  assert.deepEqual(calls.storefront.at(-1), ["listWantedTitles", "a1", "70"]);
+  assert.equal(wanted.value.nextCursor, "72");
+  assert.equal(wanted.value.titles[0].title, "Worth the Wait");
+  assert.deepEqual(wanted.value.titles[0].authors, ["Jess Marlow"]);
+  assert.equal(wanted.value.titles[0].identifiers[0].scheme, "hardcoverBook");
+  const missing = await page("missing");
+  assert.equal(missing.kind, "err");
+  assert.equal(missing.value.code, "internal");
 }
 
 {

@@ -1619,6 +1619,24 @@ export interface ContentSourceWritePersonalStateResults {
 }
 
 /**
+ * Params envelope of `ContentSource.listWantedTitles`.
+ *
+ * @internal
+ */
+export interface ContentSourceListWantedTitlesParams {
+  params: T.ListWantedTitlesParams;
+}
+
+/**
+ * Results envelope of `ContentSource.listWantedTitles`.
+ *
+ * @internal
+ */
+export interface ContentSourceListWantedTitlesResults {
+  result: T.WantedTitlesReply;
+}
+
+/**
  * Params envelope of `RemoteLibrary.health`.
  *
  * @internal
@@ -5890,6 +5908,7 @@ export const CatalogCapabilitiesCodec: StructCodec<T.CatalogCapabilities> = {
     if (v.ratingScale != null) {
       RatingScaleCodec.write(s.initStruct(2, 1, 0), v.ratingScale, caps);
     }
+    s.setBool(9, v.wantedTitles ?? false);
   },
   read(s, caps) {
     return {
@@ -5906,6 +5925,7 @@ export const CatalogCapabilitiesCodec: StructCodec<T.CatalogCapabilities> = {
       personalWrites: PersonalFieldsCodec.read(s.getStruct(1, 1, 0), caps),
       personalMatch: fromOrd(A.PERSONAL_MATCHS, s.getUint16(1), "PersonalMatch"),
       ratingScale: RatingScaleCodec.read(s.getStruct(2, 1, 0), caps),
+      wantedTitles: s.getBool(9),
     };
   },
 };
@@ -14385,6 +14405,149 @@ export const ReadPersonalStateReplyCodec: StructCodec<T.ReadPersonalStateReply> 
 };
 
 /**
+ * Wire codec for `ListWantedTitlesParams` (0 data words, 3 pointers).
+ *
+ * @internal
+ */
+export const ListWantedTitlesParamsCodec: StructCodec<T.ListWantedTitlesParams> = {
+  dataWords: 0,
+  pointerCount: 3,
+  write(s, v, caps) {
+    s.setText(0, v.accountId ?? "");
+    if (v.credential != null) {
+      AccountCredentialCodec.write(s.initStruct(1, 1, 2), v.credential, caps);
+    }
+    s.setText(2, v.cursor ?? "");
+  },
+  read(s, caps) {
+    return {
+      accountId: s.getText(0),
+      credential: AccountCredentialCodec.read(s.getStruct(1, 1, 2), caps),
+      cursor: s.getText(2),
+    };
+  },
+};
+
+/**
+ * Wire codec for `WantedTitle` (0 data words, 6 pointers).
+ *
+ * @internal
+ */
+export const WantedTitleCodec: StructCodec<T.WantedTitle> = {
+  dataWords: 0,
+  pointerCount: 6,
+  write(s, v, caps) {
+    s.setText(0, v.storeRef ?? "");
+    s.setText(1, v.title ?? "");
+    s.setTextList(2, v.authors ?? []);
+    {
+      const list = v.identifiers ?? [];
+      const items = s.initStructList(3, list.length, 1, 2);
+      for (let i = 0; i < items.length; i++) {
+        IdentifierCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    {
+      const list = v.otherIdentifiers ?? [];
+      const items = s.initStructList(4, list.length, 1, 2);
+      for (let i = 0; i < items.length; i++) {
+        IdentifierCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    if (v.coverUrl !== undefined) {
+      s.setText(5, v.coverUrl ?? "");
+    }
+  },
+  read(s, caps) {
+    const out: T.WantedTitle = {
+      storeRef: s.getText(0),
+      title: s.getText(1),
+      authors: s.getTextList(2),
+      identifiers: s.getStructList(3, 1, 2).map((item) => IdentifierCodec.read(item, caps)),
+      otherIdentifiers: s.getStructList(4, 1, 2).map((item) => IdentifierCodec.read(item, caps)),
+    };
+    const coverUrlValue = s.getText(5);
+    if (!(coverUrlValue === "")) {
+      out.coverUrl = coverUrlValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `WantedTitles` (0 data words, 3 pointers).
+ *
+ * @internal
+ */
+export const WantedTitlesCodec: StructCodec<T.WantedTitles> = {
+  dataWords: 0,
+  pointerCount: 3,
+  write(s, v, caps) {
+    {
+      const list = v.titles ?? [];
+      const items = s.initStructList(0, list.length, 0, 6);
+      for (let i = 0; i < items.length; i++) {
+        WantedTitleCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    s.setText(1, v.nextCursor ?? "");
+    if (v.refreshedCredentials !== undefined) {
+      s.setData(2, v.refreshedCredentials ?? EMPTY_BYTES);
+    }
+  },
+  read(s, caps) {
+    const out: T.WantedTitles = {
+      titles: s.getStructList(0, 0, 6).map((item) => WantedTitleCodec.read(item, caps)),
+      nextCursor: s.getText(1),
+    };
+    const refreshedCredentialsValue = s.getData(2);
+    if (!(refreshedCredentialsValue.length === 0)) {
+      out.refreshedCredentials = refreshedCredentialsValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `WantedTitlesReply` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const WantedTitlesReplyCodec: StructCodec<T.WantedTitlesReply> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          WantedTitlesCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("WantedTitlesReply", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: WantedTitlesCodec.read(s.getStruct(0, 0, 3), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("WantedTitlesReply", disc);
+    }
+  },
+};
+
+/**
  * Wire codec for `PersonalStateChange` (0 data words, 2 pointers).
  *
  * @internal
@@ -19893,6 +20056,46 @@ export const ContentSourceWritePersonalStateResultsCodec: StructCodec<ContentSou
   read(s, caps) {
     return {
       result: WritePersonalStateReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `ContentSource.listWantedTitles` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ContentSourceListWantedTitlesParamsCodec: StructCodec<ContentSourceListWantedTitlesParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      ListWantedTitlesParamsCodec.write(s.initStruct(0, 0, 3), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: ListWantedTitlesParamsCodec.read(s.getStruct(0, 0, 3), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `ContentSource.listWantedTitles` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ContentSourceListWantedTitlesResultsCodec: StructCodec<ContentSourceListWantedTitlesResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      WantedTitlesReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: WantedTitlesReplyCodec.read(s.getStruct(0, 1, 1), caps),
     };
   },
 };
