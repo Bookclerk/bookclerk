@@ -262,13 +262,16 @@ async fn each_provider_is_asked_on_its_own_and_keeps_what_it_said() {
             .record_person_lookup(id, &[profile("audnexus", None, None)], &[], month)
             .await
             .unwrap();
-        store.prune_person_lookups(month).await.unwrap();
+        store.prune_person_lookups(&audnexus, month).await.unwrap();
         assert_eq!(store.person_profiles(id).await.unwrap(), known, "{db:?}");
 
         // Turned off, it is asked no more, and its answer goes a month
         // after it came due.
         let gone = month + PERSON_REFRESH + Duration::seconds(1);
-        store.prune_person_lookups(gone).await.unwrap();
+        // A node that still runs it keeps the answer until it asks again.
+        store.prune_person_lookups(&both(), gone).await.unwrap();
+        assert_eq!(store.person_profiles(id).await.unwrap(), known, "{db:?}");
+        store.prune_person_lookups(&audnexus, gone).await.unwrap();
         assert!(store.person_profiles(id).await.unwrap().is_empty());
         assert_eq!(due_with(&store, &wikipedia, gone).await.len(), 2);
     }
@@ -311,7 +314,7 @@ async fn an_opened_page_goes_first_and_waits_only_while_a_lookup_is_due() {
             .await
             .iter()
             .all(|p| p.contributor_id != "gone"));
-        store.prune_person_lookups(at()).await.unwrap();
+        store.prune_person_lookups(&both(), at()).await.unwrap();
         let waiting = due(&store, at() + Duration::minutes(5)).await;
         assert_eq!(waiting[0].name, last.name, "{db:?}");
     }
@@ -345,7 +348,7 @@ async fn a_written_biography_is_found_through_a_merge() {
         .insert(store.db())
         .await
         .unwrap();
-        store.prune_person_lookups(at()).await.unwrap();
+        store.prune_person_lookups(&both(), at()).await.unwrap();
         assert_eq!(
             read().await.as_deref(),
             Some("Of the retired id."),

@@ -153,7 +153,9 @@ pub async fn run_person_lookup(
     ctx: Option<&JobExecCtx>,
 ) -> anyhow::Result<String> {
     let library = state.library_snapshot().await;
-    library.prune_person_lookups(Utc::now()).await?;
+    library
+        .prune_person_lookups(&deployed_providers(state).await, Utc::now())
+        .await?;
     // The registry is cloned so its lock is not held across provider calls.
     let providers = state.integrations.read().await.clone();
     let mut total = bookclerk_discover::PersonBatch::default();

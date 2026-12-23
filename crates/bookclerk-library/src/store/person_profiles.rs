@@ -726,15 +726,25 @@ impl LibraryStore {
     }
 
     /// Deletes the lookups and provider answers of people that merged into
-    /// another, and the ones no node refreshed for a whole
-    /// [`PERSON_REFRESH`] after they came due: their provider was turned
-    /// off. Biographies this library wrote stay; they are found through the
-    /// merge.
+    /// another, and the ones of other providers than `deployed` that no node
+    /// refreshed for a whole [`PERSON_REFRESH`] after they came due: such a
+    /// provider was turned off. Biographies this library wrote stay; they
+    /// are found through the merge.
+    ///
+    /// # Arguments
+    ///
+    /// * `deployed` - PluginKeys of this node's providers. Their answers stay
+    ///   however old they are, since this node is about to ask again.
+    /// * `now` - The time ages are judged against.
     ///
     /// # Errors
     ///
     /// Returns the database error.
-    pub async fn prune_person_lookups(&self, now: DateTime<Utc>) -> Result<()> {
+    pub async fn prune_person_lookups(
+        &self,
+        deployed: &[String],
+        now: DateTime<Utc>,
+    ) -> Result<()> {
         let cutoff = batch::text(&stamp(now - PERSON_REFRESH));
         let mut statements: Vec<TypedDbStatement> = ["person_lookups", "person_profiles"]
             .into_iter()
@@ -748,18 +758,32 @@ impl LibraryStore {
                 )
             })
             .collect();
+        let others = if deployed.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " AND provider NOT IN ({})",
+                vec!["?"; deployed.len()].join(", ")
+            )
+        };
+        let mut binds = vec![cutoff.clone(), cutoff];
+        binds.extend(deployed.iter().map(|provider| batch::text(provider)));
         // The answers first: which ones go is read from the lookups.
         statements.push(batch::exec(
-            "DELETE FROM person_profiles WHERE EXISTS (SELECT 1 FROM person_lookups l \
-             WHERE l.contributor_id = person_profiles.contributor_id \
-             AND l.provider = person_profiles.provider \
-             AND l.retry_at < ? AND (l.wanted_at IS NULL OR l.wanted_at < ?))",
-            vec![cutoff.clone(), cutoff.clone()],
+            &format!(
+                "DELETE FROM person_profiles WHERE EXISTS (SELECT 1 FROM person_lookups l \
+                 WHERE l.contributor_id = person_profiles.contributor_id \
+                 AND l.provider = person_profiles.provider \
+                 AND l.retry_at < ? AND (l.wanted_at IS NULL OR l.wanted_at < ?)){others}"
+            ),
+            binds.clone(),
         ));
         statements.push(batch::exec(
-            "DELETE FROM person_lookups \
-             WHERE retry_at < ? AND (wanted_at IS NULL OR wanted_at < ?)",
-            vec![cutoff.clone(), cutoff],
+            &format!(
+                "DELETE FROM person_lookups \
+                 WHERE retry_at < ? AND (wanted_at IS NULL OR wanted_at < ?){others}"
+            ),
+            binds,
         ));
         let operation_id = format!("person-prune-{}", uuid::Uuid::new_v4());
         self.execute_host_batch(batch::request(&operation_id, statements))
