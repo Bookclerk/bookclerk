@@ -337,7 +337,7 @@ QUEUE_ONLY_CHECKS = frozenset({"windows_cluster"})
 BUILD_ONLY_HOSTED_CHECKS = {"windows_cluster": "native-gateway"}
 # The `test-os` job's legs (`os_test_matrix` plan output): each runner label
 # and how many parts a whole-workspace `rust_test` run splits into there
-# (TEST_PARTS on Linux); each part compiles every test binary itself.
+# (TEST_PARTS on Linux), the most a selective run does; each part compiles every test binary itself.
 # Windows takes about twice Linux's time, so its parts finish in about
 # 30 minutes each (docs/contributing/ci.md#full-suite-on-windows-and-macos).
 OS_TEST_PARTS: tuple[tuple[str, int], ...] = (("windows-latest", 3),)
@@ -608,32 +608,32 @@ def job_outputs(artifact: Mapping[str, Any]) -> dict[str, str]:
     out["release_mode"] = plan.params("release").get("mode", "none") if plan.selected("release") else "none"
     # The `test` job's matrix: one leg per part (see test_parts). A
     # build-only `main` push only compiles, so it keeps one leg.
-    split = plan.selected("rust_test") and plan.params("rust_test").get("workspace") and not artifact.get("build_only")
     linux_parts = test_parts(plan.params("rust_test")) if plan.selected("rust_test") and not artifact.get("build_only") else 1
     out["test_parts"] = json.dumps(list(range(1, linux_parts + 1)), separators=(",", ":"))
     # The `test-os` job's matrix (see OS_TEST_PARTS): empty in a Linux-only
     # pull request run or without `rust_test`; one leg per OS on a build-only
     # push, which only compiles and saves each OS's test cache.
+    # A selective run splits as on Linux, up to the runner's own parts.
     legs: list[dict[str, Any]] = []
     if plan.selected("rust_test") and not linux_only:
         for runner, parts in OS_TEST_PARTS:
-            count = parts if split else 1
+            count = min(parts, linux_parts)
             legs += [{"os": runner, "part": n, "parts": count} for n in range(1, count + 1)]
     out["os_test_matrix"] = json.dumps(legs, separators=(",", ":"))
     # The shared test builds (see OS_ARCHIVE_PARTS): one `test-os-build` leg
     # per runner wherever `test-os` runs (on a build-only push it compiles
     # and saves the cache the usual way), and the parts that run from each
     # build, none on a build-only push.
-    # A run that tests only some packages has one part, as in `test-os`;
-    # one with no package to archive (only benches, examples or feature
-    # runs) has none, and its build job runs everything itself.
+    # A run that tests only some packages splits as in `test-os`; one with
+    # no package to archive (only benches, examples or feature runs) has
+    # none, and its build job runs everything itself.
     builds = [runner for runner, _ in OS_ARCHIVE_PARTS] if plan.selected("rust_test") and not linux_only else []
     archivable = bool(builds) and bool(plan.params("rust_test").get("workspace") or plan.params("rust_test").get("packages"))
     shared = [
         {"os": runner, "part": n, "parts": count}
         for runner, parts in OS_ARCHIVE_PARTS
         if runner in builds and archivable and not artifact.get("build_only")
-        for count in [parts if split else 1]
+        for count in [min(parts, linux_parts)]
         for n in range(1, count + 1)
     ]
     out["os_archive_runners"] = json.dumps(builds, separators=(",", ":"))

@@ -170,7 +170,8 @@ they leave out (#1228, #1229). The `test-os` job runs the whole
   with `--partition` as the Linux [test parts](#test-runner-and-retries)
   are. Windows takes about twice Linux's time, so each part takes about
   30 minutes. A Linux-only pull request run has no legs (a dependency bump's run has
-  them all); a build-only
+  them all). A selective
+  run takes as many parts as on Linux, up to these three; a build-only
   `main` push has one, which only compiles and saves the job's own cache
   (see [Caches](#caches)).
 - **macOS compiles the suite once and shares it.** The standard
@@ -192,9 +193,9 @@ they leave out (#1228, #1229). The `test-os` job runs the whole
   `OS_ARCHIVE_PARTS`: two parts) download the archive and run their share
   of the tests from it (`CI_TEST_ARCHIVE=run`), with no cache and no
   compile. They run whenever the archive was uploaded, even if the extras
-  failed, so one run still reports every macOS failure. A run that tests
-  only some packages has one part, and one with no package to archive has
-  none (`test-os-build` then runs everything itself). They extract it
+  failed, so one run still reports every macOS failure. A selective run
+  splits as on Linux, up to these two parts, and one with no package to
+  archive has none (`test-os-build` then runs everything itself). They extract it
   into the checkout, so every path compiled into a test binary
   (`CARGO_BIN_EXE_*`, the helpers beside it) is where the build left it.
   A build-only `main` push runs `test-os-build` the usual way, compiling
