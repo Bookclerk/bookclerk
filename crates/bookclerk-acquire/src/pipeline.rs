@@ -3175,7 +3175,7 @@ async fn run_source_pipeline(
                 Some(offer) => {
                     match replace_with_better_copy(library, req, &work_dir, &offer, own).await {
                         Compared::Library { better, own } => {
-                            (better, None, AudioFrom::Copy, true, Some(own))
+                            (better, None, AudioFrom::Copy, true, Some(*own))
                         }
                         Compared::Own(own) => (own, None, AudioFrom::Store, false, None),
                     }
@@ -4227,7 +4227,7 @@ enum Compared {
         better: PlainFetch,
         /// The store's download, whole in scratch until the library's audio
         /// is stored: what is stored instead when that fails packaging.
-        own: PlainFetch,
+        own: Box<PlainFetch>,
     },
 }
 
@@ -4375,7 +4375,10 @@ async fn replace_with_better_copy(
     better.pdf_url.clone_from(&own.pdf_url);
     // The store's records describe the title, whichever audio is kept.
     better.store_records = own.store_records.clone();
-    Compared::Library { better, own }
+    Compared::Library {
+        better,
+        own: Box::new(own),
+    }
 }
 
 /// Bytes packaging the library's copy in `dir` may add to scratch: the
