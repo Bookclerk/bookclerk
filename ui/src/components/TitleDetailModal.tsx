@@ -676,8 +676,10 @@ interface OpenedStack {
  * A book opened from the taste radar's "Nearest of yours" takes the
  * dialog's place once the library's record of it has loaded, so its
  * authors and identifiers are there before the public lookup asks for
- * it; closing it goes back to the book it was opened from. A new title
- * given to the dialog closes them all.
+ * it; closing it goes back to the book it was opened from. Only the
+ * latest choice opens: a book still loading when another is chosen, or
+ * when a dialog is closed, is dropped. A new title given to the dialog
+ * closes them all.
  *
  * @param props - Detail model, busy flag, close/wishlist/acquire/search handlers.
  */
@@ -685,9 +687,16 @@ export function TitleDetailModal(props: TitleDetailModalProps) {
   const over = detailIdentityKey(props.detail);
   const [stack, setStack] = useState<OpenedStack>({ over, books: [] });
   const opened = stack.over === over ? stack.books : [];
+  // The latest navigation: a load that finishes after another book was
+  // chosen, or after a dialog was closed, is dropped.
+  const navigation = useRef(0);
   const open: OpenWork = (book) => {
-    const push = (next: OpenedBook) =>
+    navigation.current += 1;
+    const ticket = navigation.current;
+    const push = (next: OpenedBook) => {
+      if (ticket !== navigation.current) return;
       setStack((s) => ({ over, books: [...(s.over === over ? s.books : []), next] }));
+    };
     void fetchWork(book.work_id)
       .then((work) =>
         push({
@@ -716,7 +725,10 @@ export function TitleDetailModal(props: TitleDetailModalProps) {
       detail={top.detail}
       libraryWork={top.work}
       library={props.library}
-      onClose={() => setStack((s) => ({ over, books: s.books.slice(0, -1) }))}
+      onClose={() => {
+        navigation.current += 1;
+        setStack((s) => ({ over, books: s.books.slice(0, -1) }));
+      }}
       onOpenWork={open}
     />
   );
