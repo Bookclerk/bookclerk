@@ -56,12 +56,22 @@ pub fn validate_description(raw: &str) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// The length limit counts characters, so a multi-byte one costs one.
+    ///
+    /// # Panics
+    ///
+    /// When the limit is applied to bytes or is off by one.
     #[test]
     fn the_limit_counts_characters_not_bytes() {
         assert!(validate_description(&"é".repeat(MAX_DESCRIPTION_CHARS)).is_ok());
         assert!(validate_description(&"é".repeat(MAX_DESCRIPTION_CHARS + 1)).is_err());
     }
 
+    /// Blank text, line breaks and other control characters are refused.
+    ///
+    /// # Panics
+    ///
+    /// When one of them is accepted.
     #[test]
     fn blank_and_multi_line_text_is_refused() {
         for bad in [
