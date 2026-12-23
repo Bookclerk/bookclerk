@@ -216,11 +216,11 @@ export function NotificationBell({ onNavigate }: { onNavigate: (view: AppView) =
           </div>
           <ul className="flex-1 overflow-y-auto">
             {failed && entries.length === 0 ? (
-              <li className="px-4 py-6 text-center text-sm text-ink/60">
+              <li className="px-4 py-6 text-center text-sm text-ink/70">
                 Notifications could not be loaded. They will load again shortly.
               </li>
             ) : entries.length === 0 ? (
-              <li className="px-4 py-6 text-center text-sm text-ink/60">Nothing here yet.</li>
+              <li className="px-4 py-6 text-center text-sm text-ink/70">Nothing here yet.</li>
             ) : (
               entries.map((entry) => (
                 <li key={entry.id} className="border-b border-ink/5 last:border-b-0">
@@ -257,13 +257,13 @@ export function NotificationBell({ onNavigate }: { onNavigate: (view: AppView) =
                       </span>
                     </span>
                     <span className="line-clamp-3 text-sm text-ink/70">{entry.text}</span>
-                    <span className="text-xs text-ink/45">{arrived(entry.created_at)}</span>
+                    <span className="text-xs text-ink/70">{arrived(entry.created_at)}</span>
                   </button>
                 </li>
               ))
             )}
           </ul>
-          <div className="border-t border-ink/10 px-4 py-2.5 text-xs text-ink/60">
+          <div className="border-t border-ink/10 px-4 py-2.5 text-xs text-ink/70">
             {alerts === "on" ? (
               <button
                 type="button"

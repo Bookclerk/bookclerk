@@ -2193,7 +2193,10 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // none) a copy made once per language wrote the file in, when the
     // delivery had a stream per language; null for every other file. It
     // tells that copy's languages apart (`other_language_files`) without
-    // reading names. What the same probe found about each audio stream of
+    // reading names. `play_order` is where an audio file plays among the
+    // files its writer wrote on the destination, from 1; null when unknown,
+    // and readers then order the copy by name.
+    // What the same probe found about each audio stream of
     // the file is in `edition_file_streams`.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS edition_files (
@@ -2216,6 +2219,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         write_complete INTEGER NOT NULL DEFAULT 1 CHECK (write_complete IN (0, 1)),
         lead_in_cut_ms INTEGER,
         tail_cut_ms INTEGER,
+        play_order INTEGER,
         PRIMARY KEY (destination, storage_key)
     )",
     ),

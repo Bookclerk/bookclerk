@@ -11,9 +11,8 @@
 //!   id, so the catalog collapses them into one subscriber and each event
 //!   is handled once in the library. An edition event refreshes the
 //!   edition's work, a holding event the work of its listing, and
-//!   `book_acquired` the work of its edition (or title), and
-//!   the acquire events (`book_queued` and the rest) the work of its
-//!   edition.
+//!   an acquire event (`book_acquired`, `book_queued` and the rest) the
+//!   work of its edition.
 //! - **Rebuild job.** When the library has no finished build of
 //!   [`bookclerk_library::LIBRARY_INDEX_LAYOUT`] (a new library, a database
 //!   copied to another backend, a new layout), the heartbeat queues one
@@ -122,19 +121,11 @@ pub async fn upsert_catalog_row(library: &LibraryStore, node_id: &str) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Change {
     /// An edition's metadata, links or acquire state (`edition_linked`,
-    /// `edition_updated`, and the acquire events but `book_acquired`).
+    /// `edition_updated`, and the acquire events).
     Edition(String),
     /// One listing's holders (`holding_added`, `holding_removed`,
     /// `holding_access_ended`, `holding_access_restored`).
     Listing(String),
-    /// An acquire (`book_acquired`): its edition when the payload names
-    /// one, else the holding that acquired it.
-    Acquired {
-        /// The acquired edition.
-        edition_id: Option<String>,
-        /// The acquired title's account holding (`holdings.id`).
-        title_id: String,
-    },
 }
 
 /// The edition events' payload.
@@ -153,17 +144,6 @@ struct HoldingPayload {
     listing_id: String,
 }
 
-/// The part of `book_acquired` the consumer reads.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AcquiredPayload {
-    /// The acquired title's account holding (`holdings.id`).
-    title_id: String,
-    /// The acquired edition, when the title has one.
-    #[serde(default)]
-    edition_id: Option<String>,
-}
-
 /// Parses an event into the change it describes.
 ///
 /// # Errors
@@ -175,6 +155,7 @@ fn parse_change(event: &DomainEventRecord) -> Result<Change, String> {
     match event.event_type.as_str() {
         "edition_linked"
         | "edition_updated"
+        | BOOK_ACQUIRED
         | BOOK_QUEUED
         | BOOK_DOWNLOAD_STARTED
         | BOOK_ACQUIRE_FAILED
@@ -186,12 +167,6 @@ fn parse_change(event: &DomainEventRecord) -> Result<Change, String> {
                 .map(|p| Change::Listing(p.listing_id))
                 .map_err(bad)
         }
-        BOOK_ACQUIRED => serde_json::from_str::<AcquiredPayload>(&event.payload)
-            .map(|p| Change::Acquired {
-                edition_id: p.edition_id.filter(|id| !id.is_empty()),
-                title_id: p.title_id,
-            })
-            .map_err(bad),
         other => Err(format!("not a library index event: {other}")),
     }
 }
@@ -210,14 +185,6 @@ async fn changed_work(
     match change {
         Change::Edition(edition_id) => library.work_of_edition(edition_id).await,
         Change::Listing(listing_id) => library.work_of_listing(listing_id).await,
-        Change::Acquired {
-            edition_id: Some(edition_id),
-            ..
-        } => library.work_of_edition(edition_id).await,
-        Change::Acquired {
-            edition_id: None,
-            title_id,
-        } => library.work_of_holding(title_id).await,
     }
 }
 
@@ -577,19 +544,9 @@ mod tests {
         assert_eq!(
             parse_change(&event(
                 "book_acquired",
-                r#"{"titleId":"t","editionId":"ed"}"#
+                r#"{"editionId":"ed","pathKeys":[]}"#
             )),
-            Ok(Change::Acquired {
-                edition_id: Some("ed".into()),
-                title_id: "t".into()
-            })
-        );
-        assert_eq!(
-            parse_change(&event("book_acquired", r#"{"titleId":"t","editionId":""}"#)),
-            Ok(Change::Acquired {
-                edition_id: None,
-                title_id: "t".into()
-            })
+            Ok(Change::Edition("ed".into()))
         );
         assert!(parse_change(&event("edition_linked", "{}")).is_err());
         assert!(parse_change(&event("wishlist_added", "{}")).is_err());
@@ -701,23 +658,12 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        for change in [
-            Change::Edition(edition.clone()),
-            Change::Acquired {
-                edition_id: Some(edition),
-                title_id: "unused".into(),
-            },
-            Change::Acquired {
-                edition_id: None,
-                title_id: book.holding_id.clone(),
-            },
-        ] {
-            assert_eq!(
-                changed_work(&library, &change).await.unwrap(),
-                work,
-                "{change:?}"
-            );
-        }
+        assert_eq!(
+            changed_work(&library, &Change::Edition(edition))
+                .await
+                .unwrap(),
+            work
+        );
         assert_eq!(
             changed_work(&library, &Change::Listing("gone".into()))
                 .await

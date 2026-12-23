@@ -620,6 +620,32 @@ impl Vocabulary {
             .collect()
     }
 
+    /// Lists the lookup keys whose label names a concept: its own label and
+    /// aliases, and the composite aliases it is one of the targets of.
+    /// Aliases that name it only below one parent are left out.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - The concept's id.
+    ///
+    /// # Returns
+    ///
+    /// The keys as [`crate::label_key`] writes them, sorted; empty for an
+    /// unknown id.
+    pub fn label_keys(&self, id: &ConceptId) -> Vec<&str> {
+        let Some(index) = self.by_id.get(id) else {
+            return Vec::new();
+        };
+        let mut keys: Vec<&str> = self
+            .aliases
+            .iter()
+            .filter(|(_, targets)| targets.contains(index))
+            .map(|(key, _)| key.as_str())
+            .collect();
+        keys.sort_unstable();
+        keys
+    }
+
     /// Returns Thema's English heading for a code.
     ///
     /// # Arguments
@@ -976,5 +1002,19 @@ mod tests {
                 .map(String::as_str),
             Some("FMB")
         );
+    }
+
+    #[test]
+    fn a_concepts_label_keys_are_its_names_and_the_composites_with_it() {
+        let vocabulary = Vocabulary::bundled();
+        let id = ConceptId::parse("science-fiction").expect("an id");
+        let keys = vocabulary.label_keys(&id);
+        for key in ["science fiction", "sci fi", "science fiction and fantasy"] {
+            assert!(keys.contains(&key), "{key} in {keys:?}");
+        }
+        assert!(keys.is_sorted());
+        assert!(!keys.contains(&"fantasy"));
+        let unknown = ConceptId::parse("no-such-genre").expect("an id");
+        assert!(vocabulary.label_keys(&unknown).is_empty());
     }
 }

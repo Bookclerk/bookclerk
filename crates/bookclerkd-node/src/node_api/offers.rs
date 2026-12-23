@@ -561,6 +561,12 @@ impl LibraryCopies for StagedCopies {
                 .iter()
                 .map(|file| listed(&file.as_copy_file()))
                 .collect(),
+            chapters: self
+                .files
+                .iter()
+                .flat_map(|file| &file.chapters)
+                .map(|chapter| (chapter.title.clone(), chapter.start_ms))
+                .collect(),
         }))
     }
 }
@@ -591,6 +597,10 @@ struct StagedCopy {
     probe: FileProbe,
     /// The offer's files as the pipeline lists them.
     listed: Vec<LibraryCopyFile>,
+    /// The chapters the offer says its store listed, as (title, start in
+    /// milliseconds); checked when the offer was
+    /// ([`bookclerk_node_proto::offered_chapters_problem`]).
+    chapters: Vec<(String, u64)>,
 }
 
 #[async_trait::async_trait]
@@ -605,6 +615,15 @@ impl LibraryCopy for StagedCopy {
 
     fn files(&self) -> &[LibraryCopyFile] {
         &self.listed
+    }
+
+    fn stands_without_record(&self) -> bool {
+        // The offer is the title's only delivery: its take asks no store.
+        true
+    }
+
+    fn store_chapters(&self) -> &[(String, u64)] {
+        &self.chapters
     }
 
     async fn fetch_file(&self, index: usize, dest: &Path) -> Result<(), LibraryCopyError> {
@@ -722,6 +741,7 @@ mod tests {
                     streams: Vec::new(),
                 }),
                 track: Some(1),
+                chapters: Vec::new(),
             },
             OfferedFile {
                 name: "Title.jpg".into(),
@@ -731,6 +751,7 @@ mod tests {
                 content_type: None,
                 probe: None,
                 track: None,
+                chapters: Vec::new(),
             },
         ]
     }
@@ -784,6 +805,7 @@ mod tests {
                 .iter()
                 .map(|file| listed(&file.as_copy_file()))
                 .collect(),
+            chapters: Vec::new(),
         };
         copy.only_wanted(&[0]).await.expect("deleted");
         assert!(dir.path().join("0").exists());
@@ -807,9 +829,14 @@ mod tests {
         tokio::fs::write(staged_file(files_dir, "u-1", 1), b"jpg")
             .await
             .expect("write");
+        let mut files = offer();
+        files[0].chapters = vec![bookclerk_node_proto::OfferedChapter {
+            title: "Opening".into(),
+            start_ms: 0,
+        }];
         let copies = StagedCopies {
             dir: staging,
-            files: offer(),
+            files,
         };
         let copy = copies
             .copy_of(LibraryCopyListing {
@@ -826,6 +853,9 @@ mod tests {
         assert_eq!(copy.probe().bitrate_kbps, Some(125));
         assert_eq!(copy.files().len(), 2);
         assert_eq!(copy.files()[0].track, Some(1));
+        assert_eq!(copy.store_chapters(), [("Opening".to_string(), 0)]);
+        // Its take asks no store, so it waits for no catalog record.
+        assert!(copy.stands_without_record());
         let out = dir.path().join("taken.m4b");
         copy.fetch_file(0, &out).await.expect("fetch");
         assert_eq!(tokio::fs::read(&out).await.expect("read"), b"aaaa");

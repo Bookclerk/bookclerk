@@ -1242,11 +1242,12 @@ transaction as the state.
 | `book_acquire_failed` | The last attempt failed. `reason` says why, with secrets redacted, in at most 1,024 bytes. |
 | `book_acquire_reset` | The book is back to not acquired, for example because its files are gone. |
 
-The payload names the book by the account holding that acquired it
-(`titleId`), its edition (`editionId`), `source`, `asin`, `isbn` and
-`accountId`. `book_acquired` adds the written `pathKeys`, never media
-bytes. The holding is also the event's correlation and ordering key, and
-the envelope's `source` is the plugin key of the book's storefront.
+The payload names the book by its edition (`editionId`), `source`, `asin`,
+`isbn` and `accountId`. `book_acquired` adds the written `pathKeys`, never
+media bytes. The edition is also the event's correlation and ordering key,
+and the envelope's `source` is the plugin key of the book's storefront. No
+acquire event names the holding, the copy of an account, patron or branch
+that acquired the edition.
 
 A write that only repeats an acquire already announced publishes nothing.
 A book acquired again after it was queued, reset or failed publishes a new

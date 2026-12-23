@@ -22,7 +22,7 @@ import {
   type TasteImportance,
   type TasteWork,
 } from "@/lib/api";
-import { cn, pageWidthClass } from "@/lib/utils";
+import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
 
 /** Most characters a patron's name for an axis may have (the daemon's limit). */
 const NAME_CHARS = 60;
@@ -192,7 +192,7 @@ export function TastePage({ onLogout, nav }: { onLogout: () => void; nav: AppNav
 
   return (
     <div className="flex h-full flex-col">
-      <header className="sticky top-0 z-10 border-b border-ink/10 bg-paper/85 px-3 py-3 backdrop-blur-md sm:px-5">
+      <header className={pageHeaderClass}>
         <div className={pageWidthClass}>
           <AppTopBar nav={nav} onSignOut={onSignOut} />
         </div>

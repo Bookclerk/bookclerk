@@ -2627,7 +2627,7 @@ pub struct PublishDomainEventSpec {
     pub dedup_key: String,
     /// Bounded JSON payload (never media bytes).
     pub payload: String,
-    /// FIFO key copied onto each delivery (`book uuid` for `book_acquired`).
+    /// FIFO key copied onto each delivery (the edition id for `book_acquired`).
     #[serde(default)]
     pub ordering_key: String,
     /// Queue name; empty means the domain-event bus ([`CORE_EVENTS_QUEUE`]).

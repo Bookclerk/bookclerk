@@ -577,7 +577,11 @@ mod tests {
             );
         }
         assert!(
-            parse_change(&event("book_acquired", r#"{"titleId":"t","pathKeys":[]}"#)).is_err(),
+            parse_change(&event(
+                "book_acquired",
+                r#"{"editionId":"t","pathKeys":[]}"#
+            ))
+            .is_err(),
             "an acquire changes nothing the index holds"
         );
         assert!(parse_change(&event("edition_linked", "{}")).is_err());

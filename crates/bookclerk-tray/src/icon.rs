@@ -5,18 +5,18 @@
 ///
 /// # Returns
 ///
-/// `ksni::Icon` with width/height and ARGB pixel bytes.
+/// The icon with its size and ARGB pixel bytes.
 #[must_use]
-pub fn tray_icon() -> ksni::Icon {
+pub fn tray_icon() -> crate::sni::Icon {
     let (width, height, mut data) = decode_png_rgba(include_bytes!("../tray-icon.png"));
     for pixel in data.as_chunks_mut::<4>().0 {
-        // RGBA → ARGB (ksni / StatusNotifierItem)
+        // RGBA → ARGB (StatusNotifierItem)
         pixel.rotate_right(1);
     }
-    ksni::Icon {
+    crate::sni::Icon {
         width: width as i32,
         height: height as i32,
-        data,
+        argb: data,
     }
 }
 
@@ -72,7 +72,7 @@ mod tests {
         let icon = super::tray_icon();
         assert!(icon.width > 0);
         assert!(icon.height > 0);
-        assert_eq!(icon.data.len(), (icon.width * icon.height * 4) as usize);
+        assert_eq!(icon.argb.len(), (icon.width * icon.height * 4) as usize);
     }
 
     #[cfg(any(windows, target_os = "macos"))]

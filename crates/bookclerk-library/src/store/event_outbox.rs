@@ -3381,15 +3381,15 @@ pub fn prepare_publish_domain_event(
     Ok(spec)
 }
 
-/// What an acquire event says about the title it reports.
+/// What an acquire event says about the title it reports, beside the
+/// edition it names.
 ///
-/// Events name a title by its account holding (`holdings.id`).
+/// Events never name the holding that acquired the edition, because the
+/// edition is what consumers act on. They still name the store account
+/// (`accountId`).
 #[derive(Debug, Clone, Copy)]
 #[doc(hidden)]
 pub struct AcquireEventTitle<'a> {
-    /// The account holding (`titleId` in the payload, and the event's
-    /// correlation and ordering key).
-    pub title_id: &'a str,
     /// The store's source label (`audible`, `libro`, ...).
     pub source: &'a str,
     /// The title's ASIN, when the store has one.
@@ -3408,7 +3408,6 @@ impl<'a> AcquireEventTitle<'a> {
     #[doc(hidden)]
     pub fn of_title(title: &'a crate::AcquireTitle) -> Self {
         Self {
-            title_id: &title.holding_id,
             source: &title.source,
             asin: title.asin.as_deref(),
             isbn: title.isbn.as_deref(),
@@ -3420,13 +3419,12 @@ impl<'a> AcquireEventTitle<'a> {
 
 /// Build the `book_acquired` outbox spec for a title.
 ///
-/// `edition_id` is the title's edition (`editionId` in the payload, `null`
-/// when the title has no edition yet).
+/// `edition_id` is the title's edition: `editionId` in the payload, and the
+/// event's correlation and ordering key.
 ///
-/// The spec's dedup key is only the prefix
-/// `book_acquired:{title id}:{edition id}:`. The batch that inserts the
-/// event appends the edition's announce round to it in SQL, under the
-/// edition row's lock ([`super::acquire_state_sql::ANNOUNCED_KEY`]), so a
+/// The spec's dedup key is only the prefix `book_acquired:{edition id}:`.
+/// The batch that inserts the event appends the edition's announce round to
+/// it in SQL, under the edition row's lock ([`super::acquire_state_sql::ANNOUNCED_KEY`]), so a
 /// write that only repeats an acquire already announced inserts nothing,
 /// while an acquire after a reset, a queue or a failure (each of which
 /// starts a new round) publishes again.
@@ -3434,7 +3432,7 @@ impl<'a> AcquireEventTitle<'a> {
 pub fn book_acquired_spec(
     title: AcquireEventTitle<'_>,
     storage_key: Option<&str>,
-    edition_id: Option<&str>,
+    edition_id: &str,
 ) -> PublishDomainEventSpec {
     let key = storage_key.or(title.storage_key).unwrap_or_default();
     let path_keys = if key.is_empty() {
@@ -3443,7 +3441,6 @@ pub fn book_acquired_spec(
         vec![key.to_string()]
     };
     let payload = serde_json::json!({
-        "titleId": title.title_id,
         "editionId": edition_id,
         "source": title.source,
         "asin": title.asin,
@@ -3457,19 +3454,19 @@ pub fn book_acquired_spec(
         schema_version: 1,
         account_id: title.account_id.to_string(),
         source: title.source.to_string(),
-        correlation_id: title.title_id.to_string(),
+        correlation_id: edition_id.to_string(),
         causation_id: String::new(),
-        dedup_key: book_acquired_key_prefix(title.title_id, edition_id.unwrap_or_default()),
+        dedup_key: book_acquired_key_prefix(edition_id),
         payload: serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into()),
-        ordering_key: title.title_id.to_string(),
+        ordering_key: edition_id.to_string(),
         ..PublishDomainEventSpec::default()
     }
 }
 
-/// The dedup key prefix every `book_acquired` of `title_id` naming
-/// edition `edition_id` shares.
-fn book_acquired_key_prefix(title_id: &str, edition_id: &str) -> String {
-    format!("book_acquired:{title_id}:{edition_id}:")
+/// The dedup key prefix every `book_acquired` naming edition `edition_id`
+/// shares.
+fn book_acquired_key_prefix(edition_id: &str) -> String {
+    format!("book_acquired:{edition_id}:")
 }
 
 /// Longest `reason` a `book_acquire_failed` event carries, in bytes.
@@ -3488,7 +3485,6 @@ fn acquire_change_spec(
 ) -> PublishDomainEventSpec {
     let event_type = crate::acquire_event_type(status);
     let mut payload = serde_json::json!({
-        "titleId": title.title_id,
         "editionId": edition_id,
         "source": title.source,
         "asin": title.asin,
@@ -3515,11 +3511,11 @@ fn acquire_change_spec(
         schema_version: 1,
         account_id: title.account_id.to_string(),
         source: title.source.to_string(),
-        correlation_id: title.title_id.to_string(),
+        correlation_id: edition_id.to_string(),
         causation_id: String::new(),
         dedup_key: format!("{event_type}:{edition_id}:{}", Uuid::new_v4()),
         payload: payload.to_string(),
-        ordering_key: title.title_id.to_string(),
+        ordering_key: edition_id.to_string(),
         ..PublishDomainEventSpec::default()
     }
 }
@@ -3540,7 +3536,7 @@ pub fn acquire_status_event(
     error_message: Option<&str>,
 ) -> Result<PublishDomainEventSpec> {
     let spec = match status {
-        AcquireStatus::Acquired => book_acquired_spec(title, storage_key, Some(edition_id)),
+        AcquireStatus::Acquired => book_acquired_spec(title, storage_key, edition_id),
         AcquireStatus::NotAcquired
         | AcquireStatus::Queued
         | AcquireStatus::Downloading
@@ -3554,7 +3550,7 @@ pub fn acquire_status_event(
 pub(crate) struct AcquireStatusWrite<'a> {
     /// The edition the holding's listing sells, and the holding.
     pub(crate) holding: &'a TitleHolding,
-    /// The title the event reports (its `titleId` is the holding).
+    /// The title the event reports.
     pub(crate) title: AcquireEventTitle<'a>,
     /// The new state.
     pub(crate) status: AcquireStatus,

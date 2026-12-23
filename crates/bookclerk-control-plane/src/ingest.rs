@@ -1593,7 +1593,6 @@ pub async fn record_ingest_acquired(
         .unwrap_or_default();
     let event = prepare_publish_domain_event(book_acquired_spec(
         AcquireEventTitle {
-            title_id: holding_id,
             source: INGEST_EVENT_SOURCE,
             asin: ids.asin.as_deref(),
             isbn: ids.isbn.as_deref(),
@@ -1601,7 +1600,7 @@ pub async fn record_ingest_acquired(
             storage_key: None,
         },
         Some(storage_key),
-        Some(edition_id),
+        edition_id,
     ))?;
     use crate::store::acquire_state_sql::{
         announced_key_binds, lock_edition_row, ANNOUNCED_KEY, WRITER_GONE,

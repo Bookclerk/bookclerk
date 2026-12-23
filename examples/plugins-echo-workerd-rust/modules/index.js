@@ -120,8 +120,8 @@ export default class EchoPlugin extends BookclerkEntrypoint {
         // wasm dispatch may not handle onEvent; ack anyway
       }
       if (msg.type === "book_acquired") {
-        const titleId = msg.json()?.titleId ?? "";
-        console.log(`${PLUGIN_ID} saw book_acquired titleId=${titleId}`);
+        const editionId = msg.json()?.editionId ?? "";
+        console.log(`${PLUGIN_ID} saw book_acquired editionId=${editionId}`);
       }
       msg.ack();
     }
