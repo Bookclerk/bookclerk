@@ -1778,6 +1778,30 @@ impl LibraryStore {
             .collect()
     }
 
+    /// Every delivery that is not finished: the newest `limit` dead-lettered
+    /// ones, then the newest `limit` pending or running ones. Neither a busy
+    /// queue nor finished deliveries push a dead letter off the list.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    pub async fn list_open_event_deliveries(&self, limit: u64) -> Result<Vec<EventDeliveryRecord>> {
+        let mut open = Vec::new();
+        for states in [&[STATE_DEAD_LETTER][..], &[STATE_PENDING, STATE_RUNNING]] {
+            let rows = event_deliveries::Entity::find()
+                .filter(event_deliveries::Column::State.is_in(states.iter().copied()))
+                .order_by_desc(event_deliveries::Column::UpdatedAt)
+                .limit(limit)
+                .all(&self.db)
+                .await
+                .map_err(LibraryError::Orm)?;
+            for row in rows {
+                open.push(map_delivery(row)?);
+            }
+        }
+        Ok(open)
+    }
+
     /// Re-queue a dead-lettered delivery for operator retry.
     ///
     /// # Errors

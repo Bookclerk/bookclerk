@@ -1409,7 +1409,24 @@ impl LibraryStore {
     /// than file-lock contention, and [`LibraryError::Unavailable`] when the
     /// lock is still held after the retries.
     pub async fn list_jobs(&self, limit: u64) -> Result<Vec<JobRecord>> {
-        let rows = self.list_job_rows_through_lock(limit).await?;
+        let rows = self.list_job_rows_through_lock(None, limit).await?;
+        self.readable_jobs(rows).await
+    }
+
+    /// List the newest jobs in any of `states`, newest first, capped at
+    /// `limit` (minimum 1), read as [`Self::list_jobs`] reads them.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::list_jobs`].
+    pub async fn list_jobs_in(&self, states: &[JobState], limit: u64) -> Result<Vec<JobRecord>> {
+        let rows = self.list_job_rows_through_lock(Some(states), limit).await?;
+        self.readable_jobs(rows).await
+    }
+
+    /// Maps job rows, marking one whose stored command cannot be read as
+    /// [`JobKind::Invalid`].
+    pub(super) async fn readable_jobs(&self, rows: Vec<jobs::Model>) -> Result<Vec<JobRecord>> {
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
             let id = row.id.clone();
@@ -1426,12 +1443,22 @@ impl LibraryStore {
         Ok(out)
     }
 
-    /// Loads job rows, waiting out `SQLITE_BUSY` / `SQLITE_LOCKED` from a peer writer.
-    async fn list_job_rows_through_lock(&self, limit: u64) -> Result<Vec<jobs::Model>> {
+    /// Loads job rows, only those in `states` when set, waiting out
+    /// `SQLITE_BUSY` / `SQLITE_LOCKED` from a peer writer.
+    async fn list_job_rows_through_lock(
+        &self,
+        states: Option<&[JobState]>,
+        limit: u64,
+    ) -> Result<Vec<jobs::Model>> {
         super::lock_retry::retry_read_lock(|| async {
+            let mut select = jobs::Entity::find();
+            if let Some(states) = states {
+                select = select
+                    .filter(jobs::Column::State.is_in(states.iter().map(|state| state.as_str())));
+            }
             super::keyset::read_keyset_limit(
                 self,
-                jobs::Entity::find(),
+                select,
                 &[jobs::Column::CreatedAt, jobs::Column::Id],
                 super::keyset::KeyOrder::Descending,
                 limit.max(1),

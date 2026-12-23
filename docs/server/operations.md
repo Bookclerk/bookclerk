@@ -101,7 +101,7 @@ them in.
 | `POST /api/library/works/{id}/split` | Provisioner | Split a wrongly merged work: up to 256 of its expressions move, with their editions, listings and holdings, to a new work that copies its title, credits, series and each person's own state; new listings with the same title keep joining the original |
 | `GET /api/library/conflicts` | Provisioner | The identifier clashes and ambiguous matches the resolver left for an Administrator, paged by cursor |
 | `GET /api/library/editions/{id}/cover` | Yes | The JPEG cover written beside an acquired edition's file, when this node runs a local destination |
-| `GET /api/jobs` (also `/jobs`) | Yes | The durable job list: progress, attempts, times |
+| `GET /api/jobs` (also `/jobs`) | Yes | The durable job list: the newest 100, older ones that still wait or run, and older failures nothing has repeated; each with its progress, error, attempts, times, the book it is about and how to ask for it again |
 | `POST /api/jobs/{id}/cancel` | Yes | Cancel pending work, or ask running work to stop |
 | `/` | None | The web app, when `ui/dist` is present |
 

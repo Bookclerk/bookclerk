@@ -65,7 +65,7 @@ off for scans.
 ### Nothing downloads
 
 Downloads happen only when someone chooses **Acquire pending**, or when
-**Auto acquire** is on. Check the job list for errors.
+**Auto acquire** is on. Check [Activity](web-app.md#see-what-the-library-is-doing) for errors.
 
 ### Downloads fail straight away
 

@@ -1,4 +1,5 @@
 import type { AppView, EntityKind } from "@/lib/api";
+import { UPKEEP_PARAM } from "@/lib/activity";
 import { LIBRARY_PARAMS } from "@/lib/libraryAddress";
 
 /** The library's consent page for a branch's sign-in. */
@@ -38,6 +39,7 @@ const APP_PATHS = new Set([
   "/accounts",
   "/library-status",
   "/observability",
+  "/activity",
   "/settings",
   "/invite",
   // Join a library: the library's consent page, and the joining install's
@@ -210,6 +212,8 @@ export function viewFromPath(pathname: string): AppView | null {
       return "status";
     case "/observability":
       return "observability";
+    case "/activity":
+      return "activity";
     case "/settings":
       return "settings";
     default:
@@ -240,6 +244,8 @@ export function pathForView(view: AppView): string {
       return "/library-status";
     case "observability":
       return "/observability";
+    case "activity":
+      return "/activity";
     case "settings":
       return "/settings";
   }
@@ -346,6 +352,7 @@ export function syncUrlToView(view: AppView, mode: "push" | "replace" = "push") 
   params.delete("ticket");
   params.delete("sso_error");
   if (view !== "observability") params.delete("trace");
+  if (view !== "activity") params.delete(UPKEEP_PARAM);
   if (view !== "library") for (const name of LIBRARY_PARAMS) params.delete(name);
   const search = params.toString();
   const url = `${next}${search ? `?${search}` : ""}${window.location.hash}`;

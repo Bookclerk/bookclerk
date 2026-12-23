@@ -167,6 +167,8 @@ const PAGES: AppPage[] = [
     },
   },
   { name: "status", viewer: "owner", path: "/library-status" },
+  { name: "activity", viewer: "owner", path: "/activity" },
+  { name: "activity-upkeep", viewer: "operator", path: "/activity?upkeep=1" },
   { name: "observability", viewer: "owner", path: "/observability" },
   {
     name: "observability-data-points",
@@ -2021,6 +2023,7 @@ const SIZED_PAGES = new Set([
   "my-taste",
   "accounts",
   "status",
+  "activity",
   "observability",
   "settings-account",
   "settings-plugins",
@@ -2989,6 +2992,46 @@ test("visible attachment failures retry without replacing linked pages", async (
   expect(reads).toBe(3);
   expect(pages).toEqual([null, "next"]);
   await expect(page.getByText("Second linked page", { exact: true })).toBeVisible();
+});
+
+test("Activity repeats a failed download, answers a delivery and opens what failed", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "the same at every size; runs once");
+  const { problems } = await serveSamples(page, "owner");
+  const sent: [string, unknown][] = [];
+  // Both routes only queue work, so the sample answers cover neither.
+  for (const url of ["**/api/library/acquire", "**/api/events/deliveries/*/acknowledge"]) {
+    await page.route(url, async (route) => {
+      sent.push([new URL(route.request().url()).pathname, route.request().postDataJSON()]);
+      await route.fulfill({ json: { ok: true, message: "accepted", job_id: "job-9" } });
+    });
+  }
+  await page.goto(APP_ORIGIN + "/library");
+  await page
+    .getByRole("link", {
+      name: "Activity: 1 in progress, 1 to try again, 1 did not download, 1 delivery stopped",
+    })
+    .click();
+  await expect(page).toHaveURL(/\/activity$/);
+  await page.getByRole("button", { name: "Try again: The Time Machine did not download" }).click();
+  await expect(page.getByText("Asked for again")).toBeAttached();
+  await page.getByRole("button", { name: "Dismiss: delivery to discord" }).click();
+  await expect(page.getByText("Dismiss: delivery to discord")).toBeAttached();
+  expect(sent).toEqual([
+    ["/api/library/acquire", { titles: ["B0SAMPLE04"], force: false, pdf_only: false }],
+    ["/api/events/deliveries/evt-discord%3Adiscord/acknowledge", {}],
+  ]);
+
+  await expect(page.getByText("Cleared out old pictures", { exact: true })).toHaveCount(0);
+  await page.getByRole("link", { name: "Show the library's own upkeep (1)" }).click();
+  await expect(page.getByText("Cleared out old pictures", { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\?upkeep=1$/);
+
+  await page.getByRole("link", { name: /^\d+ did not download$/ }).click();
+  await expect(page).toHaveURL(/\/library\?status=error$/);
+  await expect(page.locator("[data-work-id]")).toHaveCount(1);
+  expect(problems).toEqual([]);
 });
 
 /** Window sizes checked for the layout's edges, and the menu each one shows. */

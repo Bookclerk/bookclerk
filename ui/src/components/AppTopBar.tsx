@@ -1,15 +1,18 @@
 import { useState } from "react";
 import { AccountMenu } from "@/components/AccountMenu";
 import { AddBranchDialog } from "@/components/AddBranchDialog";
+import { ActivityButton } from "@/components/ActivityButton";
 import { AppNav, type AppNavProps } from "@/components/AppNav";
 import { BookclerkLogo } from "@/components/BookclerkLogo";
 import { NotificationBell } from "@/components/NotificationBell";
 import { SIGN_OUT_FAILED } from "@/lib/api";
 import { inAppClick } from "@/lib/links";
+import { showActivityNav } from "@/lib/nav";
 
 /**
  * The top of every signed-in page: the logo, the primary links (an
- * upright phone has them along the bottom instead), the notifications and the account menu.
+ * upright phone has them along the bottom instead), the library's
+ * activity for those who run it, the notifications and the account menu.
  * A page's own actions sit beside its heading, not here.
  *
  * @param props - Nav props and the sign-out handler, which rejects when the
@@ -53,6 +56,9 @@ export function AppTopBar({
           <AppNav view={nav.view} onNavigate={nav.onNavigate} />
         </div>
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          {showActivityNav(nav.role) ? (
+            <ActivityButton view={nav.view} onNavigate={nav.onNavigate} />
+          ) : null}
           {isUser ? <NotificationBell onNavigate={nav.onNavigate} /> : null}
           <AccountMenu
             nav={nav}

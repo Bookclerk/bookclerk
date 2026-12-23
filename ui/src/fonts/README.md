@@ -5,11 +5,11 @@ Google or any other third-party origin. All are SIL Open Font License 1.1;
 the license texts live in `ui/public/fonts/`, so Vite copies them into the
 build output (`/fonts/OFL-*.txt`) next to the bundled font files.
 
-| File | Family | Weights | Upstream |
-| --- | --- | --- | --- |
-| `source-sans-3-v20-latin.woff2`, `-latin-ext` | Source Sans 3 | 200–900 (variable) | Google Fonts `sourcesans3/v20` |
-| `literata-v40-latin.woff2`, `-latin-ext` | Literata | 400–900, opsz 7–72 (variable) | Google Fonts `literata/v40` |
-| `google-sans-v71-500-latin.woff2`, `-latin-ext` | Google Sans (the "Sign in with Google" button only) | 500 | Google Fonts `googlesans/v71` |
+| File                                            | Family                                              | Weights                       | Upstream                       |
+| ----------------------------------------------- | --------------------------------------------------- | ----------------------------- | ------------------------------ |
+| `source-sans-3-v20-latin.woff2`, `-latin-ext`   | Source Sans 3                                       | 200–900 (variable)            | Google Fonts `sourcesans3/v20` |
+| `literata-v40-latin.woff2`, `-latin-ext`        | Literata                                            | 400–900, opsz 7–72 (variable) | Google Fonts `literata/v40`    |
+| `google-sans-v71-500-latin.woff2`, `-latin-ext` | Google Sans (the "Sign in with Google" button only) | 500                           | Google Fonts `googlesans/v71`  |
 
 These are the latin and latin-ext subsets Google Fonts serves, unchanged. The
 Source Sans 3 and Literata files are the same as the website's
