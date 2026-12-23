@@ -135,7 +135,8 @@ export type WorkSort = "title" | "author" | "series" | "purchased" | "added" | "
 /**
  * What `facet` and `value` filter works by: a value list of the page index
  * (`library_tag` is a library tag everyone sees), the caller's own tags
- * (`tag`), or their progress (`finished` / `not_finished`).
+ * (`tag`), their progress (see {@link ListeningStage}), the acquire state,
+ * the format, or book or podcast.
  */
 export type WorkFacet =
   | "author"
@@ -147,7 +148,23 @@ export type WorkFacet =
   | "tag"
   | "library_tag"
   | "collection"
-  | "progress";
+  | "progress"
+  | "status"
+  | "media_kind"
+  | "kind";
+
+/** Where the caller is in a work, as the `progress` facet names it. */
+export type ListeningStage = "listening" | "not_started" | "finished" | "not_finished";
+
+/**
+ * Filters a works page applies together, by facet: a work passes when it
+ * has any of the values of every facet named. An empty series value means
+ * works in no series.
+ */
+export type WorksFilters = Partial<Record<WorkFacet, readonly string[]>>;
+
+/** Most values one {@link WorksFilters} may name over all its facets. */
+export const MAX_WORKS_FILTER_VALUES = 40;
 
 /** One value of a facet, from `GET /api/library/works/facets/{facet}`. */
 export interface FacetValue {
@@ -234,6 +251,24 @@ export interface WorkSummary {
    * nor downloading); the row offers Acquire while it is above zero.
    */
   acquirable_editions?: number;
+  /** Narrators of the work's editions, by name. */
+  narrators?: string[];
+  /** Ids of the stores the work is held through (`audible`, `libro`, ...). */
+  stores?: string[];
+  /** How far the caller is in the work; absent when they never started it. */
+  listening?: WorkListening;
+}
+
+/** How far the caller is in a listed work. */
+export interface WorkListening {
+  /** Whether they finished the work, here or in a connected player. */
+  is_finished: boolean;
+  /** Whether they have played any of it, here or in a connected player. */
+  is_started: boolean;
+  /** Where they are in the edition last played; absent once at its end. */
+  position_ms?: number;
+  /** That edition's runtime, when a player reported it. */
+  duration_ms?: number;
 }
 
 /** A page of works and the cursor of the next one. */
@@ -246,6 +281,8 @@ export interface WorksPage {
   works: WorkSummary[];
   /** Pass as `cursor` for the next page; absent on the last. */
   next_cursor?: string | null;
+  /** How many works pass the filters; only on a browse's first page. */
+  total?: number;
 }
 
 /** Who holds a listing: a store account, or a branch library's node. */
@@ -1541,6 +1578,8 @@ export async function passkeyElevateFinish(body: {
  */
 export async function startImpersonate(userId: number): Promise<void> {
   await changeIdentity(async () => {
+    // A save still waiting is the identity's being left, not the next one's.
+    clearLookupCaches();
     const res = await fetch("/api/auth/impersonate", {
       method: "POST",
       credentials: "include",
@@ -1548,6 +1587,8 @@ export async function startImpersonate(userId: number): Promise<void> {
       body: JSON.stringify({ user_id: userId }),
     });
     await parseJson(res);
+    // Nor is one made meanwhile, or a price read for them.
+    clearLookupCaches();
     announceSessionChange("identity");
   });
 }
@@ -1561,6 +1602,8 @@ export async function startImpersonate(userId: number): Promise<void> {
  */
 export async function stopImpersonate(): Promise<void> {
   await changeIdentity(async () => {
+    // A save still waiting is the identity's being left, not the next one's.
+    clearLookupCaches();
     const res = await fetch("/api/auth/impersonate", {
       method: "DELETE",
       credentials: "include",
@@ -1568,6 +1611,8 @@ export async function stopImpersonate(): Promise<void> {
       body: "{}",
     });
     await parseJson(res);
+    // Nor is one made meanwhile, or a price read for them.
+    clearLookupCaches();
     announceSessionChange("identity");
   });
 }
@@ -2416,6 +2461,27 @@ export interface UserPreferences {
   theme: ThemePreference;
   /** The chart My Taste draws the taste as. */
   taste_chart: TasteChart;
+  /** How the Library shows its titles. */
+  library_layout: LibraryLayout;
+}
+
+/**
+ * How the Library shows its titles: rows of covers by theme above every
+ * title (`shelves`), every title as covers, or every title as a table row.
+ */
+export type LibraryLayout = "shelves" | "covers" | "list";
+
+/** The Library's layouts, in the order its switcher lists them. */
+export const LIBRARY_LAYOUTS: readonly LibraryLayout[] = ["shelves", "covers", "list"];
+
+/**
+ * The Library layout a stored or sent value names.
+ *
+ * @param raw - The value as the server sent it.
+ * @returns The layout, shelves for anything unknown.
+ */
+export function normalizeLibraryLayout(raw: unknown): LibraryLayout {
+  return LIBRARY_LAYOUTS.find((layout) => layout === raw) ?? "shelves";
 }
 
 /** A chart My Taste can draw a taste as. */
@@ -3010,6 +3076,7 @@ function parsePreferencesBody(body: {
   discover_excluded_sources?: string[];
   theme?: string;
   taste_chart?: string;
+  library_layout?: string;
 }): UserPreferences {
   return {
     default_view: normalizeView(body.default_view),
@@ -3027,6 +3094,7 @@ function parsePreferencesBody(body: {
       : [],
     theme: normalizeThemePreference(body.theme),
     taste_chart: normalizeTasteChart(body.taste_chart),
+    library_layout: normalizeLibraryLayout(body.library_layout),
   };
 }
 
@@ -3061,6 +3129,7 @@ export async function patchPreferences(body: {
   discover_excluded_sources?: string[];
   theme?: ThemePreference;
   taste_chart?: TasteChart;
+  library_layout?: LibraryLayout;
 }): Promise<UserPreferences> {
   const res = await fetchWithTimeout(
     "/api/preferences",
@@ -4499,6 +4568,8 @@ export interface WorksQuery {
   facet?: WorkFacet;
   /** The facet's value; an empty series value means works in no series. */
   value?: string;
+  /** Several filters at once, beside the others. */
+  filters?: WorksFilters;
   /** The previous page's `next_cursor`. */
   cursor?: string;
   /** Page size (the daemon caps it at 200). */
@@ -4524,6 +4595,8 @@ export async function fetchWorks(query: WorksQuery): Promise<WorksPage> {
     sp.set("facet", query.facet);
     sp.set("value", query.value ?? "");
   }
+  const filters = Object.entries(query.filters ?? {}).filter(([, values]) => values.length > 0);
+  if (filters.length > 0) sp.set("filters", JSON.stringify(Object.fromEntries(filters)));
   if (query.cursor) sp.set("cursor", query.cursor);
   if (query.since !== undefined) sp.set("since", query.since);
   sp.set("limit", String(query.limit ?? 40));

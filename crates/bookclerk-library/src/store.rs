@@ -33,9 +33,9 @@ use crate::entities::{
 use crate::error::{LibraryError, Result};
 use crate::models::{
     user_prefs_key, AccountRecord, AcquireStatus, AcquireStatusCounts, GlobalQueueEntry,
-    ListeningProgressRecord, OidcClientRecord, PortalIdentity, QueueWisher, RequestStatus,
-    StoredPasskey, TasteChart, TitleRequestRecord, TitleRequestSourceRecord, UserPreferences,
-    UserRecord, UserRole, UserStatus,
+    LibraryLayout, ListeningProgressRecord, OidcClientRecord, PortalIdentity, QueueWisher,
+    RequestStatus, StoredPasskey, TasteChart, TitleRequestRecord, TitleRequestSourceRecord,
+    UserPreferences, UserPreferencesEdit, UserRecord, UserRole, UserStatus,
 };
 use crate::store_support::{batch, Bump, LiveTopic};
 use crate::wishlist_merge::apply_merged_sources;
@@ -6735,37 +6735,47 @@ impl LibraryStore {
             .unwrap_or_else(|| UserPreferences::defaults_for(subject_key, identity_id)))
     }
 
-    /// Insert or replace preferences for a subject (operator or portal identity).
+    /// Changes some preferences of a subject (operator or portal identity),
+    /// creating their row with the usual values first when there is none.
     ///
-    /// A new Discover language moves the subject's taste input revision in
-    /// the same atomic batch, so their stored shelves are ranked again.
+    /// Only the values `edit` names are written, in one atomic batch, so a
+    /// save of one preference never undoes another made at the same time. A
+    /// new Discover language moves the subject's taste input revision in
+    /// that batch, so their stored shelves are ranked again.
+    ///
+    /// # Arguments
+    ///
+    /// * `subject_key` - Whose preferences.
+    /// * `identity_id` - The portal identity the row belongs to, if any.
+    /// * `edit` - The values to change.
+    ///
+    /// # Returns
+    ///
+    /// All of the subject's preferences after the change.
     ///
     /// # Errors
     ///
     /// Returns an error when the operation fails.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn upsert_user_preferences(
+    pub async fn edit_user_preferences(
         &self,
         subject_key: &str,
         identity_id: Option<i64>,
-        default_view: &str,
-        disabled_shelves: &[String],
-        discover_sort: &str,
-        discover_sort_dir: &str,
-        discover_language: Option<&str>,
-        discover_excluded_sources: &[String],
-        theme: &str,
-        taste_chart: TasteChart,
+        edit: &UserPreferencesEdit,
     ) -> Result<UserPreferences> {
         let now = now_str();
-        let shelves_json =
-            serde_json::to_string(disabled_shelves).unwrap_or_else(|_| String::from("[]"));
-        let excluded_json =
-            serde_json::to_string(discover_excluded_sources).unwrap_or_else(|_| String::from("[]"));
-        let sort = normalize_discover_sort(discover_sort);
-        let sort_dir = normalize_discover_sort_dir(discover_sort_dir);
-        let appearance = crate::normalize_theme(theme);
-        let language = discover_language.map(str::trim).filter(|s| !s.is_empty());
+        let list = |values: &Option<Vec<String>>| {
+            values
+                .as_ref()
+                .map(|values| serde_json::to_string(values).unwrap_or_else(|_| "[]".into()))
+        };
+        let shelves_json = list(&edit.disabled_shelves);
+        let excluded_json = list(&edit.discover_excluded_sources);
+        let sort = edit.discover_sort.as_deref().map(normalize_discover_sort);
+        let sort_dir = edit
+            .discover_sort_dir
+            .as_deref()
+            .map(normalize_discover_sort_dir);
+        let appearance = edit.theme.as_deref().map(crate::normalize_theme);
         // The language is written last: the statements before it create or
         // lock the row, so the bump compares with the language this batch
         // replaces, whatever another save stored meanwhile.
@@ -6775,17 +6785,23 @@ impl LibraryStore {
                 vec![batch::text(subject_key), batch::text(&now)],
             ),
             batch::exec(
-                "UPDATE user_preferences SET default_view = ?, disabled_shelves_json = ?, \
-                 discover_sort = ?, discover_sort_dir = ?, discover_excluded_sources_json = ?, \
-                 theme = ?, taste_chart = ?, updated_at = ? WHERE subject_key = ?",
+                "UPDATE user_preferences SET default_view = COALESCE(?, default_view), \
+                 disabled_shelves_json = COALESCE(?, disabled_shelves_json), \
+                 discover_sort = COALESCE(?, discover_sort), \
+                 discover_sort_dir = COALESCE(?, discover_sort_dir), \
+                 discover_excluded_sources_json = COALESCE(?, discover_excluded_sources_json), \
+                 theme = COALESCE(?, theme), taste_chart = COALESCE(?, taste_chart), \
+                 library_layout = COALESCE(?, library_layout), updated_at = ? \
+                 WHERE subject_key = ?",
                 vec![
-                    batch::text(default_view),
-                    batch::text(&shelves_json),
-                    batch::text(&sort),
-                    batch::text(&sort_dir),
-                    batch::text(&excluded_json),
-                    batch::text(&appearance),
-                    batch::text(taste_chart.as_str()),
+                    batch::text_opt(edit.default_view.as_deref()),
+                    batch::text_opt(shelves_json.as_deref()),
+                    batch::text_opt(sort.as_deref()),
+                    batch::text_opt(sort_dir.as_deref()),
+                    batch::text_opt(excluded_json.as_deref()),
+                    batch::text_opt(appearance.as_deref()),
+                    batch::text_opt(edit.taste_chart.map(TasteChart::as_str)),
+                    batch::text_opt(edit.library_layout.map(LibraryLayout::as_str)),
                     batch::text(&now),
                     batch::text(subject_key),
                 ],
@@ -6797,19 +6813,22 @@ impl LibraryStore {
                 vec![batch::int(identity_id), batch::text(subject_key)],
             ));
         }
-        statements.extend(taste_inputs::taste_input_bump_when(
-            taste_inputs::TasteInputKey::Subject(subject_key),
-            "EXISTS (SELECT 1 FROM user_preferences \
-             WHERE subject_key = ? AND COALESCE(discover_language, '') <> ?)",
-            vec![
-                batch::text(subject_key),
-                batch::text(language.unwrap_or_default()),
-            ],
-        ));
-        statements.push(batch::exec(
-            "UPDATE user_preferences SET discover_language = ? WHERE subject_key = ?",
-            vec![batch::text_opt(language), batch::text(subject_key)],
-        ));
+        if let Some(language) = &edit.discover_language {
+            let language = language.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            statements.extend(taste_inputs::taste_input_bump_when(
+                taste_inputs::TasteInputKey::Subject(subject_key),
+                "EXISTS (SELECT 1 FROM user_preferences \
+                 WHERE subject_key = ? AND COALESCE(discover_language, '') <> ?)",
+                vec![
+                    batch::text(subject_key),
+                    batch::text(language.unwrap_or_default()),
+                ],
+            ));
+            statements.push(batch::exec(
+                "UPDATE user_preferences SET discover_language = ? WHERE subject_key = ?",
+                vec![batch::text_opt(language), batch::text(subject_key)],
+            ));
+        }
         let operation_id = format!("user-preferences-{}", uuid::Uuid::new_v4());
         self.execute_host_batch(batch::request(&operation_id, statements))
             .await?;
@@ -7634,6 +7653,7 @@ fn map_user_preferences(m: user_preferences::Model) -> UserPreferences {
         discover_excluded_sources,
         theme: crate::normalize_theme(&m.theme),
         taste_chart: TasteChart::from_stored(&m.taste_chart),
+        library_layout: LibraryLayout::from_stored(&m.library_layout),
         updated_at: parse_dt(&m.updated_at),
     }
 }
@@ -8015,6 +8035,8 @@ test_visible_mod! {
     mod plugin_databases;
     mod plugin_kv;
     mod preferences_request;
+    mod work_row_extras;
+    mod works_filters_request;
     mod recording_tracks;
     mod recovery_codes;
     mod recovery_requests;
@@ -8134,6 +8156,11 @@ pub use vectors::{
 pub use work_passages::{
     passage_backoff, PassageWork, StoredPassage, WorkPassageOutcome, PASSAGE_BASE_BACKOFF,
     PASSAGE_MAX_BACKOFF, PASSAGE_REFRESH,
+};
+pub use work_row_extras::{WorkListening, WorkRowNames};
+pub use works_filters_request::{
+    parse_works_filters, ListeningStage, WorksFilters, MAX_WORKS_FILTER_VALUES,
+    MAX_WORKS_FILTER_VALUE_BYTES,
 };
 
 mod lock_retry;

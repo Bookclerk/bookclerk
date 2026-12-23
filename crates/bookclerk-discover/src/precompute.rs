@@ -7636,17 +7636,13 @@ mod tests {
             (None, english),
         ] {
             library
-                .upsert_user_preferences(
+                .edit_user_preferences(
                     &subject.key(),
                     None,
-                    "discover",
-                    &[],
-                    "relevance",
-                    "desc",
-                    choice,
-                    &[],
-                    "system",
-                    bookclerk_library::TasteChart::Treemap,
+                    &bookclerk_library::UserPreferencesEdit {
+                        discover_language: Some(choice.map(str::to_string)),
+                        ..Default::default()
+                    },
                 )
                 .await
                 .unwrap();
