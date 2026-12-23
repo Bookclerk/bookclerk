@@ -474,6 +474,10 @@ pub struct WorkVectors {
     /// wait for an embedding that failed lately
     /// (`embedding::ranking_waits_for_embedding`).
     pub embed_failed_at: std::sync::atomic::AtomicI64,
+    /// When the model last failed to embed store books behind a page, in
+    /// Unix seconds; 0 before the first failure. It is left alone for a
+    /// while after, whoever asks (`listing_vectors::embed_texts`).
+    pub listings_failed_at: std::sync::atomic::AtomicI64,
     /// Set when works were added while a `discover_embed` walk was already
     /// queued, running or parked: that walk goes by work id from where it
     /// was, so works added behind it would wait for the next one. The walk

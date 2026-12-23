@@ -501,3 +501,21 @@ async fn hidden_books_take_no_places() {
     assert_eq!(embers.map(|one| one.books), Some(1), "{answer:?}");
     assert_eq!(embers.map(|one| one.held), Some(1));
 }
+
+/// A model that fails is left alone, and nobody is told to keep asking.
+#[tokio::test]
+async fn a_model_that_fails_is_not_asked_without_end() {
+    let files = tempfile::tempdir().unwrap();
+    let model = FakeModel::new();
+    let (state, library) = library(&files, Some(&model)).await;
+    stock_of(&library, &SOLD[2..], &["F1", "F2"]).await;
+    embed(&state, &library).await;
+    stock_of(&library, &SOLD[..2], &[]).await;
+    model.answer_as("another");
+    let (_, last) = asked_until_settled(&state, &library, "Wings").await;
+    assert!(names(&last).is_empty(), "{last}");
+    let asked = model.texts_embedded();
+    let again = series_like(&state, &library, "Wings").await;
+    assert_eq!(again["pending"], false, "{again}");
+    assert_eq!(model.texts_embedded(), asked);
+}

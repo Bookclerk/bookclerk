@@ -54,7 +54,7 @@ struct Label {
 
 /// Where a label comes from, which says what share of the books must carry
 /// it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum LabelKind {
     /// A genre of the vocabulary.
     Genre,
@@ -154,15 +154,6 @@ impl LabelledBook {
         }
     }
 
-    /// Whether the book could carry a label of `kind` at all: one nothing
-    /// is known of has no say in what the books share.
-    const fn votes_on(&self, kind: LabelKind) -> bool {
-        match kind {
-            LabelKind::Genre | LabelKind::Theme => self.has_genres,
-            LabelKind::Phrase => self.has_description,
-        }
-    }
-
     /// Whether the book carries the label with `key` of `kind`.
     fn carries(&self, key: &str, kind: LabelKind) -> bool {
         self.labels
@@ -171,13 +162,54 @@ impl LabelledBook {
     }
 }
 
-/// The share of `books` that could carry the label and do, and how many
-/// they are.
-fn share<B: Borrow<LabelledBook>>(books: &[B], key: &str, kind: LabelKind) -> (f64, usize) {
-    let books = || books.iter().map(Borrow::borrow);
-    let voters = books().filter(|book| book.votes_on(kind)).count();
-    let carriers = books().filter(|book| book.carries(key, kind)).count();
-    (count(carriers) / count(voters.max(1)), carriers)
+/// How many books carry each label, and how many could, counted once for
+/// all labels.
+struct Tally<'a> {
+    /// Books that carry a label, by its kind and key.
+    carriers: HashMap<(LabelKind, &'a str), usize>,
+    /// Books with a genre known.
+    with_genres: usize,
+    /// Books with a description.
+    with_description: usize,
+}
+
+impl<'a> Tally<'a> {
+    /// Counts `books`.
+    fn of(books: impl IntoIterator<Item = &'a LabelledBook>) -> Self {
+        let mut tally = Self {
+            carriers: HashMap::new(),
+            with_genres: 0,
+            with_description: 0,
+        };
+        for book in books {
+            tally.with_genres += usize::from(book.has_genres);
+            tally.with_description += usize::from(book.has_description);
+            // A book has each label once.
+            for label in &book.labels {
+                *tally
+                    .carriers
+                    .entry((label.kind, label.key.as_str()))
+                    .or_default() += 1;
+            }
+        }
+        tally
+    }
+
+    /// The books that could carry a label of `kind` at all: one nothing is
+    /// known of has no say in what the books share.
+    const fn voters(&self, kind: LabelKind) -> usize {
+        match kind {
+            LabelKind::Genre | LabelKind::Theme => self.with_genres,
+            LabelKind::Phrase => self.with_description,
+        }
+    }
+
+    /// The share of the books that could carry the label and do, and how
+    /// many they are.
+    fn share(&self, key: &str, kind: LabelKind) -> (f64, usize) {
+        let carriers = self.carriers.get(&(kind, key)).copied().unwrap_or(0);
+        (count(carriers) / count(self.voters(kind).max(1)), carriers)
+    }
 }
 
 /// A genre or theme the books of a series or person are known for.
@@ -191,6 +223,11 @@ pub struct KnownLabel {
     /// The name shown.
     #[schema(example = "Space Opera")]
     pub label: String,
+    /// What two books' labels are compared by: the id, or the phrase in
+    /// lower case as it was read, which the name shown need not lead back
+    /// to.
+    #[serde(skip)]
+    key: String,
     /// The works of the series or person that carry it.
     #[schema(example = json!(["0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"]))]
     pub work_ids: Vec<String>,
@@ -219,6 +256,7 @@ impl KnownFor {
     /// The names, genres first, each in this order.
     #[must_use]
     pub fn shared_with<B: Borrow<LabelledBook>>(&self, books: &[B], most: usize) -> Vec<String> {
+        let tally = Tally::of(books.iter().map(Borrow::borrow));
         let genres = self.genres.iter().map(|label| (label, LabelKind::Genre));
         let themes = self.themes.iter().map(|label| {
             let kind = match label.id {
@@ -229,13 +267,7 @@ impl KnownFor {
         });
         genres
             .chain(themes)
-            .filter(|(label, kind)| {
-                let key = label
-                    .id
-                    .clone()
-                    .unwrap_or_else(|| label.label.to_lowercase());
-                share(books, &key, *kind).0 >= kind.least_share()
-            })
+            .filter(|(label, kind)| tally.share(&label.key, *kind).0 >= kind.least_share())
             .map(|(label, _)| label.label.clone())
             .take(most)
             .collect()
@@ -281,11 +313,12 @@ pub fn known_for(own: &[LabelledBook], others: &[LabelledBook], names: &[&str]) 
         }
         seen.entry((label.key.as_str(), phrase)).or_insert(label);
     }
+    let (inside_own, elsewhere) = (Tally::of(own), Tally::of(others));
     let mut judged: Vec<Judged> = seen
         .into_values()
         .filter_map(|label| {
-            let voters = own.iter().filter(|book| book.votes_on(label.kind)).count();
-            let (inside, books) = share(own, &label.key, label.kind);
+            let voters = inside_own.voters(label.kind);
+            let (inside, books) = inside_own.share(&label.key, label.kind);
             let least = match label.kind {
                 LabelKind::Genre | LabelKind::Theme => LEAST_BOOKS.min(voters),
                 // One description is one book's own words.
@@ -294,7 +327,7 @@ pub fn known_for(own: &[LabelledBook], others: &[LabelledBook], names: &[&str]) 
             if books < least || inside < label.kind.least_share() {
                 return None;
             }
-            let distinct = inside - share(others, &label.key, label.kind).0;
+            let distinct = inside - elsewhere.share(&label.key, label.kind).0;
             if label.kind == LabelKind::Phrase && distinct < NAME_MIN_DISTINCT {
                 return None;
             }
@@ -362,6 +395,7 @@ fn known(judged: &Judged, own: &[LabelledBook]) -> KnownLabel {
     KnownLabel {
         id: (label.kind != LabelKind::Phrase).then(|| label.key.clone()),
         label: label.name.clone(),
+        key: label.key.clone(),
         work_ids: own
             .iter()
             .filter(|book| book.carries(&label.key, label.kind))
@@ -382,6 +416,19 @@ mod tests {
     /// The names of `labels`.
     fn names(labels: &[KnownLabel]) -> Vec<&str> {
         labels.iter().map(|label| label.label.as_str()).collect()
+    }
+
+    /// The name shown of a phrase in Turkish does not lower to the phrase.
+    #[test]
+    fn a_phrase_is_compared_as_it_was_read() {
+        let own = [
+            book("a", "Fantasy", "ışık hızı"),
+            book("b", "Fantasy", "ışık hızı"),
+        ];
+        let known = known_for(&own, &[], &[]);
+        assert_eq!(names(&known.themes), ["Işık Hızı"]);
+        let shared = known.shared_with(&[book("c", "Horror", "ışık hızı")], 3);
+        assert_eq!(shared, ["Işık Hızı"]);
     }
 
     #[test]

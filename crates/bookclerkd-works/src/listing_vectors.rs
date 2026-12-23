@@ -6,6 +6,7 @@
 //! missing ([`embed_texts`]) waits only as long as it is told to.
 
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,6 +25,22 @@ const MODEL_DEADLINE: Duration = bookclerk_integrations::AI_RUN_TIMEOUT;
 /// Books embedded in one call to the model. Each batch is kept as it is
 /// done, so a request that stops waiting still finds the first ones.
 const EMBED_BATCH: usize = 4;
+
+/// How long the model is left alone after it failed, in seconds. A failure
+/// may come long after the page was answered, so without this a page that
+/// asks again would start the same work, and be told to ask again, without
+/// end.
+const FAILED_PAUSE_SECS: i64 = 60;
+
+/// Whether the model failed to embed store books within
+/// [`FAILED_PAUSE_SECS`].
+fn failed_lately(state: &AppState) -> bool {
+    let failed = state
+        .work_vectors
+        .listings_failed_at
+        .load(Ordering::Relaxed);
+    failed > 0 && chrono::Utc::now().timestamp() - failed < FAILED_PAUSE_SECS
+}
 
 /// The text a store card's vector is made of: title, authors, series,
 /// genres and synopsis.
@@ -94,13 +111,14 @@ pub(crate) async fn text_vectors(
 /// The model works in a task of its own that holds one of the slots store
 /// searches share ([`crate::work_vectors::SEARCH_WORK_SLOTS`]) until it has
 /// answered, so a request that stops waiting leaves its work to the next
-/// one. When every slot is taken, the model is asked for nothing.
+/// one. When every slot is taken, or the model failed within
+/// [`FAILED_PAUSE_SECS`], the model is asked for nothing.
 ///
 /// # Returns
 ///
 /// Whether texts are still being embedded, or wait for a slot: asking
 /// again shortly may know more. `false` when nothing more will come (all
-/// were embedded, no model is here, or it failed).
+/// were embedded, no model is here, or it failed lately).
 pub(crate) async fn embed_texts(
     state: &Arc<AppState>,
     space: VectorSpace,
@@ -109,6 +127,9 @@ pub(crate) async fn embed_texts(
 ) -> bool {
     if texts.is_empty() || budget < LEAST_BUDGET {
         return !texts.is_empty();
+    }
+    if failed_lately(state) {
+        return false;
     }
     let router = Arc::clone(&state.deployment_runtime().ai);
     let Some(model) = ModelEmbedder::current(&router)
@@ -135,6 +156,10 @@ pub(crate) async fn embed_texts(
                 }
                 Err(err) => {
                     tracing::debug!(error = %err, "the model did not embed store books");
+                    state
+                        .work_vectors
+                        .listings_failed_at
+                        .store(chrono::Utc::now().timestamp(), Ordering::Relaxed);
                     return;
                 }
             }
