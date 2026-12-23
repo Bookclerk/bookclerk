@@ -3017,7 +3017,7 @@ test("the ratings can be narrowed to one site", async ({ page }) => {
   await serveSamples(page, "owner");
   await page.goto(APP_ORIGIN + "/books/w-hound");
   const ratings = page.getByRole("region", { name: "Ratings and reviews" });
-  await expect(ratings.getByText("16,107 ratings · 934 reviews")).toBeVisible();
+  await expect(ratings.getByText("16,105 ratings · 934 reviews")).toBeVisible();
   await ratings.getByRole("button", { name: /^Libro\.fm/ }).click();
   await expect(ratings.getByText("214 ratings", { exact: true }).first()).toBeVisible();
   await expect(ratings.getByText("From Audible listeners")).toHaveCount(0);
@@ -3026,6 +3026,28 @@ test("the ratings can be narrowed to one site", async ({ page }) => {
   await expect(ratings.getByText("Best heard after dark")).toBeVisible();
   await ratings.getByRole("button", { name: "Everyone" }).click();
   await expect(ratings.getByText("From Audible listeners")).toBeVisible();
+});
+
+test("the review form says when nobody else reads it", async ({ page }) => {
+  await serveSamples(page, "owner");
+  await page.route("**/api/works/w-hound/reviews?*", (route) =>
+    route.fulfill({
+      json: {
+        enabled: true,
+        sharing: false,
+        reviews: [],
+        total: 0,
+        rating: { overall: null, performance: null, story: null, rating_count: 0 },
+        page: 1,
+        has_more: false,
+      },
+    }),
+  );
+  await page.goto(APP_ORIGIN + "/books/w-hound");
+  const ratings = page.getByRole("region", { name: "Ratings and reviews" });
+  await ratings.getByRole("button", { name: /^(Rate|Write|Edit)/ }).click();
+  await expect(ratings.getByText(/you chose not to share your reviews/)).toBeVisible();
+  await expect(ratings.getByText("From patrons of this library")).toHaveCount(0);
 });
 
 test("a book nobody knows, and one that did not load, say so", async ({ page }) => {

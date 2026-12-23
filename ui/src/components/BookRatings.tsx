@@ -93,9 +93,7 @@ function RaterChip({
       {rater ? (
         <span className="text-sm tabular-nums text-ink/70">
           {formatCount(rater.overall === null ? (rater.reviews ?? 0) : rater.ratings)}
-          <span className="sr-only">
-            {rater.overall === null ? " reviews" : " ratings"}
-          </span>
+          <span className="sr-only">{rater.overall === null ? " reviews" : " ratings"}</span>
         </span>
       ) : null}
     </button>

@@ -1052,7 +1052,7 @@
         "tags": [
           "Settings"
         ],
-        "summary": "Changes what the library lets its patrons see of each other: with\n`places` off, the player shows nobody where anybody else is in a book,\nwhatever each patron chose. A switch left out keeps its value.",
+        "summary": "Changes what the library lets its patrons see of each other: with\n`places` off, the player shows nobody where anybody else is in a book,\nand with `reviews` off a book's page shows nobody's review but the\nreader's own, whatever each patron chose. A switch left out keeps its\nvalue.",
         "operationId": "patch_library_sharing",
         "requestBody": {
           "content": {
@@ -35959,6 +35959,181 @@
         "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
       }
     },
+    "/api/works/{work_id}/reviews": {
+      "get": {
+        "tags": [
+          "Discover"
+        ],
+        "summary": "Reads what the library's other patrons wrote about a book.",
+        "description": "Only written reviews are shared, with the stars their writers gave; a\nrating with no text, shelves, dates and tags stay private. The caller's\nown review is in `GET /api/library/works/{id}` instead. Nobody's review\nis listed while the library shows none (`enabled`) or the caller hides\ntheirs (`sharing`), and a patron who hides theirs is in nobody's list:\nsee `GET /api/sharing`. A work outside the caller's scope reads as one\nnobody reviewed.",
+        "operationId": "list_patron_reviews",
+        "parameters": [
+          {
+            "name": "work_id",
+            "in": "path",
+            "description": "The work's id, as a card or a Library row gives it.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "in": "path",
+            "description": "1-based page; the first when left out.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "nullable": true
+            },
+            "example": 1
+          },
+          {
+            "name": "page_size",
+            "in": "path",
+            "description": "Reviews per page, at most 50; 10 when left out.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "nullable": true
+            },
+            "example": 10
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of reviews and the totals of all of them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatronReviewsJson"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The session ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in again"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
     "/api/wishlist": {
       "get": {
         "tags": [
@@ -39332,18 +39507,31 @@
                 "tag",
                 "library_tag",
                 "collection",
-                "progress"
+                "progress",
+                "status",
+                "media_kind",
+                "kind"
               ]
             }
           },
           {
             "name": "value",
             "in": "query",
-            "description": "The value `facet` must have, as `GET /api/library/works/facets/{facet}`\nlists it (or `finished` / `not_finished` for `progress`).",
+            "description": "The value `facet` must have, as `GET /api/library/works/facets/{facet}`\nlists it (or a stage of `progress`).",
             "required": false,
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "filters",
+            "in": "query",
+            "description": "Several filters at once: a JSON object from facet to values, as\n`facet` and `value` take them. A work passes when it has any of the\nvalues of every facet named; an empty list does not filter. At most\n40 values in all, beside the other filters; a `genre` listing\nseveral labels (`Fiction, Fantasy`) counts once for each.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "{\"genre\":[\"fantasy\",\"horror\"],\"status\":[\"acquired\"]}"
           },
           {
             "name": "cursor",
@@ -42685,6 +42873,543 @@
         "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
       }
     },
+    "/api/works/{work_id}/card": {
+      "get": {
+        "tags": [
+          "Discover"
+        ],
+        "summary": "Reads how the stores list a work, from the shared listing pool; no store\nis asked.",
+        "operationId": "get_work_card",
+        "parameters": [
+          {
+            "name": "work_id",
+            "in": "path",
+            "description": "The work's id, as a card or a wish gives it.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The work as the stores list it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoreBookJson"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The session ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in again"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No store lists the work, or it is outside the caller's scope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "no such book at the stores"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
+    "/api/store-books/{store}/{product_id}": {
+      "get": {
+        "tags": [
+          "Discover"
+        ],
+        "summary": "Reads one store's product as a book: from the shared listing pool, with\nthe other stores' prices for the same recording, or, for a product the\npool does not have, from the store itself.",
+        "operationId": "get_store_book",
+        "parameters": [
+          {
+            "name": "store",
+            "in": "path",
+            "description": "The storefront's id, as a card's `candidate_source` gives it.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "audible"
+          },
+          {
+            "name": "product_id",
+            "in": "path",
+            "description": "The store's own id for the product.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "B002V0QK4C"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The book as the stores list it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoreBookJson"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The session ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in again"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The store does not know the product, did not answer, or the book is outside the caller's scope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "no such book at the stores"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the library could not be read"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
+    "/api/discover/title-ratings": {
+      "post": {
+        "tags": [
+          "Discover"
+        ],
+        "summary": "Reads how each store and book site rates a title.",
+        "description": "Audible's public catalog, the stores that list the title and the\ndeployed metadata providers are asked together; one that does not say\nhow many people rated is left out, since the page weighs them by that.",
+        "operationId": "title_ratings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TitleMetaQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "One rating per source, the most rated first; empty when nobody rates the title.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TitleRatings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query is malformed or too large. As `text/plain`, when the body is not syntactically valid JSON.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "examples": {
+                  "extractor": {
+                    "summary": "The JSON extractor's refusal",
+                    "value": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+                  },
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": "title, asin, or isbn is required"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in, or the credential is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "unauthorized",
+                  "message": "Sign in to use this, or check the credentials you sent.",
+                  "status": 401
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A library card sent over plain HTTP from another machine gets `transport_insecure`. A library card sent where the node API is not mounted gets `clerk_sign_in_unavailable`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "clerk_sign_in_unavailable": {
+                    "summary": "A library card on a listener without the node API",
+                    "value": {
+                      "error": "clerk_sign_in_unavailable",
+                      "message": "This library does not accept clerks on this address.",
+                      "status": 403
+                    }
+                  },
+                  "forbidden": {
+                    "summary": "The caller may not do this",
+                    "value": {
+                      "error": "forbidden",
+                      "message": "You do not have access to this resource.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "transport_insecure": {
+                    "summary": "A library card over plain HTTP from another machine",
+                    "value": {
+                      "error": "transport_insecure",
+                      "message": "A library card is only accepted over HTTPS, or on this machine.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than 2 MB.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to buffer the request body: length limit exceeded"
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare a JSON body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: title: invalid type: integer `1`, expected a string at line 1 column 10"
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          },
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any library session, including a library card (refused with 403 `transport_insecure` off loopback without TLS, or `clerk_sign_in_unavailable` where remote installs are not served)."
+      }
+    },
     "/api/library/series": {
       "get": {
         "tags": [
@@ -43488,7 +44213,10 @@
                 "tag",
                 "library_tag",
                 "collection",
-                "progress"
+                "progress",
+                "status",
+                "media_kind",
+                "kind"
               ]
             }
           },
@@ -44280,11 +45008,11 @@
         "tags": [
           "Settings"
         ],
-        "summary": "Reads what patrons see of each other: the library's switch, and the\ncaller's own choice.",
+        "summary": "Reads what patrons see of each other: the library's switches, and the\ncaller's own choices.",
         "operationId": "get_sharing",
         "responses": {
           "200": {
-            "description": "The library's switch and the caller's choice.",
+            "description": "The library's switches and the caller's choices.",
             "content": {
               "application/json": {
                 "schema": {
@@ -44419,7 +45147,7 @@
         "tags": [
           "Settings"
         ],
-        "summary": "Changes what the caller lets the other patrons see of them. Hiding is\nmutual: with `places` false the others do not see where the caller is\nin a book, and the caller does not see where they are. A choice left\nout keeps its value.",
+        "summary": "Changes what the caller lets the other patrons see of them. Hiding is\nmutual: with `places` false the others do not see where the caller is\nin a book, and the caller does not see where they are; with `reviews`\nfalse the same goes for written reviews. A choice left out keeps its\nvalue.",
         "operationId": "patch_my_sharing",
         "requestBody": {
           "content": {
@@ -44433,7 +45161,7 @@
         },
         "responses": {
           "200": {
-            "description": "The library's switch and the caller's choice after the change.",
+            "description": "The library's switches and the caller's choices after the change.",
             "content": {
               "application/json": {
                 "schema": {
@@ -77212,6 +77940,15 @@
           }
         }
       },
+      "LibraryLayout": {
+        "type": "string",
+        "description": "How a person's Library shows its titles.",
+        "enum": [
+          "shelves",
+          "covers",
+          "list"
+        ]
+      },
       "LibraryLinkView": {
         "type": "object",
         "description": "A library this install is a branch of: ids, origin and state, never key material.",
@@ -78876,6 +79613,7 @@
           "importance_factor",
           "pull",
           "strength",
+          "share",
           "confidence",
           "books",
           "provenance",
@@ -78929,6 +79667,12 @@
             "description": "How much the axis weighs in the caller's taste when shelves are\nranked, 0 to 1: 1 for the axis whose works weigh most. It says how\nstrong the interest is, not how well any book fits it.",
             "example": 0.82
           },
+          "share": {
+            "type": "number",
+            "format": "float",
+            "description": "How much of the caller's taste the axis carries, 0 to 1: 1 for the\nheaviest axis, and for the others the square root of their weight\n(all their works' weights together) over its. It grows with the\naxis's books, where [`Self::strength`] is how much each weighs on\naverage; the page's weight bar shows it.",
+            "example": 0.71
+          },
           "confidence": {
             "type": "number",
             "format": "float",
@@ -78969,7 +79713,8 @@
         "required": [
           "id",
           "name",
-          "axes"
+          "axes",
+          "share"
         ],
         "properties": {
           "id": {
@@ -78992,6 +79737,12 @@
               "ax_3f9c1d2e4a",
               "ax_7b2e9f0c1d"
             ]
+          },
+          "share": {
+            "type": "number",
+            "format": "float",
+            "description": "How much of the caller's taste the group carries, 0 to 1, as the\nradar says it: 1 for the heaviest group, and for the others the\nsquare root of their weight over its.",
+            "example": 0.71
           }
         }
       },
@@ -82704,6 +83455,12 @@
             "description": "Whether places in a book are shown; left out or `null`, it keeps\nits value.",
             "example": false,
             "nullable": true
+          },
+          "reviews": {
+            "type": "boolean",
+            "description": "Whether written reviews are shown; left out or `null`, it keeps its\nvalue.",
+            "example": true,
+            "nullable": true
           }
         },
         "additionalProperties": false
@@ -82772,6 +83529,17 @@
               "treemap",
               "sunburst",
               "bubbles",
+              null
+            ],
+            "nullable": true
+          },
+          "library_layout": {
+            "description": "Replacement Library layout when set.",
+            "type": "string",
+            "enum": [
+              "shelves",
+              "covers",
+              "list",
               null
             ],
             "nullable": true
@@ -82961,6 +83729,155 @@
           }
         }
       },
+      "PatronRatingJson": {
+        "type": "object",
+        "description": "The mean of the stars the reviews' writers gave. Each score is absent\nunless at least three of them gave it.",
+        "required": [
+          "rating_count"
+        ],
+        "properties": {
+          "overall": {
+            "type": "number",
+            "format": "double",
+            "description": "Mean overall rating, absent when fewer than three writers gave one.",
+            "example": 4.5,
+            "nullable": true
+          },
+          "performance": {
+            "type": "number",
+            "format": "double",
+            "description": "Mean narration rating, absent when fewer than three writers gave one.",
+            "example": 4.0,
+            "nullable": true
+          },
+          "story": {
+            "type": "number",
+            "format": "double",
+            "description": "Mean story rating, absent when fewer than three writers gave one.",
+            "example": 5.0,
+            "nullable": true
+          },
+          "rating_count": {
+            "type": "integer",
+            "description": "How many writers `overall` averages; 0 while it is absent.",
+            "example": 3,
+            "minimum": 0
+          }
+        }
+      },
+      "PatronReviewJson": {
+        "type": "object",
+        "description": "One patron's review, as other patrons read it.",
+        "required": [
+          "author",
+          "text",
+          "written_at"
+        ],
+        "properties": {
+          "author": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/QueueWisher"
+              }
+            ],
+            "description": "Who wrote it: a display name, when they set one, and a picture."
+          },
+          "title": {
+            "type": "string",
+            "description": "Its headline.",
+            "example": "A quiet masterpiece",
+            "nullable": true
+          },
+          "text": {
+            "type": "string",
+            "description": "Its text, plain.",
+            "example": "The narration carries every chapter."
+          },
+          "rating_overall": {
+            "type": "number",
+            "format": "double",
+            "description": "The writer's overall rating, 0.5 to 5.",
+            "example": 4.5,
+            "nullable": true
+          },
+          "rating_performance": {
+            "type": "number",
+            "format": "double",
+            "description": "The writer's narration rating, 0.5 to 5.",
+            "example": 4.0,
+            "nullable": true
+          },
+          "rating_story": {
+            "type": "number",
+            "format": "double",
+            "description": "The writer's story rating, 0.5 to 5.",
+            "example": 5.0,
+            "nullable": true
+          },
+          "written_at": {
+            "type": "string",
+            "description": "When the text last changed (RFC 3339).",
+            "example": "2026-02-03T10:15:00Z"
+          }
+        }
+      },
+      "PatronReviewsJson": {
+        "type": "object",
+        "description": "`GET /api/works/{work_id}/reviews` answer.",
+        "required": [
+          "enabled",
+          "sharing",
+          "reviews",
+          "total",
+          "rating",
+          "page",
+          "has_more"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether the library shows patrons each other's reviews; when false,\nnobody's are listed.",
+            "example": true
+          },
+          "sharing": {
+            "type": "boolean",
+            "description": "Whether the caller shows the others theirs; when false, nobody's are\nlisted. True for the operator, who has none.",
+            "example": true
+          },
+          "reviews": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PatronReviewJson"
+            },
+            "description": "This page's reviews, the newest first."
+          },
+          "total": {
+            "type": "integer",
+            "description": "All of the book's patron reviews but the caller's own.",
+            "example": 3,
+            "minimum": 0
+          },
+          "rating": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PatronRatingJson"
+              }
+            ],
+            "description": "The stars of all of them."
+          },
+          "page": {
+            "type": "integer",
+            "description": "The 1-based page this is.",
+            "example": 1,
+            "minimum": 0
+          },
+          "has_more": {
+            "type": "boolean",
+            "description": "Whether a further page has more.",
+            "example": false
+          }
+        }
+      },
       "PatronScope": {
         "type": "object",
         "description": "Which part of the library a patron sees.",
@@ -83023,6 +83940,11 @@
           "places": {
             "type": "boolean",
             "description": "Whether the player shows where the other patrons are in a book.",
+            "example": true
+          },
+          "reviews": {
+            "type": "boolean",
+            "description": "Whether a book's page shows the reviews the other patrons wrote.",
             "example": true
           }
         },
@@ -87718,7 +88640,8 @@
           "discover_sort_dir",
           "discover_excluded_sources",
           "theme",
-          "taste_chart"
+          "taste_chart",
+          "library_layout"
         ],
         "properties": {
           "default_view": {
@@ -87775,6 +88698,14 @@
               }
             ],
             "description": "The chart My Taste draws the taste as."
+          },
+          "library_layout": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/LibraryLayout"
+              }
+            ],
+            "description": "How the Library shows its titles."
           }
         }
       },
@@ -88988,7 +89919,7 @@
       },
       "RadarAxis": {
         "type": "object",
-        "description": "One axis of a radar, with the book placed on it: a broad group of the\ncaller's fine interests ([`bookclerk_discover::ProfileGroup`]), or one\ninterest when the taste has no more than a radar draws. The numbers\nare those of the group's interest the book adds most to (`interest`).",
+        "description": "One spoke of a radar, with the book placed on it: one of the caller's\nfine interests, or one of the book's genres no spoke drawn stands\nfor (`picked` `genre`).",
         "required": [
           "id",
           "interest",
@@ -88996,34 +89927,38 @@
           "interests",
           "name",
           "score",
+          "position",
           "importance_factor",
           "contribution",
           "strength",
+          "share",
+          "book_share",
           "confidence",
           "books",
           "provenance",
-          "examples"
+          "examples",
+          "picked"
         ],
         "properties": {
           "id": {
             "type": "string",
-            "description": "What identifies the axis in the caller's profile, and across\nrevisions of it while the interest it is made of (for a broad\ngroup, its heaviest interest) keeps its id: `gr_` and ten hex\ndigits for a broad group (any taste of more than six interests,\neven a group of one), an interest's `ax_` id otherwise.",
+            "description": "What identifies the spoke: the interest's `ax_` id, stable across\nrevisions of the caller's profile while the interest keeps it, or\nfor a genre spoke `genre:` and the genre's path in lower case.",
             "example": "ax_3f9c1d2e4a"
           },
           "interest": {
             "type": "string",
-            "description": "The id of the fine interest of the axis the book adds most to, as\nMy Taste lists it: the one whose numbers are given.",
+            "description": "The same as `id`: the fine interest whose numbers are given.",
             "example": "ax_3f9c1d2e4a"
           },
           "interest_name": {
             "type": "string",
-            "description": "What that interest is called, as My Taste names it.",
+            "description": "What that interest is called, as My Taste names it: the same as\n`name`.",
             "example": "Cosy mysteries"
           },
           "interests": {
             "type": "integer",
-            "description": "How many fine interests the axis joins, 1 or more.",
-            "example": 3,
+            "description": "How many fine interests the spoke is: 1, or 0 for a genre spoke.",
+            "example": 1,
             "minimum": 0
           },
           "name": {
@@ -89036,6 +89971,12 @@
             "format": "float",
             "description": "How well the book fits the axis, 0 to 1: 0 is no closer than\nbooks that have nothing to do with it, 1 as close as the axis's\nown works sit to each other. A low score says little similarity\nwas found, not that the caller would dislike the book.",
             "example": 0.72
+          },
+          "position": {
+            "type": "number",
+            "format": "float",
+            "description": "Where the book sits on the axis's scale before `score` clamps it\nto 0 to 1: 0 where a fit starts, 1 as close as the axis's own\nworks, below 0 the further the book's closeness falls below where\na fit starts. What the radar draws the book's shape with, so\na book that fits one axis still shows which of the others it leans\ntowards; nothing is ranked by it. On a spoke it is lifted by half\nthe share of the interest's weight that carries the book's genres,\nso a book filed with the interest's works moves out along it even\nwhere its text reads unlike them. 1 on a genre spoke.",
+            "example": -0.35
           },
           "importance_factor": {
             "type": "number",
@@ -89054,6 +89995,18 @@
             "format": "float",
             "description": "How much the axis weighs in the caller's taste when shelves are\nranked, 0 to 1: 1 for the axis whose works weigh most. A property\nof the caller's taste, not of the book: a book that fits an axis\nin full need not reach its strength, and the two together are no\nmeasure of a match.",
             "example": 0.82
+          },
+          "share": {
+            "type": "number",
+            "format": "float",
+            "description": "How much of the caller's taste the spoke carries: the square root\nof the interest's part of the taste over the heaviest interest's,\nso the heaviest interest is 1. Each of the caller's works counts in\nfull in the interest it belongs to and is lent a little to the\nothers that carry its genres, and an interest's\npart is the sum of those shares by the works' weights. It grows\nwith the spoke's books, where `strength` is how much each weighs\non average; the radar draws and words the taste's shape from it. A\nproperty of the taste, not of the book, except on a genre spoke\n(`picked` `genre`): there it is the weight of the caller's works\nthat carry the genre, leaving out the book itself, so the book\nshown can change it; it may pass 1 where those works outweigh the\nheaviest interest.",
+            "example": 0.71
+          },
+          "book_share": {
+            "type": "number",
+            "format": "float",
+            "description": "How much of the book the spoke carries, on the same scale as\n`share` so the two compare directly: the book is shared out over\nthe caller's interests by how well it fits each (its position with\nthe genre lift, from 0 to 1, cubed) and over its genre spokes (1\neach), and its part here goes through the transform the taste's\ndoes (over the heaviest interest's part of the whole taste, square\nroot), then drawn with as much area as the taste's `share` over\nthe spokes drawn and times how near the book comes to the taste at\nall (its highest lifted position, 0 to 1), so a book unlike the\ntaste draws small. A book that is all of one interest reaches past a taste\nthat is partly of it; one that fits nothing is 0 on every spoke.\nAt most 1, the rim.",
+            "example": 0.9
           },
           "confidence": {
             "type": "number",
@@ -89081,6 +90034,14 @@
               "$ref": "#/components/schemas/RadarExample"
             },
             "description": "The works of `interest` nearest the book asked about that the\ncaller may see, nearest first, without that book itself."
+          },
+          "picked": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/RadarPick"
+              }
+            ],
+            "description": "Why the spoke is on this radar: `taste` for the parts that weigh\nmost in the caller's taste, on every book's radar; `book` for an\ninterest shown for this book that those do not show (the one it\nranks by, one carrying its genres even where it misses, or one it\nsits above 0 on); `genre` for a genre of the book's no spoke drawn\nstands for."
           }
         }
       },
@@ -89090,6 +90051,7 @@
         "required": [
           "work_id",
           "title",
+          "held",
           "evidence"
         ],
         "properties": {
@@ -89100,8 +90062,25 @@
           },
           "title": {
             "type": "string",
-            "description": "Its display title.",
+            "description": "Its title proper: the display title without the subtitle its\ncover edition records (\"Path of Daggers\", not \"Path of Daggers:\nBook Eight of The Wheel of Time\").",
             "example": "The Dispossessed"
+          },
+          "subtitle": {
+            "type": "string",
+            "description": "The subtitle taken off `title`, when the work's display title\ncarried its cover edition's subtitle.",
+            "example": "An Ambiguous Utopia",
+            "nullable": true
+          },
+          "cover_path": {
+            "type": "string",
+            "description": "Same-origin path of the work's cover, when the caller may see the\nwork in the library and it has one.",
+            "example": "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGcifQ",
+            "nullable": true
+          },
+          "held": {
+            "type": "boolean",
+            "description": "Whether the library holds the work where the caller may see it, so\nits details can be opened; a wish for a book the library does not\nhave is not.",
+            "example": true
           },
           "evidence": {
             "type": "array",
@@ -89112,13 +90091,22 @@
           }
         }
       },
+      "RadarPick": {
+        "type": "string",
+        "description": "Why a spoke is on a book's radar.",
+        "enum": [
+          "taste",
+          "book",
+          "genre"
+        ]
+      },
       "RadarRequest": {
         "type": "object",
-        "description": "Body of `POST /api/discover/taste/radar`: a library work by id, or a\nstore title by what is known of it, or both for a store title the\ncaller wished for: its wish's work, and its text for while that work\nhas no vector.",
+        "description": "Body of `POST /api/discover/taste/radar`: a library work by id, or a\nstore title by what is known of it, or both for a store title whose\nwork is known: that work, and its text for while that work has no\nvector or the caller may not see it.",
         "properties": {
           "work_id": {
             "type": "string",
-            "description": "The library work to place. When set, the other fields are read\nonly while the work has no vector yet, as the store title they\ndescribe, and only when its text fields take at most 16,384 bytes\ntogether; otherwise the work waits for its own vector.",
+            "description": "The library work to place. When set, the other fields are read\nas the store title they describe only when its text fields take\nat most 16,384 bytes together, and then: to measure the book\nwhile the work has no vector yet, while the library knows it by\nits title alone and they name a genre, a series or a synopsis, or\nwhen the caller may not see it and their taste holds no wish for\nit; and `genres` to pick spokes while\nneither the work nor a wish for it has genres. Otherwise the work\nwaits for its own vector, or is refused.",
             "example": "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b",
             "nullable": true
           },
@@ -90989,7 +91977,9 @@
               "edition_count",
               "holding_count",
               "added_at",
-              "acquirable_editions"
+              "acquirable_editions",
+              "narrators",
+              "stores"
             ],
             "properties": {
               "id": {
@@ -91094,6 +92084,63 @@
                 "description": "How many held editions an acquire would still queue: neither\nacquired, queued nor downloading. The library offers Acquire while\nit is above 0, even when `acquire_status` is `acquired` (an acquired\naudio edition beside a held ebook, or a second narration).",
                 "example": 1,
                 "minimum": 0
+              },
+              "narrators": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Narrators of the work's editions, by name.",
+                "example": [
+                  "George Guidall"
+                ]
+              },
+              "stores": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The stores the work is held through: the id of the deployed\nstorefront (what store names and icons are looked up by), or the\nplugin key of one that is not deployed on this node.",
+                "example": [
+                  "audible"
+                ]
+              },
+              "listening": {
+                "description": "How far the caller is in the work; absent when they have not\nstarted it, and for a caller with no listening of their own.",
+                "type": "object",
+                "required": [
+                  "is_finished",
+                  "is_started"
+                ],
+                "properties": {
+                  "is_finished": {
+                    "type": "boolean",
+                    "description": "Whether they finished the work: marked so here, or finished in a\nconnected player and not marked unfinished since.",
+                    "example": false
+                  },
+                  "is_started": {
+                    "type": "boolean",
+                    "description": "Whether they have played any of it, here or in a connected player.\nTrue without a `position_ms` when that player only told the share\nof the work they are through.",
+                    "example": true
+                  },
+                  "position_ms": {
+                    "type": "integer",
+                    "format": "int64",
+                    "description": "Milliseconds from the start of the edition they last played to\nwhere they are; absent once they reached its end.",
+                    "example": 5400000,
+                    "minimum": 0,
+                    "nullable": true
+                  },
+                  "duration_ms": {
+                    "type": "integer",
+                    "format": "int64",
+                    "description": "That edition's runtime in milliseconds, once a player reported it.",
+                    "example": 40920000,
+                    "minimum": 0,
+                    "nullable": true
+                  }
+                },
+                "nullable": true
               }
             },
             "nullable": true
@@ -92449,6 +93496,26 @@
           }
         }
       },
+      "SharedKindJson": {
+        "type": "object",
+        "description": "Whether one thing patrons may show each other is shown.",
+        "required": [
+          "library"
+        ],
+        "properties": {
+          "library": {
+            "type": "boolean",
+            "description": "Whether the library lets patrons see each other's.",
+            "example": true
+          },
+          "me": {
+            "type": "boolean",
+            "description": "Whether the caller shows theirs; null for an operator, who has\nnone.",
+            "example": true,
+            "nullable": true
+          }
+        }
+      },
       "SharedNodeRemoved": {
         "type": "object",
         "description": "`DELETE /api/config/nodes/{node_id}` body.",
@@ -92466,26 +93533,6 @@
             "type": "boolean",
             "description": "Always true: a refused removal is an error status instead.",
             "example": true
-          }
-        }
-      },
-      "SharedPlacesJson": {
-        "type": "object",
-        "description": "Whether places in a book are shown.",
-        "required": [
-          "library"
-        ],
-        "properties": {
-          "library": {
-            "type": "boolean",
-            "description": "Whether the library lets patrons see each other's place.",
-            "example": true
-          },
-          "me": {
-            "type": "boolean",
-            "description": "Whether the caller shows theirs; null for an operator, who has\nnone.",
-            "example": true,
-            "nullable": true
           }
         }
       },
@@ -92561,16 +93608,25 @@
         "type": "object",
         "description": "What patrons see of each other.",
         "required": [
-          "places"
+          "places",
+          "reviews"
         ],
         "properties": {
           "places": {
             "allOf": [
               {
-                "$ref": "#/components/schemas/SharedPlacesJson"
+                "$ref": "#/components/schemas/SharedKindJson"
               }
             ],
             "description": "Each other's place in a book."
+          },
+          "reviews": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SharedKindJson"
+              }
+            ],
+            "description": "The reviews they wrote."
           }
         }
       },
@@ -92891,6 +93947,61 @@
               }
             ],
             "description": "Storefront colors and logo href for the Accounts UI."
+          }
+        }
+      },
+      "SourceRating": {
+        "type": "object",
+        "description": "How one store or book site rates a title.",
+        "required": [
+          "source",
+          "overall",
+          "rating_count"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "The storefront or metadata provider: its plugin id, which also names\nits icon (`/api/stores/{id}/icon`).",
+            "example": "audible"
+          },
+          "name": {
+            "type": "string",
+            "description": "The plugin's display name, when it is deployed here.",
+            "example": "Audible",
+            "nullable": true
+          },
+          "overall": {
+            "type": "number",
+            "format": "double",
+            "description": "Mean overall rating, above 0 and at most 5.",
+            "example": 4.6
+          },
+          "performance": {
+            "type": "number",
+            "format": "double",
+            "description": "Mean narration rating, when the source splits its ratings.",
+            "example": 4.7,
+            "nullable": true
+          },
+          "story": {
+            "type": "number",
+            "format": "double",
+            "description": "Mean story rating, when the source splits its ratings.",
+            "example": 4.4,
+            "nullable": true
+          },
+          "rating_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many people rated it; at least 1.",
+            "example": 12840
+          },
+          "review_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many wrote a review, when the source says.",
+            "example": 1932,
+            "nullable": true
           }
         }
       },
@@ -93227,6 +94338,29 @@
           }
         }
       },
+      "StoreBookJson": {
+        "type": "object",
+        "description": "The card of a book the stores sell.",
+        "required": [
+          "held",
+          "card"
+        ],
+        "properties": {
+          "held": {
+            "type": "boolean",
+            "description": "Whether the library holds the card's work (`card.work_id`), so the\nbook has a library page (`GET /api/library/works/{id}`).",
+            "example": false
+          },
+          "card": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Recommendation"
+              }
+            ],
+            "description": "The book as the stores list it, with the prices they gave."
+          }
+        }
+      },
       "StoreEdition": {
         "type": "object",
         "description": "One storefront edition of a work (for multi-store purchase links).",
@@ -93507,7 +94641,7 @@
           },
           "profile_revision": {
             "type": "string",
-            "description": "The revision of the caller's taste profile the book was measured\nagainst. A book's scores are the same wherever they are shown\nwhile this stays; absent unless `state` is `ready`.",
+            "description": "The revision of the caller's taste profile the book was measured\nagainst. A book's scores are the same wherever they are shown\nwhile this stays, for the same request: a work known by its title\nalone may be measured by the listing text sent with it, so its id\nsent alone can score otherwise. Absent unless `state` is `ready`.",
             "example": "9f2c4e6a8b0d1f35",
             "nullable": true
           },
@@ -93516,7 +94650,7 @@
             "items": {
               "$ref": "#/components/schemas/RadarAxis"
             },
-            "description": "One to six axes, the one that weighs most in the caller's taste\nfirst: the broad groups of a taste of more than six interests.\nEmpty unless `state` is `ready`."
+            "description": "One to six spokes, each one interest or one of the book's genres.\nFour show the parts that weigh most in the caller's taste\n(`picked` `taste`): its broad groups shared out by weight, each\ngroup's spokes its interests that carry the book's genres first,\nthen its heaviest. Then what the book is that those leave out\n(`picked` `book`): the interest it ranks by, interests that carry\nits genres wherever the book sits on them; up to two of its genres\nno spoke drawn stands for (`picked` `genre`); then interests where\nits `position` is above 0. An\ninterest named after one work is a spoke only while the caller\nfinished or rated that work, or when it is the one the book ranks\nby (`ranked_by` always names a spoke). Spokes of one broad group sit\ntogether, the heaviest group's first, genre spokes last. Empty\nunless `state` is `ready`."
           },
           "ranked_by": {
             "type": "string",
@@ -94033,6 +95167,22 @@
               "$ref": "#/components/schemas/StoreEdition"
             },
             "description": "Store editions that listed this title (the search hit's or card's\n`store_editions`), at most 16. A sparse record is filled from each of\nthese stores that declared `detailByProductId`, by the product id it\ngave the title, before the stores that declared `detailByIsbn` are\nasked by ISBN."
+          }
+        }
+      },
+      "TitleRatings": {
+        "type": "object",
+        "description": "The ratings of one title, one per source, the most rated first.",
+        "required": [
+          "sources"
+        ],
+        "properties": {
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SourceRating"
+            },
+            "description": "Each source that rates the title and says how many people did."
           }
         }
       },
@@ -96731,6 +97881,42 @@
           "podcast"
         ]
       },
+      "WorkListeningJson": {
+        "type": "object",
+        "description": "How far the caller is in a listed work.",
+        "required": [
+          "is_finished",
+          "is_started"
+        ],
+        "properties": {
+          "is_finished": {
+            "type": "boolean",
+            "description": "Whether they finished the work: marked so here, or finished in a\nconnected player and not marked unfinished since.",
+            "example": false
+          },
+          "is_started": {
+            "type": "boolean",
+            "description": "Whether they have played any of it, here or in a connected player.\nTrue without a `position_ms` when that player only told the share\nof the work they are through.",
+            "example": true
+          },
+          "position_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Milliseconds from the start of the edition they last played to\nwhere they are; absent once they reached its end.",
+            "example": 5400000,
+            "minimum": 0,
+            "nullable": true
+          },
+          "duration_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "That edition's runtime in milliseconds, once a player reported it.",
+            "example": 40920000,
+            "minimum": 0,
+            "nullable": true
+          }
+        }
+      },
       "WorkReviewJson": {
         "type": "object",
         "description": "One patron's review of a work.",
@@ -96972,7 +98158,9 @@
           "edition_count",
           "holding_count",
           "added_at",
-          "acquirable_editions"
+          "acquirable_editions",
+          "narrators",
+          "stores"
         ],
         "properties": {
           "id": {
@@ -97077,6 +98265,63 @@
             "description": "How many held editions an acquire would still queue: neither\nacquired, queued nor downloading. The library offers Acquire while\nit is above 0, even when `acquire_status` is `acquired` (an acquired\naudio edition beside a held ebook, or a second narration).",
             "example": 1,
             "minimum": 0
+          },
+          "narrators": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Narrators of the work's editions, by name.",
+            "example": [
+              "George Guidall"
+            ]
+          },
+          "stores": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The stores the work is held through: the id of the deployed\nstorefront (what store names and icons are looked up by), or the\nplugin key of one that is not deployed on this node.",
+            "example": [
+              "audible"
+            ]
+          },
+          "listening": {
+            "description": "How far the caller is in the work; absent when they have not\nstarted it, and for a caller with no listening of their own.",
+            "type": "object",
+            "required": [
+              "is_finished",
+              "is_started"
+            ],
+            "properties": {
+              "is_finished": {
+                "type": "boolean",
+                "description": "Whether they finished the work: marked so here, or finished in a\nconnected player and not marked unfinished since.",
+                "example": false
+              },
+              "is_started": {
+                "type": "boolean",
+                "description": "Whether they have played any of it, here or in a connected player.\nTrue without a `position_ms` when that player only told the share\nof the work they are through.",
+                "example": true
+              },
+              "position_ms": {
+                "type": "integer",
+                "format": "int64",
+                "description": "Milliseconds from the start of the edition they last played to\nwhere they are; absent once they reached its end.",
+                "example": 5400000,
+                "minimum": 0,
+                "nullable": true
+              },
+              "duration_ms": {
+                "type": "integer",
+                "format": "int64",
+                "description": "That edition's runtime in milliseconds, once a player reported it.",
+                "example": 40920000,
+                "minimum": 0,
+                "nullable": true
+              }
+            },
+            "nullable": true
           }
         }
       },
@@ -97190,6 +98435,14 @@
             "type": "string",
             "description": "Pass as `cursor` for the next page; absent on the last page.",
             "example": "eyJzb3J0IjoidGl0bGUiLCJrZXkiOiJsZWZ0IGhhbmQiLCJ3b3JrX2lkIjoiMGI4ZiJ9",
+            "nullable": true
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many works pass the filters in all. Sent with the first page of\na browse and with a list of changes; a search (`q`) and a\ncontinuation have none.",
+            "example": 312,
+            "minimum": 0,
             "nullable": true
           }
         }
