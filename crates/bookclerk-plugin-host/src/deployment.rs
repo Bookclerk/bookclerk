@@ -505,7 +505,9 @@ async fn reconcile_one(
     // The active installed version names what runs; a host-local tree (a
     // platform guest, a development tree) is used only for a plugin with no
     // library install.
-    let backing_off = existing.as_ref().is_some_and(error_backoff_active);
+    let backing_off = existing
+        .as_ref()
+        .is_some_and(|existing| error_backoff_active(existing, &incarnation));
     let mut active = match discovered.active_version(store, &instance.plugin_key).await {
         Ok(active) => active,
         Err(err) => {
@@ -795,9 +797,20 @@ fn installed_settings_schema(
     installed_manifest(root).map(|manifest| manifest.settings_schema())
 }
 
-/// Skip respawn while a recent error observation is still inside the backoff.
-fn error_backoff_active(existing: &DeploymentObservation) -> bool {
-    if existing.status != DeploymentStatus::Error {
+/// Whether to skip a respawn because this process saw the deployment fail
+/// less than 30 seconds ago.
+///
+/// An error left by an earlier process does not count: a daemon that stops
+/// during a pass records one for every guest it no longer starts, and the
+/// next process would leave those plugins down although nothing is wrong
+/// with them.
+///
+/// # Arguments
+///
+/// * `existing` - The node's stored observation of the deployment.
+/// * `incarnation` - This process's incarnation id.
+fn error_backoff_active(existing: &DeploymentObservation, incarnation: &str) -> bool {
+    if existing.status != DeploymentStatus::Error || existing.incarnation != incarnation {
         return false;
     }
     let Ok(observed) = chrono::DateTime::parse_from_rfc3339(&existing.observed_at) else {

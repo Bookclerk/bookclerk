@@ -300,6 +300,8 @@ existing `plugin-grants.json` approval carried onto it.
 
 - The reconciler respawns a guest that has exited, even when the last
   observation was healthy.
+- A guest that failed to start is tried again after 30 seconds. A restarted
+  daemon doesn't wait: it tries every present deployment on its first pass.
 - The daemon keeps one guest map for the process.
 - A config reload enrolls the node again and keeps its running guests.
   To switch the library database, stop the nodes and restart them on the
