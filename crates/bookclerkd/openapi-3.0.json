@@ -81921,6 +81921,17 @@
               null
             ],
             "nullable": true
+          },
+          "store_search_layout": {
+            "description": "Replacement store search layout when set.",
+            "type": "string",
+            "enum": [
+              "covers",
+              "list",
+              "prices",
+              null
+            ],
+            "nullable": true
           }
         }
       },
@@ -86785,7 +86796,8 @@
           "discover_excluded_sources",
           "theme",
           "taste_chart",
-          "library_layout"
+          "library_layout",
+          "store_search_layout"
         ],
         "properties": {
           "default_view": {
@@ -86850,6 +86862,14 @@
               }
             ],
             "description": "How the Library shows its titles."
+          },
+          "store_search_layout": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StoreSearchLayout"
+              }
+            ],
+            "description": "How store search shows its results."
           }
         }
       },
@@ -92374,6 +92394,15 @@
             ]
           }
         }
+      },
+      "StoreSearchLayout": {
+        "type": "string",
+        "description": "How a person's store search shows its results.",
+        "enum": [
+          "covers",
+          "list",
+          "prices"
+        ]
       },
       "StoreTextJson": {
         "type": "object",
