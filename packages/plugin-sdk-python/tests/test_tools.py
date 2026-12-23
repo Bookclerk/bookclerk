@@ -63,6 +63,22 @@ def test_check_rejects_logo_parent():
         check_plugin(FIXTURES / "invalid-logo-parent")
 
 
+def test_check_warns_when_every_event_is_required(tmp_path: Path, capsys):
+    root = tmp_path / "plugin"
+    shutil.copytree(FIXTURES / "valid-native", root)
+    manifest = root / "plugin.toml"
+    needed = 'required = true\nreason = "Files books."\n'
+    rows = f'\n[[events.consumers]]\ntype = "book_acquired"\n{needed}'
+    base = manifest.read_text(encoding="utf-8")
+    manifest.write_text(base + rows, encoding="utf-8")
+    check_plugin(root)
+    assert "[events]" not in capsys.readouterr().err
+    rows += f'\n[[events.producers]]\ntype = "demo_synced"\n{needed}'
+    manifest.write_text(base + rows, encoding="utf-8")
+    check_plugin(root)
+    assert "cannot run without any of its [events] rows" in capsys.readouterr().err
+
+
 def test_check_warns_when_compatibility_date_is_newer_than_pin(tmp_path: Path, capsys):
     from bookclerk_plugin_sdk.tools import WORKERD_PIN_COMPAT_DATE
 

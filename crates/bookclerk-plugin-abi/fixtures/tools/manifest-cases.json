@@ -1806,6 +1806,136 @@
       "top": "runtime = \"workerd\"\nentrypoints = [\"metadata\", \"storefront\"]\n",
       "tables": "[media]\nworks = [\"book\"]\nlists = [\"audio\"]\n[vars]\n[[settings]]\nkey = \"lookup_account\"\ntype = \"account\"\ndefault = \"reader\"\n",
       "error": "plugin.toml: [[settings]] account setting `lookup_account` may not declare a default"
+    },
+    {
+      "name": "event consent fields",
+      "tables": "[[events.consumers]]\ntype = \"progress_finished\"\nrequired = true\nreason = \"Marks the book finished.\"\nidentity = { required = true, reason = \"Finds your shelf.\" }\n[[events.consumers]]\ntype = \"price_dropped\"\nfrom = [\"platform:bookclerk/source-chirp\", \"npm:https://registry.npmjs.org/#@acme/prices\"]\n[[events.producers]]\ntype = \"demo_synced\"\nrequired = true\nreason = \"Tells other plugins.\"\n",
+      "error": null
+    },
+    {
+      "name": "event identity with no reason",
+      "tables": "[[events.consumers]]\ntype = \"progress_finished\"\nidentity = {}\n",
+      "error": null
+    },
+    {
+      "name": "required event without a reason",
+      "tables": "[[events.consumers]]\ntype = \"book_acquired\"\nrequired = true\n",
+      "error": "plugin.toml: events.consumers[0] is required, so it needs a reason"
+    },
+    {
+      "name": "required identity without a reason",
+      "tables": "[[events.consumers]]\ntype = \"book_acquired\"\nidentity = { required = true }\n",
+      "error": "plugin.toml: events.consumers[0].identity is required, so it needs a reason"
+    },
+    {
+      "name": "empty event reason",
+      "tables": "[[events.consumers]]\ntype = \"book_acquired\"\nreason = \" \"\n",
+      "error": "plugin.toml: events.consumers[0].reason must be one line of 1 to 300 characters"
+    },
+    {
+      "name": "event reason over two lines",
+      "tables": "[[events.consumers]]\ntype = \"book_acquired\"\nreason = \"a\\nb\"\n",
+      "error": "plugin.toml: events.consumers[0].reason must be one line of 1 to 300 characters"
+    },
+    {
+      "name": "filter of book_acquired on accountId without identity",
+      "tables": "[[events.consumers]]\ntype = \"book_acquired\"\nfilter = { accountId = \"x\" }\n",
+      "error": "plugin.toml: events.consumers[0].filter: `accountId` says who the event is about, so the row needs `identity`"
+    },
+    {
+      "name": "filter of holding_added on holder without identity",
+      "tables": "[[events.consumers]]\ntype = \"holding_added\"\nfilter = { holder = \"x\" }\n",
+      "error": "plugin.toml: events.consumers[0].filter: `holder` says who the event is about, so the row needs `identity`"
+    },
+    {
+      "name": "filter of holding_removed on holdingId without identity",
+      "tables": "[[events.consumers]]\ntype = \"holding_removed\"\nfilter = { holdingId = \"x\" }\n",
+      "error": "plugin.toml: events.consumers[0].filter: `holdingId` says who the event is about, so the row needs `identity`"
+    },
+    {
+      "name": "filter of wishlist_added on identityId without identity",
+      "tables": "[[events.consumers]]\ntype = \"wishlist_added\"\nfilter = { identityId = \"x\" }\n",
+      "error": "plugin.toml: events.consumers[0].filter: `identityId` says who the event is about, so the row needs `identity`"
+    },
+    {
+      "name": "filter of wishlist_removed on userId without identity",
+      "tables": "[[events.consumers]]\ntype = \"wishlist_removed\"\nfilter = { userId = \"x\" }\n",
+      "error": "plugin.toml: events.consumers[0].filter: `userId` says who the event is about, so the row needs `identity`"
+    },
+    {
+      "name": "filter of follow_added on subjectKey without identity",
+      "tables": "[[events.consumers]]\ntype = \"follow_added\"\nfilter = { subjectKey = \"x\" }\n",
+      "error": "plugin.toml: events.consumers[0].filter: `subjectKey` says who the event is about, so the row needs `identity`"
+    },
+    {
+      "name": "filter of progress_synced on identityIds without identity",
+      "tables": "[[events.consumers]]\ntype = \"progress_synced\"\nfilter = { identityIds = \"x\" }\n",
+      "error": "plugin.toml: events.consumers[0].filter: `identityIds` says who the event is about, so the row needs `identity`"
+    },
+    {
+      "name": "filter of rating_saved on userId without identity",
+      "tables": "[[events.consumers]]\ntype = \"rating_saved\"\nfilter = { userId = \"x\" }\n",
+      "error": "plugin.toml: events.consumers[0].filter: `userId` says who the event is about, so the row needs `identity`"
+    },
+    {
+      "name": "filter of price_dropped on identity without identity",
+      "tables": "[[events.consumers]]\ntype = \"price_dropped\"\nfilter = { identity = \"x\" }\n",
+      "error": "plugin.toml: events.consumers[0].filter: `identity` says who the event is about, so the row needs `identity`"
+    },
+    {
+      "name": "filter on who the event is about, with identity",
+      "tables": "[[events.consumers]]\ntype = \"book_acquired\"\nfilter = { accountId = \"x\" }\nidentity = { reason = \"Only your account.\" }\n",
+      "error": null
+    },
+    {
+      "name": "filter on what the event is about",
+      "tables": "[[events.consumers]]\ntype = \"ingest_batch_finished\"\nfilter = { userId = \"x\", state = \"done\" }\n",
+      "error": null
+    },
+    {
+      "name": "identity of an event that names nobody",
+      "tables": "[[events.consumers]]\ntype = \"edition_updated\"\nidentity = { reason = \"Wants names.\" }\n",
+      "error": "plugin.toml: events.consumers[0].identity: `edition_updated` never names anyone"
+    },
+    {
+      "name": "publisher of a host event",
+      "tables": "[[events.consumers]]\ntype = \"book_acquired\"\nfrom = [\"platform:bookclerk/source-chirp\"]\n",
+      "error": "plugin.toml: events.consumers[0].from is only for events plugins publish; the host publishes `book_acquired`"
+    },
+    {
+      "name": "publisher named by its short id",
+      "tables": "[[events.consumers]]\ntype = \"price_dropped\"\nfrom = [\"chirp\"]\n",
+      "error": "plugin.toml: events.consumers[0].from: `chirp` is not a plugin key such as `platform:bookclerk/source-chirp`"
+    },
+    {
+      "name": "publisher key without a package",
+      "tables": "[[events.consumers]]\ntype = \"price_dropped\"\nfrom = [\"npm:https://registry.npmjs.org/#\"]\n",
+      "error": "plugin.toml: events.consumers[0].from: `npm:https://registry.npmjs.org/#` is not a plugin key such as `platform:bookclerk/source-chirp`"
+    },
+    {
+      "name": "publisher key with characters to escape",
+      "tables": "[[events.consumers]]\ntype = \"price_dropped\"\nfrom = [\"platform:\\\"\\\\\\té\\u001b\"]\n",
+      "error": "plugin.toml: events.consumers[0].from: `platform:\\\"\\\\\\t\\u{e9}\\u{1b}` is not a plugin key such as `platform:bookclerk/source-chirp`"
+    },
+    {
+      "name": "publisher named twice",
+      "tables": "[[events.consumers]]\ntype = \"price_dropped\"\nfrom = [\"platform:bookclerk/source-chirp\", \"platform:bookclerk/source-chirp\"]\n",
+      "error": "plugin.toml: events.consumers[0].from lists `platform:bookclerk/source-chirp` more than once"
+    },
+    {
+      "name": "too many publishers",
+      "tables": "[[events.consumers]]\ntype = \"price_dropped\"\nfrom = [\"platform:a/0\", \"platform:a/1\", \"platform:a/2\", \"platform:a/3\", \"platform:a/4\", \"platform:a/5\", \"platform:a/6\", \"platform:a/7\", \"platform:a/8\", \"platform:a/9\", \"platform:a/10\", \"platform:a/11\", \"platform:a/12\", \"platform:a/13\", \"platform:a/14\", \"platform:a/15\", \"platform:a/16\"]\n",
+      "error": "plugin.toml: events.consumers[0].from must list at most 16 plugins"
+    },
+    {
+      "name": "required event producer without a reason",
+      "tables": "[[events.producers]]\ntype = \"demo_synced\"\nrequired = true\n",
+      "error": "plugin.toml: events.producers[0] is required, so it needs a reason"
+    },
+    {
+      "name": "two rules: event reason before publishers",
+      "tables": "[[events.consumers]]\ntype = \"book_acquired\"\nrequired = true\nfrom = [\"chirp\"]\n",
+      "error": "plugin.toml: events.consumers[0] is required, so it needs a reason"
     }
   ]
 }

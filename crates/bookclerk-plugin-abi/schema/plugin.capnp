@@ -932,6 +932,11 @@ struct Bindings {
   # Empty when the manifest declares none or the operator did not grant
   # the binding.
   metricsDatasets @18 :List(NamedMetricsDataset);
+  # Consent scopes the operator approved, each as plugin.toml's rows ask for
+  # it (`activity.progress.identity:read`), so a guest can turn a feature off
+  # when the scope it needs was refused (`env.EVENTS.granted(scope)`). The
+  # host enforces them either way. Sorted; empty when none is approved.
+  scopes @19 :List(Text);
 }
 
 # One read-only value the host hands a guest: a `HOST_ENV` variable or a

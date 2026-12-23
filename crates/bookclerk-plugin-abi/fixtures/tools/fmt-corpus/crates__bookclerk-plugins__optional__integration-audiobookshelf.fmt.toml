@@ -95,12 +95,14 @@ type = "book_acquired"
 schema_versions = [1]
 supports_suspend = false
 resource_class = "network"
+reason = "Scans your Audiobookshelf library when a new book arrives."
 
 [[events.consumers]]
 type = "book_acquire_reset"
 schema_versions = [1]
 supports_suspend = false
 resource_class = "network"
+reason = "Scans your Audiobookshelf library when a book's files are gone."
 
 [[databases]]
 binding = "LISTENING_STATE"

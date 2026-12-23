@@ -3664,13 +3664,13 @@ export const ExtensibleConfigCodec: StructCodec<T.ExtensibleConfig> = {
 };
 
 /**
- * Wire codec for `Bindings` (0 data words, 19 pointers).
+ * Wire codec for `Bindings` (0 data words, 20 pointers).
  *
  * @internal
  */
 export const BindingsCodec: StructCodec<T.Bindings> = {
   dataWords: 0,
-  pointerCount: 19,
+  pointerCount: 20,
   write(s, v, caps) {
     if (v.config != null) {
       ExtensibleConfigCodec.write(s.initStruct(0, 1, 2), v.config, caps);
@@ -3757,6 +3757,7 @@ export const BindingsCodec: StructCodec<T.Bindings> = {
         NamedMetricsDatasetCodec.write(items[i]!, list[i]!, caps);
       }
     }
+    s.setTextList(19, v.scopes ?? []);
   },
   read(s, caps) {
     const out: T.Bindings = {
@@ -3771,6 +3772,7 @@ export const BindingsCodec: StructCodec<T.Bindings> = {
       hostFiles: s.getStructList(16, 0, 2).map((item) => HostValueCodec.read(item, caps)),
       buckets: s.getStructList(17, 0, 2).map((item) => NamedBucketCodec.read(item, caps)),
       metricsDatasets: s.getStructList(18, 0, 2).map((item) => NamedMetricsDatasetCodec.read(item, caps)),
+      scopes: s.getTextList(19),
     };
     const eventsValue = caps.importCap(s.getCapIndex(3)) as T.EventPublisher;
     if (!(eventsValue == null)) {
@@ -22739,13 +22741,13 @@ export const PluginWorkerOpenParamsCodec: StructCodec<PluginWorkerOpenParams> = 
       InvocationCodec.write(s.initStruct(0, 2, 4), v.invocation, caps);
     }
     if (v.bindings != null) {
-      BindingsCodec.write(s.initStruct(1, 0, 19), v.bindings, caps);
+      BindingsCodec.write(s.initStruct(1, 0, 20), v.bindings, caps);
     }
   },
   read(s, caps) {
     return {
       invocation: InvocationCodec.read(s.getStruct(0, 2, 4), caps),
-      bindings: BindingsCodec.read(s.getStruct(1, 0, 19), caps),
+      bindings: BindingsCodec.read(s.getStruct(1, 0, 20), caps),
     };
   },
 };

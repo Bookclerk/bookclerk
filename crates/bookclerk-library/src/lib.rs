@@ -193,7 +193,7 @@ pub use models::{
     AccountLinkRecord, AccountRecord, AcquireStatus, AcquireStatusCounts, BranchRequestTarget,
     ClaimTicketRecord, DomainEventRecord, EmbeddingRecord, EnqueueJobSpec, EnqueueOutcome,
     EventCatalogSubscription, EventDeliveryFence, EventDeliveryMetrics, EventDeliveryRecord,
-    EventStreamPage, EventStreamRead, EventStreamStart, EventSubscriber,
+    EventFacts, EventStreamPage, EventStreamRead, EventStreamStart, EventSubscriber,
     EventSubscriberCatalogRecord, EventSubscriberNodeRecord, EventWakeGrant, GlobalQueueEntry,
     HeldAs, JobClaimCursor, JobClaimPage, JobFence, JobKind, JobPayload, JobRecord,
     JobResourceClass, JobState, JobTempPath, JobTrigger, ListeningProgressRecord, OidcClientRecord,

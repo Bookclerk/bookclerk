@@ -1035,8 +1035,7 @@ export function SettingsPage({
         request: {
           pluginId,
           entrypoints: [],
-          producers: [],
-          consumers: [],
+          scopes: [],
           jobs: [],
           networkMode: "deny",
           domains: [],
@@ -1198,19 +1197,20 @@ export function SettingsPage({
     setConsentError(null);
     let stored = false;
     try {
-      const { settingDestinations, ...grantFields } = grant;
+      const { settingDestinations, turnOff, ...grantFields } = grant;
       const approved = await approvePluginConsent(
         consentPrompt.plugin_id,
         grantFields,
         consentPrompt.plugin_key,
         settingDestinations,
+        turnOff,
       );
       setConsentCoverage((current) => ({
         ...current,
         [consentPrompt.plugin_key || consentPrompt.plugin_id]: approved,
       }));
       stored = true;
-      const pending = pendingEnable;
+      const pending = turnOff ? null : pendingEnable;
       setConsentPrompt(null);
       setPendingEnable(null);
       if (pending?.option) {

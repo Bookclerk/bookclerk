@@ -470,6 +470,7 @@ paths = [
     "fuzz/corpus/cron_schedule/**",
     "fuzz/oracles/cron_schedule.rs",
     "fuzz/corpus/setting_destination/**",
+    "fuzz/oracles/plugin_scopes.rs",
     "fuzz/oracles/setting_destination.rs",
     "fuzz/corpus/host_file_target/**",
     "fuzz/oracles/host_file_target.rs",

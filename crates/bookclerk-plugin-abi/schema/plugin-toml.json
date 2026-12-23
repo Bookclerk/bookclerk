@@ -593,7 +593,34 @@
         "resource_class": { "type": "string", "enum": ["network"], "default": "network" },
         "filter": { "type": "object" },
         "max_retries": { "type": "integer", "minimum": 0 },
-        "message_retention_period": { "type": "integer", "minimum": 60, "maximum": 1209600 }
+        "message_retention_period": { "type": "integer", "minimum": 60, "maximum": 1209600 },
+        "required": {
+          "type": "boolean",
+          "default": false,
+          "description": "True when the plugin cannot run without this event; needs a reason."
+        },
+        "identity": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Ask to learn who the event is about; without it the host leaves those fields out.",
+          "properties": {
+            "required": { "type": "boolean", "default": false },
+            "reason": { "type": "string", "minLength": 1, "maxLength": 300 }
+          }
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "Why the plugin wants the event, shown on the consent screen (one line)."
+        },
+        "from": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1, "maxLength": 512 },
+          "maxItems": 16,
+          "uniqueItems": true,
+          "description": "Plugin keys to accept the event from (`platform:bookclerk/source-chirp`); only for events plugins publish."
+        }
       }
     },
     "EventProducer": {
@@ -606,7 +633,18 @@
           "minLength": 1,
           "pattern": "^[a-z][a-z0-9_]*$"
         },
-        "binding": { "type": "string", "minLength": 1 }
+        "binding": { "type": "string", "minLength": 1 },
+        "required": {
+          "type": "boolean",
+          "default": false,
+          "description": "True when the plugin cannot run without publishing this event; needs a reason."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "Why the plugin publishes the event, shown on the consent screen (one line)."
+        }
       }
     },
     "Queues": {

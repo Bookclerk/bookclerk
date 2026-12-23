@@ -43,6 +43,8 @@ schema_versions = [
 supports_suspend = true
 resource_class = "network"
 max_retries = 3
+required = true
+reason = "Files the new book."
 
 [events.consumers.filter]
 abridged = false
@@ -59,9 +61,23 @@ tags = [
 ]
 whole = 1.0
 
+[events.consumers.identity]
+reason = "Finds your shelf."
+
+[[events.consumers]]
+type = "price_dropped"
+schema_versions = [1]
+supports_suspend = false
+resource_class = "network"
+from = ["platform:bookclerk/source-chirp"]
+
+[events.consumers.identity]
+
 [[events.producers]]
 type = "fmt_full_synced"
 binding = "SYNCED"
+required = true
+reason = "Tells other plugins."
 
 [[databases]]
 binding = "DB"

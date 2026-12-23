@@ -1797,6 +1797,20 @@ pub trait GuestDatabase {
     }
 }
 
+/// Whether `granted` approves the consent scope `scope`: by name, or for a
+/// scope limited to one publisher (`plugins.price_dropped@<plugin key>:read`)
+/// through the one for every publisher.
+#[must_use]
+pub fn scope_granted(granted: &[String], scope: &str) -> bool {
+    let any_publisher = scope.split_once('@').and_then(|(area, rest)| {
+        rest.rsplit_once(':')
+            .map(|(_, access)| format!("{area}:{access}"))
+    });
+    granted
+        .iter()
+        .any(|name| name == scope || any_publisher.as_ref() == Some(name))
+}
+
 /// Plain-data portion of [`Bindings`]: every granted value that is not a
 /// capability. Hosts build this off the vat thread and attach capabilities
 /// when they call `open`.
@@ -1829,6 +1843,9 @@ pub struct BindingValues {
     /// manifest path (see [`crate::host_values`]).
     #[serde(default)]
     pub host_files: crate::HostValues,
+    /// Consent scopes the operator approved, sorted (see [`scope_granted`]).
+    #[serde(default)]
+    pub scopes: Vec<String>,
     /// Not a binding: why the host opens the entrypoints, carried to the
     /// guest as `Invocation.purpose`. A provision open may lack required
     /// settings and exports only `provisioning`.
@@ -1890,6 +1907,8 @@ pub struct Bindings {
     pub host_env: crate::HostValues,
     /// `HOST_FILES`: approved host files (see [`BindingValues::host_files`]).
     pub host_files: crate::HostValues,
+    /// Consent scopes the operator approved (see [`Self::granted`]).
+    pub scopes: Vec<String>,
     /// `NOTIFY`: raises declared notification types; `None` unless the
     /// manifest declares `[[notifications.types]]`.
     pub notify: Option<Box<dyn NotificationRaiser>>,
@@ -1913,6 +1932,7 @@ impl Bindings {
             network: values.network,
             host_env: values.host_env,
             host_files: values.host_files,
+            scopes: values.scopes,
             events: None,
             databases: Vec::new(),
             cancel: Box::new(NeverCancel),
@@ -1927,6 +1947,14 @@ impl Bindings {
             origin: None,
             ai: None,
         }
+    }
+
+    /// Whether the operator approved the consent scope `scope`, such as
+    /// `activity.progress.identity:read`. The host enforces the scopes
+    /// either way; this lets a guest turn off what it cannot do.
+    #[must_use]
+    pub fn granted(&self, scope: &str) -> bool {
+        scope_granted(&self.scopes, scope)
     }
 
     /// Takes the named queue producer binding `name`, if granted.
@@ -1967,6 +1995,7 @@ impl Bindings {
             network: self.network.clone(),
             host_env: self.host_env.clone(),
             host_files: self.host_files.clone(),
+            scopes: self.scopes.clone(),
             // The guest learns the purpose from `Invocation.purpose`.
             purpose: crate::InvocationPurpose::Serve,
         }

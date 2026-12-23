@@ -1,7 +1,7 @@
 //! Operator permission grants for plugin capabilities.
 //!
-//! Structural authority (entrypoints, producers, event consumers, host
-//! bindings, named databases, jobs) originates in the plugin package. The
+//! Structural authority (entrypoints, event scopes, host bindings, named
+//! databases, jobs) originates in the plugin package. The
 //! operator may **narrow** it but cannot invent a structural capability the
 //! manifest did not declare. Empty stored structural sets grant no authority
 //! for every persisted document version, including omitted/`0` legacy JSON.
@@ -47,7 +47,7 @@ use bookclerk_plugin_manifest::{
 use crate::manifest::{PluginManifest, PluginRuntimeKind, WorkerdLimits};
 use crate::spawn_plan::GuestRuntimeKind;
 use crate::{PluginError, Result};
-use bookclerk_plugin_manifest::EventConsumer;
+use bookclerk_plugin_manifest::{Scope, ScopeArea, ScopeRequest};
 
 /// Filename under `$BOOKCLERK_FILES_DIR` for persisted grants.
 pub const GRANTS_FILE: &str = "plugin-grants.json";
@@ -209,6 +209,11 @@ pub const QUEUE_CONSUMER_BINDING_PREFIX: &str = "queue_consumer:";
 /// (`cron:<normalized cron>`): the host may fire that schedule's
 /// `scheduled(controller)` trigger.
 pub const CRON_BINDING_PREFIX: &str = "cron:";
+
+/// Grant `bindings` entry prefix for one `[[webhooks]]` row with
+/// `respond = true` (`webhook_respond:<name>`): the plugin may answer the
+/// outside service that calls that address, not only learn of the call.
+pub const WEBHOOK_RESPOND_BINDING_PREFIX: &str = "webhook_respond:";
 
 /// Grant `bindings` entry prefix for one `[ai].calls` task
 /// (`ai:<task>`, such as `ai:textEmbeddings`): the plugin may run models of
@@ -476,6 +481,23 @@ pub fn cron_grant(cron: &str) -> String {
     format!("{CRON_BINDING_PREFIX}{cron}")
 }
 
+/// Grant token for answering requests to the `[[webhooks]]` row `name`.
+#[must_use]
+pub fn webhook_respond_grant(name: &str) -> String {
+    format!("{WEBHOOK_RESPOND_BINDING_PREFIX}{name}")
+}
+
+/// Approved `[[webhooks]]` rows the plugin answers itself, in name order.
+#[must_use]
+pub fn granted_webhook_responders(grant: &PluginGrant) -> Vec<String> {
+    grant
+        .bindings
+        .iter()
+        .filter_map(|binding| binding.strip_prefix(WEBHOOK_RESPOND_BINDING_PREFIX))
+        .map(str::to_string)
+        .collect()
+}
+
 /// Grant token for sending through the `[[queues.producers]]` binding `binding`.
 #[must_use]
 pub fn queue_producer_grant(binding: &str) -> String {
@@ -508,13 +530,15 @@ pub fn granted_queue_consumers(grant: &PluginGrant) -> Vec<String> {
 ///
 /// # Returns
 ///
-/// A short label for error messages (`cron`, `queue producer`,
+/// A short label for error messages (`cron`, `webhook answer`, `queue producer`,
 /// `queue consumer`, `model task`, `observability signal`, `host variable`,
 /// `host file`, `bucket`, `metrics dataset`), or `None`
 /// for any other entry.
 fn manifest_token_kind(binding: &str) -> Option<&'static str> {
     if binding.starts_with(CRON_BINDING_PREFIX) {
         Some("cron")
+    } else if binding.starts_with(WEBHOOK_RESPOND_BINDING_PREFIX) {
+        Some("webhook answer")
     } else if binding.starts_with(QUEUE_PRODUCER_BINDING_PREFIX) {
         Some("queue producer")
     } else if binding.starts_with(QUEUE_CONSUMER_BINDING_PREFIX) {
@@ -552,128 +576,143 @@ pub fn granted_database_bindings(grant: &PluginGrant) -> Vec<String> {
         .collect()
 }
 
-/// One approved event-consumer subscription (structural authority).
-///
-/// Identity includes the event type plus the security-relevant subscription
-/// properties that change what the plugin receives: schema versions, suspend
-/// support, and the host-owned payload filter. Operational knobs
-/// (`resource_class`, `max_retries`) are **not** part of authority.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
-#[serde(rename_all = "camelCase")]
-pub struct GrantedEventConsumer {
-    /// Versioned event type (`book_acquired`, …).
-    pub event_type: String,
-    /// Schema versions this grant may deliver (sorted, unique).
-    pub schema_versions: Vec<u32>,
-    /// Whether `EventResult::Suspended` is authorized for this type.
-    pub supports_suspend: bool,
-    /// Canonical JSON of the host-owned payload filter, when present.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub filter: Option<String>,
+/// How much of an event a plugin may see ([`PluginGrant::event_access`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventAccess {
+    /// All of it, including who it is about.
+    WithIdentity,
+    /// The event without the patron, account or holder it is about.
+    WithoutIdentity,
 }
 
-impl GrantedEventConsumer {
-    /// Structural consumer snapshot from a `[[events.consumers]]` row.
-    #[must_use]
-    pub fn from_manifest(consumer: &EventConsumer) -> Self {
-        let mut schema_versions = consumer.schema_versions.clone();
-        schema_versions.sort_unstable();
-        schema_versions.dedup();
-        Self {
-            event_type: consumer.event_type.clone(),
-            schema_versions,
-            supports_suspend: consumer.supports_suspend,
-            filter: canonical_event_filter(&consumer.filter),
-        }
-    }
+/// Whether one of `granted` approves `scope` ([`Scope::covers`]).
+#[must_use]
+pub fn scope_granted(granted: &BTreeSet<Scope>, scope: &Scope) -> bool {
+    granted.iter().any(|approved| approved.covers(scope))
+}
 
-    /// True when `requested` is the same type with equal-or-narrower schemas,
-    /// equal-or-narrower suspend, and the same filter.
-    #[must_use]
-    pub fn covers(&self, requested: &Self) -> bool {
-        self.event_type == requested.event_type
-            && requested
-                .schema_versions
-                .iter()
-                .all(|v| self.schema_versions.contains(v))
-            && (!requested.supports_suspend || self.supports_suspend)
-            && self.filter == requested.filter
-    }
+/// Drops every `.identity` scope whose own events are not approved: who an
+/// event is about means nothing without the event.
+pub(crate) fn settled_scopes(scopes: impl IntoIterator<Item = Scope>) -> BTreeSet<Scope> {
+    let scopes: BTreeSet<Scope> = scopes.into_iter().collect();
+    scopes
+        .iter()
+        .filter(|scope| {
+            scope
+                .without_identity()
+                .is_none_or(|base| scope_granted(&scopes, &base))
+        })
+        .cloned()
+        .collect()
+}
 
-    /// Intersection used when a stored grant already covers the current manifest.
-    #[must_use]
-    pub fn intersect(&self, requested: &Self) -> Option<Self> {
-        if self.event_type != requested.event_type || self.filter != requested.filter {
-            return None;
-        }
-        let schema_versions: Vec<u32> = requested
-            .schema_versions
+/// The requested scopes an approval lets through: each scope of `requested`
+/// that `approved` covers.
+pub(crate) fn intersect_scopes(
+    approved: &BTreeSet<Scope>,
+    requested: &BTreeSet<Scope>,
+) -> BTreeSet<Scope> {
+    settled_scopes(
+        requested
             .iter()
-            .copied()
-            .filter(|v| self.schema_versions.contains(v))
-            .collect();
-        if schema_versions.is_empty() && !requested.schema_versions.is_empty() {
-            return None;
-        }
-        Some(Self {
-            event_type: self.event_type.clone(),
-            schema_versions,
-            supports_suspend: self.supports_suspend && requested.supports_suspend,
-            filter: self.filter.clone(),
-        })
+            .filter(|scope| scope_granted(approved, scope))
+            .cloned(),
+    )
+}
+
+/// The scopes the plugin in `requested` cannot run without that `approved`
+/// does not cover, in scope order.
+///
+/// # Arguments
+///
+/// * `approved` - The scopes an Administrator approved.
+/// * `requested` - The request of the current manifest.
+#[must_use]
+pub fn missing_required_scopes(
+    approved: &BTreeSet<Scope>,
+    requested: &PluginGrant,
+) -> BTreeSet<Scope> {
+    requested
+        .scope_requests
+        .iter()
+        .filter(|request| request.required && !scope_granted(approved, &request.scope))
+        .map(|request| request.scope.clone())
+        .collect()
+}
+
+/// The scopes a new approval of `requested` grants when it says nothing about
+/// single scopes: all of them, except optional ones refused in `existing`.
+#[must_use]
+pub fn reasked_scopes(existing: &PluginGrant, requested: &PluginGrant) -> BTreeSet<Scope> {
+    settled_scopes(
+        requested
+            .scopes
+            .iter()
+            .filter(|scope| !refusal_stands(existing, requested, scope))
+            .cloned(),
+    )
+}
+
+/// Takes scopes out of an approval of `requested`.
+///
+/// # Arguments
+///
+/// * `grant` - The approval so far.
+/// * `requested` - The request it answers.
+/// * `refused` - Scopes to refuse. Refusing a scope also refuses the
+///   `.identity` one that extends it.
+///
+/// # Errors
+///
+/// Returns an error when the request does not ask for one of them, or the
+/// plugin cannot run without one.
+pub fn refuse_scopes(
+    mut grant: PluginGrant,
+    requested: &PluginGrant,
+    refused: &BTreeSet<Scope>,
+) -> Result<PluginGrant> {
+    let unknown: BTreeSet<Scope> = refused.difference(&requested.scopes).cloned().collect();
+    if !unknown.is_empty() {
+        return Err(PluginError::message(format!(
+            "the request does not ask for the scope(s) {}",
+            scope_list(&unknown)
+        )));
     }
+    grant.scopes = settled_scopes(grant.scopes.difference(refused).cloned());
+    let missing = missing_required_scopes(&grant.scopes, requested);
+    if !missing.is_empty() {
+        return Err(PluginError::message(format!(
+            "plugin `{}` cannot run without {}; allow it, or leave the plugin off",
+            requested.plugin_id,
+            scope_list(&missing)
+        )));
+    }
+    grant.refused_scopes = requested
+        .scopes
+        .difference(&grant.scopes)
+        .cloned()
+        .collect();
+    Ok(grant)
 }
 
-/// Minified JSON for an event filter; `null` / missing → `None`.
-#[must_use]
-pub fn canonical_event_filter(filter: &Option<serde_json::Value>) -> Option<String> {
-    filter.as_ref().and_then(|value| {
-        if value.is_null() {
-            None
-        } else {
-            serde_json::to_string(value).ok()
-        }
-    })
+/// Whether `scope` was refused in `existing` and the refusal still answers
+/// `requested`: a required scope keeps waiting, because the plugin cannot
+/// run without it.
+fn refusal_stands(existing: &PluginGrant, requested: &PluginGrant, scope: &Scope) -> bool {
+    existing.refused_scopes.contains(scope)
+        && !requested
+            .scope_requests
+            .iter()
+            .any(|request| request.required && request.scope == *scope)
 }
 
-/// True when every requested consumer is covered by some approved consumer.
-#[must_use]
-pub fn consumers_cover(
-    existing: &BTreeSet<GrantedEventConsumer>,
-    requested: &BTreeSet<GrantedEventConsumer>,
-) -> bool {
-    requested
+/// Scope names separated by commas, for messages.
+pub(crate) fn scope_list(scopes: &BTreeSet<Scope>) -> String {
+    scopes
         .iter()
-        .all(|req| existing.iter().any(|got| got.covers(req)))
-}
-
-/// Intersect stored consumers with the current manifest request.
-fn intersect_consumers(
-    existing: &BTreeSet<GrantedEventConsumer>,
-    requested: &BTreeSet<GrantedEventConsumer>,
-) -> BTreeSet<GrantedEventConsumer> {
-    requested
-        .iter()
-        .filter_map(|req| {
-            existing
-                .iter()
-                .find(|got| got.event_type == req.event_type && got.filter == req.filter)
-                .and_then(|got| got.intersect(req))
-        })
-        .collect()
-}
-
-/// Consumers declared by `plugin.toml` as structural grant entries.
-#[must_use]
-pub fn granted_consumers_from_manifest(
-    manifest: &PluginManifest,
-) -> BTreeSet<GrantedEventConsumer> {
-    manifest
-        .events
-        .consumers
-        .iter()
-        .map(GrantedEventConsumer::from_manifest)
-        .collect()
+        .map(Scope::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Job trigger types declared by `[triggers].jobs`.
@@ -706,7 +745,7 @@ pub struct PluginGrant {
     ///
     /// `0` (or omitted JSON) is a legacy document. Empty structural sets
     /// approve nothing at every version; a newer manifest cannot acquire
-    /// entrypoints, producers, consumers, jobs, or bindings by request alone.
+    /// entrypoints, scopes, jobs, or bindings by request alone.
     #[serde(default)]
     pub schema_version: u32,
     /// Canonical [`bookclerk_plugin_catalog::PluginKey`].
@@ -719,12 +758,26 @@ pub struct PluginGrant {
     /// `metadataFiles`, `notifier`, `ai`).
     #[serde(default)]
     pub entrypoints: BTreeSet<String>,
-    /// Approved event types the plugin may publish through its events binding.
+    /// Approved consent scopes: which events the plugin may receive and
+    /// publish, and whether it learns who they are about.
+    ///
+    /// This is the whole authority for events. A manifest row whose scope is
+    /// not here is not delivered, and adding a row under an approved scope
+    /// asks for nothing new.
     #[serde(default)]
-    pub producers: BTreeSet<String>,
-    /// Approved event-consumer subscriptions (type + schema + suspend + filter).
-    #[serde(default)]
-    pub consumers: BTreeSet<GrantedEventConsumer>,
+    pub scopes: BTreeSet<Scope>,
+    /// Scopes an Administrator reviewed and left unticked.
+    ///
+    /// They are not pending (the question was answered), and they grant
+    /// nothing. Not part of any revision.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub refused_scopes: BTreeSet<Scope>,
+    /// What the manifest says about each scope it asks for: whether the
+    /// plugin needs it, why, and for which events. Shown on the consent
+    /// form, and checked so that a required scope is never left out of an
+    /// approval. It grants nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scope_requests: Vec<ScopeRequest>,
     /// Approved `[triggers].jobs` types the plugin may handle.
     #[serde(default)]
     pub jobs: BTreeSet<String>,
@@ -912,12 +965,56 @@ pub struct PluginGrant {
 }
 
 impl PluginGrant {
-    /// True when this grant authorizes delivering `event_type` at `schema_version`.
+    /// True when this grant approves `scope`, on its own or through a wider
+    /// one.
     #[must_use]
-    pub fn allows_event_consumer(&self, event_type: &str, schema_version: u32) -> bool {
-        self.consumers
-            .iter()
-            .any(|c| c.event_type == event_type && c.schema_versions.contains(&schema_version))
+    pub fn allows_scope(&self, scope: &Scope) -> bool {
+        scope_granted(&self.scopes, scope)
+    }
+
+    /// Whether the plugin may receive an event of `event_type` that `source`
+    /// published, and whether it learns who the event is about.
+    ///
+    /// An `.identity` scope covers the events whose rows asked for it, which
+    /// are the ones the consent screen listed. Another event of the same
+    /// area stays without names.
+    ///
+    /// # Arguments
+    ///
+    /// * `event_type` - The event's type.
+    /// * `source` - Plugin key on the event's envelope.
+    ///
+    /// # Returns
+    ///
+    /// `None` when no approved scope covers the event.
+    #[must_use]
+    pub fn event_access(&self, event_type: &str, source: &str) -> Option<EventAccess> {
+        let area = ScopeArea::of_event(event_type, source);
+        if !self.allows_scope(&Scope::read(area.clone())) {
+            return None;
+        }
+        let named = Scope::read_identity(area).is_some_and(|scope| {
+            self.allows_scope(&scope)
+                && self.scope_requests.iter().any(|request| {
+                    request.scope.is_identity()
+                        && request.scope.area().same_topic(scope.area())
+                        && request.events.contains(event_type)
+                })
+        });
+        Some(if named {
+            EventAccess::WithIdentity
+        } else {
+            EventAccess::WithoutIdentity
+        })
+    }
+
+    /// True when this grant authorizes publishing the plugin event
+    /// `event_type`.
+    #[must_use]
+    pub fn allows_publish(&self, event_type: &str) -> bool {
+        // The host's own events never reach a plugin's publisher.
+        !bookclerk_plugin_manifest::is_host_event_type(event_type)
+            && self.allows_scope(&Scope::publish(event_type))
     }
 
     /// True when this grant authorizes delivering messages from `queue`.
@@ -932,6 +1029,13 @@ impl PluginGrant {
         // Exact match: cron tokens are case-sensitive, unlike host bindings.
         let token = cron_grant(cron);
         self.bindings.iter().any(|binding| *binding == token)
+    }
+
+    /// True when this grant lets the plugin answer requests to the webhook
+    /// `name`.
+    #[must_use]
+    pub fn allows_webhook_respond(&self, name: &str) -> bool {
+        self.bindings.contains(&webhook_respond_grant(name))
     }
 
     /// True when this grant authorizes sending through the queue producer
@@ -972,8 +1076,9 @@ impl PluginGrant {
             plugin_key: String::new(),
             plugin_id: String::new(),
             entrypoints: BTreeSet::new(),
-            producers: BTreeSet::new(),
-            consumers: BTreeSet::new(),
+            scopes: BTreeSet::new(),
+            refused_scopes: BTreeSet::new(),
+            scope_requests: Vec::new(),
             jobs: BTreeSet::new(),
             network_mode: "deny".into(),
             domains: BTreeSet::new(),
@@ -1464,6 +1569,9 @@ pub fn consent_request_alias(manifest: &PluginManifest) -> PluginGrant {
     for cron in &manifest.triggers.crons {
         bindings.insert(cron_grant(cron.as_str()));
     }
+    for webhook in manifest.webhooks.iter().filter(|row| row.respond) {
+        bindings.insert(webhook_respond_grant(&webhook.name));
+    }
     for task in &manifest.ai.calls {
         bindings.insert(ai_task_grant(*task));
     }
@@ -1559,6 +1667,7 @@ pub fn consent_request_alias(manifest: &PluginManifest) -> PluginGrant {
     } else {
         (None, None)
     };
+    let scope_requests = manifest.scope_requests();
     PluginGrant {
         schema_version: GRANT_SCHEMA_VERSION,
         plugin_key: String::new(),
@@ -1568,8 +1677,12 @@ pub fn consent_request_alias(manifest: &PluginManifest) -> PluginGrant {
             .iter()
             .map(|e| e.wire_name().to_string())
             .collect(),
-        producers: manifest.producer_types().into_iter().collect(),
-        consumers: granted_consumers_from_manifest(manifest),
+        scopes: scope_requests
+            .iter()
+            .map(|request| request.scope.clone())
+            .collect(),
+        refused_scopes: BTreeSet::new(),
+        scope_requests,
         jobs: granted_jobs_from_manifest(manifest),
         network_mode: match manifest.capabilities.network.mode {
             crate::manifest::NetworkMode::Deny => "deny".into(),
@@ -1645,6 +1758,26 @@ fn notification_reach(grant: &PluginGrant) -> Vec<String> {
     reached
 }
 
+/// One consent line for an approved or requested scope: what it allows, its
+/// name, and whether the plugin needs it and why.
+fn scope_line(grant: &PluginGrant, scope: &Scope) -> String {
+    let mut line = format!("{} [{scope}]", scope.sentence());
+    let Some(request) = grant.scope_requests.iter().find(|r| r.scope == *scope) else {
+        return line;
+    };
+    let need = if request.required {
+        "required"
+    } else {
+        "optional"
+    };
+    line.push_str(&format!(" ({need}"));
+    if !request.reasons.is_empty() {
+        line.push_str(&format!("; plugin's reason: {}", request.reasons.join(" ")));
+    }
+    line.push(')');
+    line
+}
+
 /// Human-readable consent lines for CLI/UI.
 #[must_use]
 pub fn consent_summary(grant: &PluginGrant) -> Vec<String> {
@@ -1665,36 +1798,7 @@ pub fn consent_summary(grant: &PluginGrant) -> Vec<String> {
         ),
         format!("Network: {}", grant.network_mode),
     ];
-    if !grant.producers.is_empty() {
-        lines.push(format!(
-            "Publishes events: {}",
-            grant
-                .producers
-                .iter()
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
-    }
-    if !grant.consumers.is_empty() {
-        let names: Vec<String> = grant
-            .consumers
-            .iter()
-            .map(|c| {
-                format!(
-                    "{} (schemas {}; suspend={})",
-                    c.event_type,
-                    c.schema_versions
-                        .iter()
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>()
-                        .join(","),
-                    c.supports_suspend
-                )
-            })
-            .collect();
-        lines.push(format!("Consumes events: {}", names.join("; ")));
-    }
+    lines.extend(grant.scopes.iter().map(|scope| scope_line(grant, scope)));
     if !grant.jobs.is_empty() {
         lines.push(format!(
             "Job triggers: {}",
@@ -1896,6 +2000,13 @@ pub fn consent_summary(grant: &PluginGrant) -> Vec<String> {
              keeps each point as written, with its index"
         ));
     }
+    let responders = granted_webhook_responders(grant);
+    if !responders.is_empty() {
+        lines.push(format!(
+            "Answers requests that outside services send to its webhooks: {}",
+            responders.join(", ")
+        ));
+    }
     let databases = granted_database_bindings(grant);
     if !databases.is_empty() {
         lines.push(format!(
@@ -2022,10 +2133,13 @@ pub fn grant_within_ceiling(existing: &PluginGrant, requested: &PluginGrant) -> 
         && existing
             .compatibility_flags
             .is_subset(&requested.compatibility_flags)
-        && consumers_cover(&requested.consumers, &existing.consumers)
+        && existing
+            .scopes
+            .iter()
+            .all(|scope| scope_granted(&requested.scopes, scope))
+        && missing_required_scopes(&existing.scopes, requested).is_empty()
         && existing.jobs.is_subset(&requested.jobs)
         && existing.entrypoints.is_subset(&requested.entrypoints)
-        && existing.producers.is_subset(&requested.producers)
 }
 
 /// True when a stored grant is usable for enable/spawn of this PluginKey.
@@ -2049,9 +2163,12 @@ pub fn pending_structural(existing: &PluginGrant, requested: &PluginGrant) -> Pe
         .difference(&existing.entrypoints)
         .cloned()
         .collect();
-    let producers = requested
-        .producers
-        .difference(&existing.producers)
+    let scopes = requested
+        .scopes
+        .iter()
+        .filter(|scope| {
+            !scope_granted(&existing.scopes, scope) && !refusal_stands(existing, requested, scope)
+        })
         .cloned()
         .collect();
     let jobs = requested.jobs.difference(&existing.jobs).cloned().collect();
@@ -2069,12 +2186,6 @@ pub fn pending_structural(existing: &PluginGrant, requested: &PluginGrant) -> Pe
     let compatibility_flags = requested
         .compatibility_flags
         .difference(&existing.compatibility_flags)
-        .cloned()
-        .collect();
-    let consumers = requested
-        .consumers
-        .iter()
-        .filter(|req| !existing.consumers.iter().any(|got| got.covers(req)))
         .cloned()
         .collect();
     let own_user_agent_hosts = match &existing.own_user_agent_hosts {
@@ -2121,8 +2232,7 @@ pub fn pending_structural(existing: &PluginGrant, requested: &PluginGrant) -> Pe
             .is_none();
     PendingStructural {
         entrypoints,
-        producers,
-        consumers,
+        scopes,
         jobs,
         bindings,
         compatibility_flags,
@@ -2300,10 +2410,9 @@ pub const PENDING_HEADER: &str = "Awaiting consent (not automatically approved):
 pub struct PendingStructural {
     /// Entrypoints declared by the current manifest but not granted.
     pub entrypoints: BTreeSet<String>,
-    /// Event producers declared by the current manifest but not granted.
-    pub producers: BTreeSet<String>,
-    /// Event consumers declared by the current manifest but not granted.
-    pub consumers: BTreeSet<GrantedEventConsumer>,
+    /// Scopes the current manifest asks for that were neither approved nor
+    /// refused, and required ones even when refused.
+    pub scopes: BTreeSet<Scope>,
     /// Job triggers declared by the current manifest but not granted.
     pub jobs: BTreeSet<String>,
     /// Host / database bindings declared by the current manifest but not granted.
@@ -2331,8 +2440,7 @@ impl PendingStructural {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.entrypoints.is_empty()
-            && self.producers.is_empty()
-            && self.consumers.is_empty()
+            && self.scopes.is_empty()
             && self.jobs.is_empty()
             && self.bindings.is_empty()
             && self.compatibility_flags.is_empty()
@@ -2360,26 +2468,11 @@ impl PendingStructural {
                     .join(", ")
             ));
         }
-        if !self.producers.is_empty() {
-            lines.push(format!(
-                "  event producers: {}",
-                self.producers
-                    .iter()
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
-        }
-        if !self.consumers.is_empty() {
-            lines.push(format!(
-                "  event consumers: {}",
-                self.consumers
-                    .iter()
-                    .map(|c| c.event_type.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
-        }
+        lines.extend(
+            self.scopes
+                .iter()
+                .map(|scope| format!("  {} [{scope}]", scope.sentence())),
+        );
         if !self.jobs.is_empty() {
             lines.push(format!(
                 "  jobs: {}",
@@ -2633,8 +2726,9 @@ pub fn effective_grant(existing: &PluginGrant, requested: &PluginGrant) -> Plugi
             existing.plugin_id.clone()
         },
         entrypoints: intersect_structural(&existing.entrypoints, &requested.entrypoints),
-        producers: intersect_structural(&existing.producers, &requested.producers),
-        consumers: intersect_consumers(&existing.consumers, &requested.consumers),
+        scopes: intersect_scopes(&existing.scopes, &requested.scopes),
+        refused_scopes: existing.refused_scopes.clone(),
+        scope_requests: requested.scope_requests.clone(),
         jobs: intersect_structural(&existing.jobs, &requested.jobs),
         network_mode,
         domains: merge_network_domains(existing, requested),
@@ -2726,7 +2820,7 @@ fn intersect_structural<T: Clone + Ord>(
 /// Validates and normalizes an operator-supplied grant against host hard caps.
 ///
 /// The manifest `baseline` supplies identity defaults and suggested values.
-/// Operators may **narrow** structural capabilities (entrypoints, producers,
+/// Operators may **narrow** structural capabilities (entrypoints, scopes,
 /// host bindings, flags) and **widen or narrow** network destinations.
 /// Inventing a structural capability the package did not declare is rejected.
 /// Workerd / disk limits clamp to host maximums.
@@ -2767,16 +2861,12 @@ pub fn validate_approved_grant(
             "grant entrypoint `{extra}` is not declared by plugin.toml"
         )));
     }
-    if let Some(extra) = approved.producers.difference(&baseline.producers).next() {
+    if let Some(extra) = approved.scopes.difference(&baseline.scopes).next() {
         return Err(PluginError::message(format!(
-            "grant event producer `{extra}` is not declared by plugin.toml"
+            "grant scope `{extra}` is not one plugin.toml asks for"
         )));
     }
-    if !consumers_cover(&baseline.consumers, &approved.consumers) {
-        return Err(PluginError::message(
-            "grant event consumer is not declared by plugin.toml (structural authority)",
-        ));
-    }
+    let scopes = settled_scopes(approved.scopes.iter().cloned());
     if let Some(extra) = approved.jobs.difference(&baseline.jobs).next() {
         return Err(PluginError::message(format!(
             "grant job trigger `{extra}` is not declared by plugin.toml (structural authority)"
@@ -2939,8 +3029,9 @@ pub fn validate_approved_grant(
         plugin_key: baseline.plugin_key.clone(),
         plugin_id: baseline.plugin_id.clone(),
         entrypoints: approved.entrypoints.clone(),
-        producers: approved.producers.clone(),
-        consumers: approved.consumers.clone(),
+        refused_scopes: baseline.scopes.difference(&scopes).cloned().collect(),
+        scopes,
+        scope_requests: baseline.scope_requests.clone(),
         jobs: approved.jobs.clone(),
         network_mode: network_mode.to_ascii_lowercase(),
         domains: domains.clone(),
@@ -3011,8 +3102,10 @@ pub fn validate_approved_grant(
 /// This is what accepting the web consent dialog unchanged does, for a
 /// caller with no dialog (`bookclerk plugins approve`):
 ///
-/// - Structural capabilities (entrypoints, producers, consumers, jobs,
-///   bindings, compatibility flags) are what the current version declares.
+/// - Structural capabilities (entrypoints, jobs, bindings, compatibility
+///   flags) are what the current version declares.
+/// - Scopes are the ones it asks for, minus the optional ones an
+///   Administrator refused.
 /// - Network destinations are the request's, minus the destinations the
 ///   operator denied, plus the ones they added (`operator_denied_*` /
 ///   `operator_added_*`, rebuilt for legacy grants as [`effective_grant`]
@@ -3084,6 +3177,7 @@ pub fn reapprove_grant(existing: &PluginGrant, requested: &PluginGrant) -> Resul
     }
     draft.operator_allow_undeclared_public_redirects =
         existing.operator_allow_undeclared_public_redirects;
+    draft.scopes = reasked_scopes(existing, requested);
     draft.own_user_agent_hosts = existing.own_user_agent_hosts.as_ref().map(|_| {
         requested
             .approved_own_user_agent_hosts()
@@ -3190,6 +3284,27 @@ pub fn effective_disk_budget_bytes(grant: Option<&PluginGrant>) -> u64 {
     u64::from(effective_disk_mib(grant.and_then(|g| g.disk_mib))) * 1024 * 1024
 }
 
+/// Refuses to run a plugin whose required scopes are not all approved.
+///
+/// # Errors
+///
+/// Returns an error naming the missing scopes.
+pub(crate) fn require_scopes(
+    alias: &str,
+    approved: &BTreeSet<Scope>,
+    requested: &PluginGrant,
+) -> Result<()> {
+    let missing = missing_required_scopes(approved, requested);
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(PluginError::message(format!(
+        "plugin `{alias}` cannot run without {}, which nobody has allowed yet; review it with \
+         `bookclerk plugins approve {alias}`",
+        scope_list(&missing)
+    )))
+}
+
 /// Require an operator grant before enable **or** every external spawn.
 ///
 /// # Arguments
@@ -3203,7 +3318,8 @@ pub fn effective_disk_budget_bytes(grant: Option<&PluginGrant>) -> u64 {
 ///
 /// # Errors
 ///
-/// Returns [`PluginError`] when no grant exists for the plugin id.
+/// Returns [`PluginError`] when no grant exists for the plugin id, or the
+/// grant leaves out a scope the plugin cannot run without.
 pub fn require_grant(
     files_dir: &Path,
     plugin: &crate::discover::DiscoveredPlugin,
@@ -3213,6 +3329,7 @@ pub fn require_grant(
     let existing = store.get_by_plugin_key(plugin.plugin_key().canonical());
     match existing {
         Some(existing) if grant_covers(existing, &requested) => {
+            require_scopes(plugin.alias(), &existing.scopes, &requested)?;
             Ok(effective_grant(existing, &requested))
         }
         Some(_) => Err(PluginError::message(format!(
@@ -3239,7 +3356,7 @@ pub fn grant_has_binding(grant: &PluginGrant, name: &str) -> bool {
 ///
 /// Host bindings (`CONFIG`, `[secrets]`, `[work_fs]`, `[oauth]`, `[sockets]`, KV) are
 /// authorized through [`PluginGrant::bindings`]. Producer `EVENTS` names are
-/// authorized through [`PluginGrant::producers`] instead.
+/// authorized through [`PluginGrant::scopes`] instead.
 fn grant_binding_for_described(manifest: &PluginManifest, env_name: &str) -> Option<&'static str> {
     use bookclerk_plugin_manifest::{
         CONFIG_BINDING, DEFAULT_KV_BINDING, DEFAULT_OAUTH_BINDING, DEFAULT_SECRETS_BINDING,
@@ -3377,6 +3494,7 @@ pub fn spawn_grant(
         // manifest exactly as a host grant would be.
         let requested = consent_request(&plugin.manifest, plugin.plugin_key());
         return if grant_covers(version_grant, &requested) {
+            require_scopes(plugin.alias(), &version_grant.scopes, &requested)?;
             let mut grant = effective_grant(version_grant, &requested);
             // Setting destinations are approved on this host's consent form
             // (they follow this host's instance values), not on the release.
@@ -3691,6 +3809,7 @@ fn is_safe_platform_request(grant: &PluginGrant) -> bool {
         && grant.tcp.is_empty()
         && grant.address_cidrs.is_empty()
         && !grant.allow_undeclared_public_redirects
+        && grant.scopes.is_empty()
         && grant.compatibility_flags.is_empty()
         && grant
             .bindings
@@ -3704,8 +3823,10 @@ fn is_safe_platform_request(grant: &PluginGrant) -> bool {
 /// The guest's typed [`PluginCapabilities`] must not widen what
 /// `plugin.toml` declares: no extra entrypoints, event consumers, producers,
 /// job types, database bindings, or named bindings. Every advertised
-/// entrypoint and producer must also be present in the operator grant, and
-/// OAuth storefronts need the `oauth` binding.
+/// entrypoint must also be present in the operator grant, and OAuth
+/// storefronts need the `oauth` binding. Events are not checked against the
+/// grant: a guest describes everything it can handle, and the host delivers
+/// and accepts only what the approved scopes let through.
 ///
 /// # Arguments
 ///
@@ -3763,31 +3884,11 @@ pub fn validate_described_capabilities(
                 consumer.event_type
             )));
         }
-        if !grant.consumers.iter().any(|c| {
-            c.event_type == consumer.event_type
-                && consumer
-                    .schema_versions
-                    .iter()
-                    .all(|v| c.schema_versions.contains(v))
-                && (!consumer.supports_suspend || c.supports_suspend)
-        }) {
-            return Err(PluginError::message(format!(
-                "plugin `{id}` grant lacks event consumer `{}`; re-approve with \
-                 `bookclerk plugins approve {id}`",
-                consumer.event_type
-            )));
-        }
     }
     for producer in &described.produces {
         if !declared.produces.contains(producer) {
             return Err(PluginError::message(format!(
                 "plugin `{id}` describe() produces event `{producer}` not declared in plugin.toml"
-            )));
-        }
-        if !grant.producers.contains(producer) {
-            return Err(PluginError::message(format!(
-                "plugin `{id}` grant lacks event producer `{producer}`; re-approve with \
-                 `bookclerk plugins approve {id}`"
             )));
         }
     }
@@ -4017,14 +4118,17 @@ mode = "deny"
             .expect("stamped platform plugin")
     }
 
+    /// Parses a scope written as it is on the consent form.
+    fn scope(name: &str) -> Scope {
+        name.parse().expect("scope")
+    }
+
     fn sample_grant(domains: &[&str], bindings: &[&str], flags: &[&str]) -> PluginGrant {
         PluginGrant {
             schema_version: GRANT_SCHEMA_VERSION,
             plugin_key: String::new(),
             plugin_id: "demo".into(),
             entrypoints: ["storefront".to_string()].into_iter().collect(),
-            producers: BTreeSet::new(),
-            consumers: Default::default(),
             jobs: Default::default(),
             network_mode: "outbound".into(),
             domains: domains.iter().map(|s| (*s).to_string()).collect(),
@@ -4169,17 +4273,12 @@ mode = "deny"
     fn grant_covers_keeps_identity_when_manifest_adds_consumer() {
         let existing = sample_grant(&[], &["config"], &[]);
         let mut requested = existing.clone();
-        requested.consumers.insert(GrantedEventConsumer {
-            event_type: "book_acquired".into(),
-            schema_versions: vec![1],
-            supports_suspend: false,
-            filter: None,
-        });
+        requested.scopes.insert(scope("library.downloads:read"));
         assert!(grant_covers(&existing, &requested));
         let pending = pending_structural(&existing, &requested);
-        assert_eq!(pending.consumers.len(), 1);
+        assert_eq!(pending.scopes.len(), 1);
         let effective = effective_grant(&existing, &requested);
-        assert!(effective.consumers.is_empty());
+        assert!(effective.scopes.is_empty());
         let approved = requested.clone();
         assert!(grant_covers(&approved, &requested));
         assert!(pending_structural(&approved, &requested).is_empty());
@@ -4202,12 +4301,7 @@ mode = "deny"
     fn adding_consumer_or_job_changes_authority_revision() {
         let base = sample_grant(&[], &["config"], &[]);
         let mut with_consumer = base.clone();
-        with_consumer.consumers.insert(GrantedEventConsumer {
-            event_type: "book_acquired".into(),
-            schema_versions: vec![1],
-            supports_suspend: true,
-            filter: None,
-        });
+        with_consumer.scopes.insert(scope("library.downloads:read"));
         assert_ne!(grant_revision(&base), grant_revision(&with_consumer));
         let mut with_job = base.clone();
         with_job.jobs.insert("stream_copy".into());
@@ -4249,16 +4343,11 @@ mode = "deny"
     fn validate_approved_grant_rejects_invented_consumer_and_job() {
         let baseline = sample_grant(&[], &["config"], &[]);
         let mut steal = baseline.clone();
-        steal.consumers.insert(GrantedEventConsumer {
-            event_type: "book_acquired".into(),
-            schema_versions: vec![1],
-            supports_suspend: false,
-            filter: None,
-        });
+        steal.scopes.insert(scope("library.downloads:read"));
         let err = validate_approved_grant(&steal, &baseline)
             .unwrap_err()
             .to_string();
-        assert!(err.contains("consumer"), "{err}");
+        assert!(err.contains("scope `library.downloads:read`"), "{err}");
         let mut steal_job = baseline.clone();
         steal_job.jobs.insert("stream_copy".into());
         let err = validate_approved_grant(&steal_job, &baseline)
@@ -4291,21 +4380,260 @@ jobs = ["stream_copy"]
         )
         .unwrap();
         let grant = consent_request_alias(&manifest);
-        assert!(grant
-            .consumers
-            .iter()
-            .any(|c| c.event_type == "book_acquired"
-                && c.schema_versions == vec![1]
-                && c.supports_suspend));
+        assert_eq!(
+            grant.event_access("book_acquired", "host"),
+            Some(EventAccess::WithoutIdentity)
+        );
         assert!(grant.jobs.contains("stream_copy"));
         let summary = consent_summary(&grant);
         assert!(
-            summary.iter().any(|l| l.contains("Consumes events")),
+            summary
+                .iter()
+                .any(|l| l.contains("[library.downloads:read]")),
             "{summary:?}"
         );
         assert!(
             summary.iter().any(|l| l.contains("Job triggers")),
             "{summary:?}"
+        );
+    }
+
+    /// A manifest asking for downloads (needed), progress with identity
+    /// (optional) and a plugin event from one publisher.
+    fn scoped_manifest() -> PluginManifest {
+        PluginManifest::parse(
+            r#"
+api_version = 3
+id = "demo"
+runtime = "native"
+command = "./demo"
+entrypoints = ["cli"]
+
+[capabilities.network]
+mode = "deny"
+
+[[events.consumers]]
+type = "book_acquired"
+required = true
+reason = "Files the new book."
+
+[[events.consumers]]
+type = "progress_updated"
+reason = "Shows how far along you are."
+identity = { reason = "Finds your shelf." }
+
+[[events.consumers]]
+type = "price_dropped"
+from = ["platform:bookclerk/source-chirp"]
+
+[[events.producers]]
+type = "demo_pinged"
+"#,
+        )
+        .expect("manifest")
+    }
+
+    #[test]
+    fn an_approval_without_an_optional_scope_is_kept_and_not_asked_again() {
+        let request = consent_request_alias(&scoped_manifest());
+        let refused = refuse_scopes(
+            request.clone(),
+            &request,
+            &[scope("activity.progress:read")].into(),
+        )
+        .expect("optional");
+        // The identity that extends it goes with it.
+        assert_eq!(
+            refused.refused_scopes,
+            [
+                scope("activity.progress:read"),
+                scope("activity.progress.identity:read")
+            ]
+            .into()
+        );
+        assert_eq!(refused.event_access("progress_updated", ""), None);
+        assert_eq!(
+            refused.event_access("book_acquired", ""),
+            Some(EventAccess::WithoutIdentity)
+        );
+        assert!(pending_structural(&refused, &request).is_empty());
+        assert_eq!(reasked_scopes(&refused, &request), refused.scopes);
+        assert!(grant_covers(&refused, &request));
+        let effective = effective_grant(&refused, &request);
+        assert_eq!(effective.scopes, refused.scopes);
+        assert_eq!(effective.refused_scopes, refused.refused_scopes);
+    }
+
+    #[test]
+    fn refusing_only_the_identity_keeps_the_events() {
+        let request = consent_request_alias(&scoped_manifest());
+        assert_eq!(
+            request.event_access("progress_updated", ""),
+            Some(EventAccess::WithIdentity)
+        );
+        let grant = refuse_scopes(
+            request.clone(),
+            &request,
+            &[scope("activity.progress.identity:read")].into(),
+        )
+        .expect("optional");
+        assert_eq!(
+            grant.event_access("progress_updated", ""),
+            Some(EventAccess::WithoutIdentity)
+        );
+    }
+
+    #[test]
+    fn identity_covers_only_the_events_that_asked_for_it() {
+        let manifest = bookclerk_plugin_manifest::parse(
+            r#"
+api_version = 3
+id = "demo"
+version = "0.1.0"
+runtime = "native"
+command = "./guest"
+
+[capabilities.network]
+mode = "deny"
+
+[[events.consumers]]
+type = "progress_updated"
+identity = { reason = "Moves your bookmark." }
+
+[[events.consumers]]
+type = "progress_finished"
+"#,
+        )
+        .expect("manifest");
+        let grant = consent_request_alias(&manifest);
+        assert_eq!(
+            grant.event_access("progress_updated", ""),
+            Some(EventAccess::WithIdentity)
+        );
+        assert_eq!(
+            grant.event_access("progress_finished", ""),
+            Some(EventAccess::WithoutIdentity)
+        );
+    }
+
+    #[test]
+    fn a_required_scope_cannot_be_refused_and_stays_pending() {
+        let request = consent_request_alias(&scoped_manifest());
+        let needed = scope("library.downloads:read");
+        let err = refuse_scopes(request.clone(), &request, &[needed.clone()].into())
+            .expect_err("required")
+            .to_string();
+        assert!(
+            err.contains("cannot run without library.downloads:read"),
+            "{err}"
+        );
+        // A grant that lacks it anyway (from an older version) keeps asking.
+        let mut old = request.clone();
+        old.scopes.remove(&needed);
+        old.refused_scopes.insert(needed.clone());
+        assert!(pending_structural(&old, &request).scopes.contains(&needed));
+        let err = require_scopes("demo", &old.scopes, &request)
+            .expect_err("not allowed yet")
+            .to_string();
+        assert!(err.contains("bookclerk plugins approve demo"), "{err}");
+        require_scopes("demo", &request.scopes, &request).expect("all allowed");
+    }
+
+    #[test]
+    fn refusing_a_scope_nobody_asked_for_is_an_error() {
+        let request = consent_request_alias(&scoped_manifest());
+        let err = refuse_scopes(
+            request.clone(),
+            &request,
+            &[scope("activity.reviews:read")].into(),
+        )
+        .expect_err("not asked")
+        .to_string();
+        assert!(err.contains("does not ask for"), "{err}");
+    }
+
+    #[test]
+    fn an_identity_scope_never_stands_without_its_events() {
+        let request = consent_request_alias(&scoped_manifest());
+        let mut approved = request.clone();
+        approved.scopes.remove(&scope("activity.progress:read"));
+        let grant = validate_approved_grant(&approved, &request).expect("valid");
+        assert!(!grant
+            .scopes
+            .contains(&scope("activity.progress.identity:read")));
+        assert!(grant
+            .refused_scopes
+            .contains(&scope("activity.progress.identity:read")));
+    }
+
+    #[test]
+    fn a_scope_for_one_publisher_covers_only_its_events() {
+        let grant = consent_request_alias(&scoped_manifest());
+        assert!(grant
+            .event_access("price_dropped", "platform:bookclerk/source-chirp")
+            .is_some());
+        assert_eq!(grant.event_access("price_dropped", "source-chirp"), None);
+        assert_eq!(grant.event_access("price_dropped", ""), None);
+        assert!(grant.allows_publish("demo_pinged"));
+        assert!(!grant.allows_publish("price_dropped"));
+        assert!(!grant.allows_publish("book_acquired"));
+    }
+
+    #[test]
+    fn the_summary_names_each_scope_and_the_reason_for_it() {
+        let summary = consent_summary(&consent_request_alias(&scoped_manifest()));
+        let line = |name: &str| {
+            summary
+                .iter()
+                .find(|line| line.contains(name))
+                .unwrap_or_else(|| panic!("{name} in {summary:?}"))
+        };
+        assert!(line("[library.downloads:read]")
+            .contains("(required; plugin's reason: Files the new book.)"));
+        assert!(line("[activity.progress.identity:read]")
+            .contains("(optional; plugin's reason: Finds your shelf.)"));
+        assert!(line("[plugins.demo_pinged:write]").contains("(optional)"));
+    }
+
+    #[test]
+    fn answering_a_webhook_is_its_own_approval() {
+        let manifest = PluginManifest::parse(
+            r#"
+api_version = 3
+id = "demo"
+runtime = "native"
+command = "./demo"
+entrypoints = ["cli"]
+
+[capabilities.network]
+mode = "deny"
+
+[[webhooks]]
+name = "heard"
+signature = { scheme = "none" }
+
+[[webhooks]]
+name = "asked"
+respond = true
+signature = { scheme = "hmac-sha256", header = "x-signature", secret_setting = "hook_secret" }
+
+[[settings]]
+key = "hook_secret"
+type = "secret"
+label = "Hook secret"
+
+[secrets]
+"#,
+        )
+        .expect("manifest");
+        let grant = consent_request_alias(&manifest);
+        assert_eq!(granted_webhook_responders(&grant), ["asked"]);
+        assert!(grant.allows_webhook_respond("asked"));
+        assert!(!grant.allows_webhook_respond("heard"));
+        let summary = consent_summary(&grant).join("\n");
+        assert!(
+            summary.contains("Answers requests that outside services send to its webhooks: asked"),
+            "{summary}"
         );
     }
 
@@ -6313,7 +6641,7 @@ type = "demo_pinged"
         )
         .unwrap();
         let grant = consent_request_alias(&manifest);
-        assert!(grant.producers.contains("demo_pinged"));
+        assert!(grant.allows_publish("demo_pinged"));
         assert!(grant.entrypoints.contains("remoteLibrary"));
         validate_described_capabilities(
             &manifest,
@@ -6323,22 +6651,22 @@ type = "demo_pinged"
         )
         .unwrap();
 
-        // Same PluginKey still covers enable/spawn; the missing producer stays
-        // pending and describe() cannot claim it.
+        // Same PluginKey still covers enable/spawn. The missing scope stays
+        // pending, and describing the event is no error: the host refuses to
+        // publish it instead.
         let mut narrowed = grant.clone();
-        narrowed.producers.clear();
+        narrowed.scopes.clear();
         assert!(grant_covers(&narrowed, &grant));
         let pending = pending_structural(&narrowed, &grant);
-        assert!(pending.producers.contains("demo_pinged"));
-        let err = validate_described_capabilities(
+        assert!(pending.scopes.contains(&scope("plugins.demo_pinged:write")));
+        assert!(!narrowed.allows_publish("demo_pinged"));
+        validate_described_capabilities(
             &manifest,
             &narrowed,
             &manifest.capabilities(),
             PortalAuthMode::Unspecified,
         )
-        .unwrap_err()
-        .to_string();
-        assert!(err.contains("grant lacks event producer"), "{err}");
+        .unwrap();
     }
 
     #[test]
@@ -6933,22 +7261,17 @@ domains = ["api.example.com"]
     fn explicit_empty_consumers_and_jobs_stay_empty() {
         let mut approved = sample_grant(&[], &["config"], &[]);
         approved.schema_version = GRANT_SCHEMA_VERSION;
-        approved.consumers.clear();
+        approved.scopes.clear();
         approved.jobs.clear();
         let mut baseline = approved.clone();
-        baseline.consumers.insert(GrantedEventConsumer {
-            event_type: "book_acquired".into(),
-            schema_versions: vec![1],
-            supports_suspend: false,
-            filter: None,
-        });
+        baseline.scopes.insert(scope("library.downloads:read"));
         baseline.jobs.insert("stream_copy".into());
         let grant = validate_approved_grant(&approved, &baseline).unwrap();
-        assert!(grant.consumers.is_empty());
+        assert!(grant.scopes.is_empty());
         assert!(grant.jobs.is_empty());
         assert_eq!(grant.schema_version, GRANT_SCHEMA_VERSION);
         let effective = effective_grant(&grant, &baseline);
-        assert!(effective.consumers.is_empty());
+        assert!(effective.scopes.is_empty());
         assert!(effective.jobs.is_empty());
     }
 
@@ -6956,30 +7279,24 @@ domains = ["api.example.com"]
     fn legacy_empty_structural_sets_do_not_inherit_manifest() {
         let mut existing = sample_grant(&[], &["config"], &[]);
         existing.schema_version = 0;
-        existing.consumers.clear();
+        existing.scopes.clear();
         existing.jobs.clear();
         existing.entrypoints.clear();
         existing.bindings.clear();
-        existing.producers.clear();
         let mut requested = existing.clone();
         requested.schema_version = GRANT_SCHEMA_VERSION;
         requested.entrypoints.insert("storefront".into());
         requested.bindings.insert("secrets".into());
-        requested.consumers.insert(GrantedEventConsumer {
-            event_type: "book_acquired".into(),
-            schema_versions: vec![1],
-            supports_suspend: false,
-            filter: None,
-        });
+        requested.scopes.insert(scope("library.downloads:read"));
         requested.jobs.insert("stream_copy".into());
         let effective = effective_grant(&existing, &requested);
         assert!(effective.entrypoints.is_empty());
-        assert!(effective.consumers.is_empty());
+        assert!(effective.scopes.is_empty());
         assert!(effective.jobs.is_empty());
         assert!(effective.bindings.is_empty());
         let pending = pending_structural(&existing, &requested);
         assert!(pending.entrypoints.contains("storefront"));
-        assert_eq!(pending.consumers.len(), 1);
+        assert_eq!(pending.scopes.len(), 1);
         assert!(pending.jobs.contains("stream_copy"));
         assert!(pending.bindings.contains("secrets"));
     }
@@ -7003,21 +7320,16 @@ domains = ["api.example.com"]
         existing.entrypoints = ["cli".into()].into_iter().collect();
         let mut requested = existing.clone();
         requested.entrypoints = ["cli".into(), "storefront".into()].into_iter().collect();
-        requested.consumers.insert(GrantedEventConsumer {
-            event_type: "book_acquired".into(),
-            schema_versions: vec![1],
-            supports_suspend: false,
-            filter: None,
-        });
+        requested.scopes.insert(scope("library.downloads:read"));
         let effective = effective_grant(&existing, &requested);
         assert_eq!(
             effective.entrypoints,
             ["cli".to_string()].into_iter().collect()
         );
-        assert!(effective.consumers.is_empty());
+        assert!(effective.scopes.is_empty());
         let pending = pending_structural(&existing, &requested);
         assert!(pending.entrypoints.contains("storefront"));
-        assert_eq!(pending.consumers.len(), 1);
+        assert_eq!(pending.scopes.len(), 1);
 
         let manifest = PluginManifest::parse(
             r#"

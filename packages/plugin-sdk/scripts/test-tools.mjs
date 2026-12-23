@@ -195,6 +195,26 @@ run(["fmt", "--check", path.join(fixtures, "fmt-full/plugin.toml")], false);
   console.log(`ok ${doc.cases.length} shared manifest cases`);
 }
 
+// `check` warns when an Administrator could not turn anything down.
+{
+  const { requiresEveryScope } = await import("../dist/tools/validate.js");
+  const row = (required) => ({ type: "demo", required });
+  for (const [events, warns] of [
+    [undefined, false],
+    [{ consumers: [row(true)] }, false],
+    [{ consumers: [row(true)], producers: [row(true)] }, true],
+    [{ consumers: [row(true)], producers: [row(false)] }, false],
+    [{ consumers: [{ ...row(true), identity: { required: true } }] }, true],
+    [{ consumers: [{ ...row(true), identity: {} }] }, false],
+  ]) {
+    if (requiresEveryScope({ events }) !== warns) {
+      console.error(`FAIL requiresEveryScope(${JSON.stringify(events)}) should be ${warns}`);
+      process.exit(1);
+    }
+  }
+  console.log("ok required scopes warning");
+}
+
 // Table settings: the TS checker refuses the declarations the Rust schema
 // validation refuses, with the same messages.
 {

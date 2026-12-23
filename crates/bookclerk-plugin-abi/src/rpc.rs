@@ -2254,6 +2254,12 @@ fn read_bindings(b: bindings::Reader<'_>, window: u32) -> capnp::Result<Bindings
     } else {
         crate::HostValues::new()
     };
+    let mut scopes = Vec::new();
+    if b.has_scopes() {
+        for scope in b.get_scopes()?.iter() {
+            scopes.push(scope?.to_str()?.to_string());
+        }
+    }
     let notify: Option<Box<dyn NotificationRaiser>> = if b.has_notify() {
         Some(Box::new(NotificationRaiserClient::new(b.get_notify()?)))
     } else {
@@ -2279,6 +2285,7 @@ fn read_bindings(b: bindings::Reader<'_>, window: u32) -> capnp::Result<Bindings
         network,
         host_env,
         host_files,
+        scopes,
         events,
         databases,
         cancel,
@@ -4913,6 +4920,14 @@ impl PluginClient {
             if !host_files.is_empty() {
                 let len = u32::try_from(host_files.len()).unwrap_or(0);
                 write_host_values(b.reborrow().init_host_files(len), &host_files);
+            }
+            if !bindings.values.scopes.is_empty() {
+                let count = u32::try_from(bindings.values.scopes.len())
+                    .map_err(|_| PluginError::invalid_params("too many consent scopes"))?;
+                let mut list = b.reborrow().init_scopes(count);
+                for (index, scope) in (0..count).zip(&bindings.values.scopes) {
+                    list.set(index, scope.as_str());
+                }
             }
             if let Some(events) = bindings.events {
                 b.set_events(capnp_rpc::new_client(EventPublisherServer {
@@ -12668,6 +12683,10 @@ mod tests {
                     )]
                     .into_iter()
                     .collect(),
+                    scopes: vec![
+                        "activity.progress:read".into(),
+                        "plugins.demo_pinged:write".into(),
+                    ],
                     purpose: crate::InvocationPurpose::Serve,
                 };
                 let err = match client

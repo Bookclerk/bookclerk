@@ -34,9 +34,10 @@ use bookclerk_control_plane::{
     LibraryLink, RemoteApprover, RemotePluginConsent,
 };
 use bookclerk_plugin_host::{
-    approve_remote_request, remote_row_changes, remote_row_consent_state, RemoteApprovalError,
-    RemoteNarrowing,
+    approve_remote_request, remote_row_changes, remote_row_consent_state, PluginGrant,
+    RemoteApprovalError, RemoteNarrowing, Scope,
 };
+use bookclerkd_core::consent_scopes::{consent_scopes, ConsentScopeView};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -62,6 +63,9 @@ pub fn consent_json(row: &RemotePluginConsent) -> RemoteConsentView {
         plugin_key: row.plugin_key.clone(),
         requested_version: row.requested_version.clone(),
         requested_grant: parse(Some(&row.requested_grant_json)),
+        requested_scopes: serde_json::from_str::<PluginGrant>(&row.requested_grant_json)
+            .map(|request| consent_scopes(&request))
+            .unwrap_or_default(),
         requested_artifact: RequestedArtifact {
             url: row.requested_artifact_url.clone(),
             archive_sha256: row.requested_artifact_sha256.clone(),
@@ -180,6 +184,8 @@ pub struct RemoteConsentView {
     /// The owner's approved grant for that version.
     #[schema(schema_with = grant_schema)]
     pub requested_grant: serde_json::Value,
+    /// What the request's consent scopes mean, one row per scope.
+    pub requested_scopes: Vec<ConsentScopeView>,
     /// The archive the owner deploys to this install.
     pub requested_artifact: RequestedArtifact,
     /// Digest of the request as a whole; an approval names it so a changed request is not approved by mistake.
@@ -223,8 +229,7 @@ fn grant_schema() -> utoipa::openapi::schema::Schema {
             "pluginKey": "bookclerk:source-libro",
             "pluginId": "libro",
             "entrypoints": ["storefront"],
-            "producers": [],
-            "consumers": [],
+            "scopes": ["library.downloads:read"],
             "jobs": [],
             "networkMode": "outbound",
             "domains": ["api.libro.fm", "cdn.libro.fm"],
@@ -360,6 +365,11 @@ pub struct ApproveBody {
     #[serde(default)]
     #[schema(example = json!(["*.libro.fm"]))]
     deny_own_user_agent_hosts: BTreeSet<String>,
+    /// Requested consent scopes to refuse. One the plugin cannot run
+    /// without is not accepted here; leave the plugin unapproved instead.
+    #[serde(default)]
+    #[schema(value_type = Vec<String>, example = json!(["activity.progress.identity:read"]))]
+    deny_scopes: BTreeSet<Scope>,
     /// Deny all network access.
     #[serde(default)]
     #[schema(example = false)]
@@ -398,6 +408,7 @@ pub async fn post_library_consent_approve(
             deny_domains: body.deny_domains,
             deny_bindings: body.deny_bindings,
             deny_own_user_agent_hosts: body.deny_own_user_agent_hosts,
+            deny_scopes: body.deny_scopes,
             deny_network: body.deny_network,
         },
         RemoteApprover::Operator(API_APPROVER),

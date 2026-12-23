@@ -32,9 +32,10 @@ use serde_json::Value;
 use tokio::io::AsyncRead;
 use tokio::sync::{mpsc, oneshot, Notify};
 
+use crate::consent::EventAccess;
 use crate::discover::DiscoveredPlugin;
 use crate::event_publisher::{
-    granted_event_subscriptions, manifest_event_subscriptions, EventOutbox, EventReaders,
+    granted_event_subscriptions, without_identity, EventOutbox, EventReaders,
 };
 use crate::host::statement_trace::StatementTrace;
 use crate::kv_binding::KvNamespaces;
@@ -1106,25 +1107,17 @@ impl PluginSession {
             .as_ref()
             .and_then(|dir| dir.path().map(std::path::Path::to_path_buf));
         let grant = spawned.grant.clone();
+        let approved_scopes: Vec<String> = grant.scopes.iter().map(ToString::to_string).collect();
         // `EVENTS` needs a host outbox plus a manifest producer or consumer
         // the operator grant covers: producers may publish, consumers may
         // read back what they subscribe to.
         let readers = EventReaders {
-            subscriptions: granted_event_subscriptions(
-                &manifest_event_subscriptions(&manifest),
-                &grant.consumers,
-            ),
+            subscriptions: granted_event_subscriptions(&manifest, &grant),
             retention_days: config.events.retention_days,
             settle_secs: bookclerk_library::EVENT_STREAM_SETTLE_SECS,
         };
         let events = services.event_outbox.clone().and_then(|store| {
-            EventOutbox::new(
-                store,
-                &id,
-                manifest.producer_types(),
-                &grant.producers,
-                readers,
-            )
+            EventOutbox::new(store, &id, manifest.producer_types(), &grant, readers)
         });
         // Queue producer bindings likewise need the outbox, a manifest row,
         // and the `queue:<BINDING>` grant token.
@@ -1312,6 +1305,7 @@ impl PluginSession {
                         origin,
                         webhooks,
                         network,
+                        scopes: approved_scopes,
                         ai,
                         host,
                     },
@@ -2061,7 +2055,7 @@ impl PluginSession {
     /// Returns a plugin error when the guest did not export
     /// `webhookHandler`, its handler failed, or its response breaks the
     /// contract's bounds, and without calling the guest when the operator's
-    /// grant lacks the `webhooks` token.
+    /// grant lacks the `webhooks` token or the one to answer this webhook.
     pub async fn respond_webhook(
         &self,
         request: bookclerk_plugin_abi::WebhookRequest,
@@ -2071,6 +2065,12 @@ impl PluginSession {
             return Err(PluginError::message(
                 "the operator's grant does not include `webhooks`",
             ));
+        }
+        if !self.grant.allows_webhook_respond(&request.name) {
+            return Err(PluginError::message(format!(
+                "the operator's grant does not let the plugin answer webhook `{}`",
+                request.name
+            )));
         }
         let admission = self
             .admission
@@ -2210,28 +2210,35 @@ impl PluginSession {
     /// Delivers one ordered event batch to the guest `eventConsumer` trigger
     /// (`EventConsumer.event`), aborted when `cancel` is set (fence loss).
     ///
+    /// Every event passes the approved scopes here, whoever queued it: one
+    /// they do not cover is refused, and one they cover without identity
+    /// loses who it is about ([`crate::event_publisher::without_identity`]).
+    ///
     /// Returns exactly one [`EventResult`] per input event.
     ///
     /// # Errors
     ///
-    /// Returns a plugin error when the guest did not export an event
-    /// consumer, the RPC fails, or the delivery is cancelled.
+    /// Returns a plugin error when no approved scope covers an event, the
+    /// guest did not export an event consumer, the RPC fails, or the delivery
+    /// is cancelled.
     pub async fn deliver_events(
         &self,
         batch: Vec<DomainEvent>,
         cancel: Arc<AtomicBool>,
     ) -> Result<Vec<EventResult>> {
-        for event in &batch {
-            if !self
-                .grant
-                .allows_event_consumer(&event.event_type, event.schema_version)
-            {
-                return Err(PluginError::message(format!(
-                    "plugin grant does not authorize event consumer `{}` schema {}",
-                    event.event_type, event.schema_version
-                )));
-            }
-        }
+        let batch = batch
+            .into_iter()
+            .map(
+                |event| match self.grant.event_access(&event.event_type, &event.source) {
+                    Some(EventAccess::WithIdentity) => Ok(event),
+                    Some(EventAccess::WithoutIdentity) => Ok(without_identity(event)),
+                    None => Err(PluginError::message(format!(
+                        "no approved scope lets the plugin receive `{}` events",
+                        event.event_type
+                    ))),
+                },
+            )
+            .collect::<Result<Vec<_>>>()?;
         self.call(|reply| Work::DeliverEvents {
             batch,
             cancel,
@@ -3805,6 +3812,8 @@ struct PrimaryState {
     /// `HOST_ENV` / `HOST_FILES` source, re-read on every open; `None`
     /// unless something is declared and approved.
     host: Option<crate::HostGrants>,
+    /// Consent scopes in effect, carried by every `open`.
+    scopes: Vec<String>,
 }
 
 /// Host-served bindings every `open` of one session receives: the `EVENTS`
@@ -3834,6 +3843,8 @@ struct BindingHooks {
     ai: Option<Arc<crate::ai_binding::GrantedAi>>,
     /// `HOST_ENV` / `HOST_FILES` source.
     host: Option<crate::HostGrants>,
+    /// Approved consent scopes, in name order.
+    scopes: Vec<String>,
 }
 
 impl PrimaryState {
@@ -3854,13 +3865,16 @@ impl PrimaryState {
             network: hooks.network,
             ai: hooks.ai,
             host: hooks.host,
+            scopes: hooks.scopes,
         }
     }
 
     /// Fills `values` with what every open carries whatever the caller built
-    /// it from: the session's network grant and freshly read host values.
+    /// it from: the session's network grant and consent scopes, and freshly
+    /// read host values.
     fn stamp(&self, values: &mut BindingValues) {
         values.network = self.network.clone();
+        values.scopes = self.scopes.clone();
         let (host_env, host_files) = self
             .host
             .as_ref()

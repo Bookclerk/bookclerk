@@ -26,13 +26,15 @@ use bookclerk_library::{
 };
 use bookclerk_plugin_host::{
     consent_request, consent_summary, cores_to_percent, effective_cpu_cores, format_cpu_cores,
-    grant_covers, host_cpu_cores_max, pending_structural, percent_to_cores, require_grant,
-    validate_approved_grant, DatabaseRegistry, GrantedEventConsumer, PluginGrant, PluginGrantStore,
-    PluginRuntimeKind, WorkerdLimits, KNOWN_HOST_BINDINGS, PLUGIN_JAIL_CPU_CORES_DEFAULT,
-    PLUGIN_JAIL_CPU_RATE_DEFAULT, PLUGIN_JAIL_EXTRA_PROCESSES_DEFAULT,
-    PLUGIN_JAIL_EXTRA_PROCESSES_MAX, PLUGIN_JAIL_MEMORY_MIB_DEFAULT, PLUGIN_JAIL_MEMORY_MIB_MAX,
-    PLUGIN_STATE_BUDGET_MIB_DEFAULT, PLUGIN_STATE_BUDGET_MIB_MAX,
+    grant_covers, host_cpu_cores_max, missing_required_scopes, pending_structural,
+    percent_to_cores, reasked_scopes, require_grant, validate_approved_grant, DatabaseRegistry,
+    PluginGrant, PluginGrantStore, PluginRuntimeKind, Scope, WorkerdLimits, KNOWN_HOST_BINDINGS,
+    PLUGIN_JAIL_CPU_CORES_DEFAULT, PLUGIN_JAIL_CPU_RATE_DEFAULT,
+    PLUGIN_JAIL_EXTRA_PROCESSES_DEFAULT, PLUGIN_JAIL_EXTRA_PROCESSES_MAX,
+    PLUGIN_JAIL_MEMORY_MIB_DEFAULT, PLUGIN_JAIL_MEMORY_MIB_MAX, PLUGIN_STATE_BUDGET_MIB_DEFAULT,
+    PLUGIN_STATE_BUDGET_MIB_MAX,
 };
+use bookclerkd_core::consent_scopes::{consent_scopes, ConsentScopeView};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
@@ -698,12 +700,14 @@ pub struct PluginGrantView {
     /// Exported entrypoints the operator approved (`storefront`, `cli`, …).
     #[schema(example = json!(["storefront"]))]
     entrypoints: Vec<String>,
-    /// Event types the operator approved the plugin to publish.
-    #[schema(example = json!(["book_acquired"]))]
-    producers: Vec<String>,
-    /// Approved event-consumer subscriptions.
-    #[schema(value_type = Vec<Object>, example = json!([{"eventType": "book_acquired", "schemaVersions": [1], "supportsSuspend": false}]))]
-    consumers: Vec<GrantedEventConsumer>,
+    /// Consent scopes: which events the plugin may receive and publish, and
+    /// whether it learns who they are about.
+    #[schema(example = json!(["activity.progress:read", "library.downloads:read"]))]
+    scopes: Vec<String>,
+    /// Scopes an Administrator reviewed and refused; they are not pending.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schema(example = json!(["activity.progress.identity:read"]))]
+    refused_scopes: Vec<String>,
     /// Approved job trigger types.
     #[schema(example = json!(["stream_copy"]))]
     jobs: Vec<String>,
@@ -850,8 +854,12 @@ impl PluginGrantView {
             plugin_key: grant.plugin_key.clone(),
             plugin_id: grant.plugin_id.clone(),
             entrypoints: grant.entrypoints.iter().cloned().collect(),
-            producers: grant.producers.iter().cloned().collect(),
-            consumers: grant.consumers.iter().cloned().collect(),
+            scopes: grant.scopes.iter().map(ToString::to_string).collect(),
+            refused_scopes: grant
+                .refused_scopes
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
             jobs: grant.jobs.iter().cloned().collect(),
             network_mode: grant.network_mode.clone(),
             domains: grant.domains.iter().cloned().collect(),
@@ -919,6 +927,8 @@ pub struct PluginConsentResponse {
     runtime: String,
     /// Manifest-derived grant the plugin is asking for.
     request: PluginGrantView,
+    /// What the request's consent scopes mean, one row per scope.
+    scopes: Vec<ConsentScopeView>,
     /// True when an existing on-disk grant already satisfies the request.
     #[schema(example = false)]
     covered: bool,
@@ -1095,6 +1105,12 @@ pub struct PluginConsentApproveRequest {
     /// a setting still names it; one left out stays pending, and one no
     /// setting names any more is withdrawn.
     pub setting_destinations: Vec<PluginSettingDestinationApproval>,
+    #[serde(default)]
+    /// Accept an approval that leaves out a scope the plugin cannot run
+    /// without: the plugin is turned off on every node. Without it such an
+    /// approval is refused with `required_scope`.
+    #[schema(example = false)]
+    pub turn_off: bool,
 }
 
 #[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
@@ -1121,12 +1137,18 @@ pub struct PluginGrantOverride {
     /// host's agent there instead.
     #[schema(example = json!(["*.libro.fm"]))]
     pub own_user_agent_hosts: Option<Vec<String>>,
+    /// The consent scopes to approve, each one the request lists; one left
+    /// out is refused and not asked again. When absent, every requested
+    /// scope is approved except those refused before.
+    #[schema(example = json!(["activity.progress:read", "library.downloads:read"]))]
+    #[schema(value_type = Option<Vec<String>>)]
+    pub scopes: Option<BTreeSet<Scope>>,
     /// Override approved bindings when set.
     ///
     /// Entries are host binding names (`config`, `secrets`, `plugin_kv`,
     /// `work_fs`, `oauth`) and the manifest tokens the consent request lists
     /// (`database:<NAME>`, `queue:<BINDING>`, `queue_consumer:<queue>`,
-    /// `cron:<schedule>`). A manifest token must match one in the request
+    /// `cron:<schedule>`, `webhook_respond:<name>`). A manifest token must match one in the request
     /// exactly; leaving one out narrows the grant.
     #[schema(example = json!(["config", "secrets", "queue:NOTIFY", "queue_consumer:jobs"]))]
     pub bindings: Option<Vec<String>>,
@@ -4154,6 +4176,9 @@ pub fn build_approved_grant(
     if let Some(hosts) = grant_override.own_user_agent_hosts {
         approved.own_user_agent_hosts = Some(vec_to_set(hosts));
     }
+    if let Some(scopes) = grant_override.scopes {
+        approved.scopes = scopes;
+    }
     if let Some(bindings) = grant_override.bindings {
         approved.bindings = vec_to_set(bindings);
     }
@@ -4289,6 +4314,7 @@ pub async fn get_plugin_consent(
         provenance: plugin.identity.provenance.to_string(),
         runtime,
         request: PluginGrantView::from_grant(&request),
+        scopes: consent_scopes(&request),
         covered,
         summary,
         existing: existing.as_ref().map(PluginGrantView::from_grant),
@@ -4481,6 +4507,11 @@ pub enum ConsentRefusal {
         /// last one leads back to the first.
         names: Vec<String>,
     },
+    /// The approval leaves out scopes the plugin cannot run without.
+    RequiredScopes {
+        /// Those scopes.
+        scopes: BTreeSet<Scope>,
+    },
 }
 
 impl From<StatusCode> for ConsentRefusal {
@@ -4506,6 +4537,23 @@ impl IntoResponse for ConsentRefusal {
                     Json(crate::http_error::ErrorJson::new(
                         status,
                         "bucket_cycle",
+                        message,
+                    )),
+                )
+                    .into_response()
+            }
+            Self::RequiredScopes { scopes } => {
+                let status = StatusCode::BAD_REQUEST;
+                let needed: Vec<String> = scopes.iter().map(Scope::sentence).collect();
+                let message = format!(
+                    "The plugin cannot run without this: {}. Allow it, or turn the plugin off.",
+                    needed.join("; "),
+                );
+                (
+                    status,
+                    Json(crate::http_error::ErrorJson::new(
+                        status,
+                        "required_scope",
                         message,
                     )),
                 )
@@ -4582,6 +4630,33 @@ async fn refuse_bucket_cycle(
     Err(ConsentRefusal::BucketCycle { names })
 }
 
+/// Stops every instance of the plugin `key` on every node.
+///
+/// # Errors
+///
+/// A 500 when the instances cannot be read or a deployment not changed. The
+/// stored grant already keeps the plugin from starting then.
+async fn turn_plugin_off(state: &AppState, key: &str) -> Result<(), StatusCode> {
+    let failed = |err: bookclerk_library::LibraryError| {
+        tracing::error!(error = %err, plugin_key = %key, "failed to turn a plugin off");
+        StatusCode::INTERNAL_SERVER_ERROR
+    };
+    let library = state.library_snapshot().await;
+    let instances = bookclerk_control_plane::list_plugin_instances_for_key(&library, key)
+        .await
+        .map_err(failed)?;
+    for instance in instances {
+        bookclerk_control_plane::undeploy_instance(
+            &library,
+            &crate::config_authority::operator_actor(),
+            &instance.id,
+        )
+        .await
+        .map_err(failed)?;
+    }
+    Ok(())
+}
+
 /// Persists an approved plugin grant after validating operator overrides.
 #[utoipa::path(
     post,
@@ -4590,7 +4665,7 @@ async fn refuse_bucket_cycle(
     request_body = PluginConsentApproveRequest,
     responses(
         (status = 200, description = "The grant was stored.", body = PluginConsentResponse),
-        (status = 400, description = "An override is not allowed.", body = crate::http_error::ErrorJson),
+        (status = 400, description = "An override is not allowed, or the approval leaves out a scope the plugin cannot run without (`required_scope`).", body = crate::http_error::ErrorJson, example = json!({"error": "required_scope", "message": "The plugin cannot run without this: Know when books are downloaded or uploaded. Allow it, or turn the plugin off.", "status": 400})),
         (status = 404, description = "No such plugin.", body = crate::http_error::ErrorJson),
         (status = 409, description = "The plugin id is ambiguous (`conflict`), or the bucket mappings form a loop of storage plugins (`bucket_cycle`).", body = crate::http_error::ErrorJson, examples(("conflict" = (summary = "Two installed plugins share the id", value = json!({"error": "conflict", "message": "Conflict", "status": 409}))), ("bucket_cycle" = (summary = "The bucket mappings would make storage plugins wait for each other", value = json!({"error": "bucket_cycle", "message": "These bucket mappings form a loop: Archive → Mirror → Archive. Each storage plugin in it would wait for the next one. Choose another destination for one of them.", "status": 409}))))),
         (status = 500, description = "The grant could not be stored.", body = crate::http_error::ErrorJson),
@@ -4618,12 +4693,21 @@ pub async fn post_plugin_consent(
         .grant
         .as_ref()
         .is_some_and(|grant| grant.bucket_targets.is_some());
-    let mut approved = build_approved_grant(&request, body.grant)?;
     let mut store = PluginGrantStore::load(&cfg.paths().files_dir).map_err(|err| {
         tracing::error!(error = %err, "failed to load plugin grants");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
     let existing = store.get_by_plugin_key(plugin.plugin_key().canonical());
+    let mut grant_override = body.grant.unwrap_or_default();
+    if grant_override.scopes.is_none() {
+        // A body that says nothing about scopes keeps the refusals.
+        grant_override.scopes = existing.map(|grant| reasked_scopes(grant, &request));
+    }
+    let mut approved = build_approved_grant(&request, Some(grant_override))?;
+    let missing = missing_required_scopes(&approved.scopes, &request);
+    if !missing.is_empty() && !body.turn_off {
+        return Err(ConsentRefusal::RequiredScopes { scopes: missing });
+    }
     if !targets_given {
         // A body without targets (the CLI, an older page) keeps the
         // stored ones for the paths it still approves. Each target is
@@ -4686,6 +4770,9 @@ pub async fn post_plugin_consent(
         tracing::error!(error = %err, "failed to save plugin grants");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
+    if !missing.is_empty() {
+        turn_plugin_off(&state, plugin.plugin_key().canonical()).await?;
+    }
     crate::event_worker::upsert_event_subscriber_catalog(&state).await;
     let brand = plugin_consent_brand(&state, plugin).await;
     let limits = plugin_consent_limits(plugin, cfg.plugins.jail.cpu_rate_percent);
@@ -4705,6 +4792,7 @@ pub async fn post_plugin_consent(
         provenance: plugin.identity.provenance.to_string(),
         runtime,
         request: PluginGrantView::from_grant(&request),
+        scopes: consent_scopes(&request),
         covered: pending.is_empty() && !any_setting_pending(&setting_destinations),
         summary,
         existing: Some(PluginGrantView::from_grant(&approved)),

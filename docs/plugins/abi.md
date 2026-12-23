@@ -273,8 +273,9 @@ The host `EventPublisher` writes straight into the library outbox
   under `[[events.producers]]` (`check` and load fail), and the host
   publisher refuses them even from an older grant.
 - **Producer grant.** Publishing needs the manifest to declare
-  `[[events.producers]]` *and* the operator grant to cover those types
-  (the consent request lists them). Publishing a type outside that
+  `[[events.producers]]` *and* the operator to have approved
+  [the scope](capabilities.md#scopes-what-a-plugin-learns-and-sends)
+  `plugins.<event>:write`. Publishing a type outside that
   intersection fails with `forbidden`. With no consented producer and no
   consented consumer (see [Reading past events](#reading-past-events-enveventsread)),
   `env` has no `EVENTS`.
@@ -288,6 +289,13 @@ The host `EventPublisher` writes straight into the library outbox
   publishes.
 - **Availability.** Outbox write failures surface as `unavailable`
   (retryable). The event is never half-written.
+
+- **Who it is about.** Put everything that names a person or an account
+  under a top-level `identity` key of the payload. The host removes that key
+  for a subscriber that isn't approved to learn who an event is about.
+- **Shared names.** Two plugins may publish the same event type. A
+  subscriber tells them apart by `source`, or names the ones it wants with
+  [`from`](manifest.md#events-events-a-plugin-receives-and-sends).
 
 **Transports.** Native guests receive `Bindings.events` as a Cap'n Proto
 capability. Under workerd:
@@ -303,6 +311,28 @@ capability. Under workerd:
    publisher.
 
 Author isolates never see `GRANTED` or the grant token.
+
+## Asking what was approved (`env.EVENTS.granted`)
+
+An operator can turn down an optional scope, so a plugin has to work
+without it. The events then just don't arrive. `granted` tells the plugin
+why, for a status message or to skip work that needs the answer:
+
+```ts
+if (!env.EVENTS?.granted("activity.progress.identity:read")) {
+  // Count finished books, without saying whose they are.
+}
+```
+
+- It takes a [scope](capabilities.md#scopes-what-a-plugin-learns-and-sends)
+  and returns a boolean at once, with no call to the host.
+- A scope that names a publisher (`plugins.<event>@<plugin key>:read`) is
+  granted by the same scope for any publisher.
+- `EVENTS` itself is missing when no event scope was approved, so check for
+  it first. The host decides what the plugin gets either way: `granted` only
+  reports it.
+- Python has `env.EVENTS.granted(scope)`. The Rust SDK has
+  `Bindings::granted(scope)`, which also works when `events` is `None`.
 
 ## Reading past events (`env.EVENTS.read`)
 
@@ -334,9 +364,14 @@ needs a producer.
   exactly as delivery matches them. `types` narrows the read to some of
   those types; an empty list means all of them, and a type outside the
   consent is `forbidden`. Queue messages are never returned.
+- **Who it is about.** A read leaves out the same fields as a delivery when
+  the operator didn't approve
+  [identity](#who-an-event-is-about).
 - **Account scope.** An invocation opened for an account reads only that
-  account's events. An invocation with no account reads every account, as
-  its deliveries do.
+  account's events. That says whose they are, so it reads only the
+  consumers whose identity is approved, and is `forbidden` when there are
+  none. An invocation with no account reads every account, as its
+  deliveries do.
 - **Where it starts.** Pass at most one of `after` (a cursor from an
   earlier page) and `since` (a `Date` or Unix milliseconds; `sinceUnixMs`
   is accepted as the same field). With neither,
@@ -1193,14 +1228,21 @@ Declare durable consumers in `plugin.toml`. Leave them out to receive
 type = "book_acquired"
 schema_versions = [1]
 supports_suspend = false
+reason = "Tells your player to look for the new book."   # shown on the consent screen
+# required = true              # the plugin can't run without it; needs a reason
+# identity = { reason = "…" }  # also ask who each event is about
 # resource_class = "network"   # default; the only accepted value today
-# filter = { accountId = "acct" }
+# filter = { source = "audible" }
 # max_retries = 5
 # message_retention_period = 86400   # seconds; 60..=1209600, default 1 day
 ```
 
 - Any `[[events.consumers]]` row needs an `event(batch)` handler on the
   default export.
+- `reason`, `required`, `identity` and `from` shape what the operator is
+  asked (see
+  [`[events]`](manifest.md#events-events-a-plugin-receives-and-sends)). An
+  operator may turn down an event that isn't required.
 - The optional `resource_class` (default `"network"`, currently the only
   accepted value) is copied onto `event_deliveries`. A typo or `cpu` is
   rejected when the manifest is checked, and skipped (fail closed) at
@@ -1212,6 +1254,28 @@ supports_suspend = false
   delivery may wait without being handed to the plugin before the host
   expires it (see [Retention](#retention-of-undelivered-events)).
 - Echo and Audiobookshelf may leave both out (defaults).
+
+### Who an event is about
+
+A delivery names the patron, the store account or the holder only when the
+row has `identity` *and* the operator approved it. Otherwise the plugin gets
+the event without:
+
+- the envelope's `accountId`, `correlationId` and `causationId`, which are
+  empty;
+- the payload keys in this table, which are gone rather than `null`;
+- the account id inside `reason` and `detail`, which reads `[account]`.
+
+| Events | Keys that need identity |
+| --- | --- |
+| `book_queued`, `book_download_started`, `book_acquired`, `book_acquire_failed`, `book_acquire_reset` | `accountId` |
+| `holding_added`, `holding_removed`, `holding_access_ended`, `holding_access_restored` | `holder`, `holdingId` |
+| `wishlist_added`, `wishlist_updated`, `wishlist_removed` | `identityId`, `userId` |
+| `follow_added`, `follow_updated`, `follow_removed` | `subjectKey` |
+| `progress_started`, `progress_updated`, `progress_finished`, `reading_status_changed`, `rating_saved`, `rating_removed`, `review_saved`, `review_removed` | `userId` |
+| `progress_synced` | `identityIds` |
+| An event of a plugin | `identity` |
+| `edition_linked`, `edition_updated`, `ingest_batch_finished` | None |
 
 ### How events are delivered
 

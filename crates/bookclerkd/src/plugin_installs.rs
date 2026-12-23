@@ -24,8 +24,8 @@ use bookclerk_plugin_catalog::{
     safe_join, BookclerkPackageManifest, Installer, PackageCoordinate, TrustPolicy,
 };
 use bookclerk_plugin_host::{
-    host_artifact, install_version, version_consent_request, InstallRequest, PluginError,
-    PluginGrant, TcpGrant, AUTHORIZED_PACKAGE_DIR,
+    approve_version_request, earlier_version_grant, host_artifact, install_version, InstallRequest,
+    PluginError, PluginGrant, TcpGrant, AUTHORIZED_PACKAGE_DIR,
 };
 use serde::{Deserialize, Serialize};
 
@@ -629,15 +629,33 @@ pub async fn delete_plugin_install(
     }))
 }
 
+/// Body for `POST /api/config/plugins/{key}/versions/{version}/approve`.
+#[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PluginVersionApproval {
+    /// Consent scopes to refuse, such as `activity.progress.identity:read`,
+    /// besides the ones refused in the plugin's earlier approval. Never one
+    /// the plugin cannot run without.
+    #[serde(default)]
+    #[schema(value_type = Vec<String>, example = json!(["activity.progress.identity:read"]))]
+    pub refuse_scopes: std::collections::BTreeSet<bookclerk_plugin_manifest::Scope>,
+    /// Forgets the scopes refused in the plugin's earlier approval, so that
+    /// only `refuse_scopes` is left out.
+    #[serde(default)]
+    #[schema(example = false)]
+    pub reset: bool,
+}
+
 /// `POST /api/config/plugins/{key}/versions/{version}/approve`: record the
 /// version's requested consent as approved for every node.
 #[utoipa::path(
     post,
     path = "/api/config/plugins/{key}/versions/{version}/approve",
+    request_body(content = Option<PluginVersionApproval>, description = "What to leave out; no body approves everything but the scopes refused before."),
     params(("key" = String, Path, description = "Plugin key."), ("version" = String, Path, description = "Semver version.")),
     responses(
         (status = 200, description = "The version's grant was approved.", body = PluginVersionApproved),
-        (status = 400, description = "The version's manifest does not parse.", body = ErrorMessage, example = json!({"error": "version plugin.toml: missing field `id`"})),
+        (status = 400, description = "The version's manifest does not parse, or a scope to refuse is not asked for or is one the plugin cannot run without.", body = ErrorMessage, example = json!({"error": "version plugin.toml: missing field `id`"})),
         (status = 404, description = "No such plugin or version.", body = ErrorMessage, example = json!({"error": "version source-libro 0.4.2"})),
         (status = 500, description = "The configuration could not be read or written.", body = ErrorMessage, example = json!({"error": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection"})),
     ),
@@ -645,13 +663,23 @@ pub async fn delete_plugin_install(
 pub async fn approve_plugin_version(
     State(state): State<Arc<AppState>>,
     Path((key, version)): Path<(String, String)>,
+    body: Option<Json<PluginVersionApproval>>,
 ) -> Result<Json<PluginVersionApproved>, Response> {
     let library = state.library_snapshot().await;
     let row = load_version(&library, &key, &version)
         .await
         .map_err(library_error)?
         .ok_or_else(|| error(StatusCode::NOT_FOUND, format!("version {key} {version}")))?;
-    let grant = version_consent_request(&row).map_err(|err| error(StatusCode::BAD_REQUEST, err))?;
+    let approval = body.map(|Json(body)| body).unwrap_or_default();
+    let earlier = if approval.reset {
+        None
+    } else {
+        earlier_version_grant(&library, &row)
+            .await
+            .map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, err))?
+    };
+    let grant = approve_version_request(&row, earlier.as_ref(), &approval.refuse_scopes)
+        .map_err(|err| error(StatusCode::BAD_REQUEST, err))?;
     let grant_json = serde_json::to_string(&grant)
         .map_err(|err| error(StatusCode::INTERNAL_SERVER_ERROR, err))?;
     let row = approve_version_grant(&library, &operator_actor(), &key, &version, &grant_json)

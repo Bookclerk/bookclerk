@@ -378,10 +378,10 @@ pub use quality_offers::{
     QualityOffersError, MAX_OFFER_BITRATE_KBPS, MAX_OFFER_CHANNELS, MAX_OFFER_SAMPLE_RATE_HZ,
 };
 pub use roles::{
-    hint_result, purchase_hint_results_one_by_one, AdapterDatabaseSession, AiModels, AiRunner,
-    BindingValues, Bindings, ByteRange, Cancellation, ContentSource, Database, Destination,
-    Entrypoints, EventConsumer, EventPublisher, GuestDatabase, Ingress, JobController, JobRunner,
-    KvNamespace, MediaDownloader, MetadataFiles, MetadataProvider, MetricsDataset,
+    hint_result, purchase_hint_results_one_by_one, scope_granted, AdapterDatabaseSession, AiModels,
+    AiRunner, BindingValues, Bindings, ByteRange, Cancellation, ContentSource, Database,
+    Destination, Entrypoints, EventConsumer, EventPublisher, GuestDatabase, Ingress, JobController,
+    JobRunner, KvNamespace, MediaDownloader, MetadataFiles, MetadataProvider, MetricsDataset,
     NamedBucketBinding, NamedKvBinding, NamedMetricsDatasetBinding, NamedQueueBinding, NeverCancel,
     NotificationRaiser, Notifier, ObservabilityDestination, Oidc, Origin, OriginReply, PluginCli,
     PluginWorker, ProgressSink, Provisioning, QueueConsumer, QueueProducer, ReadResult,
