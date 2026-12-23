@@ -2438,6 +2438,23 @@ class RunnerLayoutTests(unittest.TestCase):
                         for n in range(1, min(most, estimated) + 1)
                     ]
                     self.assertEqual(json.loads(out[key]), want)
+                    # Every planned leg's job accepts its part and runs that share.
+                    for leg in want:
+                        split = f"{leg['part']}/{leg['parts']}"
+                        env = {execute.OS_SUITE_ENV: "1", "CI_TEST_PART": split}
+                        if key == "os_archive_matrix":
+                            env[execute.TEST_ARCHIVE_ENV] = "run"
+                        with mock.patch.dict(os.environ, env):
+                            main = next(c.argv for k, c in planned_commands(art, "rust_test", CTX) if "nextest" in c.argv)
+                        self.assertEqual(f"count:{split}" in main, leg["parts"] > 1)
+        # A split no leg plans is refused: it would leave tests nobody runs.
+        for env in (
+            {execute.OS_SUITE_ENV: "1", "CI_TEST_PART": "1/2"},
+            {execute.OS_SUITE_ENV: "1", "CI_TEST_PART": "1/3", execute.TEST_ARCHIVE_ENV: "run"},
+            {"CI_TEST_PART": "1/2"},
+        ):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env), self.assertRaisesRegex(ExecError, "part"):
+                planned_commands(art, "rust_test", CTX)
         # A build-only main push only compiles, so it keeps one Windows leg.
         out = job_outputs(dict(art, linux_only=False, build_only=True))
         self.assertEqual([leg["parts"] for leg in json.loads(out["os_test_matrix"])], [1])

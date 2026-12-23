@@ -169,11 +169,10 @@ they leave out (#1228, #1229). The `test-os` job runs the whole
   in `scripts/ci_plan/execute.py`): three parts on `windows-latest`, split
   with `--partition` as the Linux [test parts](#test-runner-and-retries)
   are. Windows takes about twice Linux's time, so each part takes about
-  30 minutes. A Linux-only pull request run has no legs (a dependency bump's run has
-  them all). A selective
-  run takes as many parts as on Linux, up to these three; a build-only
-  `main` push has one, which only compiles and saves the job's own cache
-  (see [Caches](#caches)).
+  30 minutes. A Linux-only pull request run has no legs (a dependency
+  bump's run has them all). A selective run takes as many parts as on
+  Linux, up to these three. A build-only `main` push has one, which only
+  compiles and saves the job's own cache (see [Caches](#caches)).
 - **macOS compiles the suite once and shares it.** The standard
   `macos-latest` runner is a 3-core Apple M1 virtual machine with 7 GB of
   memory. Compiling every test binary fills its memory and swaps, and the
