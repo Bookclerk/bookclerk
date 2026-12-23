@@ -661,26 +661,25 @@ fn chapter_refs(moov: &[u8], trak: AtomSpan) -> Vec<u32> {
         .unwrap_or_default()
 }
 
-/// Whether the only chapter tracks of the M4B at `path` belong to streams
-/// other than the main one, which then has no list yet. False for a file
-/// with none.
+/// Whether the main stream of the M4B at `path` names a chapter track that
+/// holds titles. Another stream's own list (a dub on another timeline, which
+/// a remux keeps) does not count. The titles are not decoded.
 ///
 /// # Errors
 ///
 /// A file whose `moov` cannot be read.
-pub(crate) fn only_other_streams_have_chapters(path: &Path) -> Result<bool> {
+pub(crate) fn main_stream_has_chapters(path: &Path) -> Result<bool> {
     let (_, moov) = bookclerk_mp4::read_moov(path)?;
-    let streams = audio_streams(&moov);
     let tracks = tracks_of(&moov);
-    let main_named = streams
+    let main = tracks
         .iter()
-        .find(|stream| stream.chapters == Chapters::Main)
-        .and_then(|main| tracks.iter().find(|(id, ..)| *id == main.track_id))
-        .is_some_and(|(_, _, _, trak)| !chapter_refs(&moov, *trak).is_empty());
-    let own = streams
-        .iter()
-        .any(|stream| matches!(stream.chapters, Chapters::Own(_)));
-    Ok(own && !main_named)
+        .filter(|(_, _, handler, _)| handler == b"soun")
+        .find(|(_, enabled, ..)| *enabled)
+        .or_else(|| tracks.iter().find(|(_, _, handler, _)| handler == b"soun"));
+    let named = main.map_or_else(Vec::new, |(_, _, _, trak)| chapter_refs(&moov, *trak));
+    Ok(tracks.iter().any(|(id, _, handler, trak)| {
+        handler == b"text" && named.contains(id) && track_last_chunk(&moov, *trak).is_some()
+    }))
 }
 
 /// The highest chunk offset any track of `moov` names, or `None` when no
@@ -688,11 +687,16 @@ pub(crate) fn only_other_streams_have_chapters(path: &Path) -> Result<bool> {
 fn last_chunk_offset(moov: &[u8]) -> Option<u64> {
     tracks_of(moov)
         .into_iter()
-        .filter_map(|(_, _, _, trak)| {
-            let minf = child_of(moov, child_of(moov, trak, *b"mdia")?, *b"minf")?;
-            child_of(moov, minf, *b"stbl")
-        })
-        .flat_map(|stbl| iter_children(moov, stbl))
+        .filter_map(|(_, _, _, trak)| track_last_chunk(moov, trak))
+        .max()
+}
+
+/// The highest chunk offset `trak` names, or `None` when it has no chunk.
+fn track_last_chunk(moov: &[u8], trak: AtomSpan) -> Option<u64> {
+    let minf = child_of(moov, child_of(moov, trak, *b"mdia")?, *b"minf")?;
+    let stbl = child_of(moov, minf, *b"stbl")?;
+    iter_children(moov, stbl)
+        .into_iter()
         .filter_map(|table| {
             // Version, flags and entry count come before the offsets.
             let offsets = moov.get(table.offset + table.header + 8..table.offset + table.size)?;
@@ -1252,7 +1256,7 @@ mod tests {
                 (&[1], &[("Anfang", 300), ("Eins", 700)]),
             ],
         );
-        assert!(!only_other_streams_have_chapters(&book).unwrap());
+        assert!(main_stream_has_chapters(&book).unwrap());
         for titles in [["Opening", "One"], ["Prologue", "Two"]] {
             let list = [(titles[0].to_string(), 0), (titles[1].to_string(), 500)];
             write_audiobook_chapters(&book, &list).unwrap();
@@ -1308,6 +1312,60 @@ mod tests {
         assert_eq!(stream_titles(&book, 1), ["Anfang"]);
     }
 
+    /// Another stream's titles need not be readable for the book to be
+    /// tagged: a remux keeps them as they came.
+    #[test]
+    fn a_dubs_unreadable_titles_do_not_stop_the_tagging() {
+        let dir = tempfile::tempdir().unwrap();
+        let book = dir.path().join("book.m4b");
+        two_streams(&book, &[(&[1], &[("Anfang", 1000)])]);
+        let mut bytes = std::fs::read(&book).unwrap();
+        let at = bytes.windows(6).rposition(|w| w == b"Anfang").unwrap();
+        bytes[at + 1] = 0x92; // Mac Roman, not UTF-8.
+        std::fs::write(&book, &bytes).unwrap();
+        assert!(mp4ameta::Tag::read_from_path(&book).is_err());
+        crate::metadata::fixup_audiobook_sync(&tagging(book.clone(), book.clone(), "Opening"))
+            .unwrap();
+        assert_eq!(stream_titles(&book, 0), ["Opening"]);
+        let cfg = mp4ameta::ReadConfig {
+            read_chapter_track: false,
+            ..mp4ameta::ReadConfig::DEFAULT
+        };
+        let tag = mp4ameta::Tag::read_with_path(&book, &cfg).unwrap();
+        assert_eq!(tag.title(), Some("Test Book"));
+    }
+
+    /// A request to tag `input` into `output` as "Test Book", with one
+    /// chapter that replaces no list.
+    fn tagging(
+        input: std::path::PathBuf,
+        output: std::path::PathBuf,
+        chapter: &str,
+    ) -> FixupRequest {
+        FixupRequest {
+            input,
+            output,
+            title: "Test Book".into(),
+            author: None,
+            narrator: None,
+            cover: None,
+            chapters: vec![(chapter.into(), 0)],
+            replace_chapters: false,
+            subtitle: None,
+            publisher: None,
+            year: None,
+            genre: None,
+            series: None,
+            series_index: None,
+            asin: None,
+            isbn: None,
+            description: None,
+            language: None,
+            tool: None,
+            keep_album: false,
+        }
+    }
+
     /// A list only the dub has is not the main stream's, so tagging still
     /// writes the book's chapters without being told to replace any.
     #[tokio::test]
@@ -1316,7 +1374,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let book = dir.path().join("book.m4b");
         two_streams(&book, &[(&[1], &[("Anfang", 1000)])]);
-        assert!(only_other_streams_have_chapters(&book).unwrap());
+        assert!(!main_stream_has_chapters(&book).unwrap());
         let mut input = book;
         for (n, replace, title) in [
             (0, false, "Opening"),
@@ -1327,26 +1385,8 @@ mod tests {
             let output = dir.path().join(format!("fixed{n}.m4b"));
             let first = if n == 0 { "Opening" } else { "Changed" };
             fixup_audiobook(FixupRequest {
-                input,
-                output: output.clone(),
-                title: "Test Book".into(),
-                author: None,
-                narrator: None,
-                cover: None,
-                chapters: vec![(first.into(), 0)],
                 replace_chapters: replace,
-                subtitle: None,
-                publisher: None,
-                year: None,
-                genre: None,
-                series: None,
-                series_index: None,
-                asin: None,
-                isbn: None,
-                description: None,
-                language: None,
-                tool: None,
-                keep_album: false,
+                ..tagging(input, output.clone(), first)
             })
             .await
             .unwrap();

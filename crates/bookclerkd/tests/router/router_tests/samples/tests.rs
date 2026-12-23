@@ -82,7 +82,7 @@ struct World {
     /// The output destination's folder.
     out: tempfile::TempDir,
     /// The daemon's files folder; removed when the test ends.
-    _files: tempfile::TempDir,
+    files: tempfile::TempDir,
 }
 
 /// Builds the daemon and signs Riley in.
@@ -111,7 +111,7 @@ async fn world() -> World {
         riley: crate::auth::tests::portal_cookie_for(&store, "test", "riley-ext").await,
         store,
         out,
-        _files: files,
+        files,
     }
 }
 
@@ -468,7 +468,18 @@ async fn a_sample_is_cut_from_the_stream_a_player_plays() {
     let sample = || async {
         let (status, _, body) = send(&world, Method::GET, &uri, riley, None).await;
         assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
-        body.len()
+        // The bit rate follows the file's size, so bytes do not tell which
+        // stream a sample is of; its running time does.
+        let file = world.files.path().join("sample.mp3");
+        std::fs::write(&file, &body).unwrap();
+        let record = bookclerk_media::pool()
+            .read_tags(
+                u64::try_from(body.len()).unwrap(),
+                &bookclerk_media::FileRange::new(&file),
+            )
+            .await
+            .unwrap();
+        record.duration.expect("a running time").ms
     };
     let english = sample().await;
 
@@ -503,10 +514,19 @@ async fn a_sample_is_cut_from_the_stream_a_player_plays() {
         "{status} {}",
         String::from_utf8_lossy(&body)
     );
+
+    // Without a view (here its cache cannot be written) the whole file is
+    // sampled, from its first stream, and not kept as the Spanish sample.
+    let views = world.files.path().join("cache/stream-views");
+    std::fs::remove_dir_all(&views).unwrap();
+    std::fs::write(&views, b"in the way").unwrap();
+    let whole = sample().await;
+    assert!(whole < english * 2, "{whole} and {english} ms");
+    std::fs::remove_file(&views).unwrap();
     let spanish = sample().await;
     assert!(
         spanish > english * 2,
-        "the Spanish track runs three times as long: {spanish} and {english} bytes"
+        "the Spanish track runs three times as long: {spanish} and {english} ms"
     );
 }
 

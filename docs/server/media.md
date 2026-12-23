@@ -280,8 +280,9 @@ the cut, and a range is answered as soon as its bytes are encoded.
   language the listener's position is in, else the edition's own, else the
   default stream. The worker reads it through that stream's
   [single-stream view](#a-file-in-several-languages), and the sample starts by
-  that language's chapters. Each stream's sample is kept apart. A Matroska
-  or WebM file is always cut from its default track.
+  that language's chapters. Each stream's sample is kept apart. When the view
+  cannot be built, the whole file is sampled instead, from its first
+  stream. A Matroska or WebM file is always cut from its default track.
 - **A store's sample** is downloaded through the `media_download` plugin
   (at most 32 MiB) and streamed into the worker as it arrives: the worker
   reads a range once its bytes are in, so the cut starts with the
@@ -467,8 +468,10 @@ that list counts once toward the 4,096-chapter limit. A stream past the
 When an acquire packages one delivered file that is not an M4B (an M4A,
 MP3, FLAC, Ogg, Matroska or WebM file) into an M4B and the store lists no
 chapters, the M4B keeps the chapters embedded in that file. From a file of
-several audio streams, it keeps those of the stream that is packaged. An
-output split by chapter is cut at them, and the sidecars list them. A
+several audio streams, it keeps those of the stream that is packaged. The
+first chapter is made to start at 0, and a chapter that starts with another
+or past the end of the audio is dropped, because an output split by chapter
+is cut at these starts. The sidecars list them too. A
 file with no chapters gets one chapter named after it, and chapters from a
 metadata provider still replace either. Like every other tag, they are
 embedded only when `fixup_metadata` is on.

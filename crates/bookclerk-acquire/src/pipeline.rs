@@ -4261,7 +4261,7 @@ async fn store_plain_fetch(
             })
             .collect();
         let out = work_dir.join(format!("{}.m4b", status_key(req)));
-        let (outcome, packaged_chapters) = package_m4b_from_mp3(PackageM4bRequest {
+        let packaged = package_m4b_from_mp3(PackageM4bRequest {
             parts: plain.parts.iter().map(|p| p.path.clone()).collect(),
             output: out,
             chapter_titles: titles,
@@ -4273,20 +4273,26 @@ async fn store_plain_fetch(
         .await?;
         if chapters.is_empty() {
             if multi {
-                evidence.part_names = Some(packaged_chapters.clone());
+                evidence.part_names = Some(packaged.chapters.clone());
             }
-            chapters = packaged_chapters;
+            chapters = packaged.chapters;
             // One file's own chapters outlive its packaging, in place of the
             // single chapter named after the part. They are recorded as the
             // file's already.
             if let [part] = plain.parts.as_slice() {
-                if let Some(own) = crate::file_evidence::packaged_chapters_of(&part.path).await {
+                let own = crate::file_evidence::packaged_chapters_of(
+                    &part.path,
+                    packaged.track,
+                    probe_audio_duration_ms(&packaged.output),
+                )
+                .await;
+                if let Some(own) = own {
                     chapters = own;
                     replace_chapters = true;
                 }
             }
         }
-        outcome.output
+        packaged.output
     };
     evidence.runtime_ms = probe_audio_duration_ms(&acquired_path).or(evidence.runtime_ms);
 
