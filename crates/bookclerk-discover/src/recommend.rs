@@ -24,7 +24,7 @@ use crate::identity::{
     merge_recommendation, push_edition, push_shelf_category, recommendation_map_key,
     same_edition_identifiers, StoreEdition,
 };
-use crate::precompute::{from_a_follow, only_pool_listed};
+use crate::precompute::{follows_writer_or_series, from_a_follow, only_pool_listed};
 use crate::purchase::{
     purchase_hints_for, seed_purchase_hint, seed_source_is_trusted, PurchaseHint,
 };
@@ -917,7 +917,8 @@ pub(crate) async fn rank_candidates(
             push_shelf_category(&mut categories, "follows");
         }
         let off_taste = settled
-            && (off_taste(&c, &categories, share) || (childrens && !follows_writer_or_series(&c)));
+            && (off_taste(&c, &categories, share)
+                || (childrens && !follows_writer_or_series(&c.origin)));
         if c.starter_genre.is_some() {
             push_shelf_category(&mut categories, "starter_genre");
         }
@@ -2942,21 +2943,6 @@ fn off_taste(
     }
 }
 
-/// Whether the subject follows the series or an author of `c`, and not
-/// only somebody who reads it: a followed narrator reads children's books
-/// for readers who do not.
-fn follows_writer_or_series(c: &crate::candidates::StorefrontCandidate) -> bool {
-    use crate::shelves::names_include;
-    c.origin
-        .split("; ")
-        .filter_map(|part| part.strip_prefix(crate::precompute::FOLLOW_ORIGIN))
-        .map(str::trim)
-        .any(|name| {
-            names_include(c.authors.as_deref(), name)
-                || !names_include(c.narrators.as_deref(), name)
-        })
-}
-
 /// What names a candidate's work here: its work, or its store and product
 /// when the library placed it in none.
 fn listed_work(c: &crate::candidates::StorefrontCandidate) -> (&str, &str) {
@@ -3249,25 +3235,6 @@ mod tests {
         assert!((share(&|_| true).unwrap() - 0.2).abs() < 1e-9);
         assert_eq!(share(&|b| b.categories.as_deref() == Some(both)), Some(0.0));
         assert_eq!(share(&|b| b.categories.is_none()), None, "none known");
-    }
-
-    #[test]
-    fn a_followed_narrator_does_not_speak_for_a_childrens_book() {
-        let follows = |origin: &str| {
-            let mut c = crate::candidates::hit_to_candidate(
-                "audible",
-                bookclerk_source::CatalogHit::default(),
-            );
-            c.origin = origin.into();
-            c.authors = Some("C.S. Lewis".into());
-            c.narrators = Some("Kenneth Branagh, Self Reader".into());
-            follows_writer_or_series(&c)
-        };
-        assert!(follows("deals; you follow C. S. Lewis"));
-        assert!(follows("you follow The Chronicles of Narnia"));
-        assert!(!follows("you follow Kenneth Branagh"));
-        assert!(follows("you follow Kenneth Branagh; you follow C.S. Lewis"));
-        assert!(!follows("related to “You”"));
     }
 
     #[test]

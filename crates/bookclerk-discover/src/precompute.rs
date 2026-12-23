@@ -2832,10 +2832,35 @@ pub(crate) const FOLLOW_ORIGIN: &str = "you follow";
 /// Most works of followed series and people one fetch brings in.
 const MAX_FOLLOWED_WORKS: usize = 80;
 
+/// [`FOLLOW_ORIGIN`] of a followed narrator, whose name comes after it. The
+/// listing found may be another recording of the work, so its own narrators
+/// do not tell.
+const NARRATOR_FOLLOW_ORIGIN: &str = "you follow (narrator)";
+
+/// The origin part of a follow of `kind` named `name`.
+fn follow_origin(kind: bookclerk_library::FollowKind, name: &str) -> String {
+    use bookclerk_library::FollowKind;
+    let start = match kind {
+        FollowKind::Series | FollowKind::Author => FOLLOW_ORIGIN,
+        FollowKind::Narrator => NARRATOR_FOLLOW_ORIGIN,
+    };
+    format!("{start} {name}")
+}
+
+/// Whether a follow of a series or an author brought the candidate, and not
+/// only one of a narrator: a followed narrator reads children's books for
+/// readers who do not.
+pub(crate) fn follows_writer_or_series(origin: &str) -> bool {
+    origin
+        .split("; ")
+        .any(|part| part.starts_with(FOLLOW_ORIGIN) && !part.starts_with(NARRATOR_FOLLOW_ORIGIN))
+}
+
 /// A pool listing of a work by a series or person the subject follows.
 #[derive(Debug, Clone)]
 pub(crate) struct FollowedListing {
-    /// The candidate's origin: [`FOLLOW_ORIGIN`] and the followed name.
+    /// The candidate's origin: a [`follow_origin`] part for each follow that
+    /// names its work.
     origin: String,
     /// The listing.
     listing: bookclerk_library::CatalogListingRecord,
@@ -2855,11 +2880,13 @@ async fn followed_listings(
             let Some(followed) = library.followed_works(follow.kind, &follow.id).await? else {
                 continue;
             };
+            let part = follow_origin(follow.kind, &follow.name);
             for work in followed.work_ids {
-                if !origin_of.contains_key(&work) {
-                    origin_of.insert(work.clone(), format!("{FOLLOW_ORIGIN} {}", follow.name));
+                let known = origin_of.entry(work.clone()).or_insert_with(|| {
                     order.push(work);
-                }
+                    String::new()
+                });
+                join_follow_origin(known, &part);
             }
         }
         let held = library.held_works(&order).await?;
@@ -9804,6 +9831,92 @@ mod tests {
         assert_eq!(row.seed_title.as_deref(), Some("Dune"));
         assert_eq!(row.seed_categories.as_deref(), Some("Space Opera"));
         assert_eq!(row.starter_genre.as_deref(), Some("Fantasy"));
+    }
+
+    /// A work both its author's and its narrator's follow name keeps both, so
+    /// the narrator's never hides the author's.
+    #[tokio::test]
+    async fn a_followed_listing_names_every_follow_of_its_work() {
+        use bookclerk_library::{FollowChoice, FollowKind, PersonRole};
+        use bookclerk_resolve as resolve;
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
+            .await
+            .unwrap();
+        let draft = resolve::ListingDraft {
+            plugin_key: "rel".into(),
+            marketplace: Some("us".into()),
+            product_id: "P1".into(),
+            work_kind: Some(resolve::WorkKind::Book),
+            expression_kind: Some(resolve::ExpressionKind::Narration),
+            media_kind: Some(resolve::MediaKind::Audio),
+            title: "Book One".into(),
+            credits: vec![
+                ("Ann Author".into(), resolve::CreditRole::Author, None),
+                ("Ned Reader".into(), resolve::CreditRole::Narrator, None),
+            ],
+            ..resolve::ListingDraft::default()
+        };
+        library
+            .record_catalog_listing(&resolve::Listing::from_draft(&draft).unwrap())
+            .await
+            .unwrap();
+        let product = bookclerk_library::ListedProduct::new("rel", "us", "P1");
+        let pooled = library.pooled_products(&[product]).await.unwrap();
+        let listing = pooled.into_values().next().unwrap();
+        let listing = library
+            .catalog_listings(&[listing.id])
+            .await
+            .unwrap()
+            .remove(0);
+        let works = [listing.work_id.unwrap()];
+        let subject = DiscoverSubject::Operator;
+        for (kind, role, expected) in [
+            (
+                FollowKind::Narrator,
+                PersonRole::Narrator,
+                "you follow (narrator) Ned Reader",
+            ),
+            (
+                FollowKind::Author,
+                PersonRole::Author,
+                "you follow Ann Author; you follow (narrator) Ned Reader",
+            ),
+        ] {
+            let person = library.people_of_works(&works, role).await.unwrap();
+            let choice = FollowChoice {
+                kind,
+                id: &person[0].entity.id,
+                notify: Some(true),
+                wish_track: None,
+            };
+            library.set_follow(&subject, None, &choice).await.unwrap();
+            let followed = followed_listings(&library, &subject).await.unwrap();
+            let origins: Vec<&str> = followed.iter().map(|f| f.origin.as_str()).collect();
+            assert_eq!(origins, [expected]);
+            assert_eq!(
+                follows_writer_or_series(&followed[0].origin),
+                kind == FollowKind::Author
+            );
+        }
+    }
+
+    /// Only a followed series or author speaks for a children's book, whoever
+    /// reads the listing the follow brought.
+    #[test]
+    fn a_followed_narrator_does_not_speak_for_a_childrens_book() {
+        use bookclerk_library::FollowKind;
+        let narrator = follow_origin(FollowKind::Narrator, "Kenneth Branagh");
+        let author = follow_origin(FollowKind::Author, "C. S. Lewis");
+        assert!(from_a_follow(&narrator) && !follows_writer_or_series(&narrator));
+        assert!(!follows_writer_or_series(&format!("deals; {narrator}")));
+        assert!(follows_writer_or_series(&format!("{narrator}; {author}")));
+        assert!(follows_writer_or_series(&format!("deals; {author}")));
+        assert!(follows_writer_or_series(&follow_origin(
+            FollowKind::Series,
+            "The Chronicles of Narnia"
+        )));
+        assert!(!follows_writer_or_series("related to “You”"));
+        assert_eq!(without_follow_origin(&narrator), None);
     }
 
     /// A listing a deal and a follow both found keeps the follow in its

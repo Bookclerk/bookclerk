@@ -2195,7 +2195,8 @@ whose fit is not known yet is off taste only when the
 wrote or reads it. A **children's
 title** is off taste, with no fit at all, when children's books are less
 than a tenth of the taste's books by weight (`CHILDRENS_MIN_SHARE`) and the
-person does not follow its series or author (a followed narrator does not count): one or two children's books in
+person does not follow its series or author (a followed narrator does not
+count, whichever recording the follow brought): one or two children's books in
 a large library form a small interest that every children's book is close
 to. The rows about a series or an author the person has still show it, so a
 children's series they started stays on **Finish these series**.
