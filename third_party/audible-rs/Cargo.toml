@@ -59,15 +59,17 @@ regex = "1.12"
 url = "2.5"
 roxmltree = "0.21"  # read-only DASH MPD parsing (Widevine, AUD-56)
 
-# Crypto (digest-0.10 / cipher-0.4 lineup, compatible with rsa 0.9)
-rsa = { version = "0.9", features = ["sha2"] }
+# RSA with its digest-0.11 hashes (SHA-256 comes from `rsa::sha2`)
+rsa = { version = "0.10", features = ["pkcs1v15"] }
+sha1 = "0.11"
+
+# Crypto (digest-0.10 / cipher-0.4 lineup)
 sha2 = "0.10"
 argon2 = { version = "0.5", features = ["std"] }
 chacha20poly1305 = "0.10"
 pbkdf2 = "0.12"
 aes = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }
-sha1 = "0.10"
 cmac = "0.7"
 hmac = "0.12"
 

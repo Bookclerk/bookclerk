@@ -328,8 +328,10 @@ rating in half stars, the review, and the days they started and finished
 a book. Hardcover holds no books for the account, so Bookclerk finds each
 of the patron's own books on Hardcover by its Hardcover, ISBN and ASIN
 identifiers and remembers the Hardcover book it matched. A book Hardcover
-cannot match is left alone, and a book on the patron's Hardcover shelves
-that is not in the library does not come in. Connecting the account turns
+cannot match is left alone. The patron's *Want to read* shelf and
+[their wishlist](stores.md#want-to-read-books-on-the-wishlist) are kept the
+same, both ways; books on
+the other shelves that are not in the library do not come in. Connecting the account turns
 on its scan, which is what starts each sync; a scan of a Hardcover
 account lists no books. An account linked before shelf sync existed
 lacks the permission to read and change shelves: its sync fails as
@@ -419,6 +421,18 @@ Each call fetches at most 32 URLs, four at a time, each capped in size
 and time: 10 MiB and 15 seconds for an image, 32 MiB and 60 seconds for
 an audio sample. Its health check makes no request.
 
+### Where a title's cover comes from
+
+A scan stores the cover address the store lists for each title, so a new
+library shows covers before any book is downloaded. Audible, Libro.fm,
+Chirp and GraphicAudio's web library list one. GraphicAudio's device
+sign-in lists none, so those titles wait for a catalog match, metadata or a
+download. A library scanned before scans carried covers gets them on the
+next full scan of each account.
+
+Showing any store cover needs a deployed media downloader. Without one, a
+cover request answers `503` and the page keeps its placeholder.
+
 ### How covers are served
 
 Library titles, Discover, catalog search, title details, the wishlist and
@@ -441,8 +455,8 @@ The first request for a cover:
 
 Later requests are served from that cache, with a one-year `immutable`
 cache header and an `ETag`, so a browser that checks anyway gets
-`304 Not Modified`. Search results and Discover warm their first 24 covers in
-the background, so thumbnails are usually ready before the browser asks.
+`304 Not Modified`. Search results, Discover and each page of the library list
+warm their first 24 covers in the background, so thumbnails are usually ready before the browser asks.
 Discover starts as soon as a feed is stored, before any page asks for it,
 so a first page load doesn't wait on every cover's download and re-encode
 at once.
@@ -457,6 +471,13 @@ browser's cache. On the hosted demo this happens while the visitor is on
 Discover. Library rows show this cached thumbnail first and fall back to
 the full-size cover saved beside an acquired file only when the thumbnail
 can't load.
+
+The library list asks for a cover only when its row is on screen or within
+one screen above or below it, and loads its next rows at the same distance.
+A cover still loading when its row moves further away is cancelled, so
+scrolling fast through a long library loads the covers where you stop. A
+cover that failed is asked for again when its row comes back near the
+screen.
 
 Each cover a request downloads logs a DEBUG line, `cover fetched and
 processed`, with `wait_ms` (waiting for another request's download of the

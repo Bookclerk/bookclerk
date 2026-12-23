@@ -70,14 +70,28 @@ wrappers are optional.
 | ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Web UI (`bookclerkd` + `ui/`)                                                            | Supported                                                                                                                                                      |
 | In-process tray (`bookclerkd` through the `bookclerk-tray` library → the system browser) | Supported on Linux (`ksni`), Windows and macOS (`tray-icon` without GTK features); skipped on headless hosts                                                   |
-| Desktop window (`bookclerk-desktop`, Tauri 2)                                            | Early: runs the web app in its own window with no listener (below). Unsigned packages for Linux, Windows and macOS ([Packages](#packages)); no tray or uploads |
+| Desktop window (`bookclerk-desktop`, Tauri 2)                                            | Early: runs the web app in its own window, and serves `daemon.listen` as a branch (below). Unsigned packages for Linux, Windows and macOS ([Packages](#packages)); no tray or uploads |
 
 ### The desktop window
 
 `bookclerk-desktop` runs the whole host in its own process and shows the
-web app in a Tauri window. It binds **no socket**: not `daemon.listen` and
-not the node API's TLS listener, so nothing else on the machine or the
-network can reach this host's web API.
+web app in a Tauri window. The window itself never uses a port.
+
+- **While the computer is a branch** (a library of its own, or joined to
+  another), the app also serves `daemon.listen`, and the node API's TLS
+  listener when its mode has one, as `bookclerkd` does. That is loopback only
+  by default. `bookclerkd::embedded`'s `branch_server` starts it at launch,
+  after the first Owner is created or when a library link changes.
+- **Before setup and as a clerk** it binds no socket, so nothing else on the
+  machine or the network can reach this host's web API.
+- A request on the port is an ordinary browser's: it gets none of the
+  window's credentials below. Code that treats the window differently asks
+  `bookclerkd_core::embedded::in_window()`, which is true only inside a
+  request the window made.
+- When no address is free, that is logged and they are tried again. An address beyond this
+  computer with operator auth off is refused. The window works either way.
+
+See the [install setup ADR](../../adr/install-setup.md). In the window:
 
 - The window loads the web app from the `bookclerk` custom scheme
   (`bookclerk://localhost/`; `http://bookclerk.localhost/` on Windows, where
@@ -192,6 +206,8 @@ patron, never the operator by default:
 - **Elevation and impersonation** work as on the web: an Owner elevates
   with their password, and impersonates from the elevated session. Neither
   changes the kept session.
+- **When the elevation runs out** while impersonating, the window goes back
+  to the patron's own session.
 - **Signing out** ends the kept session and deletes it, also while
   impersonating.
 
@@ -201,12 +217,13 @@ sign in to it with library cards.
 
 Not there yet: the tray, uploads (when
 they come, through the native file picker), opening external links in the
-system browser, passkeys and sign-in providers (WebAuthn needs a real
-origin, and a provider's sign-in leaves the app), and signed packages. Joining or signing in to a library whose node API uses
+system browser, passkeys and sign-in providers in the window (WebAuthn needs
+a real origin, and a provider's sign-in leaves the app), and signed packages.
+Joining or signing in to a library whose node API uses
 a self-signed certificate does not work from the window yet: the webview does
 not trust that certificate for the sign-in pages. Links the host writes for other
-people, such as invite links, still name `integrations.public_origin` or the
-`daemon.listen` address, which the window does not serve. Joining a library
+people, such as invite links, name `integrations.public_origin` or the
+`daemon.listen` address, which only this computer reaches by default. Joining a library
 as a shared branch finishes the next time the app starts, where `bookclerkd` restarts
 itself.
 
@@ -291,30 +308,24 @@ release builds all three platforms and attaches the packages. Nothing is signed 
 
 ### Advisories the desktop window brings in
 
-On Linux, Tauri 2 (tao, wry, webkit2gtk and muda) is built on gtk-rs 0.18,
-which adds two OSV findings to the root `Cargo.lock`. Both are ignored in
-[`osv-scanner.toml`](../../../osv-scanner.toml) with their reasons, until
-2026-12-23 like the other entries:
+On Linux, Tauri 2 (tao, wry, webkit2gtk and muda) is built on gtk-rs 0.19,
+which has no open advisories. The window has no exceptions of its own in
+[`osv-scanner.toml`](../../../osv-scanner.toml).
 
-- `RUSTSEC-2024-0429` (alias `GHSA-wrw7-89jp-8q8g`): unsound iterators on
-  `glib::VariantStrIter`. Nothing in the graph calls
-  `Variant::array_iter_str()`, the only way to get one.
-- `RUSTSEC-2024-0370`: `proc-macro-error` is unmaintained. It is a build-time
-  dependency of `glib-macros` 0.18 and is not linked into any binary.
+It shares three with the tray and the keyring: `zvariant`, `zbus_names` and
+`zvariant_derive` (`RUSTSEC-2026-0370` to `RUSTSEC-2026-0372`) are
+unmaintained since they were folded into zbus 6. The window reaches them
+through `souvlaki` and `notify-rust`, which stay on zbus 5 with the rest
+([#382](https://github.com/Bookclerk/bookclerk/issues/382)).
 
-The gtk-rs 0.18 "unmaintained" advisories that used to block this window
-were withdrawn on 2026-08-14. Take both entries out once tao, wry,
-webkit2gtk and muda move to gtk 0.19, or the window moves to Tauri's GTK4 /
-WebKitGTK 6 backend
+Tauri's GTK4 / WebKitGTK 6 backend is still the preferred target
 ([tauri#12563](https://github.com/tauri-apps/tauri/issues/12563),
-[tauri#14684](https://github.com/tauri-apps/tauri/pull/14684)), which is the
-preferred target.
+[tauri#14684](https://github.com/tauri-apps/tauri/pull/14684)).
 
 > [!NOTE]
-> This reverses the earlier rule of no advisory ignores for the window. That
-> exception covers only these two findings. The desktop window stays in the
-> root lockfile, and OSV path excludes are still not allowed: a lockfile kept
-> out of OSV hides its findings rather than explaining them.
+> The desktop window stays in the root lockfile, and OSV path excludes are not
+> allowed: a lockfile kept out of OSV hides its findings rather than
+> explaining them.
 
 ## The tray
 

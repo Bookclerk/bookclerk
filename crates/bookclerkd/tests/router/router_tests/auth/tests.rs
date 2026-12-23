@@ -1767,6 +1767,49 @@ async fn ending_impersonation_gives_an_elevated_owner_their_session_back() {
         .unwrap();
     assert_eq!(started.status(), StatusCode::OK);
     let member_portal = set_cookie(&started);
+    // The member's session ends with the elevation, not after the usual
+    // session lifetime.
+    let max_age: u64 = started.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .rsplit_once("Max-Age=")
+        .unwrap()
+        .1
+        .parse()
+        .unwrap();
+    let elevation = crate::auth::ELEVATION_TTL.as_secs();
+    assert!((1..=elevation).contains(&max_age), "{max_age}");
+    let raw = member_portal.split_once('=').unwrap().1;
+    let member_identity = library
+        .get_portal_session_identity(&bookclerk_library::hash_token(raw))
+        .await
+        .unwrap()
+        .expect("the member's session");
+    let rows = library
+        .list_portal_session_records_for_identity(member_identity.id)
+        .await
+        .unwrap();
+    let limit = Utc::now() + chrono::Duration::seconds(i64::try_from(elevation).unwrap());
+    let soonest = rows
+        .iter()
+        .map(|row| chrono::DateTime::parse_from_rfc3339(&row.expires_at).unwrap())
+        .min()
+        .expect("the member's session");
+    assert!(soonest <= limit, "{soonest}");
+    let acting = app
+        .clone()
+        .oneshot(send(
+            "GET",
+            "/api/auth/me",
+            format!("{op_cookie}; {member_portal}"),
+            String::new(),
+        ))
+        .await
+        .unwrap();
+    let acting: serde_json::Value =
+        serde_json::from_slice(&acting.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let left = acting["impersonating"]["expires_in_secs"].as_u64().unwrap();
+    assert!((1..=elevation).contains(&left), "{acting}");
     // The cookie it replaced no longer signs anyone in.
     let replaced = app
         .clone()
@@ -2134,8 +2177,7 @@ async fn bootstrap_once_then_conflict() {
             tray: RwLock::new(None),
             tray_handoff: Mutex::new(None),
             deployment_runtime: std::sync::OnceLock::new(),
-            node_api_tls_bound: std::sync::OnceLock::new(),
-            in_window: std::sync::OnceLock::new(),
+            node_api_tls_bound: std::sync::Mutex::default(),
             catalog_lease: Default::default(),
             library_swaps: tokio::sync::watch::Sender::new(0),
             covers: Arc::new(crate::covers::CoverService::detached()),

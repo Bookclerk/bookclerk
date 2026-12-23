@@ -1390,6 +1390,7 @@ methods on [`ContentSource`](../../packages/plugin-sdk/src/plugin.ts) and
 | `readFeed` | `{ feedId, region, cursor, limit }` → `FeedPage`: one page of a feed in rank order. The host calls it only on a store that declares `catalog.feeds` |
 | `readPersonalState` | `{ accountId, credential, productIds, syncToken, cursor, fields }` → `{ entries, nextCursor, syncToken, refreshedCredentials? }`: the account holder's own listening position, finished flag, ratings, review, reading status and reading dates per title (see [Personal state](#personal-state)). The host calls it only on a store that declares `catalog.personalReads` |
 | `writePersonalState` | `{ accountId, credential, changes }` → `{ outcomes, refreshedCredentials? }`: save the account holder's changes on the store, one outcome per change. The host calls it only for fields the store declares in `catalog.personalWrites` |
+| `listWantedTitles` | `{ accountId, credential, cursor }` → `{ titles, nextCursor, refreshedCredentials? }`: one page of the titles the account holder wants to read, which the host keeps in step with that patron's wishlist (see [Wanted titles](#wanted-titles)). The host calls it only on a store that declares `catalog.wantedTitles` |
 | `refreshCredentials` | `{ accountId, credentials, sourceConfig, refreshWithinMs }` → `{ refreshedCredentials?, validUntilUnixMs? }`: renew the sign-in now when its access token expires within `refreshWithinMs` (`0` only an expired one; the largest value always), and say when the token now held expires. The install that keeps a single-keeper account calls it ahead of expiry (see [Refreshed credentials](#refreshed-credentials)). It must not license or download. The default in every SDK fails with `unsupported`; fail with `unauthorized` when the store refuses the sign-in |
 
 #### Browser sign-in
@@ -1424,7 +1425,8 @@ demo).
 4. The host calls `loginComplete({ sessionId })` at once; the guest
    resolves it when the browser flow has given it what it needs (an
    authorization code, say) and returns the account and credentials to
-   seal. The path stops answering a minute after the login's time limit.
+   seal. The host links the account and, unless `scanEnabled` is `false`,
+   queues a [scan of it](../server/stores.md#the-first-scan). The path stops answering a minute after the login's time limit.
 
 Calls run concurrently: `loginRequest` arrives while `loginComplete` is
 still waiting. The default in every SDK fails `loginRequest` with
@@ -1960,6 +1962,54 @@ its own. It syncs after each scan of the account and shortly after the
 patron edits or listens to a book (see
 [Store sync](../server/stores.md#store-sync)).
 
+#### Wanted titles
+
+A store that keeps a want-to-read list for the account holder sets
+`catalog.wantedTitles` and answers `listWantedTitles`. After each sync of
+the whole account the host reads the list and brings the linked patron's
+wishlist in step with it: new titles the library does not hold are wished
+for, and a wish whose title left the list is cancelled (see
+[Want-to-read books on the wishlist](../server/stores.md#want-to-read-books-on-the-wishlist)).
+The patron's own wishes go the other way when the store also has
+`personalMatch = "identifiers"` and `readingStatus` in both `personalReads`
+and `personalWrites`: the host reads each title's status and writes
+`wantToRead`, or `none` to take one off the list. Report
+`readingStatusChangedAtUnixMs`, which decides when both sides changed.
+Reading the list works without any `personalReads` or `personalWrites` field, under the
+same rules: one linked patron, and the account's sync switched on.
+
+`listWantedTitles` takes `{ accountId, credential, cursor }` (an empty
+`cursor` asks for the first page) and returns `{ titles, nextCursor }`.
+Each `WantedTitle` has:
+
+- `storeRef`: the store's own id for the title, the same on every read.
+  The host remembers which wish it stands for. It must be the `storeRef`
+  that `readPersonalState` answers for the same title.
+- `title`, `authors` (names, first author first) and an optional `https`
+  `coverUrl`.
+- `identifiers`: those of the work and of its audiobook editions, best
+  first. A wish names the first ISBN and the first ASIN.
+- `otherIdentifiers`: those of its print and ebook editions, which the
+  host uses only to find the title in the library.
+
+All pages together are the whole list: a title on no page reads as no
+longer wanted. So fail the call when part of the list could not be read,
+rather than leave titles out. Only a title your store itself no longer
+describes may be missing: before the host cancels a wish it asks a store
+that answers `readingStatus` which shelf the title is on, and takes any
+other store at its list's word. The host follows at most 200 pages.
+
+The host refuses a whole page that has more than 50 titles or repeats a
+`storeRef`, or has a `storeRef` that is blank, over 256 bytes or holds a
+control character, a `title` that is blank, over 2,048 bytes or holds a
+control character, more than 16 authors or a name that is blank, over 256
+bytes or holds a control character, more than 16 identifiers in either
+list or an invalid one, a `coverUrl` that is not an `https` address within 2,048
+bytes that names its host (no IP address) and no user, a `nextCursor` over
+512 bytes or equal to the cursor it sent, or refreshed credentials over their cap. The time limit and error codes
+are those of [Personal state](#personal-state), and the SDK defaults fail
+with `unsupported`.
+
 #### Declaring media
 
 Storefronts and metadata providers must declare the media they work with,
@@ -2021,6 +2071,7 @@ records. Both describe a title in structured fields, following the
 | `description` | The store's synopsis of the title (its publisher summary), as the store gives it; it may hold simple HTML. On a `ScanBook` the host keeps it on the store listing and fills the work's description with it when the work has none, so owned books are described before any metadata provider runs. `CatalogHit` carries the same text in its own `description` field |
 | `entitlement` | `ScanBook` only: on what terms the account holds the title. `unspecified` (the default, recorded as a purchase), `purchase`, `membership` (included with a store membership while it lasts, such as Audible Plus), `loan` or `free` |
 | `access` | `ScanBook` only: whether the account can download or play the title now. `unspecified` (the default, treated as available), `available` or `ended`. Report `ended` for a title the store keeps in the account's library but no longer lets it play, such as a membership title that left the catalog: the host keeps the holding, so the book stays in the library and its taste, but never queues a download of it and shows no Acquire button for it |
+| `coverUrl` | The absolute `https` URL of the store's cover image, about 500 pixels wide when the store offers sizes. The host keeps it, downloads the image through a media downloader only when a page is about to show it, and serves it from its own origin (see [How covers are served](../server/integrations.md#how-covers-are-served)). On a `ScanBook` it is what gives a scanned title its cover before anything is downloaded; send the same URL on every scan while the cover is the same, since a changed one is stored again. The host ignores a URL that is not absolute `https` |
 | `sampleUrl` | `CatalogHit` only: the absolute `https` URL of the store's public audio sample of this edition, when it publishes one. The host downloads it through a media downloader (`media = audio`) and cuts it into a book sample; a client never sees the URL (see [Book samples](../adr/book-samples.md)) |
 
 Every record names all three kinds. Each kind enum starts with
