@@ -1593,11 +1593,14 @@ function signedIn(viewer: "owner" | "operator"): Routes {
     }),
     "GET /api/discover/shelves/for-you": () => ({
       json: {
-        id: "for-you",
-        title: "Picked for you",
-        subtitle: "From what you finished lately",
-        items: SUGGESTIONS.map(suggestion),
-        total: SUGGESTIONS.length,
+        shelf: {
+          id: "for-you",
+          title: "Picked for you",
+          subtitle: "From what you finished lately",
+          items: SUGGESTIONS.map(suggestion),
+          total: SUGGESTIONS.length,
+        },
+        state: "ready",
         computed_at: ago(30),
       },
     }),

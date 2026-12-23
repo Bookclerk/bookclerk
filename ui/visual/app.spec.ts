@@ -400,10 +400,7 @@ const PAGES: AppPage[] = [
     viewer: "owner",
     path: "/discover",
     prepare: async (page) => {
-      await page
-        .getByRole("button", { name: /^Middlemarch/ })
-        .first()
-        .click();
+      await page.getByRole("button", { name: "Open book" }).click();
       await expect(page.getByRole("dialog")).toBeVisible();
     },
   },

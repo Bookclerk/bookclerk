@@ -81112,6 +81112,17 @@
                 "type": "null"
               }
             ]
+          },
+          "discover_layout": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DiscoverLayout",
+                "description": "Replacement Discover layout when set."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -84814,7 +84825,8 @@
           "theme",
           "taste_chart",
           "library_layout",
-          "store_search_layout"
+          "store_search_layout",
+          "discover_layout"
         ],
         "properties": {
           "default_view": {
@@ -84877,6 +84889,10 @@
           "store_search_layout": {
             "$ref": "#/components/schemas/StoreSearchLayout",
             "description": "How store search shows its results."
+          },
+          "discover_layout": {
+            "$ref": "#/components/schemas/DiscoverLayout",
+            "description": "How Discover shows its shelves."
           }
         }
       },
@@ -89953,6 +89969,14 @@
             ]
           }
         }
+      },
+      "DiscoverLayout": {
+        "type": "string",
+        "description": "How a person's Discover page shows its shelves.",
+        "enum": [
+          "spotlight",
+          "shelves"
+        ]
       },
       "StoreSearchLayout": {
         "type": "string",
