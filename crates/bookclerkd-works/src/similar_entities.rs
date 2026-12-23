@@ -103,6 +103,7 @@ pub(crate) struct SimilarCoverJson {
     title: String,
     /// Path of its cover on this server; absent when there is none.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGcifQ")]
     cover_path: Option<String>,
 }
 
@@ -120,6 +121,7 @@ pub(crate) struct SimilarEntityJson {
     /// Path of a person's picture on this server; absent for a series and
     /// when no store has one.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGcifQ")]
     image_path: Option<String>,
     /// Its books the caller may see, in the library and at the stores.
     #[schema(example = 6)]

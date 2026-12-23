@@ -89890,7 +89890,8 @@
               "string",
               "null"
             ],
-            "description": "Path of its cover on this server; absent when there is none."
+            "description": "Path of its cover on this server; absent when there is none.",
+            "example": "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGcifQ"
           }
         }
       },
@@ -89961,7 +89962,8 @@
               "string",
               "null"
             ],
-            "description": "Path of a person's picture on this server; absent for a series and\nwhen no store has one."
+            "description": "Path of a person's picture on this server; absent for a series and\nwhen no store has one.",
+            "example": "/api/covers/eyJ1IjoiaHR0cHM6Ly9pbWFnZXMuZXhhbXBsZS5jb20vYy5qcGcifQ"
           },
           "books": {
             "type": "integer",
