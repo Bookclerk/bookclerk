@@ -1803,6 +1803,9 @@ up another one's refresh.
 2. Set `validUntilUnixMs` to the expiry of the token now held when the
    store says it, so the host knows when to ask again. Without it the host
    asks again after 15 minutes.
+3. Answer within two minutes: a longer call fails with
+   `deadline_exceeded`. It can arrive while another call, such as a scan
+   page or a download, is still running.
 
 A plugin that leaves the default (`unsupported`) is not asked again. It
 may still renew the sign-in inside a call and hand it back as above, but

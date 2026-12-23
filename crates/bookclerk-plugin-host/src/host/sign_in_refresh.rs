@@ -39,14 +39,20 @@ const RETRY: Duration = Duration::from_secs(60);
 
 /// How long a node holds an account's lease without renewing it, so a node
 /// that dies during a refresh frees it soon after.
-const LEASE_TTL: Duration = Duration::from_secs(5 * 60);
+const LEASE_TTL: Duration = Duration::from_secs(90);
 
-/// How often a held lease is renewed: a refresh may wait behind a long
-/// download on the guest's session.
-const LEASE_RENEW: Duration = Duration::from_secs(60);
+/// How often a held lease is renewed.
+const LEASE_RENEW: Duration = Duration::from_secs(30);
 
-/// Longest [`RefreshLease::take`] waits for another node's refresh.
-const LEASE_WAIT: Duration = Duration::from_secs(30);
+/// Longest a guest may take to answer `refreshCredentials`: a store that
+/// never answers must not hold the account's lease for good.
+pub(crate) const REFRESH_TIMEOUT: Duration = Duration::from_secs(2 * 60);
+
+/// Longest [`RefreshLease::take`] waits for another node's refresh: past
+/// [`REFRESH_TIMEOUT`], after which a live node gives the lease back, and
+/// [`LEASE_TTL`], after which a dead one loses it. So a caller seldom has to
+/// go on with a sign-in another node is still renewing.
+const LEASE_WAIT: Duration = Duration::from_secs(150);
 
 /// Pause between two attempts to take a lease another node holds.
 const LEASE_POLL: Duration = Duration::from_millis(500);
@@ -118,7 +124,7 @@ impl RefreshLease {
     }
 
     /// Takes the account's lease, waiting for this process's other refresh
-    /// of it to end, and up to half a minute for another node's.
+    /// of it to end, and up to two and a half minutes for another node's.
     ///
     /// # Arguments
     ///
@@ -298,7 +304,7 @@ impl std::fmt::Debug for ReadySignIn {
 
 impl ReadySignIn {
     /// A sign-in the host does not refresh ahead: a library handed it with
-    /// a job, or a branch keeps it.
+    /// a job, a branch keeps it, or it could not be stored.
     pub(crate) fn as_stored(credentials: Vec<u8>) -> Self {
         Self {
             credentials,
@@ -355,6 +361,7 @@ pub(crate) async fn stored_sign_in(
 /// * `account_id` - The account.
 /// * `refresh` - Renews the sign-in it is given (the stored one) and stores
 ///   the answer; called at most once, under the account's [`RefreshLease`].
+///   What was true before the lease was taken may have changed by then.
 ///   `None` when the guest does not refresh on request.
 ///
 /// # Returns

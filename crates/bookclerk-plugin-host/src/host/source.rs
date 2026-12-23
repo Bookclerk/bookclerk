@@ -45,7 +45,9 @@ use tracing::Instrument;
 
 use super::fetch_drain::FetchDrain;
 use super::scan_pass::{run_pass, PassIo};
-use super::sign_in_refresh::{ready_sign_in, stored_sign_in, ReadySignIn, SignIns, REFRESH_AHEAD};
+use super::sign_in_refresh::{
+    ready_sign_in, stored_sign_in, ReadySignIn, SignIns, REFRESH_AHEAD, REFRESH_TIMEOUT,
+};
 use super::store_download::StoreDownload;
 use crate::discover::DiscoveredPlugin;
 use crate::jail::plugin_data_dir;
@@ -685,6 +687,23 @@ struct GuestRefresh {
 }
 
 impl GuestRefresh {
+    /// True when a branch keeps the sign-in of `account_id`, so this
+    /// install must not refresh it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the library cannot be read.
+    async fn kept_elsewhere(&self, account_id: &str) -> bookclerk_source::Result<bool> {
+        match &self.target {
+            OwnedRefreshTarget::SingleKeeper(scope) => Ok(scope
+                .keeping_branch(account_id)
+                .await
+                .map_err(|e| bookclerk_source::SourceError::api(e.to_string()))?
+                .is_some()),
+            OwnedRefreshTarget::Local(_) | OwnedRefreshTarget::Handed(_) => Ok(false),
+        }
+    }
+
     /// Asks the guest to renew `credentials`, the stored sign-in of
     /// `account_id`, when its access token expires within `within`, and
     /// stores what it hands back. The caller holds the account's
@@ -714,7 +733,20 @@ impl GuestRefresh {
         };
         let mut result = match self
             .session
-            .storefront(move |src| async move { src.refresh_credentials(params).await })
+            // Off the session's queue: the account's lease is held, so it
+            // must not wait for another account's long scan page.
+            .storefront_detached(move |src| async move {
+                tokio::time::timeout(REFRESH_TIMEOUT, src.refresh_credentials(params))
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(bookclerk_plugin_sdk::PluginError::deadline_exceeded(
+                            format!(
+                                "refreshCredentials took longer than {} s",
+                                REFRESH_TIMEOUT.as_secs()
+                            ),
+                        ))
+                    })
+            })
             .await
         {
             Ok(result) => result,
@@ -1253,7 +1285,17 @@ impl ExternalSource {
             &self.sign_ins,
             scope,
             account_id,
-            move |stored| async move { guest.refresh(&account, stored, REFRESH_AHEAD).await },
+            move |stored| async move {
+                // A branch may have started keeping the account while this
+                // waited for the lease; the refresh token is its to use now.
+                if guest.kept_elsewhere(&account).await? {
+                    return Ok(Some(bookclerk_source::CredentialRefresh {
+                        refreshed: false,
+                        valid_until_unix_ms: None,
+                    }));
+                }
+                guest.refresh(&account, stored, REFRESH_AHEAD).await
+            },
         )
         .await?;
         if ready.is_some() {
@@ -2031,6 +2073,7 @@ impl ContentSource for ExternalSource {
                 source: self,
                 opts: &opts,
                 sign_in,
+                unsaved_over: None,
                 refresh_kept_elsewhere,
                 ledger: PassLedger {
                     scope,
@@ -2560,6 +2603,9 @@ struct LibraryPass<'a> {
     opts: &'a ScanOptions,
     /// Its sign-in, renewed between pages when it is due.
     sign_in: ReadySignIn,
+    /// The stored sign-in that [`Self::sign_in`] replaces, while storing it
+    /// has failed.
+    unsaved_over: Option<Vec<u8>>,
     /// A branch keeps the account's sign-in: the guest must not refresh it.
     /// Checked again before each page until it is true.
     refresh_kept_elsewhere: bool,
@@ -2707,31 +2753,51 @@ impl PassLedger<'_> {
     }
 }
 
-impl PassIo for LibraryPass<'_> {
-    async fn refreshed(&mut self, credentials: Vec<u8>) -> bookclerk_source::Result<()> {
-        // The page already passed the ABI checks, so a failure here is the
-        // store's; the guest's credentials still work, so the pass goes on.
-        if let Err(err) = self
+impl LibraryPass<'_> {
+    /// Goes on with `credentials`, which the guest renewed during the pass,
+    /// and stores them over `replaces`.
+    ///
+    /// A library that cannot store them does not end the pass: they still
+    /// work, and the stored sign-in may be used up. The pass remembers what
+    /// they replace and tries again before its next page.
+    async fn keep(&mut self, replaces: Vec<u8>, credentials: Vec<u8>) {
+        let kept = self
             .source
             .keep_refreshed(
                 Some(self.ledger.scope),
                 &self.ledger.account_id,
-                &self.sign_in.credentials,
+                &replaces,
                 credentials.clone(),
             )
-            .await
-        {
+            .await;
+        if let Err(err) = kept {
             tracing::warn!(
                 plugin = %self.ledger.plugin,
                 account_id = %self.ledger.account_id,
                 error = %err,
-                "could not keep the guest's refreshed credentials"
+                "could not keep the guest's refreshed credentials; trying again before the next page"
             );
+            self.unsaved_over = Some(replaces);
+            // Never due: the pass must not go back to the stored sign-in.
+            self.sign_in = ReadySignIn::as_stored(credentials);
+            return;
         }
         // The pass's next pages use the guest's current credentials, even
         // when a newer sign-in won the store: a pass switches to the stored
         // one only once its own is due a refresh ([`Self::page`]).
         self.sign_in = ReadySignIn::just_renewed(credentials);
+    }
+}
+
+impl PassIo for LibraryPass<'_> {
+    async fn refreshed(&mut self, credentials: Vec<u8>) -> bookclerk_source::Result<()> {
+        // The stored sign-in these replace: the one the guest was sent, or
+        // an earlier one when the last renewal could not be stored.
+        let replaces = self
+            .unsaved_over
+            .take()
+            .unwrap_or_else(|| self.sign_in.credentials.clone());
+        self.keep(replaces, credentials).await;
         Ok(())
     }
 
@@ -2749,6 +2815,10 @@ impl PassIo for LibraryPass<'_> {
                 .refresh_kept_elsewhere(self.ledger.scope, &self.ledger.account_id)
                 .await
                 .map_err(|err| bookclerk_plugin_sdk::PluginError::internal(err.to_string()))?;
+        }
+        if let Some(replaces) = self.unsaved_over.take() {
+            let renewed = self.sign_in.credentials.clone();
+            self.keep(replaces, renewed).await;
         }
         // A long pass outlives its access token. Renewing the token this
         // pass started with could present a refresh token another call has

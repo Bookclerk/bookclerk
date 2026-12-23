@@ -1391,10 +1391,23 @@ async fn a_grant_is_answered_in_order_and_a_copy_of_another_edition_ends_the_ses
             },
         )
         .await;
-        // Asked again: granted.
+        // Asked again: a library that does not know `languages` refuses the
+        // frame, is asked without them, and grants.
         assert!(matches!(
             heard(&mut socket).await,
-            Some(ClerkFrame::CopyGrant { .. })
+            Some(ClerkFrame::CopyGrant { languages, .. }) if !languages.is_empty()
+        ));
+        say(
+            &mut socket,
+            LibraryFrame::Error {
+                code: ClerkSocketError::Invalid,
+            },
+        )
+        .await;
+        assert!(matches!(
+            heard(&mut socket).await,
+            Some(ClerkFrame::CopyGrant { product_id, languages, .. })
+                if product_id == "B0GRANT001" && languages.is_empty()
         ));
         say(
             &mut socket,

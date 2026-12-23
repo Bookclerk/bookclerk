@@ -192,23 +192,32 @@ enum RefreshWait {
 /// and storing it: another link of this branch, or a scan or download here
 /// that needs the account, waits and then reads the refreshed sign-in.
 ///
+/// # Returns
+///
+/// What the refresh did. When another node is still refreshing after the
+/// wait, nothing was done and the expiry is `0`, so the keeper looks again on
+/// its next pass instead of backing off.
+///
 /// # Errors
 ///
 /// As [`bookclerk_source::ContentSource::refresh_credentials`], or when the
-/// lease cannot be taken because another node is still refreshing.
+/// lease cannot be read.
 async fn refresh_under_lease(
     source: &dyn bookclerk_source::ContentSource,
     scope: &bookclerk_library::SourceScope,
     account_id: &str,
     within: Duration,
 ) -> Result<Option<bookclerk_source::CredentialRefresh>, bookclerk_source::SourceError> {
-    let lease =
+    let Some(lease) =
         bookclerk_plugin_host::RefreshLease::take(scope.store(), scope.plugin_key(), account_id)
             .await
             .map_err(|err| bookclerk_source::SourceError::api(err.to_string()))?
-            .ok_or_else(|| {
-                bookclerk_source::SourceError::api("another node is refreshing this sign-in")
-            })?;
+    else {
+        return Ok(Some(bookclerk_source::CredentialRefresh {
+            refreshed: false,
+            valid_until_unix_ms: Some(0),
+        }));
+    };
     let refreshed = source.refresh_credentials(scope, account_id, within).await;
     lease.release().await;
     refreshed

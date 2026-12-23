@@ -38,7 +38,7 @@ use bookclerk_control_plane::{
 };
 use bookclerk_library::{FileProbe, LibraryStore};
 use bookclerk_node_client::{fetch_copy_file, CopyFetchError, OwnerEndpoint};
-use bookclerk_node_proto::{ClerkCopy, COPY_AUTH_SCHEME};
+use bookclerk_node_proto::{ClerkCopy, ClerkFrame, COPY_AUTH_SCHEME};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::library_link::library_copies::{listed, LinkCopies};
@@ -73,6 +73,16 @@ pub struct GrantAsk {
 }
 
 impl GrantAsk {
+    /// The `copy.grant` that asks for it.
+    pub(super) fn frame(&self) -> ClerkFrame {
+        ClerkFrame::CopyGrant {
+            store: self.store.clone(),
+            marketplace: self.marketplace.clone(),
+            product_id: self.product_id.clone(),
+            languages: self.languages.clone(),
+        }
+    }
+
     /// True when `granted` echoes this ask's listing.
     pub(super) fn answered_by(&self, granted: &ClerkCopy) -> bool {
         granted.store == self.store
