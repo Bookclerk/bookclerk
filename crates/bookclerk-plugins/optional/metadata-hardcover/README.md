@@ -33,6 +33,9 @@ product ids:
 - A write reads the account's rows for the changed books, then adds,
   changes or removes the `user_books` rows in one request and sets the
   latest read's dates in one more, and answers one outcome per change.
+  When a book that had no read changes shelf and has dates to set, the
+  plugin reads its row again first: a read Hardcover opened with the shelf
+  change gets the dates, so one reading never shows twice.
   The host sends no change for a title it has no book id for. A rating,
   review or dates for a book on no shelf are refused (`not_shelved`),
   unless a finish day puts it on *Read*; they stay in Bookclerk and are

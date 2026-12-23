@@ -396,6 +396,32 @@ test("a write reads the shelf, changes rows, then dates", async () => {
   assert.equal(none.seen.length, 0);
 });
 
+test("dates go on the read Hardcover opened with the shelf change, else on a new one", async () => {
+  const reading = change(
+    { readingStatus: true, readingDates: true },
+    { readingStatus: "reading", startedOn: "2026-02-27" },
+  );
+  const shelved = (reads: unknown[]) => ({
+    data: { me: [{ user_books: [{ id: 70, book_id: 7, status_id: 2, user_book_reads: reads }] }] },
+  });
+  const wanted = { data: { me: [{ user_books: [{ id: 70, book_id: 7, status_id: 1 }] }] } };
+  const moved = { data: { r0: { id: 70, error: null } } };
+  const dated = { data: { d0: { id: 9, error: null } } };
+  for (const [reads, call] of [
+    [[{ id: 9, started_at: "2026-03-01" }], "update_user_book_read(id: $i0"],
+    [[], "insert_user_book_read(user_book_id: $u0"],
+  ] as const) {
+    const { options, seen } = scripted([wanted, moved, shelved([...reads]), dated]);
+    assert.deepEqual(await writePersonal(options, [reading], "2026-03-01"), [
+      { productId: "w1", status: "applied" },
+    ]);
+    assert.equal(seen.length, 4);
+    const sent = seen[3] as { query: string; variables: Record<string, unknown> };
+    assert.ok(sent.query.includes(call), sent.query);
+    assert.deepEqual(sent.variables["d0"], { started_at: "2026-02-27", finished_at: null });
+  }
+});
+
 test("one book answers for one title", () => {
   const titles = [
     title("w1", [{ scheme: "isbn", value: "9780000000002" }]),

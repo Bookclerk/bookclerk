@@ -922,6 +922,334 @@ async fn finishing_puts_the_work_on_the_read_shelf_under_every_profile() {
     }
 }
 
+/// The day of now on this machine, as a listening day is stored.
+fn today() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
+}
+
+/// A minute of listening in one session puts the work on the reading shelf
+/// with its start day, and finishing puts it on read with its finish day.
+/// A shelf picked while listening, one on read and typed days stay.
+#[tokio::test]
+async fn listening_moves_the_work_through_the_shelves_under_every_profile() {
+    use crate::models::ReadingShelf;
+    use crate::{FieldEdit, UserStateEdit};
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let (user, edition, work) = listener(&store, "B0PLAY0201").await;
+        let report = |position: u64, listened: u64| PlaybackSync {
+            position: ms(position),
+            listened: ms(listened),
+            duration: Some(ms(3_600_000)),
+            close: false,
+        };
+        let shelve = |shelf: ReadingShelf| UserStateEdit {
+            is_finished: Some(shelf == ReadingShelf::Read),
+            reading_status: FieldEdit::Set(shelf),
+            ..UserStateEdit::default()
+        };
+        let sync = async |session: &PlaybackSession, sync: PlaybackSync| {
+            let session = store.playback_session(&session.id).await.unwrap().unwrap();
+            store
+                .sync_playback_session(&session, Some(&work), &sync)
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        let state = async || store.user_title_state(user, &work).await.unwrap();
+
+        // Looking at a book moves nothing.
+        let session = open(&store, user, &edition).await;
+        sync(&session, report(50_000, 50_000)).await;
+        assert!(state().await.is_none(), "{name}");
+        // Wished for, then listened to past the minute.
+        store
+            .edit_user_title_state(user, &work, &shelve(ReadingShelf::WantToRead))
+            .await
+            .unwrap();
+        sync(&session, report(61_000, 11_000)).await;
+        let reading = state().await.unwrap();
+        assert_eq!(
+            reading.reading_status,
+            Some(ReadingShelf::Reading),
+            "{name}"
+        );
+        assert_eq!(reading.started_on, Some(today()), "{name}");
+        assert_eq!(reading.finished_on, None, "{name}");
+        // A shelf picked while the session plays on stays.
+        store
+            .edit_user_title_state(user, &work, &shelve(ReadingShelf::DidNotFinish))
+            .await
+            .unwrap();
+        sync(&session, report(200_000, 139_000)).await;
+        assert_eq!(
+            state().await.unwrap().reading_status,
+            Some(ReadingShelf::DidNotFinish),
+            "{name}"
+        );
+        // The next session takes it up again, and finishes it.
+        let session = open(&store, user, &edition).await;
+        let change = sync(&session, report(3_595_000, 90_000)).await;
+        assert!(change.became_finished, "{name}");
+        let read = state().await.unwrap();
+        assert!(read.is_finished, "{name}");
+        assert_eq!(read.reading_status, Some(ReadingShelf::Read), "{name}");
+        assert_eq!(read.started_on, Some(today()), "{name}");
+        assert_eq!(read.finished_on, Some(today()), "{name}");
+        // Playing it again leaves it on read, with the days it has.
+        store
+            .edit_user_title_state(
+                user,
+                &work,
+                &UserStateEdit {
+                    started_on: FieldEdit::Set("2026-01-02".into()),
+                    finished_on: FieldEdit::Set("2026-01-09".into()),
+                    ..UserStateEdit::default()
+                },
+            )
+            .await
+            .unwrap();
+        let session = open(&store, user, &edition).await;
+        sync(&session, report(120_000, 120_000)).await;
+        sync(&session, report(3_595_000, 120_000)).await;
+        let again = state().await.unwrap();
+        assert_eq!(again.reading_status, Some(ReadingShelf::Read), "{name}");
+        assert_eq!(again.started_on.as_deref(), Some("2026-01-02"), "{name}");
+        assert_eq!(again.finished_on.as_deref(), Some("2026-01-09"), "{name}");
+    }
+}
+
+/// Two reports built from the same read of the session, each short of the
+/// minute, still move the shelf once their time adds up to it.
+#[tokio::test]
+async fn overlapping_reports_move_the_shelf_under_every_profile() {
+    use crate::models::ReadingShelf;
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let (user, edition, work) = listener(&store, "B0PLAY0211").await;
+        let session = open(&store, user, &edition).await;
+        let report = |listened: u64| PlaybackSync {
+            position: ms(listened),
+            listened: ms(listened),
+            duration: Some(ms(3_600_000)),
+            close: false,
+        };
+        store
+            .sync_playback_session(&session, Some(&work), &report(40_000))
+            .await
+            .unwrap()
+            .unwrap();
+        let read = store.playback_session(&session.id).await.unwrap().unwrap();
+        for _ in 0..2 {
+            store
+                .sync_playback_session(&read, Some(&work), &report(15_000))
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        let state = store.user_title_state(user, &work).await.unwrap().unwrap();
+        assert_eq!(state.reading_status, Some(ReadingShelf::Reading), "{name}");
+        assert_eq!(state.started_on, Some(today()), "{name}");
+    }
+}
+
+/// A shelf the person picked after listening offline stays when the app
+/// uploads the session; listening after the pick moves it.
+#[tokio::test]
+async fn offline_listening_keeps_a_newer_shelf_under_every_profile() {
+    use crate::models::ReadingShelf;
+    use crate::{FieldEdit, UserStateEdit};
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let (user, _, work) = listener(&store, "B0PLAY0321").await;
+        for shelf in [ReadingShelf::DidNotFinish, ReadingShelf::WantToRead] {
+            let before = chrono::Utc::now() - chrono::Duration::hours(1);
+            let edit = UserStateEdit {
+                reading_status: FieldEdit::Set(shelf),
+                ..UserStateEdit::default()
+            };
+            store
+                .edit_user_title_state(user, &work, &edit)
+                .await
+                .unwrap();
+            store
+                .record_offline_listening(user, &work, heard(ms(90_000), before))
+                .await
+                .unwrap();
+            let state = store.user_title_state(user, &work).await.unwrap().unwrap();
+            assert_eq!(state.reading_status, Some(shelf), "{name}");
+            assert_eq!(state.started_on, None, "{name}");
+        }
+        store
+            .record_offline_listening(user, &work, heard(ms(90_000), chrono::Utc::now()))
+            .await
+            .unwrap();
+        let state = store.user_title_state(user, &work).await.unwrap().unwrap();
+        assert_eq!(state.reading_status, Some(ReadingShelf::Reading), "{name}");
+    }
+}
+
+/// `listened` heard in a session that ended `at`, which the library did not
+/// see.
+fn heard(listened: PlaybackMs, at: chrono::DateTime<chrono::Utc>) -> crate::OfflineListening {
+    crate::OfflineListening { at, listened }
+}
+
+/// A place an app reports afterwards moves the shelf in the same write, on
+/// the day it was played.
+#[tokio::test]
+async fn an_offline_place_moves_the_shelf_with_it_under_every_profile() {
+    use crate::models::ReadingShelf;
+    let part_way = PlaybackProgressEdit {
+        position: Some(ms(600_000)),
+        duration: Some(ms(3_600_000)),
+        finished: None,
+    };
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let (user, edition, work) = listener(&store, "B0PLAY0331").await;
+        let played = chrono::Utc::now() - chrono::Duration::days(3);
+        for (listened, shelf) in [(59_999, None), (60_000, Some(ReadingShelf::Reading))] {
+            let change = store
+                .store_playback_progress(
+                    user,
+                    &edition,
+                    Some(&work),
+                    &part_way,
+                    crate::PositionCopy::AsStored,
+                    Some(heard(ms(listened), played)),
+                )
+                .await
+                .unwrap();
+            assert!(!change.became_finished, "{name}");
+            assert_eq!(change.progress.position, ms(600_000), "{name}");
+            let state = store.user_title_state(user, &work).await.unwrap();
+            assert_eq!(state.and_then(|s| s.reading_status), shelf, "{name}");
+        }
+        let state = store.user_title_state(user, &work).await.unwrap().unwrap();
+        let day = played.with_timezone(&chrono::Local).format("%Y-%m-%d");
+        assert_eq!(state.started_on, Some(day.to_string()), "{name}");
+    }
+}
+
+/// Listening an app reports afterwards that reached the end dates the
+/// finish by when it was played, whether or not the work had a shelf; a
+/// time ahead of the clock counts as now.
+#[tokio::test]
+async fn an_offline_finish_keeps_its_day_under_every_profile() {
+    use crate::models::ReadingShelf;
+    let day = |at: chrono::DateTime<chrono::Utc>| {
+        at.with_timezone(&chrono::Local)
+            .format("%Y-%m-%d")
+            .to_string()
+    };
+    let end = PlaybackProgressEdit {
+        position: Some(ms(3_600_000)),
+        duration: Some(ms(3_600_000)),
+        finished: None,
+    };
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let played = chrono::Utc::now() - chrono::Duration::days(3);
+        let ahead = chrono::Utc::now() + chrono::Duration::days(3);
+        for (asin, at, listened, expected) in [
+            ("B0PLAY0311", played, ms(90_000), day(played)),
+            ("B0PLAY0312", played, ms(5_000), day(played)),
+            ("B0PLAY0313", ahead, ms(90_000), today()),
+        ] {
+            let store = memory(profile).await.into_store();
+            let (user, edition, work) = listener(&store, asin).await;
+            let change = store
+                .store_playback_progress(
+                    user,
+                    &edition,
+                    Some(&work),
+                    &end,
+                    crate::PositionCopy::AsStored,
+                    Some(heard(listened, at)),
+                )
+                .await
+                .unwrap();
+            assert!(change.became_finished, "{name} {asin}");
+            let state = store.user_title_state(user, &work).await.unwrap().unwrap();
+            assert_eq!(
+                state.reading_status,
+                Some(ReadingShelf::Read),
+                "{name} {asin}"
+            );
+            assert_eq!(state.finished_on, Some(expected), "{name} {asin}");
+        }
+    }
+}
+
+/// Listening an app reports afterwards moves the shelf as a session does,
+/// on the day it was played; marking a book finished outright gives it a
+/// finish day only when it was being read.
+#[tokio::test]
+async fn offline_listening_and_mark_finished_move_the_shelf_under_every_profile() {
+    use crate::models::ReadingShelf;
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let store = memory(profile).await.into_store();
+        let done = PlaybackProgressEdit {
+            position: None,
+            duration: None,
+            finished: Some(true),
+        };
+        let (user, edition, work) = listener(&store, "B0PLAY0301").await;
+        let played = chrono::Utc::now() - chrono::Duration::days(3);
+        store
+            .record_offline_listening(user, &work, heard(ms(59_999), played))
+            .await
+            .unwrap();
+        assert!(
+            store.user_title_state(user, &work).await.unwrap().is_none(),
+            "{name}"
+        );
+        store
+            .record_offline_listening(user, &work, heard(ms(60_000), played))
+            .await
+            .unwrap();
+        let state = store.user_title_state(user, &work).await.unwrap().unwrap();
+        assert_eq!(state.reading_status, Some(ReadingShelf::Reading), "{name}");
+        assert_eq!(
+            state.started_on,
+            Some(
+                played
+                    .with_timezone(&chrono::Local)
+                    .format("%Y-%m-%d")
+                    .to_string()
+            ),
+            "{name}"
+        );
+        store
+            .set_playback_progress(user, &edition, Some(&work), &done)
+            .await
+            .unwrap();
+        let state = store.user_title_state(user, &work).await.unwrap().unwrap();
+        assert_eq!(state.reading_status, Some(ReadingShelf::Read), "{name}");
+        assert_eq!(state.finished_on, Some(today()), "{name}");
+
+        let store = memory(profile).await.into_store();
+        let (user, edition, work) = listener(&store, "B0PLAY0302").await;
+        store
+            .set_playback_progress(user, &edition, Some(&work), &done)
+            .await
+            .unwrap();
+        let state = store.user_title_state(user, &work).await.unwrap().unwrap();
+        assert_eq!(state.reading_status, Some(ReadingShelf::Read), "{name}");
+        assert_eq!(
+            (state.started_on, state.finished_on),
+            (None, None),
+            "{name}"
+        );
+    }
+}
+
 /// A session of `user` on `edition` in `language`, starting at `start`
 /// instead of the stored position when given.
 async fn open_in(
