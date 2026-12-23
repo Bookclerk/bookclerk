@@ -20,8 +20,7 @@ use bookclerk_library::{
     build_sealed_record, delete_secret, get_secret, hash_token, secret_account_type, secret_kind,
     unseal_secret, upsert_secret, LibraryError, LibraryStore, SessionClientInfo, UserStatus,
 };
-use chrono::{Duration as ChronoDuration, Utc};
-use std::time::{Duration, Instant};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use zeroize::Zeroizing;
 
 use crate::auth::{PORTAL_SESSION_COOKIE, SESSION_COOKIE};
@@ -81,8 +80,14 @@ pub struct WindowJar {
     /// while the patron is elevated.
     pub operator: Option<String>,
     /// When the operator cookie's `Max-Age` runs out; `None` for a cookie
-    /// with no `Max-Age`, which lasts until the window closes.
-    pub operator_until: Option<Instant>,
+    /// with no `Max-Age`, which lasts until the window closes. Wall-clock
+    /// time, as the library counts it: a monotonic clock stands still while
+    /// the computer sleeps.
+    pub operator_until: Option<DateTime<Utc>>,
+    /// The patron's own portal session token while the window impersonates
+    /// a user and [`Self::portal`] holds one of that user's. Never sent;
+    /// put back when impersonation stops, and ended on sign-out.
+    pub set_aside: Option<String>,
 }
 
 impl std::fmt::Debug for WindowJar {
@@ -90,6 +95,7 @@ impl std::fmt::Debug for WindowJar {
         f.debug_struct("WindowJar")
             .field("portal", &self.portal.is_some())
             .field("operator", &self.operator.is_some())
+            .field("set_aside", &self.set_aside.is_some())
             .finish()
     }
 }
@@ -114,14 +120,20 @@ impl WindowJar {
 
     /// Drops the operator cookie once its `Max-Age` has run out, as a
     /// browser would, so an elevation that ended on its own stops counting.
+    /// An impersonation ends with it: the patron's own session comes back in
+    /// place of the impersonated user's, which the library ends at the same
+    /// time.
     ///
     /// # Arguments
     ///
     /// * `now` - The current time.
-    pub fn drop_expired(&mut self, now: Instant) {
+    pub fn drop_expired(&mut self, now: DateTime<Utc>) {
         if self.operator_until.is_some_and(|until| until <= now) {
             self.operator = None;
             self.operator_until = None;
+            if let Some(own) = self.set_aside.take() {
+                self.portal = Some(own);
+            }
         }
     }
 
@@ -158,7 +170,9 @@ impl WindowJar {
                     self.operator_until = kept
                         .as_ref()
                         .and(max_age)
-                        .and_then(|age| Instant::now().checked_add(Duration::from_secs(age)));
+                        .and_then(|age| i64::try_from(age).ok())
+                        .and_then(ChronoDuration::try_seconds)
+                        .and_then(|age| Utc::now().checked_add_signed(age));
                     self.operator = kept;
                 }
                 _ => {}
@@ -252,16 +266,20 @@ pub async fn patron(
     Ok((!matches!(user.status, UserStatus::Disabled)).then_some(user.id))
 }
 
-/// Ends a session the window no longer uses (best effort).
+/// Ends a session the window no longer uses. Best effort: a failure is
+/// logged, and the session then lasts until it expires.
 ///
 /// # Arguments
 ///
 /// * `library` - The library on this computer.
 /// * `session` - The session to end.
 pub async fn end(library: &LibraryStore, session: &WindowSession) {
-    let _ = library
+    if let Err(err) = library
         .delete_portal_session(&hash_token(session.expose()))
-        .await;
+        .await
+    {
+        tracing::warn!(error = %err, "a window session was not ended");
+    }
 }
 
 /// The patron session this branch's window last signed in with.
@@ -379,10 +397,24 @@ mod tests {
         jar.absorb(&[value("bookclerk_operator_session=; Path=/; Max-Age=0")]);
         assert_eq!(jar.operator, None);
         jar.absorb(&[value("bookclerk_operator_session=o2; Path=/; Max-Age=900")]);
-        jar.drop_expired(Instant::now());
+        jar.drop_expired(Utc::now());
         assert_eq!(jar.operator.as_deref(), Some("o2"), "still elevated");
-        jar.drop_expired(Instant::now() + Duration::from_secs(901));
+        jar.drop_expired(Utc::now() + ChronoDuration::seconds(901));
         assert_eq!((jar.operator.clone(), jar.operator_until), (None, None));
+        assert_eq!(jar.portal.as_deref(), Some("p1"));
+        jar.absorb(&[
+            value("bookclerk_operator_session=o3; Path=/; Max-Age=900"),
+            value("bookclerk_portal_session=theirs; Max-Age=900"),
+        ]);
+        jar.set_aside = Some("p1".into());
+        jar.drop_expired(Utc::now());
+        assert_eq!(jar.portal.as_deref(), Some("theirs"), "still impersonating");
+        jar.drop_expired(Utc::now() + ChronoDuration::seconds(901));
+        assert_eq!(
+            (jar.portal.as_deref(), &jar.operator, &jar.set_aside),
+            (Some("p1"), &None, &None),
+            "impersonation ends with the elevation"
+        );
         jar.absorb(&[value("bookclerk_portal_session=p2; Max-Age=0")]);
         assert_eq!(jar, WindowJar::default());
         let shown = format!(
@@ -391,6 +423,7 @@ mod tests {
                 portal: Some("secret".into()),
                 operator: None,
                 operator_until: None,
+                set_aside: Some("secret".into()),
             }
         );
         assert!(!shown.contains("secret"), "{shown}");

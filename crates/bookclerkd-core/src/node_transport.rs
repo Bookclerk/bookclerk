@@ -37,8 +37,9 @@ use axum::response::{IntoResponse, Response};
 use axum::serve::IncomingStream;
 use axum::{Json, Router};
 use bookclerk_config::{NodeApiConfig, NodeApiMode};
-use tokio::net::TcpListener;
 use tower_service::Service;
+
+use crate::cut_off::CutListener;
 
 /// Which listener accepted the connection. The built-in TLS listener
 /// (`super::tls`) attaches its kind as a request extension; a request
@@ -92,7 +93,7 @@ impl ConnAddrsMakeService {
     }
 }
 
-impl Service<IncomingStream<'_, TcpListener>> for ConnAddrsMakeService {
+impl Service<IncomingStream<'_, CutListener>> for ConnAddrsMakeService {
     type Response = ConnAddrsService;
     type Error = Infallible;
     type Future = std::future::Ready<Result<Self::Response, Self::Error>>;
@@ -101,12 +102,12 @@ impl Service<IncomingStream<'_, TcpListener>> for ConnAddrsMakeService {
         Poll::Ready(Ok(()))
     }
 
-    fn call(&mut self, stream: IncomingStream<'_, TcpListener>) -> Self::Future {
+    fn call(&mut self, stream: IncomingStream<'_, CutListener>) -> Self::Future {
         std::future::ready(Ok(ConnAddrsService {
             app: self.app.clone(),
             peer: *stream.remote_addr(),
             // The accepted socket's address, never the wildcard bind.
-            local: stream.io().local_addr().ok(),
+            local: stream.io().get_ref().local_addr().ok(),
         }))
     }
 }
@@ -764,13 +765,16 @@ mod tests {
             )
         }
 
-        let listener = TcpListener::bind("0.0.0.0:0").await.unwrap();
+        let listener = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let app = Router::new().route("/", axum::routing::get(echo));
         let server = bookclerk_config::task::spawn(async move {
-            axum::serve(listener, ConnAddrsMakeService::new(app))
-                .await
-                .unwrap();
+            axum::serve(
+                crate::cut_off::CutListener::new(listener, None),
+                ConnAddrsMakeService::new(app),
+            )
+            .await
+            .unwrap();
         });
 
         let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))

@@ -267,8 +267,7 @@ The host `EventPublisher` writes straight into the library outbox
   `book_acquired` is one: a source plugin's acquire handler returns the
   book, then the host's acquire pipeline records it and publishes
   `book_acquired` in the same transaction as the edition's acquire state.
-  Its payload names the title by the account holding that acquired it
-  (`titleId`), its edition (`editionId`), `source`, `asin`, `isbn`,
+  Its payload names the edition (`editionId`), `source`, `asin`, `isbn`,
   `accountId` and the written `pathKeys`.
   `edition_linked`, `edition_updated`, `holding_added` and
   `holding_access_changed` are written by the library model resolver in
@@ -1233,10 +1232,11 @@ piling up work.
 
 **`book_acquired`.** A successful acquire writes `book_acquired` into
 `domain_events` in the same transaction as the edition's acquire state
-(the account holding as `titleId`, the edition, storage key, product ids;
-never media bytes). The holding is also the event's correlation and
-ordering key. It sets the envelope `source` to the book's storefront
-plugin id. A write that only repeats an acquire already announced (no
+(the edition, storage key, product ids and store account; never media
+bytes). The edition is also the event's correlation and ordering key. No
+acquire event names the holding, the copy of an account, patron or branch
+that acquired the edition. It sets the envelope `source` to the book's
+storefront plugin id. A write that only repeats an acquire already announced (no
 `edition_acquire_changed` for the edition since, through any of its
 holdings) publishes nothing, while a title acquired again after it was
 reset or failed publishes a new `book_acquired`. The host decides this
@@ -1246,9 +1246,8 @@ still at least once, so a consumer must tolerate seeing an event again.
 
 **`edition_acquire_changed`.** Any other acquire state change of a title
 (queued, downloading, failed, or reset to not acquired) writes
-`edition_acquire_changed` (`editionId`, `titleId`, the account holding,
-and `status`, one of `not_acquired`, `queued`, `downloading` or `error`)
-in the same transaction. Its `source` is the book's storefront plugin id
+`edition_acquire_changed` (`editionId`, and `status`, one of
+`not_acquired`, `queued`, `downloading` or `error`) in the same transaction. Its `source` is the book's storefront plugin id
 too.
 
 A write is recorded only while its holding still holds the edition: one
@@ -1380,7 +1379,7 @@ methods on [`ContentSource`](../../packages/plugin-sdk/src/plugin.ts) and
 | `scan` | Returns one page of one account's library (see [Paged scans](#paged-scans)). Params carry `pluginDataDir`, `accountId`, filters, that account's host-injected `credential` (`{ accountId, credentials, refreshKeptElsewhere }`, the credentials as opaque JSON bytes; **no** library database path), `cursor` and `syncToken`. The reply is a `ScanPage` of `books[]` records (see [Book records](#book-records)); the host stores them with `source` forced to the plugin id |
 | `searchCatalog` | `{ query, region, limit, page, sort, field }` → `CatalogHit[]` (see [Book records](#book-records)). A `limit` of `0` means the storefront's default page of 20 hits; an empty query returns `[]` |
 | `catalogDetail` | `{ productId, isbn? }` → `{ found, hit }`: the full record for one product (description, narrators, runtime, genres). The host calls it only on a store that declares `detailByProductId` (for its own product ids) or `detailByIsbn` (which also answers a bare ISBN, sent in both fields) |
-| `fetchTitle` | The host injects `credentials` from `encrypted_secrets` (and `refreshKeptElsewhere`; see [Refreshed credentials](#refreshed-credentials)). The plugin returns a `PlainFetch` of **plain** files (DRM guests decrypt before returning) as streamed bodies, never paths (see [Streamed fetches](#streamed-fetches)): `mediaKind`, the carrier it fetched, which must be in its declared [`fetches`](#declaring-media); `files`, at most `maxFetchedFiles` (512), each `{ key, role, body, startOffset, size?, validator?, contentType?, title?, durationMs? }` with `key` a stable name of 1 to 64 bytes of `[a-z0-9-]` that no other file repeats and that is not a Windows device name (`con`, `prn`, `aux`, `nul`, `com0`-`com9`, `lpt0`-`lpt9`) and `role` `part` (ordered pieces), `whole` (the edition in one file, such as an M4B), `cover`, `catalogRecord` (the store's own record of the title as JSON, sent when `fetch.saveMetadataJson` asks, stored as `<name>.metadata.json`) `annotations` (the account's clips and bookmarks as JSON, sent when `fetch.downloadClipsBookmarks` asks, stored as `<name>.clips.json`) or `archive` (a ZIP or tar of parts as the store hands it out: the host expands it in the confined media worker under the fetch's byte budget, and its audio entries, in entry-name order and titled by file name, become `part`s in its place, except that an archive that is the reply's only audio and holds a single M4B gives that M4B as the `whole` file, keeping its chapters; other entries are dropped, and an archive with no audio, or with an audio entry the worker refused (corrupt, too large, unwritable), fails the fetch; operating-system bookkeeping files such as `__MACOSX/` are ignored); a bad or repeated key refuses the whole reply; `chapters`; `chapterKind`, what those markers are (`chapters` for the book's own chapters, `tracks` for track or file markers, `unknown` when the store does not say), which decides how the host ranks them against other chapter sources; an optional `pdfUrl`; and `leadInCutMs` and `tailCutMs`, the milliseconds of the store's own timeline the plugin cut from the start and end of the audio it returns (a brand intro and outro), 0 when it cut nothing: the host records them for the edition and shifts listening positions by them in [store sync](../server/stores.md#store-sync), and ignores either one over ten minutes. A reply lists `part`s (and `archive`s) or one `whole` file, never both, and at most one `cover`, `catalogRecord` and `annotations` file. `fetch.retainAaxFile` is retired: hosts always send `false`. The host acquires audio editions only today. When the store throttles the account, fail with `rate_limited` (and `details.retryAfterMs` when the store said how long): the host pauses automatic downloads on that account (see [`[acquire]`](manifest.md#acquire-download-pace)). A native Rust storefront whose store reports throttling only in words can test the refusal text with `bookclerk_storefront::is_throttle_reason` |
+| `fetchTitle` | The host injects `credentials` from `encrypted_secrets` (and `refreshKeptElsewhere`; see [Refreshed credentials](#refreshed-credentials)). The plugin returns a `PlainFetch` of **plain** files (DRM guests decrypt before returning) as streamed bodies, never paths (see [Streamed fetches](#streamed-fetches)): `mediaKind`, the carrier it fetched, which must be in its declared [`fetches`](#declaring-media); `files`, at most `maxFetchedFiles` (512), each `{ key, role, body, startOffset, size?, validator?, contentType?, title?, durationMs? }` with `key` a stable name of 1 to 64 bytes of `[a-z0-9-]` that no other file repeats and that is not a Windows device name (`con`, `prn`, `aux`, `nul`, `com0`-`com9`, `lpt0`-`lpt9`) and `role` `part` (ordered pieces), `whole` (the edition in one file, such as an M4B), `cover`, `catalogRecord` (the store's own record of the title as JSON, sent when `fetch.saveMetadataJson` asks, stored as `<name>.metadata.json`) `annotations` (the account's clips and bookmarks as JSON, sent when `fetch.downloadClipsBookmarks` asks, stored as `<name>.clips.json`) or `archive` (a ZIP or tar of parts as the store hands it out: the host expands it in the confined media worker under the fetch's byte budget, and its audio entries, in entry-name order and titled by file name, become `part`s in its place, except that an archive that is the reply's only audio and holds a single M4B gives that M4B as the `whole` file, keeping its chapters; other entries are dropped, and an archive with no audio, or with an audio entry the worker refused (corrupt, too large, unwritable), fails the fetch; operating-system bookkeeping files such as `__MACOSX/` are ignored); a bad or repeated key refuses the whole reply; `chapters`; `chapterKind`, what those markers are (`chapters` for the book's own chapters, `tracks` for track or file markers, `unknown` when the store does not say), which decides how the host ranks them against other chapter sources; an optional `pdfUrl`; and `leadInCutMs` and `tailCutMs`, the milliseconds of the store's own timeline the plugin cut from the start and end of the audio it returns (a brand intro and outro), 0 when it cut nothing: the host records them with each copy it stores and shifts listening positions by them in [store sync](../server/stores.md#store-sync), and ignores either one over ten minutes. A reply lists `part`s (and `archive`s) or one `whole` file, never both, and at most one `cover`, `catalogRecord` and `annotations` file. `fetch.retainAaxFile` is retired: hosts always send `false`. The host acquires audio editions only today. When the store throttles the account, fail with `rate_limited` (and `details.retryAfterMs` when the store said how long): the host pauses automatic downloads on that account (see [`[acquire]`](manifest.md#acquire-download-pace)). A native Rust storefront whose store reports throttling only in words can test the refusal text with `bookclerk_storefront::is_throttle_reason` |
 | `purchaseHint` | Purchase link and, when `withPrice` is set, the live price of one title. `null` when the store does not sell it. `lookup` says how the host names the title (see [Price lookups](#price-lookups)) |
 | `purchaseHints` | The same for several titles in one call (`{ queries }`, one answer per query in order). The default in every SDK asks `purchaseHint` for each query, four at a time, those with a product id first, and stops starting lookups after 4 s, answering `null` for the rest, so the host's batch gets what the store managed; a store whose catalog prices many products per request (Audible's `products?asins=` takes fifty, Chirp's GraphQL takes aliased ids) overrides it to make one request, so a page of Discover cards costs one call per store |
 | `qualityOffers` | `{ accountId, credentials?, sourceConfig, titleIds, fetch, refreshKeptElsewhere }` → `{ offers, refreshedCredentials? }`: which stream the account would download for each title today, without downloading (see [Quality offers](#quality-offers)). The host calls it only on a store that declares `catalog.qualityOffers` |
@@ -1390,6 +1389,7 @@ methods on [`ContentSource`](../../packages/plugin-sdk/src/plugin.ts) and
 | `readFeed` | `{ feedId, region, cursor, limit }` → `FeedPage`: one page of a feed in rank order. The host calls it only on a store that declares `catalog.feeds` |
 | `readPersonalState` | `{ accountId, credential, productIds, syncToken, cursor, fields }` → `{ entries, nextCursor, syncToken, refreshedCredentials? }`: the account holder's own listening position, finished flag, ratings, review, reading status and reading dates per title (see [Personal state](#personal-state)). The host calls it only on a store that declares `catalog.personalReads` |
 | `writePersonalState` | `{ accountId, credential, changes }` → `{ outcomes, refreshedCredentials? }`: save the account holder's changes on the store, one outcome per change. The host calls it only for fields the store declares in `catalog.personalWrites` |
+| `listWantedTitles` | `{ accountId, credential, cursor }` → `{ titles, nextCursor, refreshedCredentials? }`: one page of the titles the account holder wants to read, which the host keeps in step with that patron's wishlist (see [Wanted titles](#wanted-titles)). The host calls it only on a store that declares `catalog.wantedTitles` |
 | `refreshCredentials` | `{ accountId, credentials, sourceConfig, refreshWithinMs }` → `{ refreshedCredentials?, validUntilUnixMs? }`: renew the sign-in now when its access token expires within `refreshWithinMs` (`0` only an expired one; the largest value always), and say when the token now held expires. The install that keeps a single-keeper account calls it ahead of expiry (see [Refreshed credentials](#refreshed-credentials)). It must not license or download. The default in every SDK fails with `unsupported`; fail with `unauthorized` when the store refuses the sign-in |
 
 #### Browser sign-in
@@ -1424,7 +1424,8 @@ demo).
 4. The host calls `loginComplete({ sessionId })` at once; the guest
    resolves it when the browser flow has given it what it needs (an
    authorization code, say) and returns the account and credentials to
-   seal. The path stops answering a minute after the login's time limit.
+   seal. The host links the account and, unless `scanEnabled` is `false`,
+   queues a [scan of it](../server/stores.md#the-first-scan). The path stops answering a minute after the login's time limit.
 
 Calls run concurrently: `loginRequest` arrives while `loginComplete` is
 still waiting. The default in every SDK fails `loginRequest` with
@@ -1960,6 +1961,54 @@ its own. It syncs after each scan of the account and shortly after the
 patron edits or listens to a book (see
 [Store sync](../server/stores.md#store-sync)).
 
+#### Wanted titles
+
+A store that keeps a want-to-read list for the account holder sets
+`catalog.wantedTitles` and answers `listWantedTitles`. After each sync of
+the whole account the host reads the list and brings the linked patron's
+wishlist in step with it: new titles the library does not hold are wished
+for, and a wish whose title left the list is cancelled (see
+[Want-to-read books on the wishlist](../server/stores.md#want-to-read-books-on-the-wishlist)).
+The patron's own wishes go the other way when the store also has
+`personalMatch = "identifiers"` and `readingStatus` in both `personalReads`
+and `personalWrites`: the host reads each title's status and writes
+`wantToRead`, or `none` to take one off the list. Report
+`readingStatusChangedAtUnixMs`, which decides when both sides changed.
+Reading the list works without any `personalReads` or `personalWrites` field, under the
+same rules: one linked patron, and the account's sync switched on.
+
+`listWantedTitles` takes `{ accountId, credential, cursor }` (an empty
+`cursor` asks for the first page) and returns `{ titles, nextCursor }`.
+Each `WantedTitle` has:
+
+- `storeRef`: the store's own id for the title, the same on every read.
+  The host remembers which wish it stands for. It must be the `storeRef`
+  that `readPersonalState` answers for the same title.
+- `title`, `authors` (names, first author first) and an optional `https`
+  `coverUrl`.
+- `identifiers`: those of the work and of its audiobook editions, best
+  first. A wish names the first ISBN and the first ASIN.
+- `otherIdentifiers`: those of its print and ebook editions, which the
+  host uses only to find the title in the library.
+
+All pages together are the whole list: a title on no page reads as no
+longer wanted. So fail the call when part of the list could not be read,
+rather than leave titles out. Only a title your store itself no longer
+describes may be missing: before the host cancels a wish it asks a store
+that answers `readingStatus` which shelf the title is on, and takes any
+other store at its list's word. The host follows at most 200 pages.
+
+The host refuses a whole page that has more than 50 titles or repeats a
+`storeRef`, or has a `storeRef` that is blank, over 256 bytes or holds a
+control character, a `title` that is blank, over 2,048 bytes or holds a
+control character, more than 16 authors or a name that is blank, over 256
+bytes or holds a control character, more than 16 identifiers in either
+list or an invalid one, a `coverUrl` that is not an `https` address within 2,048
+bytes that names its host (no IP address) and no user, a `nextCursor` over
+512 bytes or equal to the cursor it sent, or refreshed credentials over their cap. The time limit and error codes
+are those of [Personal state](#personal-state), and the SDK defaults fail
+with `unsupported`.
+
 #### Declaring media
 
 Storefronts and metadata providers must declare the media they work with,
@@ -2021,6 +2070,7 @@ records. Both describe a title in structured fields, following the
 | `description` | The store's synopsis of the title (its publisher summary), as the store gives it; it may hold simple HTML. On a `ScanBook` the host keeps it on the store listing and fills the work's description with it when the work has none, so owned books are described before any metadata provider runs. `CatalogHit` carries the same text in its own `description` field |
 | `entitlement` | `ScanBook` only: on what terms the account holds the title. `unspecified` (the default, recorded as a purchase), `purchase`, `membership` (included with a store membership while it lasts, such as Audible Plus), `loan` or `free` |
 | `access` | `ScanBook` only: whether the account can download or play the title now. `unspecified` (the default, treated as available), `available` or `ended`. Report `ended` for a title the store keeps in the account's library but no longer lets it play, such as a membership title that left the catalog: the host keeps the holding, so the book stays in the library and its taste, but never queues a download of it and shows no Acquire button for it |
+| `coverUrl` | The absolute `https` URL of the store's cover image, about 500 pixels wide when the store offers sizes. The host keeps it, downloads the image through a media downloader only when a page is about to show it, and serves it from its own origin (see [How covers are served](../server/integrations.md#how-covers-are-served)). On a `ScanBook` it is what gives a scanned title its cover before anything is downloaded; send the same URL on every scan while the cover is the same, since a changed one is stored again. The host ignores a URL that is not absolute `https` |
 | `sampleUrl` | `CatalogHit` only: the absolute `https` URL of the store's public audio sample of this edition, when it publishes one. The host downloads it through a media downloader (`media = audio`) and cuts it into a book sample; a client never sees the URL (see [Book samples](../adr/book-samples.md)) |
 
 Every record names all three kinds. Each kind enum starts with

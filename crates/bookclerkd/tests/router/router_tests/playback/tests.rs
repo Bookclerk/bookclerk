@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use axum::http::{header, Method, StatusCode};
 use bookclerk_library::{AcquireStatus, FileRole, LibraryStore, NewBook};
+use bookclerkd_core::embedded::as_window;
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -19,8 +20,6 @@ const KEY: &str = "Ann Author/First/First.m4b";
 
 /// A daemon with one output destination and two members.
 struct World {
-    /// The daemon's state.
-    state: Arc<crate::api::AppState>,
     /// The daemon's router.
     app: axum::Router,
     /// Its library.
@@ -65,7 +64,6 @@ async fn world() -> World {
         .unwrap();
     World {
         app: crate::api::router(Arc::clone(&state), None),
-        state,
         riley: crate::auth::tests::portal_cookie_for(&store, "test", "riley-ext").await,
         sam: crate::auth::tests::portal_cookie_for(&store, "test", "sam-ext").await,
         riley_id: ids[0],
@@ -429,8 +427,7 @@ async fn a_member_plays_an_edition_from_open_to_close() {
 /// In the desktop window the patron the window is signed in as keeps
 /// listening as themselves while elevated to the operator or impersonating
 /// someone from the elevation; the operator token (no Owner yet) has
-/// nothing to play as, and a daemon with a listener plays as whoever the
-/// request acts as.
+/// nothing to play as, and a browser's request plays as whoever it acts as.
 #[tokio::test]
 async fn the_window_listens_as_its_own_patron() {
     let _dek = crate::auth::tests::process_dek_lock().await;
@@ -464,7 +461,7 @@ async fn the_window_listens_as_its_own_patron() {
     // The window's jar holds the patron's own session and the elevation's.
     let elevated = format!("{}; {}={raw}", world.riley, crate::auth::SESSION_COOKIE);
 
-    // Outside the window an elevated session is the operator: no listener.
+    // From a browser an elevated session is the operator: no listener.
     let answer = post(
         &world,
         "/api/playback/sessions",
@@ -474,25 +471,30 @@ async fn the_window_listens_as_its_own_patron() {
     .await;
     assert_eq!(answer.status, StatusCode::FORBIDDEN);
 
-    world.state.in_window.set(()).unwrap();
-    let answer = post(&world, "/api/playback/sessions", None, body.clone()).await;
+    let answer = as_window(post(&world, "/api/playback/sessions", None, body.clone())).await;
     assert_eq!(
         answer.status,
         StatusCode::FORBIDDEN,
         "the operator token has nobody to listen as"
     );
-    let answer = post(&world, "/api/playback/sessions", Some(&elevated), body).await;
+    let answer = as_window(post(
+        &world,
+        "/api/playback/sessions",
+        Some(&elevated),
+        body,
+    ))
+    .await;
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
     let session = answer.json();
     let path = session["tracks"][0]["path"].as_str().unwrap().to_owned();
-    let ranged = send(
+    let ranged = as_window(send(
         &world,
         Method::GET,
         &path,
         Some(&elevated),
         None,
         Some("bytes=0-9"),
-    )
+    ))
     .await;
     assert_eq!(ranged.status, StatusCode::PARTIAL_CONTENT);
     assert_eq!(ranged.bytes, bytes[..10]);
@@ -523,7 +525,13 @@ async fn the_window_listens_as_its_own_patron() {
         .await
         .unwrap();
     let body = json!({"edition_id": id, "player_name": "Desktop"});
-    let answer = post(&world, "/api/playback/sessions", Some(&elevated), body).await;
+    let answer = as_window(post(
+        &world,
+        "/api/playback/sessions",
+        Some(&elevated),
+        body,
+    ))
+    .await;
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
     assert_eq!(answer.json()["position_ms"], 60_000, "Riley's place");
     let sid = answer.json()["session_id"].as_str().unwrap().to_owned();
@@ -573,7 +581,6 @@ async fn the_window_player_decodes_a_track_through_the_stream_route() {
         Some((KEY, &bytes)),
     )
     .await;
-    world.state.in_window.set(()).unwrap();
     let riley = crate::embedded::OwnedCredential::Cookies(world.riley.clone());
     let not_a_track = crate::embedded::track::open_track(
         world.app.clone(),
@@ -1371,7 +1378,10 @@ async fn each_language_of_a_file_plays_on_its_own() {
             user_id: world.riley_id,
             edition_id: &id,
             serving_node_id: "node-before-languages",
-            destination: "local",
+            played: bookclerk_library::PlayedCopy {
+                destination: "local",
+                key: None,
+            },
             files_digest: "digest",
             client_kind: bookclerk_library::PlayerKind::Web,
             client_name: "Before languages",
@@ -1453,7 +1463,10 @@ async fn each_language_of_a_file_plays_on_its_own() {
             user_id: world.riley_id,
             edition_id: &id,
             serving_node_id: "node-before-languages",
-            destination: "local",
+            played: bookclerk_library::PlayedCopy {
+                destination: "local",
+                key: None,
+            },
             files_digest: "digest",
             client_kind: bookclerk_library::PlayerKind::Web,
             client_name: "Before languages",

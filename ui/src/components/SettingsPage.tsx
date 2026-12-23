@@ -3,6 +3,7 @@ import { ChevronDown, ChevronRight, RefreshCw } from "lucide-react";
 import { AccountSettingsPanel } from "@/components/AccountSettingsPanel";
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
+import { PageHeading } from "@/components/PageHeading";
 import { ErrorStatePage } from "@/components/ErrorStatePage";
 import { BranchesPanel } from "@/components/BranchesPanel";
 import { canChangeBranchSharing } from "@/lib/join";
@@ -57,7 +58,7 @@ import {
 import { storeIconSrc } from "@/lib/catalogTitle";
 import { showStatusNav } from "@/lib/nav";
 import { inexactNumberSetting, parseRows, rowsProblem } from "@/lib/settingsTable";
-import { cn, pageWidthClass } from "@/lib/utils";
+import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
 import { useKeyChanged, useLoadOn } from "@/lib/hooks";
 
 const FAMILY_LABELS: Record<string, string> = {
@@ -458,6 +459,8 @@ export function SettingsPage({
   /** Plugins start collapsed; keys are `${family}:${id}`. */
   const [expandedPlugins, setExpandedPlugins] = useState<Set<string>>(() => new Set());
   const [consentPrompt, setConsentPrompt] = useState<PluginConsentResponse | null>(null);
+  // The dialog covers the page, so it shows its own refusal.
+  const [consentError, setConsentError] = useState<string | null>(null);
   const [pendingEnable, setPendingEnable] = useState<{
     plugin: PluginSettingsGroup;
     option: PluginSettingOption | null;
@@ -1192,6 +1195,8 @@ export function SettingsPage({
     if (!consentPrompt) return;
     setConsentBusy(true);
     setError(null);
+    setConsentError(null);
+    let stored = false;
     try {
       const { settingDestinations, ...grantFields } = grant;
       const approved = await approvePluginConsent(
@@ -1204,6 +1209,7 @@ export function SettingsPage({
         ...current,
         [consentPrompt.plugin_key || consentPrompt.plugin_id]: approved,
       }));
+      stored = true;
       const pending = pendingEnable;
       setConsentPrompt(null);
       setPendingEnable(null);
@@ -1221,7 +1227,12 @@ export function SettingsPage({
         await promptConsentForPlugin(err.pluginId, err.summary);
         return;
       }
-      setError(err instanceof Error ? err.message : "Failed to approve plugin permissions");
+      const message = err instanceof Error ? err.message : "Failed to approve plugin permissions";
+      if (stored) {
+        setError(message);
+      } else {
+        setConsentError(message);
+      }
     } finally {
       setConsentBusy(false);
     }
@@ -1376,44 +1387,40 @@ export function SettingsPage({
 
   return (
     <div className="flex h-full flex-col">
-      <header className="sticky top-0 z-10 border-b border-ink/10 bg-paper/85 px-3 py-3 backdrop-blur-md sm:px-5">
+      <header className={pageHeaderClass}>
         <div className={pageWidthClass}>
-          <AppTopBar
-            nav={nav}
-            onSignOut={onSignOut}
-            actions={
-              showOperatorChrome ? (
-                <Button
-                  variant="secondary"
-                  onClick={() => void refresh()}
-                  disabled={loading || saving}
-                >
-                  <RefreshCw className="h-4 w-4" />
-                  Refresh
-                </Button>
-              ) : undefined
-            }
-          />
+          <AppTopBar nav={nav} onSignOut={onSignOut} />
         </div>
       </header>
 
       <div className="min-h-0 flex-1 overflow-auto">
         <main className={cn("flex w-full flex-col gap-8 px-4 py-6 sm:px-5", pageWidthClass)}>
           <div className="space-y-3">
-            <div className="space-y-1">
-              <h1 className="font-display text-2xl font-semibold tracking-tight text-ink">
-                Settings
-              </h1>
+            <PageHeading
+              title="Settings"
+              actions={
+                showOperatorChrome ? (
+                  <Button
+                    variant="secondary"
+                    onClick={() => void refresh()}
+                    disabled={loading || saving}
+                  >
+                    <RefreshCw className="h-4 w-4" />
+                    Refresh
+                  </Button>
+                ) : undefined
+              }
+            >
               <p className="text-sm text-ink/70">
                 {showOperatorChrome
                   ? "Account, users, sign-in providers, daemon, output packaging, and plugin knobs for this server."
                   : showSignInSettings
                     ? "Account security, user management, and sign-in providers."
                     : showUserAdmin
-                      ? "Account security and user management. Discover preferences stay in the header Preferences dialog."
-                      : "Account security and sessions. Discover preferences stay in the header Preferences dialog."}
+                      ? "Account security and user management. Preferences for Discover are in the account menu."
+                      : "Account security and sessions. Preferences for Discover are in the account menu."}
               </p>
-            </div>
+            </PageHeading>
 
             <div
               className="flex flex-wrap gap-1 rounded-md border border-ink/10 bg-card p-1"
@@ -2355,8 +2362,10 @@ export function SettingsPage({
         <PluginConsentDialog
           consent={consentPrompt}
           busy={consentBusy}
+          error={consentError}
           onCancel={() => {
             setConsentPrompt(null);
+            setConsentError(null);
             setPendingEnable(null);
           }}
           onApprove={(grant) => void onConsentApprove(grant)}

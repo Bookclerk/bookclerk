@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, Value};
 
+use super::edition_copies::CopyState;
 use super::personal_merge::{
     CopyTimelineCut, LocalPersonal, Observed, PersonalBaseline, PersonalPull, Ratings,
     ReadingDates, Review,
@@ -18,7 +19,7 @@ use crate::models::ReadingShelf;
 use bookclerk_node_proto::PersonKind;
 
 use super::person_records::person_change;
-use super::playback::{
+use super::playback::{FinishedBy, ProgressWrite, PositionCut, 
     progress_statements, reaches_end, PlaybackMs, PlaybackProgressEdit, ProgressStatements,
 };
 use super::user_title_state::{
@@ -27,7 +28,7 @@ use super::user_title_state::{
 use super::write_batches::WriteBatches;
 use super::{now_str, parse_dt, LibraryStore};
 use crate::entities::{
-    edition_identifiers, edition_timeline_cuts, editions, expressions, playback_progress,
+    edition_copies, edition_identifiers, editions, expressions, playback_progress,
     store_personal_baseline, store_personal_sync, user_reviews, user_title_state, work_identifiers,
 };
 use crate::error::{LibraryError, Result};
@@ -200,7 +201,8 @@ impl LibraryStore {
     ///
     /// The sync row is created (enabled) on first use. When the linked
     /// patron is not the one the baselines were recorded for, the baselines
-    /// are dropped, so the new patron's first sync starts over.
+    /// and the seen want-to-read entries are dropped, so the new patron's
+    /// first sync starts over.
     ///
     /// # Arguments
     ///
@@ -231,6 +233,10 @@ impl LibraryStore {
             let statements = vec![
                 batch::exec(
                     "DELETE FROM store_personal_baseline WHERE plugin_key = ? AND account_id = ?",
+                    vec![batch::text(plugin_key), batch::text(account_id)],
+                ),
+                batch::exec(
+                    "DELETE FROM store_wanted_titles WHERE plugin_key = ? AND account_id = ?",
                     vec![batch::text(plugin_key), batch::text(account_id)],
                 ),
                 batch::exec(
@@ -463,72 +469,6 @@ impl LibraryStore {
         self.execute_host_batch(batch::request(&operation_id, statements))
             .await?;
         Ok(())
-    }
-
-    /// Records how much of the store's timeline the edition's stored copy
-    /// leaves out, as the store fetch that made it reported, replacing what
-    /// an earlier acquire recorded. An edition that is gone records nothing.
-    ///
-    /// # Arguments
-    ///
-    /// * `edition_id` - The edition the copy is of.
-    /// * `cut` - The store fetch's cut; zeros when it cut nothing.
-    ///
-    /// # Errors
-    ///
-    /// Returns the database error.
-    pub async fn record_edition_timeline_cut(
-        &self,
-        edition_id: &str,
-        cut: CopyTimelineCut,
-    ) -> Result<()> {
-        let now = now_str();
-        let ms = |value: u64| batch::int(i64::try_from(value).unwrap_or(i64::MAX));
-        let statements = vec![
-            batch::exec(
-                "UPDATE edition_timeline_cuts SET lead_in_ms = ?, tail_ms = ?, updated_at = ? \
-                 WHERE edition_id = ?",
-                vec![
-                    ms(cut.lead_in_ms),
-                    ms(cut.tail_ms),
-                    batch::text(&now),
-                    batch::text(edition_id),
-                ],
-            ),
-            batch::exec(
-                "INSERT OR IGNORE INTO edition_timeline_cuts \
-                 (edition_id, lead_in_ms, tail_ms, updated_at) \
-                 SELECT id, ?, ?, ? FROM editions WHERE id = ?",
-                vec![
-                    ms(cut.lead_in_ms),
-                    ms(cut.tail_ms),
-                    batch::text(&now),
-                    batch::text(edition_id),
-                ],
-            ),
-        ];
-        let operation_id = format!("edition-timeline-cut-{}", uuid::Uuid::new_v4());
-        self.execute_host_batch(batch::request(&operation_id, statements))
-            .await?;
-        Ok(())
-    }
-
-    /// How much of the store's timeline the edition's stored copy leaves
-    /// out, as [`Self::record_edition_timeline_cut`] recorded it.
-    ///
-    /// # Returns
-    ///
-    /// `None` when no store acquire recorded one.
-    ///
-    /// # Errors
-    ///
-    /// Returns the database error.
-    pub async fn edition_timeline_cut(&self, edition_id: &str) -> Result<Option<CopyTimelineCut>> {
-        let row = edition_timeline_cuts::Entity::find_by_id(edition_id.to_owned())
-            .one(self.db())
-            .await
-            .map_err(LibraryError::Orm)?;
-        Ok(row.map(|row| timeline_cut_of(&row)))
     }
 
     /// Every title the account holds (or only those of `work_id`), with
@@ -787,7 +727,7 @@ impl LibraryStore {
     /// editions', ordered by
     /// [`identifier_rank`] and capped at
     /// [`bookclerk_plugin_abi::MAX_PERSONAL_TITLE_IDENTIFIERS`].
-    async fn patron_identifiers(
+    pub(super) async fn patron_identifiers(
         &self,
         works: &[String],
     ) -> Result<HashMap<String, Vec<bookclerk_plugin_abi::Identifier>>> {
@@ -902,20 +842,27 @@ impl LibraryStore {
             .into_iter()
             .map(|row| (row.edition_id.clone(), row))
             .collect();
-        let cuts: HashMap<String, CopyTimelineCut> =
-            super::library_model::find_chunked::<edition_timeline_cuts::Entity, _>(
-                self,
-                &editions,
-                |part| {
-                    edition_timeline_cuts::Entity::find().filter(
-                        edition_timeline_cuts::Column::EditionId.is_in(part.iter().cloned()),
-                    )
-                },
-            )
-            .await?
-            .into_iter()
-            .map(|row| (row.edition_id.clone(), timeline_cut_of(&row)))
-            .collect();
+        // The cut of each edition's stored copy, for a patron with no
+        // position yet: the first one's, as `progress_statements`
+        // picks it.
+        let mut cuts: HashMap<String, CopyTimelineCut> = HashMap::new();
+        for row in super::library_model::find_chunked_paged::<edition_copies::Entity, _>(
+            self,
+            &editions,
+            &super::edition_copies::COPY_KEY,
+            |part| {
+                edition_copies::Entity::find()
+                    .filter(edition_copies::Column::EditionId.is_in(part.iter().cloned()))
+                    .filter(edition_copies::Column::State.eq(CopyState::Stored.as_str()))
+                    .filter(edition_copies::Column::LeadInCutMs.is_not_null())
+            },
+        )
+        .await?
+        {
+            if let Some(cut) = CopyTimelineCut::from_stored(row.lead_in_cut_ms, row.tail_cut_ms) {
+                cuts.entry(row.edition_id).or_insert(cut);
+            }
+        }
         let states: HashMap<String, user_title_state::Model> =
             super::library_model::find_chunked_by::<_, user_title_state::Entity, _>(
                 self,
@@ -987,13 +934,21 @@ impl LibraryStore {
                 let dates_at = field_at(|s| s.reading_dates_changed_at.as_ref());
                 // The copy's runtime: what a player reported for it, else
                 // the store's runtime less what the copy cut.
-                let cut = cuts.get(&h.edition_id).copied().unwrap_or_default();
+                // A position measured on a copy whose cut is unknown says
+                // nothing of another copy's.
+                let measured = progress.is_some_and(|p| p.position_ms != 0);
+                let cut = progress
+                    .and_then(|p| CopyTimelineCut::from_stored(p.lead_in_cut_ms, p.tail_cut_ms))
+                    .or_else(|| cuts.get(&h.edition_id).copied().filter(|_| !measured));
                 let played_ms = progress
                     .and_then(|p| p.duration_ms)
                     .and_then(|ms| u64::try_from(ms).ok())
                     .filter(|ms| *ms > 0);
                 let runtime_ms = played_ms
-                    .or_else(|| h.runtime_ms.map(|ms| cut.copy_runtime(ms)))
+                    .or_else(|| {
+                        h.runtime_ms
+                            .map(|ms| cut.unwrap_or_default().copy_runtime(ms))
+                    })
                     .filter(|ms| *ms > 0);
                 let local = LocalPersonal {
                     position: Observed {
@@ -1180,8 +1135,12 @@ impl LibraryStore {
                     duration: None,
                     finished: (!at_end).then_some(false),
                 },
-                &now,
-                Some(&store_time(pull.changed_at.position, &now)),
+                ProgressWrite {
+                    now: &now,
+                    position_at: Some(&store_time(pull.changed_at.position, &now)),
+                    cut: PositionCut::Of(title.local.cut),
+                    by: FinishedBy::Edit,
+                },
             );
             let mut statements = statements;
             statements.extend(person_change(
@@ -1740,15 +1699,5 @@ fn identifier_rank(scheme: bookclerk_plugin_abi::IdentifierScheme) -> u8 {
         Abi::HardcoverEdition | Abi::OpenLibraryEdition => 1,
         Abi::Isbn => 2,
         Abi::Asin => 3,
-    }
-}
-
-/// The cut an `edition_timeline_cuts` row records; a negative cell reads
-/// as nothing cut.
-fn timeline_cut_of(row: &edition_timeline_cuts::Model) -> CopyTimelineCut {
-    let ms = |stored: i64| u64::try_from(stored).unwrap_or(0);
-    CopyTimelineCut {
-        lead_in_ms: ms(row.lead_in_ms),
-        tail_ms: ms(row.tail_ms),
     }
 }

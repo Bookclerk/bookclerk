@@ -124,7 +124,25 @@ pub const HEADING_WORKS_CAP: usize = 32;
 /// `narrator`, `genre` or `wish`) named `name`.
 #[must_use]
 pub fn heading_key(kind: &str, name: &str) -> String {
-    format!("{kind}:{}", name.to_lowercase())
+    let name = match kind {
+        "author" | "narrator" => person_key(name),
+        _ => name.to_lowercase(),
+    };
+    format!("{kind}:{name}")
+}
+
+/// The key an author or narrator is known by in a taste: the cleaned name
+/// the library matches contributors by, so `C.S. Lewis` and `C. S. Lewis`
+/// are one person.
+#[must_use]
+pub(crate) fn person_key(name: &str) -> String {
+    let lower = name.to_lowercase();
+    let key = bookclerk_resolve::normalize::clean_author(&lower);
+    if key.is_empty() {
+        lower
+    } else {
+        key
+    }
 }
 
 /// The names of `names` (display name and weight) that can head a shelf
@@ -592,7 +610,9 @@ pub fn build_discover_feed(
 /// shelves took, and no series is capped. Every title not wished appears on the
 /// shelf of the store where it costs the subject least (member price on
 /// stores they have an account with, list price elsewhere, its own store
-/// when no price is known).
+/// when no price is known), but for one [`Recommendation::off_taste`],
+/// which only a feed shelf and the rows about a series or person the
+/// subject has show.
 ///
 /// Headings hold still: the authors, narrator, genres and wishes the last
 /// feed showed (`previous`, its shelf ids) keep their shelves while they
@@ -757,7 +777,7 @@ pub fn build_discover_feed_with(
             &id,
             &format!("Because you like {display}"),
             Some("Genre and subject overlap from titles you’ve finished"),
-            |r| category_overlap(r, &display),
+            |r| !r.off_taste && category_overlap(r, &display),
             SeriesRule::Cap,
         );
     }
@@ -768,7 +788,8 @@ pub fn build_discover_feed_with(
 
     // Genres the stores were browsed by (the genres the taste leans to,
     // and the starter genres while it is thin): one shelf per genre, best
-    // title first.
+    // title first. A title only the genre speaks for, that fits nothing in
+    // the taste, is on none of them.
     for genre in starter_genres(recs) {
         let id = format!("starter_genre:{}", genre_slug(&genre));
         builder.push(
@@ -776,9 +797,10 @@ pub fn build_discover_feed_with(
             &format!("Popular in {genre}"),
             Some("Popular in the stores, ranked for you"),
             |r| {
-                r.starter_genre
-                    .as_deref()
-                    .is_some_and(|g| g.eq_ignore_ascii_case(&genre))
+                !r.off_taste
+                    && r.starter_genre
+                        .as_deref()
+                        .is_some_and(|g| g.eq_ignore_ascii_case(&genre))
             },
             SeriesRule::Cap,
         );
@@ -789,14 +811,14 @@ pub fn build_discover_feed_with(
         builder.push_feed(feed);
     }
 
-    // Every title goes under the store where it costs the subject least;
+    // Every title but the off-taste ones goes under the store where it costs the subject least;
     // the stores already in the library come first. With a partitioned
     // layout only what no shelf took is left for them.
     let placed: HashMap<String, String> = recs
         .iter()
         .filter(|r| {
             let key = recommendation_map_key(r);
-            !builder.wished.contains(&key) && !builder.fills_up(&key)
+            !r.off_taste && !builder.wished.contains(&key) && !builder.fills_up(&key)
         })
         .filter_map(|r| {
             best_store_for(r, &taste.linked_sources).map(|s| (recommendation_map_key(r), s))
@@ -840,11 +862,14 @@ pub fn build_discover_feed_with(
     }
     // Keep at least a "Top picks" dump if everything is empty but recs exist.
     // Wished titles stay off it: they belong to the wishlist shelf alone,
-    // even when that shelf is hidden.
+    // even when that shelf is hidden. Off-taste titles are no picks either.
     // It is the one row a small new library may have, so it skips the
     // layout's minimum: a short row beats an empty page.
     let mut top: Vec<Recommendation> = if shelves.is_empty() {
-        recs.iter().filter(|r| !wished(r)).cloned().collect()
+        recs.iter()
+            .filter(|r| !wished(r) && !r.off_taste)
+            .cloned()
+            .collect()
     } else {
         Vec::new()
     };
@@ -1409,7 +1434,7 @@ fn cap_series(
             .map(split_people)
             .unwrap_or_default()
             .into_iter()
-            .map(|name| name.to_lowercase())
+            .map(|name| person_key(&name))
             .collect();
         if let Some(author_cap) = author_cap {
             if authors
@@ -1529,13 +1554,10 @@ fn best_store_for(r: &Recommendation, linked: &HashSet<String>) -> Option<String
 }
 
 /// True when `names` (a delimited list of people) includes `name`.
-fn names_include(names: Option<&str>, name: &str) -> bool {
+pub(crate) fn names_include(names: Option<&str>, name: &str) -> bool {
+    let name = person_key(name);
     names
-        .map(|list| {
-            split_people(list)
-                .iter()
-                .any(|n| n.eq_ignore_ascii_case(name))
-        })
+        .map(|list| split_people(list).iter().any(|n| person_key(n) == name))
         .unwrap_or(false)
 }
 
@@ -1579,7 +1601,9 @@ fn store_display_name(source: &str) -> String {
 
 /// True when a rec is related/similar to a liked author but not by that author.
 fn because_you_like(r: &Recommendation, liked_author: &str, taste: &ShelfTaste) -> bool {
-    if r.from_request || has_category(r, "author") {
+    // An off-taste title (a children's book, for a reader of none) is not
+    // what a liked author's readers are shown next.
+    if r.from_request || r.off_taste || has_category(r, "author") {
         return false;
     }
     // Prefer structured tags when present; fall back to origin/reason parsing.
@@ -1592,24 +1616,17 @@ fn because_you_like(r: &Recommendation, liked_author: &str, taste: &ShelfTaste) 
         return false;
     }
     // Must not be another book by the same liked author.
-    if r.authors
-        .as_deref()
-        .map(|a| {
-            split_people(a)
-                .iter()
-                .any(|n| n.eq_ignore_ascii_case(liked_author))
-        })
-        .unwrap_or(false)
-    {
+    if names_include(r.authors.as_deref(), liked_author) {
         return false;
     }
 
     let liked = liked_author.to_lowercase();
+    let liked_key = person_key(liked_author);
     // Seeded from a title by that author (related / series expand).
     let from_their_seed = r.reasons.iter().any(|origin_line| {
         // origins look like `libro related to “Title”` — match seed title map.
         for (seed_title, authors) in &taste.seed_authors_by_title {
-            if !authors.iter().any(|a| a.eq_ignore_ascii_case(liked_author)) {
+            if !authors.iter().any(|a| person_key(a) == liked_key) {
                 continue;
             }
             if origin_line.to_lowercase().contains(seed_title) {
@@ -2268,6 +2285,90 @@ mod tests {
             vec!["starter_genre:fantasy", "starter_genre:mystery-thriller"]
         );
         assert_eq!(feed.shelves[0].title, "Popular in Fantasy");
+    }
+
+    /// Trapped in a Dating Sim and Dirty Girls stood second and third on
+    /// "Popular in Action and Adventure" for a reader of neither kind.
+    #[test]
+    fn an_off_taste_title_is_on_no_genre_or_store_shelf() {
+        let browsed = |title: &str, off_taste: bool| Recommendation {
+            starter_genre: Some("Action and Adventure".into()),
+            series: None,
+            off_taste,
+            ..rec(title, 2.0, &["genre", "starter_genre", "from_store"])
+        };
+        let recs = vec![
+            browsed("Dirty Girls", true),
+            browsed("The Lost Ranger", false),
+        ];
+        let page = ShelfLayout {
+            depth: 200,
+            first_screen: FIRST_SCREEN,
+            min_items: 1,
+        };
+        let feed = build_discover_feed_with(&recs, &ShelfTaste::default(), page, &[], &[], &[]);
+        assert!(titles(&feed, "starter_genre:action-and-adventure").contains(&"The Lost Ranger"));
+        // Too few titles for any row leaves the Top picks fallback.
+        let short = build_discover_feed_with(
+            &recs,
+            &ShelfTaste::default(),
+            ShelfLayout::DISCOVER,
+            &[],
+            &[],
+            &[],
+        );
+        assert_eq!(titles(&short, "top_picks"), ["The Lost Ranger"]);
+        for shelf in feed.shelves.iter().chain(&short.shelves) {
+            assert!(
+                shelf.items.iter().all(|r| r.title != "Dirty Girls"),
+                "{}",
+                shelf.id
+            );
+        }
+    }
+
+    #[test]
+    fn an_off_taste_title_is_on_its_own_series_and_author_rows_alone() {
+        let battle = |title: &str, off_taste: bool| Recommendation {
+            authors: Some("C.S. Lewis".into()),
+            off_taste,
+            ..rec(title, 2.0, &["finish_series", "because", "genre"])
+        };
+        let recs = vec![
+            battle("The Last Battle", true),
+            battle("Till We Fall", false),
+        ];
+        let mut taste = ShelfTaste::default();
+        for name in ["Dennis E. Taylor", "C. S. Lewis"] {
+            taste
+                .authors
+                .insert(person_key(name), (name.to_string(), 5.0));
+        }
+        let page = ShelfLayout {
+            depth: 200,
+            first_screen: FIRST_SCREEN,
+            min_items: 1,
+        };
+        let feed = build_discover_feed_with(&recs, &taste, page, &[], &[], &[]);
+        let rows: Vec<&str> = feed
+            .shelves
+            .iter()
+            .filter(|s| s.items.iter().any(|r| r.title == "The Last Battle"))
+            .map(|s| s.id.as_str())
+            .collect();
+        assert_eq!(rows, ["finish_series"]);
+    }
+
+    #[test]
+    fn a_person_is_one_name_however_a_store_spells_it() {
+        assert_eq!(person_key("C.S. Lewis"), person_key("C. S. Lewis"));
+        assert_eq!(
+            heading_key("author", "C.S. Lewis"),
+            heading_key("author", "c. s. lewis")
+        );
+        assert_ne!(person_key("C.S. Lewis"), person_key("C.S. Forester"));
+        assert_eq!(person_key("村上春樹"), "村上春樹");
+        assert!(names_include(Some("Ann Author, C.S. Lewis"), "C. S. Lewis"));
     }
 
     #[test]

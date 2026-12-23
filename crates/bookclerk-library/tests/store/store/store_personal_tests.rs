@@ -603,7 +603,10 @@ async fn pulled_fields_keep_the_stores_change_times_under_every_profile() {
                 user_id: user,
                 edition_id: &after.edition_id,
                 serving_node_id: "node-1",
-                destination: "local",
+                played: crate::PlayedCopy {
+                    destination: "local",
+                    key: None,
+                },
                 files_digest: "digest",
                 client_kind: crate::PlayerKind::Web,
                 client_name: "Web",
@@ -798,70 +801,869 @@ async fn patron_titles_cover_state_and_holdings_under_every_profile() {
     }
 }
 
-/// A recorded cut reaches the sync's view of the copy: the store's runtime
-/// less both cuts, with the cut beside it; a later acquire replaces it, and
-/// an edition with none cuts nothing, under every database profile.
+/// The first copy stored on `destination`, as a player there plays it.
+fn on(destination: &str) -> crate::PlayedCopy<'_> {
+    crate::PlayedCopy {
+        destination,
+        key: None,
+    }
+}
+
+/// Records `edition`'s copy on `destination` at `key`, written with `cut`,
+/// the way an acquire does.
+async fn store_copy(
+    store: &LibraryStore,
+    edition: &str,
+    destination: &str,
+    key: &str,
+    cut: Option<CopyTimelineCut>,
+) {
+    write_copy_file(store, edition, destination, key, cut).await;
+    store
+        .set_copy_stored(edition, destination, &crate::CopyLabel::default(), key)
+        .await
+        .unwrap();
+}
+
+/// Records the primary audio of `edition` on `destination` as written with
+/// `cut`, without recording the copy as stored.
+async fn write_copy_file(
+    store: &LibraryStore,
+    edition: &str,
+    destination: &str,
+    key: &str,
+    cut: Option<CopyTimelineCut>,
+) {
+    let owner = crate::FileOwner::Edition(edition.to_owned());
+    let writer = crate::AcquireWriter::for_run();
+    store
+        .record_run_edition_file(
+            destination,
+            key,
+            &owner,
+            crate::FileRole::Audio,
+            None,
+            None,
+            None,
+            &writer,
+        )
+        .await
+        .unwrap();
+    assert!(store
+        .set_written_file_cut(destination, key, &owner, &writer, cut)
+        .await
+        .unwrap());
+}
+
+/// A cut of `lead_in_ms` at the start and `tail_ms` at the end.
+fn cut_of(lead_in_ms: u64, tail_ms: u64) -> CopyTimelineCut {
+    CopyTimelineCut {
+        lead_in_ms,
+        tail_ms,
+    }
+}
+
+/// The one title Riley's sync sees.
+async fn only_title(store: &LibraryStore, user: i64, name: &str) -> PersonalTitle {
+    let titles = store
+        .personal_sync_titles("audible", "riley-acct", user, None)
+        .await
+        .unwrap_or_else(|err| panic!("{name}: {err}"));
+    let [title] = titles.as_slice() else {
+        panic!("{name}: one held title, got {titles:?}");
+    };
+    title.clone()
+}
+
+/// A stored copy's cut reaches the sync's view of the title: the store's
+/// runtime less both cuts, with the cut beside it; a later acquire replaces
+/// it, and an edition with no copy has none, under every database profile.
 #[tokio::test]
 async fn a_recorded_cut_shapes_the_copys_timeline_under_every_profile() {
     for profile in Profile::ALL {
         let name = profile.name();
         let (kit, user, _work) = library(profile, "B0SYNC0CUT").await;
         let store = kit.store();
-        let read = || async {
-            let titles = store
-                .personal_sync_titles("audible", "riley-acct", user, None)
-                .await
-                .unwrap_or_else(|err| panic!("{name}: {err}"));
-            let [title] = titles.as_slice() else {
-                panic!("{name}: one held title, got {titles:?}");
-            };
-            title.clone()
-        };
-        let before = read().await;
-        assert_eq!(before.local.cut, CopyTimelineCut::default(), "{name}");
+        let before = only_title(store, user, name).await;
+        assert_eq!(before.local.cut, None, "{name}");
+        assert_eq!(before.local.runtime_ms, Some(36_000_000), "{name}");
+
+        let cut = cut_of(2_000, 3_000);
+        // A run that stopped after the bytes landed left the cut with them,
+        // so recording the copy later still finds it.
+        write_copy_file(store, &before.edition_id, "local", "A/a.m4b", Some(cut)).await;
         assert_eq!(
             store
-                .edition_timeline_cut(&before.edition_id)
+                .copy_cut(&before.edition_id, "local", None)
                 .await
-                .unwrap_or_else(|err| panic!("{name}: {err}")),
+                .unwrap(),
             None,
             "{name}"
         );
-        assert_eq!(before.local.runtime_ms, Some(36_000_000), "{name}");
-
-        let cut = CopyTimelineCut {
-            lead_in_ms: 2_000,
-            tail_ms: 3_000,
-        };
         store
-            .record_edition_timeline_cut(&before.edition_id, cut)
+            .set_copy_stored(
+                &before.edition_id,
+                "local",
+                &crate::CopyLabel::default(),
+                "A/a.m4b",
+            )
             .await
-            .unwrap_or_else(|err| panic!("{name}: {err}"));
-        let after = read().await;
-        assert_eq!(after.local.cut, cut, "{name}");
+            .unwrap();
         assert_eq!(
             store
-                .edition_timeline_cut(&before.edition_id)
+                .copy_cut(&before.edition_id, "local", None)
                 .await
-                .unwrap_or_else(|err| panic!("{name}: {err}")),
+                .unwrap(),
             Some(cut),
             "{name}"
         );
+        let after = only_title(store, user, name).await;
+        assert_eq!(after.local.cut, Some(cut), "{name}");
         assert_eq!(after.local.runtime_ms, Some(35_995_000), "{name}");
 
         // A later acquire without trimming records zeros over it.
-        store
-            .record_edition_timeline_cut(&before.edition_id, CopyTimelineCut::default())
-            .await
-            .unwrap_or_else(|err| panic!("{name}: {err}"));
-        let again = read().await;
-        assert_eq!(again.local.cut, CopyTimelineCut::default(), "{name}");
+        let none = CopyTimelineCut::default();
+        store_copy(store, &before.edition_id, "local", "A/a.m4b", Some(none)).await;
+        let again = only_title(store, user, name).await;
+        assert_eq!(again.local.cut, Some(none), "{name}");
         assert_eq!(again.local.runtime_ms, Some(36_000_000), "{name}");
 
-        // An edition that is gone records nothing.
+        // One that cannot say forgets the cut of the audio it replaced.
+        store_copy(store, &before.edition_id, "local", "A/a.m4b", None).await;
+        assert_eq!(
+            store
+                .copy_cut(&before.edition_id, "local", None)
+                .await
+                .unwrap(),
+            None,
+            "{name}"
+        );
+        assert_eq!(kit.refused_begins(), 0, "{name}");
+    }
+}
+
+/// When the destination's own copy is found at a key cut differently, a
+/// position measured on it moves with it, and one set on a copy nobody can
+/// name has no known cut, under every database profile.
+#[tokio::test]
+async fn a_position_follows_a_copy_whose_file_moved_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (kit, user, _work) = library(profile, "B0SYNC0MOV").await;
+        let store = kit.store();
+        let edition = only_title(store, user, name).await.edition_id;
+        let (trimmed, whole) = (cut_of(4_000, 5_000), cut_of(0, 0));
+        store_copy(store, &edition, "d", "A/a.m4b", Some(trimmed)).await;
+        let edit = |ms| crate::PlaybackProgressEdit {
+            position: PlaybackMs::new(ms),
+            duration: None,
+            finished: None,
+        };
         store
-            .record_edition_timeline_cut("no-such-edition", cut)
+            .set_playback_progress_on(user, &edition, None, &edit(600_000), on("d"))
+            .await
+            .unwrap();
+        write_copy_file(store, &edition, "d", "B/a.m4b", Some(whole)).await;
+        let now = chrono::Utc::now();
+        let there = crate::SeenObject {
+            key: "B/a.m4b".into(),
+            size: 1,
+            signature: Some("s".into()),
+            modified_at_ms: Some(1),
+        };
+        store
+            .record_seen_objects("d", 1, &[there], now)
+            .await
+            .unwrap();
+        store
+            .lose_copies(
+                "d",
+                &["A/a.m4b".into()],
+                bookclerk_config::MissingFileAction::Restore,
+                now,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            store.copy_cut(&edition, "d", None).await.unwrap(),
+            Some(whole),
+            "{name}"
+        );
+        let title = only_title(store, user, name).await;
+        assert_eq!(title.local.position.value, Some(604_000), "{name}");
+        assert_eq!(title.local.cut, Some(whole), "{name}");
+
+        // A position on a copy nobody can name has no known cut, unless it
+        // is the one already there.
+        let on_unknown = |ms| {
+            let (edition, edit) = (edition.clone(), edit(ms));
+            async move {
+                store
+                    .set_playback_progress_on_unknown_copy(user, &edition, None, &edit)
+                    .await
+                    .unwrap();
+                only_title(store, user, name).await.local.cut
+            }
+        };
+        assert_eq!(on_unknown(604_000).await, Some(whole), "{name}");
+        assert_eq!(on_unknown(700_000).await, None, "{name}");
+    }
+}
+
+/// Destinations that hold differently trimmed audio each keep their own
+/// cut, a listener's position moves to the copy a player opens, and the
+/// sync reads the position by the copy it was measured on, under every
+/// database profile.
+#[tokio::test]
+async fn positions_follow_the_cut_of_the_copy_played_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (kit, user, _work) = library(profile, "B0SYNC0TWO").await;
+        let store = kit.store();
+        let edition = only_title(store, user, name).await.edition_id;
+        let (trimmed, whole) = (cut_of(4_000, 5_000), cut_of(0, 0));
+        store_copy(store, &edition, "a", "A/a.m4b", Some(trimmed)).await;
+        store_copy(store, &edition, "b", "A/b.m4b", Some(whole)).await;
+        let open = |destination: &'static str| {
+            let edition = edition.clone();
+            async move {
+                store
+                    .open_playback_session(super::super::playback::NewPlaybackSession {
+                        user_id: user,
+                        edition_id: &edition,
+                        serving_node_id: "node-1",
+                        played: crate::PlayedCopy {
+                            destination,
+                            key: None,
+                        },
+                        files_digest: "digest",
+                        client_kind: crate::PlayerKind::Web,
+                        client_name: "Web",
+                        language: None,
+                        default_language: None,
+                        start: None,
+                    })
+                    .await
+                    .unwrap_or_else(|err| panic!("{name}: {err}"))
+            }
+        };
+        let report = |position: u64| super::super::playback::PlaybackSync {
+            position: PlaybackMs::new(position).unwrap(),
+            listened: PlaybackMs::new(1_000).unwrap(),
+            duration: Some(PlaybackMs::new(35_991_000).unwrap()),
+            close: false,
+        };
+        let position = || async {
+            let row = store
+                .playback_progress(user, &edition)
+                .await
+                .unwrap()
+                .unwrap();
+            (row.position.get(), row.duration.map(|ms| ms.get()))
+        };
+
+        // Played on the trimmed copy, then opened on the whole one.
+        let session = open("a").await;
+        assert_eq!(session.cut, Some(trimmed), "{name}");
+        store
+            .sync_playback_session(&session, None, &report(600_000))
+            .await
+            .unwrap();
+        assert_eq!(position().await, (600_000, Some(35_991_000)), "{name}");
+        let title = only_title(store, user, name).await;
+        assert_eq!(title.local.cut, Some(trimmed), "{name}");
+        let session = open("b").await;
+        assert_eq!(session.cut, Some(whole), "{name}");
+        assert_eq!(position().await, (604_000, None), "{name}");
+        store
+            .sync_playback_session(&session, None, &report(700_000))
+            .await
+            .unwrap();
+        let title = only_title(store, user, name).await;
+        assert_eq!(title.local.cut, Some(whole), "{name}: the played copy's");
+        assert_eq!(title.local.position.value, Some(700_000), "{name}");
+
+        // Recording the other destination's copy again, with its own cut or
+        // a new one, says nothing of the copy the listener is on.
+        store_copy(store, &edition, "a", "A/a.m4b", Some(trimmed)).await;
+        assert_eq!(position().await, (700_000, Some(35_991_000)), "{name}");
+        store_copy(store, &edition, "a", "A/a.m4b", Some(cut_of(5_000, 0))).await;
+        assert_eq!(position().await, (700_000, Some(35_991_000)), "{name}");
+        // Reading the position as that copy times it stores nothing.
+        let there = store
+            .playback_progress_on(user, &edition, on("a"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(there.position.get(), 695_000, "{name}");
+        assert_eq!(there.duration, None, "{name}");
+        assert_eq!(position().await, (700_000, Some(35_991_000)), "{name}");
+        // A finished flag or a runtime alone is measured on no copy.
+        store
+            .set_playback_progress(
+                user,
+                &edition,
+                None,
+                &crate::PlaybackProgressEdit {
+                    position: None,
+                    duration: None,
+                    finished: Some(false),
+                },
+            )
+            .await
+            .unwrap();
+        let title = only_title(store, user, name).await;
+        assert_eq!(title.local.cut, Some(whole), "{name}");
+
+        // A place chosen with no session is on the copy it was read from.
+        let edit = |ms: u64| crate::PlaybackProgressEdit {
+            position: PlaybackMs::new(ms),
+            duration: None,
+            finished: None,
+        };
+        store
+            .set_playback_progress_on(user, &edition, None, &edit(650_000), on("a"))
+            .await
+            .unwrap();
+        let title = only_title(store, user, name).await;
+        assert_eq!(title.local.cut, Some(cut_of(5_000, 0)), "{name}");
+        open("b").await;
+        assert_eq!(position().await.0, 655_000, "{name}");
+        store
+            .set_playback_progress_on(user, &edition, None, &edit(700_000), on("b"))
+            .await
+            .unwrap();
+        open("b").await;
+        assert_eq!(position().await.0, 700_000, "{name}");
+
+        // While another destination holds audio cut alike, the position may
+        // be on that one, and stays.
+        store_copy(store, &edition, "c", "A/c.m4b", Some(whole)).await;
+        store_copy(store, &edition, "c", "A/c.m4b", Some(cut_of(6_000, 0))).await;
+        assert_eq!(position().await.0, 700_000, "{name}");
+
+        // A re-acquire with another cut moves the position and drops the
+        // runtime of the audio it replaced, once.
+        let shorter = cut_of(10_000, 0);
+        store_copy(store, &edition, "b", "A/b.m4b", Some(shorter)).await;
+        assert_eq!(position().await, (690_000, None), "{name}");
+        store_copy(store, &edition, "b", "A/b.m4b", Some(shorter)).await;
+        assert_eq!(position().await, (690_000, None), "{name}");
+        // The open session still plays the old audio and says so.
+        store
+            .sync_playback_session(&session, None, &report(701_000))
+            .await
+            .unwrap();
+        let title = only_title(store, user, name).await;
+        assert_eq!(title.local.cut, Some(whole), "{name}");
+        assert_eq!(kit.refused_begins(), 0, "{name}");
+    }
+}
+
+/// A position written for another copy, by an edit or by a report without
+/// a runtime, neither keeps the replaced copy's runtime nor finishes the
+/// edition by it, under every database profile.
+#[tokio::test]
+async fn another_copys_runtime_never_finishes_the_edition_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (kit, user, work) = library(profile, "B0SYNC0RUN").await;
+        let store = kit.store();
+        let edition = only_title(store, user, name).await.edition_id;
+        let (trimmed, whole) = (cut_of(60_000, 60_000), cut_of(0, 0));
+        store_copy(store, &edition, "a", "A/a.m4b", Some(trimmed)).await;
+        store_copy(store, &edition, "b", "A/b.m4b", Some(whole)).await;
+        store_copy(store, &edition, "c", "A/c.m4b", None).await;
+        let set = |destination: &'static str, position: u64, duration: Option<u64>| {
+            let edit = crate::PlaybackProgressEdit {
+                position: PlaybackMs::new(position),
+                duration: duration.and_then(PlaybackMs::new),
+                finished: None,
+            };
+            let (edition, work) = (edition.clone(), work.clone());
+            async move {
+                let change = store
+                    .set_playback_progress_on(user, &edition, Some(&work), &edit, on(destination))
+                    .await
+                    .unwrap_or_else(|err| panic!("{name}: {err}"));
+                assert!(!change.became_finished, "{name}: {destination}");
+                assert!(!change.progress.is_finished, "{name}: {destination}");
+                change.progress.duration.map(PlaybackMs::get)
+            }
+        };
+
+        // The trimmed copy ends at 3 480 000, the whole one at 3 600 000.
+        let short = Some(3_480_000);
+        assert_eq!(set("a", 600_000, short).await, short, "{name}");
+        assert_eq!(set("a", 700_000, None).await, short, "{name}: same copy");
+        assert_eq!(set("b", 3_470_000, None).await, None, "{name}");
+        let long = Some(3_600_000);
+        assert_eq!(set("b", 3_470_000, long).await, long, "{name}: its own");
+
+        // A copy whose cut is unknown is no known copy's either, and keeps
+        // a runtime reported for it.
+        assert_eq!(set("a", 600_000, short).await, short, "{name}");
+        assert_eq!(set("c", 3_470_000, None).await, None, "{name}");
+        assert_eq!(set("c", 600_000, long).await, long, "{name}");
+        assert_eq!(set("c", 700_000, None).await, long, "{name}");
+
+        // A session still playing the whole copy, reporting after the place
+        // moved to the trimmed one.
+        let session = store
+            .open_playback_session(super::super::playback::NewPlaybackSession {
+                user_id: user,
+                edition_id: &edition,
+                serving_node_id: "node-1",
+                played: crate::PlayedCopy {
+                    destination: "b",
+                    key: None,
+                },
+                files_digest: "digest",
+                client_kind: crate::PlayerKind::Web,
+                client_name: "Web",
+                language: None,
+                default_language: None,
+                start: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(session.cut, Some(whole), "{name}");
+        assert_eq!(set("a", 600_000, short).await, short, "{name}");
+        let change = store
+            .sync_playback_session(
+                &session,
+                Some(&work),
+                &super::super::playback::PlaybackSync {
+                    position: PlaybackMs::new(3_470_000).unwrap(),
+                    listened: PlaybackMs::new(1_000).unwrap(),
+                    duration: None,
+                    close: false,
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!change.became_finished, "{name}");
+        assert_eq!(change.progress.position.get(), 3_470_000, "{name}");
+        assert_eq!(change.progress.duration, None, "{name}");
+        assert_eq!(kit.refused_begins(), 0, "{name}");
+    }
+}
+
+/// A position in the outro a new copy cuts lands on that copy's end, and
+/// one measured on a copy whose cut is unknown takes no other copy's cut,
+/// under every database profile.
+#[tokio::test]
+async fn moved_positions_stay_inside_the_copy_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (kit, user, _work) = library(profile, "B0SYNC0END").await;
+        let store = kit.store();
+        let edition = only_title(store, user, name).await.edition_id;
+        let set = |position: Option<u64>, duration: Option<u64>| {
+            let edit = crate::PlaybackProgressEdit {
+                position: position.and_then(PlaybackMs::new),
+                duration: duration.and_then(PlaybackMs::new),
+                finished: Some(false),
+            };
+            let edition = edition.clone();
+            async move {
+                store
+                    .set_playback_progress(user, &edition, None, &edit)
+                    .await
+                    .unwrap();
+            }
+        };
+        let position = || async {
+            let row = store.playback_progress(user, &edition).await.unwrap();
+            row.unwrap().position.get()
+        };
+        let whole = cut_of(0, 0);
+        store_copy(store, &edition, "a", "A/a.m4b", Some(whole)).await;
+        // The first position takes the stored copy's cut.
+        set(Some(99_000), Some(100_000)).await;
+        assert_eq!(
+            only_title(store, user, name).await.local.cut,
+            Some(whole),
+            "{name}"
+        );
+        let trimmed = cut_of(2_000, 5_000);
+        store_copy(store, &edition, "a", "A/a.m4b", Some(trimmed)).await;
+        assert_eq!(position().await, 93_000, "{name}: the trimmed copy's end");
+        // Back on the whole copy, and inside an intro that is then cut.
+        set(Some(1_000), Some(93_000)).await;
+        store_copy(store, &edition, "a", "A/a.m4b", Some(whole)).await;
+        assert_eq!(position().await, 3_000, "{name}");
+        store_copy(store, &edition, "a", "A/a.m4b", Some(cut_of(4_000, 0))).await;
+        assert_eq!(position().await, 0, "{name}");
+
+        // Listened to on a copy whose cut is unknown, beside one whose cut
+        // is known: the position is not measured on the known one.
+        store_copy(store, &edition, "z", "A/z.m4b", None).await;
+        let session = store
+            .open_playback_session(super::super::playback::NewPlaybackSession {
+                user_id: user,
+                edition_id: &edition,
+                serving_node_id: "node-1",
+                played: crate::PlayedCopy {
+                    destination: "z",
+                    key: None,
+                },
+                files_digest: "digest",
+                client_kind: crate::PlayerKind::Web,
+                client_name: "Web",
+                language: None,
+                default_language: None,
+                start: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(session.cut, None, "{name}");
+        let sync = super::super::playback::PlaybackSync {
+            position: PlaybackMs::new(50_000).unwrap(),
+            listened: PlaybackMs::new(1_000).unwrap(),
+            duration: None,
+            close: false,
+        };
+        store
+            .sync_playback_session(&session, None, &sync)
+            .await
+            .unwrap();
+        assert_eq!(
+            only_title(store, user, name).await.local.cut,
+            None,
+            "{name}"
+        );
+        set(Some(51_000), None).await;
+        assert_eq!(
+            only_title(store, user, name).await.local.cut,
+            None,
+            "{name}"
+        );
+        assert_eq!(kit.refused_begins(), 0, "{name}");
+    }
+}
+
+/// A want-to-read title with `ids`, by one author.
+fn wanted(
+    store_ref: &str,
+    title: &str,
+    ids: &[(bookclerk_plugin_abi::IdentifierScheme, &str)],
+) -> bookclerk_plugin_abi::WantedTitle {
+    bookclerk_plugin_abi::WantedTitle {
+        store_ref: store_ref.into(),
+        title: title.into(),
+        authors: vec!["Jess Marlow".into(), "Alex Reed".into()],
+        identifiers: ids
+            .iter()
+            .map(|(scheme, value)| bookclerk_plugin_abi::Identifier {
+                scheme: *scheme,
+                value: (*value).into(),
+                marketplace: None,
+            })
+            .collect(),
+        cover_url: Some("https://covers.example.com/1.jpg".into()),
+        ..bookclerk_plugin_abi::WantedTitle::default()
+    }
+}
+
+/// A want-to-read title the library lacks becomes one wish of the linked
+/// patron with its store lookups queued; one the library holds, or the
+/// patron already wishes for, makes none.
+#[tokio::test]
+async fn a_wanted_title_becomes_one_wish_under_every_profile() {
+    use bookclerk_library::WantedTitleOutcome as Outcome;
+    use bookclerk_plugin_abi::IdentifierScheme as Scheme;
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (kit, user, held) = library(profile, "B0SYNCW001").await;
+        let store = kit.store();
+        let wish = |title: bookclerk_plugin_abi::WantedTitle| async move {
+            store
+                .wish_for_wanted_title(user, &title)
+                .await
+                .unwrap_or_else(|err| panic!("{name}: {err}"))
+        };
+
+        let by_asin = wanted("1", "Another Spelling", &[(Scheme::Asin, "b0syncw001")]);
+        assert_eq!(wish(by_asin).await, Outcome::Held, "{name}");
+        // Another carrier's identifier names the held work too.
+        let mut by_print = wanted("2", "Another Spelling", &[]);
+        by_print.other_identifiers = wanted("", "", &[(Scheme::Asin, "B0SYNCW001")]).identifiers;
+        assert_eq!(wish(by_print).await, Outcome::Held, "{name}");
+
+        let new = wanted(
+            "3",
+            "A New Book",
+            &[
+                (Scheme::HardcoverBook, "4711"),
+                (Scheme::Isbn, "9780306406157"),
+                (Scheme::Asin, "B0SYNCW002"),
+            ],
+        );
+        let Outcome::Wished(uuid) = wish(new.clone()).await else {
+            panic!("{name}: no wish was made");
+        };
+        let already = Outcome::AlreadyWished(uuid.clone());
+        assert_eq!(wish(new).await, already, "{name}");
+        // The store's work id names the wished work under any title, and
+        // the title and authors name it without an identifier.
+        let renamed = wanted("4", "Renamed", &[(Scheme::HardcoverBook, "4711")]);
+        assert_eq!(wish(renamed).await, already, "{name}");
+        let unnamed = wanted("5", "A New Book", &[]);
+        assert_eq!(wish(unnamed).await, already, "{name}");
+
+        let identity = store
+            .first_portal_identity_for_user(user)
+            .await
+            .unwrap()
+            .unwrap();
+        let wishes = store.list_wishlist(Some(identity.id)).await.unwrap();
+        assert_eq!(wishes.len(), 1, "{name}");
+        assert_eq!(wishes[0].uuid, uuid, "{name}");
+        assert_eq!(wishes[0].title, "A New Book", "{name}");
+        assert_eq!(
+            wishes[0].cover_url.as_deref(),
+            Some("https://covers.example.com/1.jpg"),
+            "{name}"
+        );
+        assert_ne!(wishes[0].work_id, held, "{name}");
+        let intake = store.catalog_intake_page(10).await.unwrap();
+        assert_eq!(intake.len(), 1, "{name}");
+        assert_eq!(intake[0].subject, wishes[0].uuid, "{name}");
+        let body: serde_json::Value = serde_json::from_str(&intake[0].payload).unwrap();
+        assert_eq!(body["body"]["asin"], "B0SYNCW002", "{name}");
+        assert_eq!(body["body"]["authors"], "Jess Marlow, Alex Reed", "{name}");
+    }
+}
+
+/// Want-to-read entries are kept per account, page past a
+/// backend's row cap, are forgotten by reference, and start over for a new
+/// patron.
+#[tokio::test]
+async fn wanted_entries_follow_the_account_and_its_patron_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (kit, user, _) = library(profile, "B0SYNCW011").await;
+        let store = kit.store();
+        store
+            .personal_sync_target("audible", "riley-acct")
+            .await
+            .unwrap();
+        for store_ref in ["10", "11", "12", "11"] {
+            store
+                .record_wanted_link("audible", "riley-acct", store_ref, None, true)
+                .await
+                .unwrap_or_else(|err| panic!("{name}: {err}"));
+        }
+        // An account that is gone records nothing.
+        store
+            .record_wanted_link("audible", "no-such-account", "10", None, true)
+            .await
+            .unwrap();
+        let seen = |account: &'static str| async move {
+            store
+                .wanted_links("audible", account, user)
+                .await
+                .unwrap_or_else(|err| panic!("{name}: {err}"))
+                .into_keys()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(seen("riley-acct").await, ["10", "11", "12"], "{name}");
+        assert!(seen("no-such-account").await.is_empty(), "{name}");
+        store
+            .forget_wanted_titles("audible", "riley-acct", &["10".into(), "12".into()])
             .await
             .unwrap_or_else(|err| panic!("{name}: {err}"));
+        assert_eq!(seen("riley-acct").await, ["11"], "{name}");
+
+        let other = store
+            .create_user(UserRole::Member, Some("Sam"), None)
+            .await
+            .unwrap()
+            .id;
+        let from = store
+            .first_portal_identity_for_user(user)
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .unlink_account(from.id, "audible", "riley-acct")
+            .await
+            .unwrap();
+        let to = store
+            .ensure_local_portal_identity(other, Some("Sam"))
+            .await
+            .unwrap();
+        store
+            .link_account(to.id, "audible", "riley-acct", "audible")
+            .await
+            .unwrap();
+        store
+            .personal_sync_target("audible", "riley-acct")
+            .await
+            .unwrap();
+        assert!(seen("riley-acct").await.is_empty(), "{name}");
+    }
+}
+
+/// An entry of a want-to-read list follows its wish: through a cancel, a
+/// new wish for the same work, a fold into another wish, and a wish whose
+/// row is gone. A wish waits to be listed until an entry stands for it.
+#[tokio::test]
+async fn a_wanted_entry_follows_its_wish_under_every_profile() {
+    use bookclerk_library::{LinkedWish, WantedTitleOutcome as Outcome};
+    use bookclerk_plugin_abi::IdentifierScheme as Scheme;
+    use sea_orm::ConnectionTrait as _;
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (kit, user, _) = library(profile, "B0SYNCW021").await;
+        let store = kit.store();
+        let wish = |store_ref: &'static str, title: &'static str, book: &'static str| async move {
+            let title = wanted(store_ref, title, &[(Scheme::HardcoverBook, book)]);
+            match store.wish_for_wanted_title(user, &title).await {
+                Ok(Outcome::Wished(uuid)) => uuid,
+                other => panic!("{name}: {other:?}"),
+            }
+        };
+        let to_list = |work: Option<String>| async move {
+            store
+                .wishes_to_list("audible", "riley-acct", user, work.as_deref())
+                .await
+                .unwrap_or_else(|err| panic!("{name}: {err}"))
+        };
+        let link = |store_ref: &'static str| async move {
+            store
+                .wanted_links("audible", "riley-acct", user)
+                .await
+                .unwrap_or_else(|err| panic!("{name}: {err}"))
+                .remove(store_ref)
+                .unwrap_or_else(|| panic!("{name}: no entry"))
+        };
+        let cancel = |uuid: String| async move {
+            store
+                .update_title_request_status(&uuid, crate::RequestStatus::Cancelled, None)
+                .await
+                .unwrap_or_else(|err| panic!("{name}: {err}"));
+        };
+
+        let first = wish("1", "First Book", "4711").await;
+        let second = wish("2", "Second Book", "4712").await;
+        let waiting = to_list(None).await;
+        assert_eq!(waiting.len(), 2, "{name}");
+        assert_eq!(waiting[0].identifiers.len(), 1, "{name}");
+        let work = waiting
+            .iter()
+            .find(|w| w.uuid == first)
+            .unwrap()
+            .work_id
+            .clone();
+        assert_eq!(to_list(Some(work.clone())).await.len(), 1, "{name}");
+        for (store_ref, uuid) in [("1", &first), ("2", &second)] {
+            store
+                .record_wanted_link("audible", "riley-acct", store_ref, Some(uuid), true)
+                .await
+                .unwrap_or_else(|err| panic!("{name}: {err}"));
+        }
+        assert!(to_list(None).await.is_empty(), "{name}");
+
+        let before = store.open_wish_uuids(user).await.unwrap();
+        assert_eq!(
+            before,
+            [first.clone(), second.clone()].into_iter().collect(),
+            "{name}"
+        );
+        cancel(first.clone()).await;
+        match link("1").await.wish {
+            LinkedWish::Cancelled {
+                uuid,
+                work_id,
+                at_ms,
+            } => {
+                assert_eq!((uuid, work_id), (first.clone(), work.clone()), "{name}");
+                assert!(at_ms.is_some_and(|at| at > 0), "{name}");
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+        let again = wish("1", "First Book", "4711").await;
+        assert_eq!(
+            link("1").await.wish,
+            LinkedWish::Open {
+                uuid: again.clone()
+            },
+            "{name}"
+        );
+
+        // The second wish turns out to be the first one's work: its entry
+        // stands for the wish that is left, not for a cancel.
+        let folded = store
+            .repoint_title_request(
+                &second,
+                &crate::WishWork {
+                    work_id: work.clone(),
+                    edition_id: None,
+                },
+            )
+            .await
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        assert_eq!(folded, crate::Repointed::Folded(again.clone()), "{name}");
+        assert_eq!(
+            link("2").await.wish,
+            LinkedWish::Open {
+                uuid: again.clone()
+            },
+            "{name}"
+        );
+
+        // The wish was made again after the sync began, by a request that
+        // started before it: its own time is older, and it stays.
+        store
+            .db()
+            .execute_unprepared(&format!(
+                "UPDATE title_requests SET created_at = '2000-01-01T00:00:00+00:00' \
+                 WHERE uuid = '{again}'"
+            ))
+            .await
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        assert!(
+            !store
+                .unwish_wanted_title(user, &first, &before)
+                .await
+                .unwrap(),
+            "{name}"
+        );
+        assert_eq!(
+            link("1").await.wish,
+            LinkedWish::Open {
+                uuid: again.clone()
+            },
+            "{name}"
+        );
+        let now = store.open_wish_uuids(user).await.unwrap();
+        assert!(
+            store.unwish_wanted_title(user, &again, &now).await.unwrap(),
+            "{name}"
+        );
+        assert!(
+            !store.unwish_wanted_title(user, &again, &now).await.unwrap(),
+            "{name}"
+        );
+        assert!(
+            !store
+                .unwish_wanted_title(user, "no-such-wish", &now)
+                .await
+                .unwrap(),
+            "{name}"
+        );
+        store
+            .record_wanted_link("audible", "riley-acct", "2", Some("no-such-wish"), false)
+            .await
+            .unwrap();
+        let gone = link("2").await;
+        assert_eq!(
+            (gone.wish, gone.listed),
+            (LinkedWish::None, false),
+            "{name}"
+        );
     }
 }

@@ -45,11 +45,16 @@ pub enum LiveTopic {
     /// Notification inboxes (`notify_inbox`): a notification reached
     /// someone's inbox, or someone marked entries read.
     Notifications,
+    /// Store connections (`account_links`, and the connection status on
+    /// `accounts`): a store account was connected to someone, signed in
+    /// again, or disconnected. Deleting a user takes their connections
+    /// along without moving it, since nobody is left to show them to.
+    Accounts,
 }
 
 impl LiveTopic {
     /// Every topic.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Library,
         Self::Jobs,
         Self::Deliveries,
@@ -61,6 +66,7 @@ impl LiveTopic {
         Self::Discover,
         Self::Playback,
         Self::Notifications,
+        Self::Accounts,
     ];
 
     /// The topic's wire name, also its key in `live_topic_revisions`.
@@ -78,6 +84,7 @@ impl LiveTopic {
             Self::Discover => "discover",
             Self::Playback => "playback",
             Self::Notifications => "notifications",
+            Self::Accounts => "accounts",
         }
     }
 
@@ -94,9 +101,9 @@ impl LiveTopic {
     /// for `library_links`, which has no change stamp, for
     /// `configuration_changes`, an append-only log whose stamp is not
     /// indexed, for `playback`, which has two tables and moves only on
-    /// some of their writes, and for `notifications`, whose inbox rows
-    /// carry no change stamp; their writes bump on a probe or outright
-    /// instead.
+    /// some of their writes, for `notifications`, whose inbox rows carry no
+    /// change stamp, and for `accounts`, whose links are deleted and carry
+    /// none; their writes bump on a probe or outright instead.
     #[must_use]
     pub fn stamp_column(self) -> Option<(&'static str, &'static str)> {
         match self {
@@ -111,6 +118,7 @@ impl LiveTopic {
             Self::Discover => Some(("discover_feeds", "computed_at")),
             Self::Playback => None,
             Self::Notifications => None,
+            Self::Accounts => None,
         }
     }
 }

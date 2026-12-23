@@ -1860,8 +1860,17 @@ impl LibraryStore {
                         target,
                         work_id.as_deref(),
                         &edit,
-                        &now,
-                        None,
+                        super::playback::ProgressWrite {
+                            now: &now,
+                            position_at: None,
+                        // Measured on the sender's copy, whose cut a
+                        // record does not say. One equal to the row's own
+                        // position to the millisecond is the one the sender
+                        // got from here (it only marked it finished, say),
+                        // so the row keeps the cut it has.
+                            cut: super::playback::PositionCut::Of(None),
+                            by: super::playback::FinishedBy::Edit,
+                        },
                     );
                     let mut statements = built.statements;
                     statements.push(super::playback::progress_language_statement(

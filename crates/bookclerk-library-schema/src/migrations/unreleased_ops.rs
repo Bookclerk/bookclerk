@@ -2193,7 +2193,10 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // none) a copy made once per language wrote the file in, when the
     // delivery had a stream per language; null for every other file. It
     // tells that copy's languages apart (`other_language_files`) without
-    // reading names. What the same probe found about each audio stream of
+    // reading names. `play_order` is where an audio file plays among the
+    // files its writer wrote on the destination, from 1; null when unknown,
+    // and readers then order the copy by name.
+    // What the same probe found about each audio stream of
     // the file is in `edition_file_streams`.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS edition_files (
@@ -2214,6 +2217,9 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         writer TEXT NOT NULL,
         written_at TEXT NOT NULL,
         write_complete INTEGER NOT NULL DEFAULT 1 CHECK (write_complete IN (0, 1)),
+        lead_in_cut_ms INTEGER,
+        tail_cut_ms INTEGER,
+        play_order INTEGER,
         PRIMARY KEY (destination, storage_key)
     )",
     ),
@@ -2294,17 +2300,32 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         announce_round TEXT NOT NULL DEFAULT ''
     )",
     ),
-    // Each edition's copy at each destination (docs/adr/storage-destinations.md,
-    // decision 3): `stored` once the destination holds the complete files at
-    // `storage_key` (the primary audio key there), `pending` while a failed
+    // Each edition's copies at each destination (docs/adr/storage-destinations.md,
+    // decision 3), one row per output copy (`copy_format` and `copy_quality`,
+    // the same words as the file's `edition_files` row) and, for a copy made
+    // once per language, per `copy_language`. Empty words name no output copy:
+    // audio a branch uploaded. A row is `stored` once the destination holds
+    // the complete files at `storage_key` (the copy's primary audio key
+    // there), `pending` while a failed
     // or unavailable target waits for its next attempt at `next_attempt_at`,
     // and `failed` once `attempts` reached the retry limit. An acquire
     // succeeds on the first stored copy; the rest are retried in the
     // background. A destination with no row has no copy of the edition.
+    // Playback and store sync read the cut of the copy they mean:
+    // `lead_in_cut_ms` and `tail_cut_ms` say how much of the store's
+    // timeline that copy leaves out (docs/adr/store-personal-state.md): what
+    // the store fetch that made it cut from the start and the end (Audible's
+    // brand intro and outro when trimming is on), zeros when it cut nothing,
+    // NULL when unknown (a copy taken from another library). They are the
+    // same columns of the primary audio's `edition_files` row, which the
+    // acquire writes with the file, copied here when the copy is recorded.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS edition_copies (
         edition_id TEXT NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
         destination TEXT NOT NULL,
+        copy_format TEXT NOT NULL DEFAULT '' CHECK (copy_format IN ('', 'm4b', 'mp3', 'mp3_chapters', 'original', 'opus')),
+        copy_quality TEXT NOT NULL DEFAULT '',
+        copy_language TEXT NOT NULL DEFAULT '',
         state TEXT NOT NULL CHECK (state IN ('stored', 'pending', 'failed', 'missing')),
         storage_key TEXT,
         attempts INTEGER NOT NULL DEFAULT 0,
@@ -2312,7 +2333,9 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         last_error TEXT,
         updated_at TEXT NOT NULL,
         write_id TEXT NOT NULL DEFAULT '',
-        PRIMARY KEY (edition_id, destination)
+        lead_in_cut_ms INTEGER,
+        tail_cut_ms INTEGER,
+        PRIMARY KEY (edition_id, destination, copy_format, copy_quality, copy_language)
     )",
     ),
     MigrationOp::Schema(
@@ -2876,6 +2899,8 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         updated_at TEXT NOT NULL,
         position_changed_at TEXT,
         language TEXT NOT NULL DEFAULT '',
+        lead_in_cut_ms INTEGER,
+        tail_cut_ms INTEGER,
         PRIMARY KEY (user_id, edition_id)
     )",
     ),
@@ -2906,7 +2931,9 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         started_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         closed_at TEXT,
-        language TEXT NOT NULL DEFAULT ''
+        language TEXT NOT NULL DEFAULT '',
+        lead_in_cut_ms INTEGER,
+        tail_cut_ms INTEGER
     )",
     ),
     MigrationOp::Schema(
@@ -2933,6 +2960,11 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     ),
     MigrationOp::Data(
         r"INSERT OR IGNORE INTO live_topic_revisions (topic, revision) VALUES ('notifications', 0)",
+    ),
+    // The `accounts` live topic: a store account was connected or
+    // disconnected.
+    MigrationOp::Data(
+        r"INSERT OR IGNORE INTO live_topic_revisions (topic, revision) VALUES ('accounts', 0)",
     ),
     // Notifications (`store::notifications`, `docs/adr/notifications.md`).
     // A destination is where a notifier instance sends: a library channel
@@ -3567,22 +3599,6 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         PRIMARY KEY (user_id, work_id)
     )",
     ),
-    // How much of the store's timeline an edition's stored copy leaves out
-    // (docs/adr/store-personal-state.md): `lead_in_ms` cut from the start
-    // and `tail_ms` from the end, as the store fetch that made the copy
-    // reported them (Audible's brand intro and outro when trimming is on).
-    // Store personal-state sync shifts positions by `lead_in_ms` between the
-    // copy's timeline and the store's. Written on every store acquire, zeros
-    // included; an edition with no row has no known cut (a copy taken from
-    // another library), so positions pass through unchanged.
-    MigrationOp::Schema(
-        r"CREATE TABLE IF NOT EXISTS edition_timeline_cuts (
-        edition_id TEXT PRIMARY KEY NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
-        lead_in_ms INTEGER NOT NULL,
-        tail_ms INTEGER NOT NULL,
-        updated_at TEXT NOT NULL
-    )",
-    ),
     // Store personal-state sync of one store account: whether it runs,
     // the patron it last synced for (a new patron starts over), the store's
     // opaque sync token, and when the last pull and push ran.
@@ -3612,6 +3628,23 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         state TEXT NOT NULL,
         synced_at TEXT NOT NULL,
         PRIMARY KEY (plugin_key, account_id, product_id),
+        FOREIGN KEY (plugin_key, account_id) REFERENCES accounts(plugin_key, account_id) ON DELETE CASCADE
+    )",
+    ),
+    // The entries of a store account's want-to-read list, by the store's own
+    // reference, each tied to its patron's wish (`title_requests.uuid`, not
+    // enforced: an entry outlives its wish). An entry here that the list or
+    // the wishlist lost since is a removal to carry to the other side;
+    // `listed` is 0 for a wish the store did not take.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS store_wanted_titles (
+        plugin_key TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        store_ref TEXT NOT NULL,
+        wish_uuid TEXT,
+        listed INTEGER NOT NULL DEFAULT 1 CHECK (listed IN (0, 1)),
+        seen_at TEXT NOT NULL,
+        PRIMARY KEY (plugin_key, account_id, store_ref),
         FOREIGN KEY (plugin_key, account_id) REFERENCES accounts(plugin_key, account_id) ON DELETE CASCADE
     )",
     ),

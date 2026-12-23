@@ -1570,7 +1570,7 @@ pub async fn record_ingest_acquired(
         schema_version: 1,
         account_id: String::new(),
         source: "core.import".into(),
-        correlation_id: holding_id.to_string(),
+        correlation_id: edition_id.to_string(),
         causation_id: String::new(),
         dedup_key: format!(
             "{}:{edition_id}:{}",
@@ -1579,11 +1579,10 @@ pub async fn record_ingest_acquired(
         ),
         payload: serde_json::json!({
             "editionId": edition_id,
-            "titleId": holding_id,
             "status": "acquired",
         })
         .to_string(),
-        ordering_key: holding_id.to_string(),
+        ordering_key: edition_id.to_string(),
         ..PublishDomainEventSpec::default()
     })?;
     use crate::store::acquire_state_sql::{advance_announce_round, lock_edition_row, WRITER_GONE};

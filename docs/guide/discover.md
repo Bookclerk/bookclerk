@@ -20,9 +20,15 @@ Discover shows rows of suggestions, each with its reason, for example:
 - **Similar to your books and wishes** and **Top picks for you**.
 - **Popular in** a genre your books and wishes lean to (or a few common
   genres while Discover is still learning your taste), ranked for you.
+  Once Discover knows your taste, popular titles unlike anything in it are
+  left out, and titles that fit it are added from what your stores have
+  listed before.
 - **Picked for you on** a store: the rest of your matches, each under the
   store where it costs you least. When no store has a price for a book
-  yet, it sits under the store Discover found it at.
+  yet, it sits under the store Discover found it at. Children's books stay
+  off this row and **Popular in** unless they are a real part of your library
+  or you follow the series or author. A children's series you started still
+  shows on **Finish these series**.
 - **Store lists**: a list a store publishes, such as Chirp's deals, in the
   store's own order (number 1 first) rather than ordered for you.
 
@@ -42,9 +48,17 @@ picks for you**, which shows when no other row can.
 
 Suggestions come from the stores' catalogs, so they include books nobody in
 your library owns yet. The more you rate and finish, the better they get.
-Rows only suggest books in the languages of the books that shape your taste,
-or in English when none of those books says its language. A book whose store
-does not give its language can still appear.
+Rows only suggest books in the languages you listen in: the ones you finished
+or liked a book in, and the ones a good part of your library is in. A single
+book in another language that you haven't finished doesn't add its language.
+When none of your books says its language, rows use English.
+
+To choose the language yourself, open **Preferences** in the top bar and set
+**Preferred language**. Rows and search then keep to that language, or show
+every language with **All languages**. Bookclerk rebuilds your rows when you
+change it, and shows the new ones as soon as they are ready. Your wishes stay in their row whatever their language,
+and a book whose store does not give its language can still appear.
+
 Until you have a few books or listens of your own, your household's library
 shapes your rows too.
 
@@ -57,13 +71,14 @@ take a minute; the page shows placeholders and fills in on its own. After
 that, the rows on screen stay where they are while you browse: wishing for
 a book marks its card without moving it, and rows rebuilt in the background
 wait until you press **Refresh** or reload the page (the page says **New
-shelves are ready** when there are some). The one exception is a change to
-what your library lets you see: then the rows are replaced at once. Rows keep their headings from one
+shelves are ready** when there are some). The exceptions are a change of your
+preferred language, and a change to what your library lets you see: then the
+rows are replaced without asking. Rows keep their headings from one
 rebuild to the next unless another author, genre or wish clearly takes over.
 **Refresh** shows new rows that are ready, or asks for a rebuild right away
 and shows its rows when it lands.
 
-To hide rows you do not want, open **Preferences** in the top bar.
+To hide rows you do not want, open **Preferences** in the account menu.
 
 ## Series, author and narrator pages
 
@@ -146,8 +161,8 @@ and a book close to several ranks higher still.
 
 ## My taste
 
-Open **My taste** at the top of Discover (on a phone, under Discover in
-the menu) to see the groups your rows are
+Open **My taste** at the top of Discover, or in the account menu, to see the
+groups your rows are
 ranked by, the books behind each one, how much each weighs, and whether
 it is a settled interest or still taking shape. There you can:
 

@@ -152,6 +152,7 @@ test("describe names the plugin", async () => {
         personalWrites: PERSONAL_FIELDS,
         personalMatch: "identifiers",
         ratingScale: { kind: "halfStars", steps: 0, dimensions: false },
+        wantedTitles: true,
       },
     },
   );
@@ -228,6 +229,41 @@ test("personal state reads by identifiers and answers only the asked fields", as
   reply = () => new Response(JSON.stringify({ data: { byIsbn: [] } }));
 });
 
+test("the want-to-read shelf is listed as the call's account", async () => {
+  const storefront = new Storefront({} as never, {
+    CONFIG: { lookup_account: undefined },
+    SECRETS: {},
+    OAUTH: {},
+  });
+  const answers: unknown[] = [
+    { data: { me: [{ user_books: [{ id: 70, book_id: 7 }] }] } },
+    { data: { books: [{ id: 7, title: "A Book" }] } },
+  ];
+  reply = () => new Response(JSON.stringify(answers.shift()));
+  seen.length = 0;
+  const page = await storefront.listWantedTitles({ accountId: "42", credential, cursor: "" });
+  assert.deepEqual(page, {
+    titles: [
+      {
+        storeRef: "7",
+        title: "A Book",
+        authors: [],
+        identifiers: [{ scheme: "hardcoverBook", value: "7" }],
+        otherIdentifiers: [],
+      },
+    ],
+    nextCursor: "",
+  });
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0]?.auth, "Bearer test-token-123");
+  await assert.rejects(
+    storefront.listWantedTitles({ accountId: "42", credential, cursor: "../7" }),
+    /unknown want-to-read cursor/,
+  );
+  assert.equal(seen.length, 2, "a foreign cursor asks nothing");
+  reply = () => new Response(JSON.stringify({ data: { byIsbn: [] } }));
+});
+
 test("personal state writes add a book on a shelf with its dates", async () => {
   const storefront = new Storefront({} as never, {
     CONFIG: { lookup_account: undefined },
@@ -237,6 +273,7 @@ test("personal state writes add a book on a shelf with its dates", async () => {
   const answers: unknown[] = [
     { data: { me: [{ user_books: [] }] } },
     { data: { r0: { id: 71, error: null } } },
+    { data: { me: [{ user_books: [{ id: 71, book_id: 7, status_id: 3 }] }] } },
     { data: { d0: { id: 710, error: null } } },
   ];
   reply = () => new Response(JSON.stringify(answers.shift()));
@@ -261,7 +298,7 @@ test("personal state writes add a book on a shelf with its dates", async () => {
     });
     assert.deepEqual(result.outcomes, [{ productId: "w1", status: "applied" }]);
   }
-  const [, rows, dates] = seen.map((s) => s.body) as { variables: Record<string, unknown> }[];
+  const [, rows, , dates] = seen.map((s) => s.body) as { variables: Record<string, unknown> }[];
   assert.deepEqual(rows?.variables["o0"], { status_id: 3, book_id: 7 });
   assert.deepEqual(dates?.variables, {
     d0: { started_at: "2026-01-01", finished_at: "2026-02-03" },

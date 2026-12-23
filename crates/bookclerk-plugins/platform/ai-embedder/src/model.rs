@@ -3,7 +3,8 @@
 //! [`inspect`] is cheap: it reads `model.json` and looks at file sizes, so
 //! the plugin can list its models without loading one. [`load`] reads and
 //! verifies every file against the SHA-256 the description lists, then
-//! builds the tokenizer, the row packs and the graph.
+//! builds the tokenizer and the graph. The token rows stay on disk
+//! ([`RowFile`]).
 
 use std::fs;
 use std::io::Read;
@@ -11,13 +12,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use bookclerk_model_pack::{
-    revision, LanguageTag, PackError, PackFile, PackManifest, Rows, MANIFEST_FILE,
-    MAX_MANIFEST_BYTES,
+    revision, LanguageTag, PackError, PackFile, PackManifest, MANIFEST_FILE, MAX_MANIFEST_BYTES,
 };
 use bookclerk_plugin_sdk::{AiModel, AiTask};
 use ort::environment::Environment;
 
 use crate::engine::{EngineError, Graph};
+use crate::rows::RowFile;
 use crate::text::{Role, TextEncoder, TextError};
 
 /// Why a model directory could not be listed, loaded or run.
@@ -194,7 +195,8 @@ pub struct Embedding {
     pub fallback: bool,
 }
 
-/// A model in memory.
+/// A model ready to run: the tokenizer and the graph in memory, the token
+/// rows read from disk as texts need them.
 #[derive(Debug)]
 pub struct LoadedModel {
     /// Revision of the listing it was loaded from.
@@ -204,7 +206,9 @@ pub struct LoadedModel {
     /// The tokenizer; its runtime is not safe to share between threads.
     encoder: Mutex<TextEncoder>,
     /// The base rows, then one pack per loaded language.
-    packs: Vec<Rows>,
+    packs: Vec<RowFile>,
+    /// Bytes of one token's row; never zero.
+    row_bytes: usize,
     /// The graph.
     graph: Graph,
 }
@@ -237,13 +241,10 @@ pub fn load(listing: &Listing, environment: &Environment) -> Result<LoadedModel,
         return Err(ModelError::Incomplete(MANIFEST_FILE.to_owned()));
     }
     let row_bytes = manifest.row_bytes();
-    let mut packs = vec![Rows::parse(
-        read_listed(dir, &manifest.base_rows)?,
-        row_bytes,
-    )?];
+    let mut packs = vec![RowFile::open(dir, &manifest.base_rows, row_bytes)?];
     for tag in &listing.languages {
         if let Some(file) = manifest.languages.get(tag) {
-            packs.push(Rows::parse(read_listed(dir, file)?, row_bytes)?);
+            packs.push(RowFile::open(dir, file, row_bytes)?);
         }
     }
     let encoder = TextEncoder::new(
@@ -253,7 +254,7 @@ pub fn load(listing: &Listing, environment: &Environment) -> Result<LoadedModel,
     )?;
     if let Some(missing) = encoder
         .required_ids()
-        .find(|id| packs.first().is_none_or(|base| base.row(*id).is_none()))
+        .find(|id| packs.first().is_none_or(|base| base.offset(*id).is_none()))
     {
         return Err(ModelError::BaseRow(missing));
     }
@@ -269,6 +270,7 @@ pub fn load(listing: &Listing, environment: &Environment) -> Result<LoadedModel,
         dimensions: manifest.dimensions,
         encoder: Mutex::new(encoder),
         packs,
+        row_bytes,
         graph,
     })
 }
@@ -286,9 +288,22 @@ impl LoadedModel {
         self.dimensions
     }
 
-    /// The row of token `id` in the first pack that holds it.
-    fn row(&self, id: u32) -> Option<&[u8]> {
-        self.packs.iter().find_map(|pack| pack.row(id))
+    /// The first pack that holds token `id`, and where its row starts.
+    fn locate(&self, id: u32) -> Option<(&RowFile, u64)> {
+        self.packs
+            .iter()
+            .find_map(|pack| Some((pack, pack.offset(id)?)))
+    }
+
+    /// Reads the rows of `ids`, one after another.
+    fn read_rows(&self, ids: &[u32]) -> Result<Vec<u8>, ModelError> {
+        // At most the model's token limit times its row length.
+        let mut rows = vec![0u8; ids.len().saturating_mul(self.row_bytes)];
+        for (id, row) in ids.iter().zip(rows.chunks_exact_mut(self.row_bytes)) {
+            let (pack, offset) = self.locate(*id).ok_or(ModelError::BaseRow(*id))?;
+            pack.read(offset, row)?;
+        }
+        Ok(rows)
     }
 
     /// The ids the graph runs on for a text, and whether a row was missing.
@@ -298,13 +313,13 @@ impl LoadedModel {
         let mut fallback = false;
         let mut resolved = Vec::with_capacity(body.len());
         for id in body {
-            if self.row(id).is_some() {
+            if self.locate(id).is_some() {
                 resolved.push(id);
                 continue;
             }
             fallback = true;
             for spelled in encoder.spell(id) {
-                resolved.push(if self.row(spelled).is_some() {
+                resolved.push(if self.locate(spelled).is_some() {
                     spelled
                 } else {
                     encoder.unknown_id()
@@ -324,13 +339,12 @@ impl LoadedModel {
     ///
     /// # Errors
     ///
-    /// When the tokenizer or the graph fails, or the output is not finite.
+    /// When the tokenizer or the graph fails, a row cannot be read, or the
+    /// output is not finite.
     pub fn embed(&self, text: &str, role: Role) -> Result<Embedding, ModelError> {
         let (ids, fallback) = self.resolve(text, role)?;
-        let rows = ids
-            .iter()
-            .map(|id| self.row(*id).ok_or(ModelError::BaseRow(*id)))
-            .collect::<Result<Vec<_>, _>>()?;
+        let rows = self.read_rows(&ids)?;
+        let rows: Vec<&[u8]> = rows.chunks_exact(self.row_bytes).collect();
         let mut vector = self.graph.run(&rows)?;
         if vector.iter().any(|number| !number.is_finite()) {
             return Err(ModelError::NotFinite);

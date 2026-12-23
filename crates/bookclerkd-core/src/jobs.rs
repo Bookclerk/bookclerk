@@ -390,24 +390,68 @@ pub async fn enqueue_scan(
     .await?;
     let mut admitted = Vec::with_capacity(plan.len());
     for payload in plan {
-        admitted.push(
-            admit_into(
-                &state,
-                &library,
-                enqueue_spec(
-                    JobKind::Scan,
-                    payload.account,
-                    None,
-                    payload.plugin_instance_id,
-                    trigger,
-                    max_pending,
-                    max_attempts,
-                ),
-            )
-            .await?,
-        );
+        let spec = scan_spec(payload, trigger, max_pending, max_attempts);
+        admitted.push(admit_into(&state, &library, spec).await?);
     }
     Ok(admitted)
+}
+
+/// Builds the [`EnqueueJobSpec`] of one planned scan, keeping how the plan
+/// names its account (exactly, or by id or label).
+fn scan_spec(
+    payload: JobPayload,
+    trigger: JobTrigger,
+    max_pending: i64,
+    max_attempts: i64,
+) -> EnqueueJobSpec {
+    let account_match = payload.account_match;
+    let mut spec = enqueue_spec(
+        JobKind::Scan,
+        payload.account,
+        None,
+        payload.plugin_instance_id,
+        trigger,
+        max_pending,
+        max_attempts,
+    );
+    spec.payload.account_match = account_match;
+    spec
+}
+
+/// Admits the scan of a store account someone just connected, so its books
+/// appear without waiting for the scheduled scan. It scans that account
+/// only and downloads nothing.
+///
+/// # Arguments
+///
+/// * `state` - The daemon state.
+/// * `plugin_key` - The storefront's PluginKey.
+/// * `account_id` - The store account that was connected.
+///
+/// # Returns
+///
+/// The admission outcome, or `None` when there is nothing to scan
+/// ([`bookclerk_control_plane::plan_connected_scan`]).
+///
+/// # Errors
+///
+/// Returns the read or write error, or the refusal when job admission is
+/// paused or no node can run the job.
+pub async fn enqueue_connected_scan(
+    state: &AppState,
+    plugin_key: &str,
+    account_id: &str,
+) -> anyhow::Result<Option<AdmitJob>> {
+    let (max_pending, max_attempts) = queue_limits(state).await;
+    let _permit = admission_permit(state).await?;
+    let library = state.library_snapshot().await;
+    let Some(payload) =
+        bookclerk_control_plane::plan_connected_scan(&library, plugin_key, account_id).await?
+    else {
+        return Ok(None);
+    };
+    let spec = scan_spec(payload, JobTrigger::Api, max_pending, max_attempts);
+    Ok(Some(admit_into(state, &library, spec).await?))
 }
 
 /// What one acquire request asks for.

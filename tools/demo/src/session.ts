@@ -19,9 +19,12 @@ import { readyEvent, reportRun, stopEvent } from "./usage.ts";
 import {
   type ContainerCall,
   enableDemoPlugins,
+  followPortalSession,
+  liveVisitorSession,
   randomHex,
   signInVisitor,
   signOutStores,
+  type VisitorSessions,
   waitForHealth,
   prepareShelves,
 } from "./lifecycle.ts";
@@ -84,10 +87,9 @@ export type SessionMeta = {
 };
 
 /** What the object keeps in storage while the session runs. */
-type SessionSecrets = {
-  /** The visitor's bookclerkd portal session. */
-  portalSession: string;
-};
+type SessionSecrets = Pick<VisitorSessions, "portalSession"> &
+  // Absent on sessions opened before the Worker kept one of its own.
+  Partial<Pick<VisitorSessions, "storeSession">>;
 
 /** A visitor's container and the object that owns it. */
 export class DemoSession extends Container<Env> implements SessionApi {
@@ -263,23 +265,23 @@ export class DemoSession extends Container<Env> implements SessionApi {
         await waitForHealth(call, { timeoutMs: BOOT_TIMEOUT_MS, intervalMs: 1000 });
       }
       if (await this.stillStarting()) await enableDemoPlugins(call, operatorToken);
-      const portalSession = (await this.stillStarting())
+      const sessions = (await this.stillStarting())
         ? await signInVisitor(call, operatorToken)
         : null;
-      if (portalSession !== null && (await this.stillStarting())) {
+      if (sessions !== null && (await this.stillStarting())) {
         // Discover is where a signed-in visitor lands: build their shelves
         // now so the page opens full. Never fails the start.
-        await prepareShelves(call, portalSession, meta.id);
+        await prepareShelves(call, sessions.portalSession, meta.id);
       }
-      if (portalSession === null || !(await this.stillStarting())) {
+      if (sessions === null || !(await this.stillStarting())) {
         // Ended meanwhile: close() may have run before the VM was up, so
         // make sure it is gone. The end is already recorded.
         await this.retryDestroy(0);
         return;
       }
       // The operator token is not kept: from here on bookclerkd sees only
-      // the visitor's own session.
-      await this.ctx.storage.put("secrets", { portalSession });
+      // the visitor's own sessions.
+      await this.ctx.storage.put<SessionSecrets>("secrets", sessions);
       await this.setState("ready");
       if (meta.openedAt !== undefined) {
         // Only feeds the pages' estimate: a failure here must not reach the
@@ -316,16 +318,57 @@ export class DemoSession extends Container<Env> implements SessionApi {
   }
 
   /**
+   * The check {@link portalSession} has running, shared by the requests a
+   * page sends at once, so they sign the visitor in again only once.
+   */
+  private handoff: Promise<PortalHandoff | null> | null = null;
+
+  /**
    * The visitor's portal session, handed to their browser on entry and
-   * again whenever the browser has lost it.
+   * again whenever the browser has lost it. One that has ended is replaced
+   * first.
    *
    * @returns The session and the hard stop when ready; otherwise null.
    */
   async portalSession(): Promise<PortalHandoff | null> {
+    this.handoff ??= this.checkedPortalSession().finally(() => {
+      this.handoff = null;
+    });
+    return this.handoff;
+  }
+
+  /**
+   * Reads the kept portal session and replaces it when it has ended.
+   *
+   * @returns The session and the hard stop when ready; otherwise null.
+   */
+  private async checkedPortalSession(): Promise<PortalHandoff | null> {
     const meta = await this.meta();
     if (meta?.state !== "ready") return null;
     const secrets = await this.ctx.storage.get<SessionSecrets>("secrets");
-    return secrets ? { value: secrets.portalSession, endsAt: meta.endsAt } : null;
+    if (!secrets) return null;
+    let value = secrets.portalSession;
+    // Asking a stopped VM would start a new, empty one.
+    if (this.vmRunning()) {
+      try {
+        value = await liveVisitorSession(
+          (path, init) => this.containerFetch(`http://container${path}`, init, PORT),
+          value,
+        );
+      } catch (err) {
+        console.error(`demo session ${meta.id} could not check its sign-in: ${String(err)}`);
+      }
+      // Read again: the session may have ended meanwhile, or the browser got
+      // another one, which counts for more than the one checked here.
+      const kept = await this.ctx.storage.get<SessionSecrets>("secrets");
+      if (!kept) return null;
+      if (kept.portalSession !== secrets.portalSession) {
+        value = kept.portalSession;
+      } else if (value !== kept.portalSession) {
+        await this.ctx.storage.put<SessionSecrets>("secrets", { ...kept, portalSession: value });
+      }
+    }
+    return { value, endsAt: meta.endsAt };
   }
 
   /**
@@ -356,7 +399,11 @@ export class DemoSession extends Container<Env> implements SessionApi {
       case "forward":
         // containerFetch would start a new VM if this one stopped meanwhile;
         // that race is as short as the check above.
-        return timed("container", () => this.containerFetch(request, PORT));
+        return timed("container", async () => {
+          const answer = await this.containerFetch(request, PORT);
+          await this.followSession(answer.headers.getSetCookie());
+          return answer;
+        });
       case "lost":
         await this.lost();
         state = (await this.meta())?.state;
@@ -369,6 +416,21 @@ export class DemoSession extends Container<Env> implements SessionApi {
       { error: "This demo session is not running." },
       { status: 503, headers: { "X-Demo-State": state ?? "none" } },
     );
+  }
+
+  /**
+   * Keeps the portal session a forwarded answer gave the visitor's browser,
+   * so {@link portalSession} never hands back one that has ended.
+   *
+   * @param setCookies - The answer's `Set-Cookie` values.
+   */
+  private async followSession(setCookies: string[]): Promise<void> {
+    if (setCookies.length === 0) return;
+    // Read again: the session may have ended while the container answered,
+    // and its forgotten secrets must stay forgotten.
+    const kept = await this.ctx.storage.get<SessionSecrets>("secrets");
+    const next = kept && followPortalSession(kept, setCookies);
+    if (next) await this.ctx.storage.put<SessionSecrets>("secrets", next);
   }
 
   /**
@@ -401,7 +463,12 @@ export class DemoSession extends Container<Env> implements SessionApi {
     if (wasReady && secrets && this.vmRunning()) {
       const call: ContainerCall = (path, init) =>
         this.containerFetch(`http://container${path}`, init, PORT);
-      result = await signOutStores(call, secrets.portalSession, SIGN_OUT_TIMEOUT_MS, meta.origin);
+      result = await signOutStores(
+        call,
+        secrets.storeSession ?? secrets.portalSession,
+        SIGN_OUT_TIMEOUT_MS,
+        meta.origin,
+      );
     }
     await this.close(reason, result);
     return result;

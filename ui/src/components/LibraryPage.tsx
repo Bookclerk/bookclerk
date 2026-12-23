@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { RefreshCw, ScanSearch } from "lucide-react";
+import { Download, RefreshCw, ScanSearch } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
 import { ContinueListening } from "@/components/ContinueListening";
@@ -70,9 +70,10 @@ import {
 import { useWindowBooks } from "@/lib/useWindowBooks";
 import { canListenAs } from "@/lib/desktop";
 import { useLiveRefresh } from "@/lib/live";
+import { CoversNearScreen, watchNearScreen } from "@/lib/nearScreen";
 import { playableEdition } from "@/lib/playTarget";
 import { playWork } from "@/lib/webPlayer";
-import { cn, pageWidthClass } from "@/lib/utils";
+import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
 
 const PAGE_SIZE = 40;
 
@@ -630,24 +631,19 @@ export function LibraryPage({
   useEffect(() => {
     const el = sentinelRef.current;
     if (!el || !attachmentsReady) return;
-    const obs = new IntersectionObserver(
-      (entries) => {
-        const hit = entries.some((e) => e.isIntersecting);
-        if (!hit) return;
-        // The browser can call this between a load's answer and the render
-        // that replaces this observer. The new works' linked matches are
-        // not known yet then; the next observer asks again once they are.
-        if (checkedWorks && checkedWorks !== worksRef.current) return;
-        const moreHere = cursorRef.current !== null;
-        if (moreHere && (!moreLinked || pageOrder <= 0)) void loadWorks("append");
-        if (moreLinked && (!moreHere || pageOrder > 0)) void appendLinked();
-      },
-      { root: null, rootMargin: "200px", threshold: 0 },
-    );
-    // A new observer reports whether the sentinel is in view right away,
-    // so re-creating it after each load keeps pagination going.
-    obs.observe(el);
-    return () => obs.disconnect();
+    // A new watch reports whether the sentinel is near right away, so
+    // starting one after each load keeps pagination going. It is a screen
+    // ahead, so the next rows and their covers load before they are reached.
+    return watchNearScreen(el, 1, (near) => {
+      if (!near) return;
+      // The browser can call this between a load's answer and the render
+      // that replaces this watch. The new works' linked matches are not
+      // known yet then; the next watch asks again once they are.
+      if (checkedWorks && checkedWorks !== worksRef.current) return;
+      const moreHere = cursorRef.current !== null;
+      if (moreHere && (!moreLinked || pageOrder <= 0)) void loadWorks("append");
+      if (moreLinked && (!moreHere || pageOrder > 0)) void appendLinked();
+    });
   }, [
     works.length,
     nextCursor,
@@ -868,68 +864,78 @@ export function LibraryPage({
 
   return (
     <div className="flex h-full flex-col">
-      <header className="sticky top-0 z-10 border-b border-ink/10 bg-paper/85 px-3 py-3 backdrop-blur-md sm:px-5">
+      <header className={pageHeaderClass}>
         <div className={cn("flex flex-col gap-3", pageWidthClass)}>
-          <AppTopBar
-            nav={nav}
-            onSignOut={onSignOut}
-            actions={
-              canAcquire ? (
+          <AppTopBar nav={nav} onSignOut={onSignOut} />
+          <div className="flex items-center gap-3">
+            <h1 className="sr-only font-display text-2xl font-semibold tracking-tight text-ink sm:not-sr-only">
+              Library
+            </h1>
+            <div
+              role="group"
+              aria-label="Show"
+              className="flex min-w-0 flex-1 overflow-hidden rounded-md border border-ink/15 bg-card-strong text-sm shadow-sm sm:flex-none"
+            >
+              {BROWSE_MODES.map((mode) => (
+                <button
+                  key={mode.value}
+                  type="button"
+                  aria-pressed={browse === mode.value}
+                  onClick={() => setBrowse(mode.value)}
+                  className={cn(
+                    "flex-1 px-2 py-1.5 sm:px-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal/50",
+                    browse === mode.value
+                      ? "bg-teal/15 font-semibold text-ink"
+                      : "text-ink hover:bg-card-mid",
+                  )}
+                >
+                  {mode.label}
+                </button>
+              ))}
+            </div>
+            <div className="flex shrink-0 items-center gap-2 sm:ml-auto">
+              {/* A phone shows the icons alone, so the row stays one line. */}
+              {canAcquire ? (
                 <>
                   <Button
                     variant="secondary"
+                    className="px-2.5 sm:px-3.5"
                     onClick={() => void onScan()}
                     disabled={busyKey !== null}
+                    aria-label="Scan"
+                    title="Scan"
                   >
-                    <ScanSearch className="h-4 w-4" />
-                    Scan
+                    <ScanSearch className="h-4 w-4" aria-hidden />
+                    <span className="hidden sm:inline">Scan</span>
                   </Button>
                   <Button
+                    className="px-2.5 sm:px-3.5"
                     onClick={() => void onAcquirePending()}
                     disabled={busyKey !== null || pendingCount === 0}
+                    aria-label="Acquire pending"
                     title="Acquire all pending"
                   >
-                    <RefreshCw className="h-4 w-4" />
-                    <span className="sm:hidden">Acquire</span>
+                    <Download className="h-4 w-4" aria-hidden />
                     <span className="hidden sm:inline">Acquire pending</span>
                   </Button>
                 </>
               ) : (
                 <Button
                   variant="secondary"
+                  className="px-2.5 sm:px-3.5"
                   onClick={() => {
                     setGridReloads((n) => n + 1);
                     void refresh();
                   }}
                   disabled={busyKey !== null}
+                  aria-label="Refresh"
+                  title="Refresh"
                 >
-                  <RefreshCw className="h-4 w-4" />
-                  Refresh
+                  <RefreshCw className="h-4 w-4" aria-hidden />
+                  <span className="hidden sm:inline">Refresh</span>
                 </Button>
-              )
-            }
-          />
-          <div
-            role="group"
-            aria-label="Show"
-            className="flex w-full overflow-hidden rounded-md border border-ink/15 bg-card-strong text-sm shadow-sm sm:w-fit"
-          >
-            {BROWSE_MODES.map((mode) => (
-              <button
-                key={mode.value}
-                type="button"
-                aria-pressed={browse === mode.value}
-                onClick={() => setBrowse(mode.value)}
-                className={cn(
-                  "flex-1 px-3 py-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal/50",
-                  browse === mode.value
-                    ? "bg-teal/15 font-semibold text-ink"
-                    : "text-ink hover:bg-card-mid",
-                )}
-              >
-                {mode.label}
-              </button>
-            ))}
+              )}
+            </div>
           </div>
           {browse === "titles" ? (
             <div className="flex flex-col gap-2">
@@ -978,7 +984,7 @@ export function LibraryPage({
               </div>
               <div
                 className={cn(
-                  "grid grid-cols-1 gap-2 sm:grid-cols-3",
+                  "grid grid-cols-2 gap-2 sm:grid-cols-3",
                   otherHosts.length > 0 ? "lg:grid-cols-6" : "lg:grid-cols-5",
                 )}
               >
@@ -1114,11 +1120,13 @@ export function LibraryPage({
         </div>
       </header>
 
-      <div className="min-h-0 flex-1 overflow-auto">
+      <div data-page-scroll className="min-h-0 flex-1 overflow-auto">
         <main className={cn("w-full", pageWidthClass)}>
           {browse !== "titles" ? (
             <div className="bg-card shadow-[inset_0_1px_0_rgba(11,53,83,0.06)]">
-              <EntityBrowseGrid key={browse} kind={browse} reload={gridReloads} />
+              <CoversNearScreen value={true}>
+                <EntityBrowseGrid key={browse} kind={browse} reload={gridReloads} />
+              </CoversNearScreen>
             </div>
           ) : null}
           {browse !== "titles" ? null : (
@@ -1177,28 +1185,30 @@ export function LibraryPage({
                       : " Link a store under Accounts."}
                   </p>
                 ) : (
-                  items.map((item) =>
-                    item.kind === "remote" ? (
-                      <RemoteWorkRow key={`elsewhere:${item.entry.key}`} entry={item.entry} />
-                    ) : (
-                      <WorkRow
-                        key={item.work.id}
-                        work={item.work}
-                        busy={busyKey !== null}
-                        showAcquire={canAcquire}
-                        onOpen={setSelected}
-                        onPlay={canListen ? (w) => void onPlayWork(w) : undefined}
-                        onAcquire={(w) => void onAcquireWork(w)}
-                        note={
-                          item.elsewhere.length > 0 ? (
-                            <ElsewhereNote entries={item.elsewhere} />
-                          ) : undefined
-                        }
-                      />
-                    ),
-                  )
+                  <CoversNearScreen value={true}>
+                    {items.map((item) =>
+                      item.kind === "remote" ? (
+                        <RemoteWorkRow key={`elsewhere:${item.entry.key}`} entry={item.entry} />
+                      ) : (
+                        <WorkRow
+                          key={item.work.id}
+                          work={item.work}
+                          busy={busyKey !== null}
+                          showAcquire={canAcquire}
+                          onOpen={setSelected}
+                          onPlay={canListen ? (w) => void onPlayWork(w) : undefined}
+                          onAcquire={(w) => void onAcquireWork(w)}
+                          note={
+                            item.elsewhere.length > 0 ? (
+                              <ElsewhereNote entries={item.elsewhere} />
+                            ) : undefined
+                          }
+                        />
+                      ),
+                    )}
+                  </CoversNearScreen>
                 )}
-                <div ref={sentinelRef} className="h-8" aria-hidden />
+                <div ref={sentinelRef} data-load-more className="h-8" aria-hidden />
               </div>
             </>
           )}

@@ -64,6 +64,17 @@ pub struct Model {
     /// [`Self::written_at`] (#1376), then takes its write as over and
     /// completes the row (#1620).
     pub write_complete: i64,
+    /// Milliseconds of the store's timeline the copy whose primary audio
+    /// this is leaves out at its start (Audible's brand intro when trimming is on); `0` when none was cut,
+    /// `None` when unknown.
+    pub lead_in_cut_ms: Option<i64>,
+    /// Milliseconds it leaves out at its end; `None` exactly when
+    /// [`Self::lead_in_cut_ms`] is.
+    pub tail_cut_ms: Option<i64>,
+    /// Where the audio file plays among the files its writer wrote here,
+    /// from 1 (`bookclerk_library::PlayingPosition`); `None` for a file that is no
+    /// audio or whose writer did not know.
+    pub play_order: Option<i64>,
 }
 
 /// Declared SeaORM relations (none).

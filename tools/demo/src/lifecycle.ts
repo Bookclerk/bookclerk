@@ -167,9 +167,42 @@ export async function prepareShelves(
 /** The demo visitor's login name; `VISITOR_LOGIN` in the seed crate. */
 export const VISITOR_LOGIN = "demo";
 
+/** The portal sessions the Worker keeps for a visitor's Owner account. */
+export type VisitorSessions = {
+  /**
+   * The session the visitor's browser holds: handed over on entry, and the
+   * one bookclerkd set last since then (see {@link followPortalSession}).
+   */
+  portalSession: string;
+  /**
+   * A session no browser ever holds, for signing the stores out at the end.
+   * Impersonating ends the browser's Owner session, so that one cannot be
+   * relied on.
+   */
+  storeSession: string;
+};
+
 /**
- * Signs the visitor in as the host's Owner and returns the visitor's portal
- * session.
+ * Follows the portal session bookclerkd gives the visitor's browser:
+ * starting to impersonate a user ends the Owner's session and sets one of
+ * the user's, and stopping sets a new one of the Owner's.
+ *
+ * @param kept - The sessions kept so far.
+ * @param setCookies - `Set-Cookie` values of a forwarded answer.
+ * @returns The sessions to keep instead, or null when nothing changed.
+ */
+export function followPortalSession<T extends Pick<VisitorSessions, "portalSession">>(
+  kept: T,
+  setCookies: string[],
+): T | null {
+  const portalSession = portalSessionFrom(setCookies);
+  if (portalSession === null || portalSession === kept.portalSession) return null;
+  return { ...kept, portalSession };
+}
+
+/**
+ * Signs the visitor in as the host's Owner: one portal session for their
+ * browser and one the Worker keeps for itself.
  *
  * The visitor gets the account a person who installs Bookclerk has, so the
  * demo shows everything the Owner sees. The Worker still refuses the routes
@@ -182,15 +215,19 @@ export const VISITOR_LOGIN = "demo";
  * A baked image already holds the Owner, with its Discover shelves
  * prepared (`bookclerk-demo-seed`), so bootstrap answers 409 and the
  * operator mints a claim ticket for that Owner instead. An image without
- * one gets the Owner from bootstrap.
+ * one gets the Owner from bootstrap. The second session always comes from
+ * such a ticket.
  *
  * @param call - Container request function.
  * @param operatorToken - The session's operator token.
- * @returns The `bookclerk_portal_session` value.
+ * @returns Both sessions.
  * @throws {Error} When bootstrap, the user list, the ticket or redeem fails
  *   or answers unexpectedly.
  */
-export async function signInVisitor(call: ContainerCall, operatorToken: string): Promise<string> {
+export async function signInVisitor(
+  call: ContainerCall,
+  operatorToken: string,
+): Promise<VisitorSessions> {
   const json = { Authorization: `Bearer ${operatorToken}`, "Content-Type": "application/json" };
   const boot = await call("/api/auth/bootstrap", {
     method: "POST",
@@ -204,17 +241,63 @@ export async function signInVisitor(call: ContainerCall, operatorToken: string):
   let claim: string | null = null;
   if (boot.status === 409) {
     await boot.body?.cancel();
-    claim = await bakedOwnerTicket(call, json);
+    claim = await ownerTicket(call, json);
   } else if (boot.status === 200) {
     claim = decodeClaimTicket(await boot.text());
   } else {
     await boot.body?.cancel();
   }
   if (!claim) throw new Error(`bootstrap answered ${boot.status}`);
+  const portalSession = await redeemTicket(call, claim);
+  const storeSession = await redeemTicket(call, await ownerTicket(call, json));
+  return { portalSession, storeSession };
+}
+
+/**
+ * Makes sure the session kept for the visitor's browser still works, and
+ * signs the Owner in again with {@link VISITOR_PASSWORD} when it has ended:
+ * a visitor whose elevation runs out while they impersonate a user is left
+ * with no session, and the demo refuses bookclerkd's sign-in page.
+ *
+ * @param call - Container request function.
+ * @param portalSession - The session kept so far.
+ * @returns That session unless bookclerkd says it has ended, and otherwise a
+ *   new one (or the old one when signing in fails).
+ */
+export async function liveVisitorSession(
+  call: ContainerCall,
+  portalSession: string,
+): Promise<string> {
+  const me = await call("/api/auth/me", {
+    headers: { Cookie: `${PORTAL_COOKIE}=${portalSession}` },
+  });
+  await me.body?.cancel();
+  if (me.status !== 401) return portalSession;
+  const signedIn = await call("/api/auth/password", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ login: VISITOR_LOGIN, password: VISITOR_PASSWORD }),
+  });
+  await signedIn.body?.cancel();
+  const fresh = portalSessionFrom(signedIn.headers.getSetCookie());
+  if (signedIn.status === 200 && fresh !== null) return fresh;
+  console.error(`demo visitor could not be signed in again: ${signedIn.status}`);
+  return portalSession;
+}
+
+/**
+ * Redeems a claim ticket for a portal session.
+ *
+ * @param call - Container request function.
+ * @param ticket - The ticket.
+ * @returns The `bookclerk_portal_session` value.
+ * @throws {Error} When the ticket is refused or no session is set.
+ */
+async function redeemTicket(call: ContainerCall, ticket: string): Promise<string> {
   const redeem = await call("/api/portal/redeem", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ticket: claim, nonce: randomHex(32) }),
+    body: JSON.stringify({ ticket, nonce: randomHex(32) }),
   });
   await redeem.body?.cancel();
   const session = portalSessionFrom(redeem.headers.getSetCookie());
@@ -223,7 +306,8 @@ export async function signInVisitor(call: ContainerCall, operatorToken: string):
 }
 
 /**
- * Mints a claim ticket for the Owner a baked image ships.
+ * Mints a claim ticket for the visitor's Owner account, which a baked image
+ * ships and bootstrap makes otherwise.
  *
  * @param call - Container request function.
  * @param json - The operator's JSON request headers.
@@ -231,10 +315,7 @@ export async function signInVisitor(call: ContainerCall, operatorToken: string):
  * @throws {Error} When the user list holds no visitor Owner, or the ticket
  *   is refused or malformed.
  */
-async function bakedOwnerTicket(
-  call: ContainerCall,
-  json: Record<string, string>,
-): Promise<string> {
+async function ownerTicket(call: ContainerCall, json: Record<string, string>): Promise<string> {
   const list = await call("/api/users", { headers: { Authorization: json.Authorization ?? "" } });
   if (list.status !== 200) await list.body?.cancel();
   const id = list.status === 200 ? decodeOwnerId(await list.text(), VISITOR_LOGIN) : null;
@@ -368,7 +449,7 @@ export async function enableDemoPlugins(
  * Failures are counted, not thrown.
  *
  * @param call - Container request function.
- * @param portalSession - The visitor's portal session.
+ * @param storeSession - The Owner's portal session the Worker keeps for this.
  * @param timeoutMs - Longest wait for each request.
  * @param origin - The demo's origin, which bookclerkd's cross-site
  *   check expects on cookie-authenticated writes (its `public_origin`).
@@ -378,11 +459,11 @@ export async function enableDemoPlugins(
  */
 export async function signOutStores(
   call: ContainerCall,
-  portalSession: string,
+  storeSession: string,
   timeoutMs: number,
   origin: string,
 ): Promise<{ revoked: number; failed: number }> {
-  const cookie = { Cookie: `${PORTAL_COOKIE}=${portalSession}` };
+  const cookie = { Cookie: `${PORTAL_COOKIE}=${storeSession}` };
   let accounts;
   try {
     const res = await call("/api/portal/connections", {

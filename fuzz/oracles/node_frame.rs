@@ -580,6 +580,45 @@ fn check_offered_files(files: &[bookclerk_node_proto::OfferedFile]) {
         1,
         "an offer without exactly one primary audio file accepted"
     );
+    // Chapters: on the primary audio alone, titled, in order, bounded.
+    for file in files {
+        assert!(
+            file.role == CopyRole::Audio || file.chapters.is_empty(),
+            "chapters on an offered {:?} file accepted",
+            file.role
+        );
+        assert!(
+            file.chapters.len() <= 2000,
+            "{} offered chapters accepted",
+            file.chapters.len()
+        );
+        let mut title_bytes = 0;
+        for pair in file.chapters.windows(2) {
+            assert!(
+                pair[0].start_ms <= pair[1].start_ms,
+                "offered chapters out of order accepted: {pair:?}"
+            );
+        }
+        for chapter in &file.chapters {
+            assert!(
+                chapter.title.chars().any(|c| !c.is_whitespace())
+                    && chapter.title.len() <= 512
+                    && !chapter.title.chars().any(char::is_control),
+                "offered chapter title {:?} accepted",
+                chapter.title
+            );
+            assert!(
+                chapter.start_ms <= 3_600_000_000,
+                "an offered chapter at {} ms accepted",
+                chapter.start_ms
+            );
+            title_bytes += chapter.title.len();
+        }
+        assert!(
+            title_bytes <= 65_536,
+            "offered chapter titles of {title_bytes} bytes accepted"
+        );
+    }
     if tracks.len() > 1 {
         let mut numbers: Vec<u32> = tracks.iter().flatten().copied().collect();
         numbers.sort_unstable();

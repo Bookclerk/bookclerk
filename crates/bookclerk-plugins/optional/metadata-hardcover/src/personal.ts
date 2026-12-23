@@ -667,6 +667,40 @@ export function datesMutation(
   };
 }
 
+/**
+ * The books whose reads to look at again before their dates are written:
+ * those with dates for a new read whose row this write also changes.
+ *
+ * @param steps - The planned steps.
+ * @returns Their book ids.
+ */
+export function booksToReread(steps: readonly WriteStep[]): string[] {
+  return steps
+    .filter((step) => step.dates.kind === "insert" && step.row.kind !== "none")
+    .map((step) => step.bookId);
+}
+
+/**
+ * The steps with dates planned for a new read moved to the read the book
+ * has by now, when it has one.
+ *
+ * @param steps - The planned steps.
+ * @param shelf - The books' rows, read after the row mutation.
+ * @returns The steps, in the same order.
+ */
+export function datesOnReads(
+  steps: readonly WriteStep[],
+  shelf: ReadonlyMap<string, ShelfRow>,
+): WriteStep[] {
+  return steps.map((step) => {
+    if (step.dates.kind !== "insert") return step;
+    const readId = shelf.get(step.bookId)?.readId;
+    return readId === undefined
+      ? step
+      : { ...step, dates: { kind: "update", id: readId, dates: step.dates.dates } };
+  });
+}
+
 /** What Hardcover said to one aliased mutation. */
 export interface MutationAnswer {
   /** The row's id, when it answered one. */

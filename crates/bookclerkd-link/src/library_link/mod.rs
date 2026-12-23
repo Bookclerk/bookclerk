@@ -65,6 +65,7 @@ pub mod keeper;
 #[doc(hidden)]
 pub mod library_copies;
 pub mod linked_feed;
+pub mod offered_chapters;
 pub mod person_sync;
 pub use bookclerkd_core::remote_bindings;
 pub mod requests;

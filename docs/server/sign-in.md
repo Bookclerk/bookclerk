@@ -41,6 +41,8 @@ The desktop window follows the same rule: it is the operator only until an
 Owner exists, then the patron whose session the branch keeps for it, who elevates
 like anyone else (see
 [the desktop window](../contributing/ui/README.md#who-the-window-is-after-setup)).
+That holds for the window only: a browser that opens the desktop app's
+[listen address](operations.md#listen-addresses) signs in as on any server.
 
 ### Owners and elevation
 
@@ -751,7 +753,7 @@ On `/`, the web app opens the user's **`default_view`**: `discover` (the
 default), `wishlist`, `library` or `accounts`. A deep link such as
 `/library` wins over it, and the header logo goes to the start page.
 
-Change it with **Preferences** in the header, or:
+Change it with **Preferences** in the account menu, or:
 
 ```http
 PATCH /api/preferences
@@ -822,6 +824,15 @@ them back first, or a revoke ran meanwhile, nothing is linked: a password
 sign-in answers `409` and asks you to sign in again, and a browser
 (OAuth) sign-in, which finishes after its start route answered, leaves
 the store unlisted and logs why.
+
+A browser sign-in runs in a tab of its own. When it ends, **Accounts** is
+told over the [live updates](#live-updates) socket and re-reads the
+connections, so the store appears (or the page says that the sign-in
+ended without connecting it) with no reload. The page also asks every 5
+seconds until the sign-in ends, in case an update is missed.
+
+Linking an account also [queues one scan of
+it](stores.md#the-first-scan).
 
 ### Settings → Account (everyone)
 
@@ -912,8 +923,17 @@ banner at the top names them (`Impersonating Alex as Owner`), with
 - The Settings tabs follow the impersonated role: User Management for
   Owners and Administrators, Sign-in for Owners.
 - **Server** and **Plugins** stay operator-only until impersonation ends.
+- Starting ends the session you were signed in with in that browser, so it
+  leaves your list of sessions and no copy of its cookie works. Your other
+  devices stay signed in. The desktop app keeps its own session until you
+  sign out.
 - **Stop** signs an elevated Owner back in as themselves, so ending
   elevation afterwards leaves them signed in rather than signed out.
+- Impersonation ends with the operator session behind it: 15 minutes after an
+  Owner elevated. A few seconds before, the web app stops it and ends the
+  elevation, so the Owner is signed in as themselves again. When no tab was
+  open or the computer slept, the browser is signed out, never left signed in
+  as the user; the desktop app goes back to the Owner's own session.
 
 ### Several tabs
 
@@ -964,9 +984,10 @@ See [Libraries and branches](branches.md).
 The web app keeps one WebSocket open: `GET /api/live`, subprotocol
 `bookclerk-live.v1`. It names topics whose data changed: `library`,
 `jobs`, `deliveries`, `nodes`, `config`, `consents`, `libraries`,
-`users`, `discover`, `playback` and `notifications`. Status, Library,
-Discover, Settings → Nodes, User Management, Settings → Library and the
-notification bell re-read their data when told.
+`users`, `discover`, `playback`, `notifications` and `accounts`. Status,
+Library, Discover, Accounts, Settings → Nodes, User Management,
+Settings → Library and the notification bell re-read their data when
+told.
 
 - The socket carries topic names only.
 - It needs an exact `Origin` match and a signed-in session, and is

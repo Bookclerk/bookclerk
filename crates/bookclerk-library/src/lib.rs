@@ -70,6 +70,10 @@ pub mod operator_token;
 pub mod pacing;
 pub use bookclerk_library_schema::proxy_txn;
 pub use bookclerk_secrets::password;
+mod playing_order;
+pub use playing_order::{
+    compare_numbered, numbered_before, order_is_recorded, sort_in_playing_order, PlayingPosition,
+};
 pub mod quality;
 #[doc(hidden)]
 pub use bookclerk_library_schema::schema_state;
@@ -238,8 +242,8 @@ pub use store::library_index::{
 };
 pub use store::taste_rows::TASTE_ROWS_LAYOUT;
 pub use store::work_detail::{
-    genre_concepts_of, EditionDetail, EditionIdentifier, EditionListing, HoldingHolder,
-    ListingHolding, StoreGenres, WorkDetail, WorkGenre,
+    genre_concepts_of, readership_of, EditionDetail, EditionIdentifier, EditionListing,
+    HoldingHolder, ListingHolding, Readership, StoreGenres, WorkDetail, WorkGenre,
 };
 pub use store::work_search::WorkSearchDoc;
 pub use store::work_tags::{
@@ -279,7 +283,9 @@ pub use store::{
         EditionExpectation, EvidenceCheck, EvidenceSource, EvidenceVerdict, MismatchReason,
         MAX_EVIDENCE_SOURCE_ID_BYTES, MAX_REVIEW_PAGE,
     },
-    fallback_work_key, group_by_track, inject_dispatch_page_failures,
+    fallback_work_key,
+    genre_listings::GenreListing,
+    group_by_track, inject_dispatch_page_failures,
     library_model::{
         call_number, edition_id_for_listing, holding_from_book, listing_from_book, TitleQuery,
         WorkEnrichment,
@@ -300,10 +306,11 @@ pub use store::{
         ReviewRequest, SettledReading,
     },
     playback::{
-        reaches_end, Bookmark, NewPlaybackSession, PlaybackChange, PlaybackEdition, PlaybackEvent,
-        PlaybackMs, PlaybackProgress, PlaybackProgressEdit, PlaybackSession, PlaybackSync,
-        PlayerKind, ProgressCursor, MAX_BOOKMARKS_PER_EDITION, MAX_BOOKMARK_TITLE_BYTES,
-        MAX_PLAYBACK_MS, MAX_PLAYER_NAME_BYTES,
+        reaches_end, Bookmark, NewPlaybackSession, OfflineListening, PlaybackChange,
+        PlaybackEdition, PlaybackEvent, PlaybackMs, PlaybackProgress, PlaybackProgressEdit,
+        PlaybackSession, PlaybackSync, PlayedCopy, PlayerKind, PositionCopy, ProgressCursor,
+        MAX_BOOKMARKS_PER_EDITION, MAX_BOOKMARK_TITLE_BYTES, MAX_PLAYBACK_MS,
+        MAX_PLAYER_NAME_BYTES,
     },
     playback_request::{
         parse_bookmark_edit_request, parse_new_bookmark_request, parse_open_session_request,
@@ -329,7 +336,7 @@ pub use store::{
     scan_state::{
         plan_pass, PassStart, QualityCheckState, ScanState, FULL_PASS_INTERVAL, RESUME_CURSOR_TTL,
     },
-    set_dispatch_chunk_for_test,
+    set_dispatch_chunk_for_test, sort_audio_files,
     store_entities::{
         FillTarget, RelationKind, StoreEntityKey, StoreEntityKindKey, StoreEntityProfile,
     },
@@ -339,13 +346,14 @@ pub use store::{
     },
     usage::{next_usage_day, usage_day},
     user_title_state::{FieldEdit, UserStateEdit},
+    wanted_titles::{LinkedWish, WantedLink, WantedTitleOutcome, WishToList},
     wish_satisfied,
     work_split::{
         parse_work_split_request, SplitOutcome, WorkSplitBody, WorkSplitRequest,
         MAX_SPLIT_EXPRESSIONS, MAX_SPLIT_EXPRESSION_ID_BYTES,
     },
     AcquireTitle, AcquireTitlePage, AcquireWriter, AcquiredTitleKey, AcquiredTitleKeyPage,
-    AudioStream, CandidateRef, CandidateStore, ChangedObject, CopyHolder, CopyState,
+    AudioStream, CandidateRef, CandidateStore, ChangedObject, CopyHolder, CopyLabel, CopyState,
     DestinationFeed, DiscoverSubject, EditionAcquisition, EditionAsin, EditionCopy,
     EditionEnrichment, EditionFile, EditionLanguage, EditionLookup, EditionLookupOutcome,
     EnrichAttemptOutcome, EnrichCandidate, EnrichCandidatePage, FeedGuard, FeedState, FeedWork,

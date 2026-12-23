@@ -5,10 +5,10 @@
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2024-0436"
-ignoreUntil = 2026-12-23
+ignoreUntil = 2027-02-23
 reason = """
 INFO / unmaintained `paste` 1.0.15, a compile-time proc-macro pulled by `lofty`
-0.25 through `bookclerk-media`. Same exception, path and expiry as the root
+0.26 through `bookclerk-media`. Same exception, path and expiry as the root
 osv-scanner.toml entry; the fuzz harness is CI only and never shipped.
 """
 
@@ -19,32 +19,6 @@ reason = """
 INFO / unmaintained chrono 0.4.45, reached through the host crates the fuzz
 harness links. Same exception, reasoning and expiry as the root
 osv-scanner.toml entry; migration tracked in #1255.
-"""
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2026-0370"
-ignoreUntil = 2026-12-23
-reason = """
-INFO / unmaintained `zvariant` (folded into zbus 6). Reaches the fuzz harness
-through bookclerk-library -> bookclerk-keystore -> zbus 5 (the Linux Secret
-Service keyring). Same exception and expiry as the root osv-scanner.toml
-entry; tracked in #382. The fuzz harness is CI only and never shipped.
-"""
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2026-0371"
-ignoreUntil = 2026-12-23
-reason = """
-INFO / unmaintained `zbus_names` (folded into zbus 6). Same path and exit as
-RUSTSEC-2026-0370 above; tracked in #382.
-"""
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2026-0372"
-ignoreUntil = 2026-12-23
-reason = """
-INFO / unmaintained `zvariant_derive`, a compile-time proc-macro (folded into
-zbus 6). Same path and exit as RUSTSEC-2026-0370 above; tracked in #382.
 """
 
 [[IgnoredVulns]]
@@ -65,15 +39,4 @@ INFO / unmaintained humantime 2.4.0, listed only as an optional dependency of
 object_store (feature off) through the observability store plugin. Same
 exception, reasoning and expiry as the root osv-scanner.toml entry; the fuzz
 harness is CI only and never shipped.
-"""
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2023-0071"
-ignoreUntil = 2026-12-23
-reason = """
-rsa 0.9.10 Marvin Attack (CVE-2023-49092 / GHSA-c38w-74pg-36hr), reached
-through the Audible plugin that the audible_decrypt target links (its request
-signing). Same exception, reasoning and expiry as the root osv-scanner.toml
-entry; the fuzz harness is CI only, never shipped, and does no RSA private-key
-operation.
 """

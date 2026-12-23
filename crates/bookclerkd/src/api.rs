@@ -1676,6 +1676,44 @@ pub fn documented_groups() -> Vec<DocumentedGroup> {
     out
 }
 
+/// Follows up a store sign-in that ended: tells the open pages to re-read
+/// their connections, and scans the account when one was connected.
+///
+/// The scan is admitted in its own task, so the person's sign-in never
+/// waits for the job queue or fails with it; the scheduled scan reaches an
+/// account whose scan could not be queued.
+///
+/// # Arguments
+///
+/// * `state` - The daemon state.
+/// * `connected` - The account the sign-in connected, or `None` when it
+///   connected none.
+fn on_store_sign_in_end(
+    state: &Arc<AppState>,
+    connected: Option<bookclerk_integrations::ConnectedAccount>,
+) {
+    crate::live::poke(bookclerk_control_plane::LiveTopic::Accounts);
+    let Some(account) = connected else {
+        return;
+    };
+    let state = Arc::clone(state);
+    bookclerk_config::task::spawn(async move {
+        let plugin_key = account.plugin_key.as_str();
+        match crate::jobs::enqueue_connected_scan(&state, plugin_key, &account.account_id).await {
+            Ok(Some(crate::jobs::AdmitJob::QueueFull)) => {
+                tracing::warn!(
+                    plugin_key,
+                    "scan of a connected account refused: the job queue is full"
+                );
+            }
+            Ok(admit) => tracing::info!(plugin_key, ?admit, "connected account scan enqueued"),
+            Err(err) => {
+                tracing::warn!(plugin_key, error = %err, "connected account scan enqueue failed");
+            }
+        }
+    });
+}
+
 /// Build the HTTP router (API + optional static UI + SPA portal APIs).
 pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
     // A state a test built without the daemon gets the daemon's hooks here.
@@ -1690,6 +1728,10 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
             Arc::new(move |url: &str| covers.thumb_src(url))
         },
         sign_ins: bookclerk_integrations::SignInRoutes::default(),
+        on_sign_in_end: {
+            let state = Arc::clone(&state);
+            Arc::new(move |connected| on_store_sign_in_end(&state, connected))
+        },
     };
 
     // The document is built from the same route groups the router serves.
@@ -2500,7 +2542,11 @@ pub async fn reload_daemon_config_held(state: &AppState) -> anyhow::Result<Strin
     // The node API's TLS listener stays bound from startup whatever the new
     // config says, and it serves the web app too.
     if !candidate_auth.enabled {
-        if let Some(bound) = state.node_api_tls_bound.get() {
+        let bound = *state
+            .node_api_tls_bound
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(bound) = bound {
             if !bound.ip().is_loopback() {
                 anyhow::bail!(
                     "daemon.auth.enabled=false is unsafe while the node API's TLS listener is bound beyond loopback ({bound}); restart the daemon to close it"
@@ -4220,6 +4266,16 @@ pub async fn get_plugin_consent(
     }))
 }
 
+/// What the consent dialog calls a storage destination: its display name,
+/// or its plugin key when it has none.
+fn bucket_instance_label(instance: &bookclerk_control_plane::PluginInstance) -> String {
+    if instance.display_name.is_empty() {
+        instance.plugin_key.clone()
+    } else {
+        instance.display_name.clone()
+    }
+}
+
 /// The storage destinations deployed on this node that `plugin`'s bucket
 /// bindings can be mapped to; empty when it declares no `[[buckets]]`.
 async fn bucket_destination_options(
@@ -4242,13 +4298,8 @@ async fn bucket_destination_options(
             Err(_) => None,
         };
         let label = instance
-            .map(|instance| {
-                if instance.display_name.is_empty() {
-                    instance.plugin_key
-                } else {
-                    instance.display_name
-                }
-            })
+            .as_ref()
+            .map(bucket_instance_label)
             .unwrap_or_else(|| id.clone());
         options.push(BucketDestinationOption { id, label });
     }
@@ -4384,6 +4435,118 @@ pub fn kept_host_file_targets(
         .collect()
 }
 
+/// Why an approval was not stored.
+#[derive(Debug)]
+pub enum ConsentRefusal {
+    /// The generic answer for this status.
+    Status(StatusCode),
+    /// The bucket mappings would lead back to the plugin's own storage.
+    BucketCycle {
+        /// Display names of the instances along the loop, in order; the
+        /// last one leads back to the first.
+        names: Vec<String>,
+    },
+}
+
+impl From<StatusCode> for ConsentRefusal {
+    fn from(status: StatusCode) -> Self {
+        Self::Status(status)
+    }
+}
+
+impl IntoResponse for ConsentRefusal {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Status(status) => status.into_response(),
+            Self::BucketCycle { names } => {
+                let status = StatusCode::CONFLICT;
+                let first = names.first().cloned().unwrap_or_default();
+                let message = format!(
+                    "These bucket mappings form a loop: {} → {first}. Each storage plugin in it \
+                     would wait for the next one. Choose another destination for one of them.",
+                    names.join(" → "),
+                );
+                (
+                    status,
+                    Json(crate::http_error::ErrorJson::new(
+                        status,
+                        "bucket_cycle",
+                        message,
+                    )),
+                )
+                    .into_response()
+            }
+        }
+    }
+}
+
+/// Refuses bucket mappings through which storage plugins would wait for
+/// each other.
+///
+/// # Arguments
+///
+/// * `state` - The daemon; its library holds the plugin instances.
+/// * `store` - The stored grants, `approved` not yet among them.
+/// * `approved` - The grant about to be saved.
+/// * `discovered` - The plugins installed on this node, for the buckets each
+///   declares now.
+///
+/// # Errors
+///
+/// [`ConsentRefusal::BucketCycle`] when the mappings lead back to an
+/// instance of the approved plugin, and a 500 when the instances cannot be
+/// read.
+async fn refuse_bucket_cycle(
+    state: &AppState,
+    store: &PluginGrantStore,
+    approved: &PluginGrant,
+    discovered: &[bookclerk_plugin_host::DiscoveredPlugin],
+) -> Result<(), ConsentRefusal> {
+    if approved.bucket_targets.is_empty() {
+        return Ok(());
+    }
+    let library = state.library_snapshot().await;
+    let instances = bookclerk_control_plane::list_all_plugin_instances(&library)
+        .await
+        .map_err(|err| {
+            tracing::error!(error = %err, "failed to list plugin instances");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    let nodes: Vec<bookclerk_plugin_host::BucketInstance> = instances
+        .iter()
+        .map(|instance| bookclerk_plugin_host::BucketInstance {
+            id: instance.id.as_str().to_string(),
+            plugin_key: instance.plugin_key.clone(),
+            declared: discovered
+                .iter()
+                .find(|plugin| plugin.plugin_key().canonical() == instance.plugin_key)
+                .map(|plugin| {
+                    let buckets = plugin.manifest.buckets.iter();
+                    buckets.map(|bucket| bucket.binding.clone()).collect()
+                }),
+        })
+        .collect();
+    let Some(cycle) = bookclerk_plugin_host::bucket_cycle(store, approved, &nodes) else {
+        return Ok(());
+    };
+    tracing::warn!(
+        plugin_key = %approved.plugin_key,
+        instances = ?cycle,
+        "refused bucket mappings that form a loop"
+    );
+    let names = cycle
+        .into_iter()
+        .map(|id| {
+            instances
+                .iter()
+                .find(|instance| instance.id.as_str() == id)
+                .map(bucket_instance_label)
+                .unwrap_or(id)
+        })
+        .collect();
+    Err(ConsentRefusal::BucketCycle { names })
+}
+
 /// Persists an approved plugin grant after validating operator overrides.
 #[utoipa::path(
     post,
@@ -4394,6 +4557,7 @@ pub fn kept_host_file_targets(
         (status = 200, description = "The grant was stored.", body = PluginConsentResponse),
         (status = 400, description = "An override is not allowed.", body = crate::http_error::ErrorJson),
         (status = 404, description = "No such plugin.", body = crate::http_error::ErrorJson),
+        (status = 409, description = "The plugin id is ambiguous (`conflict`), or the bucket mappings form a loop of storage plugins (`bucket_cycle`).", body = crate::http_error::ErrorJson, examples(("conflict" = (summary = "Two installed plugins share the id", value = json!({"error": "conflict", "message": "Conflict", "status": 409}))), ("bucket_cycle" = (summary = "The bucket mappings would make storage plugins wait for each other", value = json!({"error": "bucket_cycle", "message": "These bucket mappings form a loop: Archive → Mirror → Archive. Each storage plugin in it would wait for the next one. Choose another destination for one of them.", "status": 409}))))),
         (status = 500, description = "The grant could not be stored.", body = crate::http_error::ErrorJson),
     ),
 )]
@@ -4402,9 +4566,9 @@ pub async fn post_plugin_consent(
     AxumPath(id): AxumPath<String>,
     Query(query): Query<PluginConsentQuery>,
     Json(body): Json<PluginConsentApproveRequest>,
-) -> Result<Json<PluginConsentResponse>, StatusCode> {
+) -> Result<Json<PluginConsentResponse>, ConsentRefusal> {
     if !body.approve {
-        return Err(StatusCode::BAD_REQUEST);
+        return Err(StatusCode::BAD_REQUEST.into());
     }
     let cfg = state.config.read().await.clone();
     let discovered = discover_plugins_for_settings(&cfg).await;
@@ -4457,6 +4621,7 @@ pub async fn post_plugin_consent(
             .unwrap_or_default();
     }
     refuse_protected_targets(&approved, cfg.paths())?;
+    refuse_bucket_cycle(&state, &store, &approved, &discovered).await?;
     let (_, in_use) = plugin_setting_destinations(&state, plugin, existing).await?;
     let mut approve = bookclerk_plugin_host::SettingDestinationMap::new();
     for item in &body.setting_destinations {
@@ -7653,7 +7818,7 @@ async fn delete_wishlist(
     // Resolved before any ownership check: a caller who cannot be
     // identified is refused, never taken for the operator.
     let portal = auth::caller_portal_identity(&state, &headers).await?;
-    match portal {
+    match &portal {
         Some(identity) => {
             if row.identity_id != Some(identity.id) {
                 return Err((
@@ -7687,6 +7852,16 @@ async fn delete_wishlist(
             StatusCode::NOT_FOUND,
             format!("wishlist item not found: {uuid}"),
         ))?;
+    // A linked account whose want-to-read list has the title takes it off.
+    // The row is as cancelled: its store lookups may have moved it since.
+    if let Some(user_id) = portal.and_then(|identity| identity.user_id) {
+        bookclerkd_core::personal_sync::queue_personal_sync(
+            &state,
+            user_id,
+            &row.work_id,
+            bookclerkd_core::personal_sync::SyncReason::Edit,
+        );
+    }
     state
         .covers
         .decorate(row.cover_url.as_deref(), &mut row.cover_path);
@@ -7824,7 +7999,10 @@ struct PreferencesResponse {
     /// Discover sort direction (`asc` or `desc`).
     #[schema(example = "desc")]
     discover_sort_dir: String,
-    /// `null` = use browser language on the client.
+    /// Language of catalog search and the Discover shelves (`en`), or
+    /// `__all__` for every language. `null` = the browser's language in
+    /// search, and the languages the caller listens in on the shelves
+    /// (English when none is known).
     #[schema(example = "en")]
     discover_language: Option<String>,
     /// Lowercased store ids hidden from Discover results.

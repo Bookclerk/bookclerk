@@ -111,7 +111,7 @@ impl From<EditionsReplyError> for PluginError {
 
 /// Whether `id` has a value of 1 to `maxIdentifierBytes` bytes with no
 /// control characters.
-fn identifier_ok(id: &Identifier) -> bool {
+pub(crate) fn identifier_ok(id: &Identifier) -> bool {
     let value = id.value.trim();
     (1..=MAX_IDENTIFIER_BYTES).contains(&value.len())
         && !value.chars().any(char::is_control)

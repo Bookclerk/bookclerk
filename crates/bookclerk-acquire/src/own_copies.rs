@@ -16,7 +16,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use bookclerk_control_plane::{stored_copy_files, StoredCopyFile};
-use bookclerk_library::{FileProbe, FileRole, LibraryStore};
+use bookclerk_library::{
+    numbered_before, order_is_recorded, CopyTimelineCut, FileProbe, FileRole, LibraryStore,
+};
 use bookclerk_storage::StorageBackend;
 
 use crate::library_copies::{
@@ -49,6 +51,19 @@ pub(crate) struct OwnCopies {
     /// What the destinations being filled want beside the audio: only a
     /// holder that still stores all of it is offered.
     wants: Companions,
+    /// What happens when no holder stores all of `wants`.
+    unmet: Unmet,
+}
+
+/// What [`OwnCopies`] offers when no holder stores everything wanted
+/// beside the audio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unmet {
+    /// Nothing: the store is asked for the title instead.
+    AskStore,
+    /// The holder with the most of it: the store cannot be asked, and a
+    /// recorded companion whose file is gone is left out.
+    TakeWhatThereIs,
 }
 
 /// The files beside the audio that a destination filled from a stored
@@ -88,6 +103,7 @@ impl OwnCopies {
             main_key,
             holders,
             wants: Companions::default(),
+            unmet: Unmet::AskStore,
         }
     }
 
@@ -100,13 +116,24 @@ impl OwnCopies {
         self.wants = wants;
         self
     }
+
+    /// The same source for a run that cannot ask the store: with no holder
+    /// that stores everything wanted, the one with the most of it is
+    /// offered, since the audio is worth having without the rest.
+    #[must_use]
+    pub(crate) fn or_what_there_is(mut self) -> Self {
+        self.unmet = Unmet::TakeWhatThereIs;
+        self
+    }
 }
 
 #[async_trait::async_trait]
 impl LibraryCopies for OwnCopies {
     async fn copy_of(&self, listing: LibraryCopyListing<'_>) -> Option<Box<dyn LibraryCopy>> {
+        // The holder with the most of what is wanted, and how much that is.
+        let mut best: Option<(usize, OwnCopy)> = None;
         for holder in &self.holders {
-            let files = match stored_copy_files(
+            let mut files = match stored_copy_files(
                 &self.library,
                 &self.edition_id,
                 &holder.id,
@@ -114,10 +141,9 @@ impl LibraryCopies for OwnCopies {
             )
             .await
             {
-                // Parts are listed in key order, which is their playing
-                // order only where it agrees with their numbers: `Part 10`
-                // sorts before `Part 2`. A copy whose order is in doubt is
-                // not filled from, so the store's ordered parts are taken.
+                // A copy whose playing order is in doubt (no recorded
+                // positions, and names that number nothing) is not filled
+                // from, so the store's ordered parts are taken.
                 Ok(Some(files)) if playing_order_is_certain(&files) => files,
                 Ok(_) => continue,
                 Err(err) => {
@@ -142,6 +168,24 @@ impl LibraryCopies for OwnCopies {
                     continue;
                 }
             };
+            let mut sizes = sizes;
+            if self.unmet == Unmet::TakeWhatThereIs {
+                let mut kept = Vec::with_capacity(sizes.len());
+                let mut sized = sizes.into_iter();
+                files.retain(|file| {
+                    let size = sized.next().flatten();
+                    let keep = size.is_some()
+                        || matches!(
+                            file.role,
+                            FileRole::Audio | FileRole::Part | FileRole::Chapter
+                        );
+                    if keep {
+                        kept.push(size);
+                    }
+                    keep
+                });
+                sizes = kept;
+            }
             let mut listed = Vec::with_capacity(files.len());
             for (file, size) in files.iter().zip(sizes) {
                 // A recorded file that is gone makes the copy incomplete.
@@ -159,6 +203,19 @@ impl LibraryCopies for OwnCopies {
             if listed.is_empty() {
                 continue;
             }
+            // The filled destinations' copy leaves out what this one does.
+            let primary = files.first().map_or("", |file| file.key.as_str());
+            let timeline_cut = match self.library.file_cut(&holder.id, primary).await {
+                Ok(cut) => cut,
+                Err(err) => {
+                    tracing::warn!(
+                        destination = %holder.id,
+                        error = %err,
+                        "could not read what the stored copy cut from the store's timeline"
+                    );
+                    continue;
+                }
+            };
             // An empty record or cover is not taken from a copy, so it
             // does not count as one.
             let with_record = listed
@@ -173,6 +230,7 @@ impl LibraryCopies for OwnCopies {
                 // store; where its audio really came from stays on its
                 // probe ([`LibraryCopy::probe`]).
                 store: listing.store.to_owned(),
+                timeline_cut,
                 recorded_store: files.first().and_then(|file| file.source_store.clone()),
                 listed,
                 files,
@@ -183,6 +241,14 @@ impl LibraryCopies for OwnCopies {
             if self.wants.met_by(with_record, with_cover) {
                 return Some(Box::new(copy));
             }
+            let has = usize::from(self.wants.record && with_record)
+                + usize::from(self.wants.cover && with_cover);
+            if best.as_ref().is_none_or(|(most, _)| has > *most) {
+                best = Some((has, copy));
+            }
+        }
+        if self.unmet == Unmet::TakeWhatThereIs {
+            return best.map(|(_, copy)| Box::new(copy) as Box<dyn LibraryCopy>);
         }
         // A holder whose recorded record or cover is gone was passed over
         // as incomplete, and one without them is not taken: a copy without
@@ -191,19 +257,25 @@ impl LibraryCopies for OwnCopies {
     }
 }
 
-/// Whether the key order of `files`' parts is the order their names
-/// number them in: each name must follow the one before it by a number,
-/// comparing runs of digits by value. True for `-p001` … `-p012` or
-/// `Part 1` … `Part 9`; false for `Part 1`, `Part 10`, `Part 2`, and for
-/// names that carry no number to order them by (`Alpha`, `Zebra`), whose
-/// key order says nothing of the playing order.
+/// Whether the order `files` are listed in is known to be the one they
+/// play in: the writer recorded each audio file's position, or, for files
+/// recorded before positions were, each part's name follows the one before
+/// it by a number ([`bookclerk_library::numbered_before`]). Names that carry no number to
+/// order them by (`Alpha`, `Zebra`) say nothing of the playing order.
 ///
 /// # Arguments
 ///
 /// * `files` - The stored copy, in the order [`stored_copy_files`] lists it.
 fn playing_order_is_certain(files: &[StoredCopyFile]) -> bool {
-    let names: Vec<&str> = files
-        .iter()
+    let audio = || {
+        files
+            .iter()
+            .filter(|file| matches!(file.role, FileRole::Audio | FileRole::Part))
+    };
+    if order_is_recorded(audio().map(|file| file.position)) {
+        return true;
+    }
+    let names: Vec<&str> = audio()
         .filter(|file| file.role == FileRole::Part)
         .map(|file| file.name.as_str())
         .collect();
@@ -212,77 +284,14 @@ fn playing_order_is_certain(files: &[StoredCopyFile]) -> bool {
         .all(|pair| numbered_before(pair[0], pair[1]))
 }
 
-/// Whether `b` follows `a` by a number: the first place the two names
-/// differ is a run of digits in both, and `b`'s is the larger value.
-///
-/// # Arguments
-///
-/// * `a`, `b` - The names compared.
-///
-/// # Returns
-///
-/// `false` when the names first differ in anything but a number, or not
-/// at all.
-fn numbered_before(a: &str, b: &str) -> bool {
-    let (mut a, mut b) = (a.as_bytes(), b.as_bytes());
-    loop {
-        match (a.first(), b.first()) {
-            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
-                let (da, ra) = split_digits(a);
-                let (db, rb) = split_digits(b);
-                let (va, vb) = (trim_zeros(da), trim_zeros(db));
-                let by_value = va.len().cmp(&vb.len()).then_with(|| va.cmp(vb));
-                if by_value.is_ne() {
-                    return by_value.is_lt();
-                }
-                (a, b) = (ra, rb);
-            }
-            (Some(x), Some(y)) if x == y => (a, b) = (&a[1..], &b[1..]),
-            _ => return false,
-        }
-    }
-}
-
-/// `bytes` split after its leading run of ASCII digits.
-///
-/// # Arguments
-///
-/// * `bytes` - Bytes that may start with digits.
-///
-/// # Returns
-///
-/// The digits, then the rest.
-fn split_digits(bytes: &[u8]) -> (&[u8], &[u8]) {
-    let end = bytes
-        .iter()
-        .position(|byte| !byte.is_ascii_digit())
-        .unwrap_or(bytes.len());
-    bytes.split_at(end)
-}
-
-/// `digits` without its leading zeros.
-///
-/// # Arguments
-///
-/// * `digits` - A run of ASCII digits.
-///
-/// # Returns
-///
-/// The same number's digits with no leading zero.
-fn trim_zeros(digits: &[u8]) -> &[u8] {
-    let start = digits
-        .iter()
-        .position(|byte| *byte != b'0')
-        .unwrap_or(digits.len());
-    &digits[start..]
-}
-
 /// The copy one destination of this node holds.
 struct OwnCopy {
     /// The title's own store, which this copy is taken as.
     store: String,
     /// The store its audio was downloaded from, when recorded.
     recorded_store: Option<String>,
+    /// How much of the store's timeline it leaves out, when recorded.
+    timeline_cut: Option<CopyTimelineCut>,
     /// The files as the pipeline lists them.
     listed: Vec<LibraryCopyFile>,
     /// The same files with their keys and probe.
@@ -318,6 +327,16 @@ impl LibraryCopy for OwnCopy {
 
     fn stored_here(&self) -> bool {
         true
+    }
+
+    fn stands_without_record(&self) -> bool {
+        // [`OwnCopies`] already chose it by what is wanted and whether the
+        // store can be asked.
+        true
+    }
+
+    fn timeline_cut(&self) -> Option<CopyTimelineCut> {
+        self.timeline_cut
     }
 
     async fn fetch_file(&self, index: usize, dest: &Path) -> Result<(), LibraryCopyError> {
@@ -361,6 +380,8 @@ impl LibraryCopies for OwnFirst {
 
 #[cfg(test)]
 mod tests {
+    use bookclerk_library::PlayingPosition;
+
     use super::*;
 
     /// A part file named `name`.
@@ -370,6 +391,7 @@ mod tests {
             name: name.to_owned(),
             role: FileRole::Part,
             track: None,
+            position: None,
             content_type: None,
             bitrate_kbps: None,
             lossless: false,
@@ -379,7 +401,7 @@ mod tests {
     }
 
     #[test]
-    fn parts_numbered_past_nine_without_padding_are_in_doubt() {
+    fn a_listing_out_of_number_order_is_in_doubt() {
         let files: Vec<StoredCopyFile> = [
             "Book — Part 1.m4b",
             "Book — Part 10.m4b",
@@ -388,6 +410,20 @@ mod tests {
         .into_iter()
         .map(part)
         .collect();
+        assert!(!playing_order_is_certain(&files));
+    }
+
+    #[test]
+    fn recorded_positions_settle_the_order_whatever_the_names() {
+        let mut files: Vec<StoredCopyFile> = ["Book — Zebra.m4b", "Book — Alpha.m4b"]
+            .into_iter()
+            .map(part)
+            .collect();
+        for (index, file) in files.iter_mut().enumerate() {
+            file.position = PlayingPosition::from_index(index);
+        }
+        assert!(playing_order_is_certain(&files));
+        files[1].position = None;
         assert!(!playing_order_is_certain(&files));
     }
 
@@ -411,16 +447,5 @@ mod tests {
             .map(part)
             .collect();
         assert!(!playing_order_is_certain(&files));
-    }
-
-    #[test]
-    fn a_name_follows_another_only_by_a_number() {
-        assert!(numbered_before("a2", "a10"));
-        assert!(numbered_before("a-p009", "a-p010"));
-        assert!(!numbered_before("a010", "a9"));
-        assert!(!numbered_before("a01", "a1"), "the same number");
-        assert!(!numbered_before("a1", "a1x"), "differ after the number");
-        assert!(!numbered_before("a", "b"), "differ in text");
-        assert!(!numbered_before("a1", "b2"), "text decides first");
     }
 }

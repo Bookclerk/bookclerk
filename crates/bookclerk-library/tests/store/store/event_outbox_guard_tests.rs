@@ -51,12 +51,14 @@ async fn revoke(store: &LibraryStore, holding_id: &str) {
         .unwrap();
 }
 
-/// The `book_acquired` events in the outbox naming holding `holding_id`.
+/// The `book_acquired` events in the outbox of holding `holding_id`'s
+/// account (the events never name the holding).
 async fn acquired_events(store: &LibraryStore, holding_id: &str) -> usize {
+    let account = title_of(store, holding_id).await.account_id;
     crate::test_support::uncapped(
         domain_events::Entity::find()
             .filter(domain_events::Column::EventType.eq("book_acquired"))
-            .filter(domain_events::Column::OrderingKey.eq(holding_id))
+            .filter(domain_events::Column::AccountId.eq(account))
             .all(store.db()),
     )
     .await
@@ -160,7 +162,12 @@ async fn an_acquire_that_replaced_the_stored_copy_takes_the_edition_over() {
         let (edition, a, b) = two_holders(&store).await;
         for destination in ["local", "s3"] {
             store
-                .set_copy_stored(&edition, destination, "Old/a.m4b")
+                .set_copy_stored(
+                    &edition,
+                    destination,
+                    &crate::CopyLabel::default(),
+                    "Old/a.m4b",
+                )
                 .await
                 .unwrap();
         }
@@ -179,12 +186,12 @@ async fn an_acquire_that_replaced_the_stored_copy_takes_the_edition_over() {
         let first = (a.clone(), "Old/a.m4b".to_owned());
         assert_eq!(written_by_b().await, first, "nothing replaced ({name})");
         store
-            .set_copy_stored(&edition, "local", "New/b.m4b")
+            .set_copy_stored(&edition, "local", &crate::CopyLabel::default(), "New/b.m4b")
             .await
             .unwrap();
         assert_eq!(written_by_b().await, first, "s3 still has it ({name})");
         store
-            .set_copy_stored(&edition, "s3", "New/b.m4b")
+            .set_copy_stored(&edition, "s3", &crate::CopyLabel::default(), "New/b.m4b")
             .await
             .unwrap();
         // A write that names no stored copy moves nothing either way.
@@ -326,7 +333,12 @@ async fn a_loss_releases_an_edition_its_acquiring_holding_left() {
             let store = sqlite::memory(profile).await.into_store();
             let (title, other) = relinkable(&store).await;
             store
-                .set_copy_stored(&title.edition_id, "local", "A/a.m4b")
+                .set_copy_stored(
+                    &title.edition_id,
+                    "local",
+                    &crate::CopyLabel::default(),
+                    "A/a.m4b",
+                )
                 .await
                 .unwrap();
             store
@@ -578,7 +590,7 @@ async fn a_repeated_acquire_is_announced_once_and_again_after_a_reset() {
         assert_eq!(acquired_events(&store, &a).await, 1, "{name}");
         acquire(a.clone()).await;
         assert_eq!(acquired_events(&store, &a).await, 1, "a repeat ({name})");
-        // Another holding of the edition announces its own acquire.
+        // Another account's holding of the edition announces its own acquire.
         acquire(b.clone()).await;
         assert_eq!(acquired_events(&store, &b).await, 1, "{name}");
         // A reset through B counts for A's next acquire too.
@@ -614,7 +626,7 @@ async fn a_release_keeps_an_edition_a_copy_was_stored_for_since() {
         let title_a = title_of(&store, &a).await;
         // The releaser has seen no stored copy; an acquire stores one now.
         store
-            .set_copy_stored(&edition, "local", "A/a.m4b")
+            .set_copy_stored(&edition, "local", &crate::CopyLabel::default(), "A/a.m4b")
             .await
             .unwrap();
         assert!(
@@ -627,6 +639,9 @@ async fn a_release_keeps_an_edition_a_copy_was_stored_for_since() {
             crate::entities::edition_copies::Entity::find_by_id((
                 edition.clone(),
                 "local".to_owned(),
+                String::new(),
+                String::new(),
+                String::new(),
             ))
             .one(store.db())
             .await
@@ -637,7 +652,7 @@ async fn a_release_keeps_an_edition_a_copy_was_stored_for_since() {
         // same second, still counts as stored.
         let first = read_copy().await;
         store
-            .set_copy_stored(&edition, "local", "A/a.m4b")
+            .set_copy_stored(&edition, "local", &crate::CopyLabel::default(), "A/a.m4b")
             .await
             .unwrap();
         let second = read_copy().await;

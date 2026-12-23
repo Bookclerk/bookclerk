@@ -116,6 +116,10 @@ test("library and player pages give titles, listen links and streams", () => {
   );
   assert.equal(findPlayerListenUrl("<p>none</p>", "1"), undefined);
   assert.deepEqual(parseLibraryItems(card)[0]?.title, "red rising sons of ares volume 1");
+  assert.equal(parseLibraryItems(card)[0]?.coverUrl, undefined);
+  const pictured = `<div data-product-id="1"><img src="https://ga.example/placeholder.jpg">
+    <img src="data:image/gif;base64,AA" data-src=" https://ga.example/ares.jpg "></div>`;
+  assert.equal(parseLibraryItems(pictured)[0]?.coverUrl, "https://ga.example/ares.jpg");
   assert.equal(titleFromListenPath("/library/player/listen/title//"), undefined);
   assert.equal(titleFromListenPath("/elsewhere"), undefined);
   assert.equal(

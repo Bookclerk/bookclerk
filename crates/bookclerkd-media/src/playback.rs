@@ -59,10 +59,10 @@ use bookclerk_control_plane::{
 };
 use bookclerk_library::{
     parse_progress_cursor, parse_track_path, progress_cursor_token, Bookmark, BookmarkEditBody,
-    EntityKind, LibraryError, LibraryStore, NewBookmarkBody, NewPlaybackSession, OpenSessionBody,
-    PlaybackChange, PlaybackEdition, PlaybackEvent, PlaybackMs, PlaybackProgress, PlaybackSession,
-    PlaybackSyncBody, ProgressEditBody, MAX_PLAYBACK_BODY_BYTES, MAX_PLAYBACK_SYNC_BYTES,
-    MAX_PLAYBACK_TRACKS,
+    EntityKind, LibraryError, LibraryStore, NewBookmarkBody, NewPlaybackSession, OfflineListening,
+    OpenSessionBody, PlaybackChange, PlaybackEdition, PlaybackEvent, PlaybackMs, PlaybackProgress,
+    PlaybackProgressEdit, PlaybackSession, PlaybackSyncBody, PlayedCopy, PositionCopy,
+    ProgressEditBody, MAX_PLAYBACK_BODY_BYTES, MAX_PLAYBACK_SYNC_BYTES, MAX_PLAYBACK_TRACKS,
 };
 use serde::{Deserialize, Serialize};
 
@@ -161,13 +161,13 @@ fn write_failed(route: &str, err: &LibraryError) -> PlaybackError {
 
 /// The signed-in library user, or the 403 a session without one gets.
 ///
-/// In the desktop window ([`AppState::in_window`]) the listener is the
+/// In the desktop window ([`bookclerkd_core::embedded::in_window`]) the listener is the
 /// patron the window is signed in as, whoever the request acts as: while
 /// that patron is elevated to the operator, or impersonating someone from
 /// the elevation, their own listening state stays theirs
 /// (`elevated_from_user_id`). Before the library has an Owner the window
-/// is the operator token and has nothing to play as. A daemon with a
-/// listener plays as the caller, so impersonation there plays as the
+/// is the operator token and has nothing to play as. A browser's request
+/// plays as the caller, so impersonation there plays as the
 /// person impersonated, as every other per-person route does.
 ///
 /// # Errors
@@ -182,7 +182,7 @@ pub async fn listener(state: &AppState, headers: &HeaderMap) -> Result<i64, Play
             "this session has no library user to keep listening state for",
         )
     };
-    if state.in_window.get().is_some() {
+    if bookclerkd_core::embedded::in_window() {
         // The window plays as its own patron even while elevated or
         // impersonating: the listening state belongs to the person at
         // this computer, who started the elevation.
@@ -241,6 +241,57 @@ pub fn playable_here<'a>(
             .filter(|tracks| !tracks.is_empty() && tracks.len() <= MAX_PLAYBACK_TRACKS)
             .map(|tracks| (destination, tracks.as_slice()))
     })
+}
+
+/// Sets a listener's progress outright. A position is one in the copy this
+/// node would play them, whose timeline it is stored on; where it plays
+/// none, it stays on the timeline of the position it replaces, and when its
+/// destinations can't be read it is on a copy with an unknown cut.
+/// `heard` is the listening the library did not see that ended at the
+/// position, which dates a finish and moves the shelf; `None` for progress
+/// set outright.
+///
+/// # Errors
+///
+/// Returns the read or write error.
+pub(crate) async fn store_progress(
+    state: &AppState,
+    library: &LibraryStore,
+    user_id: i64,
+    edition_id: &str,
+    work_id: Option<&str>,
+    edit: &PlaybackProgressEdit,
+    heard: Option<OfflineListening>,
+) -> Result<PlaybackChange, LibraryError> {
+    let plan = match edit.position {
+        Some(_) => plan_playback(library, user_id, edition_id).await?,
+        None => None,
+    };
+    let destinations = match plan {
+        Some(_) => owner_destinations(state).await.map(Some),
+        None => Ok(None),
+    };
+    let copy = match (&plan, &destinations) {
+        (Some(plan), Ok(Some(destinations))) => playable_here(plan, destinations).map_or(
+            PositionCopy::AsStored,
+            |(destination, tracks)| {
+                PositionCopy::On(PlayedCopy {
+                    destination: &destination.id,
+                    key: tracks.first().map(|track| track.key.as_str()),
+                })
+            },
+        ),
+        (_, Err(err)) => {
+            // The player had a copy, but which one can't be told now: the
+            // replaced position's cut may be another copy's.
+            tracing::warn!(error = %err, "no destination to time a position by");
+            PositionCopy::Unknown
+        }
+        (_, Ok(_)) => PositionCopy::AsStored,
+    };
+    library
+        .store_playback_progress(user_id, edition_id, work_id, edit, copy, heard)
+        .await
 }
 
 /// The media types a track is stated as; the stream route's document
@@ -650,10 +701,24 @@ pub(crate) async fn get_edition_playback(
         },
         None => (Vec::new(), None),
     };
-    let progress = library
-        .playback_progress(user_id, &edition.edition_id)
-        .await
-        .map_err(|err| read_failed(ROUTE, &err))?;
+    // Where the listener is in the copy a session here would play.
+    let progress = match &copy {
+        Some((destination, keys)) => {
+            let played = PlayedCopy {
+                destination,
+                key: keys.first().map(String::as_str),
+            };
+            library
+                .playback_progress_on(user_id, &edition.edition_id, played)
+                .await
+        }
+        None => {
+            library
+                .playback_progress(user_id, &edition.edition_id)
+                .await
+        }
+    }
+    .map_err(|err| read_failed(ROUTE, &err))?;
     let bookmarks = library
         .list_bookmarks(user_id, &edition.edition_id)
         .await
@@ -817,8 +882,12 @@ pub(crate) async fn post_session(
     let languages = CopyLanguages::read(&library, &edition.edition_id, &destination.id, &keys)
         .await
         .map_err(|err| read_failed(ROUTE, &err))?;
+    let played = PlayedCopy {
+        destination: &destination.id,
+        key: keys.first().map(String::as_str),
+    };
     let stored = library
-        .playback_progress(user_id, &edition.edition_id)
+        .playback_progress_on(user_id, &edition.edition_id, played)
         .await
         .map_err(|err| read_failed(ROUTE, &err))?;
     let language = languages.choose(
@@ -842,7 +911,7 @@ pub(crate) async fn post_session(
             user_id,
             edition_id: &edition.edition_id,
             serving_node_id: &this_node.node_id,
-            destination: &destination.id,
+            played,
             files_digest: &digest,
             client_kind: open.player,
             client_name: &open.player_name,
@@ -1353,15 +1422,17 @@ pub(crate) async fn put_progress(
     let PlaybackChange {
         progress,
         became_finished,
-    } = library
-        .set_playback_progress(
-            user_id,
-            &edition.edition_id,
-            edition.work_id.as_deref(),
-            &edit,
-        )
-        .await
-        .map_err(|err| write_failed(ROUTE, &err))?;
+    } = store_progress(
+        &state,
+        &library,
+        user_id,
+        &edition.edition_id,
+        edition.work_id.as_deref(),
+        &edit,
+        None,
+    )
+    .await
+    .map_err(|err| write_failed(ROUTE, &err))?;
     // Every outright write is a progress event; one that finishes the
     // edition is a finished event as well, as a finishing close is.
     library

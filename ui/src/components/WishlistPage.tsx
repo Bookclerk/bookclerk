@@ -27,7 +27,7 @@ import {
   type GlobalQueueEntry,
   type TitleRequest,
 } from "@/lib/api";
-import { cn, pageWidthClass } from "@/lib/utils";
+import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
 import { formatDuration } from "@/lib/libraryFilters";
 import { queueDiscoverSearch } from "@/lib/routes";
 import { myWishFor } from "@/lib/myWish";
@@ -192,7 +192,7 @@ export function WishlistPage({ onLogout, nav }: { onLogout: () => void; nav: App
 
   return (
     <div className="flex h-full flex-col">
-      <header className="sticky top-0 z-10 border-b border-ink/10 bg-paper/85 px-3 py-3 backdrop-blur-md sm:px-5">
+      <header className={pageHeaderClass}>
         <div className={pageWidthClass}>
           <AppTopBar nav={nav} onSignOut={onSignOut} />
         </div>

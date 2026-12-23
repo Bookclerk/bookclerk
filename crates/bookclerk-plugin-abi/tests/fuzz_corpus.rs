@@ -31,26 +31,66 @@ fn corpus_files(target: &str) -> Vec<PathBuf> {
 
 /// Hand-written decoders `abi_decode` puts ahead of the generated table;
 /// matches `HAND_WRITTEN` in `fuzz/fuzz_targets/abi_decode.rs`.
-const ABI_DECODE_HAND_WRITTEN: u8 = 6;
+const ABI_DECODE_HAND_WRITTEN: u16 = 6;
 
 /// Hand-written decoders `abi_decode` appends after the generated table;
 /// matches `TRAILING` in `fuzz/fuzz_targets/abi_decode.rs`.
-const ABI_DECODE_TRAILING: u8 = 5;
+const ABI_DECODE_TRAILING: u16 = 5;
+
+#[path = "../../../fuzz/oracles/abi_decode_selector.rs"]
+mod abi_decode_selector;
+
+/// An `abi_decode` seed: the selector as `abi_decode_selector::split` reads
+/// it, then the message.
+// Test code: a selector no input can carry is the test failing.
+#[allow(clippy::expect_used)]
+fn abi_decode_seed(selector: u16, message: &[u8]) -> Vec<u8> {
+    let extended = u16::from(abi_decode_selector::EXTENDED);
+    let mut seed = match selector.checked_sub(extended) {
+        Some(more) => vec![
+            abi_decode_selector::EXTENDED,
+            u8::try_from(more).expect("selector fits two bytes"),
+        ],
+        None => vec![u8::try_from(selector).expect("selector fits one byte")],
+    };
+    seed.extend_from_slice(message);
+    seed
+}
+
+/// Every selector `abi_decode` uses survives the seed encoding, and an input
+/// that ends inside its selector is refused.
+#[test]
+fn abi_decode_selectors_round_trip() {
+    let decoders = ABI_DECODE_HAND_WRITTEN
+        + u16::from(bookclerk_plugin_abi::READ_ANY_COUNT)
+        + ABI_DECODE_TRAILING;
+    for selector in 0..decoders {
+        assert_eq!(
+            abi_decode_selector::split(&abi_decode_seed(selector, b"message")),
+            Some((selector, b"message".as_slice()))
+        );
+    }
+    assert_eq!(abi_decode_selector::split(&[]), None);
+    assert_eq!(
+        abi_decode_selector::split(&[abi_decode_selector::EXTENDED]),
+        None
+    );
+}
 
 #[path = "../../../fuzz/oracles/commit_reply.rs"]
 mod commit_reply_oracle;
 
-/// Mirrors `fuzz/fuzz_targets/abi_decode.rs`: the first byte selects the
-/// decoder, the rest is the message.
+/// Mirrors `fuzz/fuzz_targets/abi_decode.rs`: the first byte or two select
+/// the decoder, the rest is the message.
 #[test]
 fn fuzz_corpus_abi_decode_does_not_panic() {
-    const HAND_WRITTEN: u8 = ABI_DECODE_HAND_WRITTEN;
+    const HAND_WRITTEN: u16 = ABI_DECODE_HAND_WRITTEN;
     for path in corpus_files("abi_decode") {
         let data = std::fs::read(&path).expect("read");
-        let Some((&selector, bytes)) = data.split_first() else {
+        let Some((selector, bytes)) = abi_decode_selector::split(&data) else {
             continue;
         };
-        let total = HAND_WRITTEN + bookclerk_plugin_abi::READ_ANY_COUNT;
+        let total = HAND_WRITTEN + u16::from(bookclerk_plugin_abi::READ_ANY_COUNT);
         match selector % (total + ABI_DECODE_TRAILING) {
             0 => {
                 let _ = bookclerk_plugin_abi::decode_execute_request_bytes(bytes);
@@ -121,7 +161,10 @@ fn fuzz_corpus_abi_decode_does_not_panic() {
             }
             trailing if trailing > total + 3 => commit_reply_oracle::check(bytes),
             generated => {
-                let _ = bookclerk_plugin_abi::read_any_message(generated - HAND_WRITTEN, bytes);
+                let _ = bookclerk_plugin_abi::read_any_message(
+                    u8::try_from(generated - HAND_WRITTEN).expect("below READ_ANY_COUNT"),
+                    bytes,
+                );
             }
         }
     }
@@ -164,12 +207,11 @@ fn check_admission(heard: &bookclerk_plugin_abi::DbNotifications, path: &Path) {
 /// `seeds`: each file holds its selector byte, then the message.
 // Test helper: an unreadable seed is a failed test, not a handled error.
 #[allow(clippy::expect_used)]
-fn check_abi_decode_seeds(seeds: &[(&str, u8, &Vec<u8>)]) {
+fn check_abi_decode_seeds(seeds: &[(&str, u16, &Vec<u8>)]) {
     let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/abi_decode");
     for (name, selector, bytes) in seeds {
         let path = corpus.join(name);
-        let mut seed = vec![*selector];
-        seed.extend_from_slice(bytes);
+        let seed = abi_decode_seed(*selector, bytes);
         if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
             std::fs::write(&path, &seed).expect("write seed");
         }
@@ -255,7 +297,7 @@ fn subscription_reply_seeds_are_current() {
         PluginErrorCode::Unavailable
     );
 
-    let total = ABI_DECODE_HAND_WRITTEN + bookclerk_plugin_abi::READ_ANY_COUNT;
+    let total = ABI_DECODE_HAND_WRITTEN + u16::from(bookclerk_plugin_abi::READ_ANY_COUNT);
     check_abi_decode_seeds(&[
         ("subscription_reply_ok.bin", total + 2, &subscribed),
         (
@@ -329,7 +371,7 @@ fn unit_handle_reply_seeds_are_current() {
         PluginErrorCode::Unavailable
     );
 
-    let total = ABI_DECODE_HAND_WRITTEN + bookclerk_plugin_abi::READ_ANY_COUNT;
+    let total = ABI_DECODE_HAND_WRITTEN + u16::from(bookclerk_plugin_abi::READ_ANY_COUNT);
     let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/abi_decode");
     for (name, selector, bytes) in [
         ("unit_handle_reply_ok.bin", total, &handle_ok),
@@ -339,8 +381,7 @@ fn unit_handle_reply_seeds_are_current() {
         ("staged_commit_reply_err.bin", total + 1, &commit_err),
     ] {
         let path = corpus.join(name);
-        let mut seed = vec![selector];
-        seed.extend_from_slice(bytes);
+        let seed = abi_decode_seed(selector, bytes);
         if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
             std::fs::write(&path, &seed).expect("write seed");
         }
@@ -463,6 +504,7 @@ fn structured_scan_page() -> bookclerk_plugin_abi::ScanPage {
             }],
             parent_product_id: Some("B0SHOW".into()),
             description: Some("<p>The show's first trailer.</p>".into()),
+            cover_url: Some("https://covers.example/trailer.jpg".into()),
             entitlement: bookclerk_plugin_abi::ScanEntitlement::Membership,
             access: bookclerk_plugin_abi::HoldingAccess::Ended,
             genres: vec![
@@ -837,13 +879,14 @@ fn structured_book_record_seeds_are_current() {
         bookclerk_plugin_abi::roundtrip_any_message(selector, bytes)
             .unwrap_or_else(|_| panic!("{name} does not round-trip at selector {selector}"));
         // `abi_decode` puts its hand-written decoders ahead of the table.
-        for (target, prefix) in [
-            ("abi_decode", selector + ABI_DECODE_HAND_WRITTEN),
-            ("abi_roundtrip", selector),
+        for (target, seed) in [
+            (
+                "abi_decode",
+                abi_decode_seed(u16::from(selector) + ABI_DECODE_HAND_WRITTEN, bytes),
+            ),
+            ("abi_roundtrip", [&[selector], bytes.as_slice()].concat()),
         ] {
             let path = corpus.join(target).join(name);
-            let mut seed = vec![prefix];
-            seed.extend_from_slice(bytes);
             if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
                 std::fs::write(&path, &seed).expect("write seed");
             }
@@ -979,13 +1022,14 @@ fn refresh_credentials_seeds_are_current() {
     ] {
         bookclerk_plugin_abi::roundtrip_any_message(selector, bytes)
             .unwrap_or_else(|_| panic!("{name} does not round-trip at selector {selector}"));
-        for (target, prefix) in [
-            ("abi_decode", selector + ABI_DECODE_HAND_WRITTEN),
-            ("abi_roundtrip", selector),
+        for (target, seed) in [
+            (
+                "abi_decode",
+                abi_decode_seed(u16::from(selector) + ABI_DECODE_HAND_WRITTEN, bytes),
+            ),
+            ("abi_roundtrip", [&[selector], bytes.as_slice()].concat()),
         ] {
             let path = corpus.join(target).join(name);
-            let mut seed = vec![prefix];
-            seed.extend_from_slice(bytes);
             if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
                 std::fs::write(&path, &seed).expect("write seed");
             }
@@ -1168,11 +1212,12 @@ fn limit_error_envelope_seeds_are_current() {
         commit_reply_oracle::check(bytes);
     }
     // `total + 4`: the last trailing arm of `abi_decode` (`> total + 3`).
-    let commit_selector = ABI_DECODE_HAND_WRITTEN + bookclerk_plugin_abi::READ_ANY_COUNT + 4;
+    let commit_selector =
+        ABI_DECODE_HAND_WRITTEN + u16::from(bookclerk_plugin_abi::READ_ANY_COUNT) + 4;
     assert_eq!(
         commit_selector
             % (ABI_DECODE_HAND_WRITTEN
-                + bookclerk_plugin_abi::READ_ANY_COUNT
+                + u16::from(bookclerk_plugin_abi::READ_ANY_COUNT)
                 + ABI_DECODE_TRAILING),
         commit_selector
     );
@@ -1191,13 +1236,17 @@ fn limit_error_envelope_seeds_are_current() {
 
     let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/abi_decode");
     for (name, selector, bytes) in [
-        ("limit_error_reply.bin", 1u8, &reply_err),
-        ("caps_reply_ok.bin", 3u8, &caps_ok),
-        ("caps_reply_limit_error.bin", 3u8, &caps_err),
-        ("empty_reply_ok.bin", 4u8, &empty_ok),
-        ("empty_reply_limit_error.bin", 4u8, &empty_err),
-        ("commit_reply_transaction_aborted.bin", 4u8, &commit_aborted),
-        ("commit_reply_outcome_unknown.bin", 4u8, &commit_unknown),
+        ("limit_error_reply.bin", 1u16, &reply_err),
+        ("caps_reply_ok.bin", 3u16, &caps_ok),
+        ("caps_reply_limit_error.bin", 3u16, &caps_err),
+        ("empty_reply_ok.bin", 4u16, &empty_ok),
+        ("empty_reply_limit_error.bin", 4u16, &empty_err),
+        (
+            "commit_reply_transaction_aborted.bin",
+            4u16,
+            &commit_aborted,
+        ),
+        ("commit_reply_outcome_unknown.bin", 4u16, &commit_unknown),
         ("commit_results_ok.bin", commit_selector, &results_ok),
         (
             "commit_results_aborted.bin",
@@ -1234,12 +1283,11 @@ fn limit_error_envelope_seeds_are_current() {
             commit_selector,
             &results_short_payload,
         ),
-        ("plugin_error_limit_details.bin", 5u8, &error_details),
-        ("plugin_error_array_details.bin", 5u8, &error_bad_details),
+        ("plugin_error_limit_details.bin", 5u16, &error_details),
+        ("plugin_error_array_details.bin", 5u16, &error_bad_details),
     ] {
         let path = corpus.join(name);
-        let mut seed = vec![selector];
-        seed.extend_from_slice(bytes);
+        let seed = abi_decode_seed(selector, bytes);
         if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
             std::fs::write(&path, &seed).expect("write seed");
         }
@@ -4649,6 +4697,108 @@ fn fuzz_corpus_personal_state_reply_holds_invariants() {
         checked += 1;
     }
     assert!(checked > 0, "no personal_state_reply seed");
+}
+
+/// Seeds for the wanted-title pages of `personal_state_reply`: a full page
+/// with a next cursor, a last page, a repeated reference, a title with a
+/// control character, a cover that is not `https`, one that names no host,
+/// one with an unclosed host and a cursor that repeats the one asked. Refresh with `UPDATE_FUZZ_SEEDS=1`.
+// Test code: failed encoding is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn wanted_titles_seeds_are_current() {
+    use bookclerk_plugin_abi::{
+        encode_wanted_titles_bytes, validate_wanted_titles, Identifier, IdentifierScheme,
+        WantedTitle, WantedTitles,
+    };
+    let id = |scheme: IdentifierScheme, value: &str| Identifier {
+        scheme,
+        value: value.into(),
+        marketplace: None,
+    };
+    let title = |store_ref: &str| WantedTitle {
+        store_ref: store_ref.into(),
+        title: "Worth the Wait".into(),
+        authors: vec!["Jess Marlow".into(), "Alex Reed".into()],
+        identifiers: vec![
+            id(IdentifierScheme::HardcoverBook, "428191"),
+            id(IdentifierScheme::Asin, "B0EXAMPLE1"),
+        ],
+        other_identifiers: vec![id(IdentifierScheme::Isbn, "9780306406157")],
+        cover_url: Some("https://covers.example.com/1.jpg".into()),
+    };
+    let page = |titles: Vec<WantedTitle>, next: &str| WantedTitles {
+        titles,
+        next_cursor: next.into(),
+        refreshed_credentials: None,
+    };
+    let stray = WantedTitle {
+        title: "bell\u{7}".into(),
+        ..title("1")
+    };
+    let plain_http = WantedTitle {
+        cover_url: Some("http://covers.example.com/1.jpg".into()),
+        ..title("1")
+    };
+    let no_host = WantedTitle {
+        cover_url: Some("https://?covers.example.com/1.jpg".into()),
+        ..title("1")
+    };
+    let bad_host = WantedTitle {
+        cover_url: Some("https://[::1/1.jpg".into()),
+        ..title("1")
+    };
+    let pages: Vec<(&str, &str, WantedTitles, bool)> = vec![
+        (
+            "wanted_page.bin",
+            "70",
+            page(vec![title("1"), title("2")], "72"),
+            true,
+        ),
+        ("wanted_last.bin", "", page(Vec::new(), ""), true),
+        (
+            "wanted_duplicate.bin",
+            "",
+            page(vec![title("1"), title("1")], ""),
+            false,
+        ),
+        ("wanted_control.bin", "", page(vec![stray], ""), false),
+        (
+            "wanted_cover_http.bin",
+            "",
+            page(vec![plain_http], ""),
+            false,
+        ),
+        (
+            "wanted_cover_no_host.bin",
+            "",
+            page(vec![no_host], ""),
+            false,
+        ),
+        (
+            "wanted_cover_bad_host.bin",
+            "",
+            page(vec![bad_host], ""),
+            false,
+        ),
+        (
+            "wanted_cursor_repeats.bin",
+            "70",
+            page(Vec::new(), "70"),
+            false,
+        ),
+    ];
+    for (name, cursor, reply, accepted) in pages {
+        assert_eq!(
+            validate_wanted_titles(&reply, cursor).is_ok(),
+            accepted,
+            "{name}"
+        );
+        let mut seed = vec![2, u8::try_from(cursor.len()).expect("short cursor")];
+        seed.extend(cursor.as_bytes());
+        seed.extend(encode_wanted_titles_bytes(&reply).expect("encode"));
+        assert_notify_seed("personal_state_reply", name, &seed);
+    }
 }
 
 /// Seeds for `personal_state_reply`: a full read, a delta page with a sync

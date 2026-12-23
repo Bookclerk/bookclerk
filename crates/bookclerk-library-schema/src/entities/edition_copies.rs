@@ -1,5 +1,5 @@
-//! SeaORM entity for `edition_copies`: each edition's copy at each output
-//! destination and where it stands (storage destinations ADR,
+//! SeaORM entity for `edition_copies`: each edition's copies at each output
+//! destination and where each stands (storage destinations ADR,
 //! `docs/adr/storage-destinations.md`, decision 3).
 //!
 //! Written by the acquire pipeline once each destination's write ends
@@ -21,10 +21,22 @@ pub struct Model {
     /// The destination's plugin instance id.
     #[sea_orm(primary_key, auto_increment = false)]
     pub destination: String,
+    /// The output copy's format (`CopyFormat::as_str`); empty for audio that
+    /// is no output copy as far as Bookclerk knows (a branch's upload).
+    #[sea_orm(primary_key, auto_increment = false)]
+    pub copy_format: String,
+    /// The output copy's quality; empty exactly when [`Self::copy_format`]
+    /// is.
+    #[sea_orm(primary_key, auto_increment = false)]
+    pub copy_quality: String,
+    /// The recording's language, in lower case, for a copy made once per
+    /// language; empty otherwise.
+    #[sea_orm(primary_key, auto_increment = false)]
+    pub copy_language: String,
     /// Where the copy stands (`CopyState::as_str`): `stored`, `pending`, `missing` or
     /// `failed`.
     pub state: String,
-    /// The edition's primary audio key on this destination; set once
+    /// The copy's primary audio key on this destination; set once
     /// stored, and kept from an earlier stored copy while a later write is
     /// retried.
     pub storage_key: Option<String>,
@@ -41,6 +53,13 @@ pub struct Model {
     /// so a writer that read the copy can fence its write on the version
     /// it read even when two writes fall in the same second.
     pub write_id: String,
+    /// Milliseconds of the store's timeline the copy leaves out at its start
+    /// (Audible's brand intro when trimming is on); `0` when none was cut,
+    /// `None` when unknown.
+    pub lead_in_cut_ms: Option<i64>,
+    /// Milliseconds it leaves out at its end; `None` exactly when
+    /// [`Self::lead_in_cut_ms`] is.
+    pub tail_cut_ms: Option<i64>,
 }
 
 /// Declared SeaORM relations (none unless FK edges are modeled).

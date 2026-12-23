@@ -33,6 +33,9 @@ product ids:
 - A write reads the account's rows for the changed books, then adds,
   changes or removes the `user_books` rows in one request and sets the
   latest read's dates in one more, and answers one outcome per change.
+  When a book that had no read changes shelf and has dates to set, the
+  plugin reads its row again first: a read Hardcover opened with the shelf
+  change gets the dates, so one reading never shows twice.
   The host sends no change for a title it has no book id for. A rating,
   review or dates for a book on no shelf are refused (`not_shelved`),
   unless a finish day puts it on *Read*; they stay in Bookclerk and are
@@ -41,6 +44,15 @@ product ids:
   finds the same book stays unmatched.
 - Reviews are written to and read from `review_markdown`; Hardcover keeps
   no review headline.
+- `listWantedTitles` lists the *Want to read* shelf, 50 rows a page in row
+  order, which the host keeps in step with the patron's wishlist
+  (`catalog.wantedTitles`). A page takes
+  two requests: the shelf's rows, then their books with title, authors,
+  cover and the ISBNs and ASINs of the five most used audiobook editions
+  and, apart, of eight other editions. An answer with any GraphQL error
+  fails the page, since a book missing from the list reads as no longer
+  wanted. Wishes made in Bookclerk go on the shelf, and removed ones off
+  it, through the reads and writes above.
 - Linking turns the account's scan on, because each scan is what starts
   a sync; the scan lists no books.
 

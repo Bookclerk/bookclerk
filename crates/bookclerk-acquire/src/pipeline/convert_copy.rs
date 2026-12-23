@@ -5,15 +5,18 @@
 use std::path::{Path, PathBuf};
 
 use bookclerk_config::{CopyFormat, OutputCopy};
-use bookclerk_library::{AcquireStatus, FileOwner, FileRole, LibraryStore, ProbedAudioFile};
+use bookclerk_library::{
+    sort_audio_files, AcquireStatus, FileOwner, FileRole, LibraryStore, ProbedAudioFile,
+};
 use bookclerk_source::{PlainAudioPart, PlainFetch};
 use bookclerk_storage::StorageBackend;
 use tokio::io::AsyncWriteExt;
 
+use super::stored::record_copies;
 use super::{
-    cleanup_work_dir, placed_destinations, prepare_work_dir, record_copies, remaining_for_new_file,
-    resolve_title, status_key, store_copies, stored_copies, AcquireRequest, AcquireResult,
-    CopyOutcome, CopyResult, CopyTarget, CopyWhen,
+    cleanup_work_dir, placed_destinations, prepare_work_dir, remaining_for_new_file, resolve_title,
+    status_key, store_copies, AcquireRequest, AcquireResult, AudioFrom, CopyOutcome, CopyResult,
+    CopyTarget, CopyWhen,
 };
 use crate::destinations::AcquireDestinations;
 use crate::error::{AcquireError, Result};
@@ -163,6 +166,13 @@ pub async fn convert_copy(
     {
         req.library_copies.stored_from().set(store);
     }
+    // The new copy leaves out of the store's timeline what its source does.
+    if let Some(source) = source_files.first() {
+        let cut = library
+            .file_cut(&source.destination, &source.storage_key)
+            .await?;
+        req.library_copies.stored_from().set_cut(cut);
+    }
     // The new copy never writes where another file of the edition is:
     // every copy it already has, the main output, and audio recorded with
     // no copy (a host upload's).
@@ -210,8 +220,18 @@ pub async fn convert_copy(
             destinations: recorded,
             when: CopyWhen::Always,
             language,
+            only: None,
         }];
-        store_copies(library, &targets, &req, &work_dir, fetch, None).await
+        store_copies(
+            library,
+            &targets,
+            &req,
+            &work_dir,
+            fetch,
+            None,
+            AudioFrom::Copy,
+        )
+        .await
     }
     .await;
     cleanup_work_dir(library, req.job_id.as_deref(), &work_dir).await;
@@ -220,19 +240,16 @@ pub async fn convert_copy(
     result.from_library = false;
     result.store_fetches = 0;
 
-    // A destination that held no copy of the edition before now holds
-    // this one; one that holds the main output keeps its key.
-    let held = stored_copies(library, &edition, target_set).await?;
-    let new_holders: Vec<CopyOutcome> = result
+    // Each destination that holds the copy now has it recorded as its own,
+    // beside the main output's. One that failed is not retried on its own:
+    // the convert's result says so, and it can be run again.
+    let stored: Vec<CopyOutcome> = result
         .copies
         .iter()
-        .filter(|outcome| match &outcome.result {
-            CopyResult::Stored { .. } => held.key_on(&outcome.destination).is_none(),
-            CopyResult::Failed { .. } => false,
-        })
+        .filter(|outcome| matches!(outcome.result, CopyResult::Stored { .. }))
         .cloned()
         .collect();
-    record_copies(library, &edition, &new_holders).await?;
+    record_copies(library, &edition, &stored).await?;
     Ok(result)
 }
 
@@ -289,8 +306,10 @@ fn source_copy<'a>(
         .iter()
         .filter(|file| file.destination == dest.id.as_str() && file.copy.as_ref() == copy)
         .collect();
-    // The primary audio file first; parts and chapter files keep key order.
-    chosen.sort_by_key(|file| (file.role != FileRole::Audio, file.storage_key.clone()));
+    // The primary audio file first; parts and chapter files in playing
+    // order.
+    sort_audio_files(&mut chosen);
+    chosen.sort_by_key(|file| file.role != FileRole::Audio);
     if chosen.iter().any(|file| file.role == FileRole::Audio) {
         chosen.truncate(1);
     }
@@ -325,8 +344,7 @@ async fn download_source(
         chapter_kind: bookclerk_source::ChapterKind::Unknown,
         pdf_url: None,
         store_records: Default::default(),
-        // A copy already in a library: its cut is the edition's own,
-        // recorded when the store's audio was stored.
+        // The convert carries the source copy's recorded cut itself.
         timeline_cut: None,
     };
     let single = files.len() == 1;

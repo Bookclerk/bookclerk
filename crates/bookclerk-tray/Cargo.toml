@@ -18,12 +18,19 @@ tracing.workspace = true
 bookclerk-tls.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# default = tokio (required by zbus); blocking exposes the sync TrayMethods API.
-ksni = { version = "0.3", features = ["blocking"] }
-tokio = { workspace = true, features = ["rt", "macros", "sync", "time"] }
+# The StatusNotifierItem and its menu are served over zbus directly.
+bookclerk-config.workspace = true
+futures.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+zbus = { version = "6", default-features = false, features = ["proxy", "service", "tokio"] }
+
+# The tests stand in for the panel over a socket pair.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+zbus = { version = "6", default-features = false, features = ["p2p", "proxy", "service", "tokio"] }
 
 # tray-icon/muda default features enable Linux GTK — keep them off so the root
-# Cargo.lock stays free of the advisory-pinned gtk-rs 0.18 stack. Linux uses ksni.
+# Cargo.lock stays free of the advisory-pinned gtk-rs 0.18 stack. Linux serves its own.
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 tray-icon = { version = "0.28", default-features = false }
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }

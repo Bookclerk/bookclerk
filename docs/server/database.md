@@ -1368,7 +1368,10 @@ library holds as works, expressions and editions:
   probe of the file found: its media type (`content_type`, from the
   container, not the file name), its average bitrate (`bitrate_kbps`),
   whether the encoding is lossless (`lossless`), the store the copy came
-  from (`source_store`) and when it was probed (`probed_at`). What the
+  from (`source_store`) and when it was probed (`probed_at`), and its
+  place among the audio files written with it (`play_order`, from 1;
+  empty when the writer didn't say), which sets playing order whatever
+  the files are named. What the
   probe found about each audio stream is in `edition_file_streams`, with the
   expression each reading stream reads (`expression_id`). The acquire
   that writes a file probes it; an upload carries the sender's values and
@@ -1399,15 +1402,31 @@ library holds as works, expressions and editions:
   write is replacing. A row still at 0 a day after its key was recorded
   belongs to a write that ended without completing it (the node stopped,
   or that last update failed): the walk probes and completes it too.
-- `edition_copies`: each edition's copy on each destination: `stored`
-  with the edition's primary audio key there, `pending` with the last
+  The primary audio's row also holds how much of the store's timeline
+  the copy leaves out (`lead_in_cut_ms` from the start, `tail_cut_ms`
+  from the end), as the store download that made it reported; both are
+  empty when unknown, as for a copy taken from another library. They are
+  written with the file, so a run that stops before the copy is recorded
+  doesn't lose them.
+- `edition_copies`: each output copy of an edition on each destination,
+  one row per copy (`copy_format` and `copy_quality`, spelled as in
+  `edition_files`; both empty when the row names none, as for an upload
+  or a destination that was unreachable) and per language of a copy made
+  once per language (`copy_language`): `stored`
+  with the copy's primary audio key there, `pending` with the last
   error and when the next background attempt is due, `failed` after 8
   failed attempts in a row, or `missing` when its file disappeared from
   the destination and `output.missing_files` is `mark_missing`. An acquire records each destination's outcome
   before it marks the title acquired, a branch's offered copy included,
   since the library's own acquire takes it. Acquire runs read it to visit an acquired
-  edition a destination still lacks (see [Several
-  destinations](output.md#several-destinations)). Every write of a copy
+  edition a destination still lacks a copy of (see [Several
+  destinations](output.md#several-destinations)). A stored copy also
+  carries the timeline cut of its audio file (`lead_in_cut_ms`,
+  `tail_cut_ms`), so copies and destinations that hold differently trimmed
+  audio each keep their own. Recording a copy whose cut differs from the one it
+  replaces moves every listener's position measured on the replaced audio
+  onto it, in the same batch, unless another stored copy still holds audio
+  cut the same way. Every write of a copy
   sets a fresh `write_id`, so a pass that read a copy changes it only
   while it is still that version, even when two writes fall in the same
   second.
@@ -1513,11 +1532,6 @@ library holds as works, expressions and editions:
   their store (`post_to_store`). Written with
   `PUT /api/library/works/{id}/state` and by store sync. Removed with its
   user or work.
-- `edition_timeline_cuts`: how much of the store's timeline an
-  edition's stored copy leaves out (`lead_in_ms` from the start,
-  `tail_ms` from the end), as the store download that made it reported;
-  [store sync](stores.md#store-sync) shifts positions by it. Written on
-  every store acquire, removed with its edition.
 - `store_personal_sync`: per store account (`plugin_key`, `account_id`),
   whether [store sync](stores.md#store-sync) is on, the patron it last
   synced for, the store's sync token, when it last pulled and pushed, and
@@ -1527,6 +1541,14 @@ library holds as works, expressions and editions:
   sides last agreed on, and the store's own reference for a store matched
   by identifiers (JSON), which the three-way merge compares each side against. Dropped
   when the account's linked patron changes; removed with its account.
+- `store_wanted_titles`: per store account, each entry of its want-to-read
+  list by the store's own reference, with the wish it stands for
+  (`title_requests.uuid`, none for a book the library held) and whether the
+  store's list has it. The
+  [wishlist sync](stores.md#want-to-read-books-on-the-wishlist) compares
+  both sides against it to tell a new book from a removed one. An entry
+  goes when the book is off both lists, when the account's linked patron
+  changes, and with its account.
 - `user_work_tags`: one user's tags on a work, one row per tag, written
   in the same batch as `user_title_state.tags` so the library page can
   filter by a tag.
@@ -1561,7 +1583,11 @@ removed with its user (see [Playback reference](playback.md)):
 language it was measured in, reported runtime and finished flag),
 `playback_sessions` (one row per stretch of listening, with the language
 it plays, kept as history after it closes) and `bookmarks` (places a
-user marked). `listening_progress` stays what other servers reported.
+user marked). A position and a session also hold the timeline cut of the
+copy they were measured on (`lead_in_cut_ms`, `tail_cut_ms`), which
+[store sync](stores.md#store-sync) shifts positions by. A new position
+that arrives from a linked library names no cut, so its cut is empty.
+`listening_progress` stays what other servers reported.
 
 Player apps ([Player apps](player-apps.md)) sign in with player cards. A
 card is a `portal_sessions` row of kind `player`, so it is listed and

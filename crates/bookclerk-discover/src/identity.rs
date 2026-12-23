@@ -737,11 +737,24 @@ pub fn merge_candidate_metadata(into: &mut StorefrontCandidate, from: &Storefron
     fill_opt_string(&mut into.description, from.description.as_deref());
     merge_publisher(into, from);
     fill_opt_string(&mut into.published_at, from.published_at.as_deref());
+    let mut genre_texts: Vec<String> = Vec::new();
+    for text in into.listed_genres().chain(from.listed_genres()) {
+        if !genre_texts.iter().any(|known| known == text) {
+            genre_texts.push(text.to_string());
+        }
+    }
+    into.genre_texts = genre_texts;
     fill_opt_string(&mut into.categories, from.categories.as_deref());
     fill_opt_string(&mut into.language, from.language.as_deref());
     // A starter search that found a title another path found first still
     // places it on that starter shelf.
     fill_opt_string(&mut into.starter_genre, from.starter_genre.as_deref());
+    // And a title one of the subject's books or wishes led to keeps that
+    // seed when a genre search found it first.
+    if into.seed_title.is_none() && from.seed_title.is_some() {
+        into.seed_title.clone_from(&from.seed_title);
+        into.seed_categories.clone_from(&from.seed_categories);
+    }
     if into.length_minutes.is_none() {
         into.length_minutes = from.length_minutes;
     }
@@ -875,6 +888,7 @@ pub fn merge_recommendation(into: &mut Recommendation, mut from: Recommendation)
     if into.starter_genre.is_none() {
         into.starter_genre = from.starter_genre.clone();
     }
+    into.off_taste &= from.off_taste;
     if into.length_minutes.is_none() {
         into.length_minutes = from.length_minutes;
     }
@@ -1039,6 +1053,14 @@ mod tests {
         let mut into = starter.clone();
         merge_candidate_metadata(&mut into, &deal);
         assert_eq!(into.starter_genre.as_deref(), Some("Science Fiction"));
+
+        // The seed that also led to it comes along.
+        let mut seeded = hit("seeded");
+        seeded.seed_title = Some("Hyperion".into());
+        seeded.seed_categories = Some("Space Opera".into());
+        merge_candidate_metadata(&mut into, &seeded);
+        assert_eq!(into.seed_title.as_deref(), Some("Hyperion"));
+        assert_eq!(into.seed_categories.as_deref(), Some("Space Opera"));
     }
 
     /// A series' namesake volume is not merged with a sequel that carries
@@ -1118,6 +1140,7 @@ mod tests {
             work_id: None,
             expression_id: None,
             publisher_votes: Vec::new(),
+            genre_texts: Vec::new(),
             store_url: None,
             starter_genre: None,
         }

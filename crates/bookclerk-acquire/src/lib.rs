@@ -33,7 +33,7 @@ mod scratch;
 mod split;
 
 mod storage_scan;
-pub use destinations::{AcquireDestination, AcquireDestinations};
+pub use destinations::{AcquireDestination, AcquireDestinations, StoreAccess};
 pub use error::{AcquireError, Result};
 pub use keys::DestinationKeys;
 pub use library_copies::{

@@ -13,8 +13,9 @@
   giving way to the store's (decision 4), a first position goes out to a
   title the store holds none for and the products of one work merge
   together (decision 3), a store can stop a batch part-way
-  (decision 12), and a book's sync waits for the branch that keeps the
-  sign-in (decision 7).
+  (decision 12), a book's sync waits for the branch that keeps the
+  sign-in (decision 7), and a store's want-to-read list and the
+  patron's wishlist are kept the same (decision 13).
 - **Date:** 2026-12-16
 - **Related:** [State that follows the person](person-state.md),
   [Library catalog network](library-catalog-network.md),
@@ -89,13 +90,25 @@ Constraints:
    A stored copy may leave out part of the store's timeline (Audible's
    brand intro and outro, when trimming is on): the store fetch reports
    what it cut (`PlainFetch.leadInCutMs` and `tailCutMs`), the acquire
-   records it per edition (`edition_timeline_cuts`), and the merge adds
+   records it with the copy it wrote (`edition_files`, then
+   `edition_copies` once the copy is recorded, so a write that fails is
+   made again with it), and the merge adds
    the cut intro to a position it sends and takes it off one it pulls. A
-   pulled position inside the cut intro is the copy's start, one inside
+   position keeps the cut of the copy it was measured on
+   (`playback_progress`, `playback_sessions`), and it is that cut the
+   merge uses, since two copies may hold differently trimmed audio;
+   a person with no position yet gets the first destination's. When a
+   copy with another cut replaces the one it was measured on, or is
+   played, the position moves onto its timeline in the same write. While another stored copy
+   still holds audio cut like the replaced copy, the position may be on
+   that one and moves only when it is played elsewhere. The baseline's position, and one the store refused, move with it
+   when the next merge reads them, so the shift is no change on either
+   side. A pulled position inside the cut intro is the copy's start, one inside
    the cut outro its end, and the copy's end is sent as the store's end.
    The runtimes compare with both cuts added back. A copy taken from
-   another library has no cut of its own, so its edition keeps what an
-   earlier store download recorded, or nothing.
+   another library does not say what it cut: its cut is unknown, and
+   positions on it pass through unchanged, though never as the first one
+   sent to a title the store holds none for.
    A pulled value is written only over the row the merge read: when the
    patron changes it while the store is being read, the patron's change
    stays and that field merges again on the next run.
@@ -177,6 +190,27 @@ Constraints:
     read.
     A store that writes shelves but keeps no finished mark gets a finished
     work without a shelf as read.
+
+    Listening moves the shelf as well (amended 2026-12-22). A minute heard
+    in one play session, here or offline in an app, puts a work that is on
+    no shelf, *want to read* or *did not finish* on *reading* with the day
+    the patron started; reaching the end puts it on *read* with the day they
+    finished: for a session played offline, the day it was played, not the
+    day the app uploaded it. Only the report that reaches the minute moves the
+    shelf, so one the patron picks while listening stays until the next
+    session, and one picked after an offline session stays when the app
+    uploads it. An offline session older than the place the library holds
+    leaves that place alone but still counts for the shelf. A
+    work on *read* stays there when it is played again, and a day already
+    there is kept. Listening in a store's own app counts the same way: a
+    position or finished mark that changed on the store since the last sync
+    moves the shelf and dates it by the store's change time, unless that
+    store keeps shelves or days itself. The first sync of an account puts
+    nothing on *reading* and dates nothing, since it brings in every place
+    the patron ever stopped at; a title's first place or finished mark after
+    that counts when it is at most 30 days old (each of a work's titles is
+    judged by its own last sync), and listening older than a shelf the patron
+    picked here does not undo it.
 11. **Stores matched by identifiers.** A reading tracker such as
     Hardcover keeps a patron's shelves without selling them, so its
     accounts hold no titles. It declares
@@ -209,6 +243,52 @@ Constraints:
     they are never sent twice. On `rate_limited` it waits as asked and
     sends the unanswered and failed ones again; any other stop ends the
     run with that error, exactly as if the call had failed with it.
+13. **A want-to-read list and the wishlist are one list.** A store that
+    keeps one declares `CatalogCapabilities.wantedTitles` and answers
+    `ContentSource.listWantedTitles`: the list a page at a time, each title
+    with its name, authors, cover and identifiers, those of its other
+    carriers apart. The host keeps that list and the linked patron's
+    wishlist the same, both ways, and the later change wins. It is on for
+    every account that syncs, with no setting of its own.
+    - *What both sides agreed on* is one row per entry
+      (`store_wanted_titles`): the store's reference, the wish it stands
+      for, and whether the store's list has it. A title only one side has
+      is new when no row stands for it, and removed by the other side when
+      one does. The first sync has no rows, so it joins both lists and
+      removes nothing.
+    - *From the store.* A new title becomes a wish unless the library holds
+      it. It is found by its identifiers, in any carrier; one they do not
+      place is placed by the library's own work identity (the same title
+      and authors) exactly as a wish made by hand is. A title that left the
+      list has its wish cancelled, unless the library holds the book. That
+      counts only after a whole read of the list. A store that answers
+      *reading status* is asked for the title's shelf first, so a list that
+      leaves a title out by mistake cancels nothing; any other store is
+      taken at its list's word. A wish made while the store was being read
+      is newer than the removal and stays.
+    - *To the store.* There is no method of its own: the host reads and
+      writes the title's `readingStatus` through `readPersonalState` and
+      `writePersonalState`, so only a store matched by identifiers that
+      reads and writes it takes wishes. A new wish is put on *want to read*
+      when the title is on no shelf; a title on another shelf stays there. A
+      cancelled wish takes the title off only while it is still on *want to
+      read*. A wish cancelled before its title is sent is not sent, and one
+      cancelled while the store saves it comes off again in the same sync,
+      so the sync's own write never counts as the store's later change. A
+      wish is matched by identifiers alone, never by title, since a
+      wrong guess would change the patron's account. Wishes for books the
+      library holds are not sent, and taking such a wish back clears the
+      wishlist alone.
+    - *Both sides changed.* A cancelled wish carries its time and the store
+      reports when the shelf changed; when the store's is later the title is
+      wished for again, else it comes off the list. A title that is gone
+      from the store's list has no time, so its removal counts as made when
+      the sync finds it.
+    - Making or removing a wish syncs that title about a minute later, as
+      other edits do; the store's own changes arrive with the sync of the
+      whole account.
+    - A wish that folds into another one hands its row over, so the fold is
+      not mistaken for a cancel.
 
 ## Consequences
 
@@ -229,9 +309,15 @@ Constraints:
 - Reading status and dates cross linked libraries with their change
   times, as the finished flag and ratings do, so each library's sync
   orders them the same way.
-- A title on a reading tracker's shelf that is not in the library does
-  not come in (for example to the wishlist); only titles the host asks
-  about sync.
+- A title on a reading tracker's shelf that is not in the library comes in
+  only from the want-to-read list, as a wish. Its other shelves sync only
+  the titles the host asks about.
+- A long want-to-read list lands on the wishlist the first time the
+  account syncs, and each new wish is looked up in the stores. The
+  patron's whole wishlist, wishes made by following an author or series
+  included, lands on the store's list the same way.
+- Taking a title off a store's shelf drops what the store keeps with it,
+  such as a rating given to a book still marked *want to read*.
 - A store with one change time per title (Hardcover dates a whole row)
   reports it for every field, so when both sides changed different
   fields the store's newer row wins only for the fields it changed since

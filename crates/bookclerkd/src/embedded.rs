@@ -1,8 +1,10 @@
-//! The host embedded in a desktop window, with no listener.
+//! The host embedded in a desktop window.
 //!
 //! [`EmbeddedHost::start`] runs the same host `bookclerkd` runs (control
-//! plane, plugin deployments, jobs, events, scheduler, library links) but
-//! binds no socket: not `daemon.listen`, not the node API's TLS listener.
+//! plane, plugin deployments, jobs, events, scheduler, library links). While
+//! this computer is a branch it also serves `daemon.listen`, as `bookclerkd`
+//! does (`branch_server`); before setup, and as a clerk, it binds no socket.
+//! The window itself never uses a port.
 //! The window's webview loads the SPA over its own custom scheme, and the
 //! shell passes each request to [`EmbeddedHost::handle`], which calls the
 //! router in-process.
@@ -27,8 +29,9 @@
 //! **The kept session.** A sign-in in the window (a response that sets the
 //! patron's portal session while no elevation is active) seals the session
 //! for the next launch; creating the library's first Owner in the window
-//! signs the window in as that Owner; signing out forgets it. Elevating,
-//! impersonating and ending either never touch it. The router sees every
+//! signs the window in as that Owner; signing out ends and forgets it, also
+//! while impersonating. Elevating, impersonating and ending either never
+//! touch it. The router sees every
 //! request as coming from [`EMBEDDED_ORIGIN`], a loopback origin, so a join
 //! or a library card sign-in asks the library to send the window back there.
 //!
@@ -61,10 +64,11 @@
 //! **Responses** are collected whole, up to [`MAX_RESPONSE_BYTES`] and
 //! [`RESPONSE_TIMEOUT`]; a custom scheme cannot stream.
 
+mod branch_server;
 pub mod session;
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tracing::Instrument as _;
 
@@ -79,6 +83,7 @@ use bookclerk_window_policy::{
 pub use bookclerk_window_policy::{
     live_refusal, LiveRefusal, Navigation, APP_ORIGINS, EMBEDDED_ORIGIN, MAIN_WINDOW_LABEL,
 };
+use chrono::Utc;
 use tower_service::Service as _;
 
 use crate::api::AppState;
@@ -111,6 +116,41 @@ const AUTH_TRANSITION_PREFIXES: [&str; 2] = ["/api/auth/", "/api/portal/"];
 /// success signs the window in as that Owner.
 const BOOTSTRAP_PATH: &str = "/api/auth/bootstrap";
 
+/// The route that starts (`POST`) and stops (`DELETE`) impersonation.
+const IMPERSONATE_PATH: &str = "/api/auth/impersonate";
+
+/// The routes that sign the window out (`POST`).
+const SIGN_OUT_PATHS: [&str; 2] = ["/api/auth/logout", "/api/portal/logout"];
+
+/// What a successful request did to who the window is, beyond the cookies
+/// it set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Transition {
+    /// The window started to act as another user.
+    ImpersonationStarted,
+    /// The window acts as its own patron again.
+    ImpersonationStopped,
+    /// The window signed out.
+    SignedOut,
+    /// Anything else, a sign-in included: the cookies tell.
+    Other,
+}
+
+impl Transition {
+    /// The transition a successful `method` on `path` makes.
+    fn of(method: &Method, path: &str) -> Self {
+        if path == IMPERSONATE_PATH && method == Method::POST {
+            Self::ImpersonationStarted
+        } else if path == IMPERSONATE_PATH && method == Method::DELETE {
+            Self::ImpersonationStopped
+        } else if method == Method::POST && SIGN_OUT_PATHS.contains(&path) {
+            Self::SignedOut
+        } else {
+            Self::Other
+        }
+    }
+}
+
 /// Where the embedded host reads its files and configuration, as
 /// `bookclerkd`'s `--bookclerk-files` and `--config` do.
 #[derive(Debug, Clone, Default)]
@@ -122,7 +162,7 @@ pub struct EmbeddedOptions {
     pub config: Option<PathBuf>,
 }
 
-/// A running host with no listener, answering requests handed to it.
+/// A running host, answering requests handed to it.
 pub struct EmbeddedHost {
     /// Shared daemon state, held by the background runtimes too.
     state: Arc<AppState>,
@@ -142,6 +182,9 @@ pub struct EmbeddedHost {
     /// `None` when the node identity cannot be read (the window then
     /// forgets its sign-in when it closes).
     node_id: Option<String>,
+    /// Serves `daemon.listen` while this computer is a branch. Unset in a
+    /// host a test wraps without [`Self::serve_as_branch`].
+    branch_server: OnceLock<branch_server::BranchServer>,
 }
 
 impl std::fmt::Debug for EmbeddedHost {
@@ -180,9 +223,8 @@ impl EmbeddedHost {
             .await?;
         let host = Self::from_host(started, node_id);
         host.open_session().instrument(start.clone()).await;
-        start.in_scope(|| {
-            tracing::info!("host started embedded in the desktop window; no listener is bound");
-        });
+        host.serve_as_branch();
+        start.in_scope(|| tracing::info!("host started embedded in the desktop window"));
         Ok(host)
     }
 
@@ -200,8 +242,6 @@ impl EmbeddedHost {
     /// The embedded host, signed in as nobody until [`Self::open_session`].
     pub(crate) fn from_host(host: HostParts, node_id: Option<String>) -> Self {
         let HostParts { state, app, .. } = host;
-        // Only ever set here, before any request is served.
-        let _ = state.in_window.set(());
         Self {
             state,
             app,
@@ -209,7 +249,16 @@ impl EmbeddedHost {
             jar: Mutex::new(session::WindowJar::default()),
             auth_transitions: tokio::sync::Mutex::new(()),
             node_id,
+            branch_server: OnceLock::new(),
         }
+    }
+
+    /// Starts serving `daemon.listen` whenever this computer is a branch,
+    /// now and after a later setup, join or leave (see `branch_server`).
+    pub(crate) fn serve_as_branch(&self) {
+        self.branch_server.get_or_init(|| {
+            branch_server::BranchServer::start(Arc::clone(&self.state), self.app.clone())
+        });
     }
 
     /// Signs the window in as the patron whose session this branch keeps.
@@ -282,7 +331,14 @@ impl EmbeddedHost {
             jar: Mutex::new(session::WindowJar::default()),
             auth_transitions: tokio::sync::Mutex::new(()),
             node_id: self.node_id.clone(),
+            branch_server: OnceLock::new(),
         }
+    }
+
+    /// Runs the operator cookie's `Max-Age` out, as when an elevation ends.
+    #[cfg(test)]
+    pub(crate) fn expire_elevation(&self) {
+        self.update_jar(|jar| jar.operator_until = Some(Utc::now()));
     }
 
     /// Changes the jar under its lock.
@@ -300,7 +356,7 @@ impl EmbeddedHost {
             Ok(jar) => jar,
             Err(poisoned) => poisoned.into_inner(),
         };
-        jar.drop_expired(Instant::now());
+        jar.drop_expired(Utc::now());
         jar.clone()
     }
 
@@ -329,8 +385,14 @@ impl EmbeddedHost {
         let (enabled, credential) = self.credential_now().await;
         let post = request.method() == Method::POST;
         let path = request.uri().path().to_owned();
+        let transition = Transition::of(request.method(), &path);
         let (response, set_cookies) = serve(self.app.clone(), credential.borrow(), request).await;
         let ok = response.status().is_success();
+        if post && ok && path == BOOTSTRAP_PATH {
+            if let Some(server) = self.branch_server.get() {
+                server.look();
+            }
+        }
         if post && ok && SIGN_IN_START_PATHS.contains(&path.as_str()) {
             if let Some(ttl) = sign_in_ttl(response.body()) {
                 self.set_sign_in_open(Some(Instant::now() + ttl));
@@ -340,7 +402,8 @@ impl EmbeddedHost {
             if post && ok && path == BOOTSTRAP_PATH {
                 self.sign_in_bootstrapped_owner(response.body()).await;
             }
-            self.absorb(&set_cookies).await;
+            let transition = if ok { transition } else { Transition::Other };
+            self.absorb(&set_cookies, transition).await;
         }
         response
     }
@@ -405,27 +468,43 @@ impl EmbeddedHost {
     /// Applies a response's session cookies to the jar, and keeps the
     /// sealed session in step with a sign-in or a sign-out.
     ///
-    /// The kept session changes only when the patron's own session changes
-    /// while no operator session is held: impersonation and its end always
-    /// run under an elevated session, so they never rewrite it. A sign-in's
+    /// The kept session changes only on a sign-out, or when the patron's own
+    /// session changes while no operator session is held: impersonation and
+    /// its end only move that session aside and back. A sign-in's
     /// session (a web session, with the web lifetime) is swapped for a
     /// window session lasting [`session::DESKTOP_SESSION_TTL`] before it is
     /// kept.
-    async fn absorb(&self, set_cookies: &[HeaderValue]) {
-        if set_cookies.is_empty() {
-            return;
-        }
+    ///
+    /// # Arguments
+    ///
+    /// * `set_cookies` - The response's `Set-Cookie` values.
+    /// * `transition` - What the request did.
+    async fn absorb(&self, set_cookies: &[HeaderValue], transition: Transition) {
         let (before, after) = {
             let mut jar = match self.jar.lock() {
                 Ok(jar) => jar,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            jar.drop_expired(Instant::now());
+            jar.drop_expired(Utc::now());
             let before = jar.clone();
             jar.absorb(set_cookies);
             (before, jar.clone())
         };
-        if before.portal == after.portal || after.operator.is_some() {
+        match transition {
+            Transition::ImpersonationStarted => return self.set_aside(before, after).await,
+            Transition::ImpersonationStopped => return self.resume_set_aside(after).await,
+            Transition::SignedOut => return self.end_own_sessions().await,
+            Transition::Other => {}
+        }
+        if before.portal == after.portal {
+            return;
+        }
+        if after.set_aside.is_some() && after.portal.is_some() {
+            // Someone signed in although the jar still held an impersonation
+            // (the library had ended it early): it is over, and must not
+            // come back in place of who just signed in.
+            self.end_impersonation(after.operator.as_deref()).await;
+        } else if after.operator.is_some() {
             return;
         }
         let Some(signed_in) = after
@@ -433,11 +512,108 @@ impl EmbeddedHost {
             .as_deref()
             .and_then(session::WindowSession::new)
         else {
-            self.remember(None).await;
+            self.end_own_sessions().await;
             return;
         };
         let kept = self.as_window_session(signed_in).await;
         self.remember(Some(&kept)).await;
+    }
+
+    /// Sets the patron's own session aside once impersonation started: the
+    /// route left it alone, and the jar now holds the impersonated user's.
+    /// When the elevation ran out during the request, the impersonation is
+    /// already over and the patron's session stays where it was.
+    ///
+    /// # Arguments
+    ///
+    /// * `before` - The jar as it was before the route answered.
+    /// * `after` - The jar once the route's cookies were applied.
+    async fn set_aside(&self, before: session::WindowJar, after: session::WindowJar) {
+        if after.operator.is_some() {
+            self.update_jar(|jar| jar.set_aside = before.portal);
+            return;
+        }
+        self.update_jar(|jar| jar.portal = before.portal);
+        self.end_portal(after.portal.as_deref()).await;
+    }
+
+    /// Puts the patron's own session back in the jar once impersonation
+    /// stopped, in place of the web session the route made for them, which
+    /// is ended. The route's session stays when the one set aside has ended;
+    /// one that cannot be checked is used, as at launch.
+    ///
+    /// # Arguments
+    ///
+    /// * `after` - The jar once the route's cookies were applied.
+    async fn resume_set_aside(&self, after: session::WindowJar) {
+        let Some(own) = after
+            .set_aside
+            .as_deref()
+            .and_then(session::WindowSession::new)
+        else {
+            return;
+        };
+        let library = self.state.library_snapshot().await;
+        if let Ok(None) = session::patron(&library, &own).await {
+            self.update_jar(|jar| jar.set_aside = None);
+            return;
+        }
+        self.update_jar(|jar| jar.portal = jar.set_aside.take());
+        self.end_portal(after.portal.as_deref()).await;
+    }
+
+    /// Ends a portal session the jar held, given its token.
+    async fn end_portal(&self, token: Option<&str>) {
+        if let Some(session) = token.and_then(session::WindowSession::new) {
+            let library = self.state.library_snapshot().await;
+            session::end(&library, &session).await;
+        }
+    }
+
+    /// Ends what is left of an impersonation: the session set aside, and the
+    /// operator session, whose cookie leaves the jar.
+    ///
+    /// # Arguments
+    ///
+    /// * `operator` - The operator session's token, when the jar holds one.
+    async fn end_impersonation(&self, operator: Option<&str>) {
+        self.end_set_aside().await;
+        self.update_jar(|jar| {
+            jar.operator = None;
+            jar.operator_until = None;
+        });
+        if let Some(token) = operator {
+            let library = self.state.library_snapshot().await;
+            let hash = bookclerk_library::hash_token(token);
+            if let Err(err) = library.delete_operator_session(&hash).await {
+                tracing::warn!(error = %err, "a window's operator session was not ended");
+            }
+        }
+    }
+
+    /// Ends the session set aside while impersonating, if there is one.
+    async fn end_set_aside(&self) {
+        let mut own = None;
+        self.update_jar(|jar| own = jar.set_aside.take());
+        self.end_portal(own.as_deref()).await;
+    }
+
+    /// Ends the patron's own sessions on sign-out and forgets the kept one.
+    /// The sign-out route ended the session the jar held, which while
+    /// impersonating is the impersonated user's.
+    async fn end_own_sessions(&self) {
+        self.end_set_aside().await;
+        if let Some(node_id) = self.node_id.as_deref() {
+            let library = self.state.library_snapshot().await;
+            match session::remembered(&library, node_id).await {
+                Ok(Some(kept)) => session::end(&library, &kept).await,
+                Ok(None) => {}
+                Err(err) => {
+                    tracing::warn!(error = %err, "window session not read; it was not ended");
+                }
+            }
+        }
+        self.remember(None).await;
     }
 
     /// Swaps a sign-in's web session for a window session of the same
@@ -544,9 +720,13 @@ impl EmbeddedHost {
         track::open_track(self.app.clone(), credential, path, start_ms).await
     }
 
-    /// Stops the integration watchers and every plugin guest before the
-    /// process exits, as `bookclerkd` does on shutdown.
+    /// Closes the branch's server, then stops the integration watchers and
+    /// every plugin guest before the process exits, as `bookclerkd` does on
+    /// shutdown.
     pub async fn shutdown(&self) {
+        if let Some(server) = self.branch_server.get() {
+            server.close().await;
+        }
         self.state.integrations.read().await.stop_all().await;
         crate::stop_plugin_vats().await;
     }
@@ -580,6 +760,7 @@ impl OwnedCredential {
     }
 }
 
+use bookclerkd_core::embedded::as_window;
 pub use bookclerkd_core::embedded::WindowRequest;
 
 /// Routes one request through `app` under the embedded policy.
@@ -635,7 +816,7 @@ async fn serve(
     routed.extensions_mut().insert(WindowRequest);
 
     let answer = async {
-        let response = match app.call(routed).await {
+        let response = match as_window(app.call(routed)).await {
             Ok(response) => response,
             Err(never) => match never {},
         };
@@ -844,6 +1025,7 @@ mod tests {
             jar: Mutex::new(session::WindowJar::default()),
             auth_transitions: tokio::sync::Mutex::new(()),
             node_id: None,
+            branch_server: OnceLock::new(),
         };
         assert!(format!("{host:?}").starts_with("EmbeddedHost"));
         let sign_in = "https://library.example/sign-in";
@@ -887,6 +1069,7 @@ mod tests {
             jar: Mutex::new(session::WindowJar::default()),
             auth_transitions: tokio::sync::Mutex::new(()),
             node_id: None,
+            branch_server: OnceLock::new(),
         };
         let mut frames = Vec::new();
         // Stop after the first frame: `hello`, naming every topic.

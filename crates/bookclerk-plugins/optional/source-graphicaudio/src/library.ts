@@ -453,7 +453,14 @@ export function libraryScanBook(
   marketplace: string,
 ): ScanBook {
   const title = item.title !== undefined && trim(item.title) !== "" ? item.title : undefined;
-  return baseRow(accountId, item.productId, title ?? `GraphicAudio ${item.productId}`, marketplace);
+  const row = baseRow(
+    accountId,
+    item.productId,
+    title ?? `GraphicAudio ${item.productId}`,
+    marketplace,
+  );
+  if (item.coverUrl !== undefined) row.coverUrl = item.coverUrl;
+  return row;
 }
 
 /**

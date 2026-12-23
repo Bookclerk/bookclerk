@@ -80,15 +80,10 @@ pub struct AppState {
     pub tray_handoff: Mutex<Option<TrayHandoffTicket>>,
     /// Guest sessions for deployed instances. One map for the process lifetime.
     pub deployment_runtime: OnceLock<Arc<bookclerk_plugin_host::LiveDeploymentRuntime>>,
-    /// Where the node API's TLS listener is bound, once it is. That listener
-    /// is bound at startup and outlives config reloads, so a reload that
+    /// Where the node API's TLS listener is bound, while it is. That listener
+    /// starts with the server and outlives config reloads, so a reload that
     /// turns auth off is checked against it as well as the new config.
-    pub node_api_tls_bound: OnceLock<std::net::SocketAddr>,
-    /// Set once when the host runs inside the desktop window
-    /// (`crate::embedded`), which binds no socket: every request then comes
-    /// from the person at this computer, and playback keeps their listening
-    /// state as the library's Owner (see `crate::playback`).
-    pub in_window: OnceLock<()>,
+    pub node_api_tls_bound: std::sync::Mutex<Option<std::net::SocketAddr>>,
     /// Counts replacements of [`Self::library`]; the library-link and clerk
     /// supervisors restart their host clients when it changes. Reload refuses
     /// a different database target, so the daemon does not bump it today.

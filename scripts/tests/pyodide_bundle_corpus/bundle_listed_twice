@@ -1,0 +1,94 @@
+BUNDLE_VERSION_INFO = _make_bundle_version_info([
+    {
+        "name": "0.26.0a2",
+        "released": True,
+        "pyodide_version": "0.26.0a2",
+        "pyodide_date": "2024-03-01",
+        "backport": "91",
+        "integrity": "sha256-Nyc8wolZnX/EzS6zUuUNM8cP1fAuOR0C4F0pV+pK/IM=",
+        "enable_flag_name": "python_workers",
+        "vendored_packages_for_tests": VENDORED + [
+            {
+                "name": "scipy",
+                "abi": None,
+            },
+        ],
+    },
+    {
+        "name": "0.28.2",
+        "released": True,
+        "pyodide_version": "0.28.2",
+        "pyodide_date": "2025-01-16",
+        "backport": "22",
+        "integrity": "sha256-rQ2vqR3Q6Y+EXM1imNkrlp5swgi5ZIFwtZb6t7vpyNo=",
+        "enable_flag_name": "python_workers_20250116",
+        "vendored_packages_for_tests": VENDORED + [
+            {
+                "name": "scipy",
+                "abi": None,
+            },
+        ],
+    },
+    {
+        "name": "314.0.6",
+        "released": True,
+        "pyodide_version": "314.0.6",
+        "pyodide_date": "2026-08-17",
+        "backport": "13",
+        "integrity": "sha256-vnBF0bY1IMI6JsTolbd9Xu3FNzbbe7RQY8qj+MjcanE=",
+        "enable_flag_name": "python_workers_314",
+        "vendored_packages_for_tests": VENDORED + [
+            {
+                "name": "scipy",
+                "abi": None,
+            },
+        ],
+    },
+])
+BUNDLE_VERSION_INFO = _make_bundle_version_info([
+    {
+        "name": "0.26.0a2",
+        "released": True,
+        "pyodide_version": "0.26.0a2",
+        "pyodide_date": "2024-03-01",
+        "backport": "91",
+        "integrity": "sha256-Nyc8wolZnX/EzS6zUuUNM8cP1fAuOR0C4F0pV+pK/IM=",
+        "enable_flag_name": "python_workers",
+        "vendored_packages_for_tests": VENDORED + [
+            {
+                "name": "scipy",
+                "abi": None,
+            },
+        ],
+    },
+    {
+        "name": "0.28.2",
+        "released": True,
+        "pyodide_version": "0.28.2",
+        "pyodide_date": "2025-01-16",
+        "backport": "22",
+        "integrity": "sha256-rQ2vqR3Q6Y+EXM1imNkrlp5swgi5ZIFwtZb6t7vpyNo=",
+        "enable_flag_name": "python_workers_20250116",
+        "vendored_packages_for_tests": VENDORED + [
+            {
+                "name": "scipy",
+                "abi": None,
+            },
+        ],
+    },
+    {
+        "name": "314.0.6",
+        "released": True,
+        "pyodide_version": "314.0.6",
+        "pyodide_date": "2026-08-17",
+        "backport": "13",
+        "integrity": "sha256-vnBF0bY1IMI6JsTolbd9Xu3FNzbbe7RQY8qj+MjcanE=",
+        "enable_flag_name": "python_workers_314",
+        "vendored_packages_for_tests": VENDORED + [
+            {
+                "name": "scipy",
+                "abi": None,
+            },
+        ],
+    },
+])

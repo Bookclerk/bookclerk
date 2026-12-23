@@ -12,7 +12,12 @@
 //! The backend is looked up on every call, so a binding whose destination
 //! is deployed after the guest (or redeployed) works without a respawn, and
 //! one whose destination is gone answers `unavailable`.
+//!
+//! A storage session runs its storage calls one at a time, so storage
+//! destinations whose buckets lead back to each other would wait for one
+//! another; [`bucket_cycle`] finds such a loop before a grant is saved.
 
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -26,7 +31,7 @@ use bookclerk_plugin_manifest::PluginManifest;
 use bookclerk_storage::{ObjectMeta, ObjectProbe, StorageBackend, StorageError};
 use tokio::io::AsyncRead;
 
-use crate::consent::{bucket_grant, PluginGrant};
+use crate::consent::{bucket_grant, PluginGrant, PluginGrantStore};
 
 /// Plugin ABI result (the wire error the guest receives).
 type Result<T> = std::result::Result<T, PluginError>;
@@ -327,6 +332,104 @@ impl HostBuckets {
             })
             .collect()
     }
+}
+
+/// A plugin instance as [`bucket_cycle`] sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BucketInstance {
+    /// Plugin instance id, as [`crate::BucketTarget::destination`] names it.
+    pub id: String,
+    /// Canonical plugin key; the grant stored under it applies to the instance.
+    pub plugin_key: String,
+    /// Bucket bindings the plugin's installed manifest declares; the grant's
+    /// others are left from an earlier version and are never handed out.
+    /// `None` when this node has no manifest for it: every binding of the
+    /// grant then counts.
+    pub declared: Option<BTreeSet<String>>,
+}
+
+/// Finds a loop of bucket mappings that saving `approved` would complete.
+///
+/// Every instance of a plugin holds the buckets of that plugin's one grant,
+/// so each declared, approved and mapped binding leads from each of its
+/// instances to the binding's destination. An instance mapped to itself is not a loop:
+/// [`HostBuckets::granted`] leaves that binding out.
+///
+/// # Arguments
+///
+/// * `grants` - The stored grants; the one `approved` replaces is ignored.
+/// * `approved` - The grant about to be saved.
+/// * `instances` - Every plugin instance of the library.
+///
+/// # Returns
+///
+/// The instance ids along a shortest loop, starting with an instance of the
+/// approved plugin and without repeating it at the end, or `None` when no
+/// loop passes through that plugin. A loop between other plugins only is
+/// not reported, since this grant neither makes nor mends it.
+#[must_use]
+pub fn bucket_cycle(
+    grants: &PluginGrantStore,
+    approved: &PluginGrant,
+    instances: &[BucketInstance],
+) -> Option<Vec<String>> {
+    let by_id: BTreeMap<&str, &BucketInstance> = instances
+        .iter()
+        .map(|instance| (instance.id.as_str(), instance))
+        .collect();
+    let targets = |id: &str| -> Vec<&str> {
+        let Some(instance) = by_id.get(id) else {
+            return Vec::new();
+        };
+        let grant = if instance.plugin_key == approved.plugin_key {
+            Some(approved)
+        } else {
+            grants.get_by_plugin_key(&instance.plugin_key)
+        };
+        grant
+            .into_iter()
+            .flat_map(|grant| {
+                grant.bucket_targets.iter().filter(|(binding, _)| {
+                    grant.bindings.contains(&bucket_grant(binding))
+                        && instance
+                            .declared
+                            .as_ref()
+                            .is_none_or(|declared| declared.contains(*binding))
+                })
+            })
+            .map(|(_, target)| target.destination.as_str())
+            .filter(|destination| *destination != id)
+            .collect()
+    };
+    instances
+        .iter()
+        .filter(|instance| instance.plugin_key == approved.plugin_key)
+        .filter_map(|start| {
+            let start = start.id.as_str();
+            // Breadth first, remembering how each instance was reached.
+            let mut reached_from: BTreeMap<&str, &str> = BTreeMap::new();
+            let mut queue = VecDeque::from([start]);
+            while let Some(id) = queue.pop_front() {
+                for next in targets(id) {
+                    if next == start {
+                        let mut path = vec![id.to_string()];
+                        let mut at = id;
+                        while let Some(previous) = reached_from.get(at) {
+                            path.push((*previous).to_string());
+                            at = previous;
+                        }
+                        path.reverse();
+                        return Some(path);
+                    }
+                    if !reached_from.contains_key(next) {
+                        reached_from.insert(next, id);
+                        queue.push_back(next);
+                    }
+                }
+            }
+            None
+        })
+        .min_by_key(Vec::len)
 }
 
 #[cfg(test)]

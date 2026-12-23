@@ -21,9 +21,9 @@ use bookclerk_control_plane::{
     load_or_create_node_identity, plan_playback, user_may, LiveTopic, MemberControl, PlaybackPlan,
 };
 use bookclerk_library::{
-    Bookmark, ChapterSpan, LibraryStore, NewPlaybackSession, PlaybackEvent, PlaybackMs,
-    PlaybackProgress, PlaybackProgressEdit, PlaybackSession as StoredSession, PlaybackSync,
-    PlayerItem, PlayerKind, WorkScope,
+    Bookmark, ChapterSpan, LibraryStore, NewPlaybackSession, OfflineListening, PlaybackEvent,
+    PlaybackMs, PlaybackProgress, PlaybackProgressEdit, PlaybackSession as StoredSession,
+    PlaybackSync, PlayedCopy, PlayerItem, PlayerKind, WorkScope,
 };
 use bookclerk_player_api::ids::{
     file_ino, is_entity_id, parse_file_ino, parse_file_language, WHOLE_LIBRARY_ID,
@@ -51,7 +51,7 @@ use super::{ok, Patron, PlayerError, PlayerResult};
 use crate::api::AppState;
 use crate::node_api::copies::serve_file;
 use crate::node_api::uploads::owner_destinations;
-use crate::playback::{playable_here, track_content_type, STREAM_IDLE_SECS};
+use crate::playback::{playable_here, store_progress, track_content_type, STREAM_IDLE_SECS};
 
 /// What the file download route answers when the Download member control
 /// is off for the patron.
@@ -148,6 +148,14 @@ impl Planned {
     /// The destination the tracks are read from.
     pub(crate) fn destination(&self) -> &str {
         &self.destination
+    }
+
+    /// The copy the tracks are of.
+    pub(crate) fn played(&self) -> PlayedCopy<'_> {
+        PlayedCopy {
+            destination: &self.destination,
+            key: self.keys.first().map(String::as_str),
+        }
     }
 
     /// The tracks' storage keys, in play order.
@@ -509,7 +517,7 @@ pub(crate) async fn post_play(
             user_id: patron.user_id(),
             edition_id: &item.edition_id,
             serving_node_id: &this_node.node_id,
-            destination: &planned.destination,
+            played: planned.played(),
             files_digest: &planned.digest,
             client_kind: PlayerKind::App,
             client_name: name,
@@ -575,7 +583,7 @@ async fn moved_start(
     };
     let stored = patron
         .library
-        .playback_progress(patron.user_id(), edition_id)
+        .playback_progress_on(patron.user_id(), edition_id, planned.played())
         .await
         .map_err(failed)?;
     let moved = crate::playback::language_move(
@@ -1121,7 +1129,8 @@ pub(crate) async fn post_session_close(
 }
 
 /// Applies one offline session: its position becomes the patron's
-/// progress when it is newer than what the library holds.
+/// progress when it is newer than what the library holds. Older or not, a
+/// minute heard in it puts the book on their reading shelf.
 ///
 /// # Errors
 ///
@@ -1143,7 +1152,28 @@ async fn apply_local(
         (None, _) | (Some(_), None) => true,
         (Some(current), Some(at)) => at > current.updated_at.timestamp_millis(),
     };
+    let heard = OfflineListening {
+        at: local
+            .updated_at_ms
+            .filter(|at| *at > 0)
+            .and_then(chrono::DateTime::from_timestamp_millis)
+            .unwrap_or_else(chrono::Utc::now),
+        listened: timeline(local.listened_ms)?,
+    };
     if !newer {
+        let shelved = patron
+            .library
+            .record_offline_listening(patron.user_id(), &item.work_id, heard)
+            .await
+            .map_err(|err| PlayerError::failed(route, &err))?;
+        if shelved {
+            crate::personal_sync::queue_personal_sync(
+                state,
+                patron.user_id(),
+                &item.work_id,
+                crate::personal_sync::SyncReason::Close,
+            );
+        }
         return Ok(());
     }
     let edit = PlaybackProgressEdit {
@@ -1151,16 +1181,17 @@ async fn apply_local(
         duration: local.duration_ms.map(timeline).transpose()?,
         finished: None,
     };
-    let change = patron
-        .library
-        .set_playback_progress(
-            patron.user_id(),
-            &item.edition_id,
-            Some(&item.work_id),
-            &edit,
-        )
-        .await
-        .map_err(|err| PlayerError::failed(route, &err))?;
+    let change = store_progress(
+        state,
+        &patron.library,
+        patron.user_id(),
+        &item.edition_id,
+        Some(&item.work_id),
+        &edit,
+        Some(heard),
+    )
+    .await
+    .map_err(|err| PlayerError::failed(route, &err))?;
     patron
         .library
         .publish_playback_event(
@@ -1319,16 +1350,17 @@ async fn apply_patch(
         duration: patch.duration_ms.map(timeline).transpose()?,
         finished: patch.is_finished,
     };
-    let change = patron
-        .library
-        .set_playback_progress(
-            patron.user_id(),
-            &item.edition_id,
-            Some(&item.work_id),
-            &edit,
-        )
-        .await
-        .map_err(|err| PlayerError::failed(route, &err))?;
+    let change = store_progress(
+        state,
+        &patron.library,
+        patron.user_id(),
+        &item.edition_id,
+        Some(&item.work_id),
+        &edit,
+        None,
+    )
+    .await
+    .map_err(|err| PlayerError::failed(route, &err))?;
     patron
         .library
         .publish_playback_event(

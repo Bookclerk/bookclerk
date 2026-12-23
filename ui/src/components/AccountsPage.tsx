@@ -2,6 +2,7 @@ import { useRef, useState, type FormEvent } from "react";
 import { Link2, RefreshCw, Share2, Unlink } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
+import { PageHeading } from "@/components/PageHeading";
 import { ConnectionPace } from "@/components/ConnectionPace";
 import { ConnectionPersonalSync } from "@/components/ConnectionPersonalSync";
 import { Button } from "@/components/ui/button";
@@ -15,6 +16,7 @@ import {
   signOut,
   type AuthRole,
   type PortalConnection,
+  type PortalConnections,
   type PortalSource,
 } from "@/lib/api";
 import {
@@ -30,7 +32,9 @@ import {
   fetchBranchSharing,
   type BranchLinkView,
 } from "@/lib/join";
-import { cn, pageWidthClass } from "@/lib/utils";
+import { useLiveRefresh } from "@/lib/live";
+import { activeConnections, connectedLine, signInEnded, type StoreSignIn } from "@/lib/storeSignIn";
+import { cn, pageHeaderClass, pageWidthClass } from "@/lib/utils";
 import { useKeyChanged, useLoadOn } from "@/lib/hooks";
 
 /**
@@ -77,7 +81,11 @@ export function AccountsPage({
   const [openSource, setOpenSource] = useState<string | null>(null);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [oauthUrl, setOauthUrl] = useState<string | null>(null);
+  // The browser sign-in this page started in another tab, until it ends.
+  const [signIn, setSignIn] = useState<StoreSignIn | null>(null);
+  // Connections reads, numbered as they start: an answer older than the one
+  // shown is dropped, since live reads and the page's own can overlap.
+  const reads = useRef({ started: 0, shown: 0 });
   // The libraries this server is a branch of, for "Add to <library>" and
   // "Revoke everywhere"; empty when it is nobody's branch or the session
   // may not read them (only the person a branch belongs to may use them).
@@ -86,6 +94,48 @@ export function AccountsPage({
   // Every library user links their own store accounts; only the operator
   // (a token, not a user) cannot.
   const canConnect = role === "owner" || role === "administrator" || role === "member";
+
+  /** Starts a numbered connections read; `apply` shows it unless a newer one is up. */
+  function readConnections() {
+    reads.current.started += 1;
+    const seq = reads.current.started;
+    // A setting changed here while the read runs wins over what it returns.
+    const editsAt = localEdits.current.seq;
+    return {
+      answer: portalConnections(),
+      apply(list: PortalConnections) {
+        if (seq < reads.current.shown) return;
+        reads.current.shown = seq;
+        setConnections(withEditsSince(list.connections, localEdits.current.edits, editsAt));
+        const ended = signIn && signInEnded(signIn, list, seq);
+        if (ended) {
+          // Unless another one was started while this read ran.
+          setSignIn((current) => (current === signIn ? null : current));
+          setNotice(ended);
+        }
+      },
+    };
+  }
+
+  /**
+   * Re-reads the connections when the library says they changed. Quiet: the
+   * page stays usable, and a failed read keeps what is shown for the next one.
+   */
+  async function readChanged() {
+    const { answer, apply } = readConnections();
+    try {
+      apply(await answer);
+    } catch {
+      // The page's own reads report errors.
+    }
+  }
+  // While a sign-in is open in another tab the page also asks every 5
+  // seconds, so one missed update or failed read never leaves it waiting.
+  useLiveRefresh(["accounts"], readChanged, {
+    pollMs: signIn ? 5_000 : 60_000,
+    openPollMs: signIn ? 5_000 : undefined,
+    enabled: canConnect,
+  });
 
   async function read() {
     // The three reads are independent, so they run at once; their results
@@ -98,9 +148,8 @@ export function AccountsPage({
             () => [],
           )
         : Promise.resolve([]);
-    // A setting changed here while the read runs wins over what it returns.
-    const startedAt = localEdits.current.seq;
-    const connectionsRead = portalConnections().then(
+    const { answer, apply } = readConnections();
+    const connectionsRead = answer.then(
       (conns) => ({ ok: true as const, conns }),
       (err: unknown) => ({ ok: false as const, err }),
     );
@@ -110,7 +159,7 @@ export function AccountsPage({
       setLibraries(await librariesRead);
       const conns = await connectionsRead;
       if (conns.ok) {
-        setConnections(withEditsSince(conns.conns, localEdits.current.edits, startedAt));
+        apply(conns.conns);
       } else {
         setConnections([]);
         if (!canConnect) {
@@ -157,22 +206,25 @@ export function AccountsPage({
   const roleChanged = useKeyChanged(role);
   if (roleChanged) {
     setError(null);
+    setSignIn(null);
     setBusy(true);
   }
   useLoadOn(role, read);
 
-  async function onPasswordLogin(e: FormEvent, sourceId: string) {
+  async function onPasswordLogin(e: FormEvent, source: PortalSource) {
     e.preventDefault();
     setBusy(true);
     setError(null);
+    setNotice(null);
     try {
-      await portalSourceLogin(sourceId, {
+      await portalSourceLogin(source.id, {
         email: email.trim(),
         password,
       });
       setEmail("");
       setPassword("");
       setOpenSource(null);
+      setNotice(connectedLine(source.name));
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Login failed");
@@ -180,14 +232,25 @@ export function AccountsPage({
     }
   }
 
-  async function onOauthStart(sourceId: string) {
+  async function onOauthStart(source: PortalSource) {
     setBusy(true);
     setError(null);
-    setOauthUrl(null);
+    setNotice(null);
+    setSignIn(null);
     try {
-      const res = await portalSourceOauthStart(sourceId);
-      setOauthUrl(res.url);
-      setOpenSource(sourceId);
+      // The connections as they are now, to tell a new one by; the page's own
+      // list is empty after a failed read.
+      const { answer, apply } = readConnections();
+      const [list, res] = await Promise.all([answer, portalSourceOauthStart(source.id)]);
+      apply(list);
+      setSignIn({
+        sourceId: source.id,
+        name: source.name,
+        url: res.url,
+        before: activeConnections(list.connections, source.id),
+        startedAt: reads.current.started,
+      });
+      setOpenSource(null);
       window.open(res.url, "_blank", "noopener");
     } catch (err) {
       setError(err instanceof Error ? err.message : "OAuth start failed");
@@ -272,11 +335,16 @@ export function AccountsPage({
 
   return (
     <div className="flex h-full flex-col">
-      <header className="sticky top-0 z-10 border-b border-ink/10 bg-paper/85 px-3 py-3 backdrop-blur-md sm:px-5">
+      <header className={pageHeaderClass}>
         <div className={pageWidthClass}>
-          <AppTopBar
-            nav={nav}
-            onSignOut={onSignOut}
+          <AppTopBar nav={nav} onSignOut={onSignOut} />
+        </div>
+      </header>
+
+      <div className="min-h-0 flex-1 overflow-auto">
+        <main className={cn("flex w-full flex-col gap-8 px-4 py-6 sm:px-5", pageWidthClass)}>
+          <PageHeading
+            title="Accounts"
             actions={
               <Button
                 variant="secondary"
@@ -287,20 +355,11 @@ export function AccountsPage({
                 Refresh
               </Button>
             }
-          />
-        </div>
-      </header>
-
-      <div className="min-h-0 flex-1 overflow-auto">
-        <main className={cn("flex w-full flex-col gap-8 px-4 py-6 sm:px-5", pageWidthClass)}>
-          <div className="space-y-1">
-            <h1 className="font-display text-2xl font-semibold tracking-tight text-ink">
-              Accounts
-            </h1>
+          >
             <p className="text-sm text-ink/70">
               Link bookstore accounts. Acquired books stay when you revoke.
             </p>
-          </div>
+          </PageHeading>
 
           {error ? (
             <p className="text-sm font-medium text-brick-text" role="alert">
@@ -354,9 +413,8 @@ export function AccountsPage({
                           disabled={busy || !canConnect}
                           onClick={() => {
                             if (s.auth === "oauth") {
-                              void onOauthStart(s.id);
+                              void onOauthStart(s);
                             } else {
-                              setOauthUrl(null);
                               setOpenSource(open ? null : s.id);
                             }
                           }}
@@ -368,7 +426,7 @@ export function AccountsPage({
                       {open && s.auth === "password" ? (
                         <form
                           className="mt-3 grid gap-2 sm:grid-cols-[1fr_1fr_auto]"
-                          onSubmit={(e) => void onPasswordLogin(e, s.id)}
+                          onSubmit={(e) => void onPasswordLogin(e, s)}
                         >
                           <Input
                             type="email"
@@ -391,11 +449,11 @@ export function AccountsPage({
                           </Button>
                         </form>
                       ) : null}
-                      {open && s.auth === "oauth" && oauthUrl ? (
-                        <p className="mt-2 text-sm text-ink/70">
-                          Complete sign-in in the new tab, or{" "}
+                      {signIn?.sourceId === s.id ? (
+                        <p className="mt-2 text-sm text-ink/70" role="status">
+                          Finish signing in in the new tab and this page updates by itself, or{" "}
                           <a
-                            href={oauthUrl}
+                            href={signIn.url}
                             target="_blank"
                             rel="noreferrer"
                             className="text-teal-text underline"

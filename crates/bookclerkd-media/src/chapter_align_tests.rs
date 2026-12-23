@@ -8,6 +8,7 @@ use super::*;
 /// A probed audio file on `destination` at `key` with `role`, `ms` long.
 fn file(destination: &str, key: &str, role: FileRole, ms: Option<u64>) -> ProbedAudioFile {
     ProbedAudioFile {
+        position: None,
         destination: destination.into(),
         storage_key: key.into(),
         role,

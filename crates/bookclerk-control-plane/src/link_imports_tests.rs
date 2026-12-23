@@ -52,6 +52,7 @@ async fn the_owners_book_from_a_library_joins_the_branch() {
         let name = profile.name();
         let row = library_row("own-acct", "P1");
         let import = LinkImport {
+            playing: &[],
             library_id: "lib-a",
             book: &row,
             primary_key: "Author/Title P1/Title P1.m4b",
@@ -192,6 +193,7 @@ async fn only_the_owners_own_books_are_shared_upward() {
         let LinkImportOutcome::Imported(_) = import_link_title(
             &store,
             LinkImport {
+                playing: &[],
                 library_id: "lib-a",
                 book: &imported,
                 primary_key: "a/FROM-A.m4b",
@@ -285,6 +287,7 @@ async fn imports_are_kept_per_library_and_read_in_pages() {
             let LinkImportOutcome::Imported(book) = import_link_title(
                 &store,
                 LinkImport {
+                    playing: &[],
                     library_id,
                     book: row,
                     primary_key: "k.m4b",
@@ -358,6 +361,7 @@ async fn a_primary_key_another_edition_holds_is_not_imported() {
                 import_link_title(
                     &store,
                     LinkImport {
+                        playing: &[],
                         library_id: "lib-a",
                         book: &row,
                         primary_key: "shared.m4b",
@@ -415,6 +419,7 @@ async fn a_primary_key_another_edition_holds_is_not_imported() {
         let LinkImportOutcome::Imported(book) = import_link_title(
             &store,
             LinkImport {
+                playing: &[],
                 library_id: "lib-a",
                 book: &row,
                 primary_key: "P9/P9.m4b",
@@ -680,6 +685,7 @@ async fn a_run_releases_only_its_own_new_record() {
                         key,
                         &owner,
                         FileRole::Audio,
+                        None,
                         None,
                         None,
                         &writer,

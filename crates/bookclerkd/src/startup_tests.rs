@@ -6,6 +6,7 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use bookclerk_config::Config;
+use sea_orm::ConnectionTrait as _;
 use tower::ServiceExt;
 
 use super::embedded::{EmbeddedHost, EmbeddedOptions};
@@ -13,7 +14,7 @@ use super::{assemble_host, run, serve_listeners, Args, HostMode, OpenApiVersion}
 
 /// Opens the control plane over an in-process SQLite database in `files`,
 /// with `config_toml` as its `config.toml`.
-async fn opened(
+pub(crate) async fn opened(
     files: &tempfile::TempDir,
     config_toml: &str,
 ) -> bookclerk_plugin_host::HostControlPlane {
@@ -153,6 +154,164 @@ async fn who(host: &EmbeddedHost) -> (StatusCode, serde_json::Value) {
     (status, body)
 }
 
+/// Whatever a sign-out clears, and whether or not this branch can seal the
+/// window's session, no session of the patron outlives it.
+#[tokio::test]
+async fn signing_the_desktop_window_out_leaves_no_session_behind() {
+    let _dek = bookclerkd_core::test_support::process_dek_lock().await;
+    let password = r#"{"login_name":"dana","password":"correct horse battery staple"}"#;
+    let elevate = r#"{"password":"correct horse battery staple"}"#;
+    for (node, impersonating, sign_out) in [
+        (None, true, "/api/auth/logout"),
+        // Leaves the operator cookie, so only the path tells it is a sign-out.
+        (Some("window-test-node"), false, "/api/portal/logout"),
+        (Some("window-test-node"), true, "/api/portal/logout"),
+    ] {
+        let case = format!("{node:?} {impersonating} {sign_out}");
+        let files = tempfile::tempdir().unwrap();
+        let parts = assemble_host(opened(&files, "").await, HostMode::Embedded)
+            .await
+            .unwrap();
+        let state = parts.state.clone();
+        let host = EmbeddedHost::from_host(parts, node.map(str::to_owned));
+        let library = state.library_snapshot().await;
+        let send = |method: &'static str, path: &'static str, body: String| {
+            let (host, case) = (&host, &case);
+            async move {
+                let answer = host.handle(window_json(method, path, &body)).await;
+                assert!(answer.status().is_success(), "{case}: {path}");
+                serde_json::from_slice::<serde_json::Value>(answer.body()).unwrap_or_default()
+            }
+        };
+        let owner = send("POST", "/api/auth/bootstrap", password.into()).await["user_id"]
+            .as_i64()
+            .expect("the Owner's id");
+        let identity = library
+            .first_portal_identity_for_user(owner)
+            .await
+            .unwrap()
+            .expect("the Owner's identity");
+        let owner_sessions = || async {
+            library
+                .list_portal_sessions_for_identity(identity.id)
+                .await
+                .unwrap()
+                .len()
+        };
+        send("POST", "/api/auth/elevate", elevate.into()).await;
+        if impersonating {
+            let mut members = Vec::new();
+            for name in ["sam", "kim"] {
+                let body =
+                    format!(r#"{{"role":"member","login_name":"{name}","mint_invite":false}}"#);
+                let made = send("POST", "/api/users", body).await;
+                members.push(made["user"]["id"].as_i64().expect("new member id"));
+            }
+            let act_as = |id: i64| format!(r#"{{"user_id":{id}}}"#);
+            send("POST", "/api/auth/impersonate", act_as(members[0])).await;
+            send("DELETE", "/api/auth/impersonate", String::new()).await;
+            assert_eq!(owner_sessions().await, 1, "{case}: stopped");
+            let (_, me) = who(&host).await;
+            assert_eq!(me["elevated"], true, "{case}: {me}");
+            send("POST", "/api/auth/impersonate", act_as(members[1])).await;
+            assert_eq!(owner_sessions().await, 1, "{case}: set aside");
+        }
+        send("POST", sign_out, "{}".into()).await;
+        assert_eq!(owner_sessions().await, 0, "{case}: signed out");
+        if let Some(node) = node {
+            let kept = crate::embedded::session::remembered(&library, node).await;
+            assert_eq!(kept.unwrap(), None, "{case}");
+        }
+        host.shutdown().await;
+    }
+}
+
+/// The window never puts back a session that ended meanwhile, and goes back
+/// to its own patron when the elevation runs out while impersonating.
+#[tokio::test]
+async fn impersonation_in_the_window_ends_as_its_own_live_patron() {
+    let _dek = bookclerkd_core::test_support::process_dek_lock().await;
+    let files = tempfile::tempdir().unwrap();
+    let parts = assemble_host(opened(&files, "").await, HostMode::Embedded)
+        .await
+        .unwrap();
+    let state = parts.state.clone();
+    let host = EmbeddedHost::from_host(parts, None);
+    let library = state.library_snapshot().await;
+    let send = |method: &'static str, path: &'static str, body: String| {
+        let host = &host;
+        async move {
+            let answer = host.handle(window_json(method, path, &body)).await;
+            assert!(answer.status().is_success(), "{method} {path}");
+            serde_json::from_slice::<serde_json::Value>(answer.body()).unwrap_or_default()
+        }
+    };
+    let sessions = |user: i64| {
+        let library = &library;
+        async move {
+            let identity = library
+                .first_portal_identity_for_user(user)
+                .await
+                .unwrap()
+                .expect("the user's identity");
+            let rows = library.list_portal_sessions_for_identity(identity.id).await;
+            rows.unwrap().len()
+        }
+    };
+    let act_as = |id: i64| format!(r#"{{"user_id":{id}}}"#);
+    let elevate = || String::from(r#"{"password":"correct horse battery staple"}"#);
+    let bootstrap = r#"{"login_name":"dana","password":"correct horse battery staple"}"#;
+    let dana = send("POST", "/api/auth/bootstrap", bootstrap.into()).await["user_id"]
+        .as_i64()
+        .expect("the Owner's id");
+    send("POST", "/api/auth/elevate", elevate()).await;
+    let mut others = Vec::new();
+    for (name, role) in [("sam", "owner"), ("kim", "member")] {
+        let body = format!(
+            r#"{{"role":"{role}","login_name":"{name}","password":"correct horse battery staple","mint_invite":false}}"#
+        );
+        let made = send("POST", "/api/users", body).await;
+        others.push(made["user"]["id"].as_i64().expect("new user id"));
+    }
+    let (sam, kim) = (others[0], others[1]);
+
+    // The patron's session was revoked from another device meanwhile: the
+    // window keeps the one the route made.
+    send("POST", "/api/auth/impersonate", act_as(kim)).await;
+    library.delete_portal_sessions_for_user(dana).await.unwrap();
+    send("DELETE", "/api/auth/impersonate", String::new()).await;
+    assert_eq!(sessions(dana).await, 1);
+    let (_, me) = who(&host).await;
+    assert_eq!(me["user"]["id"], dana, "{me}");
+
+    // The elevation runs out while impersonating: the window is the Owner
+    // again, on the same session, and no longer elevated.
+    send("POST", "/api/auth/impersonate", act_as(sam)).await;
+    host.expire_elevation();
+    let (_, me) = who(&host).await;
+    assert_eq!(me["user"]["id"], dana, "{me}");
+    assert_eq!(me["elevated"], false, "{me}");
+    assert!(me["impersonating"].is_null(), "{me}");
+    assert_eq!(sessions(dana).await, 1);
+
+    // The library ended the elevation early, and Kim signs in while the
+    // window still holds its cookie: the Owner does not come back later.
+    send("POST", "/api/auth/elevate", elevate()).await;
+    send("POST", "/api/auth/impersonate", act_as(sam)).await;
+    let kim_signs_in = r#"{"login":"kim","password":"correct horse battery staple"}"#;
+    send("POST", "/api/auth/password", kim_signs_in.into()).await;
+    host.expire_elevation();
+    let (_, me) = who(&host).await;
+    assert_eq!(me["user"]["id"], kim, "{me}");
+    assert!(me["impersonating"].is_null(), "{me}");
+    assert_eq!(sessions(dana).await, 0);
+
+    send("POST", "/api/auth/logout", "{}".into()).await;
+    assert_eq!(sessions(dana).await, 0);
+    assert_eq!(sessions(kim).await, 0);
+    host.shutdown().await;
+}
+
 #[tokio::test]
 async fn the_desktop_window_opens_as_its_kept_patron_and_elevates_like_the_web() {
     let _dek = bookclerkd_core::test_support::process_dek_lock().await;
@@ -252,6 +411,27 @@ async fn the_desktop_window_opens_as_its_kept_patron_and_elevates_like_the_web()
         Some(first.clone()),
         "elevating and impersonating never rewrite the kept session"
     );
+    let owner_id = crate::embedded::session::patron(&library, &first)
+        .await
+        .unwrap()
+        .expect("the kept session still signs the Owner in");
+    let identity = library
+        .first_portal_identity_for_user(owner_id)
+        .await
+        .unwrap()
+        .expect("the Owner's identity");
+    let owner_sessions = || async {
+        library
+            .list_portal_sessions_for_identity(identity.id)
+            .await
+            .unwrap()
+            .len()
+    };
+    assert_eq!(
+        owner_sessions().await,
+        1,
+        "stopping leaves no spare session"
+    );
 
     // The next launch opens as the same patron, on a fresh session.
     let reopened = host.relaunched();
@@ -267,12 +447,32 @@ async fn the_desktop_window_opens_as_its_kept_patron_and_elevates_like_the_web()
     let (_, me) = who(&reopened).await;
     assert_eq!(me["role"], "owner", "{me}");
 
-    // Signing out forgets this computer, and the window asks for a sign-in.
+    // Signing out while impersonating ends the kept session with the rest,
+    // forgets this computer, and the window asks for a sign-in.
+    for (path, body) in [
+        (
+            "/api/auth/elevate",
+            String::from(r#"{"password":"correct horse battery staple"}"#),
+        ),
+        (
+            "/api/auth/impersonate",
+            format!(r#"{{"user_id":{member_id}}}"#),
+        ),
+    ] {
+        let answer = reopened.handle(window_json("POST", path, &body)).await;
+        assert_eq!(answer.status(), StatusCode::OK, "{path}");
+    }
+    assert_eq!(kept().await, Some(renewed));
     let out = reopened
         .handle(window_json("POST", "/api/auth/logout", "{}"))
         .await;
     assert!(out.status().is_success(), "{}", out.status());
     assert_eq!(kept().await, None);
+    assert_eq!(
+        owner_sessions().await,
+        0,
+        "no session outlives the sign-out"
+    );
     let (status, _) = who(&reopened).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
@@ -476,4 +676,182 @@ async fn every_line_a_started_host_writes_carries_trace_ids() {
         untraced.len(),
         untraced.join("\n")
     );
+}
+
+/// Loopback with a port the system picks, so tests never collide.
+const ANY_PORT: &str = "[daemon]\nlisten = \"127.0.0.1:0\"\n";
+
+/// The first Owner, as the window's setup screen creates one.
+const FIRST_OWNER: &str = r#"{"login_name":"dana","password":"correct horse battery staple"}"#;
+
+/// Whether the branch's server is up.
+async fn serving(state: &crate::api::AppState) -> bool {
+    state.last_bound_listen.read().await.is_some()
+}
+
+/// Waits until the branch's server is up (`up`) or down.
+async fn until_serving(state: &crate::api::AppState, up: bool) {
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while serving(state).await != up {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the server did not become {up}"));
+}
+
+/// Gives the branch server's service time for a pass it should do nothing in.
+async fn settle() {
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+}
+
+/// A free loopback port. Another program could take it before it is bound;
+/// the server would then keep retrying and the test time out, not pass.
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+#[tokio::test]
+async fn the_desktop_serves_localhost_once_it_is_set_up_as_a_branch() {
+    let _dek = bookclerkd_core::test_support::process_dek_lock().await;
+    let files = tempfile::tempdir().unwrap();
+    let port = free_port();
+    let config = format!("[daemon]\nlisten = \"127.0.0.1:{port}\"\n");
+    let parts = assemble_host(opened(&files, &config).await, HostMode::Embedded)
+        .await
+        .unwrap();
+    let state = parts.state.clone();
+    let host = EmbeddedHost::from_host(parts, None);
+    host.serve_as_branch();
+    settle().await;
+    assert!(!serving(&state).await, "nobody set this computer up yet");
+    let connect = || tokio::net::TcpStream::connect(("127.0.0.1", port));
+    assert!(connect().await.is_err(), "no port is open before setup");
+
+    let created = host
+        .handle(window_json("POST", "/api/auth/bootstrap", FIRST_OWNER))
+        .await;
+    assert!(created.status().is_success());
+    until_serving(&state, true).await;
+
+    // A browser gets the app, and none of the window's own sign-in.
+    let get = |path: &'static str| async move {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let mut socket = connect().await.unwrap();
+        let request =
+            format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+        socket.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        socket.read_to_string(&mut answer).await.unwrap();
+        answer
+    };
+    assert!(get("/health").await.starts_with("HTTP/1.1 200"));
+    assert!(get("/api/status").await.starts_with("HTTP/1.1 401"));
+    let window = host.handle(window_json("GET", "/api/auth/me", "")).await;
+    assert_eq!(window.status(), StatusCode::OK);
+
+    host.shutdown().await;
+    assert!(!serving(&state).await);
+    assert!(connect().await.is_err(), "the port closes with the window");
+}
+
+#[tokio::test]
+async fn a_desktop_that_joined_a_library_serves_from_launch_while_it_is_a_branch() {
+    let _dek = bookclerkd_core::test_support::process_dek_lock().await;
+    let files = tempfile::tempdir().unwrap();
+    let parts = assemble_host(opened(&files, ANY_PORT).await, HostMode::Embedded)
+        .await
+        .unwrap();
+    let state = parts.state.clone();
+    let library = state.library_snapshot().await;
+    bookclerk_control_plane::record_library_link(
+        &library,
+        &bookclerk_control_plane::NewLibraryLink {
+            parent_library_id: "library-parent".into(),
+            owner_origin: "https://owner.example".into(),
+            remote_node_id: "node-here".into(),
+            spki_pin: None,
+        },
+        &bookclerk_control_plane::LibraryLinkKeys::generate(),
+    )
+    .await
+    .unwrap();
+    let host = EmbeddedHost::from_host(parts, None);
+    host.serve_as_branch();
+    until_serving(&state, true).await;
+
+    // Leaving keeps the library here, so it is still a branch.
+    bookclerk_control_plane::leave_library_link(&library, "library-parent", None)
+        .await
+        .unwrap();
+    settle().await;
+    assert!(serving(&state).await);
+
+    library
+        .db()
+        .execute_unprepared("DELETE FROM library_links")
+        .await
+        .unwrap();
+    bookclerk_library::commit_signal::signal_topic(
+        bookclerk_library::commit_signal::CommitTopic::Links,
+    );
+    until_serving(&state, false).await;
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_desktop_branch_refuses_an_unsafe_listen_address_and_keeps_its_window() {
+    let _dek = bookclerkd_core::test_support::process_dek_lock().await;
+    let files = tempfile::tempdir().unwrap();
+    let config = "[daemon]\nlisten = \"0.0.0.0:0\"\n\n[daemon.auth]\nenabled = false\n";
+    let parts = assemble_host(opened(&files, config).await, HostMode::Embedded)
+        .await
+        .unwrap();
+    let state = parts.state.clone();
+    let host = EmbeddedHost::from_host(parts, None);
+    let created = host
+        .handle(window_json("POST", "/api/auth/bootstrap", FIRST_OWNER))
+        .await;
+    assert!(created.status().is_success());
+    host.serve_as_branch();
+    settle().await;
+    assert!(!serving(&state).await, "an unsafe address is never bound");
+    let health = host.handle(window_json("GET", "/health", "")).await;
+    assert_eq!(health.status(), StatusCode::OK);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_desktop_branch_whose_port_is_taken_serves_once_it_is_free() {
+    let _dek = bookclerkd_core::test_support::process_dek_lock().await;
+    let files = tempfile::tempdir().unwrap();
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listen = taken.local_addr().unwrap();
+    let config = format!("[daemon]\nlisten = \"{listen}\"\n");
+    let parts = assemble_host(opened(&files, &config).await, HostMode::Embedded)
+        .await
+        .unwrap();
+    let state = parts.state.clone();
+    let host = EmbeddedHost::from_host(parts, None);
+    host.serve_as_branch();
+    let created = host
+        .handle(window_json("POST", "/api/auth/bootstrap", FIRST_OWNER))
+        .await;
+    assert!(created.status().is_success());
+    settle().await;
+    assert!(!serving(&state).await, "another program has the port");
+    let health = host.handle(window_json("GET", "/health", "")).await;
+    assert_eq!(
+        health.status(),
+        StatusCode::OK,
+        "the window works meanwhile"
+    );
+
+    drop(taken);
+    until_serving(&state, true).await;
+    host.shutdown().await;
 }

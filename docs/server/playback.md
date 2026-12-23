@@ -20,7 +20,9 @@ calls and the rules behind them. The decisions are in the
 | `bookmarks`         | Marked place         | Position and a note                                                                      |
 
 All three belong to one library user and are removed with the user.
-Finishing an edition also marks its work finished for that person.
+Finishing an edition also marks its work finished for that person, and
+listening moves the work through their shelves (see
+[Rules worth knowing](#rules-worth-knowing)).
 Progress imported from other servers stays in `listening_progress`.
 
 ## Routes
@@ -93,6 +95,19 @@ and plays one language at a time:
   request asks for. A file with one stream is served as it is stored.
   When no header can be built, the whole file is served and plays its
   default stream.
+- A position also belongs to the copy it was measured on. When a player
+  opens a copy that leaves out more or less of the store's opening
+  (Audible's brand intro, trimmed on one destination and not on another),
+  or an acquire replaces the audio with such a copy, the saved position
+  moves by the difference, so it stays at the same place in the
+  recording (or at the new audio's end, when that part was cut), and the
+  runtime the player reported for the old audio is forgotten. A position
+  reported or set on such a copy forgets it too, unless it comes with a
+  runtime of its own. A session played offline is taken as played on the
+  copy this server plays now, which is the one it hands apps to download:
+  the app does not say which file it had. When that copy was replaced
+  with one cut differently between the download and the upload, the
+  position is off by the difference.
 - A position records the language it was measured in (`language` in a
   progress row); one recorded before languages were kept was measured on
   the default stream, and opening a session in a language labels it with
@@ -142,8 +157,17 @@ download from `/player` keeps every stream.
   Per-chapter files, covers and documents are not tracks.
 - **Finished** means the position reached the last 1 percent of the
   runtime, or its last 30 seconds for a recording over a minute. A report
-  without a runtime uses the one already stored, including one another
-  report stored a moment before.
+  without a runtime uses the one already stored for the same audio,
+  including one another report stored a moment before.
+- **Shelves follow listening.** The report that brings a session to one
+  minute of listening puts the work on *reading* and records the day the
+  person started, when it was on no shelf, *want to read* or *did not
+  finish*. Reaching the end puts it on *read* and records the day they
+  finished. A finished work, or one on *read*, stays there when it is
+  played again, and a day already recorded is kept. Setting progress
+  outright moves no book to *reading*, and marking a book finished that way
+  records a day only when it was on *reading*. Days are in the server's
+  time zone (`TZ` on Linux, macOS and in containers).
 - **A session stops streaming** when it is closed, when it has not
   reported for 24 hours, when the caller may no longer see the edition,
   or when the edition's files change. Stream requests to a session that

@@ -11,6 +11,8 @@ use bookclerk_plugin_abi::{
 };
 use serde::{Deserialize, Serialize};
 
+use super::playback::{reaches_end, PlaybackMs, READING_AFTER_MS};
+use super::user_title_state::local_day;
 use crate::models::ReadingShelf;
 
 /// One side's value of a field and when it last changed.
@@ -227,11 +229,19 @@ fn is_headless_form(text: &str, agreed: &Review) -> bool {
     })
 }
 
+/// True when `position_ms` counts as the end of a copy `runtime_ms` long
+/// ([`reaches_end`]).
+fn at_end(position_ms: u64, runtime_ms: u64) -> bool {
+    PlaybackMs::new(position_ms)
+        .zip(PlaybackMs::new(runtime_ms))
+        .is_some_and(|(position, runtime)| reaches_end(position, runtime))
+}
+
 /// How much of the store's timeline a stored copy leaves out: the
 /// milliseconds a store fetch cut from the start and the end (Audible's
 /// brand intro and outro when trimming is on). The default cuts nothing,
 /// which is also how a copy whose cut is unknown is treated.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CopyTimelineCut {
     /// Milliseconds of the store's timeline before the copy's start.
     pub lead_in_ms: u64,
@@ -240,6 +250,70 @@ pub struct CopyTimelineCut {
 }
 
 impl CopyTimelineCut {
+    /// The cut two stored columns hold (`lead_in_cut_ms`, `tail_cut_ms`):
+    /// `None` when the lead-in is `NULL`, which is how an unknown cut is
+    /// stored. A negative cell reads as nothing cut.
+    #[must_use]
+    pub fn from_stored(lead_in_ms: Option<i64>, tail_ms: Option<i64>) -> Option<Self> {
+        let ms = |stored: i64| u64::try_from(stored).unwrap_or(0);
+        Some(Self {
+            lead_in_ms: ms(lead_in_ms?),
+            tail_ms: tail_ms.map_or(0, ms),
+        })
+    }
+
+    /// The two stored columns of a cut (`lead_in_cut_ms`, `tail_cut_ms`):
+    /// both `NULL` when it is unknown.
+    #[must_use]
+    pub fn to_stored(cut: Option<Self>) -> (Option<i64>, Option<i64>) {
+        let ms = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
+        (
+            cut.map(|cut| ms(cut.lead_in_ms)),
+            cut.map(|cut| ms(cut.tail_ms)),
+        )
+    }
+
+    /// A position measured on a copy with this cut, as a copy of the same
+    /// recording with the cut `to` times it.
+    ///
+    /// # Arguments
+    ///
+    /// * `position_ms` - The position in the copy with this cut.
+    /// * `to` - The other copy's cut.
+    ///
+    /// # Returns
+    ///
+    /// The position moved by the difference in lead-in, never before the
+    /// start. The start stays the start: a listener who has not begun is
+    /// not put past an intro the other copy keeps.
+    #[must_use]
+    pub fn rebase(self, position_ms: u64, to: Self) -> u64 {
+        if position_ms == 0 {
+            return 0;
+        }
+        position_ms
+            .saturating_add(self.lead_in_ms)
+            .saturating_sub(to.lead_in_ms)
+    }
+
+    /// [`Self::rebase`], and never past the other copy's end when the
+    /// runtime of the copy with this cut is known: a position in an outro
+    /// the other copy cuts is that copy's end.
+    ///
+    /// # Arguments
+    ///
+    /// * `position_ms` - The position in the copy with this cut.
+    /// * `runtime_ms` - The runtime of the copy with this cut, when known.
+    /// * `to` - The other copy's cut.
+    #[must_use]
+    pub fn rebase_within(self, position_ms: u64, runtime_ms: Option<u64>, to: Self) -> u64 {
+        let moved = self.rebase(position_ms, to);
+        match runtime_ms {
+            Some(runtime) => moved.min(to.copy_runtime(self.store_runtime(runtime))),
+            None => moved,
+        }
+    }
+
     /// The store's runtime of a copy `copy_runtime_ms` long: the copy plus
     /// both cuts.
     #[must_use]
@@ -617,6 +691,11 @@ pub struct PersonalBaseline {
     /// Listening position, milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<Agreed<u64>>,
+    /// The cut of the copy [`Self::position`] was agreed on, and a refused
+    /// position was measured on; `None` when it was unknown. A copy acquired again with another cut moves the agreed
+    /// position with the patron's, so the new copy alone is no change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position_cut: Option<CopyTimelineCut>,
     /// Finished (`Some(true)`) or not (`None`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished: Option<Agreed<bool>>,
@@ -657,7 +736,9 @@ impl PersonalBaseline {
     ///   ([`TitlePlan::off_shelf`]).
     pub fn refuse(&mut self, sent: &Self, fields: &PersonalFields, off_shelf: bool) {
         if fields.position {
+            // The plan put the agreed position on the same copy's timeline.
             self.refused.position.clone_from(&sent.position);
+            self.position_cut = sent.position_cut;
         }
         if fields.finished {
             self.refused.finished.clone_from(&sent.finished);
@@ -689,6 +770,7 @@ impl PersonalBaseline {
     pub fn accept(&mut self, sent: &Self, fields: &PersonalFields) {
         if fields.position {
             self.position.clone_from(&sent.position);
+            self.position_cut = sent.position_cut;
             self.refused.position = None;
         }
         if fields.finished {
@@ -784,9 +866,10 @@ pub struct LocalPersonal {
     /// store reports none of its own. `None` when it is not known, or when
     /// [`Self::runtime_ms`] was itself taken from it and so proves nothing.
     pub store_runtime_ms: Option<u64>,
-    /// How much of the store's timeline the copy leaves out; positions are
-    /// shifted by it between the two timelines.
-    pub cut: CopyTimelineCut,
+    /// How much of the store's timeline the copy the position was measured
+    /// on leaves out; positions are shifted by it between the two
+    /// timelines. `None` when unknown, which shifts nothing.
+    pub cut: Option<CopyTimelineCut>,
 }
 
 /// The changes a merge writes to Bookclerk for one title.
@@ -1036,18 +1119,28 @@ pub fn plan_work_titles(titles: &[TitleSides<'_>], now_ms: u64) -> Vec<TitlePlan
         )
     };
     let mut plans: Vec<TitlePlan> = titles.iter().map(plan).collect();
-    if titles.len() < 2 {
-        return plans;
+    // Merging puts the winning finish on the first plan, whichever product
+    // it came from.
+    let finished_by = newest_move(&plans).unwrap_or(0);
+    if titles.len() >= 2 {
+        merge_work_pulls(titles, &mut plans, now_ms);
     }
-    let mut won = newest_work_pull(plans.iter().map(|p| &p.pull));
+    shelve_store_listening(titles, &mut plans, finished_by, now_ms);
+    plans
+}
+
+/// Settles the work-level fields the products of one work pull apart on
+/// their newest value ([`plan_work_titles`]).
+fn merge_work_pulls(titles: &[TitleSides<'_>], plans: &mut [TitlePlan], now_ms: u64) {
+    let mut won = newest_work_pull(plans);
     if won.is_empty() {
-        return plans;
+        return;
     }
     let kept = keep_newer_agreeing(titles, &mut won, now_ms);
     // Bookclerk now holds the winning values: merge every product against
     // them. What a product reported counts as agreed for those fields, so
     // the winner is settled and every other one is sent the winner.
-    for (title, plan) in titles.iter().zip(&mut plans) {
+    for (title, plan) in titles.iter().zip(plans.iter_mut()) {
         let base = title.baseline.cloned().unwrap_or_default();
         let theirs = StoreSide::of(title.remote, &base, title.terms, now_ms);
         let settled = settle_pulled(&base, &theirs, &won);
@@ -1094,27 +1187,158 @@ pub fn plan_work_titles(titles: &[TitleSides<'_>], now_ms: u64) -> Vec<TitlePlan
             ..won
         };
     }
-    plans
+}
+
+/// How recent a store's first place, or first finished mark, in a title
+/// synced before must be to count as listening since the last sync: thirty
+/// days, in milliseconds. An older one was held back until now, such as by a
+/// copy whose length did not match.
+const FIRST_PLACE_RECENT_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+
+/// Moves the work through the patron's shelves for listening done in the
+/// store's own app, as listening here does: a position that moved there
+/// puts it on *reading* with the day they started, and a finish there dates
+/// the day they finished.
+///
+/// Only a change since the last sync counts. The first sync of an account
+/// brings in every place the patron ever stopped at, and those say nothing
+/// about what they are reading now; a title's first place or finished mark
+/// after that counts when it is recent ([`FIRST_PLACE_RECENT_MS`]): a store
+/// may say nothing of a title until it is finished. Listening older than the
+/// patron's own last change of the shelf, or of the days, does not undo it.
+/// A store that keeps shelves or days of its own has said so itself. As with
+/// listening here, a finished work or one on *read* stays there, and a day
+/// already there is kept.
+///
+/// `finished_by` is the index of the product whose finished mark the first
+/// plan pulls: whether that mark is new is judged by what was agreed with
+/// that product, not with another one of the work's.
+fn shelve_store_listening(
+    titles: &[TitleSides<'_>],
+    plans: &mut [TitlePlan],
+    finished_by: usize,
+    now_ms: u64,
+) {
+    let Some(title) = titles.first() else {
+        return;
+    };
+    let (local, reads) = (title.local, &title.terms.reads);
+    let day = |ms: u64| {
+        let ms = if ms == 0 { now_ms } else { ms };
+        i64::try_from(ms)
+            .ok()
+            .and_then(chrono::DateTime::from_timestamp_millis)
+            .map(local_day)
+    };
+    let recent = |at: u64| at > 0 && now_ms.saturating_sub(at) <= FIRST_PLACE_RECENT_MS;
+    // The newest place that moved on, among the work's products.
+    let moved = titles
+        .iter()
+        .zip(plans.iter())
+        .filter(|(title, plan)| {
+            let at = plan.pull.changed_at.position;
+            title
+                .baseline
+                .is_some_and(|base| base.position.is_some() || recent(at))
+                && plan.pull.position.is_some_and(|ms| ms >= READING_AFTER_MS)
+        })
+        .map(|(_, plan)| plan.pull.changed_at.position)
+        .max();
+    let finished_at = plans
+        .first()
+        .map_or(0, |plan| plan.pull.changed_at.finished);
+    let finished_since = titles
+        .get(finished_by)
+        .and_then(|title| title.baseline)
+        .is_some_and(|base| base.finished.is_some() || recent(finished_at));
+    let sends_shelf = plans.iter().any(|plan| {
+        plan.push
+            .as_ref()
+            .is_some_and(|push| push.fields.finished || push.fields.reading_status)
+    });
+    let Some(first) = plans.first_mut() else {
+        return;
+    };
+    let pull = &mut first.pull;
+    let days = local.dates.value.clone().unwrap_or_default();
+    match pull.finished {
+        Some(true) => {
+            if finished_since
+                && !reads.reading_status
+                && !reads.reading_dates
+                && pull.dates.is_none()
+                && days.finished_on.is_none()
+                && local.dates.changed_at_ms <= pull.changed_at.finished
+            {
+                pull.changed_at.dates = pull.changed_at.finished;
+                pull.dates = Some(Some(ReadingDates {
+                    finished_on: day(pull.changed_at.finished),
+                    ..days
+                }));
+            }
+        }
+        Some(false) => {}
+        None => {
+            let Some(at) = moved else {
+                return;
+            };
+            let unread = local.finished.value.is_none()
+                && local.status.changed_at_ms <= at
+                && match local.status.value {
+                    None | Some(ReadingShelf::WantToRead | ReadingShelf::DidNotFinish) => true,
+                    Some(ReadingShelf::Reading | ReadingShelf::Read) => false,
+                };
+            if !unread || sends_shelf || reads.reading_status || pull.status.is_some() {
+                return;
+            }
+            pull.status = Some(Some(ReadingShelf::Reading));
+            pull.changed_at.status = at;
+            if !reads.reading_dates
+                && pull.dates.is_none()
+                && days.started_on.is_none()
+                && local.dates.changed_at_ms <= at
+            {
+                pull.changed_at.dates = at;
+                pull.dates = Some(Some(ReadingDates {
+                    started_on: day(at),
+                    ..days
+                }));
+            }
+        }
+    }
+}
+
+/// The index of the plan whose pull moves the work's finished flag or shelf
+/// last, the first one on a tie; `None` when no plan moves them.
+fn newest_move(plans: &[TitlePlan]) -> Option<usize> {
+    let mut won: Option<(usize, u64)> = None;
+    for (index, plan) in plans.iter().enumerate() {
+        let pull = &plan.pull;
+        let at = pull.changed_at.finished.max(pull.changed_at.status);
+        if (pull.finished.is_some() || pull.status.is_some())
+            && won.is_none_or(|(_, newest)| at > newest)
+        {
+            won = Some((index, at));
+        }
+    }
+    won.map(|(index, _)| index)
 }
 
 /// The newest work-level value of each field among several products'
 /// pulls, the first one on a tie; the position is left out.
-fn newest_work_pull<'a>(pulls: impl Iterator<Item = &'a PersonalPull>) -> PersonalPull {
+fn newest_work_pull(plans: &[TitlePlan]) -> PersonalPull {
     let mut won = PersonalPull::default();
-    for pull in pulls {
+    // The finished flag and the shelf move together.
+    if let Some(plan) = newest_move(plans).and_then(|index| plans.get(index)) {
+        let pull = &plan.pull;
+        won.finished = pull.finished;
+        won.status = pull.status;
+        won.changed_at.finished = pull.changed_at.finished;
+        won.changed_at.status = pull.changed_at.status;
+    }
+    for plan in plans {
+        let pull = &plan.pull;
         let at = &pull.changed_at;
-        // The finished flag and the shelf move together.
-        let moves = pull.finished.is_some() || pull.status.is_some();
-        let held = won.finished.is_some() || won.status.is_some();
-        if moves
-            && (!held
-                || at.finished.max(at.status) > won.changed_at.finished.max(won.changed_at.status))
-        {
-            won.finished = pull.finished;
-            won.status = pull.status;
-            won.changed_at.finished = at.finished;
-            won.changed_at.status = at.status;
-        }
         if pull.ratings.is_some() && (won.ratings.is_none() || at.ratings > won.changed_at.ratings)
         {
             won.ratings.clone_from(&pull.ratings);
@@ -1460,7 +1684,37 @@ pub fn plan_title_on(
     // The store's position and runtime include what the copy cut, so the
     // runtimes compare with the cut added back and the position merges on
     // the copy's timeline (one inside the cut intro is the start).
-    let cut = local.cut;
+    let cut = local.cut.unwrap_or_default();
+    // The agreed and the refused position were measured on the copy of that
+    // time: moved to this copy's timeline as the patron's own position was,
+    // so acquiring the edition again with another cut changes neither side
+    // and ends no refusal.
+    let on_this_copy = |kept: &Agreed<u64>| {
+        let moved = match (base.position_cut, local.cut) {
+            (Some(from), Some(to)) if from != to => kept.value.map(|ms| {
+                let moved = from.rebase(ms, to);
+                // The patron's own position stopped at the new copy's end
+                // when the old one was in an outro it cuts: it is then
+                // short of the plain move by no more than the outro cut on
+                // top. Any other place near the end is a seek.
+                let outro_cut = to.tail_ms.saturating_sub(from.tail_ms);
+                match (local.position.value, local.runtime_ms) {
+                    (Some(at), Some(runtime))
+                        if at < moved && moved - at <= outro_cut && at_end(at, runtime) =>
+                    {
+                        at
+                    }
+                    _ => moved,
+                }
+            }),
+            _ => kept.value,
+        };
+        Agreed {
+            value: moved.filter(|ms| *ms > 0),
+        }
+    };
+    let agreed_position = base.position.as_ref().map(on_this_copy);
+    let refused_position = refused.position.as_ref().map(on_this_copy);
     let store_runtime = remote.and_then(|r| r.runtime_ms);
     let remote_position = remote.filter(|_| reads.position).and_then(|r| {
         let position = r.position_ms.unwrap_or(0);
@@ -1480,8 +1734,11 @@ pub fn plan_title_on(
     // Bookclerk's position goes out when the copy runs as long as the store
     // says the product does, but nothing is pulled. A title the store left
     // out may have a position nobody saw, and one it agreed a position for
-    // was started over there, which some stores show like never played.
+    // was started over there, which some stores show like never played. Nor
+    // does a position on a copy whose cut is unknown go out first: where it
+    // lies on the store's timeline is a guess.
     let unplayed_there = reads.position
+        && local.cut.is_some()
         && base.position.as_ref().is_none_or(|a| a.value.is_none())
         && remote.is_some_and(|r| {
             r.position_ms.unwrap_or(0) == 0 && r.position_changed_at_unix_ms.unwrap_or(0) == 0
@@ -1497,8 +1754,8 @@ pub fn plan_title_on(
         merge_refused(
             &local.position,
             remote_position.as_ref(),
-            base.position.as_ref(),
-            refused.position.as_ref(),
+            agreed_position.as_ref(),
+            refused_position.as_ref(),
         )
     } else {
         // Not merged this run, so a refusal still stands.
@@ -1506,21 +1763,26 @@ pub fn plan_title_on(
         Merge::Nothing
     };
     match merged {
-        Merge::Agreed(v) => plan.baseline.position = Some(Agreed { value: v }),
+        Merge::Agreed(v) => {
+            plan.baseline.position = Some(Agreed { value: v });
+            plan.baseline.position_cut = local.cut;
+        }
         Merge::Pull(v) => {
             // `None` is the start: the store restarted the book.
             plan.pull.position = Some(v.unwrap_or(0));
             plan.pull.changed_at.position = remote_position.as_ref().map_or(0, |r| r.changed_at_ms);
             plan.baseline.position = Some(Agreed { value: v });
+            plan.baseline.position_cut = local.cut;
         }
         // The patron going back to the start (Start over, or a seek to
         // zero) after the last sync sends a zero with its change time,
         // which the store reads as a restart. With no change time there is
         // no progress row here at all, and nothing to send.
         Merge::Push(v) if writes.position && (v.is_some() || local.position.changed_at_ms > 0) => {
-            plan.baseline.position = reported(remote_position.as_ref(), base.position.as_ref());
+            plan.baseline.position = reported(remote_position.as_ref(), agreed_position.as_ref());
+            plan.baseline.position_cut = local.cut;
             let value = Some(Agreed { value: v });
-            if refused.position == value {
+            if refused_position == value {
                 plan.baseline.refused.position = value;
             } else {
                 fields.position = true;
@@ -1818,6 +2080,11 @@ pub fn plan_title_on(
         plan.push = Some(PersonalStateChange { fields, entry });
     }
     plan.pushed = PersonalBaseline {
+        position_cut: if sent.position.is_some() {
+            local.cut
+        } else {
+            plan.baseline.position_cut
+        },
         position: sent.position.or_else(|| plan.baseline.position.clone()),
         finished: sent.finished.or_else(|| plan.baseline.finished.clone()),
         ratings: sent.ratings.or_else(|| plan.baseline.ratings.clone()),
@@ -1996,7 +2263,7 @@ mod tests {
             post_review: false,
             runtime_ms: Some(36_000_000),
             store_runtime_ms: None,
-            cut: CopyTimelineCut::default(),
+            cut: None,
         }
     }
 
@@ -2072,7 +2339,7 @@ mod tests {
             tail_ms: 3_000,
         };
         let mut mine = local();
-        mine.cut = cut;
+        mine.cut = Some(cut);
         // The store times the whole recording: the copy plus both cuts.
         let mut remote = store("B01");
         remote.position_ms = Some(602_000);
@@ -2128,7 +2395,7 @@ mod tests {
 
         // A copy that cut nothing moves no position, even past the end of
         // a runtime that is only a minute-resolution estimate.
-        mine.cut = CopyTimelineCut::default();
+        mine.cut = Some(CopyTimelineCut::default());
         mine.position = seen(None, 0);
         let plan = plan_title("B01", &mine, Some(&remote), None, ALL, ALL, 1_000);
         assert_eq!(plan.pull.position, Some(602_000));
@@ -2165,6 +2432,180 @@ mod tests {
         let none = CopyTimelineCut::default();
         assert_eq!(none.to_copy(20_000, Some(15_000)), 20_000);
         assert_eq!(none.to_store(20_000, Some(15_000)), 20_000);
+    }
+
+    /// A copy acquired again with another cut moves the patron's position
+    /// and the agreed one alike, so nothing is pulled or pushed for it.
+    #[test]
+    fn a_copy_with_another_cut_is_no_change() {
+        let trimmed = CopyTimelineCut {
+            lead_in_ms: 2_000,
+            tail_ms: 3_000,
+        };
+        let whole = CopyTimelineCut::default();
+        let base = PersonalBaseline {
+            position: Some(Agreed {
+                value: Some(600_000),
+            }),
+            position_cut: Some(trimmed),
+            ..PersonalBaseline::default()
+        };
+        let mut mine = local();
+        mine.position = seen(Some(trimmed.rebase(600_000, whole)), 40);
+        mine.cut = Some(whole);
+        mine.runtime_ms = Some(36_005_000);
+        let mut remote = store("B01");
+        remote.position_ms = Some(602_000);
+        remote.position_changed_at_unix_ms = Some(50);
+        remote.runtime_ms = Some(36_005_000);
+        let plan = plan_title("B01", &mine, Some(&remote), Some(&base), ALL, ALL, 1_000);
+        assert_eq!(plan.pull.position, None);
+        assert!(plan.push.is_none());
+        assert_eq!(plan.baseline.position_cut, Some(whole));
+
+        // The store moved on meanwhile: only its change counts.
+        remote.position_ms = Some(700_000);
+        remote.position_changed_at_unix_ms = None;
+        let plan = plan_title("B01", &mine, Some(&remote), Some(&base), ALL, ALL, 1_000);
+        assert_eq!(plan.pull.position, Some(700_000));
+        assert!(plan.push.is_none());
+    }
+
+    /// A refused position moves with the copy too: acquiring the edition
+    /// again with another cut neither sends it again nor pulls the store's
+    /// old one, and a later change on the store still wins.
+    #[test]
+    fn a_refused_position_follows_the_copys_cut() {
+        let trimmed = CopyTimelineCut {
+            lead_in_ms: 2_000,
+            tail_ms: 3_000,
+        };
+        let whole = CopyTimelineCut::default();
+        let mut mine = local();
+        mine.position = seen(Some(900_000), 500);
+        mine.cut = Some(trimmed);
+        let mut remote = store("B01");
+        remote.position_ms = Some(602_000);
+        remote.runtime_ms = Some(36_005_000);
+        let base = PersonalBaseline {
+            position: Some(Agreed {
+                value: Some(600_000),
+            }),
+            position_cut: Some(trimmed),
+            ..PersonalBaseline::default()
+        };
+        let plan = plan_title("B01", &mine, Some(&remote), Some(&base), ALL, ALL, 1_000);
+        let push = plan.push.expect("the patron's change");
+        assert_eq!(push.entry.position_ms, Some(902_000));
+        let mut held = plan.baseline;
+        held.refuse(&plan.pushed, &push.fields, plan.off_shelf);
+        assert_eq!(held.position_cut, Some(trimmed));
+
+        mine.position = seen(Some(trimmed.rebase(900_000, whole)), 500);
+        mine.cut = Some(whole);
+        mine.runtime_ms = Some(36_005_000);
+        let plan = plan_title("B01", &mine, Some(&remote), Some(&held), ALL, ALL, 1_000);
+        assert!(plan.push.is_none() && plan.pull.is_empty(), "{plan:?}");
+        assert_eq!(plan.baseline.position_cut, Some(whole));
+        let on_whole = |ms| Some(Agreed { value: Some(ms) });
+        assert_eq!(plan.baseline.position, on_whole(602_000));
+        assert_eq!(plan.baseline.refused.position, on_whole(902_000));
+
+        // A title the store left out keeps both where they were measured.
+        let absent = plan_title("B01", &mine, None, Some(&held), ALL, ALL, 1_000);
+        assert_eq!(absent.baseline, held);
+
+        remote.position_ms = Some(700_000);
+        let plan = plan_title("B01", &mine, Some(&remote), Some(&held), ALL, ALL, 1_000);
+        assert_eq!(plan.pull.position, Some(700_000));
+    }
+
+    /// A position in an outro the new copy cuts stopped at that copy's
+    /// end. So did the agreed one, and the store is not sent back there.
+    #[test]
+    fn a_position_in_a_newly_cut_outro_is_no_change() {
+        let whole = CopyTimelineCut::default();
+        let trimmed = CopyTimelineCut {
+            lead_in_ms: 2_000,
+            tail_ms: 5_000,
+        };
+        let base = PersonalBaseline {
+            position: Some(Agreed {
+                value: Some(3_599_000),
+            }),
+            position_cut: Some(whole),
+            ..PersonalBaseline::default()
+        };
+        let mut mine = local();
+        let at = whole.rebase_within(3_599_000, Some(3_600_000), trimmed);
+        assert_eq!(at, 3_593_000);
+        mine.position = seen(Some(at), 40);
+        mine.cut = Some(trimmed);
+        mine.runtime_ms = Some(3_593_000);
+        let mut remote = store("B01");
+        remote.position_ms = Some(3_599_000);
+        remote.position_changed_at_unix_ms = Some(30);
+        remote.runtime_ms = Some(3_600_120);
+        let plan = plan_title("B01", &mine, Some(&remote), Some(&base), ALL, ALL, 1_000);
+        assert!(plan.push.is_none(), "{plan:?}");
+
+        // Going back from there is the patron's own change.
+        mine.position = seen(Some(600_000), 50);
+        let plan = plan_title("B01", &mine, Some(&remote), Some(&base), ALL, ALL, 1_000);
+        assert_eq!(plan.push.unwrap().entry.position_ms, Some(602_000));
+    }
+
+    /// A seek near the end of a copy that cuts no more of the outro is the
+    /// patron's own change, not the end its position stopped at.
+    #[test]
+    fn a_seek_near_the_end_of_a_recut_copy_is_sent() {
+        let trimmed = CopyTimelineCut {
+            lead_in_ms: 2_000,
+            tail_ms: 3_000,
+        };
+        let base = PersonalBaseline {
+            position: Some(Agreed {
+                value: Some(3_580_000),
+            }),
+            position_cut: Some(trimmed),
+            ..PersonalBaseline::default()
+        };
+        let mut mine = local();
+        mine.position = seen(Some(3_575_000), 50);
+        mine.cut = Some(CopyTimelineCut::default());
+        mine.runtime_ms = Some(3_600_000);
+        let mut remote = store("B01");
+        remote.position_ms = Some(3_582_000);
+        remote.position_changed_at_unix_ms = Some(30);
+        remote.runtime_ms = Some(3_600_000);
+        let plan = plan_title("B01", &mine, Some(&remote), Some(&base), ALL, ALL, 1_000);
+        assert_eq!(plan.pull.position, None, "{plan:?}");
+        assert_eq!(plan.push.unwrap().entry.position_ms, Some(3_575_000));
+    }
+
+    /// Moving a position between cuts keeps the place in the recording and
+    /// never leaves the copy; the start stays the start.
+    #[test]
+    fn a_position_moves_between_cuts() {
+        let trimmed = CopyTimelineCut {
+            lead_in_ms: 2_000,
+            tail_ms: 3_000,
+        };
+        let whole = CopyTimelineCut::default();
+        assert_eq!(trimmed.rebase(10_000, whole), 12_000);
+        assert_eq!(whole.rebase(12_000, trimmed), 10_000);
+        assert_eq!(whole.rebase(1_500, trimmed), 0);
+        assert_eq!(trimmed.rebase(0, whole), 0);
+        assert_eq!(CopyTimelineCut::from_stored(None, Some(3)), None);
+        assert_eq!(
+            CopyTimelineCut::from_stored(Some(2_000), Some(3_000)),
+            Some(trimmed)
+        );
+        assert_eq!(
+            CopyTimelineCut::to_stored(Some(trimmed)),
+            (Some(2_000), Some(3_000))
+        );
+        assert_eq!(CopyTimelineCut::to_stored(None), (None, None));
     }
 
     /// A position from another recording never crosses.
@@ -2287,6 +2728,8 @@ mod tests {
         let unplayed = store("B01");
         assert_eq!(sent(&mine, Some(&unplayed)), None, "no runtime to check");
         mine.store_runtime_ms = Some(36_000_000);
+        assert_eq!(sent(&mine, Some(&unplayed)), None, "an unknown cut");
+        mine.cut = Some(CopyTimelineCut::default());
         let out = Some((true, Some(36_000_000)));
         assert_eq!(sent(&mine, Some(&unplayed)), out);
         assert_eq!(sent(&mine, None), None, "the store left the title out");
@@ -2314,10 +2757,10 @@ mod tests {
         mine.store_runtime_ms = Some(180_000);
         assert_eq!(sent(&mine, Some(&unplayed)), None);
         // The end of a trimmed copy is the store's end, cut outro and all.
-        mine.cut = CopyTimelineCut {
+        mine.cut = Some(CopyTimelineCut {
             lead_in_ms: 2_000,
             tail_ms: 3_000,
-        };
+        });
         mine.position = seen(mine.runtime_ms, 500);
         mine.store_runtime_ms = Some(300_000);
         let end = plan_title("B01", &mine, Some(&unplayed), None, ALL, ALL, 1_000);
@@ -2325,6 +2768,7 @@ mod tests {
         // At the start here too: nothing to tell.
         let mut idle = local();
         idle.store_runtime_ms = Some(36_000_000);
+        idle.cut = mine.cut;
         assert_eq!(sent(&idle, Some(&unplayed)), None);
     }
 
@@ -2385,6 +2829,172 @@ mod tests {
             }),
             "until the store takes the push, its own value is the agreed one"
         );
+    }
+
+    /// Listening and finishing in the store's own app move the work through
+    /// the shelves, but only when they happened since the last sync.
+    #[test]
+    fn listening_in_the_stores_app_moves_the_shelf() {
+        /// One day, in milliseconds.
+        const DAY: u64 = 24 * 60 * 60 * 1000;
+        /// When the sync runs, in epoch milliseconds.
+        const NOW: u64 = 1_790_000_000_000;
+        let mut terms = StoreTerms {
+            reads: PersonalFields {
+                reading_status: false,
+                reading_dates: false,
+                ..ALL
+            },
+            writes: PersonalFields {
+                reading_status: false,
+                reading_dates: false,
+                ..ALL
+            },
+            scale: RatingScale {
+                kind: RatingScaleKind::WholeStars,
+                steps: 0,
+                dimensions: true,
+            },
+        };
+        let day = |ms: u64| {
+            Some(local_day(
+                chrono::DateTime::from_timestamp_millis(i64::try_from(ms).unwrap()).unwrap(),
+            ))
+        };
+        let mut mine = local();
+        mine.position = seen(None, 0);
+        let moved_at = |at: u64| {
+            let mut remote = store("A");
+            remote.position_ms = Some(600_000);
+            remote.position_changed_at_unix_ms = Some(at);
+            remote.runtime_ms = Some(36_000_000);
+            remote.finished = FinishedState::Unfinished;
+            remote
+        };
+        let synced = PersonalBaseline {
+            finished: Some(Agreed { value: None }),
+            ..PersonalBaseline::default()
+        };
+        let pull = |mine: &LocalPersonal,
+                    remote: &PersonalStateEntry,
+                    base: Option<&PersonalBaseline>,
+                    terms: &StoreTerms| {
+            plan_work_titles(
+                &[TitleSides {
+                    product_id: "A",
+                    local: mine,
+                    remote: Some(remote),
+                    baseline: base,
+                    terms,
+                }],
+                NOW,
+            )
+            .remove(0)
+            .pull
+        };
+
+        // Started there since the last sync.
+        let started = pull(&mine, &moved_at(NOW - DAY), Some(&synced), &terms);
+        assert_eq!(started.position, Some(600_000));
+        assert_eq!(started.status, Some(Some(ReadingShelf::Reading)));
+        assert_eq!(started.changed_at.status, NOW - DAY);
+        assert_eq!(started.changed_at.dates, NOW - DAY);
+        let dates = started.dates.expect("dated").expect("a day");
+        assert_eq!(dates.started_on, day(NOW - DAY));
+        assert_eq!(dates.finished_on, None);
+
+        // The first sync, and an old place held back until now, move none.
+        assert_eq!(pull(&mine, &moved_at(NOW - DAY), None, &terms).status, None);
+        let held_back = pull(&mine, &moved_at(NOW - 60 * DAY), Some(&synced), &terms);
+        assert_eq!((held_back.position, held_back.status), (Some(600_000), None));
+
+        // A shelf that says more stays; a typed day is kept.
+        for (shelf, moves) in [
+            (ReadingShelf::WantToRead, true),
+            (ReadingShelf::DidNotFinish, true),
+            (ReadingShelf::Reading, false),
+            (ReadingShelf::Read, false),
+        ] {
+            let mut shelved = mine.clone();
+            shelved.status = seen(Some(shelf), 5);
+            shelved.dates = seen(
+                Some(ReadingDates {
+                    started_on: Some("2026-01-02".into()),
+                    finished_on: None,
+                }),
+                5,
+            );
+            let got = pull(&shelved, &moved_at(NOW - DAY), Some(&synced), &terms);
+            assert_eq!(got.status.is_some(), moves, "{shelf:?}");
+            assert_eq!(got.dates, None, "{shelf:?}");
+        }
+
+        // A shelf the patron picked after that listening stays.
+        let mut picked = mine.clone();
+        picked.status = seen(Some(ReadingShelf::DidNotFinish), NOW - DAY + 1);
+        assert_eq!(
+            pull(&picked, &moved_at(NOW - DAY), Some(&synced), &terms).status,
+            None
+        );
+
+        // Finished there since the last sync: read, and dated. The first
+        // sync's finishes have no day.
+        let mut done = moved_at(NOW - DAY);
+        done.finished = FinishedState::Finished;
+        done.finished_changed_at_unix_ms = Some(NOW - DAY);
+        let finished = pull(&mine, &done, Some(&synced), &terms);
+        assert_eq!(finished.status, Some(Some(ReadingShelf::Read)));
+        assert_eq!(
+            finished.dates.expect("dated").expect("a day").finished_on,
+            day(NOW - DAY)
+        );
+        let first = pull(&mine, &done, None, &terms);
+        assert_eq!(first.status, Some(Some(ReadingShelf::Read)));
+        assert_eq!(first.dates, None);
+        // A store that says nothing of a title until it is finished: a
+        // recent mark is dated, an old one held back until now is not.
+        let silent = PersonalBaseline::default();
+        let marked = pull(&mine, &done, Some(&silent), &terms);
+        assert_eq!(
+            marked.dates.expect("dated").expect("a day").finished_on,
+            day(NOW - DAY)
+        );
+        done.finished_changed_at_unix_ms = Some(NOW - 60 * DAY);
+        assert_eq!(pull(&mine, &done, Some(&silent), &terms).dates, None);
+
+        // Another product of the work, synced before, says nothing about a
+        // finish from one that never was.
+        let mut other = store("B");
+        other.finished = FinishedState::Finished;
+        other.finished_changed_at_unix_ms = done.finished_changed_at_unix_ms;
+        let idle = moved_at(NOW - DAY);
+        let both = |theirs: Option<&PersonalBaseline>| {
+            let sides = [(&idle, Some(&synced)), (&other, theirs)].map(|(remote, baseline)| {
+                TitleSides {
+                    product_id: &remote.product_id,
+                    local: &mine,
+                    remote: Some(remote),
+                    baseline,
+                    terms: &terms,
+                }
+            });
+            plan_work_titles(&sides, NOW).remove(0).pull
+        };
+        let first = both(None);
+        assert_eq!((first.finished, first.dates), (Some(true), None));
+        let since = both(Some(&synced));
+        assert_eq!(
+            since.dates.expect("dated").expect("a day").finished_on,
+            day(NOW - 60 * DAY)
+        );
+
+        // A store that keeps shelves says so itself, and gets no days made
+        // up for it.
+        terms.reads.reading_status = true;
+        let own = pull(&mine, &moved_at(NOW - DAY), Some(&synced), &terms);
+        assert_eq!(own.status, None);
+        let own = pull(&mine, &done, Some(&synced), &terms);
+        assert_eq!((own.finished, own.dates), (Some(true), None));
     }
 
     /// A product that already holds Bookclerk's value wins with it over

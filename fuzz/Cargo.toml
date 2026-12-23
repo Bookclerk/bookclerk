@@ -16,7 +16,7 @@ libfuzzer-sys = "0.4"
 regex = "1"
 # egress_bridge runs the workerd egress gate (egress.js) in an embedded
 # JavaScript engine, against the Rust EgressPolicy.
-rquickjs = "0.14"
+rquickjs = "0.15"
 httparse = "1"
 # The genre_labels oracle restates how stored genre text decodes entities.
 html-escape = "0.3"
@@ -69,8 +69,11 @@ bookclerk-control-plane = { path = "../crates/bookclerk-control-plane" }
 bookclerk-player-api = { path = "../crates/bookclerk-player-api" }
 bookclerk-plugin-database-sqlite = { path = "../crates/bookclerk-plugins/platform/database-sqlite", features = ["host-helpers"] }
 bookclerk-storefront = { path = "../crates/bookclerk-storefront" }
-# window_policy drives the desktop window's custom-scheme policy.
+# window_policy drives the desktop window's custom-scheme policy, and
+# media_controls its media controls'.
 bookclerk-window-policy = { path = "../crates/bookclerk-window-policy" }
+# tray_menu drives the Linux tray's answers to menu requests from D-Bus.
+bookclerk-tray = { path = "../crates/bookclerk-tray" }
 # title_meta_fill checks title-meta queries and the store lookups they plan.
 bookclerk-discover = { path = "../crates/bookclerk-discover" }
 http = "1"
@@ -928,6 +931,20 @@ bench = false
 [[bin]]
 name = "plan_authz"
 path = "fuzz_targets/plan_authz.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "media_controls"
+path = "fuzz_targets/media_controls.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tray_menu"
+path = "fuzz_targets/tray_menu.rs"
 test = false
 doc = false
 bench = false

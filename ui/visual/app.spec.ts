@@ -15,7 +15,14 @@
  * `app--<page>--<theme>.png`, beside the stories' baselines.
  */
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Page, type Route, type WebSocketRoute } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type Route,
+  type WebSocketRoute,
+} from "@playwright/test";
 import { NOW_MS, SAMPLE_TRACE, answer, type Scenario, type Viewer } from "./app/fixtures.ts";
 import { saveRecording, startRecording } from "./coverage.ts";
 import { documented, mismatches } from "./app/openapi.ts";
@@ -58,6 +65,26 @@ function settingsTab(name: string): (page: Page) => Promise<void> {
     await tab.click();
     await expect(tab).toHaveAttribute("aria-selected", "true");
   };
+}
+
+/**
+ * The button of the account menu, which only a signed-in page has.
+ *
+ * @param page - The browser page.
+ * @returns The button.
+ */
+function accountMenu(page: Page): Locator {
+  return page.getByRole("button", { name: /^Account menu/ });
+}
+
+/**
+ * Opens the account menu.
+ *
+ * @param page - The browser page.
+ */
+async function openAccountMenu(page: Page): Promise<void> {
+  await accountMenu(page).click();
+  await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
 }
 
 /** How long the API must go without a request before a page counts as settled. */
@@ -268,15 +295,13 @@ const PAGES: AppPage[] = [
     viewer: "owner",
     path: "/library",
     prepare: async (page) => {
-      const direct = page.getByRole("button", { name: "Add a branch" });
-      if (await direct.isVisible()) await direct.click();
-      else {
-        await page.getByRole("button", { name: "Open menu" }).click();
-        await page.getByRole("button", { name: "Add a branch" }).click();
-      }
+      await openAccountMenu(page);
+      await page.getByRole("button", { name: "Add a branch" }).click();
       await expect(page.getByRole("dialog")).toBeVisible();
     },
   },
+  { name: "account-menu", viewer: "owner", path: "/wishlist", prepare: openAccountMenu },
+  { name: "account-menu-operator", viewer: "operator", path: "/library", prepare: openAccountMenu },
   { name: "library-other-libraries", viewer: "owner", path: "/library", scenario: "window" },
   {
     name: "discover-search",
@@ -870,20 +895,23 @@ for (const place of ["other", "yours", "host:ana.example.net"]) {
  */
 async function hitSentinelBeforeRender(page: Page): Promise<void> {
   await page.addInitScript(() => {
-    const live = new Map<IntersectionObserver, IntersectionObserverCallback>();
+    const live = new Map<Element, () => void>();
     window.IntersectionObserver = class extends IntersectionObserver {
-      private readonly sentinel: IntersectionObserverCallback | null;
+      private readonly report: IntersectionObserverCallback;
       constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
         super(callback, options);
-        this.sentinel = options?.rootMargin === "200px" ? callback : null;
+        this.report = callback;
       }
       override observe(target: Element) {
-        if (this.sentinel) live.set(this, this.sentinel);
+        if (target.hasAttribute("data-load-more")) {
+          const hit = [{ target, isIntersecting: true } as unknown as IntersectionObserverEntry];
+          live.set(target, () => this.report(hit, this));
+        }
         super.observe(target);
       }
-      override disconnect() {
-        live.delete(this);
-        super.disconnect();
+      override unobserve(target: Element) {
+        live.delete(target);
+        super.unobserve(target);
       }
     };
     const original = window.fetch.bind(window);
@@ -904,9 +932,8 @@ async function hitSentinelBeforeRender(page: Page): Promise<void> {
         // render is a later task than this one.
         const { port1, port2 } = new MessageChannel();
         port1.onmessage = () => {
-          const hit = [{ isIntersecting: true } as IntersectionObserverEntry];
-          for (const [observer, callback] of [...live]) {
-            callback(hit, observer);
+          for (const report of [...live.values()]) {
+            report();
             document.body.dataset.earlyHits = "true";
           }
         };
@@ -1051,12 +1078,15 @@ async function holdInitialSentinel(page: Page) {
     window.IntersectionObserver = class extends IntersectionObserver {
       constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
         super((entries, observer) => {
-          const sentinel = options?.rootMargin === "200px";
-          if (sentinel && !document.body?.dataset.checkSentinel) return;
-          callback(entries, observer);
+          // The rows' covers share the sentinel's observer; they pass through.
+          const isSentinel = (entry: IntersectionObserverEntry) =>
+            entry.target.hasAttribute("data-load-more");
+          const held = !document.body?.dataset.checkSentinel;
+          callback(held ? entries.filter((entry) => !isSentinel(entry)) : entries, observer);
+          const sentinel = !held && entries.some(isSentinel);
           // Count each intersecting notification the app handled, so a test
           // can tell the busy-loader path actually ran.
-          if (sentinel && entries.some((entry) => entry.isIntersecting)) {
+          if (sentinel && entries.some((entry) => isSentinel(entry) && entry.isIntersecting)) {
             document.body.dataset.sentinelHits = String(
               Number(document.body.dataset.sentinelHits ?? 0) + 1,
             );
@@ -1160,6 +1190,62 @@ test("a failed revision reset retries page one without restoring its invalidated
   await expect(page.getByText("Recovered page", { exact: true })).toBeVisible();
   await expect(retry).toHaveCount(0);
   expect(calls).toEqual(["first", "old", "first", "first"]);
+});
+
+test("Library covers load within a screen of the viewport and drop ones scrolled past", async ({
+  page,
+}) => {
+  await serveSamples(page, "owner");
+  const rows = localPageRows(300).map((row, i) => ({ ...row, cover_path: `/api/covers/row-${i}` }));
+  await page.route(/\/api\/library\/works\?/, (route) =>
+    route.fulfill({ json: { works: rows, revision: "r1" } }),
+  );
+  // Covers never answer, so each stays loading until the page drops it.
+  const asked = new Set<number>();
+  const dropped = new Set<number>();
+  const indexOf = (url: string) => Number(/\/api\/covers\/row-(\d+)/.exec(url)?.[1] ?? NaN);
+  await page.route(/\/api\/covers\/row-/, (route) => {
+    asked.add(indexOf(route.request().url()));
+  });
+  page.on("requestfailed", (request) => {
+    const index = indexOf(request.url());
+    if (!Number.isNaN(index)) dropped.add(index);
+  });
+  await page.goto(APP_ORIGIN + "/library");
+  const first = page.getByText("volume-000", { exact: true });
+  await expect(first).toBeVisible();
+  // Which rows are within `screens` of the list's visible part now.
+  const within = (screens: number) =>
+    page.evaluate((reach) => {
+      const area = document.querySelector("[data-page-scroll]")!.getBoundingClientRect();
+      const margin = area.height * reach;
+      return [...document.querySelectorAll("[data-work-id]")].flatMap((row, i) => {
+        const box = row.getBoundingClientRect();
+        return box.bottom > area.top - margin && box.top < area.bottom + margin ? [i] : [];
+      });
+    }, screens);
+  // Chromium sends at most six requests at once to one HTTP/1.1 origin, so
+  // what the page wants is read from its images, not from the requests.
+  const wanted = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll("[data-work-id]")].flatMap((row, i) =>
+        row.querySelector('img[src*="/api/covers/"]') ? [i] : [],
+      ),
+    );
+  await expect.poll(async () => (await wanted()).length).toBeGreaterThan(0);
+  const opening = await wanted();
+  expect(opening).toEqual(expect.arrayContaining(await within(0.9)));
+  expect(Math.max(...opening)).toBeLessThanOrEqual(Math.max(...(await within(1.1))));
+  await expect.poll(() => asked.size).toBeGreaterThan(0);
+  const started = [...asked];
+
+  await page.getByText("volume-299", { exact: true }).scrollIntoViewIfNeeded();
+  await expect.poll(async () => (await wanted()).includes(299)).toBe(true);
+  expect(Math.min(...(await wanted()))).toBeGreaterThanOrEqual(Math.min(...(await within(1.1))));
+  await expect.poll(() => started.every((index) => dropped.has(index))).toBe(true);
+  await expect.poll(() => [...asked].some((index) => index > 250)).toBe(true);
+  // Nothing in between was asked for on the way.
+  expect([...asked].filter((index) => index > 60 && index < 240)).toEqual([]);
 });
 
 test("removed offscreen Library rows leave the visibility observer", async ({ page }) => {
@@ -1785,9 +1871,7 @@ for (const change of ["a sign-out", "an ended elevation"] as const) {
   test(`${change} that leaves nobody signed in takes the other tabs to the sign-in page`, async ({
     page,
     context,
-  }, testInfo) => {
-    // The phone's header keeps Sign out inside its menu.
-    const signedIn = testInfo.project.name === "phone" ? "Open menu" : "Sign out";
+  }) => {
     const other = await context.newPage();
     let signedOut = false;
     for (const tab of [page, other]) {
@@ -1808,27 +1892,24 @@ for (const change of ["a sign-out", "an ended elevation"] as const) {
         await route.fulfill({ json: { ok: true } });
       });
       await tab.goto(APP_ORIGIN + "/wishlist");
-      await expect(tab.getByRole("button", { name: signedIn })).toBeVisible();
+      await expect(accountMenu(tab)).toBeVisible();
     }
     if (change === "an ended elevation") {
       // What `endElevation` sends once the library has ended it.
       signedOut = true;
       await page.evaluate(() => new BroadcastChannel("bookclerk.session").postMessage("elevation"));
     } else {
-      await page.getByRole("button", { name: signedIn }).click();
-    }
-    if (change === "a sign-out" && signedIn !== "Sign out")
+      await openAccountMenu(page);
       await page.getByRole("button", { name: "Sign out" }).click();
+    }
     for (const tab of [page, other]) {
-      await expect(tab.getByRole("button", { name: signedIn })).toHaveCount(0);
+      await expect(accountMenu(tab)).toHaveCount(0);
       await expect(tab.getByLabel("Password", { exact: true })).toBeVisible();
     }
   });
 }
 
-test("a sign-out the library did not confirm keeps the page and says so", async ({
-  page,
-}, testInfo) => {
+test("a sign-out the library did not confirm keeps the page and says so", async ({ page }) => {
   await serveSamples(page, "owner");
   let up = false;
   await page.route("**/api/auth/logout", (route) =>
@@ -1836,8 +1917,7 @@ test("a sign-out the library did not confirm keeps the page and says so", async 
   );
   await page.goto(APP_ORIGIN + "/wishlist");
   const signOut = async (): Promise<void> => {
-    if (testInfo.project.name === "phone")
-      await page.getByRole("button", { name: "Open menu" }).click();
+    await openAccountMenu(page);
     await page.getByRole("button", { name: "Sign out" }).click();
   };
   await signOut();
@@ -1846,6 +1926,82 @@ test("a sign-out the library did not confirm keeps the page and says so", async 
   up = true;
   await signOut();
   await expect(page.getByLabel("Password", { exact: true })).toBeVisible();
+});
+
+test("the account menu closes on Escape, a press outside and a chosen page", async ({ page }) => {
+  await serveSamples(page, "owner");
+  await page.goto(APP_ORIGIN + "/wishlist");
+  const signOut = page.getByRole("button", { name: "Sign out" });
+  await openAccountMenu(page);
+  await expect(accountMenu(page)).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
+  await expect(signOut).toHaveCount(0);
+  await expect(accountMenu(page)).toBeFocused();
+
+  await openAccountMenu(page);
+  await page.getByRole("heading", { name: "Your wishlist" }).click({ position: { x: 5, y: 5 } });
+  await expect(signOut).toHaveCount(0);
+
+  await openAccountMenu(page);
+  await page.getByRole("link", { name: "My taste" }).click();
+  await expect(signOut).toHaveCount(0);
+  await expect(page).toHaveURL(/\/taste$/);
+  // My taste is reached from Discover, so its link stays marked.
+  const discover = page.getByRole("navigation", { name: "Main" }).getByText("Discover");
+  await expect(discover).toHaveAttribute("aria-current", "true");
+  await page.getByRole("navigation", { name: "Main" }).getByText("Library").click();
+  await expect(page).toHaveURL(/\/library$/);
+});
+
+test("an appearance picked in the account menu is saved, and says so when it is not", async ({
+  page,
+}) => {
+  await serveSamples(page, "owner");
+  let up = true;
+  const saved: unknown[] = [];
+  await page.route("**/api/preferences", (route) => {
+    if (route.request().method() !== "PATCH") return route.fallback();
+    if (!up) return route.fulfill({ status: 503, json: { error: "unavailable" } });
+    saved.push(route.request().postDataJSON());
+    const sample = answer("owner", "GET", "/api/preferences", null)!.json as object;
+    return route.fulfill({ json: { ...sample, theme: "dark" } });
+  });
+  await page.goto(APP_ORIGIN + "/wishlist");
+  await openAccountMenu(page);
+  await page.getByRole("radio", { name: "Dark" }).click();
+  await expect(page.locator("html")).toHaveClass(/dark/);
+  await expect.poll(() => saved).toEqual([{ theme: "dark" }]);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  up = false;
+  await page.getByRole("radio", { name: "Light" }).click();
+  await expect(page.locator("html")).not.toHaveClass(/dark/);
+  await expect(page.getByRole("alert")).toContainText("could not be saved");
+});
+
+test("a second appearance waits for the first to be saved", async ({ page }) => {
+  await serveSamples(page, "owner");
+  const saved: unknown[] = [];
+  let answerFirst = (): void => {};
+  const held = new Promise<void>((resolve) => (answerFirst = resolve));
+  await page.route("**/api/preferences", async (route) => {
+    if (route.request().method() !== "PATCH") return route.fallback();
+    saved.push(route.request().postDataJSON());
+    if (saved.length === 1) await held;
+    const sample = answer("owner", "GET", "/api/preferences", null)!.json as object;
+    return route.fulfill({ json: { ...sample, ...(route.request().postDataJSON() as object) } });
+  });
+  await page.goto(APP_ORIGIN + "/wishlist");
+  await openAccountMenu(page);
+  await page.getByRole("radio", { name: "Dark" }).click();
+  await expect.poll(() => saved).toEqual([{ theme: "dark" }]);
+  await page.getByRole("radio", { name: "Light" }).click();
+  await expect(page.locator("html")).not.toHaveClass(/dark/);
+  // The page's own requests have settled, and the second save has not gone.
+  await page.waitForTimeout(SETTLE_MS);
+  expect(saved).toEqual([{ theme: "dark" }]);
+  answerFirst();
+  await expect.poll(() => saved).toEqual([{ theme: "dark" }, { theme: "light" }]);
+  await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
 for (const path of ["/join/approve", "/clerk/approve", "/apps/approve"]) {
@@ -1868,8 +2024,8 @@ for (const path of ["/join/approve", "/clerk/approve", "/apps/approve"]) {
 test("an older session check cannot undo a newer elevation change", async ({ page }) => {
   await serveSamples(page, "owner");
   await page.goto(APP_ORIGIN + "/wishlist");
-  const signedIn = page.getByRole("button", { name: /^(Sign out|Open menu)$/ });
-  await expect(signedIn.first()).toBeVisible();
+  const signedIn = accountMenu(page);
+  await expect(signedIn).toBeVisible();
   const held: Route[] = [];
   await page.route("**/api/auth/me", (route) => {
     held.push(route);
@@ -1886,7 +2042,7 @@ test("an older session check cannot undo a newer elevation change", async ({ pag
   const stale = answer("signed-out", "GET", "/api/auth/me", null);
   await held[0].fulfill({ status: stale?.status ?? 200, json: stale?.json });
   await page.waitForTimeout(300);
-  await expect(signedIn.first()).toBeVisible();
+  await expect(signedIn).toBeVisible();
 });
 
 test("an Owner retries a failed linked read and reconciles even on a healthy socket", async ({
