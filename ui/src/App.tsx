@@ -81,6 +81,9 @@ const StatusPage = lazy(() =>
 const ObservabilityPage = lazy(() =>
   import("@/components/ObservabilityPage").then((m) => ({ default: m.ObservabilityPage })),
 );
+const StatsPage = lazy(() =>
+  import("@/components/StatsPage").then((m) => ({ default: m.StatsPage })),
+);
 const TastePage = lazy(() =>
   import("@/components/TastePage").then((m) => ({ default: m.TastePage })),
 );
@@ -676,6 +679,18 @@ export default function App() {
     page = <WishlistPage onLogout={onLogout} nav={nav} />;
   } else if (view === "taste") {
     page = <TastePage onLogout={onLogout} nav={nav} />;
+  } else if (view === "stats") {
+    page = (
+      <StatsPage
+        // Someone else's stats are read afresh when impersonation ends.
+        key={session.impersonating?.user_id ?? "self"}
+        onLogout={onLogout}
+        nav={nav}
+        role={role}
+        impersonating={session.impersonating != null}
+        library={{ canAcquire, canListen: canListenAs(role, session.elevated) }}
+      />
+    );
   } else if (view === "settings") {
     page = (
       <SettingsPage

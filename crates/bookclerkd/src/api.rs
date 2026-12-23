@@ -1951,6 +1951,8 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
                 "/wishlist",
                 // A patron's own view of their taste.
                 "/taste",
+                // What the patrons listen to and what the library holds.
+                "/stats",
                 "/accounts",
                 // The Status page. `/status` stays the legacy JSON route.
                 "/library-status",

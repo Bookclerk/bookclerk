@@ -1,4 +1,4 @@
-import { Bookmark, Compass, Library, type LucideIcon } from "lucide-react";
+import { Bookmark, ChartColumn, Compass, Library, type LucideIcon } from "lucide-react";
 import type { AppView, AuthMeUser, AuthRole } from "@/lib/api";
 import { inAppClick } from "@/lib/links";
 import { PRIMARY_LINKS, primaryViewFor } from "@/lib/nav";
@@ -28,6 +28,7 @@ const TAB_ICONS: Partial<Record<AppView, LucideIcon>> = {
   discover: Compass,
   library: Library,
   wishlist: Bookmark,
+  stats: ChartColumn,
 };
 
 /**

@@ -2,6 +2,7 @@ import type { AppView, EntityKind } from "@/lib/api";
 import { UPKEEP_PARAM } from "@/lib/activity";
 import { LIBRARY_PARAMS } from "@/lib/libraryAddress";
 import { pathForSettings, settingsFromPath, type SettingsRoute } from "@/lib/settingsPages";
+import { STATS_PARAMS } from "@/lib/stats";
 
 /** The library's consent page for a branch's sign-in. */
 export const JOIN_APPROVE_PATH = "/join/approve";
@@ -37,6 +38,7 @@ const APP_PATHS = new Set([
   "/library",
   "/wishlist",
   "/taste",
+  "/stats",
   "/accounts",
   "/library-status",
   "/observability",
@@ -211,6 +213,8 @@ export function viewFromPath(pathname: string): AppView | null {
       return "wishlist";
     case "/taste":
       return "taste";
+    case "/stats":
+      return "stats";
     case "/accounts":
       return "accounts";
     case "/library-status":
@@ -240,6 +244,8 @@ export function pathForView(view: AppView): string {
       return "/wishlist";
     case "taste":
       return "/taste";
+    case "stats":
+      return "/stats";
     case "accounts":
       return "/accounts";
     case "status":
@@ -366,6 +372,7 @@ export function syncUrlToView(
   if (view !== "observability") params.delete("trace");
   if (view !== "activity") params.delete(UPKEEP_PARAM);
   if (view !== "library") for (const name of LIBRARY_PARAMS) params.delete(name);
+  if (view !== "stats") for (const name of STATS_PARAMS) params.delete(name);
   const search = params.toString();
   const url = `${next}${search ? `?${search}` : ""}${window.location.hash}`;
   const current = `${normalizePathname(window.location.pathname)}${window.location.search}${window.location.hash}`;
